@@ -2,9 +2,11 @@
 // drives by hand, a real Unix-socket controller client, and a harness that
 // builds the host's real stores over a temporary host.db.
 
+import { HostRewinds } from "../../host/rewinds";
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as net from "node:net";
+import "./pipe-on-windows";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { Duplex } from "node:stream";
@@ -21,8 +23,13 @@ import {
   HostAdapter,
   type HostAgentEvent, type HostAnswerResponse, type HostChatView, type HostEnginePort, type RemoteHostEvent,
 } from "../../host/adapter";
+import { HostAutomationChoices } from "../../host/automation";
+import { HostHandouts } from "../../host/handouts";
+import { HostSentWork } from "../../host/sent-work";
+import { HostHandovers } from "../../host/handovers";
 import { SqlitePromptStore, SqliteTranscriptSenders } from "../../host/prompt-store";
 import { HostTranscript } from "../../host/transcript";
+import { HostAttachments } from "../../host/attachments";
 import { HostWorkspaceBindings } from "../../host/bindings";
 import { controllerAuthority, HostControllers } from "../../host/controllers";
 import { openHostStateDb } from "../../host/host-db";
@@ -41,6 +48,7 @@ export const sha256 = (input: string) => createHash("sha256").update(input).dige
 /** An engine whose agent the test drives: turns start and wait, and the test emits their activity. */
 export class ScriptedPort implements HostEnginePort {
   terminalIsolation: HostEnginePort["terminalIsolation"];
+  useGithub?: HostEnginePort["useGithub"];
   terminal?: NonNullable<HostEnginePort["terminal"]>;
   emit: (event: HostAgentEvent) => void = () => undefined;
   workspaces = new Map<string, { repositoryId: string }>();
@@ -50,8 +58,12 @@ export class ScriptedPort implements HostEnginePort {
   /** Provider requests still open, by provider request id. */
   open = new Map<string, { turnId: string; kind: "permission" | "question" }>();
   answers: Array<{ providerRequestId: string; response: HostAnswerResponse }> = [];
+  forgetSession = () => true;
   cancels: string[] = [];
   starts = 0;
+  /** What a turn's agent calls to hand work to another computer. */
+  handing?: Parameters<NonNullable<HostEnginePort["offerHanding"]>>[0];
+  offerHanding(handing: NonNullable<ScriptedPort["handing"]>) { this.handing = handing; }
   private allocated = 0;
   private requests = 0;
 
@@ -253,7 +265,7 @@ export class Client {
     return this.frames.filter(frame => frame.type === "event") as unknown as EventFrame[];
   }
 
-  async waitFor<T extends Frame>(match: (frame: Frame) => boolean, timeoutMs = 2_000): Promise<T> {
+  async waitFor<T extends Frame>(match: (frame: Frame) => boolean, timeoutMs = process.platform === "win32" ? 20_000 : 2_000): Promise<T> {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
       const found = this.frames.find(match);
@@ -271,7 +283,7 @@ export class Client {
   }
 
   /** Sends one request frame and waits for its result. */
-  async call(type: string, body: Record<string, unknown>, timeoutMs = 2_000): Promise<{ ok: boolean; reason?: string; result?: unknown; replayed?: true }> {
+  async call(type: string, body: Record<string, unknown>, timeoutMs?: number): Promise<{ ok: boolean; reason?: string; result?: unknown; replayed?: true }> {
     const id = `r${++this.ids}`;
     this.send({ type, id, ...body });
     const frame = await this.waitFor(candidate => candidate.type === "result" && candidate.id === id, timeoutMs);
@@ -298,6 +310,7 @@ export interface Harness {
   /** Device-key admission only. */
   pairings: HostPairings | null;
   hostSigner: RemoteDeviceSigner | null;
+  handouts?: HostHandouts;
 }
 
 /** The host's real stores over a host.db in `dir`; a second call on the same dir is a restart. */
@@ -307,6 +320,10 @@ export async function startHarness(
     directory?: (deps: import("../../host/host-directory").HostDirectoryDeps) => Promise<import("../../host/host-directory").HostDirectory>;
     access?: import("../../host/workspace-access").HostAccessDirectory;
     sharedTurns?: boolean;
+    /** Where the files that come with a message lie. */
+    files?: Pick<import("../../host/checkout-attachments").HostCheckoutAttachments, "receive" | "full" | "discard" | "read" | "remove">;
+    /** GitHub for programs on a person's own computer. */
+    github?: (deps: { db: Database.Database; signer: RemoteDeviceSigner; hostId: string; profileId: string; controllers: HostControllers }, directory: import("../../host/host-directory").HostDirectory) => Pick<ConstructorParameters<typeof HostAdapter>[0], "github" | "standing">;
     accessFrames?: ConstructorParameters<typeof RemoteHostTransport>[0]["directory"];
     clock?: { now: number }; port?: ScriptedPort; replayLimit?: number; handshakeTimeoutMs?: number; closeFlushMs?: number;
     snapshotLimits?: { maxBytes: number; chatsPerWorkspace: number; transcriptEntries: number };
@@ -329,22 +346,26 @@ export async function startHarness(
   const bootId = randomUUID();
   const db = openHostStateDb(path.join(dir, "host.db"), { bootId, now });
   const port = options.port ?? new ScriptedPort();
-  const controllers = new HostControllers(db, { hostId, profileId: PROFILE }, { now });
+  let directory: import("../../host/host-directory").HostDirectory | null | undefined = null;
+  const controllers = new HostControllers(db, { hostId, profileId: PROFILE }, { now, directory: () => directory ?? null });
   const hostSigner = options.device ? options.device.signer ?? generateDeviceKey().signer : null;
-  const directory = hostSigner && await options.directory?.({ db, identity: { hostId, profileId: PROFILE }, devices: controllers, signer: hostSigner });
+  directory = hostSigner && await options.directory?.({ db, identity: { hostId, profileId: PROFILE }, devices: controllers, signer: hostSigner });
   const bindings = new HostWorkspaceBindings(db, now, value => directory?.reserved(value));
   const pairings = hostSigner
     ? new HostPairings({ controllers, hostKey: hostSigner.publicKey, now, monotonic: now, ...(options.device?.pairingTtlMs ? { ttlMs: options.device.pairingTtlMs } : {}) })
     : null;
-  const sink: { transport?: RemoteHostTransport } = {};
+  const sink: { transport?: RemoteHostTransport } = {}, handouts = options.sharedTurns ? new HostHandouts(now) : undefined, sentWork = options.sharedTurns ? new HostSentWork(db) : undefined;
   const adapter = new HostAdapter({
     hostId, profileId: PROFILE, ledger: new HostReceiptLedger(db, bootId), bindings, port,
     grant: controllerId => controllers.grant(controllerId),
     publish: (scope, event, routing) => sink.transport?.publish(scope, event, routing),
+    showsQuestions: may => sink.transport?.showsQuestions(may) ?? null,
     now,
-    transcript: new HostTranscript(db, now, options.sharedTurns ? new SqliteTranscriptSenders(db) : undefined),
-    promptStore: options.sharedTurns ? new SqlitePromptStore(db) : undefined,
+    transcript: new HostTranscript(db, now, options.sharedTurns ? new SqliteTranscriptSenders(db) : undefined), rewinds: options.sharedTurns ? new HostRewinds(db, new SqliteTranscriptSenders(db), now) : undefined,
+    promptStore: options.sharedTurns ? new SqlitePromptStore(db) : undefined, handovers: options.sharedTurns ? new HostHandovers(db) : undefined, automation: options.sharedTurns ? new HostAutomationChoices(db) : undefined, handouts, sentWork,
     access: directory ?? options.access,
+    attachments: options.files && new HostAttachments(db, options.files as import("../../host/checkout-attachments").HostCheckoutAttachments, bindings, now),
+    ...(directory && options.github?.({ db, signer: hostSigner!, hostId, profileId: PROFILE, controllers }, directory)),
     ...(options.snapshotLimits ? { snapshotLimits: options.snapshotLimits } : {}),
   });
   port.emit = event => adapter.onAgentEvent(event);
@@ -365,7 +386,7 @@ export async function startHarness(
   await transport.start();
   return {
     dir, runtimeDir, db, bootId, clock, port, controllers, bindings, adapter, transport, socketPath: transport.socketPath!,
-    pairings, hostSigner,
+    pairings, hostSigner, handouts,
   };
 }
 

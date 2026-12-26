@@ -306,13 +306,13 @@ describe('remote operation registry', () => {
     const expected: Record<RemoteCapability, string[]> = {
       read: [
         'workspace.setupInfo', 'workspace.runInfo', 'workspace.stopSetup', 'workspace.stopRun',
-        'checkout.list', 'checkout.read', 'workspace.get', 'workspace.list', 'workspace.access', 'workspace.share', 'workspace.reassign', 'chats.list', 'chats.queue', 'chats.history', 'chats.historyChanges', 'chats.titleSeeds', 'chats.summariesForFolder',
+        'checkout.list', 'checkout.read', 'workspace.get', 'workspace.list', 'workspace.access', 'workspace.share', 'workspace.reassign', 'chats.attachments', 'chats.attachment', 'chats.list', 'chats.queue', 'chats.agent', 'chats.history', 'chats.historyChanges', 'chats.titleSeeds', 'chats.summariesForFolder',
         'messages.window', 'messages.windowOlder', 'messages.search', 'git.status', 'git.changeCounts',
         'git.changeLineCounts', 'git.hasChanges', 'git.diff', 'git.show', 'git.blame', 'git.log', 'git.branches',
         'git.remoteBranches', 'git.listAllBranches', 'git.stashList', 'git.tagList', 'git.target',
       ],
-      edit: ['checkout.write', 'checkout.create', 'checkout.rename', 'checkout.delete', 'checkout.upload', 'git.stage', 'git.unstage', 'git.stageHunk', 'git.unstageHunk', 'git.discard', 'git.discardHunk', 'git.restore', 'git.clean'],
-      'create-workspace': ['workspace.create', 'workspace.createFromBranch', 'workspace.prepareCreate'],
+      edit: ['checkout.write', 'checkout.create', 'checkout.rename', 'checkout.delete', 'checkout.upload', 'git.stage', 'git.unstage', 'git.stageHunk', 'git.unstageHunk', 'git.discard', 'git.discardHunk', 'git.restore', 'git.clean', 'workspace.rename', 'workspace.setStatus', 'workspace.archive', 'workspace.restore'],
+      'create-workspace': ['workspace.create', 'workspace.createFromBranch', 'workspace.prepareCreate', 'agent.handoverApart'],
       'commit-local': [
         'git.commit', 'git.createBranch', 'git.checkoutBranch', 'git.deleteBranch', 'git.renameBranch', 'git.setTarget', 'git.stashSave',
         'git.stashPop', 'git.stashApply', 'git.stashDrop', 'git.revert', 'git.cherryPick', 'git.reset', 'git.merge',
@@ -322,19 +322,19 @@ describe('remote operation registry', () => {
       'run-agent': [
         'mcp.resolveComposed', 'mcp.gateway.status',
         'AGENT_PROMPT', 'AGENT_CANCEL', 'AGENT_STEER', 'AGENT_UNQUEUE', 'AGENT_RESUME_QUEUE', 'agent.handover', 'AGENT_NEW_SESSION', 'AGENT_LOAD_SESSION', 'AGENT_CLOSE_SESSION',
-        'AGENT_SET_MODE', 'AGENT_SET_MODEL', 'AGENT_COMPACT', 'AGENT_STOP_BACKGROUND_TASK', 'AGENT_BACKGROUND_TASK_OUTPUT', 'chats.upsert', 'chats.createChild',
+        'AGENT_SET_MODE', 'AGENT_SET_MODEL', 'AGENT_COMPACT', 'AGENT_STOP_BACKGROUND_TASK', 'AGENT_BACKGROUND_TASK_OUTPUT', 'chats.upsert', 'chats.createChild', 'chats.rename', 'chats.attach', 'chats.detach', 'chats.rewind', 'chats.undoRewind',
         'agents.list', 'AGENT_SIGN_IN', 'AGENT_SIGN_IN_LINK', 'AGENT_SIGN_IN_CANCEL', 'agents.signIn',
       ],
       terminal: ['workspace.rerunSetup', 'workspace.startRun', 'workspace.runLog', 'PTY_CREATE', 'PTY_WRITE', 'PTY_RESIZE', 'PTY_KILL', 'PTY_LIST'],
     };
     const matrix = Object.fromEntries(Object.entries(expected).flatMap(([capability, ops]) => ops.map(op => [op, capability])));
     expect({ ...REMOTE_OPERATIONS }).toEqual(matrix);
-    expect(Object.keys(REMOTE_OPERATIONS)).toHaveLength(102);
+    expect(Object.keys(REMOTE_OPERATIONS)).toHaveLength(115);
     for (const capability of RemoteCapabilitySchema.options) expect(expected[capability].length).toBeGreaterThan(0);
     for (const name of [
       'agent.send', 'workspace.delete', 'settings.write', 'constructor', '__proto__', 'toString',
       'fs.listDir', 'file.tree', 'file.read', 'file.write', 'workspace.proposeBranchName', 'chats.delete', 'git.pull',
-      'workspace.locate', 'workspace.archive',
+      'workspace.locate',
     ])
       expect(remoteOperationCapability(name)).toBeUndefined();
     expect(Object.isFrozen(REMOTE_OPERATIONS)).toBe(true);

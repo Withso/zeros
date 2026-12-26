@@ -4,6 +4,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { WorkbenchNewTabMenu } from "../new-tab-menu";
+import { remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { cloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
 
 const fixture = vi.hoisted(() => ({
@@ -181,4 +182,19 @@ it("warms Local file search on focus before opening", async () => {
 
   expect(fixture.load).toHaveBeenCalledExactlyOnceWith(fixture.folder);
   expect(document.querySelector("[cmdk-input]")).toBeNull();
+});
+
+it("offers a browser, a simulator and a side chat only where they work", async () => {
+  const offered = async (folder: string) => {
+    fixture.folder = folder;
+    await openMenu();
+    const items = [...document.querySelectorAll("[role=option]")].map(item => item.textContent);
+    act(() => root.unmount());
+    root = createRoot(host);
+    return ["File", "Browser", "Terminal", "Side chat"].filter(name => items.includes(name));
+  };
+  expect(await offered("/work/web")).toEqual(["File", "Browser", "Terminal", "Side chat"]);
+  expect(await offered(cloudFolder)).toEqual(["File", "Terminal", "Side chat"]);
+  expect(await offered(remoteWorkspaceKey({ hostId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" })))
+    .toEqual(["File", "Terminal"]);
 });

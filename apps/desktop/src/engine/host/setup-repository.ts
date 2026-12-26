@@ -1,18 +1,34 @@
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
+import { accountGitSetting } from "../git/git-exec";
+import { moveToFreeName } from "./move-folder";
 import { parseRepositorySource, sourceName, type RepositorySource } from "./repository-source";
+import { systemGit } from "./system-git";
 
-/** The system's Git, as the host itself uses. */
-const GIT = "/usr/bin/git";
+const GIT = systemGit();
 /** A Mac without Apple's command line tools has only a stand-in there, which fails. */
 export const gitHere = (): boolean => spawnSync(GIT, ["--version"], { stdio: "ignore" }).status === 0;
+/** Whether this account's Git names commits: a host takes the account's name only with both its name and its email. */
+export const gitAuthorHere = async (home: string): Promise<boolean> =>
+  (await Promise.all([accountGitSetting(home, "user.name"), accountGitSetting(home, "user.email")])).every(Boolean);
 
 /** The checkout this folder is in, or null. */
 export function checkoutAt(folder: string): string | null {
   const found = spawnSync(GIT, ["-C", folder, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
   const root = found.status === 0 ? found.stdout.replace(/\n$/, "") : "";
   try { return root ? realpathSync(root) : null; } catch { return null; }
+}
+
+/** The repository this folder is in, also one without files. */
+const repositoryAt = (folder: string) => spawnSync(GIT, ["-C", folder, "rev-parse", "--absolute-git-dir"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).stdout?.trim() || null;
+/** The folder for copies: `zeros` in this home, unless that is something else already, such as another repository. */
+export function copiesFolder(home: string): string {
+  const folder = join(home, "zeros"), other = join(home, "zeros-repositories");
+  if (!lstatSync(folder, { throwIfNoEntry: false })) return folder;
+  if (!statSync(folder, { throwIfNoEntry: false })?.isDirectory()) return other;
+  const repository = repositoryAt(folder);
+  return repository && repository !== repositoryAt(home) ? other : folder;
 }
 
 export type Chosen = { kind: "folder"; folder: string } | { kind: "copy"; source: RepositorySource } | { kind: "neither" };
@@ -50,12 +66,10 @@ export async function copyRepository(source: RepositorySource, parent: string, r
   try {
     const copy = join(draft, basename(folder));
     if (!await run(["clone", "--origin", "origin", "--", source.url, copy])) return null;
-    // Renaming replaces an empty folder without a word: making it first proves that the name was free.
-    try { mkdirSync(folder); } catch (error) {
+    try { moveToFreeName(copy, folder); } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "EEXIST") return { taken: folder };
       throw error;
     }
-    renameSync(copy, folder);
     return { folder: realpathSync(folder) };
   } finally { rmSync(draft, { recursive: true, force: true, maxRetries: 4 }); }
 }

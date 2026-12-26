@@ -524,8 +524,27 @@ export function toggleDesignFrameTreeExpanded(
   );
 }
 
+/** Folds every frame to its row. What is open inside a frame stays so for when
+ * its row opens again. */
+export function foldDesignFrames(workspaceId: string): void {
+  const { byWorkspace, updateFrame } = useDesignLayerDisclosureStore.getState();
+  for (const [frame, { treeExpanded }] of Object.entries(byWorkspace[workspaceId]?.frames ?? {}))
+    if (treeExpanded) updateFrame(workspaceId, frame, (current) => ({ ...current, treeExpanded: false }));
+}
+
 export function collapseAllDesignLayers(workspaceId: string): void {
   useDesignLayerDisclosureStore.getState().collapseWorkspace(workspaceId);
+}
+
+/** Folds everything inside one frame and leaves the frame itself open. */
+export function collapseDesignFrameLayers(workspaceId: string, frame: string): void {
+  useDesignLayerDisclosureStore.getState().applyReveal(
+    workspaceId,
+    frame,
+    (current) => ({ ...current, expandedNodeIds: [] }),
+    (request) => request?.frame === frame && request.pendingNodeIds.length > 0
+      ? { ...request, pendingNodeIds: [] } : request,
+  );
 }
 
 export function forgetDesignLayerDisclosure(workspaceId: string): void {

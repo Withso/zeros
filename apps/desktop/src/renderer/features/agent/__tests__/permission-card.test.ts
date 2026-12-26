@@ -25,6 +25,7 @@ import {
 } from "../permission-card";
 import type { RequestPermissionRequest } from "../../../platform/bridge/agent-events";
 import { claudeAutoUncheckedGate } from "@zeros/protocol/claude-auto-mode";
+import { goOnAskRequest } from "../../../../engine/agents/gateway/tool-approvals";
 import { mapApprovalToCanonical } from "../../../../engine/agents/adapters/codex/app-server-adapter";
 
 const CWD = "/Users/x/repos/ws-feverfew";
@@ -109,6 +110,12 @@ describe("describePermission", () => {
     const yes = html.match(/<button\b[^>]*>.*?>Yes<.*?<\/button>/)?.[0];
     expect(yes).not.toContain("↵");
   });
+  it("asks whether agents may go on with its own two answers, and starts on the one that changes nothing", () => {
+    const title = "Agents passed work on 24 times in 4 minutes without you. Continue?";
+    const html = renderToStaticMarkup(createElement(PermissionCard, { request: goOnAskRequest("e", title, "p"), onRespond: () => {} }));
+    expect(html.split(title)).toHaveLength(2);
+    expect([...html.matchAll(/<button\b.*?<\/button>/g)].map(([button]) => button.replace(/<[^>]+>/g, " ").trim().split(/\s{2,}/))).toEqual([["Continue"], ["Stop here", "↵"]]);
+  });
   it("asks about a call Auto mode couldn't check with Approve once or No", () => {
     const request = {
       ...req("other", "Bash", { command: "rm -rf dist" }),
@@ -127,6 +134,14 @@ describe("describePermission", () => {
     expect(html).not.toContain("don&#x27;t ask again");
     const no = html.match(/<button\b[^>]*>.*?>No<.*?<\/button>/)?.[0];
     expect(no).toContain("↵");
+  });
+  it("shows Zeros' own Always between the two, and No stays the one that Enter takes", () => {
+    const options = [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }, { optionId: "allow_always", name: "Always allow in web", kind: "allow_always" }, { optionId: "deny", name: "Deny", kind: "reject_once" }];
+    const show = (change: object) => renderToStaticMarkup(createElement(PermissionCard, { request: { ...req("other", "x", {}), title: "Let this agent hand work to Server?", options, allowLocalPolicies: false, requiresExplicitApproval: true, approveOnce: true, ...change } as RequestPermissionRequest, onRespond: () => {} }));
+    const buttons = (html: string) => (html.match(/<button\b.*?<\/button>/gs) ?? []).map(button => button.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim());
+    expect(buttons(show({ offersAlways: true }))).toEqual(["Approve once", "Always allow in web", "No ↵"]);
+    // Another agent's card that must be answered once never gets it by naming the option alone.
+    expect(buttons(show({}))).toEqual(["Approve once", "No ↵"]);
   });
   it("shows a Read's file (relative) + file icon — the Task 3 fix", () => {
     // Claude Read: kind arrives as "other", file_path is ABSOLUTE.

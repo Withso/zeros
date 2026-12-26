@@ -75,6 +75,11 @@ export function buildAskUserQuestionOutput(
   return { questions: rawQuestions, answers: answerMap };
 }
 
+/** A hook's yes for a person who chose Bypass during a turn. Leaving a plan and answering a question stay theirs. */
+export function claudeBypassHookOutput(toolName: string): { hookSpecificOutput?: { hookEventName: "PreToolUse"; permissionDecision: "allow" } } {
+  return /^(ExitPlanMode|AskUserQuestion)$/i.test(toolName) ? {} : { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow" } };
+}
+
 /** A headless question may run only with the human's complete, validated answers. */
 export function claudeQuestionHookOutput(
   input: Record<string, unknown>,

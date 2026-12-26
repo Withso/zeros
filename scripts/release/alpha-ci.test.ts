@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { assertRequiredCI, waitForRequiredCI } from "./ci";
 import { githubClient } from "./github";
-import { ALPHA_REQUIRED_CI, CandidateSupersededError } from "./alpha-ci";
+import { ALPHA_REQUIRED_CI, CandidateSupersededError, jobPages } from "./alpha-ci";
 
 const candidate = { repository: "example/zeros", sourceSha: "a".repeat(40), branch: "main" };
 const preflight = { id: 100, run_attempt: 1, name: "Preflight", path: ".github/workflows/preflight.yml", head_sha: candidate.sourceSha,
@@ -165,8 +165,8 @@ describe("automatic Alpha exact-source evidence", () => {
       .rejects.toBeInstanceOf(CandidateSupersededError);
   });
 
-  it.each(["failure", "cancelled", "timed_out"])("fails fast on a %s gate for the current head instead of polling for 110 minutes", async conclusion => {
-    const { client } = fixture({ jobs: [{ ...gate, conclusion }] });
+  it.each(["failure", "cancelled", "timed_out"])("fails fast on a repeated %s gate for the current head instead of polling for 110 minutes", async conclusion => {
+    const { client } = fixture({ preflight: [{ ...preflight, run_attempt: 2 }], jobs: [{ ...gate, run_attempt: 2, conclusion }] });
     const sleep = vi.fn(async () => {});
     await expect(waitForRequiredCI(() => client.requiredChecks(), { attempts: 660, sleep, failFast: true }, ALPHA_REQUIRED_CI))
       .rejects.toThrow(/Preflight .*concluded without success/);
@@ -175,6 +175,28 @@ describe("automatic Alpha exact-source evidence", () => {
 
   it("fails fast on a completed current-head run that never produced a green gate", async () => {
     const { client } = fixture({ preflight: [{ ...preflight, status: "completed", conclusion: "failure" }], jobs: [] });
+    const sleep = vi.fn(async () => {});
+    await expect(waitForRequiredCI(() => client.requiredChecks(), { sleep, failFast: true }, ALPHA_REQUIRED_CI)).rejects.toThrow(/concluded without success/);
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it("waits for the one repeat of a red first attempt, and ships its green gate", async () => {
+    const red = { ...preflight, status: "in_progress", conclusion: null as string | null, updated_at: new Date().toISOString() };
+    const preflights = [red];
+    const { client } = fixture({ preflight: preflights, jobsForAttempt: { 1: [{ ...gate, conclusion: "failure" }], 2: [{ ...gate, run_attempt: 2 }] } });
+    const steps = [() => Object.assign(red, { status: "completed", conclusion: "failure" }),
+      () => preflights.push({ ...red, run_attempt: 2, status: "in_progress", conclusion: null })];
+    const sleep = vi.fn(async () => { steps.shift()?.(); });
+    const [evidence] = await waitForRequiredCI(() => client.requiredChecks(), { attempts: 4, sleep, failFast: true }, ALPHA_REQUIRED_CI);
+    expect(evidence).toMatchObject({ attempt: 2, succeeded: true });
+    expect(sleep).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["no repeat came within ten minutes", { conclusion: "failure", updated_at: new Date(Date.now() - 11 * 60_000).toISOString() }],
+    ["it was cancelled", { conclusion: "cancelled", updated_at: new Date().toISOString() }],
+  ])("stops for a completed red first attempt when %s", async (_, ended) => {
+    const { client } = fixture({ preflight: [{ ...preflight, status: "completed", ...ended }], jobs: [{ ...gate, conclusion: "failure" }] });
     const sleep = vi.fn(async () => {});
     await expect(waitForRequiredCI(() => client.requiredChecks(), { sleep, failFast: true }, ALPHA_REQUIRED_CI)).rejects.toThrow(/concluded without success/);
     expect(sleep).not.toHaveBeenCalled();
@@ -250,6 +272,20 @@ describe("automatic Alpha exact-source evidence", () => {
 
   it.each([{ total_count: 1001, jobs: [gate] }, { total_count: 2, jobs: [gate] }, {}])("fails closed on unavailable, incomplete or over-bound jobs (%#)", async jobResponse => {
     await expect(fixture({ jobResponse }).client.assertRequiredChecks()).rejects.toThrow(/job evidence/);
+  });
+
+  it("reads the jobs again when GitHub's count is ahead of its list", async () => {
+    const other = { ...gate, id: 11, name: "sidecar" }, full = { total_count: 2, jobs: [gate, other] };
+    const short = { total_count: 2, jobs: [gate] }, hundred = Array.from({ length: 100 }, (_, id) => ({ ...other, id }));
+    const lists = (...answers: unknown[]) => { const read = vi.fn(async () => answers.shift()); return { read, jobs: jobPages(read, "/jobs", 0) }; };
+    const late = lists(short, full);
+    await expect(late.jobs).resolves.toEqual(full.jobs);
+    expect(late.read).toHaveBeenCalledTimes(2);
+    // The count changed between two pages of one list.
+    await expect(lists({ total_count: 101, jobs: hundred }, { total_count: 102, jobs: [gate] }, full).jobs).resolves.toEqual(full.jobs);
+    const never = lists(short, short, short, full);
+    await expect(never.jobs).rejects.toThrow("incomplete");
+    expect(never.read).toHaveBeenCalledTimes(3);
   });
 
   it("does not authorize an old attempt when a rerun begins during job retrieval", async () => {

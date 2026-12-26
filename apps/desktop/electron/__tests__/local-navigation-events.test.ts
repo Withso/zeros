@@ -39,6 +39,20 @@ describe("Local navigation intent delivery", () => {
     });
   });
 
+  it("drops a link that isn't wanted any more once a window is there", async () => {
+    const events = await import("../ipc/events");
+    const wanted = vi.fn(() => true);
+    events.emitLocalNavigation("zeros://computer/one", wanted);
+    events.setMainWindow(windowStub() as unknown as BrowserWindow);
+    expect(events.takePendingLocalNavigation()).toBe("zeros://computer/one");
+    events.suspendLocalNavigation();
+    events.emitLocalNavigation("zeros://computer/two", wanted);
+    wanted.mockReturnValue(false);
+    expect(events.takePendingLocalNavigation()).toBeNull();
+    wanted.mockReturnValue(true);
+    expect(events.takePendingLocalNavigation()).toBeNull();
+  });
+
   it("keeps only the latest navigation while all windows are closed", async () => {
     const events = await import("../ipc/events");
     const old = windowStub();

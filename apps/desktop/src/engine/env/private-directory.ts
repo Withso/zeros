@@ -26,6 +26,8 @@ export function assertPrivateDirectory(directory: string): void {
   assertClosed(directory);
 }
 
+const REACHABLE = ".local-zeros-git";
+
 /** A socket's whole path may be this long on macOS. */
 const MAX_SOCKET_PATH = 103;
 
@@ -54,6 +56,17 @@ export function createRunDirectory(prefix: string, socket?: string): string {
     throw error;
   }
   return directory;
+}
+
+/** Like createRunDirectory, for what an agent's commands on a connected computer must reach: their sandbox hides every
+ * folder of Zeros in the home by its name (`hostSandboxDenied`), but not this one. Nothing secret may lie in it. */
+export function createReachableDirectory(prefix: string, socket: string): string {
+  const parent = path.join(realpathSync(homedir()), REACHABLE);
+  makeClosed(parent);
+  const directory = create(parent, prefix);
+  if (process.platform === "win32" || Buffer.byteLength(path.join(directory, socket)) <= MAX_SOCKET_PATH) return directory;
+  rmSync(directory, { recursive: true, force: true });
+  throw new Error("The path of this computer's home folder is too long for Zeros' sockets.");
 }
 
 let start: string | null = null;

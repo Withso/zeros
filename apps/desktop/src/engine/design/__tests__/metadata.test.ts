@@ -19,6 +19,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   resolveDesignDirectoryForEnter,
   discoverDesignDirectories,
+  previewDesignDirectoryForEnter,
 } from "../directory";
 import {
   commitDesignMetadata,
@@ -248,8 +249,13 @@ describe("portable Design metadata", () => {
     expect(() => ensureDesignMetadataLayout(root, directory)).toThrow(/Both/);
     rmSync(path.join(root, ".zeros/design/design_existing/metadata.json"));
     ensureDesignMetadataLayout(root, directory);
-    write("Other/design.toml", read(`${directory}/design.toml`));
-    await expect(discoverDesignDirectories(root)).rejects.toThrow(/same ID/);
+    write(`${directory} copy/design.toml`, read(`${directory}/design.toml`));
+    expect(await discoverDesignDirectories(root)).toEqual([directory, `${directory} copy`]);
+    readDesignDirectoryRegistry(root);
+    write(`${directory} copy 2/design.toml`, read(`${directory}/design.toml`));
+    // The listing from before the second copy is still remembered here.
+    await expect(previewDesignDirectoryForEnter({ path: root, repoRoot: root })).resolves.toBe(directory);
+    expect(readDesignDirectoryRegistry(root)!.directories).toEqual({ design_existing: { path: directory } });
   });
 
   it("ignores private .zeros without hiding designs or staging anything", () => {

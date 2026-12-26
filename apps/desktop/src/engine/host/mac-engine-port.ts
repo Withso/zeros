@@ -3,7 +3,7 @@ import type { RemoteWorkspaceBinding } from "@zeros/protocol/remote-host";
 import { z } from "zod";
 import { NATIVE_MODE_BY_POSTURE, PERMISSION_MODE_ORDER, POSTURE_BY_NATIVE } from "../../../shared/chat-permission-modes";
 import { openZerosDb } from "../db";
-import { getChat, resolveWorkspaceIdForFolder, upsertChatIfOwnedOrAbsent, type ChatRow } from "../db/chats";
+import { getChat, renameChat, resolveWorkspaceIdForFolder, upsertChatIfOwnedOrAbsent, type ChatRow } from "../db/chats";
 import type { LocalEnginePorts } from "../local-orchestration/engine-ports";
 import { resolveChildSettings } from "../local-orchestration/spawn-settings";
 import type { HostAgentEvent, HostChatClaim, HostEnginePort } from "./adapter";
@@ -172,6 +172,13 @@ export class MacEnginePort extends MacWorkspaces implements HostEnginePort {
     }
     const chat = (await this.listChats(native)).find(row => row.chatId === input.chatId);
     return chat ? { status: "saved", chat } : { status: "unbound" };
+  }
+
+  renameChat(native: string, chatId: string, title: string) {
+    const chat = this.resolve(native, chatId);
+    if (!chat || !renameChat(chat.id, chat.folder, title)) return false;
+    this.options.ports.chatsChanged([chat.id]);
+    return true;
   }
 
   private environment(chat: ChatRow, model: string | null) {

@@ -243,6 +243,7 @@ async function storedMethodSummary(
 export async function getGithubAuthSnapshot(
   refreshAppInstallations = false,
   expectedAccount?: unknown,
+  recheckAccount = false,
 ): Promise<GithubAuthSnapshot> {
   assertAccount(expectedAccount);
   const selectedMethod = await githubCredentialStore.getSelectedMethod();
@@ -257,7 +258,7 @@ export async function getGithubAuthSnapshot(
     })),
     storedMethodSummary("github-app", refreshAppInstallations),
     storedMethodSummary("pat"),
-    githubAccountConnectionSummary().catch(() => undefined),
+    githubAccountConnectionSummary({ recheck: recheckAccount }).catch(() => undefined),
   ]);
 
   const cliSummary: GithubCredentialSummary =
@@ -329,7 +330,7 @@ export async function getGithubAuthSnapshot(
 }
 
 export const ghAuthSnapshot: CommandHandler = (args) =>
-  getGithubAuthSnapshot(args.refreshApp === true, args.userId);
+  getGithubAuthSnapshot(args.refreshApp === true, args.userId, args.recheckAccount === true);
 
 /** Switch to an already-configured method. Validation happens before commit. */
 export const ghMethodSelect: CommandHandler = async (args) => {

@@ -168,8 +168,53 @@ export function receiveDesignAgentDraft(
   useDesignAgentDraftStore.setState({
     byWorkspace: bound({ ...byWorkspace, [workspaceId]: nextDrafts }),
   });
+  if (draft.phase === "saved" && !existing?.savedAt && /\.html$/i.test(draft.file))
+    noteDesignAgentChange(workspaceId, `${draft.directory}/${draft.file}`);
+  if (draft.chatId) noteDesignAgentChat(workspaceId, draft.chatId);
   scheduleSweep();
 }
+
+const MAX_CHANGED_FRAMES = 256;
+const MAX_CHATS = 8;
+
+/** Frames an agent saved and nobody has looked at since, by workspace and by
+ * path. In memory only, like the drafts. */
+export const useDesignAgentChangeStore = create<{ byWorkspace: Readonly<Record<string, readonly string[]>> }>(() => ({ byWorkspace: {} }));
+
+/** The chats that draw here: they wrote a Design file, or were asked on the
+ * canvas. A question of any other chat is not this tab's to show. */
+export const useDesignAgentChatStore = create<{ byWorkspace: Readonly<Record<string, readonly string[]>> }>(() => ({ byWorkspace: {} }));
+
+/** The list with this one last, in as many workspaces as have drafts. */
+function noteLast(lists: Readonly<Record<string, readonly string[]>>, workspaceId: string, value: string, limit: number) {
+  const { [workspaceId]: values = [], ...others } = lists;
+  return {
+    ...Object.fromEntries(Object.entries(others).slice(1 - MAX_DRAFT_WORKSPACES)),
+    [workspaceId]: [...values.filter((other) => other !== value), value].slice(-limit),
+  };
+}
+
+function noteDesignAgentChange(workspaceId: string, path: string): void {
+  useDesignAgentChangeStore.setState(({ byWorkspace }) => ({ byWorkspace: noteLast(byWorkspace, workspaceId, path, MAX_CHANGED_FRAMES) }));
+}
+
+export function noteDesignAgentChat(workspaceId: string, chatId: string): void {
+  if (useDesignAgentChatStore.getState().byWorkspace[workspaceId]?.includes(chatId)) return;
+  useDesignAgentChatStore.setState(({ byWorkspace }) => ({ byWorkspace: noteLast(byWorkspace, workspaceId, chatId, MAX_CHATS) }));
+}
+
+export function forgetDesignAgentChange(workspaceId: string, path: string): void {
+  const { byWorkspace } = useDesignAgentChangeStore.getState();
+  if (byWorkspace[workspaceId]?.includes(path))
+    useDesignAgentChangeStore.setState({ byWorkspace: { ...byWorkspace, [workspaceId]: byWorkspace[workspaceId].filter((other) => other !== path) } });
+}
+
+export function forgetDesignAgentChanges(workspaceId: string): void {
+  useDesignAgentChangeStore.setState(({ byWorkspace }) => ({ byWorkspace: { ...byWorkspace, [workspaceId]: [] } }));
+}
+
+export const useDesignAgentChanged = (workspaceId: string, path: string): boolean =>
+  useDesignAgentChangeStore((state) => state.byWorkspace[workspaceId]?.includes(path) === true);
 
 /** The canvas painted the saved generation (or gave up waiting for it). */
 export function retireDesignAgentDraft(workspaceId: string, draftId: string): void {
@@ -332,4 +377,6 @@ export function resetDesignAgentDraftsForTests(): void {
   sweepTimer = null;
   useDesignAgentDraftStore.setState({ byWorkspace: {} });
   useDesignAgentFollowStore.setState({ following: {} });
+  useDesignAgentChangeStore.setState({ byWorkspace: {} });
+  useDesignAgentChatStore.setState({ byWorkspace: {} });
 }

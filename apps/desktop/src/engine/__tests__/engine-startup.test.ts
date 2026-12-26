@@ -1,3 +1,4 @@
+import { HandoverLine } from "../local-orchestration/handover-line";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -62,7 +63,7 @@ function fixture() {
     activityHeartbeat: { start: vi.fn(), stop: vi.fn() },
     startGateway: vi.fn(), writePortFile: vi.fn(), gatewayReloadChain: Promise.resolve(),
     scopedMcpGateways: { stop: vi.fn() }, mcpCallback: { stop: vi.fn() },
-    mcpHost: { close: vi.fn() }, vaultConfirmation: { close: vi.fn() },
+    handoverLine: new HandoverLine(() => {}), mcpHost: { close: vi.fn() }, vaultConfirmation: { close: vi.fn() },
     launchedMcp: { stop: vi.fn() }, mcpServerRoutes: { stop: vi.fn() }, organizationMcp: { reset: vi.fn() },
     mcpProbes: new Map<string, AbortController>(),
     pendingPermissionRequests: new Map(),
@@ -98,7 +99,7 @@ describe("engine startup readiness", () => {
   it("leaves the Mac host unloaded until the attached desktop explicitly asks, and ignores a detached window", () => {
     const engine = fixture(), remote = vi.fn(), write = vi.fn(), ports = {};
     Object.assign(engine, { independent: true, running: true, localOrchestration: { ports },
-      mcpHost: { reset: vi.fn(), accept: () => false }, vaultConfirmation: { accept: () => false, close: vi.fn() } });
+      handoverLine: new HandoverLine(() => {}), mcpHost: { reset: vi.fn(), accept: () => false }, vaultConfirmation: { accept: () => false, close: vi.fn() } });
     engine.local.replaceDesktopAuthority = vi.fn();
     const controller = engine.desktopEndpoint(remote).attach(write, {});
     controller.accept(JSON.stringify({ type: "host.githubToken", token: null }));
@@ -116,7 +117,7 @@ describe("engine startup readiness", () => {
 
   it("drops Git secrets on detach while keeping the actor selected against ambient helpers", async () => {
     const engine = fixture();
-    Object.assign(engine, { independent: true, running: true, mcpHost: { reset: vi.fn() } });
+    Object.assign(engine, { independent: true, running: true, handoverLine: new HandoverLine(() => {}), mcpHost: { reset: vi.fn() } });
     engine.local.replaceDesktopAuthority = vi.fn();
     const controller = engine.desktopEndpoint().attach(vi.fn(), {});
     try {
@@ -143,7 +144,7 @@ describe("engine startup readiness", () => {
     const writes: string[] = [];
     Object.assign(engine, {
       independent: true, running: true, vaultTransactionCount: 0, vaultRevision: 0,
-      mcpHost: { reset: vi.fn(), accept: () => false },
+      handoverLine: new HandoverLine(() => {}), mcpHost: { reset: vi.fn(), accept: () => false },
       vaultConfirmation: new McpVaultConfirmation(line => engine.writeHostControl(line)),
     });
     engine.local.replaceDesktopAuthority = vi.fn();
@@ -169,7 +170,7 @@ describe("engine startup readiness", () => {
     const attach = () => engine.desktopEndpoint().attach((line: string) => writes.push(line), {});
     Object.assign(engine, {
       independent: true, running: true, vaultTransactionCount: 0, vaultRevision: 0,
-      mcpHost: { reset: vi.fn(), accept: () => false }, markMcpVaultSeeded: vi.fn(),
+      handoverLine: new HandoverLine(() => {}), mcpHost: { reset: vi.fn(), accept: () => false }, markMcpVaultSeeded: vi.fn(),
       vaultConfirmation: new McpVaultConfirmation(line => engine.writeHostControl(line)),
     });
     engine.local.replaceDesktopAuthority = vi.fn();

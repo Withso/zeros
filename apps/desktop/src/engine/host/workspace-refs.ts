@@ -24,6 +24,12 @@ export class HostWorkspaceRefs {
     })();
   }
 
+  /** The workspace that a name was written down for last. */
+  owner({ repositoryId }: Pick<Owner, "repositoryId">, kind: RefKind, name: string): string | undefined {
+    const row = this.db.prepare("SELECT workspace_id FROM host_workspace_refs WHERE repository_id=? AND kind=? AND name=?").get(repositoryId, kind, name) as { workspace_id: string } | undefined;
+    return row?.workspace_id;
+  }
+
   owns(owner: Owner, kind: RefKind, name: string) {
     return !!this.db.prepare("SELECT 1 FROM host_workspace_refs WHERE repository_id=? AND kind=? AND name=? AND workspace_id=?")
       .get(owner.repositoryId, kind, name, owner.workspaceId);

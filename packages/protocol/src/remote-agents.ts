@@ -61,16 +61,24 @@ export const REMOTE_RELAY_RECOVERY_RENEW_MS = 30 * 24 * 60 * 60_000;
  * `operation-catalog`: the session may read which operations the host supports (remote-operation-catalog.ts).
  * `publish-requests`: a permission request may carry the pull request it is about (`RemotePublishRequestSchema` in
  * remote-github.ts), and Allow then carries what the device signed for it.
+ * `questions`: a question may carry its choices, and several may be asked at once (remote-questions.ts).
+ * `agent-modes`: an agent's row names every mode this person may choose, and the one their next chat with it starts in.
+ * Every other session knows only the ones that ask.
+ * `permission-options`: a permission request may carry the choices it takes, and an answer then names one of them.
+ * `chat-rewinds`: pages of a chat come without what somebody took back, and say so (remote-rewinds.ts).
+ *
+ * One announcement names at most eight. A session may send a second one before it resumes; a host from before
+ * `questions` refuses that one alone, so what such a host needs stands in the first.
  */
-export const RemoteSessionCapabilitySchema = z.enum(['agent-sessions', 'relay-recovery', 'transcript-binding', 'repository-preparation', 'grant-updates', 'authority', 'operation-catalog', 'publish-requests']);
+export const RemoteSessionCapabilitySchema = z.enum(['agent-sessions', 'relay-recovery', 'transcript-binding', 'repository-preparation', 'grant-updates', 'authority', 'operation-catalog', 'publish-requests', 'questions', 'agent-modes', 'permission-options', 'chat-rewinds']);
 export type RemoteSessionCapability = z.infer<typeof RemoteSessionCapabilitySchema>;
 /** Names a later controller may announce: a host ignores any it doesn't implement. */
 const capabilityName = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);
-export const RemoteSessionCapabilitiesParamsSchema = z.object({ announce: z.array(capabilityName).min(1).max(8) }).strict();
-export const RemoteSessionCapabilitiesResultSchema = z.object({ accepted: z.array(RemoteSessionCapabilitySchema).max(8) }).strict();
+export const REMOTE_SESSION_CAPABILITIES_AT_ONCE = 8;
+export const REMOTE_SESSION_CAPABILITY_ROUNDS = 2;
+export const RemoteSessionCapabilitiesParamsSchema = z.object({ announce: z.array(capabilityName).min(1).max(REMOTE_SESSION_CAPABILITIES_AT_ONCE) }).strict();
+export const RemoteSessionCapabilitiesResultSchema = z.object({ accepted: z.array(RemoteSessionCapabilitySchema).max(REMOTE_SESSION_CAPABILITIES_AT_ONCE) }).strict();
 export type RemoteSessionCapabilitiesResult = z.infer<typeof RemoteSessionCapabilitiesResultSchema>;
-/** How long a controller waits for the answer before it carries on with nothing accepted. */
-export const REMOTE_SESSION_CAPABILITIES_WAIT_MS = 2_000;
 
 /** What a host accepts: each name both announced and implemented, once, in the host's order. */
 export function acceptedSessionCapabilities(announced: readonly string[], implemented: readonly RemoteSessionCapability[]): RemoteSessionCapability[] {
@@ -238,8 +246,16 @@ export const RemoteAgentSignInStateSchema = z.discriminatedUnion('state', [
 ]);
 export type RemoteAgentSignInState = z.infer<typeof RemoteAgentSignInStateSchema>;
 
-/** A model a provider lists, by the id its own list names it. */
-export const RemoteAgentModelSchema = z.object({ id: nativeId, name: label, efforts: z.array(nativeId).max(16).optional() }).strict();
+/** How fast a model answers: `off` is as usual. Faster costs more on the login it runs with. */
+export const RemoteAgentSpeedSchema = z.enum(['off', 'fast', 'ultrafast']);
+export type RemoteAgentSpeed = z.infer<typeof RemoteAgentSpeedSchema>;
+/** How hard a model thinks, by the provider's own name for it. */
+export const RemoteAgentEffortSchema = nativeId;
+/** A model a provider lists, by the id its own list names it, with what a chat may choose for it. `speeds`: only when asked for. */
+export const RemoteAgentModelSchema = z.object({
+  id: nativeId, name: label, efforts: z.array(RemoteAgentEffortSchema).max(16).optional(),
+  speeds: z.array(RemoteAgentSpeedSchema.exclude(['off'])).min(1).max(2).optional(),
+}).strict();
 export type RemoteAgentModel = z.infer<typeof RemoteAgentModelSchema>;
 
 /**
@@ -248,6 +264,9 @@ export type RemoteAgentModel = z.infer<typeof RemoteAgentModelSchema>;
  * account; `runtime` is what a session would run, which can be a packaged
  * runtime with the same account's login.
  */
+/** Why the program of an agent couldn't be installed. `not-started`: it doesn't run there, or could no longer read the sign-in. */
+export const RemoteAgentInstallFailureSchema = z.enum(['no-space', 'download-failed', 'not-started', 'failed']);
+
 export const RemoteAgentRowSchema = z.object({
   provider: RemoteAgentProviderSchema,
   installed: z.object({ version: semver.nullable(), supported: z.boolean() }).strict().nullable(),
@@ -263,6 +282,13 @@ export const RemoteAgentRowSchema = z.object({
     .max(128).refine(models => distinct(models.map(model => model.id)), 'Each model once').optional(),
   permissionModes: z.array(z.object({ id: RemoteAgentModeIdSchema, name: label }).strict())
     .max(16).refine(modes => distinct(modes.map(mode => mode.id)), 'Each mode once').optional(),
+  /** The one a new chat of this person starts in, when that isn't the first. Only to a session that announced `agent-modes`. */
+  startModeId: RemoteAgentModeIdSchema.optional(),
+  /**
+   * No program is there that can run, and Zeros brings its own as soon as a message needs it: the message waits for it. `failed`: how
+   * the last try ended. After `cancelled` it takes another message, or a press. Only when asked for (`coming`).
+   */
+  coming: z.strictObject({ failed: z.enum([...RemoteAgentInstallFailureSchema.options, 'cancelled']).optional() }).optional(),
   /** The last sign-in to this provider from any controller since the host started. */
   lastSignIn: z.object({ outcome: RemoteAgentSignInOutcomeSchema, at: time }).strict().optional(),
 }).strict().refine(row => row.actsWithoutAsking === undefined || row.provider === 'cursor', 'Only Cursor acts without asking');
@@ -275,11 +301,17 @@ export type RemoteAgentRow = z.infer<typeof RemoteAgentRowSchema>;
  */
 export const RemoteAgentSetModeResultSchema = z.object({ modeId: RemoteAgentModeIdSchema, appliesTo: z.literal('next-turn') }).strict();
 export const RemoteAgentSetModelResultSchema = z.object({ modelId: nativeId.nullable(), appliesTo: z.literal('next-turn') }).strict();
-/** A chat's saved mode and model. Null: the host's default, the first permission mode or the provider's own model. */
-export const RemoteAgentChoiceSchema = z.strictObject({ modeId: RemoteAgentModeIdSchema.nullable(), modelId: nativeId.nullable() });
+/**
+ * A chat's saved mode and model. Null: the host's default, the first permission mode or the provider's own model.
+ * `effort` and `speed`, only when asked for and chosen: without them the model runs as its provider starts it.
+ */
+export const RemoteAgentChoiceSchema = z.strictObject({
+  modeId: RemoteAgentModeIdSchema.nullable(), modelId: nativeId.nullable(),
+  effort: RemoteAgentEffortSchema.optional(), speed: RemoteAgentSpeedSchema.optional(),
+});
 
-/** `refresh` asks the host to check again rather than answer from its cache; `models` adds model lists. */
-export const RemoteAgentsListParamsSchema = z.object({ refresh: z.boolean().optional(), models: z.boolean().optional() }).strict();
+/** `refresh` asks the host to check again rather than answer from its cache; `models` adds model lists, `speeds` how fast each can answer, `coming` which programs Zeros still brings. */
+export const RemoteAgentsListParamsSchema = z.object({ refresh: z.boolean().optional(), models: z.boolean().optional(), speeds: z.literal(true).optional(), coming: z.literal(true).optional() }).strict();
 export const RemoteAgentsListResultSchema = z.object({
   agents: z.array(RemoteAgentRowSchema).max(REMOTE_AGENT_PROVIDERS.length).refine(rows => distinct(rows.map(row => row.provider)), 'Each provider once'),
   checkedAt: time,

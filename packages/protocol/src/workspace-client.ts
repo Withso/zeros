@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { WorkspaceHistoryStateSchema, WorkspaceMessageRowSchema, transcriptFits } from "./workspace-transcript";
-import { RemoteAgentRowSchema, RemoteTranscriptTextSchema, REMOTE_AGENT_PROVIDERS } from "./remote-agents";
+import { RemoteAgentRowSchema, RemoteTranscriptTextSchema, REMOTE_AGENT_PROVIDERS, type RemoteAgentSpeed } from "./remote-agents";
 import { RemoteOperationNameSchema, UnsupportedOperationSchema, type UnsupportedOperation } from "./remote-operation-catalog";
 import {
   RemoteOperationOutcomeSchema, RemoteOperationReceiptSchema, RemotePrincipalSchema, RemoteWorkspaceBindingSchema,
@@ -221,7 +221,10 @@ export interface WorkspaceClientTransport {
 }
 
 type RemoteScope = Extract<WorkspaceScope, { placement: "remote" }>;
-type QueuedPrompt = Readonly<z.infer<typeof prompt>>;
+/** A file that lies with the workspace already. The message only names it. */
+export interface PromptFile { attachmentId: string; name: string; mimeType: string; size: number }
+/** With a file it can be without words. */
+type QueuedPrompt = Readonly<z.infer<typeof prompt>> & { readonly files?: readonly PromptFile[] };
 
 /** Only the originating device keeps drafts. Mark a prompt uncertain durably
  * before handing its immutable id and text to a transport. */
@@ -237,7 +240,9 @@ export interface RemotePromptQueue {
 export type PromptHold = "pairing-changed" | "workspace-changed";
 /** `waiting`: the host has it in its own queue. The device keeps its copy until the turn starts or the host drops it. */
 export type DevicePrompt = QueuedPrompt & {
-  modeId?: string | null; modelId?: string | null; state: "unsent" | "uncertain" | "waiting"; held?: PromptHold;
+  modeId?: string | null; modelId?: string | null; effort?: string | null; speed?: RemoteAgentSpeed; state: "unsent" | "uncertain" | "waiting"; held?: PromptHold;
+  /** The waiting one whose place this took on its computer. */
+  replaces?: string;
 };
 
 /**

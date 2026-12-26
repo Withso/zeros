@@ -223,6 +223,24 @@ describe("Reset", () => {
     expect(designResetStyles([drawn], context, ["width"])).toEqual([{ nodeId: "drawn", styles: { width: null } }]);
   });
 
+  it("names a shorthand that says more than the value, and never takes it away", () => {
+    const styled = layer("styled", {
+      border: { origin: "inline", scope: "inline", value: "2px solid teal" },
+      background: { origin: "inline", scope: "inline", value: "url(a.png) red", replaced: { ...btn, value: "navy" } },
+      font: { origin: "inline", scope: "inline", value: "700 20px Inter" },
+      flex: { origin: "inline", scope: "inline", value: "1 1 0" },
+    });
+    const parts = { "border-top-color": "border", "border-color": "border", "background-color": "background", "font-size": "font", "flex-grow": "flex" };
+    const origins = designFieldOrigins([styled], context, null);
+    for (const [part, declared] of Object.entries(parts)) {
+      expect(origins.written(part)?.authored, part).toBe(styled.authoredStyles![declared]);
+      expect(designResetStyles([styled], context, [part]), part).toEqual([]);
+      expect(origins.origin(part)?.card, part).not.toHaveProperty("reset");
+      expect(origins.origin(part)?.card, part).not.toHaveProperty("clear");
+    }
+    expect(designResetStyles([styled], context, ["border"])).toEqual([{ nodeId: "styled", styles: { border: null } }]);
+  });
+
   it("has nothing to reset where no layer changed the value", () => {
     expect(designResetStyles([layer("plain", { color: { ...btn, value: "navy" } })], context, ["color"])).toEqual([]);
   });

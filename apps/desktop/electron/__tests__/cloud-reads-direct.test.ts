@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DIRECT_GITHUB_CAPABILITY, DIRECT_GITHUB_PR_OPERATION, type DirectGithubPrReadParams } from "@zeros/protocol/cloud-v2-reads";
 import { DIRECT_READ_REFUSED_CODE, READ_BRIDGE_PATH, READ_BRIDGE_PROTOCOL, READ_LIMITS } from "@zeros/protocol/cloud-v2-reads";
+import { WebSocketServer, type WebSocket } from "ws";
+import type { AddressInfo } from "node:net";
 import { DirectReads, type ReadSocket } from "../cloud-reads/direct";
+import { dialReadSocket } from "../cloud-reads/socket";
 
 const W = "22222222-2222-4222-8222-222222222222", W2 = "33333333-3333-4333-8333-333333333333";
 const PORT_AUTH = "port-auth-secret-0123456789", GRANT = "grant.secret.value", INSTANCE = "instance-1";
@@ -23,6 +26,7 @@ class FakeSocket implements ReadSocket {
   terminated = false;
   pings = 0;
   answers = true;
+  bytes = 0;
   private listeners = new Map<string, Array<(...args: unknown[]) => void>>();
   constructor(readonly url: string, readonly protocol: string, readonly headers: Record<string, string>) {}
   on(event: string, listener: (...args: any[]) => void) { this.listeners.set(event, [...this.listeners.get(event) ?? [], listener]); return this; }
@@ -37,6 +41,7 @@ class FakeSocket implements ReadSocket {
   close(code?: number) { this.closed.push(code ?? 1000); this.readyState = 3; }
   terminate() { this.terminated = true; this.readyState = 3; }
   ping() { this.pings++; if (this.answers) queueMicrotask(() => this.emit("pong")); }
+  received() { return this.bytes; }
   requests() { return this.sent.map(raw => JSON.parse(raw)).filter(frame => frame.type === "WORKSPACE_REQUEST"); }
   renewals() { return this.sent.map(raw => JSON.parse(raw)).filter(frame => frame.t === "renew"); }
 }
@@ -207,6 +212,46 @@ describe("requests", () => {
     await vi.advanceTimersByTimeAsync(3_000);
     await expect(pending).resolves.toEqual({ relay: "closed" });
     expect(socket.terminated).toBe(true);
+  });
+
+  it("a large reply on a slow line keeps the socket while its bytes arrive, and a line that stops is still ended", async () => {
+    const f = fixture();
+    const socket = await opened(f);
+    // The pong is queued behind the reply, so it can't arrive before it.
+    socket.answers = false;
+    const large = f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame: read("large"), keep: true });
+    await vi.advanceTimersByTimeAsync(5_000);
+    for (let second = 0; second < 20; second++) { socket.bytes += 100_000; await vi.advanceTimersByTimeAsync(1_000); }
+    expect(socket.terminated).toBe(false);
+    expect(socket.pings).toBe(1);
+    socket.message({ type: "WORKSPACE_RESPONSE", requestId: "large", result: {} });
+    socket.emit("pong");
+    await expect(large).resolves.toMatchObject({ frame: { requestId: "large" } });
+    const lost = f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame: read("lost"), keep: true });
+    await vi.advanceTimersByTimeAsync(5_000);
+    socket.bytes += 1;
+    await vi.advanceTimersByTimeAsync(6_000);
+    await expect(lost).resolves.toEqual({ relay: "closed" });
+    expect(socket.terminated).toBe(true);
+  });
+
+  it("a dialled socket counts the bytes of a message that has not finished", async () => {
+    vi.useRealTimers();
+    const server = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+    try {
+      await new Promise(resolve => server.once("listening", resolve));
+      const peer = new Promise<WebSocket>(resolve => server.once("connection", resolve));
+      const socket = dialReadSocket(`ws://127.0.0.1:${(server.address() as AddressInfo).port}`, "read", {}, 1_000_000);
+      let messages = 0;
+      socket.on("message", () => { messages++; });
+      const worker = await peer;
+      worker.send("x".repeat(50_000), { fin: false });
+      await vi.waitFor(() => expect(socket.received!()).toBeGreaterThanOrEqual(50_000));
+      expect(messages).toBe(0);
+      worker.send("", { fin: true });
+      await vi.waitFor(() => expect(messages).toBe(1));
+      socket.terminate();
+    } finally { server.close(); }
   });
 
   it("a slow read on a healthy socket is pinged once per stall interval, not once per round trip", async () => {
@@ -658,8 +703,8 @@ it("uses a separate Design socket and pins the workspace and allowed operations"
 it("passes a held Design dial only on the Design tab's explicit Retry, never for reads", async () => {
   const f = fixture({ design: true, capabilities: ["direct-design-v1"] });
   f.grant.mockRejectedValueOnce(refusal(503)).mockRejectedValueOnce(refusal(409, "cloud_workspace_not_running"));
-  await expect(f.reads.dial({ workspaceId: W, revision: "1" })).resolves.toEqual({ open: false });
-  await expect(f.reads.dial({ workspaceId: W, revision: "1" })).resolves.toEqual({ open: false });
+  await expect(f.reads.dial({ workspaceId: W, revision: "1" })).resolves.toEqual({ open: false, again: 500 });
+  await expect(f.reads.dial({ workspaceId: W, revision: "1" })).resolves.toEqual({ open: false, again: 500 });
   expect(f.grant).toHaveBeenCalledTimes(1);
   await expect(f.reads.dial({ workspaceId: W, revision: "1", retry: true })).resolves.toEqual({ open: false });
   await expect(f.reads.dial({ workspaceId: W, revision: "1" })).resolves.toEqual({ open: false });
@@ -673,6 +718,67 @@ it("passes a held Design dial only on the Design tab's explicit Retry, never for
   await expect(reads.reads.dial({ workspaceId: W, revision: "1", retry: true })).resolves.toEqual({ open: false });
   expect(reads.grant).toHaveBeenCalledTimes(1);
   reads.reads.dispose();
+});
+
+describe("a Design socket whose line broke", () => {
+  const design = () => { const f = fixture({ design: true, capabilities: ["direct-design-v1"] }); return { ...f, dial: () => f.reads.dial({ workspaceId: W, revision: "1" }) as Promise<{ open: boolean; again?: number }> }; };
+
+  it("is dialled again soon and says when, while a read goes over the relay for a minute", async () => {
+    const f = design(), minted = f.grant.getMockImplementation()!;
+    (await opened(f)).drop();
+    expect(await f.dial()).toEqual({ open: false, again: 500 });
+    f.grant.mockRejectedValue(new TypeError("fetch failed"));
+    const waits: unknown[] = [];
+    for (let away = 0; away < 6; away++) { await vi.advanceTimersByTimeAsync(4_000); waits.push((await f.dial()).again); }
+    expect(waits).toEqual([1_000, 2_000, 4_000, 4_000, 4_000, 4_000]);
+    f.grant.mockImplementation(minted);
+    await vi.advanceTimersByTimeAsync(4_000);
+    await opened(f);
+    f.reads.dispose();
+    const reads = fixture();
+    (await opened(reads)).drop();
+    expect(await reads.reads.dial({ workspaceId: W, revision: "1" })).toEqual({ open: false });
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(await reads.reads.dial({ workspaceId: W, revision: "1" })).toEqual({ open: false });
+    reads.reads.dispose();
+  });
+
+  it("never asks for more grants than a device gets in a minute, also when the VM breaks each socket off", async () => {
+    const f = design();
+    for (let at = 0; at < 600; at++) {
+      if ((await f.dial()).open) f.sockets.at(-1)!.drop();
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    expect(f.grant.mock.calls.length).toBeGreaterThan(6);
+    expect(f.grant.mock.calls.length).toBeLessThan(12);
+    f.reads.dispose();
+  });
+
+  it("starts anew with the shortest wait once the VM has answered", async () => {
+    const f = design();
+    for (const again of [500, 1_000, 2_000]) {
+      (await opened(f)).drop();
+      expect((await f.dial()).again).toBe(again);
+      await vi.advanceTimersByTimeAsync(again);
+    }
+    const socket = await opened(f), params = { workspaceId: W, repository: "user/repo", directory: "Design", directoryId: "design_main", frameId: "home" };
+    const asked = f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame: { type: "WORKSPACE_REQUEST", id: W2, op: "design.source.read", params }, keep: true });
+    socket.message({ type: "WORKSPACE_RESPONSE", requestId: W2, result: {} });
+    await asked;
+    socket.drop();
+    expect((await f.dial()).again).toBe(500);
+    f.reads.dispose();
+  });
+
+  it.each([[401, "session_revoked"], [404, "not_found"], [409, "worker_update_required"], [429, "rate_limited"]])("waits as before after a %i %s, and says nothing of another try", async (status, code) => {
+    const f = design();
+    f.grant.mockRejectedValue(refusal(status, code));
+    expect(await f.dial()).toEqual({ open: false });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await f.dial()).toEqual({ open: false });
+    expect(f.grant).toHaveBeenCalledTimes(1);
+    f.reads.dispose();
+  });
 });
 
 it("requires the Design capability and never renews an idle Design socket", async () => {

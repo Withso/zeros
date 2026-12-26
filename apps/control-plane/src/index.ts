@@ -16,9 +16,11 @@ import { GITHUB_OAUTH_CLEANUP_EVENT_MS, startGithubOauthCleanup } from "./github
 import { startRemovedMcpPurge } from "./mcp/store.js";
 import { createApp } from "./app.js";
 import { cloudAgentCredentialKeys } from "./agent-credentials/agent-credentials.js";
+import { startUnlinkedCredentialCleanup } from "./agent-credentials/unlinked.js";
 import { cloudGithubCredentialRetirement } from "./cloud/github-connections.js";
 import { PostgresSecurityEventBroker, SecurityEventPublisher } from "./security-events.js";
 import { directorySigner } from "./remote-hosts/directory-signer.js";
+import { ADDING_CHANNEL, RemoteMachineAdding } from "./remote-hosts/adding.js";
 import { RemoteMachineSignals } from "./remote-hosts/machine-signals.js";
 import { remoteGithub } from "./remote-hosts/github-access.js";
 import { previewGithub } from "./remote-hosts/preview-github.js";
@@ -29,6 +31,7 @@ import { startSessionVerdicts } from "./session-verdicts.js";
 import { RailwayWorkOSProvider } from "./workos-provider.js";
 import { startWorkOSSyncRuntime } from "./workos-sync-runtime.js";
 import { configureControlPlaneTracing, createOtlpTraceExporter, shutdownControlPlaneTracing } from "./tracing.js";
+import { switchesLine } from "./switches.js";
 
 const config = loadConfig();
 const processRole = config.processRole ?? "combined";
@@ -106,7 +109,8 @@ if (workosSync) {
 const runtimeReady = !config.databaseMaintenanceMode && migrationResult.status.state === "current";
 const cloudV2Lifecycle = processRole === "worker" || processRole === "combined";
 const stopRemovedMcpPurge = runtimeReady && workerPool ? startRemovedMcpPurge(workerPool) : () => {};
-const stopRemovedPurge = runtimeReady && workerPool ? startRemovedPurge(workerPool) : async () => {};
+const stopRemovedPurge = runtimeReady && workerPool ? startRemovedPurge(workerPool, !!config.cloudV2?.agentHandovers && !!config.remoteMachines) : async () => {};
+const stopUnlinkedCredentials = runtimeReady && workerPool ? startUnlinkedCredentialCleanup(workerPool) : async () => {};
 // Cloud Computer builds hold an advisory lock for their whole run. Their own
 // two connections, one build and one cleanup, keep those locks out of the
 // worker pool's query slots.
@@ -123,7 +127,7 @@ const cloudV2 = runtimeReady ? createCloudV2(config, cloudPool, {
 const stopCloudV2Lifecycle = cloudV2?.lifecycle?.start() ?? (async () => {});
 const stopLocalCommands = cloudV2?.startLocalCommands(workerWakes) ?? (async () => {});
 const stopAuthority = cloudV2?.startAuthority() ?? (async () => {});
-const remoteMachineSignals = runtimeReady && servesHttpApi && config.remoteMachines ? new RemoteMachineSignals(listenerPool) : null;
+const remoteMachineSignals = runtimeReady && servesHttpApi && config.remoteMachines ? new RemoteMachineSignals(listenerPool, [ADDING_CHANNEL]) : null;
 // Without it a host still hears of a change when its question ends, within 25 seconds.
 void remoteMachineSignals?.start().catch(() => console.error("[remote-machines] notifications_unavailable"));
 const githubAccess = !remoteMachineSignals || !githubCredentialKeys ? null
@@ -133,6 +137,8 @@ const stopRevocations = githubAccess?.revocations.start();
 const app = createApp(config, pool, emailConfig, {
   ...(githubAccess ? { remoteGithub: githubAccess } : {}),
   ...(remoteMachineSignals ? { remoteMachines: new RemoteMachines(pool, directorySigner(config.remoteMachines!.secrets), remoteMachineSignals) } : {}),
+  ...(remoteMachineSignals ? { remoteAdding: new RemoteMachineAdding(pool, remoteMachineSignals) } : {}),
+  ...(cloudV2?.handoverDelivery ? { agentHandovers: cloudV2.handoverDelivery } : {}),
   ...(cloudV2 && servesHttpApi ? { cloudV2: { routes: cloudV2.routes, proxy: cloudV2.proxy, workers: cloudV2.workers }, cloudApi: cloudV2.api } : {}),
   securityEventBroker,
   ...(signInVerdicts ? { signInVerdicts: signInVerdicts.verdicts } : {}),
@@ -158,6 +164,7 @@ const server = serve({ fetch: app.fetch, port: config.port, ...(config.host ? { 
     }, console, workerWakes, workerWakes ? { pool: cloudPool } : undefined);
   }
   console.log(`[control-plane] listening on :${info.port}`);
+  console.log(switchesLine(process.env));
 });
 server.on("upgrade", (request, socket, head) => {
   if (!servesApi || shuttingDown || !runtimeReady) { socket.destroy(); return; }
@@ -197,9 +204,10 @@ function stop(deadline: ReturnType<typeof setTimeout>): void {
     cloudV2?.stopLiveRecovery() ?? Promise.resolve(),
     cloudV2?.api.credentials.close() ?? Promise.resolve(),
     cloudV2?.localCommandSignals.close() ?? Promise.resolve(),
+    cloudV2?.stopHandoverSignals() ?? Promise.resolve(),
     cloudV2?.teamSharing.signals.close() ?? Promise.resolve(),
     remoteMachineSignals?.stop() ?? Promise.resolve(),
-    stopRevocations?.() ?? Promise.resolve(), stopRemovedPurge(),
+    stopRevocations?.() ?? Promise.resolve(), stopRemovedPurge(), stopUnlinkedCredentials(),
     stopLocalCommands(),
     stopAuthority(),
     stopCloudV2Lifecycle(), stopWorkerNotifications(), cloudV2?.loginChanges?.stop() ?? Promise.resolve(),

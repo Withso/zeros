@@ -1,9 +1,9 @@
 import * as React from "react";
 import * as ContextMenuPrimitive from "@radix-ui/react-menu";
 import { Slot } from "@radix-ui/react-slot";
-import { ChevronRight } from "lucide-react";
 
 import { cn } from "@/renderer/shared/ui/cn";
+import { ControlIcon } from "@/renderer/shared/ui/control-icons";
 import { ANCHORED_OVERLAY_MOTION } from "@/renderer/shared/ui/anchored-overlay-motion";
 import {
   MENU_ITEM_BOX,
@@ -18,6 +18,7 @@ import {
 import { suppressPointerRefocus } from "@/renderer/shared/ui/overlay-focus";
 import { useOverlayEscape } from "@/renderer/shared/ui/overlay-escape";
 import { useNativeSurfaceOverlayIntent } from "@/renderer/shared/ui/native-surface-overlay";
+import { KbdKeys } from "./kbd";
 import { Tooltip } from "./tooltip";
 import {
   createMenuAnchor,
@@ -252,7 +253,7 @@ const ContextMenuSubTrigger = React.forwardRef<
     {...props}
   >
     {children}
-    <ChevronRight className="ml-auto" />
+    <ControlIcon name="chevron-right" className="ml-auto" />
   </ContextMenuPrimitive.SubTrigger>
 ));
 ContextMenuSubTrigger.displayName = ContextMenuPrimitive.SubTrigger.displayName;
@@ -406,6 +407,11 @@ const ContextMenuSeparator = React.forwardRef<
 ));
 ContextMenuSeparator.displayName = ContextMenuPrimitive.Separator.displayName;
 
+/** The keys of a row, at its end, as in DropdownMenuShortcut. */
+const ContextMenuShortcut = ({ className, children, ...props }: Omit<React.HTMLAttributes<HTMLSpanElement>, "children"> & { children: string }) =>
+  <KbdKeys keys={children} className={cn("ml-auto", className)} {...props} />;
+ContextMenuShortcut.displayName = "ContextMenuShortcut";
+
 export {
   ContextMenu,
   ContextMenuTrigger,
@@ -413,6 +419,7 @@ export {
   ContextMenuItem,
   ContextMenuLabel,
   ContextMenuSeparator,
+  ContextMenuShortcut,
   ContextMenuGroup,
   ContextMenuPortal,
   ContextMenuSub,

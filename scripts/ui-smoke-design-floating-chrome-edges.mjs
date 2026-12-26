@@ -323,6 +323,56 @@ export async function runDesignFloatingChromeEdgesSmoke({
       (await homeRow.getAttribute("aria-expanded")) === "false" &&
         (await revealNonce()) === cancelledNonce,
     );
+
+    // A focused control and the canvas never both answer one key.
+    await page.evaluate(() => localStorage.removeItem("zeros:design-workspace-ui-v1"));
+    await page.goto(url, { waitUntil: "networkidle" });
+    await page.locator('[data-design-frame="home.html"] iframe[data-design-document-ready]').waitFor();
+    await page.locator("[data-design-floating-panel]").getByRole("tab", { name: "Design", exact: true }).click();
+    const viewport = page.locator("[data-design-canvas-viewport]");
+    const activeTool = () => viewport.getAttribute("data-design-active-tool");
+    const selected = () => page.evaluate(() =>
+      window.__zerosHarnessDesignSurface.ui.getState().byWorkspace.ws_design_harness.selectedNodeId);
+    const weight = page.getByRole("combobox", { name: "Weight" });
+    await weight.focus();
+    await page.keyboard.press("Enter");
+    await page.getByRole("option").first().waitFor();
+    await page.keyboard.press("Escape");
+    await page.getByRole("option").first().waitFor({ state: "detached" });
+    // The list is gone a moment before the select has the focus again. Until then a letter is the canvas's.
+    await waitFor(() => weight.evaluate((element) => element === document.activeElement));
+    await page.keyboard.press("r");
+    check(
+      "a letter on a closed select changes only the select",
+      await waitFor(async () => (await weight.textContent()) === "Regular") && (await activeTool()) === "select",
+      JSON.stringify([await weight.textContent(), await activeTool(), await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 160))]),
+    );
+    const chosen = await weight.textContent();
+    await weight.click();
+    await page.getByRole("option").first().waitFor();
+    await page.keyboard.press("Escape");
+    await page.getByRole("option").first().waitFor({ state: "detached" });
+    await page.keyboard.press("t");
+    check(
+      "after a list opened with the pointer a letter is the canvas's again",
+      await waitFor(async () => (await activeTool()) === "text") && (await weight.textContent()) === chosen,
+      JSON.stringify([await weight.textContent(), await activeTool()]),
+    );
+    await page.keyboard.press("Escape");
+    const canvasTool = (name) => page.getByRole("toolbar", { name: "Canvas tools" }).getByRole("button", { name, exact: true });
+    await canvasTool("Text tool").focus();
+    await page.keyboard.press("Space");
+    check("Space presses a tool reached by keyboard", await waitFor(async () => (await activeTool()) === "text"));
+    await page.keyboard.press("Escape");
+    await viewport.focus();
+    await canvasTool("Hand tool").click();
+    await page.keyboard.press("v");
+    const layer = await selected();
+    await page.keyboard.press("Shift+Enter");
+    check(
+      "a clicked tool leaves Enter to the canvas",
+      await waitFor(async () => (await selected()) !== layer) && (await activeTool()) === "select",
+    );
   } finally {
     await page.goto(
       `${origin}/apps/desktop/src/renderer/harnesses/harness-model-menu.html`,

@@ -122,7 +122,8 @@ import {
   setShowHiddenWorkspaces,
   useShowHiddenWorkspaces,
 } from "./dashboard-settings";
-import { useInternalFeature, useInternalFeatureActive, useIsInternalUser } from "./internal-features";
+import { useInternalFeature, useIsInternalUser } from "./internal-features";
+import { useComputersActive } from "../remote-hosts/computers-gate";
 import { RemoteAccessPauseRow } from "./remote-access-pause";
 import { FollowUpBehaviorSetting } from "./follow-up-behavior-setting";
 import { setShowInBetweenMessages, useShowInBetweenMessages } from "./in-between-messages";
@@ -200,7 +201,7 @@ import type { AgentMemorySettings } from "@zeros/protocol/agent-events";
 import { popoverBoundaryProps } from "@/renderer/shared/ui/popover-boundary";
 import { CHANNEL, isFeatureEnabled } from "../../config/release-channel";
 import { PlaceLabel } from "./settings-ui";
-import { ProjectPage, settingsProjects, type SettingsProject } from "./project-page";
+import { ProjectPage, projectsByName, settingsProjects, type SettingsProject } from "./project-page";
 import { connectSettingsHistory, showSettingsPage, startSettingsHistory } from "../../shell/settings-navigation-history";
 import { leaveSettingsInShellTab } from "../../shell/shell-tabs-actions";
 import { CloudProjectPage, NewProjectDialog, cloudProjectSubtitle } from "./cloud-project-page";
@@ -605,7 +606,7 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
   }, [active, dispatch, setActive]);
   const [terminalAgentsEnabled] = useExperimentalFeature("terminalAgents");
   const internalUser = useIsInternalUser();
-  const remoteWorkspaces = useInternalFeatureActive("remoteWorkspaces");
+  const computers = useComputersActive();
   const computerUseSectionActive = computerUseSectionOpen({
     computerUse: useAgentControlFeatureActive("computerUse"),
     zerosBrowser: useAgentControlFeatureActive("zerosBrowser"),
@@ -653,11 +654,11 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
     () =>
       SECTIONS.filter((section) => isSettingsSectionAvailable(section.id, {
         local, cloudEnabled, terminalAgentsEnabled, computerUseSectionActive,
-        simulatorsActive, internalUser, remoteWorkspaces, localStorageSupported, unified, organizationGeneral, organizationGithub, organizationCloud,
+        simulatorsActive, internalUser, computers, localStorageSupported, unified, organizationGeneral, organizationGithub, organizationCloud,
         organizationMembers,
       })),
     [
-      terminalAgentsEnabled, internalUser, remoteWorkspaces, local, cloudEnabled,
+      terminalAgentsEnabled, internalUser, computers, local, cloudEnabled,
       computerUseSectionActive, simulatorsActive, localStorageSupported, unified, organizationGeneral, organizationGithub, organizationCloud,
       organizationMembers,
     ],
@@ -695,8 +696,8 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
     : "";
   const projectCloudNames = useMemo(() => (projectCloudKey ? projectCloudKey.split("\n") : NO_CLOUD_REPOSITORIES), [projectCloudKey]);
   const joinedProjects = useMemo(
-    () => (unified ? settingsProjects(projects, projectCloudNames) : NO_SETTINGS_PROJECTS),
-    [unified, projects, projectCloudNames],
+    () => (unified ? projectsByName(settingsProjects(projects, projectCloudNames), githubLevels.projects) : NO_SETTINGS_PROJECTS),
+    [unified, projects, projectCloudNames, githubLevels.projects],
   );
   // A cloud project gets its own page unless a joined page already shows it (one repository, the one its page names).
   const cloudOnlyProjects = useMemo(() => !unified || !githubLevels.projects ? NO_CLOUD_PROJECTS
@@ -1892,6 +1893,7 @@ function InternalPanel({ surfaceActive = true }: { surfaceActive?: boolean }) {
   const [copyLogs, setCopyLogs] = useInternalFeature("copyLogs");
   const [resourceSummary, setResourceSummary] = useInternalFeature("resourceSummary");
   const [designGpuCanvas, setDesignGpuCanvas] = useInternalFeature("designGpuCanvas");
+  const [newDesignTab, setNewDesignTab] = useInternalFeature("newDesignTab");
   const [releaseCandidates, setReleaseCandidates] = useInternalFeature("releaseCandidates");
   const [bots, setBots] = useInternalFeature("bots");
   const [remoteWorkspaces, setRemoteWorkspaces] = useInternalFeature("remoteWorkspaces");
@@ -1930,15 +1932,27 @@ function InternalPanel({ surfaceActive = true }: { surfaceActive?: boolean }) {
           />
         </SettingsRow>
         <SettingsRow
-          label="Remote workspaces"
-          hint="Open and run workspaces on other computers."
+          label="New Design tab"
+          hint="Small tools beside what you select."
         >
           <Switch
-            checked={remoteWorkspaces}
-            onCheckedChange={setRemoteWorkspaces}
-            aria-label="Remote workspaces"
+            checked={newDesignTab}
+            onCheckedChange={setNewDesignTab}
+            aria-label="New Design tab"
           />
         </SettingsRow>
+        {isLocalDevelopment() && (
+          <SettingsRow
+            label="Remote workspaces"
+            hint="Open and run workspaces on other computers."
+          >
+            <Switch
+              checked={remoteWorkspaces}
+              onCheckedChange={setRemoteWorkspaces}
+              aria-label="Remote workspaces"
+            />
+          </SettingsRow>
+        )}
         <RemoteAccessPauseRow surfaceActive={surfaceActive} />
         <SettingsRow
           label="Bots"

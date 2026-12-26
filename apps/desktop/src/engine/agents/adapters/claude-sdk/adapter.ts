@@ -6,6 +6,7 @@ import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/s
 import { claudePermissionMode as toSdkPermissionMode, claudeRequiresExplicitApproval } from "@zeros/protocol/agent-events";
 import { claudeAutoUncheckedGate } from "@zeros/protocol/claude-auto-mode";
 import { buildClaudeQuestionRequest, buildAskUserQuestionOutput, claudeAvailableCommands, claudeAvailableSubagents, claudeQuestionHookOutput, formatAnswerForClaude } from "@zeros/protocol/agent-events";
+import { claudeBypassHookOutput } from "@zeros/protocol/agent-questions";
 import { TurnUsageLedger } from "../shared/turn-usage";
 import type { BackgroundTaskOutput, SteerOutcome } from "@zeros/protocol/messages";
 import { FallbackModelSelection } from "../shared/fallback-model-selection";
@@ -142,7 +143,7 @@ import { FirstTokenLatency } from "../shared/first-token-latency";
 import { hasClaudeModelContent } from "./first-content";
 import { isClaudeBackgroundAcknowledgement, isUnownedClaudeResult } from "../claude/result-ownership";
 import { configurationProvenanceFor } from "../../provider-diagnostics";
-import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../shared/constants";
+import { FULL_ACCESS_STAYS_MS, PERMISSION_RESPONSE_TIMEOUT_MS } from "../shared/constants";
 import {
   preserveAmbientConfigRoots,
   stripEngineAuthorityEnv,
@@ -182,7 +183,7 @@ import { defaultMacClaudeOAuthAuthority } from "../../containment/claude-oauth-a
 import { CLAUDE_OUTPUT_STYLE_ENV_VAR, DEFAULT_CLAUDE_OUTPUT_STYLE, isClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
 import { MCP_GATEWAY_SERVER_NAME } from "../../gateway/capability";
 import {
-  CLAUDE_CHECKOUT_TOOLS_MATCHER, CLAUDE_HOST_DISALLOWED_TOOLS, CLAUDE_READ_TOOLS_MATCHER, CLAUDE_WRITE_TOOLS_MATCHER, claudeHostAsksUnsandboxed, claudeHostCheckoutRefusal, claudeHostDenyRules, claudeHostInstructions, claudeHostReadPath, claudeHostSandbox,
+  CLAUDE_CHECKOUT_TOOLS_MATCHER, CLAUDE_HOST_DISALLOWED_TOOLS, CLAUDE_HOST_TURN_RULE, CLAUDE_READ_TOOLS_MATCHER, CLAUDE_WRITE_TOOLS_MATCHER, claudeHostAsksUnsandboxed, claudeHostCheckoutRefusal, claudeHostDenyRules, claudeHostInstructions, claudeHostReadPath, claudeHostSandbox,
   claudeHostSandboxStatus, claudeHostWriteRefusal,
   claudeToolRunsOutsideSandbox, type ClaudeHostSandboxStatus,
 } from "./host-sandbox";
@@ -217,6 +218,24 @@ function claudeSettingSources(boundary?: PreparedBoundary, host = false): Claude
 }
 
 /**
+ * Claude refuses a prompt or a tool call when its host doesn't answer a hook in time, 30 seconds for a prompt. The hooks with this
+ * limit answer at once, so a late answer only means that this computer stood still. The work waits for it then. In seconds.
+ */
+const LISTENING_HOOK_LIMIT = 600;
+
+/**
+ * Says yes for a person who chose Bypass during a turn. A hook and not the permission callback: Claude goes on applying every deny and ask
+ * rule after a hook's yes, an organization's among them, and the callback isn't told of a rule that covers one part of a command.
+ */
+function claudeBypassHook(state: { bypassHolds?: boolean; permissionMode: ClaudeMode }): NonNullable<NonNullable<Options["hooks"]>["PreToolUse"]>[number] {
+  return {
+    timeout: LISTENING_HOOK_LIMIT,
+    hooks: [async (input) =>
+      input.hook_event_name === "PreToolUse" && state.bypassHolds && state.permissionMode === "bypass" ? claudeBypassHookOutput(input.tool_name) : {}],
+  };
+}
+
+/**
  * Asks before any command Claude would run outside a host's sandbox, even one
  * an allow rule covers: Claude Code 2.1.341 applies a rule, such as one in the
  * account's settings, to a command's retry outside the sandbox too.
@@ -229,11 +248,14 @@ const claudeOutsideSandboxHook: NonNullable<NonNullable<Options["hooks"]>["PreTo
       : {}],
 };
 
-/** Asks where a host has no sandbox for Claude, even what an allow rule covers. A deny rule still denies. */
-function claudeUnsandboxedHook(cwd: string): NonNullable<NonNullable<Options["hooks"]>["PreToolUse"]>[number] {
+/**
+ * Asks where a host has no sandbox for Claude, even what an allow rule covers. A deny rule still denies. For a person with
+ * the account's own shell, Claude's own rules decide, as in Local.
+ */
+function claudeUnsandboxedHook(cwd: string, ownRules: () => boolean, plans: () => string | null): NonNullable<NonNullable<Options["hooks"]>["PreToolUse"]>[number] {
   return {
     hooks: [async (input) =>
-      input.hook_event_name === "PreToolUse" && claudeHostAsksUnsandboxed(input.tool_name, (input.tool_input ?? {}) as Record<string, unknown>, cwd)
+      input.hook_event_name === "PreToolUse" && !ownRules() && claudeHostAsksUnsandboxed(input.tool_name, (input.tool_input ?? {}) as Record<string, unknown>, cwd, plans())
         ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: "This computer has no sandbox for Claude." } }
         : {}],
   };
@@ -867,6 +889,13 @@ interface SdkSession {
    *  truly bypass even after a live setPermissionMode("bypassPermissions").
    *  Crossing the bypass boundary in either direction requires a new query. */
   queryAllowsBypass: boolean;
+  /** The person chose Bypass in the middle of a turn and stayed in it. Claude
+   *  itself can't enter it there, so until the next query a hook says yes. */
+  bypassHolds?: boolean;
+  /** Claude refused that Bypass while it was planning. It plans on until Bypass holds. */
+  plansOn?: boolean;
+  /** When the person approved a plan. The window then sets the mode from before Plan, as part of that yes. */
+  planApprovedAt?: number;
   /** Skill names reported by the most recent `system/init` (or a mid-session
    *  `reloadSkills()` refresh). The SDK returns skills + commands in ONE merged
    *  `supportedCommands()` list with no per-entry flag, but carries the skill
@@ -3155,7 +3184,13 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       const revision = (this.permissionModeRevisions.get(state) ?? 0) + 1;
       this.permissionModeRevisions.set(state, revision);
       const stillCurrent = () => this.sessions.get(opts.sessionId) === state && this.permissionModeRevisions.get(state) === revision;
+      if (state.permissionMode === "plan" && mode === "bypass") state.plansOn = true;
+      // Nobody clicks through the modes in the moment after a plan's yes.
+      const approved = Date.now() - (state.planApprovedAt ?? -Infinity) < 1_000;
+      state.planApprovedAt = undefined;
       state.permissionMode = mode;
+      state.bypassHolds = false;
+      let forbidden = false;
       // Apply live to an alive query (the SDK supports mid-session mode
       // changes — a per-turn-spawn adapter can't do this). This does NOT
       // interrupt the current turn; it changes the gate for subsequent
@@ -3164,14 +3199,18 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         // 0.3.337 answers with the mode it applied, which a managed setting
         // can change (for example, Auto disabled by the organization).
         const response = await state.query?.setPermissionMode(toSdkPermissionMode(mode));
+        state.plansOn = false;
         const applied = response?.mode ? defaultModeTokenToClaudeMode(response.mode) : undefined;
         if (applied && applied !== mode && stillCurrent()) {
           state.permissionMode = applied;
           appliedId = applied;
           claudeApplied = applied;
         }
-      } catch {
+      } catch (error) {
         if (!stillCurrent()) return;
+        // Settings can forbid Bypass, an organization's among them. Any other
+        // refusal only says that this query was built without it.
+        forbidden = mode === "bypass" && /disabled by settings|is on hold/i.test(error instanceof Error ? error.message : String(error));
         // A LIVE query can reject "auto": the classifier is MODEL-GATED
         // ("Cannot set permission mode to auto: auto mode unavailable for
         // this model" — e.g. Haiku, verified on CLI 2.1.170/2.1.186).
@@ -3204,16 +3243,26 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       // never releases it, so the agent "stops" mid-turn (the reported
       // bug). "Full Access" means "stop asking, allow it", so auto-approve
       // every pending request for this session; the blocked turn then
-      // proceeds instead of hanging until the response timeout.
-      if (mode === "bypass" && state.pendingPermissions.size > 0) {
-        for (const [permissionId, resolve] of state.pendingPermissions) {
-          // Native once-only gates still need their own deliberate decision.
-          if (resolve.requiresExplicitApproval) continue;
-          state.pendingPermissions.delete(permissionId);
-          resolve({
-            outcome: { outcome: "selected", optionId: "allow_once" },
-          } as RequestPermissionResponse);
-        }
+      // proceeds instead of hanging until the response timeout. Only once the
+      // person has stayed in it: passing it on the way to another mode is no yes.
+      // From then on it holds for the rest of this turn as well.
+      if (state.permissionMode === "bypass" && state.query && !forbidden) {
+        const release = setTimeout(() => {
+          if (!stillCurrent()) return;
+          state.bypassHolds = true;
+          // However much is allowed, Claude goes on planning until it hears that Plan is over. Its normal mode says so, also in a running turn.
+          if (state.plansOn) void state.query?.setPermissionMode("default").catch(() => {});
+          state.plansOn = false;
+          for (const [permissionId, resolve] of state.pendingPermissions) {
+            // Native once-only gates and plans still need their own deliberate decision.
+            if (resolve.requiresExplicitApproval) continue;
+            state.pendingPermissions.delete(permissionId);
+            resolve({
+              outcome: { outcome: "selected", optionId: "allow_once" },
+            } as RequestPermissionResponse);
+          }
+        }, approved ? 0 : FULL_ACCESS_STAYS_MS);
+        release.unref?.();
       }
       if (claudeApplied) this.emitClaudeAppliedMode(opts.sessionId, mode, claudeApplied);
     }
@@ -3264,6 +3313,8 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     allowAutoFallback = true,
   ): Promise<void> {
     if (!advertised || state.disposed || state.query !== q) return;
+    // What Claude runs in while the person's Bypass holds in a query that was built without it. It changes nothing of theirs.
+    if (advertised === "default" && state.permissionMode === "bypass" && !state.queryAllowsBypass) return;
     let applied = defaultModeTokenToClaudeMode(advertised);
     if (!applied) return;
     const revision = (this.permissionModeRevisions.get(state) ?? 0) + 1;
@@ -3595,6 +3646,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
           ? { title: options.title.trim() }
           : {}),
         ...claudeAutoUncheckedGate(options),
+        ...(this.ctx.onHost && offerProject && { host: { rules: projectRules.flatMap(update => "rules" in update ? update.rules : []) } }),
         nativeRequestId:
           typeof options.requestId === "string" && options.requestId
             ? options.requestId
@@ -3674,6 +3726,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
             if (projectRules.length > 0) state.translator.noteProjectRuleTool(options.toolUseID);
             allow(projectRules);
           } else if (optionId === "allow_once" || optionId === "allow_always") {
+            if (toolName === "ExitPlanMode") state.planApprovedAt = Date.now();
             allow();
           } else {
             deny();
@@ -3698,7 +3751,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         };
         options.signal.addEventListener("abort", onAbort, { once: true });
 
-        state.pendingPermissions.set(permissionId, Object.assign(settle, { requiresExplicitApproval }));
+        state.pendingPermissions.set(permissionId, Object.assign(settle, { requiresExplicitApproval: requiresExplicitApproval || toolName === "ExitPlanMode" }));
         if (options.signal.aborted) {
           onAbort();
           return;
@@ -3865,15 +3918,16 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     input: Record<string, unknown>,
     options: { signal: AbortSignal; toolUseID?: string },
   ): Promise<PermissionResult> {
-    const pq = this.raiseQuestion(state, options.toolUseID, input);
     return new Promise<PermissionResult>((resolve) => {
-      pq.toolResolve = resolve;
-      const onAbort = () =>
-        this.settleQuestion(state, pq.questionId, { outcome: "dismissed" });
-      options.signal.addEventListener("abort", onAbort, { once: true });
-      pq.detach.push(() =>
-        options.signal.removeEventListener("abort", onAbort),
-      );
+      this.raiseQuestion(state, options.toolUseID, input, (pq) => {
+        pq.toolResolve = resolve;
+        const onAbort = () =>
+          this.settleQuestion(state, pq.questionId, { outcome: "dismissed" });
+        options.signal.addEventListener("abort", onAbort, { once: true });
+        pq.detach.push(() =>
+          options.signal.removeEventListener("abort", onAbort),
+        );
+      });
     });
   }
 
@@ -3903,9 +3957,8 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       }
       // The SDK contract requires unrecognized kinds be answered `cancelled`.
       if (!hasQuestions) return Promise.resolve({ behavior: "cancelled" });
-      const pq = this.raiseQuestion(state, request.toolUseID, payload!);
       return new Promise<UserDialogResult>((resolve) => {
-        pq.dialogResolve = resolve;
+        this.raiseQuestion(state, request.toolUseID, payload!, (pq) => { pq.dialogResolve = resolve; });
       });
     };
   }
@@ -4092,12 +4145,13 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     });
   }
 
-  /** Mint (or adopt, by toolUseID) a pending question and emit it once. */
+  /** Mint (or adopt, by toolUseID) a pending question and emit it once. `beforePublish`: a listener may answer while it is
+   * told, so whatever waits for the answer is set there. */
   private raiseQuestion(
     state: SdkSession,
     toolUseID: string | undefined,
     input: Record<string, unknown>,
-    beforePublish?: (pending: PendingQuestion) => void,
+    beforePublish: (pending: PendingQuestion) => void,
   ): PendingQuestion {
     const existingId = toolUseID
       ? state.questionByToolUse.get(toolUseID)
@@ -4105,7 +4159,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     const existing = existingId
       ? state.pendingQuestions.get(existingId)
       : undefined;
-    if (existing) { beforePublish?.(existing); return existing; }
+    if (existing) { beforePublish(existing); return existing; }
 
     const questionId = randomUUID();
     const request = buildClaudeQuestionRequest(
@@ -4130,7 +4184,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     state.pendingQuestions.set(questionId, pq);
     if (toolUseID) state.questionByToolUse.set(toolUseID, questionId);
     this.questionIndex.set(questionId, state);
-    beforePublish?.(pq);
+    beforePublish(pq);
     if (state.pendingQuestions.has(questionId)) this.ctx.emit.onQuestionRequest(this.agentId, questionId, request);
     return pq;
   }
@@ -4180,8 +4234,9 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       pq.dialogResolve?.({ behavior: "cancelled" });
       pq.toolResolve?.({
         behavior: "deny",
-        message:
-          "The user dismissed the question without answering; proceed with your best judgment or ask again if essential.",
+        message: outcome.outcome === "dismissed" && outcome.unanswerable
+          ? "The user can't answer this here. Go on with your best judgment, and say in your reply what is still open."
+          : "The user dismissed the question without answering; proceed with your best judgment or ask again if essential.",
       });
     }
 
@@ -4652,7 +4707,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       ...parseToolList(env?.CLAUDE_DISALLOWED_TOOLS),
       ...(this.ctx.hostSandboxDenied ? claudeHostDenyRules(this.ctx.hostSandboxDenied(), state.cwd) : []),
     ];
-    const fixed = this.ctx.hostSandboxDenied ? fixedGitLogin(env) : null;
+    const fixed = this.ctx.onHost ? fixedGitLogin(env) : null;
     return {
       // This account's own settings can name variables too, and these come after them.
       ...(fixed ? { env: fixed } : {}),
@@ -4702,9 +4757,10 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     const host = denied ? {
       // Restricted actors load no instruction files anywhere.
       instructions: settingSources.length ? claudeHostInstructions(state.cwd) : "",
-      sandbox: state.hostSandbox?.available ? claudeHostSandbox(denied(), state.cwd) : undefined,
-      hooks: [claudeHostCheckoutHook, claudeHostReadHook(state.cwd), claudeHostWriteHook(denied, state.cwd), state.hostSandbox?.available ? claudeOutsideSandboxHook : claudeUnsandboxedHook(state.cwd)],
-    } : undefined;
+      sandbox: state.hostSandbox?.available ? claudeHostSandbox(denied(), state.cwd, this.ctx.hostSandboxShown?.()) : undefined,
+      hooks: [claudeHostCheckoutHook, claudeHostReadHook(state.cwd), claudeHostWriteHook(denied, state.cwd), state.hostSandbox?.available ? claudeOutsideSandboxHook : claudeUnsandboxedHook(state.cwd, () => ["accept-edits", "auto"].includes(state.permissionMode ?? "") || this.ctx.hostOwnRules?.(state.zerosSessionId) === true,
+        () => state.permissionMode === "plan" ? path.join(state.env?.CLAUDE_CONFIG_DIR || process.env.CLAUDE_CONFIG_DIR || path.join(homedir(), ".claude"), "plans") : null)],
+    } : this.ctx.onHost ? { instructions: "", sandbox: undefined, hooks: [claudeHostCheckoutHook] } : undefined;
     // "max" is NOT a Settings.effortLevel — it's only a top-level Options.effort
     // tier. So the top-level `effort` is set ONLY for "max"; every other tier
     // (low/medium/high/xhigh/ultracode⇒xhigh) is carried inside `settings`.
@@ -4723,7 +4779,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       (state.territory
         ? buildCodeAgentDesignTerritoryNotice(state.territory.designDirectory)
         : "");
-    const systemAppend = [appendSys, nativeInstruction, host?.instructions]
+    const systemAppend = [appendSys, nativeInstruction, host && CLAUDE_HOST_TURN_RULE, host?.instructions]
       .filter((value): value is string => Boolean(value))
       .join("\n\n");
     // Zeros no longer configures an overload backup or a spend ceiling.
@@ -4886,7 +4942,8 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       // remains untouched. A loop wake clears its now-fired timer before the
       // new turn starts.
       hooks: {
-        ...(host ? { PreToolUse: host.hooks } : {}),
+        // A host answers for its own chats, by the rights of the person whose turn it is.
+        ...(host ? { PreToolUse: host.hooks } : state.permissionMode !== "bypass" ? { PreToolUse: [claudeBypassHook(state)] } : {}),
         ...(fullAccessQuestions ? { PreToolUse: [...(host?.hooks ?? []), { matcher: "^AskUserQuestion$", timeout: PERMISSION_RESPONSE_TIMEOUT_MS / 1_000 + 5,
           hooks: [async (input, toolUseID, options) => {
             if (input.hook_event_name !== "PreToolUse" || input.tool_name !== "AskUserQuestion") return {};
@@ -4898,6 +4955,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         }] } satisfies Partial<NonNullable<Options["hooks"]>> : {}),
         Stop: [
           {
+            timeout: LISTENING_HOOK_LIMIT,
             hooks: [
               async (input) => {
                 if (input.hook_event_name === "Stop" && ownsActivity()) {
@@ -4913,6 +4971,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         ],
         UserPromptSubmit: [
           {
+            timeout: LISTENING_HOOK_LIMIT,
             hooks: [
               async (input) => {
                 if (

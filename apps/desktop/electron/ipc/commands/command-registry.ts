@@ -13,7 +13,7 @@ import { cloudPrCheckAnnotations, cloudPrCheckLog, cloudPrDiscover, cloudPrRevie
 import { setCommand } from "../router";
 import { editHistory } from "./edit-history";
 import {
-  remoteHostsAnswer, remoteHostsConnect, remoteHostsConsentAnswer, remoteHostsLocalDevices, remoteHostsDisconnect, remoteHostsFeature, remoteHostsForget, remoteHostsHistory, remoteHostsList, remoteHostsMacAccess, remoteHostsOpenWorkspace, remoteHostsOperate, remoteHostsPair, remoteHostsPairAbandon, remoteHostsPairAnswer, remoteHostsPairCancel, remoteHostsPairRecover, remoteHostsPairings, remoteHostsPending, remoteHostsPrompts, remoteHostsRead, remoteHostsRemoveMachine, remoteHostsSshIdentity, remoteHostsSshScan,
+  remoteHostsAnswer, remoteHostsConnect, remoteHostsConsentAnswer, remoteHostsLocalDevices, remoteHostsDisconnect, remoteHostsFeature, remoteHostsForget, remoteHostsHandout, remoteHostsHistory, remoteHostsList, remoteHostsMacAccess, remoteHostsOpenWorkspace, remoteHostsOperate, remoteHostsPair, remoteHostsPairAbandon, remoteHostsPairAnswer, remoteHostsPairCancel, remoteHostsPairRecover, remoteHostsPairings, remoteHostsPending, remoteHostsPrompts, remoteHostsRead, remoteHostsRemoveMachine, remoteHostsGithub, remoteHostsSshIdentity, remoteHostsSshScan,
   remoteHostsResync, remoteHostsUncertain, remoteHostsUncertainDismiss, remoteHostsUncertainRetry, remoteHostsUncertainStatus, remoteHostsWatch,
 } from "./remote-hosts";
 import { cursorSubscription } from "./cursor-subscription";
@@ -30,6 +30,7 @@ import {
 import {
   dialogPickFolder,
   engineResetToDefault,
+  engineDataProblem,
   getEnginePort,
   getEngineToken,
   getEngineRoot,
@@ -125,7 +126,6 @@ import {
 // was the last DB-touching path in main). Engine impl stays for a future re-wire.
 import {
   appearanceSetMode,
-  appZoomGet,
   appZoomSet,
   windowDragEnd,
   windowDragStart,
@@ -184,6 +184,7 @@ export function registerAllCommands(): void {
 
   // Sidecar and project folder
   setCommand("get_engine_port", getEnginePort);
+  setCommand("engine_data_problem", engineDataProblem);
   setCommand("get_engine_token", getEngineToken);
   setCommand("get_engine_root", getEngineRoot);
   setCommand("open_project_folder", openProjectFolder);
@@ -277,6 +278,7 @@ export function registerAllCommands(): void {
   setCommand("remote_hosts_read", remoteHostsRead);
   setCommand("remote_hosts_open_workspace", remoteHostsOpenWorkspace);
   setCommand("remote_hosts_prompts", remoteHostsPrompts);
+  setCommand("remote_hosts_handout", remoteHostsHandout);
   setCommand("remote_hosts_history", remoteHostsHistory);
   setCommand("remote_hosts_answer", remoteHostsAnswer);
   setCommand("remote_hosts_pending", remoteHostsPending);
@@ -292,6 +294,7 @@ export function registerAllCommands(): void {
   setCommand("remote_hosts_pair_abandon", remoteHostsPairAbandon);
   setCommand("remote_hosts_forget", remoteHostsForget);
   setCommand("remote_hosts_remove_machine", remoteHostsRemoveMachine);
+  setCommand("remote_hosts_github", remoteHostsGithub);
   setCommand("remote_hosts_resync", remoteHostsResync);
   setCommand("remote_hosts_uncertain", remoteHostsUncertain);
   setCommand("remote_hosts_uncertain_status", remoteHostsUncertainStatus);
@@ -397,6 +400,5 @@ export function registerAllCommands(): void {
   // to userData (purge-proof) and points native chrome at the app theme.
   setCommand("appearance_set_mode", appearanceSetMode);
   // Settings › Appearance › Zoom, kept in userData for the next launch.
-  setCommand("app_zoom_get", appZoomGet);
   setCommand("app_zoom_set", appZoomSet);
 }

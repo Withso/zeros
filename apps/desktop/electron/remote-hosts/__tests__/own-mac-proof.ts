@@ -317,7 +317,7 @@ export async function runOwnMacProof(input: {
     await visibleOnce(page, model.prompt);
     const card = page.locator("[data-permission-card]:visible");
     const approve = async (done: string) => {
-      await card.getByRole("button", { name: /Approve once/ }).click({ timeout: 40_000 });
+      await card.getByRole("button", { name: /^(Approve once|Yes)\b/ }).click({ timeout: 40_000 });
       await visibleOnce(page, done);
     };
     stage("approve");

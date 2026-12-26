@@ -95,11 +95,25 @@ export async function runTerminalWorkbenchSmoke({ page, check }) {
     !(await panel.isVisible()),
   );
   await expect(page.getByRole("button", { name: /^Run Test:/ })).toHaveCount(0);
-  await page
-    .getByRole("button", { name: "New File, Browser, or Terminal tab" })
-    .click();
-  await page.getByRole("option", { name: "Terminal", exact: true }).click();
-  await expect(main.locator(".xterm-helper-textarea")).toBeVisible();
+  const openTerminal = async () => {
+    await page
+      .getByRole("button", { name: "New File, Browser, or Terminal tab" })
+      .click();
+    await page.getByRole("option", { name: "Terminal", exact: true }).click();
+    await expect(main.locator(".xterm-helper-textarea")).toBeVisible();
+  };
+  await openTerminal();
+  await expect(
+    sidebar().getByRole("tab", { name: /^Terminal/ }),
+  ).toHaveText(["Terminal"]);
+  await expect(
+    sidebar().getByRole("button", { name: /^Close Terminal/ }),
+  ).toHaveCount(0);
+  check(
+    "the first terminal is the one that was kept ready, and the only one can't be closed in the list",
+    (await page.evaluate(() => window.__zerosTerminalSmoke.sessions().length)) === 1,
+  );
+  await openTerminal();
   // 2026-11-09: the terminal's scrollbar is the app's one thumb, 4px at rest
   // at its track's right edge and --scrollbar-thumb while the terminal is
   // hovered. The track is xterm's own: its overview ruler stays off, since
@@ -355,7 +369,7 @@ export async function runTerminalWorkbenchSmoke({ page, check }) {
     "sidebar selection focuses the existing terminal's own main tab",
     (await state()).activeId === first.id &&
       (await state()).tabs.filter((tab) => tab.type === "terminal").length ===
-        3,
+        openedSecond.tabs.filter((tab) => tab.type === "terminal").length,
   );
   await expect(main).toContainText("layout-check");
   check(

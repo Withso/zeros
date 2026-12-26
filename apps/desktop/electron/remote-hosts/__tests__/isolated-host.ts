@@ -64,7 +64,7 @@ async function main() {
     try { return execFileSync(file, args, { cwd, env, timeout, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); }
     catch (error) { throw new Failed(`A command failed while: ${report.step}. ${String((error as { stderr?: string }).stderr ?? "").split("\n")[0]!.slice(0, 200)}`); }
   };
-  const install = join(home, ".local-zeros", "install"), node = join(install, "node"), script = ["--no-global-search-paths", join(install, "zeros.cjs")];
+  const install = join(home, ".local-zeros-dev", "install"), node = join(install, "node"), script = ["--no-global-search-paths", join(install, "zeros.cjs")];
   const cli = (args: string[], timeout = 60 * seconds) => run(node, [...script, ...args], timeout), git = (...args: string[]) => run("git", args, 30 * seconds, repo);
   const open = new Set<ReturnType<typeof spawn>>();
   function terminal(args: string[], answers: [string, string][] = []) {

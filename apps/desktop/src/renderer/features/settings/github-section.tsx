@@ -68,6 +68,7 @@ import {
   GITHUB_READ_MAX_AGE_MS,
 } from "../../state/read-caches";
 import { useRecoveringRead } from "../../state/use-recovering-read";
+import { documentIsForeground, observeForeground } from "../../shared/lib/element-activity";
 import { useNativeRuntime } from "../../platform/runtime";
 import { InlineLoginTerminal } from "./inline-login-terminal";
 import {
@@ -98,6 +99,8 @@ import { githubAuthSnapshotKey } from "./github-auth-prefetch";
 import { useSharedGithub, type GithubSettingsOwner } from "./use-shared-github";
 import { SettingsGroup, SettingsList, SettingsRow } from "./settings-ui";
 import { GithubWorkspaceMethod, workspaceMethodNames, type GithubPlace } from "./github-workspace-method";
+import { GithubOwnComputers } from "./github-own-computers";
+import { machineGithubMoved } from "./machine-github-store";
 import { cloudGithubAccountLabel, cloudGithubHealthCopy } from "./cloud-github-health";
 
 const METHODS = ["gh-cli", "github-app", "pat"] as const;
@@ -233,7 +236,8 @@ export function GitHubSection({
   accountId?: string;
 }) {
   const shared = useSharedGithub(owner, surfaceActive);
-  const invalidateCloud = shared.invalidate;
+  const invalidateShared = shared.invalidate;
+  const invalidateCloud = useCallback(() => { invalidateShared(); machineGithubMoved(); }, [invalidateShared]);
   const authKey = githubAuthSnapshotKey(accountId);
   const [setup, setSetup] = useState<{
     method: GithubAuthMethod;
@@ -273,14 +277,19 @@ export function GitHubSection({
   const confirmedCloudMethod = shared.read.readError ? null : shared.read.data?.selectedMethod;
 
   const refreshSnapshot = useCallback(
-    async (method?: GithubAuthMethod): Promise<GithubAuthSnapshot | null> => {
+    async (method?: GithubAuthMethod, { recheckAccount = false } = {}): Promise<GithubAuthSnapshot | null> => {
       if (method) setRefreshingMethod(method);
+      const shown = ghAuthStatusCache.peekSnapshot(authKey).updatedAt;
       try {
+        const account = accountId ? { userId: accountId } : {};
         // Bypass deduplication so an explicit App refresh cannot join a probe that skipped inventory.
-        const next = await ghAuthSnapshot({
-          ...(accountId ? { userId: accountId } : {}),
+        let next = await ghAuthSnapshot({
+          ...account,
           refreshApp: method === "github-app",
+          ...(recheckAccount && { recheckAccount }),
         });
+        // Nobody asked for the recheck, so it never puts back what changed here while it was under way.
+        if (recheckAccount && ghAuthStatusCache.peekSnapshot(authKey).updatedAt !== shown) next = await ghAuthSnapshot(account);
         ghAuthStatusCache.setData(authKey, next);
         if (method) {
           const summary = next.methods[method];
@@ -615,6 +624,17 @@ export function GitHubSection({
     };
   }, [refreshSnapshot, surfaceActive, invalidateCloud]);
 
+  // Once each time the window comes back to the front: the account may have connected on another device meanwhile.
+  useEffect(() => {
+    if (!surfaceActive) return;
+    let foreground = documentIsForeground();
+    return observeForeground(() => {
+      const now = documentIsForeground();
+      if (now && !foreground) void refreshSnapshot(undefined, { recheckAccount: true });
+      foreground = now;
+    });
+  }, [refreshSnapshot, surfaceActive]);
+
   const restorePat = useCallback(async (undoId: string) => {
     try {
       const next = await ghPatRestore(undoId);
@@ -793,6 +813,7 @@ export function GitHubSection({
             disabled={!cloud || !!shared.read.readError || busyMethod !== null || appWaiting}
             onChoose={method => void selectMethod(method, "cloud")}
             onClear={cloud?.workspaceSelection ? () => void clearCloud() : undefined} />}
+          <GithubOwnComputers surfaceActive={surfaceActive} />
         </SettingsGroup>
       )}
       {firstRun && !onboarding ? (

@@ -33,7 +33,7 @@ import { listWorkspaces, whenSeedingSettled } from "../git/worktree";
 import { opSettingsResolve } from "../settings/ops";
 import type { TransportClient } from "../transport/types";
 import { createMessage, type CardAnsweredBy, type EngineMessage } from "../types";
-import type { LocalMessagePresentation, LocalOrchestrationPorts, LocalPendingCardRecord, LocalStartTurnInput, LocalStartTurnOutcome } from "./types";
+import type { LocalElsewherePort, LocalMessagePresentation, LocalOrchestrationPorts, LocalPendingCardRecord, LocalStartTurnInput, LocalStartTurnOutcome } from "./types";
 
 /** What the engine lends the ports. Everything here is a read of engine
  * state or a call into an existing handler — no new lifecycle. */
@@ -49,6 +49,8 @@ export interface LocalEngineHost {
   chatForExecution(executionId: string): string | null;
   activeChatIds?(): string[];
   ownerStopped?(chatId: string): void;
+  elsewhere?: LocalElsewherePort;
+  askToGoOn?: LocalOrchestrationPorts["askToGoOn"];
   pendingPermissions(): Iterable<[string, { turnId?: string | null; expiresAt?: number; agentId: string; request: RequestPermissionRequest }]>;
   pendingQuestions(): Iterable<[string, { turnId?: string | null; agentId: string; request: QuestionRequest }]>;
   answerPermission(permissionId: string, executionId: string, response: RequestPermissionResponse, answeredBy?: CardAnsweredBy): boolean;
@@ -266,6 +268,8 @@ export function createLocalEnginePorts(host: LocalEngineHost): LocalEnginePorts 
 
   const ports: LocalEnginePorts = {
     awaitingSetup: setupExpected,
+    ...(host.elsewhere && { elsewhere: host.elsewhere }),
+    ...(host.askToGoOn && { askToGoOn: host.askToGoOn }),
     engineId: () => engineId,
     linkScheme: () => host.linkScheme(),
     featureOpen: () => host.featureOpen(),
@@ -547,7 +551,7 @@ export function createLocalEnginePorts(host: LocalEngineHost): LocalEnginePorts 
 async function baseForCreate(repoRoot: string, base: { ref: string; commit: string; cwd: string }): Promise<string> {
   let ref = base.ref;
   if (ref === "HEAD") {
-    const branch = await gitOut(base.cwd, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+    const branch = await gitOut(base.cwd, ["branch", "--show-current"]);
     if (!branch) return base.commit;
     ref = branch;
   }

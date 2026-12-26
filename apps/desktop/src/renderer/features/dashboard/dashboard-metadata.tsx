@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
-import { Cloud } from "lucide-react";
+import { Cloud, Server } from "lucide-react";
 import type { Workspace } from "../../platform/git";
 import type { Project } from "../../state/projects-store";
 import { isLocalMainWorkspace } from "../../state/local-main-workspace";
@@ -26,7 +26,8 @@ import {
 } from "../repositories/repository-icon";
 import { cn } from "../../shared/ui/cn";
 import { Tooltip } from "../../shared/ui/primitives/tooltip";
-import { dashboardLineChanges } from "./dashboard-model";
+import { machineAway } from "../../shell/sidebar-workspace-row-meta";
+import { dashboardLineChanges, type DashboardRow } from "./dashboard-model";
 
 export function DashboardRepositoryIcon({
   project,
@@ -152,9 +153,11 @@ export function DashboardCost() {
 
 export function DashboardPlacement({
   workspace,
+  machine,
   active,
 }: {
   workspace: Workspace;
+  machine?: DashboardRow["machine"];
   active: boolean;
 }) {
   const cloud = isCloudWorkspace(workspace.path);
@@ -167,6 +170,14 @@ export function DashboardPlacement({
     snapshot,
     snapshot,
   );
+  if (machine) {
+    const away = machineAway(machine), label = away ? `${machine.name} · ${away}` : machine.name;
+    return (
+      <Tooltip label={label}>
+        <Server className="text-fg3 size-3.5 shrink-0" role="img" aria-label={label} />
+      </Tooltip>
+    );
+  }
   if (!cloud) return null;
   const label = `Cloud${document ? ` · ${document.status.replaceAll("_", " ")}` : " workspace"}`;
   return (

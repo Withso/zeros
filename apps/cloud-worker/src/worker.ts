@@ -1,5 +1,5 @@
 import { DesignBoardStore } from "@zeros/design-runtime/board";
-import { ChromiumPreview } from "./design-chromium";
+import { ChromiumPreview, previewExecutable } from "./design-chromium";
 import { DesignPreviews } from "./design-preview";
 import { designFiles } from "./design";
 import { sessionToolQuerySchema, countedSessionToolInventory, labeledSessionToolInventory, legacySessionToolInventory, scopedSessionToolInventory, withExcludedMcpServers, COUNTED_SESSION_INVENTORY_OP, LABELED_SESSION_INVENTORY_OP, REPOSITORY_SESSION_INVENTORY_OP, SCOPED_SESSION_INVENTORY_OP,
@@ -66,7 +66,7 @@ import type { SweepSummary } from "./sharing/boot-clean";
 import { operationEnvironment } from "./sharing/operation-environment";
 import type { DesignEngine } from "./design-server/engine";
 import type { DesignHostConfig } from "./design-server/host-state";
-import { DESIGN_ENGINE_CAPABILITIES, designCheckoutsFor, isDesignEngineWrite } from "./design-server/checkouts";
+import { DESIGN_ENGINE_CAPABILITIES, DESIGN_PICTURE_CAPABILITIES, designCheckoutsFor, isDesignEngineWrite } from "./design-server/checkouts";
 import { retireContext } from "./sharing/retire";
 import { removeLegacyMaterial } from "./sharing/legacy-material";
 import type { ModelDiscoveryOptions } from "./credentials/model-availability";
@@ -312,7 +312,8 @@ export class CloudWorker {
   private environmentPolling = false;
   private environmentMutation?: Promise<number>;
   private idle?: boolean;
-  private readonly previews = new DesignPreviews(new ChromiumPreview());
+  private readonly designBrowser = new ChromiumPreview();
+  private readonly previews = new DesignPreviews(this.designBrowser);
   private readonly designSources = new DesignBoardStore();
   private designEngine?: Promise<DesignEngine>;
   private activeMutations = 0;
@@ -384,6 +385,7 @@ export class CloudWorker {
     const host: DesignHostConfig = {
       dataDir: join(options.directory, "design"),
       checkouts: () => this.scope ? designCheckoutsFor(this.scope) : [],
+      agentsAtWork: () => this.agents?.busy ?? false,
       commit: (workspaceId, message) => {
         const { scope, service } = designService(workspaceId);
         return service.git.handle("git.commit", { workspaceId: scope.workspace.id, message });
@@ -395,11 +397,13 @@ export class CloudWorker {
     };
     // Evaluated on the first Design request, so a VM whose Design tab never opens never loads it.
     const designEngine = () => this.designEngine ??= Promise.all([import("./design-server/engine"), import("./design-server/host-state")])
-      .then(([{ DesignEngine }, { configureDesignHost }]) => { configureDesignHost(host); return new DesignEngine(); })
+      .then(([{ DesignEngine }, { configureDesignHost }]) => { configureDesignHost(host); return new DesignEngine({ pictures: this.designBrowser, fontsReady: () => {
+        if (this.scope) void this.broadcast(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["designStyles"], workspaceIds: [this.scope.workspace.id] }));
+      } }); })
       .catch(error => { this.designEngine = undefined; throw error; });
     transport.setDesignEngine?.({
       organizationId: () => this.scope?.workspace.organizationId.toLowerCase(),
-      capabilities: () => DESIGN_ENGINE_CAPABILITIES,
+      capabilities: () => previewExecutable() ? [...DESIGN_ENGINE_CAPABILITIES, ...DESIGN_PICTURE_CAPABILITIES] : DESIGN_ENGINE_CAPABILITIES,
       retire: connectionId => { void this.designEngine?.then(engine => engine.retire(connectionId), () => {}); },
       handle: async (request, connected, signal, connection) => {
         const scope = this.scope;
@@ -1228,7 +1232,7 @@ export class CloudWorker {
       // bridge rows must round-trip through the renderer's existing mapper.
       // Agents, terminals and chats start at the workspace root: the project folder for several repositories.
       const rootScope = scope.atRoot();
-      for (const chat of store.list().chats) if (chat.folder !== rootScope.folder(chat.folder)) await store.upsert({ ...chat, folder: rootScope.root });
+      for (const chat of store.list().chats) if (chat.folder !== rootScope.root) await store.upsert({ ...chat, folder: rootScope.root });
       if (this.disposed || this.stopping) return false;
       const run: ReturnType<typeof commandRunner> = this.options.workspaceServices?.run ?? ((program, args, options) =>
         commandRunner(scope.root, program === "git" ? this.workspaceGitEnvironment(config.workspace.repository) : this.gitEnvironment)(program, args, options));
@@ -1291,7 +1295,8 @@ export class CloudWorker {
         }, this.options.onTiming, this.options.modelDiscovery,
         (executionId, context) => context ? this.contextGateway(context, rootScope.root, agents!).then(gateway => gateway.providers(executionId)) : mcp!.providers(executionId),
         async input => this.workspaceMcp.admit(input.executionId, new WorkspaceAgentTools({
-          coordination: input.coordination, promptDelivery: () => this.promptDeliveryEnabled, assertCurrent: () => input.assertExecutionCurrent(),
+          coordination: input.coordination, promptDelivery: () => this.promptDeliveryEnabled,
+          ...(this.options.transport.agentHandover ? { handovers: { call: this.options.transport.agentHandover, workspaceId: config.workspace.id, chatId: input.conversationId } } : {}), assertCurrent: () => input.assertExecutionCurrent(),
           terminalOutput: async ({ source, ...request }) => {
             if (source !== "setup") {
               const contextId = config.actingUser === 1 ? agents!.activeTurn(input.nativeExecutionId)?.contextId : undefined;

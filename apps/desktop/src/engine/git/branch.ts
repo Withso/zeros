@@ -305,11 +305,11 @@ export async function checkoutBranch(
   });
   const { stdout: checkedOut } = await runGit(
     ws.path,
-    ["rev-parse", "--abbrev-ref", "HEAD"],
+    ["branch", "--show-current"],
     { readOnly: true },
   );
   const branch = checkedOut.trim();
-  if (!branch || branch === "HEAD") {
+  if (!branch) {
     throw new GitError({
       code: "GIT_COMMAND_FAILED",
       message: "Checkout did not leave the workspace on a local branch.",

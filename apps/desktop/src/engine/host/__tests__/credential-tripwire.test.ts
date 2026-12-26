@@ -569,7 +569,7 @@ describe("the host's credential sources", () => {
 
   it("takes environment values named like secrets that look random, never paths or plain words", () => {
     const value = token();
-    const password = randomBytes(18).toString("base64url");
+    const password = randomBytes(32).toString("base64url");
     expect(environmentSecrets({
       OPENAI_API_KEY: value, SSH_AUTH_SOCK: "/tmp/ssh-XXXXabcd/agent.12345", DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
       DATABASE_URL: "postgres://app@db.example.test/app", REDIS_PASSWORD_URL: `redis://app:${password}@cache.example.test:6379`,

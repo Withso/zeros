@@ -1,13 +1,14 @@
 import type Database from "better-sqlite3";
 import { withImmediate } from "./host-db";
+import type { HostModelSettings } from "./model-settings";
 import { promptQueueKey, type HostPrompt, type HostPromptStore, type HostSender, type PromptStatus, type QueueState } from "./prompt-queue";
 import type { HostTranscriptSenders } from "./transcript";
 
 type SenderRow = { operation_id: string; sender_account: string | null; sender_controller: string };
-type StatusRow = SenderRow & { state: PromptStatus["state"]; turn_id: string | null };
+type StatusRow = SenderRow & { state: PromptStatus["state"]; turn_id: string | null; joined_turn: string | null };
 type QueueRow = StatusRow & {
   workspace_id: string; binding_generation: number; repository_id: string; native_workspace_id: string; chat_id: string;
-  grant_epoch: number; mode_id: string | null; model_id: string | null; prompt: string; active_turn: string | null;
+  grant_epoch: number; mode_id: string | null; model_id: string | null; effort: string | null; speed: HostModelSettings["speed"] | null; prompt: string; active_turn: string | null;
   reason: "stopped" | "away" | null; ended: number; paused_account: string | null; paused_controller: string; pause_id: string | null;
 };
 const senderOf = (row: SenderRow): HostSender => ({
@@ -52,7 +53,7 @@ export class SqlitePromptStore implements HostPromptStore {
 
   status(operationId: string): PromptStatus | undefined {
     const row = this.db.prepare<[string], StatusRow>("SELECT * FROM host_prompt_states WHERE operation_id = ?").get(operationId);
-    return row && { sender: senderOf(row), state: row.state, turnId: row.turn_id };
+    return row && { sender: senderOf(row), ...(row.joined_turn ? { state: "running", turnId: row.joined_turn } : { state: row.state, turnId: row.turn_id }) };
   }
 
   load(): QueueState[] {
@@ -92,7 +93,7 @@ export class SqlitePromptStore implements HostPromptStore {
       if (row.ended) continue;
       const message: HostPrompt = {
         ...identity, sender: senderOf(row), prompt: row.prompt, grantEpoch: row.grant_epoch,
-        choice: { modeId: row.mode_id, modelId: row.model_id },
+        choice: { modeId: row.mode_id, modelId: row.model_id, ...(row.effort !== null && { effort: row.effort }), ...(row.speed !== null && { speed: row.speed }) },
       };
       if (row.turn_id) chat.active = { ...message, turnId: row.turn_id };
       else chat.waiting.push(message);
@@ -115,8 +116,12 @@ export class SqlitePromptStore implements HostPromptStore {
         if (!kept.has(row.operation_id) && row.operation_id !== active?.sender.operationId)
           this.db.prepare("DELETE FROM host_prompt_queue WHERE operation_id = ?").run(row.operation_id);
       }
-      for (const { sender, state, turnId } of changes) {
+      for (const { sender, state, turnId, joined } of changes) {
         const { operationId, accountId, controllerId } = sender;
+        if (joined) {
+          this.db.prepare("UPDATE host_prompt_states SET state = 'dropped', joined_turn = ? WHERE operation_id = ?").run(turnId, operationId);
+          continue;
+        }
         const updated = this.db.prepare(`
           UPDATE host_prompt_states SET state = ?, turn_id = ?
           WHERE operation_id = ? AND sender_controller = ? AND sender_account IS ?
@@ -130,10 +135,10 @@ export class SqlitePromptStore implements HostPromptStore {
         if (promptQueueKey(message) !== key) throw new Error("Wrong prompt destination");
         this.db.prepare(`
           INSERT INTO host_prompt_queue (operation_id, workspace_id, binding_generation, repository_id, native_workspace_id,
-            chat_id, position, grant_epoch, mode_id, model_id, prompt, turn_id)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            chat_id, position, grant_epoch, mode_id, model_id, effort, speed, prompt, turn_id)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).run(message.sender.operationId, workspaceId, generation, message.target.repositoryId, message.target.nativeWorkspaceId,
-          chatId, position, message.grantEpoch, message.choice.modeId, message.choice.modelId, message.prompt, turnId);
+          chatId, position, message.grantEpoch, message.choice.modeId, message.choice.modelId, message.choice.effort ?? null, message.choice.speed ?? null, message.prompt, turnId);
       };
       if (active) {
         const id = active.sender.operationId;
@@ -146,7 +151,7 @@ export class SqlitePromptStore implements HostPromptStore {
       let tail = Math.max(0, ...positions.values());
       for (const [index, message] of waiting.entries()) {
         if (!positions.has(message.sender.operationId))
-          insert(message, index === 0 ? Math.min(0, ...positions.values()) - 1 : ++tail, null);
+          insert(message, positions.get(message.replaces ?? "") ?? (index === 0 ? Math.min(0, ...positions.values()) - 1 : ++tail), null);
       }
       const pause = state?.pause;
       if (!pause) this.db.prepare("DELETE FROM host_prompt_pauses WHERE " + chatWhere).run(...chat);

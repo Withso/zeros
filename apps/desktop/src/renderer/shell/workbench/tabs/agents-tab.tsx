@@ -18,7 +18,7 @@ import { AgentIcon } from "../../../features/agent/agent-icon";
 import { chatUnread, subscribeChatUnread } from "../../../features/agent/chat-unread";
 import { formatCompactAge } from "../../../features/agent/format-age";
 import { useNativeSubagentOwners, useNativeSubagents, type NativeSubagent } from "../../../features/agent/native-subagents";
-import { awaitingKindOfSlot, useSessionsStore } from "../../../features/agent/sessions-store";
+import { awaitingKindOfChat, useSessionsStore } from "../../../features/agent/sessions-store";
 import { sessionViewChatId } from "../../../features/agent/side-chat";
 import { isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
 import type { Workspace } from "../../../platform/git";
@@ -59,10 +59,9 @@ import { chatHistoryActivityAt } from "../../conversation/chat-history";
  *  updates do not re-render the tab. */
 export function useSessionStatuses(ids: readonly string[]): readonly AgentsSessionStatus[] {
   const key = useSessionsStore((state) => ids.map((id) => {
-    const slot = state.sessions[id];
-    const awaiting = slot ? awaitingKindOfSlot(slot) : null;
+    const awaiting = awaitingKindOfChat(state, id);
     if (awaiting) return awaiting;
-    return chatAgentActivity(slot, state.pendingLocalTurns[id]) === "running" ? "running" : "idle";
+    return chatAgentActivity(state.sessions[id], state.pendingLocalTurns[id]) === "running" ? "running" : "idle";
   }).join(","));
   return useMemo(() => (key ? (key.split(",") as AgentsSessionStatus[]) : []), [key]);
 }

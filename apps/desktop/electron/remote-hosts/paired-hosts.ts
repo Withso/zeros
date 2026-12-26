@@ -80,6 +80,14 @@ export function selectedSsh(entry: PairedHost | PendingPairing) {
   return { ...target, expectedPin: sshPin, hostKeyAlias: entry.pairingAlias };
 }
 
+/** How many codes this Mac shows for one computer in ten minutes when its invitation asks for the committed code alone. */
+const CODES = 3;
+const CODES_MS = 10 * 60_000;
+const CodesSchema = z.strictObject({ version: z.literal(1), codes: z.record(uuid, z.array(time).max(CODES)) });
+
+/** What a pairing on this Mac is saved under until its computer's own name is known. */
+export const LOCAL_LABEL = "This Mac";
+
 export const PAIRED_HOSTS_LIMIT = 64;
 export const PENDING_PAIRINGS_LIMIT = 16;
 
@@ -233,6 +241,19 @@ export class PairedHostStore {
     this.write(store, "relay");
   }
 
+  /** Saved before the code is shown. False: this computer had its last one for now. */
+  countCode(hostId: string, now: number): boolean {
+    const file = this.file + ".codes";
+    const text = readPrivateFile(file);
+    const codes: Record<string, number[]> = text === null ? {} : CodesSchema.parse(JSON.parse(text)).codes;
+    const recent = Object.fromEntries(Object.entries(codes)
+      .map(([id, times]) => [id, times.filter(at => Math.abs(now - at) < CODES_MS)] as const).filter(([, times]) => times.length));
+    const mine = recent[hostId] ?? [];
+    if (mine.length >= CODES) return false;
+    this.replace(file, JSON.stringify(CodesSchema.parse({ version: 1, codes: { ...recent, [hostId]: [...mine, now] } })));
+    return true;
+  }
+
   removePending(alias: string): PendingPairing | undefined {
     const store = this.read();
     const removed = store.pending.find(entry => entry.pairingAlias === alias);
@@ -249,6 +270,11 @@ export class PairedHostStore {
     const hosts = [...store.hosts];
     hosts[index] = { ...hosts[index]!, lastSeen: update.lastSeen, grant: update.grant };
     this.write({ ...store, hosts }, hosts[index]!.carrier);
+  }
+
+  rename(hostId: string, label: string): void {
+    const store = this.read(), host = store.hosts.find(row => row.hostId === hostId);
+    if (host) this.write({ ...store, hosts: store.hosts.map(row => row === host ? { ...host, label } : row) }, host.carrier);
   }
 
   forget(hostId: string): PairedHost | undefined {
@@ -369,8 +395,12 @@ export class PairedHostStore {
     }
     if (Buffer.byteLength(content, "utf8") > PAIRED_HOSTS_BYTE_LIMIT)
       throw new PairedHostStoreError("These paired-host records would be too large to read, so they were not written.");
-    const dir = path.dirname(this.file);
     publish?.();
+    this.replace(file, content);
+  }
+
+  private replace(file: string, content: string): void {
+    const dir = path.dirname(this.file);
     const temp = path.join(dir, `.hosts.${randomUUID()}.tmp`);
     try {
       changeDirectory(dir, () => {

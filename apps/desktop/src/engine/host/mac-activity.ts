@@ -6,9 +6,9 @@ import type { LocalEnginePorts } from "../local-orchestration/engine-ports";
 import { storedMessageChanged } from "../db/messages";
 import type { LocalPendingCardRecord } from "../local-orchestration/types";
 import type { HostAgentEvent, HostEnginePort } from "./adapter";
-import { questionAnswer } from "./agent-sessions";
 import { REMOTE_PROMPT_LIMITS } from "./operation-params";
 import { permissionText } from "./permission-text";
+import { questionResponse, questionTexts, shownQuestion } from "./remote-questions";
 import type { HistoryProtection, RunningTurn } from "./stored-history-row";
 
 type SharedChat = { native: string; workspaceId: string; chatId: string; folder: string };
@@ -78,12 +78,10 @@ export class MacActivity {
       if (this.protection.scan(title) || this.protection.scan(JSON.stringify(permission))) return null;
       return { ...base, kind: "permission", title, deadline: card.expiresAt };
     }
-    if (question?.blocking && question.questions.length === 1 && cardKind(card) !== "external") {
-      const item = question.questions[0]!;
-      if (item.secret) return null;
-      const choices = item.options.map(option => option.label.trim()).filter(Boolean);
-      const prompt = [item.prompt.trim(), ...(choices.length ? [`Choices: ${choices.join(", ")}`] : [])].join("\n");
-      if (!this.protection.scan(prompt)) return { ...base, kind: "question", prompt, deadline: question.expiresAt };
+    if (question?.blocking && cardKind(card) !== "external") {
+      const shown = shownQuestion(question);
+      if (typeof shown !== "string" && ![shown.prompt, ...questionTexts(question)].some(text => this.protection.scan(text)))
+        return { ...base, kind: "question", ...shown, deadline: question.expiresAt };
     }
     return null;
   }
@@ -115,6 +113,6 @@ export class MacActivity {
       return this.ports.answerPermission(card, optionId
         ? { outcome: { outcome: "selected", optionId } } : { outcome: { outcome: "cancelled" } });
     }
-    return !!card.question && "text" in response && this.ports.answerQuestion(card, questionAnswer(card.question, response.text));
+    return !!card.question && !("decision" in response) && this.ports.answerQuestion(card, questionResponse(card.question, response));
   }
 }

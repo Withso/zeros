@@ -2,13 +2,23 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { designWorkspaceView, resetDesignWorkspaceUiForTests, useDesignWorkspaceUiStore } from "../state/design-workspace-ui";
 import { resetDesignRuntimeStoreForTests, useDesignRuntimeStore } from "../state/design-runtime-store";
 
-const mocks = vi.hoisted(() => ({ edit: vi.fn(), snapshots: new Map(), selectNodes: vi.fn(), selectFrame: vi.fn() }));
+const mocks = vi.hoisted(() => ({ edit: vi.fn(), snapshots: new Map(), selectNodes: vi.fn(), selectFrame: vi.fn(), hold: vi.fn(),
+  measured: vi.fn(), layers: undefined as unknown, undoing: undefined as Promise<void> | undefined }));
 vi.mock("../state/design-workspace-cache", () => ({
   applyDesignEditCached: mocks.edit,
   designWorkspaceSnapshotCache: { peekSnapshot: (id: string) => ({ data: mocks.snapshots.get(id) }) },
+  designHistoryRunning: () => mocks.undoing,
+  designSelectsWhatItMade: () => mocks.undoing ? { explicit: false } : {},
+  holdDesignHistory: mocks.hold,
+  runDesignMeasuredCommand: mocks.measured,
+  waitAsDesignCommand: (_: string, earlier: Promise<void>) => earlier,
 }));
-vi.mock("../state/design-selection", () => ({ selectDesignNodes: mocks.selectNodes, selectDesignFrame: mocks.selectFrame }));
-import { applyDesignNodeAction, captureDesignPendingDeletion, designPendingDeletionCurrent, designPendingDeletionFor, designRepeatedDuplicatePlacement } from "../state/design-node-actions";
+vi.mock("../state/design-selection", () => ({ selectDesignNodes: mocks.selectNodes, selectDesignFrame: mocks.selectFrame,
+  designLayersAfter: async (id: string, undoing: Promise<void>) => {
+    await undoing;
+    return mocks.layers ?? { view: designWorkspaceView(id), left: false };
+  } }));
+import { applyDesignNodeAction, captureDesignPendingDeletion, designPendingDeletionCurrent, designPendingDeletionFor, designRepeatedDuplicatePlacement, runDesignLayersCommand } from "../state/design-node-actions";
 import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
 
 const frame = { file: "a.html", sourceVersion: "a".repeat(24), title: "A", x: 0, y: 0, width: 200, height: 100, z: 0, nodeCount: 2, modifiedAt: 1 };
@@ -17,6 +27,8 @@ beforeEach(() => {
   vi.resetAllMocks();
   resetDesignWorkspaceUiForTests();
   resetDesignRuntimeStoreForTests();
+  mocks.undoing = undefined;
+  mocks.layers = undefined;
   mocks.snapshots.clear();
   mocks.snapshots.set("local", { frames: [frame, other] });
   useDesignWorkspaceUiStore.getState().setSelection("local", frame.file, "nested");
@@ -28,10 +40,10 @@ beforeEach(() => {
 describe("a deletion a person confirms", () => {
   it("deletes exactly the layers it asked about, while their owner and selection stand", async () => {
     const pending = captureDesignPendingDeletion("local")!;
-    expect(pending).toMatchObject({ frame: "a.html", sourceVersion: frame.sourceVersion, nodeIds: ["nested"] });
+    expect(pending).toMatchObject({ frame: "a.html", selected: JSON.stringify([["a.html", "nested", frame.sourceVersion]]) });
     expect(designPendingDeletionCurrent(pending)).toBe(true);
     await applyDesignNodeAction({ workspaceId: "local", folder: "/design", action: "delete", expect: pending });
-    expect(mocks.edit).toHaveBeenCalledWith("local", frame, expect.objectContaining({ operations: [expect.objectContaining({ type: "node.delete", nodeId: "nested" })] }), undefined, undefined);
+    expect(mocks.edit).toHaveBeenCalledWith("local", frame, expect.objectContaining({ operations: [expect.objectContaining({ type: "node.delete", nodeId: "nested" })] }), undefined, expect.anything());
   });
 
   it("deletes nothing once the selection, the frame or its generation changed", async () => {
@@ -72,6 +84,88 @@ describe("a deletion a person confirms", () => {
 });
 
 describe("canvas node commands", () => {
+  it.each(["duplicate", "delete"] as const)("%s waits for an undo that still runs and takes the layer it selects", async (action) => {
+    let undone = () => {};
+    mocks.undoing = new Promise<void>((resolve) => { undone = resolve; });
+    useDesignWorkspaceUiStore.getState().setSelection("local", frame.file, "copy");
+    const done = applyDesignNodeAction({ workspaceId: "local", folder: "/design", action });
+    await Promise.resolve();
+    expect(mocks.edit).not.toHaveBeenCalled();
+    // The next undo has to come after this command.
+    expect(mocks.hold).toHaveBeenCalledWith("local", expect.any(Promise));
+    useDesignWorkspaceUiStore.getState().setSelection("local", frame.file, "original");
+    undone();
+    await done;
+    expect(mocks.edit.mock.calls[0]![2].operations[0]).toMatchObject({ nodeId: "original" });
+  });
+
+  it("deletes what the undo brought back, not what the person selected after the key", async () => {
+    mocks.undoing = Promise.resolve();
+    const deleting = applyDesignNodeAction({ workspaceId: "local", folder: "/design", action: "delete" });
+    useDesignWorkspaceUiStore.getState().setSelection("local", frame.file, "another");
+    mocks.layers = { left: true, view: { ...designWorkspaceView("local"), selectedNodeIds: ["original"] } };
+    await deleting;
+    expect(mocks.edit.mock.calls[0]![2]().operations).toEqual([expect.objectContaining({ nodeId: "original" })]);
+    expect(designWorkspaceView("local").selectedNodeIds).toEqual(["another"]);
+    expect(mocks.selectFrame).not.toHaveBeenCalled();
+  });
+
+  it("empties the selection as no newer choice when the next undo was asked for already", async () => {
+    let undone = () => {};
+    mocks.undoing = new Promise<void>((resolve) => { undone = resolve; });
+    const { selectionEvent } = designWorkspaceView("local");
+    const deleting = applyDesignNodeAction({ workspaceId: "local", folder: "/design", action: "delete" });
+    undone();
+    await deleting;
+    expect(designWorkspaceView("local")).toMatchObject({ selectedNodeIds: [], selectionEvent });
+  });
+
+  describe("a command that measures first", () => {
+    const seen: string[][] = [];
+    const run = () => runDesignLayersCommand("local", () => true, async (_, layers) => { seen.push([...layers.selectedNodeIds]); return null; });
+    beforeEach(() => {
+      seen.length = 0;
+      mocks.measured.mockImplementation(async (_: string, file: unknown, __: unknown, measure: (file: unknown) => Promise<void>) => {
+        await Promise.resolve();
+        await measure(file);
+      });
+    });
+
+    it("keeps its layers when another one is selected meanwhile, and leaves that selected", async () => {
+      const { done, follows } = run();
+      expect(follows()).toBe(true);
+      useDesignWorkspaceUiStore.getState().setSelection("local", frame.file, "another");
+      await done;
+      expect(seen).toEqual([["nested"]]);
+      expect(follows()).toBe(false);
+    });
+
+    it("comes after a Delete that waits itself, so it doesn't group what that takes away", async () => {
+      let undone = () => {};
+      mocks.undoing = new Promise<void>((resolve) => { undone = resolve; });
+      const deleting = applyDesignNodeAction({ workspaceId: "local", folder: "/design", action: "delete" });
+      const { done } = run();
+      undone();
+      await Promise.all([deleting, done]);
+      expect(mocks.edit).toHaveBeenCalledOnce();
+      expect(seen).toEqual([]);
+    });
+
+    it("comes after an undo that still runs, with the layers that one selects", async () => {
+      let undone = () => {};
+      mocks.undoing = new Promise<void>((resolve) => { undone = resolve; });
+      const { done, follows } = run();
+      expect(mocks.hold).toHaveBeenCalledWith("local", expect.any(Promise));
+      expect(mocks.measured).not.toHaveBeenCalled();
+      useDesignWorkspaceUiStore.getState().setSelection("local", other.file, "original");
+      undone();
+      await done;
+      expect(mocks.measured.mock.calls[0]![1]).toBe(other);
+      expect(seen).toEqual([["original"]]);
+      expect(follows()).toBe(true);
+    });
+  });
+
   const layer = (oid: string, x: number, y: number, position = "absolute") => ({ oid, sourceVersion: frame.sourceVersion,
     tag: "div", name: oid, text: null, selector: "", visible: true, breadcrumb: [], rect: { x, y, width: 40, height: 20 },
     styles: { position, left: `${x}px`, top: `${y}px` }, layout: { x, y, parentId: "root" } }) as unknown as DesignRuntimeNodeDetails;
@@ -131,7 +225,7 @@ describe("canvas node commands", () => {
   it("uses the current semantic frame after a transfer, without a rendered-closure fallback", async () => {
     useDesignWorkspaceUiStore.getState().setSelection("local", other.file, "nested");
     await applyDesignNodeAction({ workspaceId: "local", folder: "/design", action: "delete" });
-    expect(mocks.edit).toHaveBeenCalledWith("local", other, expect.objectContaining({ operations: [expect.objectContaining({ type: "node.delete", nodeId: "nested" })] }), undefined, undefined);
+    expect(mocks.edit).toHaveBeenCalledWith("local", other, expect.objectContaining({ operations: [expect.objectContaining({ type: "node.delete", nodeId: "nested" })] }), undefined, expect.anything());
   });
 
   it("never substitutes the first frame when the selected frame has disappeared", async () => {
@@ -162,6 +256,28 @@ describe("canvas node commands", () => {
     expect(mocks.edit).toHaveBeenCalledTimes(1);
     release({ snapshot: { frames: [frame] } });
     await first;
+  });
+
+  it("selects the copies as no newer choice when an undo was asked for during the save", async () => {
+    let release!: (value: unknown) => void;
+    mocks.edit.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+    const copying = applyDesignNodeAction({ workspaceId: "local", folder: "/design", action: "duplicate" });
+    await vi.waitFor(() => expect(mocks.edit).toHaveBeenCalled());
+    mocks.undoing = new Promise(() => {});
+    release({ snapshot: { frames: [frame] } });
+    await copying;
+    mocks.undoing = undefined;
+    expect(mocks.selectNodes).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ explicit: false }));
+  });
+
+  it("counts as no new selection once it is saved, so an undo asked meanwhile selects the layers again", async () => {
+    await applyDesignNodeAction({ workspaceId: "local", folder: "/design", action: "delete" });
+    expect(mocks.selectFrame).toHaveBeenCalledExactlyOnceWith("local", frame, expect.objectContaining({ removed: true, explicit: false }));
+  });
+
+  it("says which layers were selected, so an undo selects them though the frame never showed them alone", async () => {
+    await applyDesignNodeAction({ workspaceId: "local", folder: "/design", action: "delete" });
+    expect(mocks.edit.mock.calls[0]![4]).toMatchObject({ selected: [{ frame: frame.file, nodeId: "nested" }] });
   });
 
   it.each([false, true])("deletes the pending copy unless the user explicitly reselected the original (%s)", async reselected => {

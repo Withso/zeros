@@ -1,0 +1,122 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { remoteWorkspaceKey } from "@zeros/protocol/remote-host";
+import type { Project } from "../projects-store";
+
+const HOST = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", H = 3_600_000;
+const web = { id: "p1", name: "web", repoSlug: "web", repoRoot: "/r/web", originUrl: "https://github.com/acme/web" } as Project;
+const h = vi.hoisted(() => ({
+  view: "board" as "board" | "list", repo: null as string | null, by: "anyone", rows: [] as object[], machines: [] as object[], turn: null as string | null, unread: false,
+  organization: "acme" as string | null, open: vi.fn(), openHere: vi.fn(), changes: vi.fn(), remote: vi.fn(), archive: vi.fn(),
+}));
+vi.mock("../use-projects", () => ({
+  useArchivedWorkspaces: () => ({ workspaces: [], localComplete: true, cloudComplete: true, loading: false, error: null, refresh() {} }),
+  useLiveWorkspaces: () => ({ workspaces: [], loading: false }), notifyWorkspacesChanged() {}, commitWorkspaceArchived() {},
+}));
+vi.mock("../use-organization-projects", () => ({ useOrganizationProjects: () => ({ projects: [web] }) }));
+vi.mock("../use-folder-workspaces", () => ({ useFolderWorkspaces: (workspaces: unknown[]) => workspaces }));
+vi.mock("../store", async original => ({ ...await original<object>(), useActivePage: () => "dashboard", useChats: () => [] }));
+vi.mock("../../features/remote-hosts/remote-workspaces-sync", async original => ({ ...await original<object>(), useRemoteMachines: () => h.machines }));
+vi.mock("../../features/remote-hosts/machine-workspaces", () => ({ useMachineWorkspaceList: () => ({ accountId: "me", organizationId: h.organization, rows: h.rows, onOpen() {} }) }));
+vi.mock("../../features/remote-hosts/open-remote-workspace", () => ({ openRemoteWorkspace: h.open }));
+vi.mock("../../features/remote-hosts/remote-activity", () => ({ useRemoteActivity: () => h.turn }));
+vi.mock("../../features/agent/chat-unread", async original => ({ ...await original<object>(), useRemoteWorkspaceUnread: () => h.unread }));
+vi.mock("../../features/team/team-store", async original => ({
+  ...await original<object>(), getActiveOrganizationIdSnapshot: () => h.organization, useActiveOrganizationContext: () => ({ organization: { id: h.organization ?? "local-personal", name: "Acme", isPersonal: !h.organization }, accountSnapshotConfirmed: true, accountSnapshotStatus: "ready" }),
+}));
+vi.mock("../../features/auth/use-auth", () => ({ useAuth: () => ({ status: "authenticated" }) }));
+vi.mock("../../features/settings/experimental-features", async original => ({ ...await original<object>(), useExperimentalFeature: () => [false] }));
+vi.mock("../../shell/pr/use-workspace-has-changes", () => ({ useWorkspaceHasChanges: (workspace: unknown, active: boolean) => { h.changes(workspace, active); return undefined; } }));
+vi.mock("../../features/repositories/use-repository-remote", () => ({ useRepositoryRemote: (_root: string, _url: string, active: boolean) => { h.remote(active); return { remoteUrl: null }; } }));
+vi.mock("../use-open-workspace", () => ({ useOpenWorkspace: () => h.openHere }));
+vi.mock("../archive-actions", () => ({ restoreWorkspaceWithFeedback() {}, useArchiveWorkspace: () => h.archive }));
+vi.mock("../../shell/add-project-provider", () => ({ useOptionalAddProject: () => null }));
+vi.mock("../../features/dashboard/preferences", async original => ({
+  ...await original<object>(), useDashboardRepoFilter: () => h.repo, useDashboardByState: () => [h.by, () => {}],
+  useDashboardPreferences: () => ({ view: h.view, archive: "active", sort: "activity", display: { repository: true, repositoryIcon: true, lineChanges: true, cost: false, owner: true, lastActive: true } }),
+}));
+vi.mock("../use-document-active", () => ({ useDocumentActive: () => true }));
+vi.mock("../../platform/team-sharing-state", async original => ({ ...await original<object>(), useMyUserId: () => "me", useSharingOrganization: () => true }));
+vi.mock("../organization-roster", () => ({ memberName: (_: unknown, id: string) => id === "sam" ? "Sam" : "A teammate", useOrganizationRoster: () => [] }));
+vi.mock("../../features/dashboard/dashboard-toolbar", () => ({ DashboardToolbar: () => null, DashboardViewToggle: () => null }));
+
+import { DashboardPage } from "../../features/dashboard/dashboard-page";
+import { dashboardMachineRow, dashboardRowBuilder, filterDashboardRows } from "../../features/dashboard/dashboard-model";
+import { TooltipProvider } from "../../shared/ui/primitives";
+import { machineRows } from "../../shell/sidebar-machine-workspace";
+
+const key = (n: number) => remoteWorkspaceKey({ hostId: HOST, workspaceId: `22222222-2222-4222-8222-${String(n).padStart(12, "0")}` });
+const row = (n: number, more: object = {}) => ({
+  key: key(n), pairing: "a", label: "boston", branch: "zeros/fix-login", status: "in-review", ownerId: "me", updatedAt: Date.now() - 2 * H, mayShare: false, github: "acme/web", repository: { key: "r", name: "web-there" }, ...more,
+});
+const machine = { hostId: HOST, pairing: "a", name: "studio", connected: true };
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
+  vi.clearAllMocks();
+  Object.assign(h, { organization: "acme", view: "board", repo: null, by: "anyone", turn: null, unread: false, machines: [machine], rows: [row(1)] });
+});
+
+async function show() {
+  const host = document.body.appendChild(document.createElement("div")), root = createRoot(host);
+  onTestFinished(() => { act(() => root.unmount()); host.remove(); });
+  await act(async () => root.render(createElement(TooltipProvider, { children: createElement(DashboardPage) })));
+  return {
+    host, cards: () => [...host.querySelectorAll<HTMLElement>("[data-dashboard-workspace]")],
+    column: (name: string) => host.querySelector(`[aria-label="${name} workspaces"]`)!,
+  };
+}
+
+it("puts a computer's workspace into the column of its own status, with its project, its computer and nothing it can't do yet", async () => {
+  const { cards, column } = await show(), [card] = cards();
+  expect([cards().length, column("In review").contains(card!), column("In progress").textContent]).toEqual([1, true, "In progress0"]);
+  expect(card!.textContent).toContain("bostonweb");
+  expect(card!.textContent).toContain("You2h");
+  expect(card!.querySelector(".lucide-server")?.getAttribute("aria-label")).toBe("studio");
+  // No action, and nothing asked of the Git here or there.
+  expect(card!.querySelectorAll("button")).toHaveLength(0);
+  expect([h.changes.mock.calls.every(call => call[0] === null && !call[1]), h.remote.mock.calls.every(([active]) => !active)]).toEqual([true, true]);
+  act(() => card!.click());
+  expect([h.open.mock.calls, h.openHere.mock.calls]).toEqual([[[key(1)]], []]);
+});
+
+it("shows a personal computer's workspaces to a person without an organization here", async () => {
+  h.organization = null;
+  expect((await show()).cards()).toHaveLength(1);
+});
+
+it("lists it with the same marks, and offers no Archive", async () => {
+  Object.assign(h, { view: "list", turn: "working", rows: [row(1, { ownerId: "sam" })], machines: [{ ...machine, connected: false }] });
+  const { host, cards } = await show();
+  expect(cards()).toHaveLength(1);
+  expect(host.querySelector(".lucide-server")?.getAttribute("aria-label")).toBe("studio · Offline");
+  expect(host.querySelector("[data-dashboard-agent-status]")?.getAttribute("aria-label")).toBe("Working");
+  expect(host.querySelector('[aria-label="Owner: Sam"]')).toBeTruthy();
+  expect(host.querySelector('[aria-label^="Archive"]')).toBeNull();
+});
+
+it("shows what waits for this person there, and what is done", async () => {
+  h.turn = "input";
+  expect((await show()).host.querySelector("[data-dashboard-agent-status]")?.getAttribute("aria-label")).toBe("Needs input");
+  Object.assign(h, { turn: null, unread: true });
+  expect((await show()).host.querySelector("[data-dashboard-agent-status]")?.getAttribute("aria-label")).toBe("Done");
+});
+
+it("follows the project's tab and the person chosen under By", async () => {
+  h.rows = [row(1), row(2, { github: null, ownerId: "sam" })];
+  const shown = async (change: object) => { Object.assign(h, { repo: null, by: "anyone" }, change); return (await show()).cards().map(card => card.dataset.dashboardWorkspace); };
+  expect(new Set(await shown({}))).toEqual(new Set([key(1), key(2)]));
+  expect(await shown({ repo: "web" })).toEqual([key(1)]);
+  expect(await shown({ by: "me" })).toEqual([key(1)]);
+  expect(await shown({ by: "user:sam" })).toEqual([key(2)]);
+});
+
+it("is found by its name, its project and its computer, and not by the letters of its key", () => {
+  const toRow = dashboardRowBuilder([web], [], new Map());
+  const rows = machineRows({ accountId: "me", organizationId: "acme", rows: [row(1)] as never, onOpen() {} }, [machine], "me", "acme", [web]).map(found => dashboardMachineRow(found, toRow, [web]));
+  const found = (query: string) => filterDashboardRows(rows, null, query, "activity").length;
+  expect(["boston", "web", "studio", "fix-login"].map(found)).toEqual([1, 1, 1, 1]);
+  expect(["aaaaaaaa", "remote", "2222"].map(found)).toEqual([0, 0, 0]);
+});

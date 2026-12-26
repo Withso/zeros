@@ -57,9 +57,24 @@ async function runServe(
   console.log("");
 
   // Constructors and startup recovery can touch SQLite before the transport binds.
-  const { claimProfile } = await import("./engine/profile-owner");
+  const { claimProfile, ProfileOwnerError } = await import("./engine/profile-owner");
   const { zerosDataDir } = await import("./engine/db/paths");
-  const owner = claimProfile(zerosDataDir(), "sidecar");
+  const { openZerosDb } = await import("./engine/db/database");
+  // Before anything else: an engine without its data would look like one that has none. The app shows the reason in place of itself.
+  let owner: ReturnType<typeof claimProfile> | undefined;
+  try {
+    owner = claimProfile(zerosDataDir(), "sidecar");
+    openZerosDb();
+  } catch (error) {
+    // Another engine still holds it: nothing is wrong with the data, and the next start finds it free.
+    if (error instanceof ProfileOwnerError && error.reason === "busy") throw error;
+    const { dataProblemOf, sayDataProblem } = await import("./engine/db/data-problem");
+    const problem = dataProblemOf(error, zerosDataDir());
+    console.error(`[Zeros] The data can't be opened (${problem.reason}): ${problem.detail}`);
+    sayDataProblem(problem);
+    owner?.release();
+    process.exit(1);
+  }
   const { ZerosEngine } = await import("./engine/zeros-engine");
   const engine = new ZerosEngine({ root, port, portStart, portSpan, ownerBootId: owner.bootId });
 

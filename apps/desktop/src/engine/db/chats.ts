@@ -549,6 +549,19 @@ export function upsertChat(c: ChatRow): string | null {
   return tx();
 }
 
+/** A name somebody gave from another device. Narrow and with a newer `updated_at`, like the changes below.
+ * Null: the chat isn't in that folder. `titled`: the workspace that took the name over. */
+export function renameChat(id: string, folder: string, title: string): { titled: string | null } | null {
+  const db = openZerosDb();
+  return db.transaction(() => {
+    const chat = getChat(id);
+    if (!chat || chat.folder !== folder || chat.archived) return null;
+    if (chat.title === title) return { titled: null };
+    db.prepare("UPDATE chats SET title = ?, updated_at = MAX(?, updated_at + 1), rev = ? WHERE id = ?").run(title, Date.now(), nextRev(), id);
+    return { titled: adoptWorkspaceTitle(db, resolveWorkspaceIdForFolder(folder), { ...chat, title }) };
+  }).immediate();
+}
+
 /** Engine-owned permission posture change (an approved plan returns a chat to
  * its pre-plan mode). Narrow, so a concurrent provider-identity write is never
  * rolled back by a stale full-row copy; `updated_at` moves so renderers adopt

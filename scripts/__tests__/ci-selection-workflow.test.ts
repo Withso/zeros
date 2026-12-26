@@ -1,6 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import {
-  cpSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -627,45 +626,17 @@ describe("selective pull-request CI", () => {
     },
   );
 
-  it("runs the incident-marker guard in required quality even for unselected quality work", () => {
+  it("always reports quality, also for unselected quality work", () => {
     const job = ci.jobs.quality;
     expect(job.name).toBe("quality");
     expect(job.if).toBe("always()");
     expect(needsOf(job)).toEqual(["scope", "quality-workload"]);
-    const marker = job.steps.find(
-      (step) => step.name === "Reject unresolved CI incident markers",
-    )!;
-    expect(marker).toBeDefined();
-    expect(marker.if).toBe("github.event_name == 'pull_request'");
-    expect(marker.run).toBe("node scripts/ci/recovery.mjs guard-markers");
-    expect(ci.jobs["quality-workload"].steps).not.toContainEqual(marker);
     expect(selectionStep("quality").if).toBe("always()");
     expect(selectionStep("quality").env).toEqual({
       SCOPE_RESULT: "${{ needs.scope.result }}",
       LANE_SELECTED: "${{ needs.scope.outputs.job-quality }}",
       LANE_RESULT: "${{ needs.quality-workload.result }}",
     });
-    expect(job.steps.indexOf(marker)).toBeLessThan(
-      job.steps.indexOf(selectionStep("quality")),
-    );
-
-    const directory = temporaryDirectory();
-    mkdirSync(path.join(directory, "scripts"));
-    cpSync(path.join(ROOT, "scripts/ci"), path.join(directory, "scripts/ci"), {
-      recursive: true,
-    });
-    const clean = runStep(marker, {}, directory);
-    expect(clean.status, clean.stderr).toBe(0);
-    mkdirSync(path.join(directory, ".github/ci-incidents"), {
-      recursive: true,
-    });
-    const file = path.join(directory, ".github/ci-incidents/unresolved.json");
-    writeFileSync(file, "{}\n");
-    const unresolved = runStep(marker, {}, directory);
-    expect(unresolved.status).not.toBe(0);
-    expect(unresolved.stderr).toContain("Unresolved CI incident marker");
-    rmSync(file);
-    expect(runStep(marker, {}, directory).status).toBe(0);
   });
 
   it("keeps required aggregates' original enforcing commands behind raw-result validation", () => {

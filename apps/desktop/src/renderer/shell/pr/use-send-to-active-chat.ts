@@ -25,6 +25,8 @@ import type { ComposerAttachment } from "../../features/agent/composer-attachmen
 import { prepareDesignFrameAttachments } from "../../features/agent/design-frame-attachment";
 import { encodeAttachments, type EncodedAttachments } from "../../features/agent/encode-attachments";
 import { toMessageSegments } from "../../features/agent/composer-editor/serialize";
+import { sendToRemoteChat } from "../../features/remote-hosts/send-to-remote-chat";
+import { isRemoteDestinationValue } from "../../state/remote-destination";
 import { useBridge } from "../../platform/bridge/use-bridge";
 import { WorkspaceRuntimeClient } from "../../platform/bridge/workspace-runtime-client";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
@@ -38,6 +40,7 @@ import {
   useActiveChatId,
   useWorkspaceStore,
 } from "../../state/store";
+import { aboutRepository, chatFolderFor, repositoryFolderOf } from "../../state/workspace-repositories";
 import { folderIsWithinRoot } from "../../state/workspace-resolution";
 import { toast } from "../../shared/ui/primitives/elements";
 
@@ -54,7 +57,9 @@ export interface SendToActiveChatArgs {
    *  the icon registry doesn't know. See AgentTextMessage.autoAction. */
   autoAction?: AutoActionKind;
   /** Called when the accepted send finishes or fails. Action surfaces use it
-   *  to retain their synchronous single-flight claim for the whole turn. */
+   *  to retain their synchronous single-flight claim for the whole turn. On
+   *  another computer the message is only accepted then: its turn gates the
+   *  controls by itself. */
   onSettled?: () => void;
 }
 
@@ -82,19 +87,22 @@ export function useSendToChat(
   const maybeSessions = useOptionalAgentSessions();
   const bridge = useBridge();
   const cloudComputerV2 = useCloudWorkspaceAccountAccess(parseCloudWorkspaceKey(workspacePath)?.organizationId);
+  const chatFolder = chatFolderFor(workspacePath);
 
   return useCallback(
     (
       activeChatId: string | null,
       {
-        text,
-        displayText,
+        text: request,
+        displayText: label,
         bubbleAttachments,
         segments,
         autoAction,
         onSettled,
       }: SendToActiveChatArgs,
     ) => {
+      const repository = repositoryFolderOf(workspacePath), text = aboutRepository(workspacePath, request);
+      const displayText = repository && label ? `${label} in ${repository}` : label;
       const targetChat = (preparing = false) => {
         const chat = useWorkspaceStore
           .getState()
@@ -102,7 +110,7 @@ export function useSendToChat(
         if (
           !chat ||
           chat.archived ||
-          !folderIsWithinRoot(chat.folder, workspacePath)
+          !folderIsWithinRoot(chat.folder, chatFolder)
         ) {
           throw new Error("Open or start a chat in this workspace first.");
         }
@@ -127,6 +135,11 @@ export function useSendToChat(
           description: error instanceof Error ? error.message : String(error),
         });
       };
+      if (isRemoteDestinationValue(workspacePath)) {
+        void sendToRemoteChat(activeChatId, workspacePath, text, chatId => void maybeSessions?.hydrateChat(chatId).catch(() => {}))
+          .catch(reportError).finally(() => onSettled?.());
+        return true;
+      }
       const sessions = maybeSessions;
       if (!sessions) {
         reportError(new Error("Agent chats are unavailable here."));
@@ -142,7 +155,7 @@ export function useSendToChat(
         reportError(error);
         return false;
       }
-      recordWorkspaceActivity(workspacePath);
+      recordWorkspaceActivity(chatFolder);
       void (async () => {
         let chat = targetChat(true);
         const wakeIntent = cloudComputerV2 && isCloudWorkspace(chat.folder) ? { id: crypto.randomUUID() } : undefined;
@@ -274,6 +287,6 @@ export function useSendToChat(
         .finally(() => onSettled?.());
       return true;
     },
-    [maybeSessions, bridge, workspacePath, cloudComputerV2],
+    [maybeSessions, bridge, workspacePath, chatFolder, cloudComputerV2],
   );
 }

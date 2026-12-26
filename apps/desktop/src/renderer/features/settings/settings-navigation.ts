@@ -70,18 +70,26 @@ export function subscribeProviderSettingsTab(
   return () => window.removeEventListener(PROVIDER_TAB_EVENT, onRequest);
 }
 
-let askedMachine: string | null = null;
+let askedMachine: string | null = null, askedAgent: { hostId: string; provider: string } | null = null;
 const machineListeners = new Set<() => void>();
+const machineAsked = () => { for (const listener of [...machineListeners]) listener(); };
 export function askForMachine(hostId: string | null): void {
   askedMachine = hostId;
-  for (const listener of [...machineListeners]) listener();
+  machineAsked();
 }
-/** Opens Machines, then that computer's page once the list knows this person may see it. */
-export function requestMachineSettings(hostId: string): void {
+/** Stays until that computer's page has shown the agent's row, or was left. */
+export function askForMachineAgent(agent: typeof askedAgent): void {
+  askedAgent = agent;
+  machineAsked();
+}
+/** Opens Machines, then that computer's page once the list knows this person may see it. `provider`: at that agent's row. */
+export function requestMachineSettings(hostId: string, provider?: string): void {
   requestUserSettingsSection("machines");
+  askForMachineAgent(provider ? { hostId, provider } : null);
   askForMachine(hostId);
 }
 export const askedForMachine = () => askedMachine;
+export const askedForMachineAgent = () => askedAgent;
 export function subscribeAskedMachine(listener: () => void): () => void {
   machineListeners.add(listener);
   return () => { machineListeners.delete(listener); };

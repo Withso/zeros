@@ -1,12 +1,13 @@
 import React, { useRef, type MouseEvent, type ReactNode } from "react";
 import { isLocalMainWorkspace } from "../../state/local-main-workspace";
-import { BellOff, BellRing, Check, CircleStop, GitBranchPlus, Link, Pencil, Pin, PinOff, RotateCw, Settings, ShieldCheck, SquarePlus, UserRoundCog } from "lucide-react";
+import { BellOff, BellRing, Check, CircleStop, GitBranchPlus, Link, Pencil, Pin, PinOff, RotateCw, Settings, ShieldCheck, SquarePlus, UserRoundCog, Users } from "lucide-react";
 import { ArchiveIcon } from "./archive-icon";
 import { openReassignDialog } from "../../platform/reassign-dialog-signal";
 import { useCloudFolderSharedDocument } from "../../state/cloud-workspace-creators";
 import { setCloudWorkspaceKept, useCloudKeepDocument } from "../../state/cloud-retention";
 import { setCloudWorkspaceSharingFlag } from "../../state/team-sharing-actions";
 import { parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
+import { NOT_CONNECTED, setRemoteWorkspaceStatus, useRemoteChange } from "../../state/use-remote-change";
 import { copyLocalLink, useCanCopyLocalLink } from "../../state/local-link-actions";
 import {
   copyCloudWorkspaceLink,
@@ -55,8 +56,13 @@ export interface WorkspaceContextMenuProps {
    *  cannot rename the workspace. Runs after the menu has closed, so the field
    *  keeps focus. */
   onRename?: () => void;
+  /** Shows the item without its action, and says why. */
+  renameDisabledReason?: string | null;
   /** Sidebar rows: "Open in new tab". */
   openInTab?: { label: string; onSelect: () => void };
+  /** A workspace on another computer: who else may use it. Omit when this person may not say. */
+  onShare?: () => void;
+  shareDisabledReason?: string | null;
   /** Opens the owning repository's settings; omit for folders and rows without a repository. */
   onOpenRepositorySettings?: () => void;
   /** The right-click target — wrapped as the menu trigger via `asChild`. */
@@ -91,7 +97,10 @@ export function WorkspaceContextMenu({
   onContinue,
   continueDisabled = false,
   onRename,
+  renameDisabledReason,
   openInTab,
+  onShare,
+  shareDisabledReason,
   onOpenRepositorySettings,
   children,
   placement = "pointer",
@@ -100,6 +109,8 @@ export function WorkspaceContextMenu({
   const canCopyLink = useCanCopyLocalLink(workspace);
   const canCopyCloudLink = useCanCopyCloudWorkspaceLink(workspace);
   const folderWorkspace = isLocalMainWorkspace(workspace);
+  const remote = workspace.placement === "remote";
+  const remoteStatus = useRemoteChange(workspace.path, "workspace.setStatus"), remoteArchive = useRemoteChange(workspace.path, "workspace.archive");
   const archiveInert = archiveDisabled || archiving;
   // Team sharing: a reader cannot set status or restart; only managers archive; anyone follows (but its Creator) and pins.
   const shared = useCloudFolderSharedDocument(workspace.path);
@@ -107,14 +118,15 @@ export function WorkspaceContextMenu({
   const keepDocument = useCloudKeepDocument(workspace.path);
   const sharedTarget = shared ? parseCloudWorkspaceKey(workspace.path) : null;
   const reader = shared?.sharing?.readOnly === true;
-  const canArchive = !shared || shared.capabilities.canManage;
+  const canArchive = remote ? remoteArchive !== null : !shared || shared.capabilities.canManage;
   const toggleShared = (field: "following" | "pinned", value: boolean, failure: string) => {
     if (sharedTarget) void setCloudWorkspaceSharingFlag(sharedTarget, field, value).catch(() => toast.error(failure, { description: "Try again." }));
   };
   const setStatus = (status: WorkspaceStatus) => {
     if (status === workspace.status) return;
-    void workspaceSetStatus({ workspaceId: workspace.id, status })
-      .then(() => notifyWorkspacesChanged(workspace.repoSlug))
+    void (remote
+      ? setRemoteWorkspaceStatus(workspace.path, status)
+      : workspaceSetStatus({ workspaceId: workspace.id, status }).then(() => notifyWorkspacesChanged(workspace.repoSlug)))
       .catch((err: unknown) => {
         toast.error(
           err instanceof Error ? err.message : "Couldn't update status",
@@ -191,13 +203,19 @@ export function WorkspaceContextMenu({
             {(!folderWorkspace || canCopyLink) && <ContextMenuSeparator />}
           </>
         )}
-        {!folderWorkspace && onRename && (
-          <ContextMenuItem onSelect={() => { renameRequested.current = true; }}>
+        {!folderWorkspace && (onRename || renameDisabledReason) && (
+          <ContextMenuItem disabledReason={renameDisabledReason} onSelect={() => { renameRequested.current = true; }}>
             <Pencil />
             <span>Rename…</span>
           </ContextMenuItem>
         )}
-        {!folderWorkspace && !reader && <ContextMenuSub>
+        {remoteStatus === "not-connected" && (
+          <ContextMenuItem disabledReason={NOT_CONNECTED}>
+            <StatusIcon status={workspace.status} className="size-3.5" />
+            <span>Set status</span>
+          </ContextMenuItem>
+        )}
+        {!folderWorkspace && (!remote || remoteStatus === "yes") && !reader && <ContextMenuSub>
           <ContextMenuSubTrigger>
             <StatusIcon status={workspace.status} className="size-3.5" />
             <span>Set status</span>
@@ -235,6 +253,13 @@ export function WorkspaceContextMenu({
           >
             <Link />
             <span>Copy link</span>
+          </ContextMenuItem>
+        )}
+
+        {onShare && (
+          <ContextMenuItem disabledReason={shareDisabledReason} onSelect={onShare}>
+            <Users />
+            <span>Share…</span>
           </ContextMenuItem>
         )}
 
@@ -303,7 +328,7 @@ export function WorkspaceContextMenu({
         {!folderWorkspace && canArchive && onArchive && (
           <>
             <ContextMenuSeparator />
-            <ContextMenuItem onSelect={onArchive} disabled={archiveInert}>
+            <ContextMenuItem onSelect={onArchive} disabled={archiveInert} disabledReason={remoteArchive === "not-connected" ? NOT_CONNECTED : null}>
               <ArchiveIcon />
               <span>Archive</span>
             </ContextMenuItem>

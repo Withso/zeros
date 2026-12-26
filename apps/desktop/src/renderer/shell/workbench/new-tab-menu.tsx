@@ -12,7 +12,9 @@ import { useActiveWorkspace } from "../../state/use-active-workspace";
 import { prefetchSettingsForRepo } from "../../features/settings/use-settings";
 import { warmSimulatorTab } from "../../features/simulators/simulator-tab";
 import { reusableSimulatorTab } from "../../features/simulators/simulator-tab-model";
+import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
+import { workspacePreviewAvailable } from "../../platform/cloud-workspace-access";
 import { useAgentControlFeatureActive } from "../../features/settings/agent-control-rollout";
 import {
   NEW_TAB_MENU_CHROME,
@@ -225,9 +227,10 @@ export function WorkbenchNewTabMenu({
     close();
   };
 
-  // Simulators run on this Mac, and cloud workspaces have no browser for now.
-  const simulatorsAvailable = simulatorsActive && !isCloudWorkspace(scope);
-  const browserAvailable = !isCloudWorkspace(scope);
+  // Simulators run on this Mac, and only its own workspaces have a browser for now.
+  const browserAvailable = workspacePreviewAvailable(scope);
+  const simulatorsAvailable = simulatorsActive && browserAvailable;
+  const sideChatAvailable = !isRemoteDestinationValue(scope);
   /** Open a Simulator tab, reusing one that has no device yet. */
   const addSimulator = (platform: SimulatorPlatform) => {
     const blank = reusableSimulatorTab(tabs, platform);
@@ -339,14 +342,14 @@ export function WorkbenchNewTabMenu({
                       <span>{simulatorPlatformLabel(platform)}</span>
                     </CommandItem>
                   ))}
-                <NewTabSideChatMenu
+                {sideChatAvailable && <NewTabSideChatMenu
                   open={sideChatOpen}
                   onOpenChange={setSideChatOpen}
                   scope={scope}
                   folder={terminalFolder}
                   onDone={close}
                   restoreSearchFocus={restoreSearchFocus}
-                />
+                />}
                 <NewTabEnvironmentMenu
                   open={environmentOpen}
                   onOpenChange={setEnvironmentOpen}

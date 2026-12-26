@@ -298,7 +298,8 @@ export const DashboardListRow = forwardRef<
         <Button
           variant="ghost"
           disabled={busy}
-          aria-label={`Open ${row.title}${archived || missing ? " history" : ""}${agentStatus ? `, ${agentStatus.label}` : ""}`}
+          aria-label={archived && row.machine ? `${row.title}, archived, ${row.machine.name}`
+            : `Open ${row.title}${archived || missing ? " history" : ""}${agentStatus ? `, ${agentStatus.label}` : ""}`}
           className={cn(
             "w-full min-w-0 justify-start gap-2 border-0 px-0 hover:bg-transparent",
             archived ? "h-auto min-h-10 py-1" : "h-8",
@@ -338,7 +339,7 @@ export const DashboardListRow = forwardRef<
               </span>
             </span>
           )}
-          <DashboardPlacement workspace={w} active={active} />
+          <DashboardPlacement workspace={w} machine={row.machine} active={active} />
           <DashboardAgentStatusMark status={agentStatus} className="ml-auto" />
         </Button>
       </td>
@@ -430,12 +431,13 @@ export const DashboardListRow = forwardRef<
       {display.lastActive && (
         <td className={OPTION_CELL_CLS}>
           <span className={cn(OPTION_CLS, "text-fg3 text-3xxs tabular-nums")}>
-            <time
+            {/* A computer doesn't always say when. */}
+            {row.lastActiveAt > 0 && <time
               dateTime={new Date(row.lastActiveAt).toISOString()}
               title={new Date(row.lastActiveAt).toLocaleString()}
             >
               {formatCompactAge(row.lastActiveAt)}
-            </time>
+            </time>}
           </span>
         </td>
       )}

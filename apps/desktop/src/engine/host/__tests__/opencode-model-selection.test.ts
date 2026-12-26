@@ -122,10 +122,10 @@ describe("an OpenCode chat's model on a host", () => {
     const host = () => hostOn(checkout, runtime, stores);
 
     const first = host();
-    // Nothing has listed OpenCode's models since this host started, so none can be chosen yet; no mode is choosable.
+    // Nothing has listed OpenCode's models since this host started, so none can be chosen yet. Its modes are known, and Full access is only for who may use it.
     expect(await first.sessions.models("opencode")).toBeNull();
     expect(await first.sessions.chooseModel("chat-1", "opencode", "opencode/hy4-flash-free")).toBe("not-available");
-    expect(first.sessions.chooseMode("chat-1", "opencode", "plan")).toBe("not-available");
+    expect(await first.sessions.chooseMode("chat-1", "opencode", "bypass")).toBe("full-terminal");
 
     expect(await first.turn("hello")).toBe("Answered by opencode/big-pickle");
     expect(await first.sessions.models("opencode")).toEqual([
@@ -261,7 +261,8 @@ describe("an OpenCode chat's model on a host", () => {
   it("says that OpenCode stopped during an answer, and resumes the chat with the next turn", async () => {
     const { checkout, runtime } = await checkoutAndRuntime();
     const host = hostOn(checkout, runtime, profileStores());
-    expect(await host.turn("exit")).toBe("Answered by opencode/big-pickleOpenCode stopped before it finished (code 7).");
+    // Windows may report the closed line before the end of the program, and its number then comes too late.
+    expect((await host.turn("exit")).replace(/ \(code 7\)(?=\.$)/, code => windows ? "" : code)).toBe(`Answered by opencode/big-pickleOpenCode stopped before it finished${windows ? "" : " (code 7)"}.`);
     expect(await host.turn("hello")).toBe("Answered by opencode/big-pickle");
     expect((await calls(checkout)).filter(call => /^session\/(new|resume|load)$/.test(call.method)).map(call => call.method)).toEqual(["session/new", "session/load"]);
   }, 60_000);

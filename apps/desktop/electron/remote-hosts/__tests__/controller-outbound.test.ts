@@ -143,6 +143,16 @@ describe("every outbound path is authorized first", () => {
     expect(script.sent.answer).toBe(1);
   });
 
+  it("waits longer for a new workspace: its computer first asks GitHub what it begins from", async () => {
+    const h = await deviceHarness(), c = await testController(socketCarrier(() => h.socketPath));
+    await pairWithHarness(h, c, { web: FULL });
+    const session = await connected(c), making = h.port.holdCreates(), waited = 300;
+    const created = waitingOnly(session, waited, () => session.operate("workspace.create", repoDestination("web"), {}));
+    await making.entered;
+    setTimeout(making.release, waited * 2);
+    expect(await created).toMatchObject({ ok: true });
+  });
+
   it("asks no status with the original parameters once the grant expired or changed", async () => {
     const h = await deviceHarness();
     const clock = { now: h.clock.now };
@@ -236,7 +246,7 @@ describe("host payloads are checked whole", () => {
     await pairWithHarness(h, c, { web: ["read", "run-agent"] });
     let session = await connected(c);
     expect(await session.read("agents.list", undefined, { refresh: true })).toEqual({ ok: true, result: list });
-    expect(listAgents).toHaveBeenCalledWith({ refresh: true });
+    expect(listAgents).toHaveBeenCalledWith({ refresh: true }, { free: false, last: expect.any(Function) });
     expect(await session.read("agents.list", workspaceDestination(uuid(9)))).toEqual({ ok: false, reason: "invalid-request" });
     expect(await session.read("agents.list", undefined, { refresh: "yes" })).toEqual({ ok: false, reason: "invalid-params" });
     expect(listAgents).toHaveBeenCalledTimes(1);

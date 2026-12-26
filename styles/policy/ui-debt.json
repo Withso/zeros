@@ -56,9 +56,6 @@
         "mr-[-0.35rem]": 1,
         "mr-[-0.45rem]": 1
       },
-      "apps/desktop/src/renderer/shell/dispatcher/dispatcher-composer.tsx": {
-        "z-[5]": 1
-      },
       "apps/desktop/src/renderer/shell/workbench/tab-strip.tsx": {
         "rounded-[2px]": 1
       },
@@ -243,9 +240,6 @@
       "apps/desktop/src/renderer/features/design-workspace/design-auto-layout-controls.tsx": {
         "button": 3,
         "input": 1
-      },
-      "apps/desktop/src/renderer/features/design-workspace/design-canvas.tsx": {
-        "button": 1
       },
       "apps/desktop/src/renderer/features/design-workspace/design-color-picker.tsx": {
         "button": 1,

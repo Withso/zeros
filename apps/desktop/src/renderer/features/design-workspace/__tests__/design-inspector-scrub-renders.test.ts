@@ -1398,7 +1398,7 @@ describe("an inspector field scrub", () => {
       await vi.waitFor(() => expect(mocks.applyHistory.mock.calls.some(([, , direction]) => direction === "redo")).toBe(true));
       expect(mocks.applyHistory.mock.calls.map(([, , direction]) => direction)).toEqual(["undo", "redo"]);
       expect(settleHistorySelection).toHaveBeenCalledOnce();
-      expect(settleHistorySelection).toHaveBeenCalledWith("w", "home.html");
+      expect(settleHistorySelection).toHaveBeenCalledWith("w", "home.html", expect.anything());
     } finally {
       settleHistorySelection.mockRestore();
     }

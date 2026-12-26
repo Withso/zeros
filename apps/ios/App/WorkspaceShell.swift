@@ -11,16 +11,14 @@ struct WorkspaceShell: View {
     @Binding var link: WorkspaceLink?
     let scope: OrganizationStores
     @State private var path: [Route] = []
+    @State private var place = HomePlace.home
+    @State private var home = HomeState()
     @State private var sheet: Sheet?
     @State private var creating = false
     /// The sheet opens listening, from a composer's mic.
     @State private var dictating = false
     @Environment(\.scenePhase) private var scenePhase
     @State private var reads = WorkspaceReads()
-
-    private var cloud: Bool {
-        session.organizations.first { $0.id == scope.key.organizationID }?.workspaceCapabilities.cloud ?? true
-    }
 
     private func newWorkspace() {
         dictating = false
@@ -32,104 +30,45 @@ struct WorkspaceShell: View {
         creating = true
     }
 
+    /// Only in a build for development, with a real account.
+    private var requestCounts: (() -> Void)? {
+        #if DEBUG
+        if session.native != nil { return { home.requestCounts = true } }
+        #endif
+        return nil
+    }
+
+    /// Apple's tabs keep both places as you left them; each has its own bottom bar (`PlaceBar`).
+    private var places: some View {
+        TabView(selection: $place) {
+            Tab(value: HomePlace.home) {
+                stack(.home) {
+                    WorkspaceHome(session: session, scope: scope, state: home, place: $place,
+                                  newWorkspace: newWorkspace, dictate: dictateWorkspace)
+                }
+            } label: { Text(HomePlace.home.title) }
+            Tab(value: HomePlace.search) {
+                stack(.search) { WorkspaceSearch(scope: scope, place: $place) }
+            } label: { Text(HomePlace.search.title) }
+        }
+    }
+
     var body: some View {
-        NavigationStack(path: $path) {
-            WorkspaceHome(session: session, scope: scope, open: { path.append($0) }, newWorkspace: newWorkspace,
-                          dictate: dictateWorkspace)
-            .navigationDestination(for: Route.self) { route in
-                if scope.authorizes(route) {
-                    switch route {
-                    case .createWorkspace:
-                        WorkspaceCreator(scope: scope) { next in
-                            // Only from the screen that asked: leaving it meanwhile keeps you where you went.
-                            guard path.last == .createWorkspace(scope.key), scope.authorizes(next) else { return false }
-                            path[path.count - 1] = next
-                            return true
-                        }
-                    case .creating:
-                        PendingSession(scope: scope) { chat in
-                            guard path.last == .creating(scope.key), scope.authorizes(.chat(chat)) else { return false }
-                            // The session takes the waiting screen's place where it stands, as one screen.
-                            var swap = Transaction()
-                            swap.disablesAnimations = true
-                            withTransaction(swap) { path[path.count - 1] = .chat(chat) }
-                            return true
-                        }
-                    case .list(_, let list):
-                        // Every list keeps Home's composer, as on the board, where a cloud workspace can start.
-                        // Typed lets: a method in a ternary with nil leaves the type checker without an answer.
-                        let start: (() -> Void)? = cloud ? { newWorkspace() } : nil
-                        let speak: (() -> Void)? = cloud ? { dictateWorkspace() } : nil
-                        WorkspaceList(scope: scope, list: list, newWorkspace: start, dictate: speak)
-                    case .workspace(let key):
-                        WorkspaceSessions(scope: scope, key: key, showStatus: { sheet = .status(key) },
-                                          open: { path.append($0) })
-                    case .chat(let key):
-                        if let store = scope.chats.store(for: key) {
-                            TranscriptScreen(store: store, workspaces: scope.workspaces,
-                                             showStatus: { sheet = .status(key.workspace) },
-                                             select: { next in
-                                guard path.last == .chat(key), scope.authorizes(.chat(next)) else { return }
-                                path[path.count - 1] = .chat(next)
-                            })
-                            .id(key)
-                        }
-                    }
-                } else {
-                    // As on the Home board: opened from a list or an alert after it was deleted or access ended.
-                    ContentUnavailableView {
-                        Label { Text("Workspace not available") } icon: { Image("lucide-lock") }
-                    } description: {
-                        Text("It was removed, or you no longer have access.")
-                    } actions: {
-                        Button { path.removeAll() } label: {
-                            Text("Back to Home").frame(maxWidth: .infinity, minHeight: 36)
-                        }
-                        .buttonStyle(.glass)
-                        .tint(ZerosColor.ink)
-                        .padding(.horizontal, 24)
-                        .accessibilityIdentifier("back-to-home")
-                    }
-                }
+        places
+        .sheet(item: $sheet) { item in
+            switch item {
+            case .status(let key): if let row = scope.workspaces.document(key) { WorkspaceStatus(row: row) { sheet = nil } }
             }
-            .sheet(item: $sheet) { item in
-                switch item {
-                case .status(let key):
-                    if let row = scope.workspaces.document(key) {
-                        NavigationStack {
-                            List {
-                                LabeledContent("Workspace", value: row.title ?? row.name)
-                                LabeledContent("Repository", value: row.repository)
-                                    .accessibilityIdentifier("status-repository")
-                                switch row.state {
-                                case .known(let state): LabeledContent("State", value: state.rawValue.capitalized)
-                                case .unknown(let raw): LabeledContent("State", value: raw)
-                                }
-                                if let github = row.github, let number = github.prNumber {
-                                    LabeledContent("Pull request", value: "#\(number)")
-                                    if let state = github.prState { LabeledContent("PR state", value: state) }
-                                    if let raw = github.prUrl, let url = URL(string: raw),
-                                       url.scheme == "https", url.host != nil {
-                                        Link("View pull request", destination: url)
-                                    }
-                                }
-                            }
-                            .navigationTitle("Workspace status")
-                            .toolbar { Button("Done") { sheet = nil } }
-                        }
-                    }
-                }
+        }
+        // As on the board: the composer rises over Home, and sending opens the new session underneath.
+        .sheet(isPresented: $creating, onDismiss: { dictating = false }) {
+            WorkspaceCreator(scope: scope, presentation: .sheet, listening: dictating) { next in
+                guard creating, scope.authorizes(next) else { return false }
+                creating = false
+                path.append(next)
+                return true
             }
-            // As on the board: the composer rises over Home or a list, and sending opens the new session underneath.
-            .sheet(isPresented: $creating, onDismiss: { dictating = false }) {
-                WorkspaceCreator(scope: scope, presentation: .sheet, listening: dictating) { next in
-                    guard creating, scope.authorizes(next) else { return false }
-                    creating = false
-                    path.append(next)
-                    return true
-                }
-                .presentationDragIndicator(.visible)
-            }
+            .presentationDragIndicator(.visible)
         }
         .onChange(of: link, initial: true) { _, destination in
             guard let destination, destination.organizationID == scope.key.organizationID else { return }
@@ -137,14 +76,7 @@ struct WorkspaceShell: View {
             path = [.workspace(scope.key.workspace(destination.workspaceID))]
             link = nil
         }
-        // The waiting session's screen is shown while its route is in the path: a camera or picker over it is not
-        // leaving it. Gone, what never reached a session goes back to the New workspace composer.
-        .onChange(of: path) { old, new in
-            let waiting = Route.creating(scope.key)
-            guard old.contains(waiting), !new.contains(waiting) else { return }
-            scope.newWorkspace.pendingShown = false
-            scope.newWorkspace.leftPending()
-        }
+        .onChange(of: path) { routed(from: $0, to: $1) }
         // A shell made again starts with an empty path, which no change reports.
         .onAppear {
             guard !path.contains(.creating(scope.key)) else { return }
@@ -160,6 +92,7 @@ struct WorkspaceShell: View {
             }
         }
         .task(id: scope.generation) {
+            await scope.chats.restoreDrafts()
             await scope.chats.resumeSaved()
             #if DEBUG
             if FixtureTransport.lists {
@@ -180,20 +113,40 @@ struct WorkspaceShell: View {
                                 visibleChat: nil)
                 }
             }
+            // Access to the workspace you can send in ends while the app is open, as on the Home board's No longer available.
+            if ProcessInfo.processInfo.arguments.contains("-fixture-workspace-removed") {
+                Task {
+                    try? await Task.sleep(for: .seconds(4))
+                    FixtureTransport.gone.withLock { $0 = true }
+                    scope.apply(.removed(workspaceId: FixtureTransport.writableID), visibleChat: nil)
+                }
+            }
+            // The live connection is lost and doesn't come back, as on the Home board's Reconnecting.
+            if ProcessInfo.processInfo.arguments.contains("-fixture-reconnecting") { scope.chats.connection.stream(away: true) }
             if ProcessInfo.processInfo.arguments.contains("-fixture-offline") || OfflineLaunchTransport.enabled {
                 scope.chats.connectivity(online: false)
                 return
             }
             #endif
-            for await online in networkPathUpdates() { scope.chats.connectivity(online: online) }
+            for await online in networkPathUpdates() {
+                let back = online && !scope.chats.online
+                scope.chats.connectivity(online: online)
+                guard back else { continue }
+                session.native?.stream?.networkReturned()
+                Task { await scope.icons.reconnected() }
+            }
         }
+        .task(id: scenePhase == .active) { if scenePhase == .active { await scope.icons.refresh() } }
         .onChange(of: streamTargets, initial: true) { _, targets in
             guard let native = session.native else { return }
             scope.chats.provesLive = { [weak native] in native?.stream?.provesLive(of: $0) ?? false }
             native.streamEffects = { [weak scope, weak native, reads] effect in
                 scope?.apply(effect, visibleChat: reads.visible)
-                if effect == .coverageChanged, let scope { reads.coverageChanged(native?.stream, in: scope) }
+                guard effect == .coverageChanged, let scope else { return }
+                scope.chats.connection.stream(away: native?.stream?.isAway ?? false)
+                reads.coverageChanged(native?.stream, in: scope)
             }
+            scope.chats.connection.stream(away: native.stream?.isAway ?? false)
             native.stream?.follow(targets)
         }
         .task(id: scenePhase == .active ? VisibleRead(route: path.last, filter: path.isEmpty ? scope.workspaces.readFilter : nil) : nil) {
@@ -204,6 +157,87 @@ struct WorkspaceShell: View {
 }
 
 extension WorkspaceShell {
+    /// One of the two places with what opens over it, also over its bar, so only the place you are in has a path.
+    private func stack(_ here: HomePlace, @ViewBuilder _ root: () -> some View) -> some View {
+        NavigationStack(path: Binding { place == here ? path : [] } set: { if place == here { path = $0 } }) {
+            root()
+                // The bar shows no title, as on the board; the name is for VoiceOver and the back button's menu.
+                .navigationTitle(here.title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar(removing: .title)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        AccountMenu(session: session, current: scope.key.organizationID,
+                                    settings: { home.settingsOpen = true }, requestCounts: requestCounts)
+                    }
+                }
+                // Pushed, as on the Settings board: it opens with a back button, not as a sheet.
+                .navigationDestination(isPresented: Binding { home.settingsOpen && place == here } set: { home.settingsOpen = $0 }) {
+                    SettingsView(session: session)
+                }
+                .navigationDestination(for: Route.self) { route in
+                    destination(route)
+                }
+        }
+        .background { NoTabBar().accessibilityHidden(true) }
+        .toolbarVisibility(.hidden, for: .tabBar)
+    }
+
+    @ViewBuilder private func destination(_ route: Route) -> some View {
+        if scope.authorizes(route) {
+            switch route {
+            case .createWorkspace:
+                WorkspaceCreator(scope: scope) { next in
+                    // Only from the screen that asked: leaving it meanwhile keeps you where you went.
+                    guard path.last == .createWorkspace(scope.key), scope.authorizes(next) else { return false }
+                    path[path.count - 1] = next
+                    return true
+                }
+            case .creating:
+                PendingSession(scope: scope) { chat in
+                    guard path.last == .creating(scope.key), scope.authorizes(.chat(chat)) else { return false }
+                    // The session takes the waiting screen's place where it stands, as one screen.
+                    var swap = Transaction()
+                    swap.disablesAnimations = true
+                    withTransaction(swap) { path[path.count - 1] = .chat(chat) }
+                    return true
+                }
+            case .workspace(let key):
+                WorkspaceSessions(scope: scope, key: key, showStatus: { sheet = .status(key) },
+                                  open: { path.append($0) })
+            case .chat(let key):
+                if let store = scope.chats.store(for: key) {
+                    TranscriptScreen(store: store, workspaces: scope.workspaces,
+                                     showStatus: { sheet = .status(key.workspace) },
+                                     select: { next in
+                        guard path.last == .chat(key), scope.authorizes(.chat(next)) else { return }
+                        path[path.count - 1] = .chat(next)
+                    })
+                    .id(key)
+                }
+            }
+        } else {
+            WorkspaceGone {
+                place = .home
+                path.removeAll()
+            }
+        }
+    }
+
+    private func routed(from old: [Route], to new: [Route]) {
+        // Search's keyboard goes as a result opens: while it stands, iOS 27 brings it back with the screen, over the
+        // search field.
+        if old.isEmpty, !new.isEmpty {
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        }
+        // The waiting session's screen is shown while its route is in the path: a camera or picker over it is not
+        // leaving it. Gone, what never reached a session goes back to the New workspace composer.
+        let waiting = Route.creating(scope.key)
+        guard old.contains(waiting), !new.contains(waiting) else { return }
+        scope.newWorkspace.pendingShown = false
+        scope.newWorkspace.leftPending()
+    }
+
     private var streamTargets: [AccountStreamTarget] {
         let open: ChatCacheKey.Workspace?
         switch path.last {
@@ -280,12 +314,11 @@ private struct VisibleRead: Equatable {
         case nil: await scope.workspaces.openHome(refresh: refreshHome)
         case .workspace(let key): await scope.workspaces.openWorkspace(key)
         case .chat: await chat?.open()
-        case .list(_, let list): await scope.workspaces.openList(list)
         case .createWorkspace, .creating: break
         }
     }
 
-    /// Home and its lists follow the security stream; a workspace or chat needs the account stream's proof.
+    /// Home follows the security stream; a workspace or chat needs the account stream's proof.
     private static func coverage(of route: Route?, _ stream: (any StreamCoverage)?) -> AccountStreamCoverage {
         guard let route, let id = Self.workspaceID(of: route) else { return .proven }
         return stream?.coverage(of: id) ?? .unproven
@@ -305,6 +338,36 @@ func sessionTitle(_ chat: CloudChatSummary) -> String {
     return String(localized: "Untitled session")
 }
 
+/// A workspace's state and its pull request, from its page and its chats.
+private struct WorkspaceStatus: View {
+    let row: CloudWorkspaceDocument
+    let close: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            List {
+                LabeledContent("Workspace", value: row.title ?? row.name)
+                LabeledContent("Repository", value: row.repository)
+                    .accessibilityIdentifier("status-repository")
+                switch row.state {
+                case .known(let state): LabeledContent("State", value: state.rawValue.capitalized)
+                case .unknown(let raw): LabeledContent("State", value: raw)
+                }
+                if let github = row.github, let number = github.prNumber {
+                    LabeledContent("Pull request", value: "#\(number)")
+                    if let state = github.prState { LabeledContent("PR state", value: state) }
+                    if let raw = github.prUrl, let url = URL(string: raw),
+                       url.scheme == "https", url.host != nil {
+                        Link("View pull request", destination: url)
+                    }
+                }
+            }
+            .navigationTitle("Workspace status")
+            .toolbar { Button("Done") { close() } }
+        }
+    }
+}
+
 private struct WorkspaceSessions: View {
     let scope: OrganizationStores
     let key: ChatCacheKey.Workspace
@@ -315,11 +378,14 @@ private struct WorkspaceSessions: View {
         let resource = scope.workspaces.sessions(in: key)
         List {
             if scope.workspaces.detail(key)?.value == nil {
-                if scope.workspaces.detail(key)?.failed == true {
-                    Button("Couldn’t load workspace. Try again") { Task { await scope.workspaces.openWorkspace(key) } }
-                } else {
-                    ProgressView("Loading workspace")
+                Group {
+                    if scope.workspaces.detail(key)?.failed == true {
+                        Button("Couldn’t load workspace. Try again") { Task { await scope.workspaces.openWorkspace(key) } }
+                    } else {
+                        ProgressView("Loading workspace")
+                    }
                 }
+                .listRowBackground(ZerosColor.canvas)
             } else {
                 if case .unavailableInThisVersion = scope.workspaces.detail(key)?.value {
                     Label("Not available in this version", systemImage: "lock")
@@ -375,6 +441,20 @@ private struct WorkspaceSessions: View {
                 }
                 .accessibilityIdentifier("new-session")
             }
+        }
+    }
+}
+
+/// Takes Apple's tab bar away before the first frame. `toolbarVisibility` does so only after it: at every start the bar
+/// showed for a moment under the app's own, and the composer jumped down.
+private struct NoTabBar: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ controller: Controller, context: Context) {}
+
+    final class Controller: UIViewController {
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            tabBarController?.setTabBarHidden(true, animated: false)
         }
     }
 }

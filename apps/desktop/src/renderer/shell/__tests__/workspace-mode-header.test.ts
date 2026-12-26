@@ -265,7 +265,8 @@ describe("workspace mode header row", () => {
     const panel = designSurfaceSource.indexOf("<DesignFloatingPanel");
     expect(pill).toBeGreaterThanOrEqual(0);
     expect(pill).toBeLessThan(panel);
-    expect(designColumnSource).toMatch(/<DesignCanvasSurface[\s\S]*?layers: \(\s*<DesignWorkspaceSidebarPanels/);
+    // The new Design tab has its Layers in a card beside the frame instead.
+    expect(designColumnSource).toMatch(/<DesignCanvasSurface[\s\S]*?layers: newDesignTab \? null : \(\s*<DesignWorkspaceSidebarPanels/);
     expect(designPictureSource).toMatch(/<DesignCanvasSurface[\s\S]*?layers: layers && \([\s\S]*?<DesignFrameList/);
     expect(conversationPaneSource).not.toContain("<WorkspaceModeHeader");
     expect(conversationPaneSource).not.toContain("WorkspaceModeHeader }");

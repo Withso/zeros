@@ -21,10 +21,10 @@ interface Deps {
 }
 
 const POLL_MS = 30_000;
-const UNAVAILABLE = "Engine power assertion unavailable. This computer may sleep while it serves.";
+const UNAVAILABLE = "This computer may go to sleep while Zeros runs.";
 
 // SetThreadExecutionState lasts as long as its thread, so one method sets it and waits.
-const WINDOWS = `$ErrorActionPreference='Stop'; Add-Type -TypeDefinition ('using System; using System.Runtime.InteropServices;
+const WINDOWS = `$ErrorActionPreference='Stop'; Import-Module Microsoft.PowerShell.Utility; Add-Type -TypeDefinition ('using System; using System.Runtime.InteropServices;
 public static class ZerosPower {
   [StructLayout(LayoutKind.Sequential)] struct Status { public byte Line, Flag, Percent, Saver; public int Life, FullLife; }
   [DllImport(#kernel32.dll#)] static extern uint SetThreadExecutionState(uint state);

@@ -32,7 +32,7 @@ export const MAX_DESCRIPTION_LENGTH = 3000;
 // Agent apps open PRs on a person's behalf and follow every rule.
 export const AUTOMATION_BOTS = [
   "dependabot[bot]", "github-actions[bot]", "renovate[bot]",
-  "zeros-agent[bot]", "zeros-ci-incident-writer[bot]", "zeros-runtime-updater[bot]",
+  "zeros-agent[bot]", "zeros-runtime-updater[bot]",
 ];
 
 const TITLE = /^([a-z]+)(?:\(([^)]*)\))?(!)?: (.*)$/;

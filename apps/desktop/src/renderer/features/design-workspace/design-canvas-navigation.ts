@@ -28,7 +28,7 @@ export function designCameraShortcut(event: KeyboardEvent) {
 
 export function designCameraActions(
   zoom: (request: DesignZoomRequest) => void,
-  targets: Pick<DesignCanvasZoomActions, "zoomToFit" | "zoomToSelection" | "revealFrames">,
+  targets: Omit<DesignCanvasZoomActions, "zoomIn" | "zoomOut" | "zoomTo">,
 ): DesignCanvasZoomActions {
   return {
     zoomIn: () => zoom(current => current * 1.2),

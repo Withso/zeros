@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { dispatchFocusedDesignHistory } from "../state/design-history-commands";
 import { readCanvasComposer, registerCanvasComposerHost } from "../../agent/canvas-composer-slot";
+import { registerLiveChatFileStager, type ComposerFileDelivery } from "../../agent/composer-file-attachment-delivery";
 import { useWorkspaceStore } from "../../../state/workspace-store";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -30,6 +31,7 @@ vi.mock("../../../platform/bridge/direct-design-engine", () => ({
 }));
 vi.mock("../../../platform/bridge/direct-design", () => ({
   cloudDesignTarget: (folder: string) => ({ key: folder, repositories: ["org/app"] }),
+  cloudDesignAgentDirectory: (_workspace: string, repository: string, directory: string) => `folder of ${repository}/${directory}`,
   directDesignLive: vm.live, directDesignBoard: vm.board, directDesignLayers: vm.layers, directDesignCatalog: vm.catalog, directDesignPreview: vm.preview, directDesignPicture: vm.preview,
 }));
 
@@ -1173,6 +1175,31 @@ it("returns the active chat composer when the Cloud canvas hides", async () => {
     expect(readCanvasComposer()).toBeNull();
   } finally {
     act(() => { release(); useWorkspaceStore.setState({ chats, activeChatId }); });
+  }
+});
+
+it("drafts a component request that names the Design folder from where the agent runs", async () => {
+  const { chats, activeChatId } = useWorkspaceStore.getState();
+  useWorkspaceStore.setState({ activeChatId: "cloud-chat", chats: [{ id: "cloud-chat", folder: firstWorkspace } as typeof chats[number]] });
+  const delivered: ComposerFileDelivery[] = [];
+  const releases = [registerCanvasComposerHost("cloud-chat"), registerLiveChatFileStager("cloud-chat", delivery => !!delivered.push(delivery))];
+  try {
+    await selectPlacedFrame(true, false, true, false, true);
+    const dir = scene.directories[0]!, page = dir.pages[0]!;
+    vm.catalog.mockResolvedValue({ editing: true, board: true, layers: true, directories: [{ ...dir, revision: "b".repeat(64), pages: [
+      { ...page, frames: [{ ...page.frames[0]!, file: "home/first.html", placement: { x: 0, y: 0, z: 0 } }] }] }] });
+    await agentFinished();
+    act(() => control("Toggle properties panel").click());
+    await act(async () => Array.from(container.querySelectorAll("button")).find(node => node.textContent === "Draft component request")!.click());
+    expect(delivered).toHaveLength(1);
+    const text = await new Promise(resolve => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.readAsText(delivered[0]!.files[0]!);
+    });
+    expect(text).toContain('"home/first.html" in the Design directory "folder of org/app/Design"');
+  } finally {
+    act(() => { releases.forEach(release => release()); useWorkspaceStore.setState({ chats, activeChatId }); });
   }
 });
 

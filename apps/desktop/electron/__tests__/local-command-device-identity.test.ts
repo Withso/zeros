@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { alwaysAllowFor, cleanDeviceName, computerName, deviceIdFor, deviceNameFor, machineIdFor, setAlwaysAllowFor } from "../local-commands/device-identity";
+import { RemoteDeviceNameSchema } from "@zeros/protocol/remote-pairing";
+import { alwaysAllowFor, cleanDeviceName, computerName, deviceIdFor, deviceNameFor, machineIdFor, pairingName, setAlwaysAllowFor } from "../local-commands/device-identity";
 
 describe("local command device identity", () => {
   it("keeps one id per account and install, and never shares it between accounts", () => {
@@ -59,6 +60,14 @@ describe("local command device identity", () => {
     // With no name registered before, a host name is still better than none.
     const fresh = new Map<string, string>(), empty = { get: (key: string) => fresh.get(key) ?? "", set: (key: string, value: string) => { fresh.set(key, value); } };
     expect(await deviceNameFor(empty, mac(vm, vm))).toBe(vm);
+  });
+
+  it.each([
+    ["Alex\u2019s MacBook Pro", "Alex\u2019s MacBook Pro"], ["  Studio\u202e\n Mac\u2028 ", "Studio Mac"],
+    ["\u{1F4BB}".repeat(70), "\u{1F4BB}".repeat(64)], [`${"x".repeat(63)} y`, "x".repeat(63)], ["\u200b \n", "Mac"],
+  ])("gives a computer it asks to be added to a name that it accepts", (own, given) => {
+    expect(pairingName(own)).toBe(given);
+    expect(RemoteDeviceNameSchema.parse(given)).toBe(given);
   });
 
   it("hashes the hardware UUID per account, so every install on one Mac shares it and accounts cannot be linked", async () => {

@@ -536,3 +536,34 @@ describe("reset provider context", () => {
     expect(getConversationContext("a")).toEqual({ generation: 2, replayPending: true });
   });
 });
+
+describe("what a chat had handed on when its turn is taken back", () => {
+  const told = () => {
+    const onTakenBack = vi.fn();
+    (state as unknown as { localOrchestration: object }).localOrchestration = { service: { onTakenBack } };
+    return onTakenBack;
+  };
+
+  it("is let go of from the start of that turn or message, and only once it's gone", async () => {
+    seed("claude"); const onTakenBack = told();
+    await request("turns.reset", { chatId: "a", turnId: "discard-user", mode: "filesOnly" });
+    expect(onTakenBack).not.toHaveBeenCalled();
+    const { resetId } = await request("turns.reset", { chatId: "a", turnId: "discard-user", mode: "transcriptOnly" });
+    expect(onTakenBack.mock.calls).toEqual([["a", 3]]);
+    // Undo brings the chat back, not the waiting.
+    await request("turns.undoReset", { resetId });
+    expect(onTakenBack).toHaveBeenCalledTimes(1);
+    await request("messages.truncateFrom", { chatId: "a", fromMsgId: "discard-user" });
+    await request("messages.truncateFrom", { chatId: "b", fromMsgId: "keep-answer" });
+    await request("messages.clear", { chatId: "b" });
+    expect(onTakenBack.mock.calls.slice(1)).toEqual([["a", 3], ["b", 2], ["b", 0]]);
+  });
+
+  it("stays as it is when nothing was taken back", async () => {
+    seed("claude"); const onTakenBack = told();
+    await state.handleMessage({ type: "WORKSPACE_REQUEST", source: "browser", id: "gone", timestamp: 1, op: "turns.reset", params: { chatId: "a", turnId: "keep-user" } }, client);
+    expect(replies.at(-1)?.type).toBe("WORKSPACE_ERROR");
+    await request("messages.window", { chatId: "a", limit: 5 });
+    expect(onTakenBack).not.toHaveBeenCalled();
+  });
+});

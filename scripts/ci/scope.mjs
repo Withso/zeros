@@ -126,6 +126,7 @@ export function validatePolicy(policy) {
     "global_invalidators",
     "documentation",
     "lane_names",
+    "own_input_lanes",
     "path_rules",
     "jobs",
     "checks",
@@ -164,6 +165,13 @@ export function validatePolicy(policy) {
       "predicate references an unknown lane.",
     );
   };
+  lanes(policy.own_input_lanes);
+  policyAssert(
+    policy.own_input_lanes.every((lane) =>
+      policy.path_rules.some((rule) => rule.lanes?.includes(lane)),
+    ),
+    "a lane that depends only on its own inputs needs a path rule.",
+  );
   fields(policy.global_invalidators, ["include"]);
   patterns(policy.global_invalidators.include, "global_invalidators.include");
   fields(policy.documentation, [
@@ -629,6 +637,13 @@ export function decideScope({
       else {
         const compile = (globs) => globs.map(globToRegExp);
         const matches = (file, globs) => globs.some((glob) => glob.test(file));
+        // These read nothing outside their path rules, so a shared or unowned file says nothing about them.
+        const ownInput = new Set(policy.own_input_lanes);
+        const shared = (reason) => {
+          full = true;
+          for (const lane of Object.keys(lanes))
+            if (lane !== "ui-smoke" && !ownInput.has(lane)) addLane(lane, reason);
+        };
         const invalidators = compile(policy.global_invalidators.include);
         const docInclude = compile(policy.documentation.include);
         const docExclude = compile(policy.documentation.exclude);
@@ -640,13 +655,12 @@ export function decideScope({
         }));
         for (const owner of owners) {
           const file = owner.path;
-          if (matches(file, invalidators)) {
-            allPr(
+          const invalidator = matches(file, invalidators);
+          if (invalidator)
+            shared(
               `global-invalidator: ${printablePath(file)} affects the shared CI contract.`,
             );
-            continue;
-          }
-          let known = false;
+          let known = invalidator;
           for (const rule of rules) {
             if (
               !matches(file, rule.include) ||
@@ -658,8 +672,10 @@ export function decideScope({
               continue;
             known = true;
             const reason = `path-rule: ${rule.id} owns ${printablePath(file)}.`;
-            for (const lane of rule.lanes) addLane(lane, reason);
+            for (const lane of rule.lanes)
+              if (!invalidator || ownInput.has(lane)) addLane(lane, reason);
           }
+          if (invalidator) continue;
           if (
             docAllowlist.has(file) &&
             matches(file, docInclude) &&
@@ -682,7 +698,7 @@ export function decideScope({
               );
           }
           if (!known)
-            allPr(
+            shared(
               `unknown-path: ${printablePath(file)} has no audited owner; register it in scripts/ci/scope-rules.json.`,
             );
         }

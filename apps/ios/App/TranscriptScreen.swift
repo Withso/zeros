@@ -208,7 +208,7 @@ struct TranscriptScreen: View {
             }
         } label: {
             HStack(spacing: 6) {
-                if store.sender.busy || !outgoing.isEmpty {
+                if store.sender.atWork || !outgoing.isEmpty {
                     ActivityLead(subject: .session(id: store.key.chatID), working: true)
                 }
                 Text(title).font(.headline).foregroundStyle(ZerosColor.ink).lineLimit(1).truncationMode(.tail)
@@ -223,7 +223,7 @@ struct TranscriptScreen: View {
         .menuOrder(.fixed)
         .accessibilityLabel(title)
         // "iOS coordinator, working": the Run stream beside the title is spoken as words.
-        .accessibilityValue(store.sender.busy || !outgoing.isEmpty ? String(localized: "working") : "")
+        .accessibilityValue(store.sender.atWork || !outgoing.isEmpty ? String(localized: "working") : "")
         .accessibilityHint("Switch sessions")
         .accessibilityIdentifier("session-switcher")
     }
@@ -232,7 +232,7 @@ struct TranscriptScreen: View {
         Menu {
             if workspaces.canStartSession(in: key) {
                 Button {
-                    if let next = workspaces.startSession(in: key) { select(next) }
+                    if let next = workspaces.startSession(in: key, from: store.key.chatID) { select(next) }
                 } label: {
                     Label { Text("New session") } icon: { Image("lucide-square-pen") }
                 }
@@ -274,7 +274,7 @@ struct TranscriptScreen: View {
     private func timeline(_ page: TranscriptPage) -> some View {
         let marks = stopMarks(page)
         // A running turn's steps show one line at a time, as on the board's Working frame; they fold once it ends.
-        let liveTurn = page.turnAtWork(busy: store.sender.busy, delivered: store.sender.queue.delivered?.id)
+        let liveTurn = page.turnAtWork(busy: store.sender.atWork, delivered: store.sender.queue.delivered?.id)
         return ScrollView {
             stack(lazy: page.groups.count > 40) {
                 // The saved copy shows at once; this line says it is being brought up to date.
@@ -505,7 +505,7 @@ struct TranscriptScreen: View {
                           live: live, tail: entry.id == page.groups.last?.entries.last?.id)
                 .padding(.vertical, entry.tool == nil ? 6 : 0)
             // The newest turn shows its footer once the agent is done with it.
-            if let footer = page.footers[entry.id], !(footer.isLast && store.sender.busy) {
+            if let footer = page.footers[entry.id], !(footer.isLast && store.sender.atWork) {
                 // The finished turn ends with what it changed.
                 if footer.isLast && !footer.changes.isEmpty { FinishedChanges(changes: footer.changes) }
                 TurnFooterBar(footer: footer, copy: copy)
@@ -583,7 +583,7 @@ struct TranscriptScreen: View {
 
     /// The workspace's pull request, shown above the composer once the newest turn has finished.
     private var pullRequest: (number: Int, url: URL)? {
-        guard !store.sender.busy, outgoing.isEmpty, let page = store.transcript.value,
+        guard !store.sender.atWork, outgoing.isEmpty, let page = store.transcript.value,
               page.footers.values.contains(where: \.isLast),
               let github = workspaces.document(key)?.github, let number = github.prNumber,
               !["closed", "merged"].contains(github.prState?.lowercased() ?? ""),
@@ -617,7 +617,7 @@ struct TranscriptScreen: View {
         // Not in the background: going there closes the socket, and coming back opens it again, when the workspace
         // sends what it still waits on.
         guard scenePhase != .background, canAnswer, let agent = store.savedAgent else { return nil }
-        let running = store.sender.live == .working || store.sender.live == .waiting
+        let running = store.sender.shownLive == .working || store.sender.shownLive == .waiting
         return running || store.transcript.value?.asksQuestion == true ? agent : nil
     }
 
@@ -935,7 +935,7 @@ private struct ToolRow: View {
         if face.failed {
             text.foregroundStyle(Color("red-text")).layoutPriority(1)
         } else if running {
-            text.fontWeight(.medium).modifier(Shimmer()).layoutPriority(1)
+            text.fontWeight(.medium).modifier(Shimmer.step).layoutPriority(1)
         } else {
             text.foregroundStyle(ZerosColor.secondary).layoutPriority(1)
         }
@@ -980,43 +980,6 @@ private struct DiffCounts: View {
         .font(ZerosType.toolTarget).fixedSize()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text("\(added) lines added, \(removed) removed"))
-    }
-}
-
-/// The Chat board's shimmer on a running step: quiet words with a light passing over them every 2.2 s. It moves only
-/// when the Run stream beside it may (on screen, in the foreground, without Reduce Motion or Low Power); otherwise the
-/// words stay still, in full ink.
-private struct Shimmer: ViewModifier {
-    @Environment(\.accessibilityReduceMotion) private var reduced
-    @Environment(\.scenePhase) private var phase
-    @State private var visible = false
-    @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
-
-    private var moving: Bool {
-        MotionGate.allows(visible: visible, surface: true, foreground: phase == .active, reduced: reduced, lowPower: lowPower)
-    }
-
-    func body(content: Content) -> some View {
-        Group {
-            if moving {
-                TimelineView(.animation(minimumInterval: 1 / 30)) { context in
-                    let cycle = 2.2
-                    let progress = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: cycle) / cycle
-                    // The light crosses from before the first letter to past the last.
-                    let center = -0.3 + 1.6 * progress
-                    content.foregroundStyle(LinearGradient(
-                        stops: [.init(color: ZerosColor.secondary, location: 0.4), .init(color: ZerosColor.ink, location: 0.5),
-                                .init(color: ZerosColor.secondary, location: 0.6)],
-                        startPoint: UnitPoint(x: center - 1, y: 0.5), endPoint: UnitPoint(x: center + 1, y: 0.5)))
-                }
-            } else {
-                content.foregroundStyle(ZerosColor.ink)
-            }
-        }
-        .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
-        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
-            lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
-        }
     }
 }
 

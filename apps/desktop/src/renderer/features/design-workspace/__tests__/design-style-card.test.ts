@@ -189,6 +189,24 @@ describe("the card while a state is held", () => {
   });
 });
 
+describe("Show the code on the hover card", () => {
+  const actions = (property: string, from = origins, readOnly = false) =>
+    designStyleCardContent(field(property), from, catalog, readOnly, { css: false, code: true }).actions.map(({ kind }) => kind);
+  it("stands last wherever a file sets the value", () => {
+    expect(actions("border-radius").at(-1)).toBe("code");
+    expect(actions("padding-left").at(-1)).toBe("code");
+    // A forced value: the rule that forces it.
+    expect(actions("border-color")).toEqual(["agent", "code"]);
+    const computed = designFieldOrigins([{ ...layer, authoredStyles: { width: { ...btn, value: "calc(100% - 8px)" } } }], context, null);
+    expect(actions("width", computed)).toEqual(["agent", "code"]);
+  });
+  it("is left out where nothing is written, for a shown state, and without a way to open files", () => {
+    expect(actions("opacity")).not.toContain("code");
+    expect(actions("width", origins, true)).toEqual([]);
+    expect(designStyleCardContent(field("width"), origins, catalog).actions.map(({ kind }) => kind)).not.toContain("code");
+  });
+});
+
 describe("the card's title", () => {
   it("is the name the panel shows for the field", () => {
     expect(designFieldTitle({ property: "border-radius", label: "Radius", groupLabel: "Corner radius", groupFields: 1 })).toBe("Corner radius");

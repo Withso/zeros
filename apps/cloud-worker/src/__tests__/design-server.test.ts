@@ -2,11 +2,16 @@ import { execFileSync } from "node:child_process";
 import { cp, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { DESIGN_PREVIEW_JOB_TIMEOUT_MS, designCaptureRasterSize, type DesignBatchCaptureRequest, type DesignThumbnailsReply } from "@zeros/protocol/design-capture";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DesignEngine } from "../design-server/engine";
 import { configureDesignHost } from "../design-server/host-state";
+import type { DesignDirectoryChange, DesignDirectoryChangeReply } from "@zeros/design-runtime/directories";
+import { designPreparedFrameKey } from "@zeros/design-runtime/frame-confirm";
+import type { DesignPictureHost } from "../design-server/pictures";
 import { resolveGitdir } from "../design-server/git-dir";
 import { opSettingsResolve, opSettingsWrite } from "../design-server/host/settings-ops";
+import { configureDesignFonts, resetDesignFontsForTests } from "@zeros/design-engine/style-fonts";
 
 const KEY = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
 const admission = { connectionId: "connection", authority: "desktop", authorized: () => true };
@@ -64,15 +69,80 @@ describe("the desktop Design engine on a VM checkout", () => {
     expect(await readFile(join(root, (initialized.snapshot as { directory?: string }).directory ?? "", file!), "utf8")).toContain("<");
 
     const navigation = await engine.handle("design.navigation.read", { workspaceId: KEY }, admission) as
-      { owner: { workspaceId: string; placement: string; organizationId: string }; catalogRevision: string; directoryId: string; frames?: { file: string }[]; snapshot: { frames: { file: string }[] } };
+      { owner: { workspaceId: string; placement: string; organizationId: string }; catalogRevision: string; directoryId: string; frames?: { file: string }[]; snapshot: { frames: { file: string }[]; lint: { workspacePath: string } } };
     expect(navigation.owner).toMatchObject({ workspaceId: KEY, placement: "cloud" });
+    // The canvas opens with this answer, and waits without an error while it names the machine's folder.
+    expect(navigation.snapshot.lint.workspacePath).toBe(KEY);
 
     const prepared = await engine.handle("design.frames.prepare", { workspaceId: KEY, directoryId: navigation.directoryId,
       catalogRevision: navigation.catalogRevision, files: [file!] }, admission) as { frames: { file: string }[] };
     expect(prepared.frames.map(frame => frame.file)).toEqual([file]);
 
+    // What the machine prepared, it confirms without preparing it again.
+    const ask = (key: string) => engine.handle("design.frames.confirm", { workspaceId: KEY, directoryId: navigation.directoryId,
+      catalogRevision: navigation.catalogRevision, frames: [{ file: file!, key }] }, admission);
+    const whole = await engine.handle("design.frames.prepare", { workspaceId: KEY, directoryId: navigation.directoryId, catalogRevision: navigation.catalogRevision,
+      files: [file!], surfaceCosts: true, componentOptions: true, includeComponentIdentity: true }, admission) as { frames: Parameters<typeof designPreparedFrameKey>[0][] };
+    expect(await ask(designPreparedFrameKey(whole.frames[0]!))).toMatchObject({ confirmed: [file] });
+    expect(await ask("another")).toMatchObject({ confirmed: [] });
+
     const status = await engine.handle("design.status", { workspaceId: KEY }, admission);
     expect(status).toBeTruthy();
+  });
+
+  it("reports a Google font that arrived after its frame was answered with the fallback", async () => {
+    const fontsReady = vi.fn();
+    engine = new DesignEngine({ fontsReady });
+    let arrive!: () => void;
+    const arrived = new Promise<void>(resolve => { arrive = resolve; });
+    configureDesignFonts({ fetch: (async (url: URL) => {
+      await arrived;
+      return new Response(url.hostname === "fonts.googleapis.com"
+        ? "@font-face { font-family: 'Inter'; src: url(https://fonts.gstatic.com/s/inter/v1/latin.woff2) format('woff2'); }" : "font");
+    }) as typeof fetch });
+    try {
+      const call = (op: string, params: Record<string, unknown> = {}) => engine.handle(op, { workspaceId: KEY, ...params }, admission);
+      const { snapshot } = await call("design.initialize") as { snapshot: { directory: string } };
+      const created = await call("design.frame.create", { title: "Hero" }) as { snapshot: { frames: { file: string }[] } };
+      const file = created.snapshot.frames[0]!.file;
+      const canvas = join(root, snapshot.directory, "meta/canvas.json");
+      await writeFile(canvas, JSON.stringify({ ...JSON.parse(await readFile(canvas, "utf8")), fonts: [{ family: "Inter", provider: "google" }] }));
+      const document = join(root, snapshot.directory, file);
+      await writeFile(document, (await readFile(document, "utf8")).replace("</body>", "<p style=\"font-family: Inter, serif\">Hello</p></body>"));
+      const read = async () => {
+        const { directoryId, catalogRevision } = await call("design.navigation.read") as { directoryId: string; catalogRevision: string };
+        const { frame } = await call("design.frame", { frame: file }) as { frame: { srcDoc: string } };
+        const { frames } = await call("design.frames.prepare", { directoryId, catalogRevision, files: [file], surfaceCosts: true,
+          componentOptions: true, includeComponentIdentity: true }) as { frames: Parameters<typeof designPreparedFrameKey>[0][] };
+        return { font: frame.srcDoc.includes("@font-face"), key: designPreparedFrameKey(frames[0]!) };
+      };
+      const fallback = await read();
+      expect(fallback.font).toBe(false);
+      expect(fontsReady).not.toHaveBeenCalled();
+      arrive();
+      await vi.waitFor(() => expect(fontsReady).toHaveBeenCalledOnce());
+      const shown = await read();
+      expect(shown.font).toBe(true);
+      expect(shown.key).not.toBe(fallback.key);
+    } finally { resetDesignFontsForTests(); }
+  });
+
+  it("answers a note and its Undo without reading the frames beside it", async () => {
+    type Reply = { page: { id: string }; item: { id: string }; snapshot: { frames: unknown[]; mutationCatalog: { frames: unknown[] }; pages: { id: string; items?: unknown[] }[] } };
+    const call = (op: string, params: Record<string, unknown> = {}) =>
+      engine.handle(op, { workspaceId: KEY, snapshotMode: "scoped", ...params }, admission) as Promise<Reply>;
+    await call("design.initialize");
+    const { page } = await call("design.page.create", { title: "Notes" });
+    await call("design.frame.create", { title: "Hero", pageId: page.id });
+    const put = await call("design.canvas.item.put", { pageId: page.id, item: { kind: "note", x: 0, y: 0, width: 200, height: 80, text: "Later" } });
+    const undone = await call("design.history.undo");
+    const items = (reply: Reply) => reply.snapshot.pages.find(({ id }) => id === page.id)!.items;
+    expect(items(put)).toEqual([put.item]);
+    expect(items(undone)).toBeUndefined();
+    for (const { snapshot } of [put, undone]) {
+      expect(snapshot.frames).toEqual([]);
+      expect(snapshot.mutationCatalog.frames.length).toBeGreaterThan(0);
+    }
   });
 
   it("switches the active Design directory from the directory menu, keeping the pointer out of the checkout", async () => {
@@ -92,6 +162,151 @@ describe("the desktop Design engine on a VM checkout", () => {
     expect(await engine.handle("design.directory.activate", { workspaceId: KEY, directory: first }, admission)).toEqual({ directory: first });
     expect(await active()).toBe(first);
     expect(git("status", "--porcelain")).toBe(status);
+  });
+
+  it("creates, renames, hides and brings back Design folders, and undoes an edit made before the rename", async () => {
+    let busy = false;
+    configureDesignHost({ dataDir: data, agentsAtWork: () => busy, checkouts: () => [{ id: KEY, path: root, organizationId: "11111111-1111-4111-8111-111111111111",
+      repository: "acme/site", branch: "main", baseBranch: "main" }] });
+    type Snapshot = { snapshot: { directory: string; directoryId: string; frames: { title: string }[] } };
+    const call = <T = Snapshot>(op: string, params: Record<string, unknown> = {}) => engine.handle(op, { workspaceId: KEY, ...params }, admission) as Promise<T>;
+    const change = (value: DesignDirectoryChange) => call<DesignDirectoryChangeReply>("design.directory.change", { change: value });
+    const { directory: first, directoryId } = (await call("design.initialize")).snapshot;
+    await call("design.frame.create", { title: "Hero" });
+
+    const renamed = await change({ kind: "rename", directory: first, name: "Renamed" });
+    expect(renamed).toMatchObject({ directory: "Renamed", listing: { directories: ["Renamed"], active: "Renamed", directoryIds: { Renamed: directoryId } } });
+    expect((await call("design.snapshot")).snapshot).toMatchObject({ directory: "Renamed", directoryId, frames: [{ title: "Hero" }] });
+    expect((await call("design.history.undo")).snapshot.frames).toEqual([]);
+    expect((await call("design.history.redo")).snapshot.frames).toMatchObject([{ title: "Hero" }]);
+
+    expect(await change({ kind: "hide", directory: "Renamed" })).toMatchObject({ refused: "last" });
+    expect(await change({ kind: "create", directory: "Brand" })).toMatchObject({ directory: "Brand", listing: { active: "Brand" } });
+    busy = true;
+    expect(await change({ kind: "hide", directory: "Brand" })).toMatchObject({ refused: "busy", listing: { active: "Brand", hidden: [] } });
+    busy = false;
+    expect(await change({ kind: "hide", directory: "Brand" })).toMatchObject({ listing: { directories: ["Renamed"], hidden: ["Brand"], active: "Renamed" } });
+    expect((await call("design.snapshot")).snapshot).toMatchObject({ directory: "Renamed", directoryId });
+    const restored = await change({ kind: "restore", directory: "Brand" });
+    expect(restored).toMatchObject({ listing: { directories: ["Brand", "Renamed"], hidden: [], active: "Renamed" } });
+    expect(await call("design.listDirectories")).toEqual(restored.listing);
+
+    execFileSync("cp", ["-R", join(root, "Renamed"), join(root, "A copy")]);
+    expect(await call("design.listDirectories")).toMatchObject({ directories: ["Brand", "Renamed"], hidden: ["A copy"], active: "Renamed" });
+    expect((await call("design.frame.create", { title: "Later" })).snapshot).toMatchObject({ directory: "Renamed", directoryId });
+    await expect(call("design.directory.activate", { directory: "A copy" })).rejects.toThrow(/same ID as "Renamed"/);
+    expect((await change({ kind: "restore", directory: "A copy" })).listing).toMatchObject({ directories: ["A copy", "Brand", "Renamed"], hidden: [], active: "Renamed" });
+    await call("design.directory.activate", { directory: "A copy" });
+    expect((await call("design.snapshot")).snapshot).toMatchObject({ directory: "A copy", frames: [{ title: "Hero" }] });
+  });
+
+  describe("pictures of saved frames", () => {
+    const picture = (item: DesignBatchCaptureRequest["items"][number]) => {
+      const raster = designCaptureRasterSize(item.viewport, item.maxDimension), bytes = Buffer.alloc(33);
+      Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").copy(bytes);
+      bytes.writeUInt32BE(raster.width, 16);
+      bytes.writeUInt32BE(raster.height, 20);
+      return { id: item.id, bytes: Buffer.concat([bytes, Buffer.from("0000000049454e44ae426082", "hex")]) };
+    };
+    const browser = () => ({
+      renderer: vi.fn(async () => "cloud/chromium-1"),
+      draw: vi.fn<DesignPictureHost["draw"]>(async () => { throw new Error("Not a group."); }),
+      drawBatch: vi.fn<DesignPictureHost["drawBatch"]>(async input => ({ renderer: "cloud/chromium-1", items: input.items.map(picture) })),
+    });
+    /** Three frames, and the request the canvas sends for them. */
+    const page = async () => {
+      const { directoryId } = (await engine.handle("design.initialize", { workspaceId: KEY }, admission) as { snapshot: { directoryId: string } }).snapshot;
+      let frames: { file: string; sourceVersion: string }[] = [];
+      for (const title of ["One", "Two", "Three"])
+        frames = (await engine.handle("design.frame.create", { workspaceId: KEY, title, x: 0, y: 0, w: 640, h: 400, z: 1 }, admission) as { snapshot: { frames: typeof frames } }).snapshot.frames;
+      return { workspaceId: KEY, directoryId, theme: null, colorScheme: "light", maxDimension: 128, frames: frames.map(({ file, sourceVersion }) => ({ file, sourceVersion })) };
+    };
+    const start = async (host: DesignPictureHost, underPressure = () => false) => {
+      await engine.stop();
+      engine = new DesignEngine({ pictures: host, underPressure });
+    };
+    afterEach(() => engine.stop());
+
+    it("draws a group with this VM's browser and answers it from the store the next time", async () => {
+      const host = browser(), request = await page();
+      await start(host);
+      const drawn = await engine.handle("design.thumbnails.render", request, admission) as DesignThumbnailsReply;
+      expect(drawn.failed).toEqual([]);
+      expect(drawn.pictures.map(({ file, width, height }) => ({ file, width, height }))).toEqual(request.frames.map(({ file }) => ({ file, width: 128, height: 80 })));
+      expect(drawn.pipeline).toMatch(/cloud\/chromium-1$/);
+      expect(host.drawBatch).toHaveBeenCalledTimes(1);
+      expect(await engine.handle("design.thumbnails.render", request, admission)).toMatchObject({ pictures: drawn.pictures });
+      expect(host.drawBatch).toHaveBeenCalledTimes(1);
+      expect(host.renderer).toHaveBeenCalledTimes(1);
+
+      // An updated browser draws them again.
+      const updated = { ...browser(), renderer: vi.fn(async () => "cloud/chromium-2"),
+        drawBatch: vi.fn<DesignPictureHost["drawBatch"]>(async input => ({ renderer: "cloud/chromium-2", items: input.items.map(picture) })) };
+      await start(updated);
+      expect((await engine.handle("design.thumbnails.render", request, admission) as DesignThumbnailsReply).pictures).toHaveLength(3);
+      expect(updated.drawBatch).toHaveBeenCalledTimes(1);
+    });
+
+    it("answers large pictures a few at a time, so an edit's answer never waits long behind them", async () => {
+      const host = browser(), request = await page();
+      const filler = Buffer.alloc(600_000);
+      host.drawBatch.mockImplementation(async input => ({ renderer: "cloud/chromium-1", items: input.items.map(item => {
+        const { id, bytes } = picture(item);
+        return { id, bytes: Buffer.concat([bytes.subarray(0, 33), filler, bytes.subarray(33)]) };
+      }) }));
+      await start(host);
+      let frames = request.frames;
+      for (let left = 3; left > 0; left--) {
+        const reply = await engine.handle("design.thumbnails.render", { ...request, frames }, admission) as DesignThumbnailsReply;
+        expect(reply.pictures).toHaveLength(1);
+        expect(reply.deferred).toHaveLength(left - 1);
+        frames = reply.deferred;
+      }
+      // Pictures left out of a reply are answered from the store.
+      expect(host.drawBatch).toHaveBeenCalledTimes(1);
+    });
+
+    it("runs and cancels a job of a desktop whose clock is minutes away", async () => {
+      const host = browser(), request = await page();
+      await start(host);
+      for (const [index, minutes] of [-10, 10].entries()) {
+        const job = { jobId: `00000000-0000-4000-8000-00000000000${index}`, deadline: Date.now() + minutes * 60_000 + DESIGN_PREVIEW_JOB_TIMEOUT_MS };
+        expect((await engine.handle("design.thumbnails.render", { ...request, ...job }, admission) as DesignThumbnailsReply).pictures).toHaveLength(3);
+      }
+      const job = { jobId: "00000000-0000-4000-8000-000000000009", deadline: Date.now() - 600_000 };
+      const aborted = new Promise<void>(resolve => {
+        host.drawBatch.mockImplementationOnce((_input, signal) => new Promise((_resolve, reject) => {
+          signal.addEventListener("abort", () => { resolve(); reject(signal.reason); }, { once: true });
+        }));
+      });
+      const running = engine.handle("design.thumbnails.render", { ...request, colorScheme: "dark", ...job }, admission);
+      const failed = expect(running).rejects.toThrow(/cancelled/);
+      await vi.waitFor(() => expect(host.drawBatch).toHaveBeenCalledTimes(2));
+      expect(await engine.handle("design.preview.cancel", { workspaceId: KEY, directoryId: request.directoryId, ...job }, admission)).toEqual({ settled: true });
+      await Promise.all([aborted, failed]);
+    });
+
+    it("lets a group wait while the machine is short of memory", async () => {
+      const host = browser(), request = await page();
+      let short = true;
+      const asked = vi.fn(() => short);
+      await start(host, asked);
+      const running = engine.handle("design.thumbnails.render", request, admission) as Promise<DesignThumbnailsReply>;
+      await vi.waitFor(() => expect(asked.mock.calls.length).toBeGreaterThan(1));
+      expect(host.drawBatch).not.toHaveBeenCalled();
+      short = false;
+      expect((await running).pictures).toHaveLength(3);
+    });
+
+    it("draws nothing without a browser and tries again after one that did not start", async () => {
+      const request = await page();
+      await expect(engine.handle("design.thumbnails.render", request, admission)).rejects.toThrow(/No qualified Design capture host/);
+      const host = browser();
+      host.renderer.mockRejectedValueOnce(new Error("Cloud Computer needs Chromium."));
+      await start(host);
+      await expect(engine.handle("design.thumbnails.render", request, admission)).rejects.toThrow(/needs Chromium/);
+      expect((await engine.handle("design.thumbnails.render", request, admission) as DesignThumbnailsReply).pictures).toHaveLength(3);
+    });
   });
 
   it("refuses a workspace the VM does not serve", async () => {

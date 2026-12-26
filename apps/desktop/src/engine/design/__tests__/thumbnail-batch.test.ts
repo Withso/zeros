@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { crc32, deflateSync } from "node:zlib";
@@ -29,8 +29,8 @@ import { sharedDesignParseStatsForTests } from "../shared-parse";
 import { composeDesignThumbnailBatches, configureDesignThumbnailBatchTailwindForTests, inCaptureTurn, readDesignThumbnails, renderDesignThumbnails } from "../thumbnail-batch";
 import { currentDesignThumbnailPipeline, resetDesignThumbnailStoreForTests, settleDesignThumbnailStoreForTests, storeDesignThumbnail } from "../thumbnail-store";
 
-/** A valid RGBA PNG of the given size; the capture service checks each picture's dimensions. */
-function png(width: number, height: number): Buffer {
+/** A valid RGBA PNG of the given size, filled up to `bytes`; the capture service checks each picture's dimensions. */
+function png(width: number, height: number, bytes = 0): Buffer {
   const chunk = (type: string, data: Buffer) => {
     const length = Buffer.alloc(4);
     length.writeUInt32BE(data.length);
@@ -44,8 +44,9 @@ function png(width: number, height: number): Buffer {
   header.writeUInt32BE(height, 4);
   header[8] = 8;
   header[9] = 6;
-  return Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), chunk("IHDR", header),
-    chunk("IDAT", deflateSync(Buffer.alloc((width * 4 + 1) * height))), chunk("IEND", Buffer.alloc(0))]);
+  const pixels = chunk("IDAT", deflateSync(Buffer.alloc((width * 4 + 1) * height)));
+  return Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), chunk("IHDR", header), pixels,
+    ...(bytes ? [chunk("fiLl", Buffer.alloc(Math.max(0, bytes - pixels.length - 57)))] : []), chunk("IEND", Buffer.alloc(0))]);
 }
 
 const links = (html: string) => [...html.matchAll(/href="zeros-capture:\/\/css\/([a-f0-9]{64})"/g)].map((match) => match[1]!);
@@ -326,6 +327,27 @@ describe("batch Design thumbnails", () => {
     expect(capture.mock.calls.length).toBeLessThan(Math.ceil(files.length / Math.floor(DESIGN_BATCH_CAPTURE_PIXELS / (1280 * 1280))));
   });
 
+  it("answers a smaller reply limit in several asks, each with at least one picture", async () => {
+    const files = Array.from({ length: 6 }, (_, index) => `page-1/s${index}.html`);
+    for (const file of files) await writeFile(path.join(folder, file), frame(file, file.includes("s2") ? "hero oversize" : "hero"));
+    await register(files);
+    const current = await versions(files);
+    // The third picture alone is larger than the limit.
+    const capture = async (request: DesignBatchCaptureRequest) => ({ version: 1 as const, revision: request.revision, renderer: "small",
+      items: request.items.map((item) => ({ id: item.id, width: 1280, height: 800, data: "A".repeat(JSON.stringify(item).includes("oversize") ? 1_200_000 : 400_000) })) });
+    const pictured: string[][] = [];
+    let wanted = files.map((file) => ({ file, sourceVersion: current.get(file)! }));
+    while (wanted.length && pictured.length < files.length) {
+      const reply = await renderDesignThumbnails(root, input(wanted, 1280), { capture, replyBytes: 1_000_000 });
+      const bytes = reply.pictures.reduce((sum, picture) => sum + picture.data.length, 0);
+      expect(reply.pictures.length === 1 || bytes <= 1_000_000).toBe(true);
+      pictured.push(reply.pictures.map((picture) => picture.file));
+      wanted = reply.deferred;
+    }
+    expect(pictured.map((asked) => asked.length)).toEqual([2, 1, 2, 1]);
+    expect(pictured.flat().sort()).toEqual(files);
+  });
+
   it("fails frames a reply leaves out, names by path, or a restarted renderer drew, keeping the first pipeline", async () => {
     const files = Array.from({ length: 12 }, (_, index) => `page-1/f${index}.html`);
     for (const file of files) await writeFile(path.join(folder, file), frame(file, "hero"));
@@ -403,8 +425,7 @@ describe("batch Design thumbnails", () => {
     const host = (renderer: string, size = 64) => vi.fn(async (request: DesignBatchCaptureRequest) => ({ version: 1 as const, revision: request.revision, renderer,
       items: request.items.map((item) => {
         const raster = designCaptureRasterSize(item.viewport, item.maxDimension);
-        const bytes = png(raster.width, raster.height);
-        return { id: item.id, width: raster.width, height: raster.height, data: Buffer.concat([bytes, Buffer.alloc(Math.max(0, size - bytes.length))]).toString("base64") };
+        return { id: item.id, width: raster.width, height: raster.height, data: png(raster.width, raster.height, size).toString("base64") };
       }) }));
     const many = async (count: number) => {
       const files = Array.from({ length: count }, (_, index) => `page-1/s${index}.html`);
@@ -434,6 +455,63 @@ describe("batch Design thumbnails", () => {
       const hits = host("fixture");
       expect((await renderDesignThumbnails(root, input(frames.slice(0, 3)), { capture: hits })).pictures).toEqual(repeat.pictures);
       expect(hits).not.toHaveBeenCalled();
+    });
+
+    it("stops answering a cancelled group from the store", async () => {
+      named("fixture");
+      const frames = await many(2);
+      const capture = host("fixture");
+      await renderDesignThumbnails(root, input(frames), { capture });
+      await expect(renderDesignThumbnails(root, input(frames), { capture, signal: AbortSignal.abort(new Error("cancelled")) })).rejects.toThrow("cancelled");
+      expect(capture).toHaveBeenCalledTimes(1);
+    });
+
+    it("gives a new worktree the pictures of its repository, and draws only what changed there", async () => {
+      named("fixture");
+      const frames = await many(4), files = frames.map((frame) => frame.file);
+      const first = await renderDesignThumbnails(root, input(frames), { capture: host("fixture") });
+      const worktree = path.join(root, "worktree");
+      for (const name of [DESIGN_DIRECTORY_NAME, "styles"]) await cp(path.join(root, name), path.join(worktree, name), { recursive: true });
+      await writeFile(path.join(worktree, DESIGN_DIRECTORY_NAME, files[3]!), frame("changed", "hero m-2"));
+      const { catalogRevision } = await readDesignNavigationSnapshot(worktree);
+      const capture = host("fixture");
+      // A first opening knows no versions yet; later requests do.
+      const reply = await renderDesignThumbnails(worktree, { ...input(files.slice(1).map((file) => ({ file })) as never), catalogRevision }, { capture });
+      expect(reply.prepared?.map((entry) => entry.file)).toEqual(files.slice(1));
+      expect(capture.mock.calls.map(([request]) => request.items.length)).toEqual([1]);
+      expect(reply.pictures.slice(0, 2)).toEqual(first.pictures.slice(1, 3));
+      expect(reply.pictures.map((picture) => picture.file)).toEqual(files.slice(1));
+      const again = host("fixture");
+      expect((await renderDesignThumbnails(worktree, input(frames.slice(0, 3)), { capture: again })).pictures).toEqual(first.pictures.slice(0, 3));
+      expect(again).not.toHaveBeenCalled();
+      // A renderer whose pictures may look different draws its own.
+      named("other");
+      const other = host("other");
+      await renderDesignThumbnails(worktree, input(frames.slice(0, 1)), { capture: other });
+      expect(other).toHaveBeenCalledTimes(1);
+    });
+
+    it("draws a frame again in a new worktree when only a file beside it differs", async () => {
+      named("fixture");
+      const assets = [`${DESIGN_DIRECTORY_NAME}/shown.png`, `${DESIGN_DIRECTORY_NAME}/linked.png`, "styles/imported.png", "styles/tailwind.png"];
+      for (const asset of assets) await writeFile(path.join(root, asset), png(1, 1));
+      await writeFile(path.join(folder, "tokens.css"), ".hero { background: url(linked.png); }");
+      await writeFile(path.join(root, "styles/app.css"), ".card { background: url(imported.png); }");
+      await writeFile(path.join(root, "styles/tw.css"), '@import "tailwindcss"; .p-tile { background: url(tailwind.png); }');
+      const file = "page-1/a.html";
+      await writeFile(path.join(folder, file), frame("a", "hero card p-tile").replace("x</main>", 'x<img data-oid="i" src="../shown.png"></main>'));
+      await renderDesignThumbnails(root, input([{ file, sourceVersion: (await versions([file])).get(file)! }]), { capture: host("fixture") });
+      const drawnWith = async (changed: string | null) => {
+        const worktree = path.join(root, `worktree-${changed ? assets.indexOf(changed) : "same"}`);
+        for (const name of [DESIGN_DIRECTORY_NAME, "styles"]) await cp(path.join(root, name), path.join(worktree, name), { recursive: true });
+        if (changed) await writeFile(path.join(worktree, changed), png(2, 1));
+        const { catalogRevision } = await readDesignNavigationSnapshot(worktree);
+        const capture = host("fixture");
+        expect((await renderDesignThumbnails(worktree, { ...input([{ file }] as never), catalogRevision }, { capture })).pictures).toHaveLength(1);
+        return capture.mock.calls.length;
+      };
+      expect(await drawnWith(null)).toBe(0);
+      for (const asset of assets) expect(await drawnWith(asset), asset).toBe(1);
     });
 
     it("prepares a frame sent without its version once, returning the record design.frames.prepare would", async () => {
@@ -528,8 +606,7 @@ describe("batch Design thumbnails", () => {
 
     it("keeps a read within one bridge frame, deferring frames it did not look up", async () => {
       const frames = await many(16);
-      const big = Buffer.alloc(1_000_000);
-      png(1280, 800).copy(big);
+      const big = png(1280, 800, 1_000_000);
       for (const [index] of frames.entries())
         await storeDesignThumbnail(root, directoryId, `frame_${index + 2}`, { theme: null, colorScheme: "light", maxDimension: 1280 },
           { sourceVersion: frames[index]!.sourceVersion, pipeline: "thumbnails-2:x", bytes: big });

@@ -153,7 +153,7 @@ import {
   getValidSessionForMain,
   onMainAuthSessionChanged,
 } from "./ipc/commands/auth-session";
-import { remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal, remoteHostsReachable, showRemoteNotices } from "./ipc/commands/remote-hosts";
+import { remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal, remoteHostsReachable, remoteQuestionsHeard, showRemoteNotices } from "./ipc/commands/remote-hosts";
 import { cloudCacheStoredRevision } from "./ipc/commands/cloud-chat-cache";
 import { lockVisualZoom } from "./visual-zoom-lock";
 import { readPersistedAppZoom } from "./app-zoom";
@@ -1237,7 +1237,7 @@ app.whenReady().then(async () => {
   installQuitConfirm(profileOwnerStop());
   const notifyUser = installNotifyUser();
   showRemoteNotices(notifyUser.remote);
-  const localCommands = installLocalCommands({ notifyUser: event => notifyUser.receiveDevice(event) });
+  const localCommands = installLocalCommands({ notifyUser: event => notifyUser.receiveDevice(event), approvals: remoteQuestionsHeard });
   // Running commands end with their process groups; the journal reports them as interrupted next start.
   const workspaceSync = installWorkspaceSync(localCommands);
   const directTerminals = installDirectTerminals(localCommands);

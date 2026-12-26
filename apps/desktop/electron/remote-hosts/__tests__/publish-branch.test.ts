@@ -78,13 +78,14 @@ it.skipIf(process.platform !== "linux")("retries a new token's refused ls-remote
     const fresh = { ...f.scope, enrolled: true };
     const pushed = () => f.calls.filter(path => path.endsWith("/git-receive-pack")).length;
     if (refusedFor === Infinity) {
-      await expect(exchangeBranch(f.binding, fresh, f.root, f.root, change, () => true, () => {})).rejects.toThrow();
+      await expect(exchangeBranch(f.binding, fresh, f.root, f.root, change, () => true, () => {})).rejects.toMatchObject({ reason: "github-denied", step: "connect" });
       expect(f.reads.at(-1)! - f.reads[0]!).toBeGreaterThanOrEqual(9_000);
       expect(f.reads.length).toBeLessThanOrEqual(11);
       expect(pushed()).toBe(0);
     } else {
       f.dropPushReply();
-      await expect(exchangeBranch(f.binding, fresh, f.root, f.root, change, () => true, () => {})).rejects.toThrow();
+      // Not "nothing sent": the push arrived, as the host's caller then says.
+      await expect(exchangeBranch(f.binding, fresh, f.root, f.root, change, () => true, () => {})).rejects.toMatchObject({ step: "push", nothingSent: false });
       expect(f.reads.at(-1)! - f.reads[0]!).toBeGreaterThanOrEqual(3_000);
       expect(f.tip()).toBe(expectedHead);
       expect(pushed()).toBe(1);

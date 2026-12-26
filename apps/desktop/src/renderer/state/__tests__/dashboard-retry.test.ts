@@ -25,8 +25,10 @@ vi.mock("../../state/use-organization-projects", () => ({ useOrganizationProject
 vi.mock("../../state/use-folder-workspaces", () => ({ useFolderWorkspaces: (workspaces: unknown[]) => workspaces }));
 vi.mock("../../state/store", () => ({ useActivePage: () => "dashboard", useChats: () => [] }));
 vi.mock("../../features/remote-hosts/remote-workspaces-sync", () => ({ useRemoteMachines: () => [] }));
+vi.mock("../../features/remote-hosts/machine-workspaces", () => ({ useMachineWorkspaceList: () => undefined }));
 vi.mock("../../features/team/team-store", () => ({
   getActiveCloudOrganizationIdSnapshot: () => "cloud-personal",
+  getActiveOrganizationIdSnapshot: () => "cloud-personal",
   useActiveOrganizationContext: () => ({
     organization: { id: "cloud-personal", name: "", isPersonal: true, workspaceCapabilities: { local: true, cloud: true } },
     accountSnapshotConfirmed: false,

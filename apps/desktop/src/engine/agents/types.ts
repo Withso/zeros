@@ -317,10 +317,17 @@ export interface AgentAdapterContext {
    * time out. Providers may then ask about calls their own safety check could
    * not judge. Hosts that answer prompts automatically leave this unset. */
   personAnswersPermissions?: boolean;
+  /** A remote host's sessions, whatever mode they run in: they stay in their own checkout. */
+  onHost?: true;
   /** Set only for a remote host's sessions: what the provider's own sandbox
    * must hide from its commands (AgentHostPolicy.sandboxDenied). Absent for
-   * Local, whose sessions keep each provider's ordinary sandbox modes. */
+   * Local, and for a host's session in a mode without it, whose sessions
+   * keep each provider's ordinary sandbox modes. */
   hostSandboxDenied?: () => readonly string[];
+  /** What Claude's sandbox lets its commands read in there all the same (AgentHostPolicy.sandboxShown). */
+  hostSandboxShown?: () => readonly string[];
+  /** Whether Claude's own rules decide what this session asks about on a host without a sandbox for it, as in Local. Asked for each call. */
+  hostOwnRules?: (sessionId: string) => boolean;
   /** The files a Cursor session host runs, named by a remote host for the
    * SDK entry a session was given; unset, Cursor finds them as Local does. */
   cursorHost?: (sdkEntry?: string) => import("./adapters/cursor-sdk/host/host-client").CursorHostFiles | undefined;

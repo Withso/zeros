@@ -12,9 +12,10 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { ClaudeSdkAdapter } from "../adapter";
+import { FULL_ACCESS_STAYS_MS } from "../../shared/constants";
 import * as containedProcess from "../contained-process";
 import { HostExecutionBoundary } from "../../../containment/host-boundary";
 import {
@@ -169,7 +170,7 @@ describe("Full access native questions", () => {
       const callback = (live.captured[0] as Options).hooks!.PreToolUse![0].hooks[0];
       await adapter.setMode({ sessionId: session.sessionId, modeId: "plan" });
       await adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("second")] });
-      expect((live.captured[1] as Options).hooks?.PreToolUse).toBeUndefined();
+      expect((live.captured[1] as Options).hooks?.PreToolUse?.filter(({ matcher }) => matcher)).toEqual([]);
       await expect(callback(event(), "late", { signal: new AbortController().signal }))
         .resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
       expect(questions).toEqual([]);
@@ -2436,6 +2437,24 @@ describe("ClaudeSdkAdapter", () => {
       await adapter.dispose();
       vi.useRealTimers();
     }
+  });
+
+  it("lets no hook that only listens refuse a prompt or a tool because this computer stood still", async () => {
+    const query = makePushableQuery();
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn: query.queryFn as never });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp" });
+      const turn = adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("go")] as never });
+      await flushMicrotasks();
+      query.push(initMsg("one"), resultOk("one"));
+      await turn;
+      const hooks = query.captured[0].hooks as Record<string, Array<{ matcher?: string; timeout?: number }>>;
+      for (const event of ["PreToolUse", "Stop", "UserPromptSubmit"]) {
+        const listening = hooks[event].filter(({ matcher }) => !matcher);
+        expect(listening, event).not.toHaveLength(0);
+        for (const { timeout } of listening) expect(timeout, event).toBeGreaterThanOrEqual(600);
+      }
+    } finally { await adapter.dispose(); }
   });
 
   it("ignores retired query events and wakeup callbacks while a replacement owns live tasks", async () => {
@@ -5285,9 +5304,169 @@ describe("ClaudeSdkAdapter", () => {
 
     // The user switches the pill to "Full Access" — local id "full" must map
     // to bypass AND auto-resolve the pending request so the turn proceeds.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => { vi.useRealTimers(); });
     await adapter.setMode({ sessionId: session.sessionId, modeId: "full" });
+    vi.advanceTimersByTime(FULL_ACCESS_STAYS_MS);
     expect((await decision).behavior).toBe("allow");
     await adapter.dispose();
+  });
+
+  it.each([
+    ["a command, by passing Full Access on the way to another mode", "Bash", { command: "rm -rf build" }, "default"],
+    ["a plan, by passing it", "ExitPlanMode", { plan: "# Add a line" }, "default"],
+    ["a plan, by staying in it", "ExitPlanMode", { plan: "# Add a line" }, null],
+  ] as const)("never approves %s", async (_name, tool, input, next) => {
+    const perms: PermCapture[] = [];
+    const { queryFn, captured } = makeScriptedQuery([[initMsg("sdk-1")]]);
+    const adapter = new ClaudeSdkAdapter(makeCtx([], perms), { queryFn });
+    const { session } = await adapter.newSession({ cwd: "/tmp" });
+    await adapter.setMode({ sessionId: session.sessionId, modeId: "plan" });
+    void adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("plan it")] as never });
+    await tick();
+    const canUseTool = captured[0]?.canUseTool as (
+      t: string, i: Record<string, unknown>, o: { signal: AbortSignal; toolUseID?: string },
+    ) => Promise<{ behavior: string }>;
+    const decided = vi.fn(), decision = canUseTool(tool, input, { signal: new AbortController().signal, toolUseID: "t1" });
+    void decision.then(decided);
+    await tick();
+    expect(perms).toHaveLength(1);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    await adapter.setMode({ sessionId: session.sessionId, modeId: "bypass" });
+    vi.advanceTimersByTime(FULL_ACCESS_STAYS_MS - 1);
+    if (next) await adapter.setMode({ sessionId: session.sessionId, modeId: next });
+    vi.advanceTimersByTime(FULL_ACCESS_STAYS_MS);
+    await Promise.resolve();
+    expect(decided).not.toHaveBeenCalled();
+    // The card's own button still decides.
+    expect(adapter.respondToPermission({ permissionId: perms[0]!.id, response: { outcome: { outcome: "selected", optionId: "allow_once" } } as never })).toBe(true);
+    expect((await decision).behavior).toBe("allow");
+    await adapter.dispose();
+  });
+
+  describe("Full Access chosen in the middle of a turn", () => {
+    /** A turn that runs in the default mode, with Claude's own answer to the change. */
+    async function running(answer: string | null = "Cannot set permission mode to bypassPermissions because the session was not launched with --dangerously-skip-permissions", onHost = false) {
+      const perms: PermCapture[] = [];
+      const live = makePushableQuery({ setPermissionMode: async (mode) => { if (mode === "bypassPermissions" && answer) throw new Error(answer); } });
+      const adapter = new ClaudeSdkAdapter({ ...makeCtx([], perms), ...(onHost ? { onHost: true as const } : {}) }, { queryFn: live.queryFn });
+      const { session } = await adapter.newSession({ cwd: "/tmp" });
+      void adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("go")] as never });
+      await tick();
+      const options = live.captured[0] as Options, signal = new AbortController().signal;
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      onTestFinished(async () => { vi.useRealTimers(); await adapter.dispose(); });
+      let count = 0;
+      /** Whether Claude's next step got a card. As Claude does it: after a hook's yes it still asks for an ask rule. */
+      const asks = async (tool = "Bash", rule: Record<string, unknown> | null = null) => {
+        const before = perms.length, toolUseID = `t${++count}`;
+        const said = await Promise.all((options.hooks?.PreToolUse ?? []).filter(({ matcher }) => !matcher || new RegExp(matcher).test(tool)).flatMap(({ hooks }) => hooks)
+          .map(hook => hook({ hook_event_name: "PreToolUse", tool_name: tool, tool_input: { command: "ls" }, tool_use_id: toolUseID } as never, toolUseID, { signal })));
+        if (!rule && said.some(answer => (answer as { hookSpecificOutput?: { permissionDecision?: string } }).hookSpecificOutput?.permissionDecision === "allow")) return false;
+        void options.canUseTool!(tool, { command: "ls" }, { signal, toolUseID, ...rule } as never);
+        await Promise.resolve();
+        return perms.length > before;
+      };
+      /** A request that waits, and whether it still does. */
+      const waits = (rule: Record<string, unknown> = {}) => {
+        let open = true;
+        void options.canUseTool!("Bash", { command: "ls" }, { signal, toolUseID: `t${++count}`, ...rule } as never).then(() => { open = false; });
+        return () => open;
+      };
+      const says = async (permissionMode: string) => { live.push({ type: "system", subtype: "status", permissionMode, session_id: "sdk-1" } as never); await vi.advanceTimersByTimeAsync(0); };
+      const mode = () => (adapter as unknown as { sessions: Map<string, { permissionMode: string }> }).sessions.get(session.sessionId)!.permissionMode;
+      /** The person's yes to the newest card. */
+      const approve = () => adapter.respondToPermission({ permissionId: perms.at(-1)!.id, response: { outcome: { outcome: "selected", optionId: "allow_once" } } as never });
+      return { asks, waits, live, says, mode, approve, choose: (modeId: string) => adapter.setMode({ sessionId: session.sessionId, modeId }) };
+    }
+
+    it("holds for the rest of the turn once the person has stayed in it, but never for a plan or an ask rule", async () => {
+      const { asks, choose } = await running();
+      await choose("bypass");
+      expect(await asks()).toBe(true);
+      vi.advanceTimersByTime(FULL_ACCESS_STAYS_MS);
+      expect([await asks(), await asks("Edit"), await asks("ExitPlanMode")]).toEqual([false, false, true]);
+      // A rule of its own, and one that covers a part of the command, of which Claude only says that parts were checked.
+      expect([await asks("Bash", { decisionReasonType: "rule" }), await asks("Bash", { decisionReasonType: "subcommandResults" })]).toEqual([true, true]);
+      await choose("default");
+      expect(await asks()).toBe(true);
+    });
+
+    it("ends Claude's Plan only once it holds, and keeps the picker where the person put it", async () => {
+      const { choose, says, live, mode } = await running();
+      await choose("plan");
+      await choose("bypass");
+      await choose("bypass");
+      expect(live.control.modes).toEqual(["plan", "bypassPermissions", "bypassPermissions"]);
+      await vi.advanceTimersByTimeAsync(FULL_ACCESS_STAYS_MS);
+      expect(live.control.modes.slice(3)).toEqual(["default"]);
+      // Claude says what it runs in now. That it plans again by itself still counts.
+      await says("default");
+      expect(mode()).toBe("bypass");
+      await says("plan");
+      expect(mode()).toBe("plan");
+    });
+
+    it("holds at once after a plan's yes, since the mode from before Plan comes with it, and not for a later press", async () => {
+      const { asks, approve, choose, says, mode } = await running();
+      await choose("plan");
+      expect(await asks("ExitPlanMode")).toBe(true);
+      approve();
+      await choose("bypass");
+      await says("default");
+      expect([mode(), await asks()]).toEqual(["bypass", false]);
+      // Somebody clicks through a moment later.
+      await choose("default");
+      await choose("bypass");
+      expect(await asks()).toBe(true);
+    });
+
+    it("ends it also when Bypass was pressed again before Claude had answered the first press", async () => {
+      const { choose, live } = await running();
+      await choose("plan");
+      await Promise.all([choose("bypass"), choose("bypass")]);
+      await vi.advanceTimersByTimeAsync(FULL_ACCESS_STAYS_MS);
+      expect(live.control.modes.slice(3)).toEqual(["default"]);
+    });
+
+    it.each([["plan", "back in Plan"], ["default", "on to Manual"]])("never ends a Plan for somebody who only passed Bypass, %s", async (next) => {
+      const { choose, live } = await running();
+      await choose("plan");
+      await choose("bypass");
+      vi.advanceTimersByTime(FULL_ACCESS_STAYS_MS - 1);
+      await choose(next);
+      await vi.advanceTimersByTimeAsync(FULL_ACCESS_STAYS_MS);
+      expect(live.control.modes).toEqual(["plan", "bypassPermissions", next]);
+    });
+
+    it.each([
+      ["wasn't planning", undefined, ["bypass"], ["bypassPermissions"]],
+      ["plans, and settings forbid Bypass", "Cannot set permission mode to bypassPermissions because it is disabled by settings or configuration", ["plan", "bypass"], ["plan", "bypassPermissions"]],
+    ])("leaves Claude alone where it %s", async (_, answer, chosen, heard) => {
+      const { choose, live } = await running(answer);
+      for (const mode of chosen) await choose(mode);
+      await vi.advanceTimersByTimeAsync(FULL_ACCESS_STAYS_MS);
+      expect(live.control.modes).toEqual(heard);
+    });
+
+    it("lets what waited go on once the person has stayed in it, but not a command that they set a rule to ask for", async () => {
+      const { choose, waits } = await running(), [plain, ruled] = [waits(), waits({ decisionReasonType: "rule" })];
+      await choose("bypass");
+      await vi.advanceTimersByTimeAsync(FULL_ACCESS_STAYS_MS);
+      expect([plain(), ruled()]).toEqual([false, true]);
+    });
+
+    it.each([
+      ["settings forbid it", "Cannot set permission mode to bypassPermissions because it is disabled by settings or configuration", false],
+      ["it is on hold", "Bypass permissions is on hold in this session and can't be turned on from here.", false],
+      ["a host answers for this chat", undefined, true],
+    ])("still asks when %s", async (_, answer, onHost) => {
+      const { asks, choose } = await running(answer, onHost);
+      await choose("bypass");
+      vi.advanceTimersByTime(FULL_ACCESS_STAYS_MS);
+      expect(await asks()).toBe(true);
+    });
   });
 
   // ── Bypass ("Full Access") must actually skip permissions ──
@@ -6791,6 +6970,21 @@ describe("ClaudeSdkAdapter AskUserQuestion", () => {
       emitted,
     };
   }
+
+  it.each([["tool", undefined], ["dialog", undefined], ["tool", true]] as const)("hears an answer that comes while the question is still being published, over the %s (unanswerable: %s)", async (way, unanswerable) => {
+    const { queryFn, captured } = makeScriptedQuery([[initMsg("sdk-1"), resultOk("sdk-1")]]), ctx = makeCtx([], []);
+    // As a connected computer does with one that it can't show.
+    ctx.emit.onQuestionRequest = (_agent, id) => { adapter.respondToQuestion({ questionId: id, response: { outcome: { outcome: "dismissed", unanswerable } } }); };
+    const adapter: ClaudeSdkAdapter = new ClaudeSdkAdapter(ctx, { queryFn });
+    const { session } = await adapter.newSession({ cwd: "/tmp" }), turn = adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("hi")] as never });
+    await tick();
+    const { canUseTool, onUserDialog } = captured[0] as unknown as { canUseTool: CanUseTool; onUserDialog(request: object): Promise<unknown> }, signal = new AbortController().signal;
+    const answer = way === "tool" ? canUseTool("AskUserQuestion", QUESTION_INPUT, { signal, toolUseID: "toolu_now" }) : onUserDialog({ dialogKind: "ask", toolUseID: "toolu_now", payload: QUESTION_INPUT });
+    expect(await Promise.race([answer, new Promise(resolve => { setTimeout(resolve, 500, "nobody answered"); })]))
+      .toMatchObject(way === "tool" ? { behavior: "deny", message: expect.stringContaining(unanswerable ? "The user can't answer this here." : "dismissed the question") } : { behavior: "cancelled" });
+    await turn;
+    await adapter.dispose();
+  });
 
   it("raises ONE question request carrying the native toolCallId + expiresAt", async () => {
     const t = await setupWithQuestion("toolu_q1");

@@ -1,6 +1,6 @@
 import { DESIGN_HISTORY_ENTRY_LIMIT } from "@zeros/protocol/design-runtime";
 import React, { useLayoutEffect, useRef, useState } from "react";
-import { Redo2, Undo2 } from "lucide-react";
+import { Redo2, Undo2 } from "./design-icons";
 import type { BoardAction, BoardResult, DesignLayers } from "@zeros/protocol/cloud-design";
 import type { DesignCanvasItemInput } from "../../platform/bridge/design-bridge";
 import { toast } from "../../shared/ui/primitives";

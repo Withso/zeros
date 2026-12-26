@@ -54,6 +54,9 @@ vi.mock("../../../state/store", () => ({ useWorkspaceStore: () => [] }));
 vi.mock("../../settings/agent-control-rollout", () => ({
   useAgentControlFeatureActive: () => h.rollout,
 }));
+vi.mock("../../remote-hosts/computers-gate", () => ({
+  useComputersActive: () => false,
+}));
 vi.mock("../../team/team-store", () => ({
   getActiveOrganizationIdSnapshot: () => h.owner,
   getOrganizationStoreGeneration: () => 0,

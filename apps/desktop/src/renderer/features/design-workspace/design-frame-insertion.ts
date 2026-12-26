@@ -265,15 +265,16 @@ const NON_FRAME_CONTAINERS = new Set([
 export function canInsertDesignFrame(
   parent: DesignRuntimeNodeDetails,
 ): boolean {
+  return canMoveDesignLayersIn(parent) && parent.styles.display !== "contents" &&
+    (designComponentSlotOf(parent.oid) !== null || designRuntimeLayerLabel(parent) === "Frame");
+}
+
+/** Whether the layers inside can change places. */
+export function canMoveDesignLayersIn({ oid, tag }: Pick<DesignRuntimeTreeNode, "oid" | "tag">): boolean {
   // An instance's layers are its main's; only a slot the main marks takes
   // the instance's own.
-  if (designComponentSlotOf(parent.oid) !== null) return parent.styles.display !== "contents";
-  if (designComponentPartOf(parent.oid) !== null || parent.tag.toLowerCase().startsWith("zd-")) return false;
-  return (
-    designRuntimeLayerLabel(parent) === "Frame" &&
-    !NON_FRAME_CONTAINERS.has(parent.tag.toLowerCase()) &&
-    parent.styles.display !== "contents"
-  );
+  if (designComponentSlotOf(oid) !== null) return true;
+  return designComponentPartOf(oid) === null && !tag.toLowerCase().startsWith("zd-") && !NON_FRAME_CONTAINERS.has(tag.toLowerCase());
 }
 
 /** What the canvas asks a frame's runtime to find the frame a drawn layer

@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import type {
-  RemoteAuthorityRefusal, RemoteShareCandidates, RemoteWorkspaceAccess, RemoteWorkspaceAccessSummarySchema, RemoteWorkspaceReassignParamsSchema, RemoteWorkspaceShareParamsSchema,
+  RemoteAuthorityRefusal, RemotePerson, RemoteShareCandidates, RemoteWorkspaceAccess, RemoteWorkspaceAccessSummarySchema, RemoteWorkspaceReassignParamsSchema, RemoteWorkspaceShareParamsSchema,
 } from "@zeros/protocol/remote-authority";
 import type { RemoteCapability, RemotePrincipal, RemoteWorkspaceBinding } from "@zeros/protocol/remote-host";
 import { decideLaunch, sharedWith, type HostLaunch, type LaunchDecision, type LaunchFacts, type WorkspaceSharing } from "./launch-decision";
@@ -27,6 +27,12 @@ export interface HostAccessDirectory {
   refusal(controllerId: string): RemoteAuthorityRefusal | null;
   machine: { kind: "personal" | "organization"; id: string } | null;
   member(controllerId: string, repositoryId: string): HostMember | undefined;
+  /** Whether this person may run agents there by the list, whichever of their devices is here. Null: in a workspace that doesn't exist yet. */
+  mayRunAgents?(accountId: string, repositoryId: string, binding: RemoteWorkspaceBinding | null): boolean;
+  /** This device's person has these projects here now, by the list. Null on a personal machine, which has none. */
+  projects?(controllerId: string): { projectId: string; revision: number; name: string }[] | null;
+  /** An administrator's rule for work from agents elsewhere. It can only forbid. */
+  elsewhere?: "allowed" | "disabled" | null;
   view?(controllerId: string, binding: RemoteWorkspaceBinding, capabilities: RemoteCapability[]): RemoteWorkspaceAccess;
   /** Null for anyone but the workspace's owner. */
   candidates?(controllerId: string, binding: RemoteWorkspaceBinding): RemoteShareCandidates | null;
@@ -38,6 +44,10 @@ export interface HostAccessDirectory {
   accessRevision?(controllerId: string, binding: RemoteWorkspaceBinding): string;
   summary?(controllerId: string, binding: RemoteWorkspaceBinding): z.infer<typeof RemoteWorkspaceAccessSummarySchema>;
   administers?(controllerId: string): boolean;
+  /** What this host knows of a person whose work runs here. */
+  named?(accountId: string): RemotePerson;
+  /** Its owner has as many workspaces in this project here as they may. */
+  full?(binding: RemoteWorkspaceBinding): boolean;
   sharing(binding: RemoteWorkspaceBinding): HostWorkspaceSharing | undefined;
   /** What the launch decision needs beyond the grant, now. Null workspace: one that does not exist yet. */
   launchFacts(controllerId: string, sharing: HostWorkspaceSharing | null): Omit<LaunchFacts, "capabilities">;

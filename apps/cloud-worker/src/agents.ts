@@ -1201,7 +1201,7 @@ export class Agents {
           const turn = route.active;
           const writable = () => !!turn && route.active === turn && route.nativeRunning === true && !turn.cancelRequested &&
             route.activePermissionMode === "bypass" && !route.cancelling;
-          return { env, writable: writable(), check: (write: boolean) => {
+          return { env, writable: writable(), ...((context ? context.lease : this.config).agentHandovers === 1 ? { elsewhere: context ? { contextId: context.id } : {} } : {}), check: (write: boolean) => {
             assertToolsCurrent();
             if (context && (context !== route.context || context.ended || !this.contexts?.live(context.id)) ||
                 environment()?.ZEROS_API_TOKEN !== env.ZEROS_API_TOKEN || route.active !== turn)
@@ -1230,7 +1230,7 @@ export class Agents {
         const onLog = this.providerLogs.get(route) ?? distinctProviderLog((message) => console.warn(message));
         this.providerLogs.set(route, onLog);
         const catalogRevision = this.config.loginRevision;
-        const instructions = parent ? undefined : await this.instructions?.().catch(() => undefined);
+        const instructions = parent ? undefined : [await this.instructions?.().catch(() => undefined), route.workspaceTools?.brief].filter(Boolean).join("\n\n");
         this.assertCurrent(route);
         const native = await driver.open({ ...(parent ? {
           botParent: parent.projectless ? "projectless" : true, cwd: this.botParent!.directory, sessionId: route.id, model: route.model, effort: route.effort,

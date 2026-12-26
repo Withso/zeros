@@ -148,9 +148,11 @@ export class CloudApiReads {
     });
   }
 
-  messages(scope: ApiScope, workspaceId: string, id: string, page: ApiMessageList) {
+  /** `kind`: only messages of that kind. */
+  messages(scope: ApiScope, workspaceId: string, id: string, page: ApiMessageList, only: { kind?: string; authorize?(tx: Tx): Promise<void> } = {}) {
     return this.withAccess(scope, workspaceId, async tx => {
       await this.owned(tx, scope, workspaceId, id);
+      await only.authorize?.(tx);
       let after: string | null = null, index = page.offset;
       if (page.after !== undefined) {
         const anchor = (await tx.query<{ ord: string }>("SELECT ord::text FROM cloud_v2_messages WHERE workspace_id=$1 AND chat_id=$2 AND msg_id=$3", [workspaceId, id, page.after])).rows[0];
@@ -159,8 +161,8 @@ export class CloudApiReads {
         index += Number((await tx.query<{ n: string }>("SELECT count(*) AS n FROM cloud_v2_messages WHERE workspace_id=$1 AND chat_id=$2 AND ord<=$3", [workspaceId, id, after])).rows[0]!.n);
       }
       const candidates = (await tx.query<{ msg_id: string; bytes: number }>(`SELECT msg_id,octet_length(payload) AS bytes FROM cloud_v2_messages
-        WHERE workspace_id=$1 AND chat_id=$2 AND ($3::bigint IS NULL OR ord>$3)
-        ORDER BY ord LIMIT $4 OFFSET $5`, [workspaceId, id, after, page.limit + 1, page.offset])).rows;
+        WHERE workspace_id=$1 AND chat_id=$2 AND ($3::bigint IS NULL OR ord>$3) AND ($6::text IS NULL OR kind=$6)
+        ORDER BY ord LIMIT $4 OFFSET $5`, [workspaceId, id, after, page.limit + 1, page.offset, only.kind ?? null])).rows;
       const ids: string[] = [];
       let bytes = 1024;
       for (const candidate of candidates.slice(0, page.limit)) {

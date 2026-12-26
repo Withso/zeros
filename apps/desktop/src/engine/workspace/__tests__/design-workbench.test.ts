@@ -60,8 +60,9 @@ describe("Design in the shared workbench", () => {
       renderer: "batch-fixture",
       items: request.items.map((item) => {
         const raster = designCaptureRasterSize(item.viewport, item.maxDimension);
-        const bytes = Buffer.alloc(24);
+        const bytes = Buffer.alloc(36);
         Buffer.from("89504e470d0a1a0a", "hex").copy(bytes);
+        Buffer.from("0000000049454e44ae426082", "hex").copy(bytes, 24);
         bytes.write("IHDR", 12); bytes.writeUInt32BE(raster.width, 16); bytes.writeUInt32BE(raster.height, 20);
         return { id: item.id, bytes };
       }),

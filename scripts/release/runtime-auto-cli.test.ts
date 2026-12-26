@@ -89,6 +89,44 @@ describe("runtime resolver workflow entry", () => {
     await expect(runtimeAutoMain(["--resolve"], { ...f.env, ZEROS_RUNTIME_RELEASE: "disabled" }, f.options)).rejects.toThrow(/enabled/);
     expect(f.options.fetch).not.toHaveBeenCalled();
   });
+  describe("before a Production promotion", () => {
+    async function ahead(change: "cp" | "desktop") {
+      const f = await fixture(change), previous = execFileSync("git", ["rev-parse", "HEAD~1"], { cwd: f.root, encoding: "utf8" }).trim();
+      const env: NodeJS.ProcessEnv = { ...f.env, GITHUB_REF: "refs/heads/release/1.2.3", GITHUB_REF_NAME: "release/1.2.3", RELEASE_BRANCH: "release/1.2.3", RELEASE_CHANNEL: "production",
+        GITHUB_WORKFLOW_REF: "example/project/.github/workflows/release.yml@refs/heads/release/1.2.3", GITHUB_EVENT_NAME: "workflow_dispatch" };
+      const alpha = { ...f.identity }, production = { ...f.identity, channel: "production", sourceSha: previous }, answer = f.options.fetch.getMockImplementation()!;
+      f.options.fetch.mockImplementation(async input => String(input).endsWith("/v1/release-identity")
+        ? Response.json(String(input).includes("alpha") ? alpha : production) : answer(input));
+      return { ...f, env, alpha, production };
+    }
+    it("stops the release when Alpha's runtime would be left behind", async () => {
+      const f = await ahead("cp");
+      await expect(runtimeAutoMain(["--check"], f.env, f.options)).rejects.toThrow(/differ/);
+    });
+    it("passes one that goes along, and leaves the decision to the resolver", async () => {
+      const f = await ahead("desktop");
+      expect(await runtimeAutoMain(["--check"], f.env, f.options)).toMatchObject({ action: "skip", reason: "current" });
+      await expect(readFile(f.env.GITHUB_OUTPUT!)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(runtimeAutoMain(["--resolve"], f.env, f.options)).rejects.toThrow(/destination/);
+    });
+    it.each([["has nothing qualified", /no qualified runtime/], ["has a publication that failed", /has not succeeded/]])("stops as well when Alpha says that it %s", async (what, why) => {
+      const f = await ahead("desktop"), answer = f.options.fetch.getMockImplementation()!;
+      // Production's own runtime was never qualified, so it needs Alpha's.
+      Object.assign(f.production, { runtimeRelease: undefined }, runtimeReleaseIdentity({ sha256: "e".repeat(64) }));
+      if (what === "has nothing qualified") Object.assign(f.alpha, runtimeReleaseIdentity({ sha256: "a".repeat(64) }));
+      else f.options.fetch.mockImplementation(async input => {
+        const response = await answer(input);
+        return /\/actions\/runs\/[^/]+(\/attempts\/\d+)?$/.test(String(input)) ? Response.json({ ...await response.json(), conclusion: "failure" }) : response;
+      });
+      await expect(runtimeAutoMain(["--check"], f.env, f.options)).rejects.toThrow(why);
+    });
+    it("doesn't hold back a release because a server can't say", async () => {
+      const f = await ahead("cp"); f.production.ready = false;
+      expect(await runtimeAutoMain(["--check"], f.env, f.options)).toBeUndefined();
+      expect(await readFile(f.env.GITHUB_STEP_SUMMARY!, "utf8")).toContain("not decided");
+      await expect(runtimeAutoMain(["--resolve"], f.env, f.options)).rejects.toThrow();
+    });
+  });
   it("cannot be invoked by a direct call to the reusable workflow", async () => {
     const f = await fixture("lockfile");
     await expect(runtimeAutoMain(["--resolve"], { ...f.env, GITHUB_EVENT_NAME: "workflow_call" }, f.options)).rejects.toThrow(/parent/);

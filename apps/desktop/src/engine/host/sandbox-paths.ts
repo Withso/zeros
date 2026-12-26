@@ -29,9 +29,9 @@ const SSH_PUBLIC = /(^known_hosts|\.pub$)/;
  * path appears as given and through links, since a command can name either.
  *
  * A path that doesn't exist yet is listed too, so a login made during the
- * session is hidden from the next command: Codex 0.175.0 builds each
- * command's sandbox afresh and covers a missing path by its first missing
- * folder. Two hidden paths under one missing folder stop every command where
+ * session is hidden from the next command. Codex on Linux takes only what
+ * exists from this list (`codexHostHidden`), so there it's hidden from the next
+ * message. Two hidden paths under one missing folder stop every command where
  * that folder could be written, so such paths are listed once, as that
  * folder, unless it is home or a folder other programs share (`~/.config`,
  * `~/.local/share`, app data): then only the first is listed, and the rest are

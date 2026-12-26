@@ -238,9 +238,9 @@ it("returns a failed receipt and lets the same pending answer retry its durable 
   write.mockRestore();
 });
 
-it("rejects foreign and unoffered permission choices, then acknowledges and persists a native mode change", async () => {
+it.each([true, false])("rejects foreign and unoffered permission choices, then acknowledges and persists a native mode change, which never approves a plan (marked=%s)", async marked => {
   const f = await fixture(); let resolved = false;
-  const pending = f.driver.opened!.onPermission!({ sessionId: f.executionId, nativeRequestId: "plan", requiresExplicitApproval: true,
+  const pending = f.driver.opened!.onPermission!({ sessionId: f.executionId, nativeRequestId: "plan", ...(marked && { requiresExplicitApproval: true }),
     toolCall: { toolCallId: "plan", title: "ExitPlanMode", kind: "switch_mode", rawInput: { plan: "Change it" } },
     options: [{ optionId: "allow_once", name: "Approve", kind: "allow_once" }] }).then(value => { resolved = true; return value; });
   await until(() => f.relay.bridge("AGENT_PERMISSION_REQUEST").length).toBe(1);

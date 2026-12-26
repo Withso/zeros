@@ -17,11 +17,14 @@ import { legacySelectedModel } from "../features/agent/legacy-default-models";
 import { samePersistedChat } from "./chat-reconciliation";
 import {
   loadCachedChatsForBoot,
+  readSavedChats,
   loadLegacyActiveChatId,
 } from "./chat-boot-cache";
 import { cloudFolderForChatId, resolveBootActiveChatId } from "./boot-active-chat";
 import { cloudWorkspaceKey, isCloudWorkspace, parseCloudScopedId } from "../platform/bridge/cloud-workspace-key";
 import { isRemoteDestinationValue, remoteFolderForChatId } from "./remote-destination";
+import { onNewRemoteChatsChange } from "./remote-new-chats";
+import { rememberRemotePlaces, restoredRemoteChats } from "./remote-workspace-catalog";
 import type { Workspace as GitWorkspace, WorkspaceRepository } from "../platform/git";
 import { selectedRepository } from "./workspace-repositories";
 import { setSetting } from "../platform/settings";
@@ -45,6 +48,7 @@ import {
   loadPersistedUiState,
   schedulePersistUiState,
 } from "./persist-ui-state";
+import { savedCloudPlaces, withCloudPlaces } from "./saved-cloud-places";
 import {
   loadPersistedDrafts,
   persistDraftsNow,
@@ -372,10 +376,12 @@ export type Action =
     };
 
 // Type-guarded: a corrupt localStorage entry falls back to the defaults below.
-const persistedUiState = loadPersistedUiState();
+const savedChats = readSavedChats(), savedUiState = loadPersistedUiState();
+const cloudPlaces = savedCloudPlaces(savedChats, savedUiState, path => !!findProjectForFolder(path, loadProjects()));
+const persistedUiState = withCloudPlaces(savedUiState, cloudPlaces, savedChats);
 
 const persistedDrafts = loadPersistedDrafts();
-const bootChats = loadCachedChatsForBoot().map(chat => migratePersistedChat(chat));
+const bootChats = [...loadCachedChatsForBoot().map(chat => migratePersistedChat(chat)), ...restoredRemoteChats()];
 const persistedActiveChatId =
   "activeChatId" in persistedUiState
     ? (persistedUiState.activeChatId ?? null)
@@ -526,6 +532,14 @@ function initialPendingWorkspaceValidation(): string | null {
   return folder;
 }
 
+/** Another computer's chats arrive with its own answer, never with a list of Local's or Cloud's. */
+function initialPendingChatHydration(): string | null {
+  const folder = bootChats.find(chat => chat.id === bootActiveChatId)?.folder ||
+    cloudFolderForChatId(bootActiveChatId) ||
+    persistedUiState.newAgentFolder || persistedUiState.lastWorkspaceFolder || null;
+  return isRemoteDestinationValue(folder) ? null : folder;
+}
+
 /** Bounded so a long session never grows it without limit. */
 function retireDraftChats(state: WorkspaceState, chatIds: readonly string[]): readonly string[] | undefined {
   if (!chatIds.length) return state.retiredDraftChatIds;
@@ -568,16 +582,13 @@ const initialState: WorkspaceState = {
   lastWorkspaceFolder: persistedUiState.lastWorkspaceFolder ?? null,
   lastWorkspaceByRepoRoot: initialWorkspaceByRepoRoot(),
   pendingWorkspaceValidationFolder: initialPendingWorkspaceValidation(),
-  pendingChatHydrationFolder:
-    bootChats.find(chat => chat.id === bootActiveChatId)?.folder ||
-    cloudFolderForChatId(bootActiveChatId) ||
-    persistedUiState.newAgentFolder || persistedUiState.lastWorkspaceFolder || null,
+  pendingChatHydrationFolder: initialPendingChatHydration(),
   pendingLinkedChatId: null,
   activeChatByFolder: persistedUiState.activeChatByFolder ?? {},
   projectGeneration: 0,
   chatComposerDrafts: persistedDrafts.chats,
   editComposerDrafts: persistedDrafts.edits,
-  workbenchByScope: loadScopes(),
+  workbenchByScope: moveRecordKeysMatching(loadScopes(), path => cloudPlaces.has(path), path => cloudPlaces.get(path)!.folder),
 };
 
 // Every surface resolves the active workspace through selectActiveFolder.
@@ -2550,6 +2561,13 @@ export function getTranscriptBenchmarkNavigationState(
   };
 }
 
+// The saved chats that told the paths apart leave this Mac's cache now, so what
+// they told is saved even when nothing is clicked before the app closes.
+if (cloudPlaces.size) {
+  schedulePersistUiState(useWorkspaceStore.getState());
+  saveScopes(useWorkspaceStore.getState().workbenchByScope);
+}
+
 // Start reading the boot chat's Local transcript copy before React renders, so
 // the first frames after launch paint it while the engine is still starting.
 {
@@ -2611,9 +2629,11 @@ function rememberLegacySideChats(state: Pick<WorkspaceState, "chats" | "workbenc
 }
 rememberLegacySideChats(useWorkspaceStore.getState());
 
+onNewRemoteChatsChange(() => rememberRemotePlaces(useWorkspaceStore.getState().chats));
 useWorkspaceStore.subscribe((s, prev) => {
   if (s.chats !== prev.chats || s.workbenchByScope !== prev.workbenchByScope) rememberLegacySideChats(s);
   if (s.chats !== prev.chats) pruneLiveEditDrafts(new Set(s.chats.map(chat => chat.id)));
+  if (s.chats !== prev.chats || s.lastWorkspaceFolder !== prev.lastWorkspaceFolder) rememberRemotePlaces(s.chats);
   if (
     s.activePage !== prev.activePage ||
     s.workspaceListFilter !== prev.workspaceListFilter ||

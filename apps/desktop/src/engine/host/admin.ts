@@ -1,3 +1,4 @@
+import type { AddingNow } from "./adding";
 import type { PersonalProjectChoice, PersonalProjectView } from "./personal-projects";
 import type { RemoteGrant, RemotePreparation } from "@zeros/protocol/remote-host";
 import type { DeviceApproval, HostControllers, IssuedController, ListedController } from "./controllers";
@@ -62,6 +63,8 @@ export interface RelayPairingAdmin {
    */
   invite(mode: "pair" | "reentry"): Promise<unknown>;
   inviting(invitationId: string): boolean;
+  /** Setup waits for a device of this computer's owner that asks through Zeros. Null or left out: it can't be added this way. */
+  listen?(): AddingNow | null;
   review(): RelayOffer | undefined;
   /** Only for the device waiting with a confirmed request. A code that does not match refuses it, as at the terminal. */
   approve(pairingId: string, code: string, input: DeviceApproval):

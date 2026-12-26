@@ -81,8 +81,8 @@ export type RemoteCapability = z.infer<typeof RemoteCapabilitySchema>;
 
 /** Permissions over the host itself. Kept apart from the repository
  * capabilities, so no grant on a repository can carry one. */
-export type RemoteHostPermission = 'prepare-repository' | 'manage-agents';
-const HOST_PERMISSIONS: ReadonlySet<string> = new Set<RemoteHostPermission>(['prepare-repository', 'manage-agents']);
+export type RemoteHostPermission = 'prepare-repository' | 'manage-agents' | 'own-automation';
+const HOST_PERMISSIONS: ReadonlySet<string> = new Set<RemoteHostPermission>(['prepare-repository', 'manage-agents', 'own-automation']);
 export const isRemoteHostPermission = (authority: string): authority is RemoteHostPermission => HOST_PERMISSIONS.has(authority);
 
 /** Identities are compared byte for byte (host.db keys, digests, bindings), so
@@ -182,7 +182,9 @@ export function authorizeRemoteHost(
 ): RemoteDecision {
   const standing = grantStanding(grant, principal, now);
   if (!standing.ok || !grant) return standing;
-  const held = { 'prepare-repository': !!grant.preparation, 'manage-agents': grant.manageAgents === true }[permission];
+  const held = { 'prepare-repository': !!grant.preparation, 'manage-agents': grant.manageAgents === true,
+    // Only about themselves. The host checks what the choice names.
+    'own-automation': true }[permission];
   return held ? { ok: true } : deny('capability-not-granted');
 }
 
@@ -361,7 +363,7 @@ export function authorizeRemoteResume(
  * host filesystem browsing (fs.listDir), file.* operations, branch renaming of
  * an existing workspace (workspace.proposeBranchName), chat deletion (it also
  * drops turn history and snapshot refs), pull (fetch plus a checkout
- * mutation), workspace archive/delete, settings, MCP and project administration.
+ * mutation), workspace deletion, settings, MCP and project administration.
  */
 export const REMOTE_OPERATIONS: Readonly<Record<string, RemoteCapability>> = Object.freeze(Object.assign(
   Object.create(null) as Record<string, RemoteCapability>,
@@ -375,7 +377,8 @@ export const REMOTE_OPERATIONS: Readonly<Record<string, RemoteCapability>> = Obj
     'mcp.resolveComposed': 'run-agent', 'mcp.gateway.status': 'run-agent',
     // Changing who sees a workspace also needs its ownership, which only the host knows (remote-authority.ts).
     'workspace.access': 'read', 'workspace.share': 'read', 'workspace.reassign': 'read',
-    'chats.list': 'read', 'chats.queue': 'read', 'chats.history': 'read', 'chats.historyChanges': 'read', 'chats.titleSeeds': 'read', 'chats.summariesForFolder': 'read',
+    'chats.attachments': 'read', 'chats.attachment': 'read',
+    'chats.list': 'read', 'chats.queue': 'read', 'chats.agent': 'read', 'chats.history': 'read', 'chats.historyChanges': 'read', 'chats.titleSeeds': 'read', 'chats.summariesForFolder': 'read',
     'messages.window': 'read', 'messages.windowOlder': 'read', 'messages.search': 'read',
     'git.status': 'read', 'git.changeCounts': 'read', 'git.changeLineCounts': 'read', 'git.hasChanges': 'read',
     'git.diff': 'read', 'git.show': 'read', 'git.blame': 'read', 'git.log': 'read', 'git.branches': 'read',
@@ -383,9 +386,13 @@ export const REMOTE_OPERATIONS: Readonly<Record<string, RemoteCapability>> = Obj
 
     'git.stage': 'edit', 'git.unstage': 'edit', 'git.stageHunk': 'edit', 'git.unstageHunk': 'edit',
     'git.discard': 'edit', 'git.discardHunk': 'edit', 'git.restore': 'edit', 'git.clean': 'edit',
+    // Also needs the workspace to be this person's own, or an administrator, which only the host knows (remote-archive.ts).
+    'workspace.rename': 'edit', 'workspace.setStatus': 'edit', 'workspace.archive': 'edit', 'workspace.restore': 'edit',
 
     'workspace.create': 'create-workspace', 'workspace.createFromBranch': 'create-workspace',
     'workspace.prepareCreate': 'create-workspace',
+    // Work from an agent elsewhere, for a workspace that this host makes for it. In one that is there: `agent.handover`.
+    'agent.handoverApart': 'create-workspace',
 
     'git.commit': 'commit-local', 'git.createBranch': 'commit-local', 'git.checkoutBranch': 'commit-local',
     'git.deleteBranch': 'commit-local', 'git.renameBranch': 'commit-local', 'git.setTarget': 'commit-local', 'git.stashSave': 'commit-local',
@@ -401,7 +408,10 @@ export const REMOTE_OPERATIONS: Readonly<Record<string, RemoteCapability>> = Obj
     AGENT_NEW_SESSION: 'run-agent', AGENT_LOAD_SESSION: 'run-agent', AGENT_CLOSE_SESSION: 'run-agent',
     AGENT_SET_MODE: 'run-agent', AGENT_SET_MODEL: 'run-agent', AGENT_COMPACT: 'run-agent',
     AGENT_STOP_BACKGROUND_TASK: 'run-agent', AGENT_BACKGROUND_TASK_OUTPUT: 'run-agent',
-    'chats.upsert': 'run-agent', 'chats.createChild': 'run-agent',
+    'chats.upsert': 'run-agent', 'chats.createChild': 'run-agent', 'chats.rename': 'run-agent',
+    'chats.rewind': 'run-agent', 'chats.undoRewind': 'run-agent',
+    // A file for the agent, which the host puts beside the work and never into it. It needs `read` there too.
+    'chats.attach': 'run-agent', 'chats.detach': 'run-agent',
     // Host-level, like workspace.list: it names no repository, so it needs Run agent in at least one.
     'agents.list': 'run-agent',
     // A provider's own login in a host terminal, from a workspace: the host also requires Read, Edit and Terminal there.
@@ -423,6 +433,15 @@ const REMOTE_HOST_OPERATIONS: Readonly<Record<string, RemoteHostPermission>> = O
     'hostAgents.write': 'manage-agents', 'hostAgents.resize': 'manage-agents', 'hostAgents.allow': 'manage-agents',
     'hostAgents.install': 'manage-agents', 'hostAgents.cancel': 'manage-agents',
     // remote-host-update.ts
+    // Between a computer's agents and the apps of the person they work for (agent-handout.ts of the desktop app).
+    'handout.open': 'own-automation', 'handout.press': 'own-automation', 'handout.answer': 'own-automation',
+    'agent.handoverState': 'own-automation', 'agent.handoverStop': 'own-automation',
+    // remote-host-automation.ts
+    'hostAutomation.show': 'own-automation', 'hostAutomation.set': 'own-automation',
+    // remote-host-github.ts. Each names repositories where the host also requires `push-publish`.
+    'hostGithub.projects': 'own-automation', 'hostGithub.show': 'own-automation', 'hostGithub.allow': 'own-automation', 'hostGithub.end': 'own-automation',
+    // remote-host-approvals.ts
+    'hostApprovals.list': 'own-automation', 'hostApprovals.remove': 'own-automation',
     // remote-host-spaces.ts
     'hostSpaces.show': 'manage-agents',
     'hostUpdate.show': 'manage-agents', 'hostUpdate.start': 'manage-agents', 'hostUpdate.cancel': 'manage-agents',

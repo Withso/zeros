@@ -33,6 +33,8 @@ import type { ComposerAttachment } from "./composer-attachments";
 import type { ComposerSegment } from "./composer-editor";
 import { pickStartedAt } from "./activity-hud";
 import { MessageView, type RendererContext } from "./renderers";
+import { workOver } from "./renderers/handover-presentation";
+import { WorkOverRows } from "./renderers/handover-row";
 import { isPrAutoAction } from "./auto-action";
 import { TurnContainer, TurnPromptHeader, type EditAgentContext } from "./turn-container";
 import { TurnEventList } from "./turn-event-list";
@@ -80,6 +82,8 @@ export interface TranscriptTurnShared {
   scrollRoot: HTMLElement | null;
   readOnly: boolean;
   transcriptReadOnly: boolean;
+  /** In a chat on another computer: the messages that this person may change or take back. */
+  rewindable: ReadonlySet<string> | null;
   interactive: boolean;
   hasChatThread: boolean;
   designRole: boolean;
@@ -185,9 +189,10 @@ export const TranscriptTurn = memo(function TranscriptTurn({
   const promptText = prompt?.text;
   // Team sharing: who sent this turn's message, when it was someone else.
   const sender = usePromptSender(shared.chatId, prompt?.role === "user" ? promptId : null, shared.surfaceActive !== false, (prompt as RemotePrompt | undefined)?.sender);
+  const rewinds = !!promptId && !!shared.rewindable?.has(promptId);
   const editable =
     !!prompt &&
-    !(shared.transcriptReadOnly || prompt.autoAction || prompt.localFrom || prompt.queued || turn.isSteer);
+    !((shared.transcriptReadOnly && !rewinds) || prompt.autoAction || prompt.localFrom || prompt.queued || turn.isSteer);
   const onEdit = useCallback(
     (editedText: string, attachments: ComposerAttachment[], segments: ComposerSegment[]) =>
       actions.editAndResubmit(promptId!, editedText, attachments, segments),
@@ -256,6 +261,8 @@ export const TranscriptTurn = memo(function TranscriptTurn({
     if (footerSideChat) actions.warmSideChat(footerSideChat);
   }, [actions, footerSideChat]);
 
+  const over = useMemo(() => workOver(prompt), [prompt]);
+
   // PR actions use the label for the action and the segments for the draft.
   // They form one provider turn, including when restored from saved history.
   const hasForwardedDraft = !!prompt?.segments?.length && isPrAutoAction(prompt.autoAction);
@@ -273,7 +280,7 @@ export const TranscriptTurn = memo(function TranscriptTurn({
           {/* Follow-up queue rows do not render here. A first prompt
               awaiting only provider admission does: it is already
               presented as this active turn, before wire dispatch. */}
-          {prompt && (
+          {over ? <div className="flex w-full max-w-(--chat-lane) min-w-0 flex-col pt-5"><WorkOverRows work={over} /></div> : prompt && (
             // Click-to-edit is enabled for ALL turns including the active one
             // ("regenerate this prompt with a tweak"). For the active turn,
             // editAndResubmit cancels the in-flight stream before truncating
@@ -387,6 +394,7 @@ export const TranscriptTurn = memo(function TranscriptTurn({
                   ) :
                   <TurnFooter
                     readOnly={shared.readOnly}
+                    rewinds={rewinds}
                     surfaceActive={shared.surfaceActive}
                     chatId={shared.chatId}
                     turnId={turn.recordedTurnId}
@@ -419,8 +427,8 @@ export const TranscriptTurn = memo(function TranscriptTurn({
                     // One-click resume after a token-cap / budget stop: the
                     // user typing "Continue" and hitting send.
                     onContinue={actions.continueTurn}
-                    onFork={prompt ? fork : undefined}
-                    onForkIntent={prompt ? forkIntent : undefined}
+                    onFork={prompt && !shared.readOnly ? fork : undefined}
+                    onForkIntent={prompt && !shared.readOnly ? forkIntent : undefined}
                     onSideChat={sideChatEnabled && footerSideChat ? sideChatFromFooter : undefined}
                     onSideChatIntent={sideChatEnabled && footerSideChat ? sideChatFromFooterIntent : undefined}
                   />

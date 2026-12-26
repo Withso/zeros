@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { matchesGlob } from "node:path";
 import { load } from "js-yaml";
 import { expect, it } from "vitest";
+import { androidAppLinks } from "../../apps/web/lib/android-app-links.mjs";
 
 const read = (file: string) => readFileSync(file, "utf8");
 const files = execFileSync(
@@ -35,6 +36,7 @@ it("shares only the iOS test data and the color tokens with the Android app", ()
   );
   expect([...new Set(outside)].sort()).toEqual([
     "../../styles/tokens/base.tokens.json",
+    "../ios/AppTests/PuzzleVectors.json",
     "../ios/Tests/ZerosCoreTests/Fixtures",
   ]);
 });
@@ -50,4 +52,11 @@ it("keeps every other app and package independent of the Android app", () => {
       /(?:apps|\.\.)\/android\b/.test(read(file)),
   );
   expect(dependants).toEqual([]);
+});
+
+it("lets Alpha's address open the app that is built here", async () => {
+  const [{ target }] = await androidAppLinks("alpha").json();
+  expect(read("apps/android/app/build.gradle.kts")).toContain(
+    `applicationId = "${target.package_name}"`,
+  );
 });

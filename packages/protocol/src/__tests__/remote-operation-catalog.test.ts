@@ -40,9 +40,9 @@ describe("operation catalogue", () => {
   it("covers the registered operations: offered before, given params here, or excluded", () => {
     const known = new Set([...REMOTE_BASE_OPERATIONS, ...REMOTE_EXCLUDED_OPERATIONS, ...Object.keys(REMOTE_GIT_CHANGE_PARAMS)]);
     expect(Object.keys(REMOTE_OPERATIONS).filter(name => !known.has(name)).sort()).toEqual([
-      "AGENT_BACKGROUND_TASK_OUTPUT", "AGENT_COMPACT", "AGENT_RESUME_QUEUE", "AGENT_STEER", "AGENT_STOP_BACKGROUND_TASK", "AGENT_UNQUEUE", "agent.handover",
-      "chats.createChild", "chats.history", "chats.historyChanges", "chats.queue", "git.setTarget", "git.target", "mcp.gateway.status", "mcp.resolveComposed", "workspace.access", "workspace.createFromBranch",
-      "workspace.reassign", "workspace.rerunSetup", "workspace.runInfo", "workspace.runLog", "workspace.setupInfo", "workspace.share",
+      "AGENT_BACKGROUND_TASK_OUTPUT", "AGENT_COMPACT", "AGENT_RESUME_QUEUE", "AGENT_STEER", "AGENT_STOP_BACKGROUND_TASK", "AGENT_UNQUEUE", "agent.handover", "agent.handoverApart",
+      "chats.agent", "chats.attach", "chats.attachment", "chats.attachments", "chats.createChild", "chats.detach", "chats.history", "chats.historyChanges", "chats.queue", "chats.rename", "chats.rewind", "chats.undoRewind", "git.setTarget", "git.target", "mcp.gateway.status", "mcp.resolveComposed", "workspace.access", "workspace.archive", "workspace.createFromBranch",
+      "workspace.reassign", "workspace.rename", "workspace.rerunSetup", "workspace.restore", "workspace.runInfo", "workspace.runLog", "workspace.setStatus", "workspace.setupInfo", "workspace.share",
       "workspace.startRun", "workspace.stopRun", "workspace.stopSetup",
     ]);
     for (const name of [...known, ...Object.keys(REMOTE_OPERATION_REVISIONS)])
@@ -51,9 +51,11 @@ describe("operation catalogue", () => {
   });
 
   it("is announced as one more session capability, within the eight an older host reads", () => {
-    const names = [...RemoteSessionCapabilitySchema.options];
-    expect(names).toEqual(expect.arrayContaining(["authority", "operation-catalog"]));
-    expect(RemoteSessionCapabilitiesParamsSchema.safeParse({ announce: names }).success).toBe(true);
+    const names = [...RemoteSessionCapabilitySchema.options], earlier = names.slice(0, 8);
+    expect(earlier).toEqual(expect.arrayContaining(["authority", "operation-catalog"]));
+    expect(RemoteSessionCapabilitiesParamsSchema.safeParse({ announce: earlier }).success).toBe(true);
+    // That host refuses a longer list whole, and with it everything in it.
+    expect(RemoteSessionCapabilitiesParamsSchema.safeParse({ announce: names }).success).toBe(false);
   });
 });
 

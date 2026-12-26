@@ -3,7 +3,7 @@
 // procedure lives in the packaged Zeros Design skill, so typing "sync my
 // styles" in any chat matches them.
 
-import type { DesignStyleSourceWire } from "../../platform/git";
+import type { DesignLintViolationWire, DesignStyleSourceWire } from "../../platform/git";
 
 export interface DesignAgentBrief {
   /** What the person sees in the chat, marked as sent by Zeros. */
@@ -141,6 +141,21 @@ export function designTidyBrief(input: {
       `Changes (value on the layer over the value it replaced):\n${listLines(input.changes, (change) =>
         `- ${quoted(change.layer)} (data-oid ${quoted(change.oid)}): ${quoted(change.property)}: ${quoted(change.value)} over ${quoted(change.replaced.value)} from ${from(change.replaced)}`)
         .join("\n")}`,
+    ].join("\n"),
+  };
+}
+
+/** The warnings of a page, all at once. */
+export function designWarningsBrief(directory: string, findings: readonly DesignLintViolationWire[]): DesignAgentBrief {
+  const warnings = `${findings.length} ${findings.length === 1 ? "warning" : "warnings"}`;
+  return {
+    label: `Fix ${warnings} in the design`,
+    text: [
+      `Fix ${findings.length === 1 ? "this warning" : `these ${warnings}`} in the Design directory ${quoted(directory)}:`,
+      ...listLines(findings, ({ file, line, oid, ruleId, message, fix }) =>
+        `- ${quoted(file)} line ${line}${oid ? ` (data-oid ${quoted(oid)})` : ""}, ${quoted(ruleId)}: ${quoted(message)}${fix ? ` ${quoted(fix)}` : ""}`),
+      "Keep the look, except where a warning is about the look itself. Then run `design validate`, and tell me what you changed and what is left. Do not stage or commit.",
+      CODE_RULE,
     ].join("\n"),
   };
 }

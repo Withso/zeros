@@ -5,12 +5,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { CommandPalette, type CommandPaletteProps } from "../command-palette";
 import {
   actionPaletteEntries,
+  chatPaletteEntries,
   filePaletteEntries,
+  messagePaletteEntries,
   paletteCapabilities,
   workspacePaletteEntries,
   type PaletteEntry,
 } from "../command-palette-model";
 import type { Workspace } from "../../platform/git";
+import type { ChatThread } from "../../state/store";
 import { SlashCommandPicker } from "../../features/agent/slash-command-picker";
 import { TooltipProvider } from "../../shared/ui/primitives/tooltip";
 import { labelMatchIndexes, nameMatchIndexes } from "../../shared/lib/name-match";
@@ -117,6 +120,27 @@ describe("matched letters", () => {
     expect(bold().join("")).toBe("chtit");
   });
 
+  it("bolds only whole words in a chat's name, and none it wasn't found by", async () => {
+    const row = workspace("card-payments");
+    const chat = (title: string) => ({ id: title, folder: row.path, title, agentName: "Claude", createdAt: 1, updatedAt: 1 }) as ChatThread;
+    const bolded = async (title: string, query: string) => {
+      cleanup?.();
+      await palette(chatPaletteEntries([chat(title)], [row], [row], 2), { category: "chats", query });
+      expect(document.querySelectorAll("[cmdk-item]")).toHaveLength(1);
+      return bold();
+    };
+    expect(await bolded("Let’s talk", "lets talk")).toEqual(["Let’s talk"]);
+    expect(await bolded("Lets talk", "let's")).toEqual(["Lets"]);
+    expect(await bolded("Check labels and update dates", "claude")).toEqual([]);
+    expect(await bolded("Check labels and update dates", "claude labels")).toEqual(["labels"]);
+    cleanup?.();
+    const found = chat("Check labels and update dates");
+    const messages = messagePaletteEntries([{ chatId: found.id, msgId: "m", line: "Ask claude", createdAt: 1 }], [found], [row], [row]);
+    await palette(messages, { category: "chats", query: "claude" });
+    expect(document.querySelectorAll("[cmdk-item]")).toHaveLength(1);
+    expect(bold()).toEqual([]);
+  });
+
   it("shows plain text with no query", async () => {
     await palette(workspacePaletteEntries([workspace("alpha")], [], "active"));
     expect(bold()).toEqual([]);
@@ -186,4 +210,12 @@ describe("workspace rows", () => {
     expect(onSecondarySelect).not.toHaveBeenCalled();
     expect(onSelect).toHaveBeenCalledWith(entries[0]);
   });
+});
+
+it("says that some chats on other computers weren't searched, only when it is so", async () => {
+  await palette([], { query: "orchid", chatsElsewhere: true });
+  expect(document.querySelector("[role=status]")?.textContent).toBe("No results found. Some chats on other computers weren’t searched.");
+  cleanup?.();
+  await palette([], { query: "orchid" });
+  expect(document.querySelector("[role=status]")?.textContent).toBe("No results found.");
 });

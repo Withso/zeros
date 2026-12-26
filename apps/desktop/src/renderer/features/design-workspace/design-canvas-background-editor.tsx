@@ -1,7 +1,8 @@
-import React from "react";
+import React, { useContext } from "react";
 
 import { DesignColorField } from "./design-color-picker";
-import { InspectorSection } from "./design-inspector-kit";
+import { DesignCardContext, DesignCardRow, InspectorSection } from "./design-inspector-kit";
+import { DesignPanelGroup } from "./design-style-panel";
 
 interface DesignCanvasBackgroundEditorProps {
   value: string;
@@ -20,16 +21,17 @@ export function DesignCanvasBackgroundEditor({
   onCancelPreview,
   onCommit,
 }: DesignCanvasBackgroundEditorProps) {
-  return (
-    <InspectorSection title="Background" data-design-canvas-background="">
-      <DesignColorField
-        value={value}
-        label="Canvas background"
-        disabled={disabled}
-        onPreview={onPreview}
-        onCancelPreview={onCancelPreview}
-        onCommit={onCommit}
-      />
-    </InspectorSection>
+  const field = (
+    <DesignColorField
+      value={value}
+      label="Canvas background"
+      disabled={disabled}
+      onPreview={onPreview}
+      onCancelPreview={onCancelPreview}
+      onCommit={onCommit}
+    />
   );
+  return useContext(DesignCardContext) ? (
+    <DesignPanelGroup title="Canvas" data-design-canvas-background=""><DesignCardRow label="Color">{field}</DesignCardRow></DesignPanelGroup>
+  ) : <InspectorSection title="Background" data-design-canvas-background="">{field}</InspectorSection>;
 }

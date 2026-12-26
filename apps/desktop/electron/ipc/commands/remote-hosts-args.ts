@@ -4,6 +4,8 @@ import { RemoteDestinationSchema, remoteOperationDestination } from "@zeros/prot
 import { REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import { RelayInvitationSchema } from "@zeros/protocol/relay/pairing";
 import { z } from "zod";
+import { HANDED_WORK_READS, HANDOUT_READS } from "../../../shared/agent-handout";
+import { MessageFilesSchema, saysSomething } from "../../../shared/remote-attachment-contract";
 import { unsignedFetch } from "../../../shared/remote-checkout-contract";
 import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS, HOST_WIDE_READS } from "../../../src/engine/host/operation-params";
 import { RemoteAnswerResponseSchema, RemoteAnswerSchema } from "../../remote-hosts/controller";
@@ -13,7 +15,8 @@ import { SAVED_WORKSPACE_LIMIT, SavedNamesSchema, SavedPageSchema, SavedWorkspac
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase());
 const operationNames = Object.keys(HOST_OPERATION_PARAMS) as [keyof typeof HOST_OPERATION_PARAMS, ...Array<keyof typeof HOST_OPERATION_PARAMS>];
-const readNames = Object.keys(HOST_READ_PARAMS) as [keyof typeof HOST_READ_PARAMS, ...Array<keyof typeof HOST_READ_PARAMS>];
+/** Only main carries work between computers: a window gets its cards from main and answers them there. */
+const readNames = Object.keys(HOST_READ_PARAMS).filter(name => !(name in HANDOUT_READS) && !(name in HANDED_WORK_READS)) as [keyof typeof HOST_READ_PARAMS, ...Array<keyof typeof HOST_READ_PARAMS>];
 
 export const FeatureArgs = z.object({ enabled: z.boolean() }).strict();
 export const NoArgs = z.union([z.undefined(), z.object({}).strict()]);
@@ -38,11 +41,17 @@ export const ReadArgs = z.object({
 });
 export const ForgetArgs = HostArgs.extend({ pairing: z.string().regex(/^[0-9a-f]{32}$/).optional() });
 export const WorkspaceArgs = z.object({ hostId: uuid, workspaceId: uuid }).strict();
-const PromptParams = HOST_OPERATION_PARAMS.AGENT_PROMPT.shape;
+/** More than a message may have, so that one too long to send isn't lost. */
+const DRAFT_LENGTH = 200_000;
+const PromptParams = HOST_OPERATION_PARAMS.AGENT_PROMPT.shape, files = MessageFilesSchema.optional();
 export const PromptsArgs = z.strictObject({ ...WorkspaceArgs.shape, chatId: uuid, action: z.discriminatedUnion("do", [
   z.strictObject({ do: z.literal("list") }),
-  z.strictObject({ do: z.literal("save"), operationId: uuid, text: PromptParams.prompt, modeId: PromptParams.modeId, modelId: PromptParams.modelId }),
+  z.strictObject({ do: z.literal("save"), operationId: uuid, text: PromptParams.prompt, files, modeId: PromptParams.modeId, modelId: PromptParams.modelId, effort: PromptParams.effort, speed: PromptParams.speed }).refine(({ text, files }) => saysSomething(text, files)),
   z.strictObject({ do: z.enum(["cancel", "retry", "dismiss"]), operationId: uuid }),
+  z.strictObject({ do: z.literal("change"), operationId: uuid, text: PromptParams.prompt, files }).refine(({ text, files }) => saysSomething(text, files)),
+  z.strictObject({ do: z.literal("steer"), operationId: uuid, turnId: uuid }),
+  z.strictObject({ do: z.literal("draft") }),
+  z.strictObject({ do: z.literal("keep-draft"), text: z.string().max(DRAFT_LENGTH), files }),
 ]) });
 export const HistoryArgs = z.discriminatedUnion("do", [
   z.strictObject({ do: z.literal("keep"), on: z.boolean() }),
@@ -83,12 +92,12 @@ export const PairArgs = z.union([
   z.strictObject({ carrier: z.literal("local"), profileId: uuid, controllerName: SshPairArgs.shape.controllerName }),
   z.strictObject({ carrier: z.literal("local"), discover: z.literal(true), controllerName: SshPairArgs.shape.controllerName }),
   z.strictObject({
-    carrier: z.literal("relay"), controllerName: SshPairArgs.shape.controllerName,
-    invitation: RelayInvitationSchema, source: z.enum(["copied-text", "qr"]),
+    carrier: z.literal("relay"), invitation: RelayInvitationSchema, source: z.enum(["copied-text", "qr"]),
     label: z.string().trim().min(1).max(253).refine(value => !/\p{Cc}/u.test(value)),
     pendingAlias: pairingAlias.optional(),
   }),
-  z.strictObject({ carrier: z.literal("relay"), controllerName: SshPairArgs.shape.controllerName, resume: pairingAlias }),
+  z.strictObject({ carrier: z.literal("relay"), resume: pairingAlias }),
+  z.strictObject({ carrier: z.literal("relay"), machineId: uuid }),
 ]);
 export const RecoverArgs = z.object({ alias: pairingAlias, controllerId: uuid }).strict();
 export const AbandonArgs = z.object({ alias: pairingAlias }).strict();
@@ -100,11 +109,17 @@ export const MacArgs = z.union([
   z.strictObject({ action: z.enum(["read", "enable", "disable", "outcome"]) }),
   z.strictObject({ action: z.literal("select"), selection: z.union([z.literal("all"), z.array(z.uuid()).max(1000)]) }),
 ]);
+/** GitHub for the person's own computers. `added`: the one this window just added. `shown`: they saw what that answered. */
+export const GithubArgs = z.union([
+  z.strictObject({ action: z.literal("read") }), z.strictObject({ action: z.literal("set"), on: z.boolean() }),
+  z.strictObject({ action: z.enum(["added", "shown"]), hostId: uuid }),
+]);
 export const RemoveMachineArgs = z.strictObject({ machineId: uuid });
 const deviceChange = z.strictObject({ key: z.string().regex(/^[a-f0-9]{64}$/), consent: z.enum(["full-terminal", "untracked-files"]), allowed: z.boolean() });
 const deviceRemoval = deviceChange.pick({ key: true }).extend({ remove: z.literal(true) });
 export const LocalDevicesArgs = z.union([deviceChange, deviceRemoval, z.strictObject({}).transform(() => undefined)]);
 export const ConsentAnswerArgs = z.strictObject({ id: uuid, allowed: z.boolean() });
+export const HandoutArgs = z.strictObject({ askId: uuid, yes: z.boolean(), always: z.boolean().optional() });
 
 /** Each command's own, for whoever stands in for main. */
 export const REMOTE_HOSTS_ARGS: Record<string, z.ZodType> = {
@@ -115,5 +130,5 @@ export const REMOTE_HOSTS_ARGS: Record<string, z.ZodType> = {
   remote_hosts_pair_abandon: AbandonArgs, remote_hosts_forget: ForgetArgs, remote_hosts_resync: HostArgs, remote_hosts_uncertain: HostArgs,
   remote_hosts_uncertain_status: UncertainArgs, remote_hosts_uncertain_retry: UncertainArgs, remote_hosts_uncertain_dismiss: UncertainArgs,
   remote_hosts_ssh_identity: IdentityArgs, remote_hosts_ssh_scan: ScanArgs, remote_hosts_pair_recover: RecoverArgs,
-  remote_hosts_mac_access: MacArgs, remote_hosts_remove_machine: RemoveMachineArgs, remote_hosts_local_devices: LocalDevicesArgs, remote_hosts_consent_answer: ConsentAnswerArgs,
+  remote_hosts_mac_access: MacArgs, remote_hosts_remove_machine: RemoveMachineArgs, remote_hosts_github: GithubArgs, remote_hosts_local_devices: LocalDevicesArgs, remote_hosts_consent_answer: ConsentAnswerArgs, remote_hosts_handout: HandoutArgs,
 };

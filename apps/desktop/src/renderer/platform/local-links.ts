@@ -9,6 +9,7 @@ import {
   type LocalLink,
   type LocalLinkScheme,
 } from "@zeros/protocol/local-orchestration";
+import { parseComputerLink } from "@zeros/protocol/computer-link";
 import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import { isChannel, schemeForChannel } from "../../engine/runtime";
 import { CHANNEL } from "../config/release-channel";
@@ -16,8 +17,8 @@ import { isNativeRuntime, nativeInvoke, nativeListen } from "./runtime";
 
 export type CloudWorkspaceNavigationLink = CloudWorkspaceLink & { chatId?: string };
 export type LocalNotificationLink = LocalLink & { kind: "chat"; source: "notification" };
-/** A paired computer's workspace key or chat id. Only this window makes one: an OS link naming a host stays refused. */
-export type RemoteNavigationLink = { kind: "remote"; destination: string };
+/** A paired computer's workspace key or chat id. `fromLink`: a computer link named it, so it opens only what this device already lists. */
+export type RemoteNavigationLink = { kind: "remote"; destination: string; fromLink?: true };
 export type NavigationLink = LocalLink | LocalNotificationLink | CloudWorkspaceNavigationLink | CreateLink | RemoteNavigationLink;
 
 let scheme: Promise<LocalLinkScheme> | null = null;
@@ -65,7 +66,10 @@ export async function onLocalNavigation(
     });
   };
   const deliverUrl = (value: unknown) => {
-    if (typeof value === "string") deliver(parseLocalLink(value) ?? parseCloudWorkspaceLink(value) ?? parseCreateLink(value));
+    if (typeof value !== "string") return;
+    const there = parseComputerLink(value);
+    if (there) void resolveLocalLinkScheme().then(expected => { if (there.scheme === expected) deliver({ kind: "remote", destination: there.destination, fromLink: true }); });
+    else deliver(parseLocalLink(value) ?? parseCloudWorkspaceLink(value) ?? parseCreateLink(value));
   };
   const deliverInline = (value: string | NavigationLink) => {
     sawLiveEvent = true;

@@ -73,6 +73,29 @@ it("never gives a teammate's commit the account's name", async () => {
   expect(people(c)).toBe("Ben <ben@example.invalid>, Ben <ben@example.invalid>");
 });
 
+const LISTED = { name: "Cleo", email: "cleo@example.invalid" };
+it.each([
+  ["nothing there names anybody", "", {}, "Cleo <cleo@example.invalid>"],
+  ["there is only half a name", "[user]\n\tname = Ann\n", {}, "Cleo <cleo@example.invalid>"],
+  ["the account has one", NAMED, {}, "Ann <ann@example.invalid>"],
+  ["the repository has one", "", { "user.name": "Work", "user.email": "work@example.invalid" }, "Work <work@example.invalid>"],
+])("commits under the listed name only where %s", async (_, config, repository, author) => {
+  const c = await computer(config);
+  for (const [name, value] of Object.entries(repository)) c.git(c.repo, "config", name, value);
+  await c.change("git.commit", await staged(c), undefined, LISTED);
+  expect(people(c)).toBe(`${author}, ${author}`);
+});
+
+it("commits everything for a pull request under the listed name", async () => {
+  const c = await computer("");
+  writeFileSync(join(c.path, "README.md"), "changed\n");
+  const commit = async (listed?: typeof LISTED) =>
+    c.port.commitEverything(c.nativeWorkspaceId, "web", "Change", (await c.port.publishFacts(c.nativeWorkspaceId, "web"))!, () => true, undefined, listed);
+  expect(await commit()).toEqual({ state: "git-identity-missing" });
+  expect(await commit(LISTED)).toMatchObject({ state: "committed" });
+  expect(people(c)).toBe("Cleo <cleo@example.invalid>, Cleo <cleo@example.invalid>");
+});
+
 const commands = async (c: Computer) => {
   writeFileSync(join(c.path, "mine.txt"), "mine\n");
   c.git(c.path, "add", "mine.txt");
@@ -99,4 +122,10 @@ it.each(["git.merge", "git.rebase", "git.cherryPick", "git.revert"] as const)("%
   // Moving a commit keeps who wrote it.
   const writer = operation === "git.merge" || operation === "git.revert" ? "Ann <ann@example.invalid>" : "Fixture <test@example.invalid>";
   expect(people(without)).toBe(writer + ", Ann <ann@example.invalid>");
+});
+
+it.each(["git.merge", "git.rebase", "git.cherryPick", "git.revert"] as const)("%s runs under the listed name where nothing there names anybody", async operation => {
+  const c = await computer("", operation === "git.merge");
+  await c.change(operation, (await commands(c))[operation], undefined, LISTED);
+  expect(people(c)).toMatch(/, Cleo <cleo@example\.invalid>$/);
 });

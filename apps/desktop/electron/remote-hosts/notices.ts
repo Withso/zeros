@@ -1,6 +1,6 @@
 import { remoteScopedId } from "@zeros/protocol/remote-host";
 import type { AgentNotificationKind } from "../../shared/notify-user";
-import { UNTITLED_WORKSPACE_TITLE } from "../../shared/workspace-title";
+import type { ComputerHandoutCard, HandoutGoOn } from "../../shared/agent-handout";
 import type { RemoteHostEventView, RemoteHostPrompt, RemoteHostSnapshot } from "./controller";
 
 /** All an alert may say. Nothing an agent or a person wrote in the chat has a place here. */
@@ -23,6 +23,8 @@ const MAX_TURNS = 256;
 const ALERTS = { permission: "approval", question: "answer" } as const;
 type Place = { workspaceId: string; chatId: string };
 interface Host {
+  /** Stands for a workspace without a title: its chat's own words may not show on a locked screen. */
+  computer: string;
   names: Map<string, string>;
   /** Turns this person's own message began, while they run. */
   mine: Map<string, Place>;
@@ -39,14 +41,17 @@ interface Host {
  */
 export class RemoteNotices {
   private readonly hosts = new Map<string, Host>();
+  /** Such a question can wait for a day, so a new connection finds it again. */
+  private readonly wentOn = new Set<string>();
 
   constructor(private readonly sink: RemoteNoticeSink, private readonly now: () => number = Date.now) {}
 
-  sync(hostId: string, reader: RemoteNoticeReader, snapshot: Pick<RemoteHostSnapshot, "workspaces" | "transcripts"> | null, requests: readonly RemoteHostPrompt[]): void {
-    const host = this.hosts.get(hostId) ?? { names: new Map(), mine: new Map(), asked: new Map(), namesSenders: false };
+  sync(hostId: string, reader: RemoteNoticeReader, computer: string, snapshot: Pick<RemoteHostSnapshot, "workspaces" | "transcripts"> | null, requests: readonly RemoteHostPrompt[]): void {
+    const host = this.hosts.get(hostId) ?? { computer, names: new Map(), mine: new Map(), asked: new Map(), namesSenders: false };
+    host.computer = computer;
     this.hosts.set(hostId, host);
     if (snapshot) {
-      host.names = new Map(snapshot.workspaces.map(row => [row.workspaceId, row.title?.trim() || UNTITLED_WORKSPACE_TITLE]));
+      host.names = new Map(snapshot.workspaces.map(row => [row.workspaceId, row.title?.trim() || computer]));
       for (const { workspaceId, chatId, entries } of snapshot.transcripts) {
         const ended = new Map(entries.flatMap(entry => entry.kind === "done" ? [[entry.turnId, entry.stopReason]] : []));
         // One that ended while this Mac was away is news only when this Mac knew it ran.
@@ -73,6 +78,20 @@ export class RemoteNotices {
   answered(hostId: string, requestId: string): void {
     const host = this.hosts.get(hostId);
     if (host) this.settle(hostId, host, requestId);
+  }
+
+  /** An agent there wants to hand work on. That belongs to no turn that this Mac is told of. */
+  handout({ askId, hostId, draft: { from: { workspaceId, chatId } }, until }: ComputerHandoutCard): void {
+    const host = this.hosts.get(hostId);
+    if (host) this.wait(hostId, host, { requestId: askId, turnId: askId, workspaceId, chatId, expiresAt: until }, "approval");
+  }
+
+  /** Agents there wait for this person's word whether they may go on. */
+  goOn({ askId, hostId, workspaceId, chatId }: HandoutGoOn & { hostId: string }): void {
+    const host = this.hosts.get(hostId);
+    if (!host || this.wentOn.has(askId)) return;
+    this.wentOn.add(askId);
+    this.wait(hostId, host, { requestId: askId, turnId: askId, workspaceId, chatId, expiresAt: Infinity }, "approval");
   }
 
   /** Workspaces they can no longer see. Without a list, the whole host. */
@@ -103,16 +122,20 @@ export class RemoteNotices {
     if (host.mine.size > MAX_TURNS) host.mine.delete(host.mine.keys().next().value!);
   }
 
-  private ask(hostId: string, host: Host, { requestId, workspaceId, chatId, turnId, expiresAt, kind }: RemoteHostPrompt): void {
-    if (host.asked.has(requestId)) return;
+  private ask(hostId: string, host: Host, request: RemoteHostPrompt): void {
+    // The host asks only whoever sent the turn's message.
+    if (this.wait(hostId, host, request, ALERTS[request.kind])) host.mine.set(request.turnId, { workspaceId: request.workspaceId, chatId: request.chatId });
+  }
+
+  private wait(hostId: string, host: Host, { requestId, workspaceId, chatId, turnId, expiresAt }: Pick<RemoteHostPrompt, "requestId" | "workspaceId" | "chatId" | "turnId" | "expiresAt">, kind: AgentNotificationKind): boolean {
+    if (host.asked.has(requestId)) return false;
     const left = expiresAt - this.now();
-    if (left <= 0) return;
+    if (left <= 0) return false;
     const ends = setTimeout(() => this.settle(hostId, host, requestId), Math.min(left, 2 ** 31 - 1));
     ends.unref?.();
     host.asked.set(requestId, { workspaceId, chatId, turnId, ends });
-    // The host asks only whoever sent the turn's message.
-    host.mine.set(turnId, { workspaceId, chatId });
-    this.show(hostId, host, { workspaceId, chatId }, ALERTS[kind], requestId);
+    this.show(hostId, host, { workspaceId, chatId }, kind, requestId);
+    return true;
   }
 
   private settle(hostId: string, host: Host, requestId: string): void {
@@ -131,6 +154,6 @@ export class RemoteNotices {
   }
 
   private show(hostId: string, host: Host, { workspaceId, chatId }: Place, kind: AgentNotificationKind, about: string): void {
-    this.sink.show({ chatId: remoteScopedId({ hostId, workspaceId }, chatId), workspaceName: host.names.get(workspaceId) ?? UNTITLED_WORKSPACE_TITLE, kind, about });
+    this.sink.show({ chatId: remoteScopedId({ hostId, workspaceId }, chatId), workspaceName: host.names.get(workspaceId) ?? host.computer, kind, about });
   }
 }

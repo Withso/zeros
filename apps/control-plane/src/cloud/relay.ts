@@ -18,7 +18,7 @@ import { isCloudV2Token } from "./tokens.js";
 import type { CloudExecutionContexts } from "./execution/store.js";
 import { ExecutionContextRevoked } from "./execution/errors.js";
 import { cloudClientReadFrame } from "./execution/clients.js";
-import { dialWorker, WorkerConnectionFailure, workerSupportsActingUser, workerSupportsCreatorLogins, workerSupportsCreatorModels, workerSupportsCreatorCommitIdentity, workerSupportsApi, workerSupportsLocalCommands, workerSupportsLocalCommandReason, workerSupportsDeviceCommands, workerSupportsWorkspaceCommands, workerSupportsNotifyUser, workerSupportsCheckout, workerSupportsCheckoutSource, workerSupportsMcp, workerSupportsMcpKeepRunning, workerSupportsMcpOffHere, workerSupportsMcpToolPermissions, workerSupportsMcpToolAccount, workerSupportsSetup, workerSupportsRepositoryBehavior, workerSupportsRepositoryRunActions, workerSupportsRepositorySetup, workerSupportsGithub, workerSupportsGitIdentity, workerSupportsGithubUserTokens, workerSupportsAgentInteractions, workerSupportsCodeReview, workerSupportsHistoryReplacement, workerSupportsHistoryDigests, workerSupportsHistoryBatch, workerSupportsTurnEvents, workerSupportsLiveWaiting, workerSupportsBootTimings, workerSupportsCheckoutFailureCause, workerSupportsCheckoutUpstream, workerSupportsDirectGithub, workerSupportsEnvironment, workerSupportsEnvironmentReload, workerSupportsRuntimeUpdate, workerSupportsPushSignals, workerSupportsPush, type WorkerRoute, workerSupportsMcpMemberToolRules } from "./worker-connection.js";
+import { dialWorker, WorkerConnectionFailure, workerSupportsActingUser, workerSupportsCreatorLogins, workerSupportsCreatorModels, workerSupportsCreatorCommitIdentity, workerSupportsApi, workerSupportsLocalCommands, workerSupportsLocalCommandReason, workerSupportsDeviceCommands, workerSupportsWorkspaceCommands, workerSupportsAgentHandovers, workerSupportsNotifyUser, workerSupportsCheckout, workerSupportsCheckoutSource, workerSupportsMcp, workerSupportsMcpKeepRunning, workerSupportsMcpOffHere, workerSupportsMcpToolPermissions, workerSupportsMcpToolAccount, workerSupportsSetup, workerSupportsRepositoryBehavior, workerSupportsRepositoryRunActions, workerSupportsRepositorySetup, workerSupportsGithub, workerSupportsGitIdentity, workerSupportsGithubUserTokens, workerSupportsAgentInteractions, workerSupportsCodeReview, workerSupportsHistoryReplacement, workerSupportsHistoryDigests, workerSupportsHistoryBatch, workerSupportsTurnEvents, workerSupportsLiveWaiting, workerSupportsBootTimings, workerSupportsCheckoutFailureCause, workerSupportsCheckoutUpstream, workerSupportsDirectGithub, workerSupportsEnvironment, workerSupportsEnvironmentReload, workerSupportsRuntimeUpdate, workerSupportsPushSignals, workerSupportsPush, type WorkerRoute, workerSupportsMcpMemberToolRules } from "./worker-connection.js";
 import { LIVE_CONNECTION_UNAVAILABLE, type CloudLiveRecovery } from "./live-recovery.js";
 import { WorkerDialBackoff } from "./worker-dial-backoff.js";
 import { workerGitIdentity } from "./worker-git-identity.js";
@@ -90,6 +90,8 @@ export type CloudV2RelayDeps = {
   localCommandsEnabled?(workspaceId: string): Promise<boolean>;
   /** What else this workspace's agents may name: `devices` for a device-commands-v1 worker, `workspaces` for a workspace-commands-v1 one. */
   commandOffers?(workspaceId: string): Promise<{ devices: boolean; workspaces: boolean }>;
+  /** Whether a workspace without acting users offers its owner's computers to its agents. */
+  handoversOffered?(workspaceId: string): Promise<boolean>;
   /** history-batch-v1 is served (the worker routes' history/batch is mounted on this control plane). */
   historyBatch?: boolean;
   /** turn-events-v1: offered beside historyBatch when the HTTP routes can apply the events (prompt outbox present). */
@@ -1152,6 +1154,7 @@ export class CloudV2Relay implements PromptReceiptSink {
         ? await this.deps.apiConfiguration(room.workspace.id) : undefined;
       const localCommands = workerSupportsLocalCommands(ws) && config.promptOutbox === 1 && await this.deps.localCommandsEnabled?.(room.workspace.id);
       const offers = localCommands ? await this.deps.commandOffers?.(room.workspace.id) : undefined;
+      const agentHandovers = config.actingUser !== 1 && workerSupportsAgentHandovers(ws) && await this.deps.handoversOffered?.(room.workspace.id);
       if (await this.current(room) !== "allowed" || room.worker !== ws) return false;
       if (revision !== await this.deps.store.loginRevision(room.workspace.id)) { flight.requested = true; flight.force = true; continue; }
       if (room.worker !== ws || room.revoked) return false;
@@ -1181,6 +1184,7 @@ export class CloudV2Relay implements PromptReceiptSink {
         ...(localCommands && workerSupportsLocalCommandReason(ws) ? { localCommandReason: 1 } : {}),
         ...(localCommands && workerSupportsDeviceCommands(ws) && offers?.devices ? { deviceCommands: 1 } : {}),
         ...(localCommands && workerSupportsWorkspaceCommands(ws) && offers?.workspaces ? { workspaceCommands: 1 } : {}),
+        ...(agentHandovers ? { agentHandovers: 1 } : {}),
         ...(workerSupportsNotifyUser(ws) && config.promptOutbox === 1 && notifyUser === 1 ? { notifyUser } : {}),
         ...(workerSupportsHistoryReplacement(ws) ? { historyReplacement: 1 } : {}),
         ...(workerSupportsHistoryReplacement(ws) && workerSupportsHistoryDigests(ws) ? { historyDigest: 1 } : {}),

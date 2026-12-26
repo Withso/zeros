@@ -387,6 +387,24 @@ describe("design-tool nesting", () => {
     expect(nest).toHaveBeenLastCalledWith(null);
   });
 
+  it.each([["stays", 0, true], ["moves", 40, false]])("waits across a page read whose destination %s", async (_name, moved, joins) => {
+    prepareDestination();
+    const result = transferDesignLayerAtRelease({ ...input, pointer: { x: 1100, y: 100 } }).then(value => value, () => false);
+    await Promise.resolve();
+    const { descriptions } = mocks.preparation!;
+    mocks.preparation = { ...mocks.preparation!, epoch: 2, current: [],
+      descriptions: [descriptions[0]!, { ...descriptions[1]!, x: descriptions[1]!.x + moved }] };
+    for (const listener of mocks.listeners) listener();
+    await Promise.resolve();
+    expect(mocks.transfer).not.toHaveBeenCalled();
+    mocks.confirmedFrames = [source, { ...destination, x: destination.x + moved }];
+    mocks.preparation = { ...mocks.preparation!, current: [source.file, destination.file] };
+    for (const listener of mocks.listeners) listener();
+    await expect(result).resolves.toBe(joins);
+    expect(mocks.transfer).toHaveBeenCalledTimes(joins ? 1 : 0);
+    expect(mocks.listeners.size).toBe(0);
+  });
+
   it("refuses an unprepared destination even when a stale runtime remains registered", async () => {
     vi.useFakeTimers();
     prepareDestination();

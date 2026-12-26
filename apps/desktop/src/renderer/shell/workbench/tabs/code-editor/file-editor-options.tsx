@@ -88,7 +88,7 @@ export function FileEditorOptions({
   diffView: boolean;
   /** Git still lists the file as conflicted, so Diff view waits. */
   diffWaiting?: boolean;
-  onDiffViewChange: () => void;
+  onDiffViewChange: (diffView: boolean) => void;
 }) {
   const [open, setOpen] = useState(false);
   const preferences = useFileEditorPreferences();
@@ -151,10 +151,7 @@ export function FileEditorOptions({
           hint={diffWaiting ? "Resolve conflicts first" : undefined}
           checked={diffView}
           disabled={!canDiff || diffWaiting}
-          onCheckedChange={(diffView) => {
-            setFileEditorPreferences({ diffView });
-            onDiffViewChange();
-          }}
+          onCheckedChange={onDiffViewChange}
         />
         <Separator className="-mx-1 my-1 w-auto" />
         {toggle("lineNumbers", "Line numbers")}

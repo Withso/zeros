@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  RemoteGithubIntentSchema, RemoteGithubProjectSchema, RemoteGithubReplySchema, RemoteGithubRequestSchema, RemotePullRequestSchema, remotePullRequestText, remoteGithubIntent, remoteGithubSigned,
+  RemoteGithubIntentSchema, RemoteGithubProjectSchema, RemoteGithubReplySchema, RemoteGithubRequestSchema, RemoteGithubStandingSchema, RemotePullRequestSchema, remotePullRequestText, remoteGithubIntent, remoteGithubSigned,
   type RemoteGithubIntent,
 } from '../remote-github';
 
@@ -48,6 +48,15 @@ describe('asking for GitHub access', () => {
     expect(text(remoteGithubSigned('request', '{}'))).not.toBe(text(remoteGithubSigned('intent', '{}')));
   });
 
+  it('keeps a press, a standing permission and what a host asks for apart, by the text that is signed', () => {
+    const contexts = (['intent', 'request', 'standing', 'use'] as const).map(kind => new TextDecoder().decode(remoteGithubSigned(kind, '{}')));
+    expect(new Set(contexts).size).toBe(4);
+    const { operationId, use, ...rest } = intent;
+    expect(RemoteGithubStandingSchema.safeParse(rest).success).toBe(true);
+    for (const wrong of [intent, { ...rest, use }, { ...rest, operationId }, { ...rest, project: 'withso' }, { ...rest, format: 2 }]) expect(RemoteGithubStandingSchema.safeParse(wrong).success).toBe(false);
+    expect(RemoteGithubIntentSchema.safeParse(rest).success).toBe(false);
+  });
+
   it('answers with a short token or a reason, never both', () => {
     const token = 'ghu_' + 'a'.repeat(36);
     expect(RemoteGithubReplySchema.safeParse({ state: 'token', token, expiresInMs: 600_000 }).success).toBe(true);
@@ -65,10 +74,11 @@ describe('asking for GitHub access', () => {
     for (const bad of [{ ...intent, pullRequest }, { ...intent, use: 'pull-request' }]) expect(RemoteGithubIntentSchema.safeParse(bad).success).toBe(false);
   });
 
-  it('takes a pull request from the workspace’s own branch, with one line as its title', () => {
+  it('takes a pull request from any branch that Git takes, with one line as its title', () => {
     const pull = { head: `zeros/${uuid(4)}`, base: 'release/1.2', title: 'Fix the login', body: '', draft: true };
     expect(RemotePullRequestSchema.safeParse(pull).success).toBe(true);
-    for (const change of [{ head: 'main' }, { base: '../main' }, { base: '-x' }, { base: 'a b' }, { title: '' }, { title: 'a\nb' }, { title: ' a' }, { body: 'b'.repeat(8_001) }, { title: 'a\u202eb' }, { body: 'a\u2066b' }, { labels: [] }])
+    expect(RemotePullRequestSchema.safeParse({ ...pull, head: 'ada/fix-the-login' }).success).toBe(true);
+    for (const change of [{ head: '../main' }, { head: 'a b' }, { head: 'a\u202eb' }, { head: 'x.lock' }, { head: '' }, { base: '../main' }, { base: '-x' }, { base: 'a b' }, { title: '' }, { title: 'a\nb' }, { title: ' a' }, { body: 'b'.repeat(8_001) }, { title: 'a\u202eb' }, { body: 'a\u2066b' }, { labels: [] }])
       expect(RemotePullRequestSchema.safeParse({ ...pull, ...change }).success).toBe(false);
     // Whatever order its fields came in.
     expect(remotePullRequestText(Object.fromEntries(Object.entries(pull).reverse()) as never)).toBe(remotePullRequestText(pull));

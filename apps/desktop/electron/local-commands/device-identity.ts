@@ -81,6 +81,11 @@ export async function deviceNameFor(store: SettingStore, options: Parameters<typ
   return cleanDeviceName(store.get(DEVICE_NAME_KEY)) ?? current;
 }
 
+/** `name` as a computer accepts it from a device that asks to be added (RemoteDeviceNameSchema). */
+export function pairingName(name: string): string {
+  return [...name.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "").trim()].slice(0, 64).join("").trim() || "Mac";
+}
+
 let platformUuid: Promise<string | null> | undefined;
 
 /** Every install and channel on one Mac share this, so the Macs list can show

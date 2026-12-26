@@ -554,10 +554,12 @@ it.skipIf(process.platform === "win32")("waits for a missing mirror folder inste
 it("keeps an unusual folder name out of every definition's command line", () => {
   const config = { version: 1 as const, id: randomUUID(), workspaceId: randomUUID(), lease: LEASE, node: "/usr/bin/node", launcher: "/opt/zeros/zeros.cjs" };
   const label = mirrorServiceLabel(config.workspaceId, "/media/a b%c$d");
-  const unit = systemdUnit(mirrorServiceSpec("/home/u/.zeros-cli-dev/services/" + label, label, { ...config, folder: "/media/a b%c$d" }));
-  expect(unit).toContain('\nRequiresMountsFor="/media/a b%%c$d"\n');
-  expect(unit).toContain(`\nWorkingDirectory=/home/u/.zeros-cli-dev/services/${label}\n`);
-  expect(unit).toContain(`\nExecStart="/usr/bin/node" "--no-global-search-paths" "/opt/zeros/zeros.cjs" "mirror" "service" "run" "--label" "${label}"\n`);
+  if (process.platform !== "win32") {
+    const unit = systemdUnit(mirrorServiceSpec("/home/u/.zeros-cli-dev/services/" + label, label, { ...config, folder: "/media/a b%c$d" }));
+    expect(unit).toContain('\nRequiresMountsFor="/media/a b%%c$d"\n');
+    expect(unit).toContain(`\nWorkingDirectory=/home/u/.zeros-cli-dev/services/${label}\n`);
+    expect(unit).toContain(`\nExecStart="/usr/bin/node" "--no-global-search-paths" "/opt/zeros/zeros.cjs" "mirror" "service" "run" "--label" "${label}"\n`);
+  }
   const task = windowsTaskXml(mirrorServiceSpec(`C:\\Users\\u\\.zeros-cli-dev\\services\\${label}`, label,
     { ...config, node: "C:\\Program Files\\nodejs\\node.exe", launcher: "C:\\zeros\\zeros.cjs", folder: "C:\\Users\\u\\a b%c$d" }), "HOST\\u");
   expect(task).toContain(`<Arguments>--no-global-search-paths C:\\zeros\\zeros.cjs mirror service run --label ${label}</Arguments>`);

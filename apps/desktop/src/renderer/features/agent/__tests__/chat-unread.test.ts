@@ -1,3 +1,4 @@
+import { remoteScopedId } from "@zeros/protocol/remote-host";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import {
@@ -6,6 +7,7 @@ import {
   closedChats,
   finishedChats,
   forgetChatUnread,
+  forgetRemoteUnread,
   markChatUnread,
   newestUnreadChatInFolder,
   noteChatsFinished,
@@ -211,6 +213,23 @@ describe("newestUnreadChatInFolder", () => {
     setChatsInView(["new"]);
     expect(newestUnreadChatInFolder(chats, "/w")).toBe("old");
     expect(newestUnreadChatInFolder(chats, null)).toBeNull();
+  });
+});
+
+describe("chats on other computers", () => {
+  const A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", W = "11111111-1111-4111-8111-111111111111";
+  const chat = (hostId: string, id: string) => remoteScopedId({ hostId, workspaceId: W }, id);
+
+  it("turns unread when one ends off screen, is read when shown, and leaves with its computer", () => {
+    setChatsInView([chat(A, "one")]);
+    noteChatsFinished([chat(A, "one"), chat(A, "two"), chat(B, "three"), "local"]);
+    expect(["one", "two"].map((id) => chatUnread(chat(A, id)))).toEqual([false, true]);
+    setChatsInView([chat(A, "two")]);
+    expect(chatUnread(chat(A, "two"))).toBe(false);
+    setChatsInView([]);
+    noteChatsFinished([chat(A, "two")]);
+    forgetRemoteUnread(({ hostId }) => hostId === A);
+    expect([chat(A, "two"), chat(B, "three"), "local"].map(chatUnread)).toEqual([true, false, true]);
   });
 });
 

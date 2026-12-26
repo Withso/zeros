@@ -138,6 +138,21 @@ export async function runDesignCameraSmoke({ page, waitFor, check }) {
   check("resizing and repositioning the viewport during a wheel gesture keeps the cursor anchor",
     resizedAnchor.moved && resizedAnchor.drift < 0.01, JSON.stringify(resizedAnchor));
   await waitFor(() => world.evaluate(element => !element.hasAttribute("data-design-camera-gesture")), "wheel geometry gesture settled");
+  const selection = () => page.evaluate(async () => {
+    const { designWorkspaceView } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
+    return designWorkspaceView("ws_design_harness").selectedFrame;
+  });
+  const frameName = file => page.locator(`[data-design-frame="${file}"] [data-design-frame-label]`).first();
+  await setCamera({ zoom: 0.25, panX: 330, panY: 140 });
+  await frameName("home.html").click();
+  await waitFor(async () => await selection() === "home.html", "first frame selected");
+  const name = await frameName("pricing.html").boundingBox();
+  await page.mouse.move(name.x + name.width / 2, name.y + name.height / 2);
+  await page.mouse.wheel(0, 2);
+  await page.mouse.down(); await page.mouse.up();
+  await waitFor(() => world.evaluate(element => !element.hasAttribute("data-design-camera-gesture")), "scroll under a click settled");
+  const clicked = await selection();
+  check("a click while the canvas scrolls keeps its selection when the canvas comes to rest", clicked === "pricing.html", clicked);
   // A camera parked far from every frame (as after zooming around a very tall
   // frame that was later deleted) must not reopen onto empty space.
   await setCamera({ zoom: 0.05, panX: -40_000, panY: -30_000 });

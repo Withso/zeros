@@ -2,10 +2,12 @@ import { userInfo } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { buildLoginArgs, pickShell } from "../pty/shell-setup";
 import { spawnPty } from "./host-pty";
+import type { HostGithubCommands } from "./github-commands";
 import type { IsolatedShell } from "./terminals";
 import { windowsAccountShell } from "./windows-workspace-shell";
 
-export const accountShell: IsolatedShell = (cwd, size, authorized) => {
+/** `github`: its `git` and `gh`, on a person's own computer. */
+export const accountShell = (github: Pick<HostGithubCommands, "terminal"> | null): IsolatedShell => (cwd, size, authorized) => {
   const windows = process.platform === "win32";
   const env: Record<string, string> = { TERM: "xterm-256color", PWD: cwd };
   for (const key of ["HOME", "USER", "LOGNAME", "SHELL", "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TZ",
@@ -15,7 +17,8 @@ export const accountShell: IsolatedShell = (cwd, size, authorized) => {
   if (windows) return windowsAccountShell(join(__dirname, "terminal.exe"), env)(cwd, size, authorized);
   const shell = env.SHELL || userInfo().shell || pickShell();
   if (!isAbsolute(shell) || !authorized()) throw new Error("terminal-unavailable");
-  const pty = spawnPty(shell, buildLoginArgs(), { ...size, cwd, env, name: env.TERM });
+  const through = github?.terminal(shell, env);
+  const pty = spawnPty(shell, [...buildLoginArgs(), ...through?.args ?? []], { ...size, cwd, env: through?.env ?? env, name: env.TERM });
   let force: NodeJS.Timeout | undefined;
   pty.onExit(() => clearTimeout(force));
   return {

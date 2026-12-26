@@ -4,7 +4,7 @@ import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { installedDevProfile } from "../../../shared/installed-dev-profile";
-import { channel, isLocalDevelopmentRuntime } from "../runtime";
+import { channel, isLocalDevelopmentRuntime, type Channel } from "../runtime";
 import {
   developmentLayout,
   developmentPaths,
@@ -26,42 +26,42 @@ function devInstanceSlug(): string {
     .slice(0, 40);
 }
 
-function macWinId(inst: string): string {
-  const ch = channel();
-  const suffix = isLocalDevelopmentRuntime()
-    ? ".local"
-    : ch === "stable"
-      ? ""
-      : `.${ch}`;
-  return `${APP_ID}${suffix}${inst ? `.${inst}` : ""}`;
+type AppKind = Channel | "local";
+const appKind = (): AppKind => isLocalDevelopmentRuntime() ? "local" : channel();
+
+function macWinId(inst: string, kind = appKind()): string {
+  return `${APP_ID}${kind === "stable" ? "" : `.${kind}`}${inst ? `.${inst}` : ""}`;
 }
 
-function nixName(inst: string): string {
-  const ch = channel();
-  const base = isLocalDevelopmentRuntime()
-    ? "zeros-local"
-    : ch === "stable"
-      ? "zeros"
-      : `zeros-${ch}`;
+function nixName(inst: string, kind = appKind()): string {
+  const base = kind === "stable" ? "zeros" : `zeros-${kind}`;
   return inst ? `${base}-${inst}` : base;
 }
 
 /** An explicit ZEROS_DATA_DIR bypasses the per-instance split. */
 function dataDirForInstance(inst: string): string {
-  if (process.env.ZEROS_DATA_DIR) return process.env.ZEROS_DATA_DIR;
+  return process.env.ZEROS_DATA_DIR || dataDirOf(inst, appKind());
+}
+
+/** Where the app of a channel keeps its data, for a program beside it whose own channel or data folder says nothing about it. */
+export function appDataDir(ch: Channel): string {
+  return dataDirOf("", ch);
+}
+
+function dataDirOf(inst: string, kind: AppKind): string {
   const home = homedir();
   switch (process.platform) {
     case "darwin":
-      return path.join(home, "Library", "Application Support", macWinId(inst));
+      return path.join(home, "Library", "Application Support", macWinId(inst, kind));
     case "win32":
       return path.join(
         process.env.APPDATA ?? path.join(home, "AppData", "Roaming"),
-        macWinId(inst),
+        macWinId(inst, kind),
       );
     default:
       return path.join(
         process.env.XDG_DATA_HOME ?? path.join(home, ".local", "share"),
-        nixName(inst),
+        nixName(inst, kind),
       );
   }
 }

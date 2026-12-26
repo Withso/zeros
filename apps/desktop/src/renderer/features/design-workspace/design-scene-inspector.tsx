@@ -1,5 +1,5 @@
 import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
-import { Frame, Image, Spline, Type } from "lucide-react";
+import { Frame, Image, Spline, Type } from "./design-icons";
 import { designRuntimeLayerLabel } from "./design-layer-label";
 import { Tabs, TabsContent, TabsTrigger } from "../../shared/ui/primitives";
 import { InspectorSection } from "./design-inspector-kit";

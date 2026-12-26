@@ -21,6 +21,7 @@ function read(relativePath: string): string {
 
 describe("chat composer responsive contract", () => {
   const agentChat = read("../agent-chat.tsx");
+  const chatBox = read("../chat-box.tsx");
   const pills = read("../composer-pills.tsx");
   const pillStyles = read("../composer-pills.css");
   const promptInput = read(
@@ -33,17 +34,19 @@ describe("chat composer responsive contract", () => {
   });
 
   it("keeps the composer toolbar on one line", () => {
-    expect(agentChat).toMatch(
+    expect(chatBox).toMatch(
       /<PromptInputTools className="[^"]*flex-nowrap[^"]*"/,
     );
-    expect(agentChat).toMatch(
+    expect(chatBox).toMatch(
       /<PromptInputToolbar[^>]*className="[^"]*flex-nowrap[^"]*"/,
     );
   });
 
   it("does not expose ZSR or sandbox diagnostics in the composer", () => {
-    expect(agentChat).not.toContain("BoundaryStatusPill");
-    expect(agentChat).not.toContain('from "./boundary-status"');
+    for (const source of [agentChat, chatBox]) {
+      expect(source).not.toContain("BoundaryStatusPill");
+      expect(source).not.toContain('from "./boundary-status"');
+    }
   });
 
   it("keeps Stop wired to the first turn while admission is pending", () => {
@@ -51,9 +54,9 @@ describe("chat composer responsive contract", () => {
       "hasPendingLocalTurn: pendingLocalTurnId !== null",
     );
     expect(agentChat).toContain("composerShowsStopControl({");
-    expect(agentChat).toContain("{composerSubmit.stop && (");
-    expect(agentChat).toContain('label="Stop agent"');
-    expect(agentChat).toContain('<Square className="size-3" />');
+    expect(chatBox).toContain("{composerSubmit.stop && (");
+    expect(chatBox).toContain('label="Stop agent"');
+    expect(chatBox).toContain('<Square className="size-3" />');
   });
 
   it("shows metadata without the model name below 450px and only the logo below 400px", () => {
@@ -77,8 +80,8 @@ describe("chat composer responsive contract", () => {
     expect(pills).toContain("bottom-full");
     expect(pills).not.toContain("delayDuration={0}");
     expect(pills).toContain("open={labelVisible ? false : tooltipOpen}");
-    expect(agentChat).toContain("data-permission-feedback-boundary");
-    expect(agentChat).toContain("data-composer-toolbar-actions");
+    expect(chatBox).toContain("data-permission-feedback-boundary");
+    expect(chatBox).toContain("data-composer-toolbar-actions");
     expect(editComposer).toContain("data-permission-feedback-boundary");
     expect(editComposer).toContain("data-composer-toolbar-actions");
   });
@@ -148,13 +151,14 @@ describe("chat composer first-turn placeholder", () => {
 
 describe("composer attachment menu interaction path", () => {
   const agentChat = read("../agent-chat.tsx");
+  const chatBox = read("../chat-box.tsx");
   const attachmentMenu = read("../composer-attachment-menu.tsx");
   const summaries = read("../use-chat-transcript-summaries.ts");
   const summaryCache = read("../chat-transcript-summaries-cache.ts");
 
   it("owns open state in the small menu subtree instead of AgentChat", () => {
-    expect(agentChat).not.toContain("const [plusMenuOpen, setPlusMenuOpen]");
-    expect(agentChat).toContain("<ComposerAttachmentMenu");
+    for (const source of [agentChat, chatBox]) expect(source).not.toContain("const [plusMenuOpen, setPlusMenuOpen]");
+    expect(chatBox).toContain("<ComposerAttachmentMenu");
     expect(attachmentMenu).toContain("const [open, setOpen] = useState(false)");
   });
 

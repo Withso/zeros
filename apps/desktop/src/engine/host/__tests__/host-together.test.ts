@@ -1,16 +1,15 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, describe, expect } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { git, peopleOnOneHost } from "./people-fixtures";
-import { itDirectHost } from "./profile-fixtures";
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); });
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 
 describe("two people in one workspace", () => {
-  itDirectHost("never write over each other's version of a file", async () => {
+  it("never write over each other's version of a file", async () => {
     const w = await peopleOnOneHost(["arun", "priya"], clean => cleanups.push(clean));
     const id = await w.workspace("arun"), file = path.join(w.checkout(id), "README.md");
     await w.share("arun", id, "shared", ["priya"]);
@@ -28,7 +27,7 @@ describe("two people in one workspace", () => {
     expect(fs.readFileSync(file, "utf8")).toBe("both\n");
   }, 60_000);
 
-  itDirectHost("never commit what the other staged since they looked", async () => {
+  it("never commit what the other staged since they looked", async () => {
     const w = await peopleOnOneHost(["arun", "priya"], clean => cleanups.push(clean));
     const id = await w.workspace("arun"), at = w.checkout(id);
     await w.share("arun", id, "shared", ["priya"]);

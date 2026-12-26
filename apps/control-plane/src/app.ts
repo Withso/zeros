@@ -8,21 +8,24 @@ import { isIP } from "node:net";
 import type pg from "pg";
 
 import type { Config } from "./config.js";
-import { configureCloudPersonal, configureCloudTeamOwnership, configureRemoteAccessPaused } from "./db-context.js";
+import { configureCloudPersonal, configureCloudTeamOwnership, configureRemoteAccessOpen, configureRemoteAccessPaused } from "./db-context.js";
 import { DatabaseAcquireTimeoutError } from "./db.js";
 import { createReleaseIdentityRoutes } from "./release-identity.js";
 import { ClientCompatibility, createClientCompatibilityMiddleware } from "./client-compatibility.js";
 import { createRemoteProviderRoutes } from "./agent-credentials/remote-provider.js";
 import { relayIssuer, type RelayIssuer } from "./remote-hosts/relay-issuer.js";
 import { createRelayIssuerRoutes } from "./remote-hosts/relay-routes.js";
-import { githubRoute, pullRequestRoute, type RemoteGithubAccess } from "./remote-hosts/github-access.js";
+import { githubRoute, githubSourcesRoute, githubSwitchRoute, pullRequestRoute, type RemoteGithubAccess } from "./remote-hosts/github-access.js";
+import type { AgentHandoverDelivery } from "./remote-hosts/handover-delivery.js";
+import { createHandoverAppRoutes } from "./remote-hosts/handover-routes.js";
+import type { RemoteMachineAdding } from "./remote-hosts/adding.js";
 import { createRemoteDirectoryRoute, createRemoteMachineRoutes } from "./remote-hosts/machine-routes.js";
 import { createRemotePauseRoutes } from "./remote-hosts/pause.js";
 import type { RemoteMachines } from "./remote-hosts/machines.js";
 import { createAuthMiddleware } from "./auth.js";
 import type { SignInVerdicts } from "./sign-in-verdicts.js";
 import type { SessionVerdicts } from "./session-verdicts.js";
-import { createAccountSessionRoutes } from "./account-sessions.js";
+import { createAccountSessionRoutes, takeOtherDevicesOff } from "./account-sessions.js";
 import { createIosPushRoutes } from "./ios-push/routes.js";
 import { ACCOUNT_STREAM_PATH } from "./cloud/account-stream-contract.js";
 import { mountPreviewGithubReceivers, previewGithubRouter } from "./github-preview-oauth.js";
@@ -99,6 +102,10 @@ export type CreateAppDependencies = {
   /** REMOTE_MACHINES_ENABLED: absent, none of its routes exist. */
   remoteMachines?: RemoteMachines;
   remoteGithub?: RemoteGithubAccess;
+  /** CLOUD_V2_AGENT_HANDOVERS, beside remoteMachines. */
+  agentHandovers?: AgentHandoverDelivery;
+  /** Adding a personal computer from its row. */
+  remoteAdding?: RemoteMachineAdding;
 };
 
 export type ControlPlaneApp = Hono & {
@@ -135,6 +142,7 @@ export function createApp(
   configureCloudTeamOwnership(pool, config.cloudV2?.teamOwnership === true);
   configureCloudPersonal(pool, config.cloudV2?.personalCloud === true);
   configureRemoteAccessPaused(pool, config.remoteMachines?.paused === true);
+  configureRemoteAccessOpen(pool, config.remoteMachines?.everyone === true);
   const app: ControlPlaneApp = new Hono();
   const databaseTimingReporter = createDatabaseTimingReporter({ wire: takeDatabaseWireCensus });
   // Background loops, timers and stream callbacks report beside requests, so every transaction has an owner.
@@ -328,6 +336,7 @@ export function createApp(
       "/",
       createWorkOSNativeRevocationRoutes(workosProvider, {
         phones: phones.map(({ platform }) => ({ platform, verifyBearer: token => workosProvider.verifyPhoneBearer(platform, token) })),
+        otherDevicesOff: (subject, sessionId) => takeOtherDevicesOff(pool, subject, sessionId),
         onAllSessionsRevoked: async ({ providerSubject }) => {
           const queued = await enqueueSessionsRevokedNotification(
             pool,
@@ -428,7 +437,7 @@ export function createApp(
   if (mcp) app.route("/", createMcpPublicRoutes(mcp.oauth));
 
   if (dependencies.remoteMachines) {
-    app.route("/", createRemoteDirectoryRoute(dependencies.remoteMachines));
+    app.route("/", createRemoteDirectoryRoute(dependencies.remoteMachines, dependencies.agentHandovers, dependencies.remoteAdding));
     if (dependencies.remoteGithub) app.route("/", githubRoute(dependencies.remoteGithub));
   }
 
@@ -497,13 +506,19 @@ export function createApp(
     // from the router's HMAC answers, which accept only a hex challenge.
     if (config.previewRouterProof)
       app.route("/", createRelayIssuerRoutes({ pool, issuer: relay = relayIssuer(Buffer.from(config.previewRouterProof, "hex"), "staging") }));
-  } else if (dependencies.remoteMachines && config.remoteMachines?.relaySecret)
-    app.route("/", createRelayIssuerRoutes({ pool, issuer: relay = relayIssuer(config.remoteMachines.relaySecret, "alpha") }));
+  } else if (dependencies.remoteMachines && config.remoteMachines?.relaySecrets)
+    app.route("/", createRelayIssuerRoutes({ pool, issuer: relay = relayIssuer(config.remoteMachines.relaySecrets.map(({ secret }) => secret),
+      config.deploymentChannel === "production" ? "production" : "alpha") }));
 
   if (dependencies.remoteMachines) {
-    app.route("/", createRemoteMachineRoutes(dependencies.remoteMachines, relay));
+    app.route("/", createRemoteMachineRoutes(dependencies.remoteMachines, relay, dependencies.remoteAdding));
     app.route("/", createRemotePauseRoutes(pool));
-    if (dependencies.remoteGithub) app.route("/", pullRequestRoute(dependencies.remoteGithub));
+    if (dependencies.agentHandovers) app.route("/", createHandoverAppRoutes(dependencies.agentHandovers));
+    if (dependencies.remoteGithub) {
+      app.route("/", pullRequestRoute(dependencies.remoteGithub));
+      app.route("/", githubSourcesRoute(dependencies.remoteGithub));
+      app.route("/", githubSwitchRoute(dependencies.remoteGithub));
+    }
   }
   app.route("/", createFeedbackRoutes(config.feedback));
   app.route("/", createChatTitleRoutes(config.chatTitleApiKey));
@@ -544,6 +559,7 @@ export function createApp(
       workosEnabled: config.workos !== null,
       ...(workosProvider ? { workosProvider } : {}),
       inviteLinkBase: config.inviteLinkBase,
+      remoteMachines: !!dependencies.remoteMachines,
     }),
   );
   if (config.github) app.route("/", createGithubRoutes(pool, config.github, cloudGithub ? { cloudGithub } : {}));

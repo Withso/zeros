@@ -79,4 +79,14 @@ describe("style build refreshes", () => {
     invalidateDesignWorkspacesForStyleBuild(undefined);
     expect(version("ws-b")).toBeGreaterThan(before.b);
   });
+
+  it("revalidates every repository's canvas of the cloud workspace a machine names", () => {
+    const workspace = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+    const canvases = [`${workspace}/web`, `${workspace}/api`, `${workspace.slice(0, -1)}3/web`, "ws-a"];
+    for (const canvas of canvases) designWorkspaceSnapshotCache.setData(canvas, snapshot);
+    const before = canvases.map(version);
+    invalidateDesignWorkspacesForStyleBuild([workspace]);
+    expect(canvases.map((canvas, index) => version(canvas) > before[index]!)).toEqual([true, true, false, false]);
+    expect(designWorkspaceSnapshotCache.keys()).not.toContain(workspace);
+  });
 });

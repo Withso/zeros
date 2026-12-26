@@ -21,7 +21,7 @@ export type FixtureEvent =
   | { kind: "edit"; sessionId: string; turnId: string; requestId: string; path: string; content: string }
   | { kind: "done"; sessionId: string; turnId: string; stopReason: "end_turn" | "cancelled" };
 
-export type FixtureAnswer = { decision: "allow" | "deny" } | { text: string };
+export type FixtureAnswer = { decision: "allow" | "deny" } | { optionId: string } | { text: string } | { answers: readonly object[] } | { unanswerable: true };
 
 export const DEFAULT_FIXTURE_SCRIPT: readonly FixtureStep[] = Object.freeze([
   { kind: "text", text: "Looking at the workspace." },
@@ -86,7 +86,7 @@ export class FixtureProvider {
       this.received.push({ turnId: turn.turnId, kind, answer });
       this.emit({
         kind: "text", sessionId: turn.sessionId, turnId: turn.turnId,
-        text: "decision" in answer ? `Permission ${answer.decision === "allow" ? "allowed" : "denied"}.` : `Answer: ${answer.text}`,
+        text: "decision" in answer ? `Permission ${answer.decision === "allow" ? "allowed" : "denied"}.` : `Answer: ${"text" in answer ? answer.text : "answers" in answer ? "chosen" : "none"}`,
       });
       turn.step += 1;
       this.advance(turn);

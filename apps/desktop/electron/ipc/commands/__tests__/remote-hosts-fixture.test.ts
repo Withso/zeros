@@ -12,6 +12,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const system = vi.hoisted(() => ({ scans: [] as unknown[], reads: [] as string[], opened: [] as string[], launched: [] as string[] }));
 vi.mock("../../../runtime-mode", () => ({ IS_LOCAL_DEVELOPMENT: true, IS_PACKAGED: false }));
 vi.mock("../../events", () => ({ getMainWindow: () => native.window, IPC_EVENT_CHANNEL: "zeros:event" }));
+vi.mock("../../../sidecar", () => ({ attachHandovers: () => ({ write: () => false, any: () => {} }) }));
+vi.mock("../app", () => ({ getAppSetting: () => null, setAppSetting: () => {} }));
 vi.mock("../auth-session", () => ({
   getSessionUserForMain: () => null,
   onMainAuthSessionChanged: () => {},
@@ -79,7 +81,7 @@ const from = (sender: ReturnType<typeof contents>) => ({ sender, senderFrame: se
 
 const controller = {
   paired: () => [], repositoryLabels: () => ({}), pendingPairings: () => [], shutdown: () => {},
-  noAccess: fakeReconnects(), addedAgain: fakeReconnects(), reconnects: fakeReconnects(),
+  noAccess: fakeReconnects(), addedAgain: fakeReconnects(), takenOff: fakeReconnects(), reconnects: fakeReconnects(),
 } as unknown as RemoteHostController;
 const fixture = { identity: { account: "local", session: "local" }, authorizer: { entitled: () => true }, controller: () => controller };
 

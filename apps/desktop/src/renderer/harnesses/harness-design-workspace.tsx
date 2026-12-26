@@ -7,6 +7,8 @@
 // persists fixture mutations while rendering, selection, and editing use the
 // production components.
 
+import { DESIGN_DIRECTORIES_CAPABILITY } from "@zeros/design-runtime/directories";
+import { createDesignDirectoriesHarness } from "./harness-design-directories";
 import { harnessDesignSystemListing, harnessDesignSystemRead, harnessDesignSystemReadGate, harnessDesignSystemServed, harnessDesignSystemWrite } from "./harness-design-system-fixture";
 import { DESIGN_MAX_FRAMES_PER_PAGE } from "@zeros/protocol/design-pages";
 import { DESIGN_COMPONENT_BINDINGS_CAPABILITY, DESIGN_COMPONENT_IDENTITY_CAPABILITY } from "@zeros/protocol/design-catalog";
@@ -160,6 +162,11 @@ const layoutGestureHarness = new URLSearchParams(window.location.search).has(
 const frameMotionHarness = new URLSearchParams(window.location.search).has(
   "frameMotion",
 );
+const styledWordsHarness = new URLSearchParams(window.location.search).has("styledWords");
+const STYLED_WORDS = `
+          A <b data-oid="copy-bold">decisive</b> launch surface for <em data-oid="copy-soft" id="soft" style='color: crimson'>teams
+          <strong data-oid="copy-strong">building</strong></em> products &amp; more.
+        `;
 const framePlaybackHarness = new URLSearchParams(window.location.search).has("framePlayback");
 // `?designTokens`: the home frame is styled by an imported source and the
 // linked tokens.css, as a composed document carries them, so the inspector
@@ -291,6 +298,16 @@ const GATED_SIZE_RULE = '.composer[data-density="compact"] { height: 200px; }';
 // With ?noBindings the engine predates bindings: it advertises none and its records carry none.
 const noBindingsHarness = new URLSearchParams(window.location.search).has("noBindings");
 /** A component's record as the engine reports it, with or without bindings. */
+/** Refuses in the engine's words, because the app knows a changed document by
+ * them, reads it anew and tries once more. */
+function assertHarnessRevision<T extends { documentId?: string; baseRevision?: string }>(
+  transaction: T | undefined, documentId: string, revision: string,
+): asserts transaction is T & { documentId: string; baseRevision: string } {
+  if (transaction?.documentId !== documentId) throw new Error("The transaction is about another document.");
+  if (transaction.baseRevision !== revision)
+    throw new Error(`Design document ${documentId} changed: expected ${transaction.baseRevision}, current ${revision}.`);
+}
+
 function harnessComponentSummary(source: string): ReturnType<typeof designComponentSummaryOf> {
   const summary = designComponentSummaryOf(source);
   if (!summary || !noBindingsHarness) return summary;
@@ -620,7 +637,7 @@ const homeAuthoredSource = styleOriginsHarness && frameRootInstanceHarness
       <nav data-oid="home-nav"><span data-oid="home-mark" class="mark">NORTH/ONE</span><span data-oid="home-season">Summer 2026</span></nav>
       <div data-oid="home-hero" class="hero" ${new URLSearchParams(location.search).has("layerNames") ? 'data-name="Hero content"' : ""}>
         <h1 data-oid="home-heading" ${new URLSearchParams(location.search).has("layerNames") ? 'data-name="Hero heading" aria-label="Accessible heading" id="hero-title"' : ""}>Make the next move unmistakable.</h1>
-        <p data-oid="home-copy">A decisive launch surface for teams building products that deserve attention.</p>
+        <p data-oid="home-copy">${styledWordsHarness ? STYLED_WORDS : "A decisive launch surface for teams building products that deserve attention."}</p>
         <span data-oid="home-action" class="button">Explore the system →</span>
         ${framePlaybackHarness ? `<div class="playback-controls"><label><input type="checkbox">Try this control</label><button class="playback-hover">Hover preview</button></div>` : ""}
         ${Array.from(
@@ -698,7 +715,7 @@ async function main() {
   // Files the canvas asked Files to open, in order.
   const openedFiles: string[] = [];
   (window as Window & { __zerosHarnessOpenedFiles?: string[] }).__zerosHarnessOpenedFiles = openedFiles;
-  const recordOpenedFile = (path: string) => { openedFiles.push(path); };
+  const recordOpenedFile = (path: string, place?: { line: number; column?: number }) => { openedFiles.push(place ? `${path}:${place.line}:${place.column ?? ""}` : path); };
   (window as Window & { __zerosHarnessWorkbenchOperations?: string[] }).__zerosHarnessWorkbenchOperations = workbenchOperations;
   localStorage.setItem(
     "zeros-projects-v1",
@@ -752,8 +769,11 @@ async function main() {
   }).__zerosDesignHarnessRuntime = { React, createRoot, flushSync };
   const { TooltipProvider } = await import("../shared/ui/primitives/tooltip");
   const { Toaster } = await import("../shared/ui/primitives/elements/toast");
+  const { DesignIconSet } = await import("../features/design-workspace/design-icon-set");
   const { DesignWorkspaceColumn } =
     await import("../features/design-workspace/design-workspace");
+  const DesignPalette = new URLSearchParams(window.location.search).has("palette")
+    ? (await import("./harness-design-palette")).HarnessDesignPalette : null;
   const RetainedDesignDeck = retainedContinuityHarness ? (await import("../shell/workbench/design-deck")).RetainedDesignDeck : null;
   const {
     applyDesignWorkspaceRefreshVersion,
@@ -821,6 +841,16 @@ async function main() {
     });
   };
   retainMeasurementScope(workspacePath);
+  const pageWarnings = ([
+    ["contrast", "warning", "home.html", "home-copy", "Text contrast is 3.10:1; this text needs at least 4.5:1.", "Use a darker text color or a lighter background."],
+    ["contrast", "warning", "home.html", "home-services", "Text contrast is 2.80:1; this text needs at least 4.5:1.", "Use a darker text color or a lighter background."],
+    ["literal-token-value", "warning", "home.html", "home-action", "Write var(--ink) instead of the literal colour “black” (line 12).", "Use the token."],
+    ["contrast", "warning", "pricing.html", "pricing-start-copy", "Text contrast is 3.90:1; this text needs at least 4.5:1.", "Use a lighter text color or a darker background."],
+    ["contrast", "warning", "pricing.html", "pricing-scale-copy", "Text contrast is 3.20:1; this text needs at least 4.5:1.", "Use a lighter text color or a darker background."],
+    ["contrast", "warning", "pricing.html", "pricing-custom-copy", "Text contrast is 3.90:1; this text needs at least 4.5:1.", "Use a lighter text color or a darker background."],
+    ["unknown-token", "error", "pricing.html", "pricing-custom", "--plan-edge isn’t declared in this frame or in tokens.css.", "Declare --plan-edge or use an existing token."],
+  ] as const).map(([ruleId, severity, file, oid, message, fix], index) => ({ ruleId, severity, file, oid, message, fix, line: index + 12, column: 1 }));
+  const showsPageWarnings = new URLSearchParams(window.location.search).has("warnings");
   const reviewFindings = Array.from({ length: 95 }, (_, index) => ({
     ruleId: "spacing-scale" as const,
     severity: "warning" as const,
@@ -833,7 +863,8 @@ async function main() {
   }));
   designWorkspaceSnapshotCache.setData(workspaceId, {
     protocolCapability: null,
-    ...(selectionReferencesHarness || picturesHarness ? { directoryId: "design_harness", directory: "North One - Design" } : {}),
+    ...(selectionReferencesHarness || picturesHarness ? { directoryId: "design_harness", directory: "North One - Design" }
+      : new URLSearchParams(window.location.search).has("newDesignTab") ? { directory: "North One - Design" } : {}),
     frames: [
       {
         file: "home.html",
@@ -955,7 +986,7 @@ async function main() {
     lint: {
       workspacePath,
       checkedFiles: ["home.html", "pricing.html"],
-      violations: reviewFindings,
+      violations: showsPageWarnings ? pageWarnings : reviewFindings,
       healedOids: 0,
     },
   });
@@ -1206,6 +1237,13 @@ async function main() {
       headingDetails,
       HOME_SOURCE_VERSION,
     );
+  if (new URLSearchParams(window.location.search).has("newDesignTab")) {
+    const { acceptOrganizationSnapshot } = await import("../features/team/team-store");
+    const { setInternalFeatureEnabled } = await import("../features/settings/internal-features");
+    acceptOrganizationSnapshot({ user: { id: "55555555-5555-4555-8555-555555555555", email: "fixture@example.test",
+      displayName: "Fixture", staffRole: "developer" }, organizations: [], teams: [] });
+    setInternalFeatureEnabled("newDesignTab", true);
+  }
   // The suites read the inspector, which the product keeps closed until asked.
   if (
     !new URLSearchParams(window.location.search).has("panelClosed") &&
@@ -1238,7 +1276,16 @@ async function main() {
     const near = currentWorkspaceSnapshot.frames.map((frame, index) => ({ ...frame, frameId: `f${index}`, pageId: "main", kind: "frame" as const }));
     const distant = Array.from({ length: measureContinuityHarness ? 0 : 254 }, (_, index) => ({ ...near[0]!, file: `distant-${index}.html`, frameId: `d${index}`,
       title: `Distant ${index}`, x: 20_000 + index * 1600, z: 0 }));
-    for (const frame of distant) performanceSources.set(frame.file, homeSource);
+    // A layer dragged out to the canvas is such a frame: its root keeps a size in pixels.
+    const sized = new URLSearchParams(window.location.search).has("sizedFrames");
+    const homeFoundation = foundationReplies.get(designFoundationKey(workspaceId, "home.html", HOME_SOURCE_VERSION))!;
+    for (const { file } of distant) {
+      performanceSources.set(file, sized
+        ? homeSource.replace("data-zeros-frame-root", 'data-zeros-frame-root style="width: 1440px; height: 900px"') : homeSource);
+      if (sized) publishFoundation(designFoundationKey(workspaceId, file, HOME_SOURCE_VERSION), { ...homeFoundation,
+        summary: { ...homeFoundation.summary, documentId: `harness:${file}`, entryFile: file },
+        foundation: { ...homeFoundation.foundation, documentId: `harness:${file}` } });
+    }
     const frames = [...near, ...distant];
     currentWorkspaceSnapshot = { ...currentWorkspaceSnapshot, directoryId: "design_harness", directory: "North One - Design", frames,
       pages: [{ id: "main", title: "Design", folder: "", frameFiles: frames.map((frame) => frame.file), frameIds: frames.map((frame) => frame.frameId) }],
@@ -1290,6 +1337,9 @@ async function main() {
     designWorkspaceSnapshotCache.setData(workspaceId, currentWorkspaceSnapshot);
     return { before: previous.sourceVersion, after: sourceVersion };
   };
+  // An agent writes the frame's file from outside.
+  (window as Window & { __zerosHarnessWriteHome?: (change: (source: string) => string) => void }).__zerosHarnessWriteHome =
+    (change) => { publishHomeFrame(change(currentHomeSource)); };
   const publishComponentFrame = (source: string, notApplied?: "last-good" | "defaults") => {
     harnessComponentDefinition = source;
     componentGeneration += 1;
@@ -1439,8 +1489,11 @@ async function main() {
   };
   const layoutUndo: Array<{
     source: string;
+    pricing?: string;
+    distant?: Map<string, string>;
+    intent?: string;
     snapshot: typeof currentWorkspaceSnapshot;
-    kind?: "geometry" | "transfer";
+    kind?: "geometry" | "transfer" | "frame";
     frame?: string;
   }> = [];
   const layoutRedo: typeof layoutUndo = [];
@@ -1483,6 +1536,7 @@ async function main() {
         violations: snapshot.lint.violations.filter(violation => affected.has(violation.file)) },
     } } };
   };
+  const directoriesFixture = new URLSearchParams(location.search).has("folders") ? createDesignDirectoriesHarness("North One - Design") : null;
   setActiveBridge({
     executionIdentity: { kind: "local", sidecar: "active" },
     status: "connected",
@@ -1493,6 +1547,7 @@ async function main() {
       capability === DESIGN_COMPONENT_IDENTITY_CAPABILITY ||
       !noBindingsHarness && capability === DESIGN_COMPONENT_BINDINGS_CAPABILITY ||
       pagesHarness && capability === "design.canvas-items.v1" ||
+      !!directoriesFixture && new URLSearchParams(location.search).get("folders") !== "older-engine" && capability === DESIGN_DIRECTORIES_CAPABILITY ||
       scopedMutationsHarness && capability === "design.mutation-snapshots.v1" ||
       lazyPreparationHarness && ["design.preparation.v1", "design.catalog.read.v1"].includes(capability),
     requestConnected: async (message: { op: string; params: { workspaceId: string; intent: number } }) => {
@@ -1555,6 +1610,9 @@ async function main() {
         if (String(message.params?.path ?? "").startsWith("North One - Design/design-system/")) await harnessDesignSystemReadGate();
         const read = harnessDesignSystemRead(message.params?.path, harnessDesignSystemServed());
         if (read) return { type: "WORKSPACE_RESPONSE", result: read };
+        const frameSource = message.params?.path === "North One - Design/home.html" ? currentHomeSource
+          : message.params?.path === "North One - Design/pricing.html" ? currentPricingSource : null;
+        if (frameSource) return { type: "WORKSPACE_RESPONSE", result: { kind: "text", path: message.params!.path, bytes: frameSource.length, content: frameSource } };
       }
       if (message.op === "file.write") {
         const params = message.params ?? {};
@@ -1569,6 +1627,8 @@ async function main() {
       if (workbenchHarness && message.op === "settings.resolve") return { type: "WORKSPACE_RESPONSE", result: { effective: { scripts: {}, design: {} }, sources: {}, warnings: [] } };
       if (workbenchHarness && message.op === "workspace.setupInfo") return { type: "WORKSPACE_RESPONSE", result: { state: "not-configured", hasCommand: false, command: null, truncated: false, log: "" } };
       if (message.op === "design.status") return { type: "WORKSPACE_RESPONSE", result: { conflicts: new URLSearchParams(location.search).has("conflicts") ? ["North One - Design/design.toml"] : [], operation: new URLSearchParams(location.search).has("conflicts") ? "merge" : null } };
+      const directoryReply = directoriesFixture && await directoriesFixture.request(message.op, message.params);
+      if (directoryReply) return { type: "WORKSPACE_RESPONSE", result: directoryReply };
       if (message.op === "design.listDirectories") return { type: "WORKSPACE_RESPONSE", result: { directories: ["North One - Design"], directoryIds: { "North One - Design": "design_harness" }, active: "North One - Design", pointer: "North One - Design", target: { directory: "North One - Design", exists: true } } };
       if (workbenchHarness && message.op === "workspace.list") return { type: "WORKSPACE_RESPONSE", result: { workspaces: message.params?.archived === true ? [] : workspaces } };
       if (workbenchHarness && message.op === "git.status") return { type: "WORKSPACE_RESPONSE", result: { staged: [], unstaged: [], untracked: [], conflicted: [], conflictState: null, branch: workspace.branch, upstream: null, ahead: 0, behind: 0 } };
@@ -1684,9 +1744,9 @@ async function main() {
         if (params.sourceVersion && params.sourceVersion !== original.sourceVersion) throw new Error("The copied source changed.");
         if ((window as Window & { __zerosHarnessRejectFrameDuplicate?: boolean }).__zerosHarnessRejectFrameDuplicate)
           throw new Error("The copy was refused.");
-        layoutUndo.push({ source: currentHomeSource, snapshot: currentWorkspaceSnapshot });
-        layoutRedo.length = 0;
         const file = `copy-${++nestedFrameCounter}.html`;
+        layoutUndo.push({ source: currentHomeSource, snapshot: currentWorkspaceSnapshot, kind: "frame", frame: file });
+        layoutRedo.length = 0;
         const sourceVersion = nextStyleSourceVersion();
         const source = original.file === "home.html" ? currentHomeSource : currentPricingSource;
         const geometry = params.geometry as { x: number; y: number; w: number; h: number; z: number } | undefined;
@@ -1951,7 +2011,11 @@ async function main() {
       ) {
         layoutUndo.push({
           source: currentHomeSource,
+          pricing: currentPricingSource,
+          distant: new Map(performanceSources),
           snapshot: currentWorkspaceSnapshot,
+          frame: String(message.params?.frame ?? "home.html"),
+          intent: (message.params?.transaction as { intent?: string } | undefined)?.intent ?? "Set styles",
         });
         layoutRedo.length = 0;
       }
@@ -1971,23 +2035,32 @@ async function main() {
         if (restored) {
           destination.push({
             source: currentHomeSource,
+            pricing: currentPricingSource,
+            distant: new Map(performanceSources),
             snapshot: currentWorkspaceSnapshot,
-            ...(restored.kind ? { kind: restored.kind, frame: restored.frame } : {}),
+            kind: restored.kind,
+            frame: restored.frame,
+            intent: restored.intent,
           });
           currentHomeSource = restored.source;
+          currentPricingSource = restored.pricing ?? currentPricingSource;
+          for (const [file, source] of restored.distant ?? []) performanceSources.set(file, source);
           currentWorkspaceSnapshot = restored.snapshot;
         }
         designShortcutOperations.push("history:confirmed");
+        const revision = (snapshot: typeof previous) =>
+          `harness:${(snapshot.frames.find((frame) => frame.file === restored?.frame) ?? snapshot.frames[0]!).sourceVersion}`;
         return {
           type: "WORKSPACE_RESPONSE",
           result: {
             result: restored && !restored.kind
               ? {
-                  revision: `harness:${currentWorkspaceSnapshot.frames[0]!.sourceVersion}`,
+                  revision: revision(currentWorkspaceSnapshot),
                   receipt: {
-                    beforeRevision: `harness:${previous.frames[0]!.sourceVersion}`,
-                    afterRevision: `harness:${currentWorkspaceSnapshot.frames[0]!.sourceVersion}`,
+                    beforeRevision: revision(previous),
+                    afterRevision: revision(currentWorkspaceSnapshot),
                     status: "applied",
+                    intent: `${undo ? "Undo" : "Redo"}: ${restored.intent}`,
                   },
                 }
               : null,
@@ -2172,8 +2245,7 @@ async function main() {
           const currentFrame = currentWorkspaceSnapshot.frames.find((frame) => frame.file === frameFile)!;
           const key = designFoundationKey(workspaceId, frameFile, currentFrame.sourceVersion);
           const previous = foundationReplies.get(key)!;
-          if (transaction.documentId !== previous.summary.documentId || transaction.baseRevision !== previous.summary.revision)
-            throw new Error("The token transaction document or revision is stale.");
+          assertHarnessRevision(transaction, previous.summary.documentId, previous.summary.revision);
           const tokens = structuredClone(currentWorkspaceSnapshot.tokens);
           for (const operation of transaction.operations) {
             let token = tokens.find((candidate) => candidate.name === operation.name);
@@ -2239,8 +2311,7 @@ async function main() {
         if (componentOptionsHarness && (componentWrite || instanceWrite)) {
           const file = componentWrite ? "pricing.html" : "home.html";
           const current = currentWorkspaceSnapshot.frames.find((frame) => frame.file === file)!;
-          if (transaction.documentId !== `harness:${file}` || transaction.baseRevision !== `harness:${current.sourceVersion}`)
-            throw new Error("The option transaction document or revision is stale.");
+          assertHarnessRevision(transaction, `harness:${file}`, `harness:${current.sourceVersion}`);
           componentUndo.push({ source: currentPricingSource, home: currentHomeSource, frame: file, snapshot: currentWorkspaceSnapshot });
           componentRedo.length = 0;
           let next = componentWrite ? currentPricingSource : currentHomeSource;
@@ -2271,6 +2342,8 @@ async function main() {
             },
           };
         }
+        if ((window as Window & { __zerosHarnessRefuseTextEdits?: boolean }).__zerosHarnessRefuseTextEdits && transaction?.operations?.some((operation) => operation.type === "node.set-text"))
+          throw new Error("The save was refused.");
         // Mirror the adapter: storage cannot hold out-of-range frame geometry.
         for (const operation of transaction?.operations ?? []) {
           const invalid =
@@ -2309,12 +2382,7 @@ async function main() {
             throw new Error("The text transaction target is unavailable.");
           }
           const beforeRevision = `harness:${currentFrame.sourceVersion}`;
-          if (
-            transaction?.documentId !== `harness:${frameFile}` ||
-            transaction.baseRevision !== beforeRevision
-          ) {
-            throw new Error("The transaction document or revision is stale.");
-          }
+          assertHarnessRevision(transaction, `harness:${frameFile}`, beforeRevision);
           foundationControl.transactions.push({
             frame: frameFile,
             documentId: transaction.documentId,
@@ -2418,7 +2486,7 @@ async function main() {
           textTransactionCounter += 1;
           const nextSourceVersion = textTransactionCounter
             .toString(16)
-            .padStart(24, "b")
+            .padStart(24, "b0")
             .slice(-24);
           const nextWorkspaceSnapshot = {
             ...currentWorkspaceSnapshot,
@@ -2883,6 +2951,7 @@ async function main() {
       if (message.op === "design.snapshot") {
         if ((window as unknown as { __zerosHarnessDesignSnapshotFailure?: boolean }).__zerosHarnessDesignSnapshotFailure)
           throw new Error("Design snapshot temporarily unavailable");
+        if (directoriesFixture) return { type: "WORKSPACE_RESPONSE", result: { snapshot: directoriesFixture.snapshot(currentWorkspaceSnapshot) } };
         return {
           type: "WORKSPACE_RESPONSE",
           result: { snapshot: workbenchHarness || message.params?.workspaceId !== workspaceId ? { ...currentWorkspaceSnapshot, lint: { ...currentWorkspaceSnapshot.lint, workspacePath: workspaces.find((row) => row.id === message.params?.workspaceId)?.path ?? workspacePath } } : currentWorkspaceSnapshot },
@@ -2904,6 +2973,10 @@ async function main() {
           (frame) => frame.file === frameFile,
         );
         if (!deleted) throw new Error(`Frame not found: ${frameFile}`);
+        if (layoutGestureHarness) {
+          layoutUndo.push({ source: currentHomeSource, snapshot: currentWorkspaceSnapshot, kind: "frame", frame: frameFile });
+          layoutRedo.length = 0;
+        }
         currentWorkspaceSnapshot = {
           ...currentWorkspaceSnapshot,
           frames: currentWorkspaceSnapshot.frames.filter(
@@ -3053,8 +3126,9 @@ async function main() {
                 column: 1,
               }))
           : [];
-        const warnings =
-          runtimeWarnings.length > 0
+        const warnings = showsPageWarnings
+          ? pageWarnings.filter(({ file }) => file === frame)
+          : runtimeWarnings.length > 0
             ? runtimeWarnings
             : [
                 {
@@ -3194,6 +3268,7 @@ async function main() {
           hold: holdPreparation,
           release: () => releasePreparation?.(),
           refresh: () => designWorkspaceSnapshotCache.invalidate(workspaceId),
+          source: (file: string) => performanceSources.get(file),
         } : undefined,
         frames(frames: DesignWorkspaceSnapshotWire["frames"]) {
           if (frames.length > DESIGN_MAX_FRAMES_PER_PAGE) throw new Error("Performance fixtures keep one page within its frame limit.");
@@ -3237,10 +3312,10 @@ async function main() {
       { ...workspace, id: ownerId, path: ownerId === workspaceId ? rootPath : `${rootPath}-${ownerId}` };
     const designColumn = RetainedDesignDeck
       ? <RetainedDesignDeck workspace={visibleWorkspace} folder={visibleWorkspace.path} active={surfaceActive} />
-      : <DesignWorkspaceColumn workspace={visibleWorkspace} folder={visibleWorkspace.path} surfaceActive={surfaceActive}
-        onOpenFile={recordOpenedFile} />;
+      : <DesignIconSet><DesignWorkspaceColumn workspace={visibleWorkspace} folder={visibleWorkspace.path} surfaceActive={surfaceActive}
+        onOpenFile={recordOpenedFile} /></DesignIconSet>;
     return (
-      <BridgeContext.Provider value={styleOriginsHarness ? getActiveBridge() : null}>
+      <BridgeContext.Provider value={styleOriginsHarness || directoriesFixture ? getActiveBridge() : null}>
       <ActionsCtx.Provider value={new Proxy({
         setRetainedChatIds: () => {}, getCloseActivity: () => ({ running: false, queuedCount: 0 }), listAgents: async () => [],
         getSession: (chatId: string) => (styleOriginsHarness ? harnessSessions.getState().sessions[chatId] : undefined),
@@ -3263,6 +3338,7 @@ async function main() {
           }}>{designColumn}</React.Profiler> : designColumn}
           </>}
         </main>
+        {DesignPalette && <DesignPalette />}
         <Toaster />
       </TooltipProvider>
       </ActionsCtx.Provider>
@@ -3270,11 +3346,9 @@ async function main() {
     );
   }
 
-  createRoot(document.getElementById("root")!).render(
-    <React.StrictMode>
-      <Harness />
-    </React.StrictMode>,
-  );
+  // Like the app, without StrictMode: its second run of every effect hides one
+  // that only fails on the first mount.
+  createRoot(document.getElementById("root")!).render(<Harness />);
 }
 
 void main();

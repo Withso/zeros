@@ -432,6 +432,19 @@ describe("optional automatic update restarts", () => {
     }));
   });
 
+  it("restarts by itself no more once an administrator has to be there, and leaves the button", async () => {
+    fixture.enabled = true;
+    fixture.status = { kind: "ready", revision: 1, version: "1.2.3", onlyByHand: true };
+    render();
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+    expect(fixture.install).not.toHaveBeenCalled();
+    const shown = fixture.showToast.mock.calls.at(-1)![0] as { title: string; onRestart(): void; onRestartWhenIdle?: unknown };
+    expect(shown).toMatchObject({ title: "New update available" });
+    expect(shown.onRestartWhenIdle).toBeUndefined();
+    shown.onRestart();
+    expect(fixture.install).toHaveBeenCalledOnce();
+  });
+
   it("keeps the existing ready toast and never auto-restarts by default", async () => {
     ready();
     await vi.advanceTimersByTimeAsync(60_000);
@@ -582,11 +595,19 @@ describe("optional automatic update restarts", () => {
 
   it("keeps the toast in its restarting state until main's install finishes or fails, even after the click's call returns", async () => {
     ready();
+    fixture.dismissToast.mockClear();
     fixture.showToast.mock.lastCall![0].onRestart();
+    render();
+    // It says so from the click on: macOS can take a minute before the app closes, and nothing else happens until then.
+    const says = () => { const { title, description, progress, onRestart, onSeeChanges } = fixture.showToast.mock.lastCall![0]; return [title, description, progress, onRestart, onSeeChanges]; };
+    const restarting = ["Restarting to update", "Zeros closes and opens again by itself. This can take a minute.", null, undefined, undefined];
+    expect(says()).toEqual(restarting);
     fixture.status = { kind: "ready", revision: fixture.status.revision + 1, version: "1.2.3", installing: true };
     render();
     await vi.advanceTimersByTimeAsync(0);
     render();
+    expect(says()).toEqual(restarting);
+    expect(fixture.dismissToast).not.toHaveBeenCalled();
     fixture.showToast.mockClear();
     render();
     expect(fixture.showToast).not.toHaveBeenCalled();
@@ -594,6 +615,21 @@ describe("optional automatic update restarts", () => {
     render();
     ready();
     expect(fixture.showToast).toHaveBeenCalled();
+  });
+
+  it("shows how far the download is when the press came while a newer version replaced the one that was ready", () => {
+    ready();
+    fixture.install.mockReturnValueOnce(new Promise<void>(() => {}));
+    fixture.showToast.mock.lastCall![0].onRestart();
+    fixture.status = { kind: "downloading", revision: fixture.status.revision + 1, version: "1.2.4", downloaded: 40, total: 100 };
+    render();
+    expect(fixture.showToast.mock.lastCall![0]).toMatchObject({ title: "Restarting to update", progress: 40 });
+  });
+
+  it("says that the app restarts also when nobody pressed the notice's button", () => {
+    fixture.status = { kind: "ready", revision: 1, version: "1.2.3", installing: true };
+    render();
+    expect(fixture.showToast.mock.lastCall![0]).toMatchObject({ title: "Restarting to update" });
   });
 
   it("does not restart again while main is installing", async () => {

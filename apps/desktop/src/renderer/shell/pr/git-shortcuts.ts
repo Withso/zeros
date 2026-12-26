@@ -147,11 +147,12 @@ export interface GitShortcutTarget {
 export function gitShortcutsFor(target: GitShortcutTarget | null): ReadonlySet<GitShortcut> {
   if (!target) return new Set();
   // Local main is the merge target: it has Changes but never a pull request.
-  // Another computer's Git row has its own button, and no pull request yet.
-  if (isLocalMainWorkspace(target.workspace) || isRemoteDestinationValue(target.workspace.path)) return new Set(["show-uncommitted"]);
+  // Another computer's row has a button once that computer named the repository on GitHub.
+  const elsewhere = isRemoteDestinationValue(target.workspace.path);
+  if (isLocalMainWorkspace(target.workspace) || (elsewhere && !isGithubDotComRemote(target.originUrl))) return new Set(["show-uncommitted"]);
   const hasPr = target.workspace.prNumber != null;
   const shortcuts: GitShortcut[] = ["show-uncommitted"];
-  if (hasPr) shortcuts.push("commit-and-push", "pull", "merge", "fix-checks");
+  if (hasPr) shortcuts.push("commit-and-push", "pull", "merge", ...(elsewhere ? [] : ["fix-checks"] as const));
   else shortcuts.push("create-pr");
   if ((hasPr && target.workspace.prUrl) || isGithubDotComRemote(target.originUrl)) shortcuts.push("open-on-github");
   return new Set(shortcuts);

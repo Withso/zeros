@@ -1,15 +1,13 @@
 import { expect, it } from "vitest";
-import {
-  attachmentReferenceBlock,
-  countPromptAttachments,
-} from "../attachment-reference";
+import { attachmentReferenceBlock } from "@zeros/protocol/attachment-policy";
+import { countPromptAttachments } from "../attachment-reference";
 
 it("quotes filenames and paths without changing the path the agent must read", () => {
   const name = 'screen "one".png';
   const path = "/repo with spaces/.context/local/attachments/id/screen.png";
   const prompt = attachmentReferenceBlock({
     name,
-    absolutePath: path,
+    path,
     mimeType: "image/png",
   });
   const lines = prompt.split("\n");

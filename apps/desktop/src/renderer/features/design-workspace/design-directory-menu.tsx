@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ChevronDown, Check, Folder } from "lucide-react";
+import { ChevronDown, Check, Folder } from "./design-icons";
 import type { Workspace } from "../../platform/git";
 import { getActiveBridge } from "../../platform/bridge/active-bridge";
 import { bridgeDesignListDirectories } from "../../platform/bridge/design-bridge";
@@ -22,7 +22,9 @@ import {
   invalidateDesignWorkspaceSnapshot,
   waitForPendingDesignEdits,
 } from "./state/design-workspace-cache";
+import { useOfferedDesignCommands } from "./state/design-offered-commands";
 import { triggerGitRefresh } from "../../shell/use-git-refresh-key";
+import { useDesignDirectoryChanges } from "./design-directory-changes";
 import { reportDesignDirectoryFailure } from "./design-directory-failure";
 
 /** Make a registered directory this workspace's active one, as the directory
@@ -69,10 +71,13 @@ export function DesignDirectoryMenu({
   workspace,
   active,
   name,
+  changeable = false,
 }: {
   workspace: Workspace;
   active: boolean;
   name: string;
+  /** The new Design tab: folders can be made, renamed, hidden and shown again here. */
+  changeable?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -99,19 +104,24 @@ export function DesignDirectoryMenu({
       if (mounted.current) setBusy(false);
     }
   };
-  return (
+  const changes = useDesignDirectoryChanges({
+    workspace, name, active: active && connected && changeable, listing: listing.data,
+    open: (directory, id) => activateDesignDirectory(workspace, directory, id),
+  });
+  return changes.field || (
     <DesignDirectoryPicker
-      active={active} name={name} open={open} setOpen={setOpen} busy={busy}
+      active={active} name={name} open={open} setOpen={setOpen} busy={busy || changes.pending}
       disabled={!connected || !!listing.readError} loading={listing.loading}
       retry={listing.error ? listing.refresh : undefined}
       directories={listing.data?.directories ?? []}
       choose={directory => void choose(directory, listing.data?.directoryIds?.[directory])}
+      triggerRef={changes.triggerRef} lines={changes.lines}
     />
   );
 }
 
 export function DesignDirectoryPicker({
-  active, name, open, setOpen, busy, disabled, loading, retry, directories, choose,
+  active, name, open, setOpen, busy, disabled, loading, retry, directories, choose, triggerRef, lines,
 }: {
   active: boolean;
   name: string;
@@ -123,11 +133,17 @@ export function DesignDirectoryPicker({
   retry?: (() => void) | undefined;
   directories: readonly string[];
   choose: (directory: string) => void;
+  triggerRef?: React.Ref<HTMLButtonElement>;
+  /** What else can be done with the folders. */
+  lines?: React.ReactNode;
 }) {
+  useOfferedDesignCommands(active, () =>
+    [{ id: "folder", label: "Switch Design folder", keywords: ["directory", "project", "open", "change"], run: () => setOpen(true) }]);
   return (
     <DropdownMenu open={active && open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>
         <Button
+          ref={triggerRef}
           type="button"
           variant="ghost"
           disabled={!active || busy}
@@ -166,6 +182,7 @@ export function DesignDirectoryPicker({
             {directory === name && <Check className="size-3" />}
           </DropdownMenuItem>
         ))}
+        {lines}
       </DropdownMenuContent>
     </DropdownMenu>
   );

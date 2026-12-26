@@ -30,5 +30,9 @@
  *  expiresAt is stamped from this constant), so a skip is never a surprise. */
 export const PERMISSION_RESPONSE_TIMEOUT_MS = 30 * 60_000;
 
+/** A click or a key moves on through the modes, so Full Access is also passed on the way to another one. What waits is let
+ *  through once it has stood this long, by Claude's adapter and by a computer for the chats of its people. */
+export const FULL_ACCESS_STAYS_MS = 2_000;
+
 /** Where an error's message goes on with what the agent's process printed on stderr. */
 export const STDERR_TAIL = "\nstderr tail:\n";

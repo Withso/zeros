@@ -2,6 +2,8 @@
 // them in its document; every other workspace (Local always) has exactly one:
 // itself. Each repository's `target` is what Git, pull request and file
 // requests for it are sent to, and the key its retained snapshots use.
+import { cloudWorkspaceKey, parseCloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
+import { cloudRepositoryTargets } from "../platform/bridge/cloud-repository-routing";
 import type { Workspace, WorkspaceRepository } from "../platform/git";
 
 const single = new WeakMap<Workspace, readonly WorkspaceRepository[]>();
@@ -48,6 +50,35 @@ export function repositoryWorkspace(workspace: Workspace, repository: WorkspaceR
   return view;
 }
 
+/** The folder a workspace's chats belong to. In a workspace of several
+ * repositories they work in the project folder, one above the repository a
+ * row like `repositoryWorkspace` names; every other path is its own. */
+export function chatFolderFor(workspacePath: string): string {
+  const cloud = parseCloudWorkspaceKey(workspacePath);
+  return cloud ? cloudWorkspaceKey(cloud) : workspacePath;
+}
+
+/** The folder of the one repository such a row names. Null where the workspace is one repository. */
+export function repositoryFolderOf(workspacePath: string): string | null {
+  return parseCloudWorkspaceKey(workspacePath)?.relativePath || null;
+}
+
+/** A file by the folder that the side tabs, the chat and Files count from. For
+ * one repository of a workspace of several that is the project folder above it;
+ * every other folder is its own. */
+export function inWorkspaceFolder(folder: string, path: string): { folder: string; path: string } {
+  const workspace = chatFolderFor(folder);
+  return cloudRepositoryTargets(workspace).includes(folder)
+    ? { folder: workspace, path: `${repositoryFolderOf(folder)}/${path}` } : { folder, path };
+}
+
+/** A request to the agent about one repository. It works above all of them, so
+ * without the folder "all changes" would mean those of every repository. */
+export function aboutRepository(workspacePath: string, text: string): string {
+  const folder = repositoryFolderOf(workspacePath);
+  return folder ? `This is about the repository in \`${folder}/\` only. Leave the other repositories as they are.\n\n${text}` : text;
+}
+
 /**
  * The one pull request mark a workspace of several repositories shows (its
  * sidebar glyph and dashboard card), from each repository's own:
@@ -77,6 +108,15 @@ export function repositoryForPath(workspace: Workspace, path: string): Workspace
   if (list.length < 2) return list[0];
   const folder = path.replace(/^\/+/, "").split("/")[0];
   return list.find(entry => entry.folder === folder);
+}
+
+/** Where Changes and Review show a file of a workspace of several: they count
+ * from one repository, everything else from the project folder. Null where the
+ * workspace is one repository, and for a file outside every repository. */
+export function repositoryFile(workspace: Workspace | null | undefined, path: string): { repository: WorkspaceRepository; path: string } | null {
+  if ((workspace?.repositories?.length ?? 0) < 2) return null;
+  const repository = repositoryForPath(workspace!, path), rest = repository && path.slice(repository.folder.length + 1);
+  return repository && rest ? { repository, path: rest } : null;
 }
 
 /** Where the workspace's pull request mark (its number and state) is read and

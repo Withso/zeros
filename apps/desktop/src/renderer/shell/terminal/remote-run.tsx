@@ -4,10 +4,10 @@ import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
 import { workspaceRunInfo } from "../../platform/git";
 import { useGitRefreshKey } from "../use-git-refresh-key";
-import { useInternalFeatureActive } from "../../features/settings/internal-features";
+import { useComputersActive } from "../../features/remote-hosts/computers-gate";
 
 export function useRemoteRuns(key: string | null, selected?: string) {
-  const enabled = useInternalFeatureActive("remoteWorkspaces");
+  const enabled = useComputersActive();
   const bridge = useSyncExternalStore(onRemoteRouterChange, activeRemoteHostBridge, () => null);
   const connection = useSyncExternalStore(onRemoteRouterChange, () => key && bridge?.accessKey(key), () => undefined);
   const refresh = useGitRefreshKey(key ?? undefined, key ?? undefined, !!key && enabled);

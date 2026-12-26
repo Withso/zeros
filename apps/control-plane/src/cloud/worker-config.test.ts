@@ -145,6 +145,13 @@ it("keeps device pairing off until a deployment enables it, and refuses ambiguou
   expect(loadConfig(base).cloudV2?.workspaceCommands).toBe(false);
   expect(loadConfig({ ...base, CLOUD_V2_WORKSPACE_COMMANDS: "on" }).cloudV2?.workspaceCommands).toBe(true);
   expect(() => loadConfig({ ...base, CLOUD_V2_WORKSPACE_COMMANDS: "1" })).toThrow("CLOUD_V2_WORKSPACE_COMMANDS must be off or on");
+  expect(loadConfig(base).cloudV2?.agentHandovers).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_AGENT_HANDOVERS: "on" }).cloudV2?.agentHandovers).toBe(true);
+  expect(() => loadConfig({ ...base, CLOUD_V2_AGENT_HANDOVERS: "1" })).toThrow("CLOUD_V2_AGENT_HANDOVERS must be off or on");
+  // On unless it says off: it does nothing without the switch before it.
+  expect(loadConfig(base).cloudV2?.agentHandoverResults).toBe(true);
+  expect(loadConfig({ ...base, CLOUD_V2_AGENT_HANDOVER_RESULTS: " Off " }).cloudV2?.agentHandoverResults).toBe(false);
+  expect(() => loadConfig({ ...base, CLOUD_V2_AGENT_HANDOVER_RESULTS: "no" })).toThrow("CLOUD_V2_AGENT_HANDOVER_RESULTS must be off or on");
 });
 it("keeps file links off until a deployment enables them, and refuses ambiguous values", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
@@ -368,12 +375,15 @@ it("accepts a router path only as a Zeros Dev preview's own base, and origins ex
   expect(loadConfig({ ...botsPreview, CLOUD_V2_PROMPT_OUTBOX_ENABLED: "true" }).cloudV2).toMatchObject({ botsEnabled: true, promptOutbox: true });
   expect(() => loadConfig({ ...botsPreview, CLOUD_V2_READY_COPIES_ENABLED: "true" })).toThrow("preview Boat");
   expect(() => loadConfig({ ...botsPreview, CLOUD_V2_SHARED_BASE_SNAPSHOT: "auto" })).toThrow("preview Boat");
+  const projectsPreview = { ...preview, CLOUD_V2_READY_COPIES_ENABLED: "true" };
+  expect(loadConfig(projectsPreview).cloudV2).toMatchObject({ readyCopies: true, botsEnabled: false, sharedBaseOverride: { kind: "off" } });
+  expect(() => loadConfig({ ...projectsPreview, CLOUD_V2_SHARED_BASE_SNAPSHOT: "auto" })).toThrow("preview Boat");
   expect(loadConfig({ ...preview, CLOUD_V2_PROMPT_OUTBOX_ENABLED: "true" }).cloudV2?.promptOutbox).toBe(true);
   expect(loadConfig({ ...preview, CLOUD_V2_PROMPT_OUTBOX_ENABLED: "false" }).cloudV2?.promptOutbox).toBe(false);
   expect(() => loadConfig({ ...preview, CLOUD_V2_PROMPT_OUTBOX_ENABLED: "unexpected" })).toThrow("CLOUD_V2_PROMPT_OUTBOX_ENABLED");
   expect(loadConfig({ ...preview, CLOUD_V2_ENABLED: "false", ZEROS_PREVIEW_BOAT_PROOF: undefined }).cloudV2).toBeNull();
   for (const extra of [{ BOAT_API_KEY: "direct-provider-key" }, { BOAT_BILLING_ORG: "team_fixture" }, { ZEROS_PREVIEW_BOAT_PROOF: "" },
-    { CLOUD_V2_READY_COPIES_ENABLED: "true" }, { CLOUD_V2_SHARED_BASE_SNAPSHOT: "auto" },
+    { CLOUD_V2_SHARED_BASE_SNAPSHOT: "auto" },
     { CLOUD_V2_SHARED_BASE_SNAPSHOT: "zeros-dev-ab12cd34-0123456789ab-base-aaaaaaaaaaaa" },
     { CLOUD_V2_SHARED_BASE_SNAPSHOT: "zeros-alpha-base-aaaaaaaaaaaa" }])
     expect(() => loadConfig({ ...preview, ...extra })).toThrow("preview Boat");

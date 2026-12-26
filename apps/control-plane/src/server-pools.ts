@@ -4,7 +4,7 @@
 // the project builder agree on whether a Personal organization has cloud.
 import type pg from "pg";
 import type { Config } from "./config.js";
-import { configureCloudPersonal, configureRemoteAccessPaused } from "./db-context.js";
+import { configureCloudPersonal, configureRemoteAccessOpen, configureRemoteAccessPaused } from "./db-context.js";
 import { createPool } from "./db.js";
 
 export type ServerPools = {
@@ -25,6 +25,7 @@ export function createServerPools(config: Config, processRole: NonNullable<Confi
   const configured = (pool: pg.Pool) => {
     configureCloudPersonal(pool, config.cloudV2?.personalCloud === true);
     configureRemoteAccessPaused(pool, config.remoteMachines?.paused === true);
+    configureRemoteAccessOpen(pool, config.remoteMachines?.everyone === true);
     return pool;
   };
   const servesApi = processRole !== "worker";

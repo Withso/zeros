@@ -30,7 +30,7 @@ export const UPLOAD_LIMITS = Object.freeze({
 
 const Declared = z.strictObject({
   uploadId: z.uuid(), controllerId: z.uuid(), workspaceId: z.uuid(), bindingGeneration: z.int().positive(),
-  path: z.string().min(1), size: z.int().positive().max(MAX_RESUMABLE_BYTES), digest: z.string().regex(/^[0-9a-f]{64}$/),
+  path: z.string().min(1), size: z.int().nonnegative().max(MAX_RESUMABLE_BYTES), digest: z.string().regex(/^[0-9a-f]{64}$/),
   expectedDigest: z.string().regex(/^[0-9a-f]{64}$/).nullable(),
 });
 const NAME = /^([0-9a-f-]{36})\.json$/;
@@ -50,7 +50,7 @@ export type UploadReceipt =
 export class HostCheckoutUploads {
   constructor(private readonly root: string, private readonly now: () => number = Date.now) {}
 
-  /** Null refuses the chunk: another controller's or workspace's id, a changed declaration, a gap, or no room. */
+  /** Null refuses the chunk: another controller's or workspace's id, a changed declaration, a gap, or too many uploads. A full disk throws. */
   receive(declared: UploadDeclaration, offset: number, bytes: Buffer): UploadReceipt | null {
     if (!this.ensureRoot()) return null;
     const sessions = this.sweep();
@@ -61,10 +61,8 @@ export class HostCheckoutUploads {
       if (JSON.stringify(Declared.parse(declared)) !== JSON.stringify(existing)) return null;
     } else {
       if (offset !== 0) return { state: "restart" };
-      const mine = [...sessions.values()].filter(entry => entry.controllerId === declared.controllerId).length;
-      const staged = [...sessions.values()].reduce((sum, entry) => sum + entry.size, 0);
-      if (mine >= UPLOAD_LIMITS.perController || sessions.size >= UPLOAD_LIMITS.total ||
-          staged + declared.size > UPLOAD_LIMITS.stagedBytes || !this.room(staged + declared.size)) return null;
+      if (!this.room(declared.size)) throw Object.assign(new Error("There is no space left for this upload."), { code: "ENOSPC" });
+      if (this.crowded(sessions, declared)) return null;
       const temporary = meta + ".tmp";
       writeFileSync(temporary, JSON.stringify(Declared.parse(declared)), { flag: "wx", mode: 0o600 });
       renameSync(temporary, meta);
@@ -108,6 +106,20 @@ export class HostCheckoutUploads {
       if (outcome === "drop") this.drop(declared.uploadId);
     }
   }
+
+  /** Whose uploads leave no room for this new one: its own device's, or everybody's together. */
+  full(upload: Pick<UploadDeclaration, "controllerId" | "size">): "theirs" | "all" | null {
+    return this.ensureRoot() ? this.crowded(this.sweep(), upload) : null;
+  }
+
+  private crowded(sessions: Map<string, z.infer<typeof Declared>>, { controllerId, size }: Pick<UploadDeclaration, "controllerId" | "size">): "theirs" | "all" | null {
+    const uploads = [...sessions.values()], staged = uploads.reduce((sum, entry) => sum + entry.size, size);
+    if (uploads.filter(entry => entry.controllerId === controllerId).length >= UPLOAD_LIMITS.perController) return "theirs";
+    return uploads.length >= UPLOAD_LIMITS.total || staged > UPLOAD_LIMITS.stagedBytes || !this.room(staged) ? "all" : null;
+  }
+
+  /** For an upload whose file nobody wants any more. */
+  discard(uploadId: string): void { this.drop(uploadId); }
 
   /** Every readable upload of this host, by id. Unreadable and idle ones are deleted. */
   private sweep(): Map<string, z.infer<typeof Declared>> {

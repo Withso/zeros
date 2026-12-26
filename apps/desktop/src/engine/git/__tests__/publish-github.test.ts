@@ -131,6 +131,19 @@ describe("publish to GitHub", () => {
     }
   });
 
+  it("names the branch where a tag has the same name, and publishes it", async () => {
+    const folder = path.join(workdir, "tagged");
+    await mkdir(folder, { recursive: true });
+    await execFileAsync("git", ["init", "-q", "-b", "v1.2"], { cwd: folder });
+    await execFileAsync("git", ["-c", "user.name=n", "-c", "user.email=e@e", "commit", "-q", "--allow-empty", "-m", "first"], { cwd: folder });
+    await execFileAsync("git", ["tag", "v1.2"], { cwd: folder });
+
+    expect(await initRepoInPlace(folder)).toEqual({ branch: "v1.2", initialized: false });
+    await publishRepoToGithub({ repoRoot: folder, name: "tagged" });
+    const { stdout } = await execFileAsync("git", ["-C", bare, "for-each-ref", "--format=%(refname)"]);
+    expect(stdout.trim()).toBe("refs/heads/v1.2");
+  });
+
   it("git-inits a non-git folder, creates a private repo, wires origin + pushes", async () => {
     const folder = path.join(workdir, "myproj");
     await mkdir(folder, { recursive: true });

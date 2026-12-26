@@ -6,7 +6,7 @@ type Candidate = { repository: string; sourceSha: string; branch: string };
 type Read = (route: string) => Promise<any>;
 type Run = {
   id: number; run_attempt: number; name: string; path: string; head_sha: string; head_branch: string;
-  event: string; status: string; conclusion: string | null;
+  event: string; status: string; conclusion: string | null; updated_at?: string;
   repository: { full_name: string }; head_repository: { full_name: string };
 };
 
@@ -45,23 +45,24 @@ function newestRun(candidate: Candidate, file: string, name: string, value: unkn
     .sort((left, right) => right.id - left.id || right.run_attempt - left.run_attempt)[0];
 }
 
-export async function jobPages(read: Read, route: string) {
-  const jobs: any[] = [];
-  let total: number | undefined;
-  for (let page = 1; page <= 10; page++) {
-    const response = await read(`${route}${route.includes("?") ? "&" : "?"}per_page=100&page=${page}`);
-    requireCheck(response && Number.isSafeInteger(response.total_count) && response.total_count >= 0 && response.total_count <= 1000 &&
-      Array.isArray(response.jobs) && response.jobs.length <= 100 && (total === undefined || total === response.total_count),
-    "Alpha job evidence is unavailable or exceeds its bound");
-    total = response.total_count;
-    jobs.push(...response.jobs);
-    if (response.jobs.length < 100) {
-      requireCheck(jobs.length === total, "Alpha job evidence is incomplete");
-      return jobs;
+/** While GitHub adds jobs to a run, its count can be ahead of its list. That passes, so the list is read again. */
+export async function jobPages(read: Read, route: string, pause = 1_000) {
+  for (let again = 2; ; again--) {
+    const jobs: any[] = [];
+    let total: number | undefined, moved = false;
+    for (let page = 1; page <= 10 && !moved; page++) {
+      const response = await read(`${route}${route.includes("?") ? "&" : "?"}per_page=100&page=${page}`);
+      requireCheck(response && Number.isSafeInteger(response.total_count) && response.total_count >= 0 && response.total_count <= 1000 &&
+        Array.isArray(response.jobs) && response.jobs.length <= 100, "Alpha job evidence is unavailable or exceeds its bound");
+      moved = total !== undefined && total !== response.total_count;
+      total = response.total_count;
+      jobs.push(...response.jobs);
+      if (response.jobs.length < 100) break;
     }
+    if (!moved && jobs.length === total) return jobs;
+    requireCheck(again > 0, "Alpha job evidence is incomplete");
+    await new Promise(resolve => setTimeout(resolve, pause));
   }
-  requireCheck(jobs.length === total, "Alpha job evidence exceeds its bound");
-  return jobs;
 }
 
 // These exact Preflight step identities own artifact, sandbox, credential and
@@ -86,6 +87,10 @@ function securityVeto(jobs: any[]) {
  * its findings are advisory, so the disposable Alpha ring does not wait for
  * the scan to finish. */
 export const ALPHA_REQUIRED_CI = [{ file: "preflight.yml", name: "Preflight" }] as const;
+/** main-red.mjs repeats jobs in which only tests failed, once, when the first attempt has ended. */
+const REPEAT_WAIT_MS = 10 * 60_000;
+const mayRepeat = (run: Run) => run.run_attempt === 1 && (run.status !== "completed" ||
+  run.conclusion === "failure" && Date.now() - Date.parse(run.updated_at ?? "") < REPEAT_WAIT_MS);
 export const ALPHA_CI_FAILURE = "Exact-source Alpha gate must succeed before any provider or feed mutation";
 
 export async function alphaRequiredChecks(candidate: Candidate, read: Read): Promise<RequiredCIEvidence> {
@@ -98,12 +103,13 @@ export async function alphaRequiredChecks(candidate: Candidate, read: Read): Pro
     // so their gates never reported. A failed gate or a completed attempt without a
     // green gate also cannot succeed without a rerun. Once main has moved on,
     // supersede such a candidate instead of waiting out the barrier; only the
-    // unmutated initial barrier turns that into a green skip.
+    // unmutated initial barrier turns that into a green skip. For main's own
+    // head a first attempt isn't final until its one repeat had time to begin.
     const unshippable = async () => {
       const head = await read(`/commits/${encodeURIComponent(candidate.branch)}`);
       requireCheck(typeof head?.sha === "string" && SHA.test(head.sha), "Current main identity is unavailable for automatic Alpha");
       if (head.sha !== candidate.sourceSha) throw new CandidateSupersededError();
-      return { ...evidence, failed: "without success" };
+      return mayRepeat(run) ? evidence : { ...evidence, failed: "without success" };
     };
     if (run.conclusion === "cancelled") return unshippable();
     const jobs = await jobPages(read, `/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs`);

@@ -86,6 +86,23 @@ describe("local database copy before migrations", () => {
     expect(unfinished()).toEqual([]);
   });
 
+  it("copies with macOS' own SQLite too, which takes no target that is there, not even an empty one", () => {
+    const { dir, file, db } = database(3), prepare = db.prepare.bind(db);
+    db.prepare = ((sql: string) => sql !== "VACUUM INTO ?" ? prepare(sql) : { run: (target: string) => {
+      if (fs.existsSync(target)) throw new Error("output file already exists");
+      // Nobody else may read it while it is written.
+      if (process.platform !== "win32") expect(fs.statSync(path.dirname(target)).mode & 0o777).toBe(0o700);
+      return prepare(sql).run(target);
+    } }) as typeof db.prepare;
+    // What a version before this one left when it was killed.
+    fs.writeFileSync(`${file}.pre-migration.partial`, "half");
+    const copy = backupBeforeMigrations(db, file, 5, () => new Date("2026-12-25T17:00:00.000Z"));
+    db.close();
+    expect(copy).toBe(path.join(dir, "zeros.db.pre-migration-v3-20261225T170000000Z.bak"));
+    if (process.platform !== "win32") expect(fs.statSync(copy!).mode & 0o777).toBe(0o600);
+    expect(fs.readdirSync(dir).filter(name => name.includes(".partial"))).toEqual([]);
+  });
+
   it("copies a v49 database before v50 extends its settings table", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-migration-backup-"));
     dirs.push(dir);

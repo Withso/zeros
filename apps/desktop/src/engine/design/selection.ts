@@ -47,6 +47,14 @@ export function getDesignSelection(
   return entry.selection;
 }
 
+/** The selected layers stay selected when their Design folder gets another name. */
+export function renameDesignSelection(workspaceId: string, from: string, to: string): void {
+  const entry = selections.get(workspaceId);
+  if (!entry?.selection?.filePath.startsWith(`${from}/`)) return;
+  const filePath = to + entry.selection.filePath.slice(from.length);
+  selections.set(workspaceId, { ...entry, selection: { ...entry.selection, filePath } });
+}
+
 export function forgetDesignSelection(workspaceId: string): void {
   selections.delete(workspaceId);
 }

@@ -105,8 +105,9 @@ describe("a Mixed scrub", () => {
 
   it("moves each layer by the same step from its own value, in its own unit", () => {
     const result = designMixedScrubValues("padding-top", [layer("a", "8px"), layer("b", "12px"), layer("c", "1rem")], 3, { whole: false });
-    expect(result.values).toEqual({ a: "11px", b: "15px", c: "4rem" });
+    expect(result.values).toEqual({ a: "11px", b: "15px", c: "1.3rem" });
     expect(result.skipped).toEqual([]);
+    expect(designMixedScrubValues("border-radius", [layer("a", "7.6px"), layer("b", "0.5rem")], 1, { whole: true }).values).toEqual({ a: "9px", b: "0.6rem" });
   });
 
   it("leaves out a layer with no number, and stops a non-negative property at zero", () => {

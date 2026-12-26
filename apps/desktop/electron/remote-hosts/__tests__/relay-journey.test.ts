@@ -48,7 +48,7 @@ function app(origin: string, userData: string): JourneyApp & { close(): void } {
   const view = new RemoteHostBridge({ active: () => true, commands: {
     list: async () => service.hosts(caller), connect: hostId => service.connect(caller, hostId), disconnect: async hostId => service.disconnect(caller, hostId), resync: hostId => service.resync(caller, hostId),
     open: () => { throw new Error("The window asked by itself."); }, operations: () => { throw new Error("The window asked by itself."); }, read: () => { throw new Error("The window asked by itself."); }, operate: () => { throw new Error("The window acted by itself."); },
-    answer: () => { throw new Error("The window answered by itself."); }, pending: hostId => service.pending(caller, hostId),
+    answer: () => { throw new Error("The window answered by itself."); }, handout: (askId, yes) => service.pressHandout(caller, askId, yes), pending: hostId => service.pending(caller, hostId),
     uncertain: async hostId => service.uncertain(caller, hostId), checkStatus: (hostId, id) => service.checkStatus(caller, hostId, id),
     retry: () => { throw new Error("The window retried by itself."); }, dismiss: async () => ({ ok: true }),
     prompts: () => { throw new Error("Unused"); },
@@ -61,6 +61,7 @@ function app(origin: string, userData: string): JourneyApp & { close(): void } {
     remote_hosts_connect: args => service.connect(caller, args.hostId!),
     remote_hosts_operate: args => service.operate(caller, args.hostId!, args.operation!, args.destination!, args.params),
     remote_hosts_read: args => service.read(caller, args.hostId!, args.operation!, args.destination, args.params!),
+    remote_hosts_handout: args => service.pressHandout(caller, args.askId!, args.yes!),
     remote_hosts_answer: args => service.answer(caller, args.hostId!, args.answer!, args.response),
     remote_hosts_uncertain: args => service.uncertain(caller, args.hostId!),
     remote_hosts_uncertain_status: args => service.checkStatus(caller, args.hostId!, args.operationId!),

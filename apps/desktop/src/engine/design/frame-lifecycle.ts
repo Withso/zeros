@@ -349,6 +349,32 @@ async function readAndHealFrame(
   return { source: healed.html, healed: healed.fixed.length };
 }
 
+async function designFrameSummary(
+  workspacePath: string,
+  file: string,
+  canvas: CanvasDocument,
+  document: DefaultTreeAdapterTypes.Document,
+  meta: FrameMeta,
+  geometry: DesignFrameGeometry,
+): Promise<DesignFrameSummary> {
+  const info = await stat(path.join(designDirectory(workspacePath), file));
+  return {
+    file,
+    frameId: canvas.frame_info[file]?.id ?? legacyFrameId(file),
+    pageId: designFramePage(canvas, file).id,
+    title: meta.title,
+    kind: meta.kind,
+    width: geometry.w,
+    height: geometry.h,
+    x: geometry.x,
+    y: geometry.y,
+    z: geometry.z,
+    nodeCount: designNodeRecords(document).length,
+    layerCount: designLayerCount(document),
+    modifiedAt: info.mtimeMs,
+  };
+}
+
 export async function listDesignFramesUnlocked(
   workspacePath: string,
   writeBack: boolean,
@@ -395,22 +421,7 @@ export async function listDesignFramesUnlocked(
       canvas.frames[file] = geometry;
       canvasChanged = true;
     }
-    const info = await stat(path.join(designDirectory(workspacePath), file));
-    summaries.push({
-      file,
-      frameId: canvas.frame_info[file]?.id ?? legacyFrameId(file),
-      pageId: designFramePage(canvas, file).id,
-      title: meta.title,
-      kind: meta.kind,
-      width: geometry.w,
-      height: geometry.h,
-      x: geometry.x,
-      y: geometry.y,
-      z: geometry.z,
-      nodeCount: designNodeRecords(document).length,
-      layerCount: designLayerCount(document),
-      modifiedAt: info.mtimeMs,
-    });
+    summaries.push(await designFrameSummary(workspacePath, file, canvas, document, meta, geometry));
   }
   const live = new Set(files);
   for (const file of Object.keys(canvas.frames)) {
@@ -435,6 +446,18 @@ export async function listDesignFrames(
         listDesignFramesUnlocked(workspacePath, true),
       )
     : listDesignFramesUnlocked(workspacePath, false);
+}
+
+/** Whether this frame is listed and its file can be read. No other frame is read. */
+export async function hasDesignFrame(workspacePath: string, frame: string): Promise<boolean> {
+  if (!(await discoverFrameFiles(workspacePath)).includes(frame)) return false;
+  try {
+    await readBoundedDesignFrameSource(workspacePath, frame);
+    return true;
+  } catch (error) {
+    if (error instanceof DesignRenderBudgetError) return false;
+    throw error;
+  }
 }
 
 export async function updateDesignFrameGeometry(
@@ -471,7 +494,7 @@ export async function renameDesignFrame(
   const title = nextTitle.trim().replace(/\s+/g, " ").slice(0, 120);
   if (!title) throw new Error("Design frame title cannot be empty.");
 
-  await withDocumentWrite(workspacePath, async () => {
+  const renamed = await withDocumentWrite(workspacePath, async () => {
     await initializeDesignDocumentUnlocked(workspacePath);
     await designFrameTarget(workspacePath, file);
     const source = await readBoundedDesignFrameSource(workspacePath, file);
@@ -494,9 +517,14 @@ export async function renameDesignFrame(
         after: updated,
       },
     ]);
+    const geometry = canvas.frames[file];
+    if (!geometry) return undefined;
+    const document = parse(updated, { sourceCodeLocationInfo: true });
+    return designFrameSummary(workspacePath, file, canvas, document, readFrameMeta(document, file, canvas), geometry);
   });
 
-  const summary = (await listDesignFrames(workspacePath)).find(
+  // A frame the canvas has not placed yet takes its place after all others.
+  const summary = renamed ?? (await listDesignFrames(workspacePath)).find(
     (candidate) => candidate.file === file,
   );
   if (!summary) throw new Error(`Design frame not found: ${file}`);

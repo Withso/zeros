@@ -13,7 +13,8 @@ import { parseMergeConflicts } from "@zeros/protocol/merge-conflicts";
 import { conflictAnnotations } from "@/renderer/features/code-review/merge-conflict-pierre";
 import { gitDiff } from "@/renderer/platform/git";
 import { readWorkspaceBlobImage, readWorkspaceFile } from "@/renderer/platform/files";
-import { resetWorkspaceFileDataCacheForTests } from "../../../workspace-file-data-cache";
+import { buildUntrackedFiles } from "../changes-untracked-files";
+import { loadWorkspaceFileRead, peekWorkspaceFileRead, primeWorkspaceFileDiff, resetWorkspaceFileDataCacheForTests } from "../../../workspace-file-data-cache";
 
 import {
   changesDiffDataWeight,
@@ -33,7 +34,7 @@ import {
   withChangesDiffCopyText,
   withoutListPatches,
 } from "../changes-diff-data";
-import type { ChangedFile } from "../changes-parse";
+import { parseUnifiedDiffFiles, type ChangedFile } from "../changes-parse";
 import {
   CHANGES_FILE_CARD_CSS,
   CHANGES_LOADING_BAR_WIDTHS,
@@ -70,6 +71,58 @@ function completePatch(before: string, after: string): string {
     },
   );
 }
+
+describe("untracked SVG in Changes", () => {
+  const cloud = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+
+  async function load(cwd: string, content: string, path = "logo.svg") {
+    const image = { kind: "image" as const, path, bytes: content.length, dataUrl: `data:image/svg+xml;base64,${btoa(content)}` };
+    vi.mocked(readWorkspaceFile).mockResolvedValue(image);
+    vi.mocked(gitDiff).mockResolvedValue({ hunks: [], patch: "" });
+    const [file] = await buildUntrackedFiles(cwd, [path]);
+    const query = { workspaceId: cwd, path };
+    const card = await loadChangesDiffData(changesDiffDataKey(query, file!, 0), query, file!, cwd);
+    return { file, card, image };
+  }
+
+  it.each(["/repo", cloud, `${cloud}/web`, cloud.replace("cloud:", "remote:")])(
+    "shares source between counts and the card and keeps Preview separate in %s", async (cwd) => {
+      const path = "logo.SVG";
+      const content = "<svg>\n<title>Example</title>\n</svg>\n";
+      const { file, card, image } = await load(cwd, content, path);
+      expect(file).toMatchObject({ additions: 3, lineCountsKnown: true });
+      expect(card.fileDiff?.additionLines.join("")).toBe(content);
+      expect(card.images).toBeUndefined();
+      expect(readWorkspaceFile).toHaveBeenCalledTimes(1);
+      expect(await loadWorkspaceFileRead({ cwd, path })).toEqual(image);
+      expect(peekWorkspaceFileRead({ cwd, path, source: true })).toMatchObject({ kind: "text", content });
+    },
+  );
+
+  it("uses the Git patch once the open SVG is staged", async () => {
+    const cwd = "/repo", path = "logo.svg";
+    const { card } = await load(cwd, "<svg/>\n");
+    expect(card.fileDiff?.additionLines).toEqual(["<svg/>\n"]);
+    const patch = "diff --git a/logo.svg b/logo.svg\nnew file mode 100644\n--- /dev/null\n+++ b/logo.svg\n@@ -0,0 +1 @@\n+<svg width='10'/>\n";
+    const [file] = parseUnifiedDiffFiles(patch);
+    const query = { workspaceId: cwd, path };
+    primeWorkspaceFileDiff(query, patch);
+    const staged = await loadChangesDiffData(changesDiffDataKey(query, file!, 1, "patch"), query, file!, cwd, "patch");
+    expect(staged.fileDiff?.additionLines).toEqual(["<svg width='10'/>\n"]);
+    expect(readWorkspaceFile).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["empty", "", "Empty file", true],
+    ["UTF-16", "<\0s\0v\0g\0", "Binary file changed", false],
+    ["oversized", "x".repeat(2_000_001), "This file is too large to display.", false],
+  ] as const)("handles %s SVG input", async (_kind, content, message, counted) => {
+    const { file, card } = await load("/repo", content);
+    expect(file?.lineCountsKnown).toBe(counted);
+    expect(card.message).toBe(message);
+    expect(card.fileDiff).toBeUndefined();
+  });
+});
 
 describe("Changes complete diff data", () => {
   it("reserves the known +/- geometry without a loading sentence", () => {

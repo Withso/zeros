@@ -1,6 +1,6 @@
 import type { RemoteCapability } from "@zeros/protocol/remote-host";
 
-/** The version of the words below, kept with each answer (`host_device_consents`). */
+/** The version of the words below, kept with each answer (`host_device_consents`). An earlier yes to "any command as you" counts for its agents too. */
 export const FULL_TERMINAL_WORDING = 1;
 
 /**
@@ -23,7 +23,7 @@ export async function askFullTerminal({ device, capabilities, enrolled, ask, all
 }): Promise<boolean> {
   if (!enrolled || !new Set(capabilities).has("terminal")) return false;
   out("Allow a full terminal?");
-  out(`${device} could run any command as you, use the network and read every file on this ${platform === "darwin" ? "Mac" : "computer"}.`);
+  out(`${device} could run any command as you, use the network and read every file on this ${platform === "darwin" ? "Mac" : "computer"}. Its agents could do the same without asking.`);
   const answer = await ask("Type yes to allow a full terminal, or press Enter to keep it limited: ");
   if (answer?.trim() !== "yes") {
     if (answer !== null) out("Kept limited.");

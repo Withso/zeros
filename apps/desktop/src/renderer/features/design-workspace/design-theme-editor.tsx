@@ -20,7 +20,7 @@ import {
   Clock3,
   Ellipsis,
   Hash,
-  Layers,
+  Overrides,
   Palette,
   Plus,
   RotateCcw,
@@ -28,7 +28,7 @@ import {
   Search,
   TriangleRight,
   Variable,
-} from "lucide-react";
+} from "./design-icons";
 
 import type { DesignOperation, DesignTransaction } from "@zeros/design-core";
 
@@ -1510,7 +1510,7 @@ export const DesignThemeEditor = React.memo(function DesignThemeEditor({
                                 </Tooltip>
                               )}
                               {overrides ? (
-                                <Layers
+                                <Overrides
                                   aria-hidden="true"
                                   data-design-theme-overrides=""
                                   className="text-fg3 size-3.5 shrink-0"

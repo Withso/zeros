@@ -21,8 +21,6 @@ import { getLastInputModality } from "@/renderer/shared/ui/overlay-focus";
 import {
   ChevronDown,
   ChevronRight,
-  Component as ComponentGlyph,
-  Diamond,
   Eye,
   EyeClosed,
   Frame,
@@ -35,7 +33,9 @@ import {
   StretchHorizontal,
   StretchVertical,
   Type,
-} from "lucide-react";
+  NewDesignIconsContext,
+} from "./design-icons";
+import { DesignComponentSign, type DesignComponentSignKind } from "./design-component-sign";
 import { useShallow } from "zustand/react/shallow";
 import type { DesignRuntimeTreeNode } from "@zeros/protocol/design-runtime";
 import type { Workspace } from "../../platform/git";
@@ -56,6 +56,7 @@ import { useDesignRuntimeStore } from "./state/design-runtime-store";
 import { useDesignHistoryPresentation, useDesignHistorySelection } from "./state/design-history-presentation";
 import { noteDesignFrameIntent } from "./state/design-frame-intent";
 import { designComponentIdentityLabel, designFrameComponentPresentation, designLayerDisplayName, designLayerRowKind } from "./state/design-component-parts";
+import { isDesignNestedInstance } from "./state/design-main-component";
 import { designDeclaredVariants, useDesignComponentVariantStore } from "./state/design-component-variants";
 import { useActiveWorkspace } from "../../state/use-active-workspace";
 import { useReadRecovery } from "../../state/use-read-recovery";
@@ -103,6 +104,7 @@ import {
 } from "./design-layer-layout";
 import {
   collapseAllDesignLayers,
+  collapseDesignFrameLayers,
   designWorkspaceHasExpandedLayers,
   requestDesignLayerReveal,
   settleDesignLayerReveal,
@@ -127,6 +129,8 @@ interface DesignWorkspaceSidebarPanelsProps {
   panelId?: string;
   /** The panel's Layers tab is shown; a hidden tree builds no rows. */
   expanded?: boolean;
+  /** Lists one frame instead of every frame of the page. */
+  only?: string | null;
 }
 
 interface OwnedDesignWorkspaceSidebarPanelsProps {
@@ -136,6 +140,7 @@ interface OwnedDesignWorkspaceSidebarPanelsProps {
   panelId: string;
   isDesign: boolean;
   expanded: boolean;
+  only?: string | null;
 }
 
 interface LayerWindowState {
@@ -217,7 +222,7 @@ export function DesignLayerRowIcon({ kind, node }: {
   kind: ReturnType<typeof designLayerRowKind>;
   node: DesignRuntimeTreeNode;
 }) {
-  if (kind === "instance") return <Diamond className="text-violet-text" data-design-layer-instance="" aria-hidden="true" />;
+  if (kind === "instance") return <DesignComponentSign kind="instance" data-design-layer-instance="" />;
   if (kind === "slot") return <SquareDashed data-design-layer-slot="" aria-hidden="true" />;
   if (node.absolute) return <Scan data-design-layer-absolute="" aria-hidden="true" />;
   return (
@@ -324,7 +329,7 @@ const DesignLayerFrameRow = React.memo(function DesignLayerFrameRow({
   tabbable: boolean;
   layoutKind: DesignFrameLayoutIconKind;
   identity: string | null;
-  identityKind: "main" | "instance" | null;
+  identityKind: DesignComponentSignKind | null;
   rename: LayerRename | null;
   actions: DesignLayerRowActions;
 }) {
@@ -371,9 +376,7 @@ const DesignLayerFrameRow = React.memo(function DesignLayerFrameRow({
         ) : (
           <span className={DESIGN_LAYER_DISCLOSURE_SPACER} />
         )}
-        {identity ? identityKind === "instance"
-          ? <Diamond className="text-violet-text" data-design-frame-component-mark="instance" aria-hidden="true" />
-          : <ComponentGlyph className="text-violet-text fill-current" data-design-frame-component-mark="main" aria-hidden="true" />
+        {identityKind ? <DesignComponentSign kind={identityKind} data-design-frame-component-mark={identityKind} />
           : frame.kind === "text" ? <Type /> : <FrameLayoutIcon kind={layoutKind} />}
         <DesignLayerRowName rename={rename} name={identity ?? designFrameDisplayName(frame)} actions={actions} />
       </div>
@@ -382,10 +385,12 @@ const DesignLayerFrameRow = React.memo(function DesignLayerFrameRow({
 });
 
 const DesignLayerNodeRow = React.memo(function DesignLayerNodeRow({
-  row, displayName, rowIndex, blockRadius, selected, inSelectionSubtree, hovered, tabbable, rename, actions,
+  row, displayName, nested, rowIndex, blockRadius, selected, inSelectionSubtree, hovered, tabbable, rename, actions,
 }: {
   row: Extract<DesignPanelRow, { kind: "layer" }>;
   displayName: string;
+  /** A part that is an instance itself, inside the main it comes from. */
+  nested: boolean;
   rowIndex: number;
   blockRadius: string;
   selected: boolean;
@@ -459,7 +464,7 @@ const DesignLayerNodeRow = React.memo(function DesignLayerNodeRow({
           ) : (
             <span className={DESIGN_LAYER_DISCLOSURE_SPACER} />
           )}
-          <DesignLayerRowIcon kind={kind} node={layer.node} />
+          <DesignLayerRowIcon kind={nested ? "instance" : kind} node={layer.node} />
           <DesignLayerRowName rename={rename} name={displayName} actions={actions} />
         </div>
       </Button>
@@ -488,6 +493,7 @@ export const DesignWorkspaceSidebarPanels = React.memo(function DesignWorkspaceS
   folder: folderOverride,
   panelId = "design-layers-panel",
   expanded = true,
+  only = null,
 }: DesignWorkspaceSidebarPanelsProps) {
   if (workspaceOverride && folderOverride) {
     return (
@@ -498,6 +504,7 @@ export const DesignWorkspaceSidebarPanels = React.memo(function DesignWorkspaceS
         panelId={panelId}
         isDesign
         expanded={expanded}
+        only={only}
       />
     );
   }
@@ -540,6 +547,7 @@ function OwnedDesignWorkspaceSidebarPanels({
   panelId,
   isDesign,
   expanded,
+  only = null,
 }: OwnedDesignWorkspaceSidebarPanelsProps) {
   const savedEditing = useContext(DesignSavedEditingContext);
   const workspaceId = workspace?.id ?? null;
@@ -555,10 +563,12 @@ function OwnedDesignWorkspaceSidebarPanels({
   // does: requests are shared per key, and connectivity only shapes recovery.
   const snapshot = useDesignWorkspaceSnapshot(workspaceId, folder, active);
   const snapshotFrames = snapshot.data?.frames;
-  const mainTitle = useCallback(
-    (file: string) => snapshotFrames?.find((candidate) => candidate.file === file)?.title,
+  const frameOf = useCallback(
+    (file: string) => snapshotFrames?.find((candidate) => candidate.file === file),
     [snapshotFrames],
   );
+  const mainTitle = useCallback((file: string) => frameOf(file)?.title, [frameOf]);
+  const newDesignTab = useContext(NewDesignIconsContext);
   const recovery = useReadRecovery(`design-layers:${JSON.stringify([workspaceId, folder])}`, {
     error: snapshot.error, pending: snapshot.loading || snapshot.refreshing,
     hasContent: snapshot.data !== undefined, retry: snapshot.refresh,
@@ -612,7 +622,11 @@ function OwnedDesignWorkspaceSidebarPanels({
     ? JSON.stringify([workspaceId, pageSnapshot?.directoryId, activePageId, ownerRevision])
     : null;
   const [rename, setRename] = useState<LayerRename | null>(null);
-  const frames = designFrameViews(pageSnapshot);
+  const pageFrames = designFrameViews(pageSnapshot);
+  const frames = useMemo(
+    () => only === null ? pageFrames : pageFrames.filter((frame) => frame.file === only),
+    [only, pageFrames],
+  );
   const componentVariants = useDesignComponentVariantStore((state) =>
     workspaceId
       ? state.byWorkspace[workspaceId]?.frames ?? EMPTY_COMPONENT_VARIANTS
@@ -766,11 +780,12 @@ function OwnedDesignWorkspaceSidebarPanels({
   ]);
   const hasExpandedLayers = useMemo(
     () =>
-      designWorkspaceHasExpandedLayers(
+      // A frame's own list stays open; only what is inside it folds.
+      only !== null ? !!disclosures[only]?.expandedNodeIds.length : designWorkspaceHasExpandedLayers(
         disclosures,
         frames.map((frame) => frame.file),
       ),
-    [disclosures, frames],
+    [disclosures, frames, only],
   );
   // One composite tab stop; arrows move among every visible row.
   const scrollAreaRef = useRef<HTMLDivElement | null>(null);
@@ -1413,7 +1428,8 @@ function OwnedDesignWorkspaceSidebarPanels({
               disabled={!hasExpandedLayers}
               onClick={() => {
                 if (!workspaceId) return;
-                collapseAllDesignLayers(workspaceId);
+                if (only === null) collapseAllDesignLayers(workspaceId);
+                else collapseDesignFrameLayers(workspaceId, only);
               }}
             >
               <ListCollapse />
@@ -1509,7 +1525,7 @@ function OwnedDesignWorkspaceSidebarPanels({
                       tabbable={rovingRowKey === row.key}
                       layoutKind={frameLayoutIconsByFile[row.frame.file] ?? "frame"}
                       identity={identity}
-                      identityKind={presentation?.kind ?? null}
+                      identityKind={presentation?.kind === "main" && shownVariant ? "variant" : presentation?.kind ?? null}
                       rename={rowRename}
                       actions={rowActions}
                     />
@@ -1532,6 +1548,7 @@ function OwnedDesignWorkspaceSidebarPanels({
                     key={row.key}
                     row={row}
                     displayName={designLayerDisplayName(frame, layer.node, mainTitle)}
+                    nested={newDesignTab && isDesignNestedInstance(designPresentedFrame(frame), layer.node.oid, frameOf)}
                     rowIndex={rowIndex}
                     blockRadius={blockRadius}
                     selected={selectedLayer}

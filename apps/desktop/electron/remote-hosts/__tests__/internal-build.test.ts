@@ -49,6 +49,28 @@ it("rejects conflicting or malformed direct host settings", () => {
 const API = "https://api-alpha.zeros.build", RELAY = "https://zeros-relay-alpha.example.workers.dev";
 const env = { VITE_CONTROL_PLANE_URL: API, AUTH_AUDIENCE: API, AUTH_DESKTOP_CLIENT_ID: "client_desktop", AUTH_ISSUER: "https://api.workos.com/user_management/client_web", AUTH_JWKS_URL: "https://api.workos.com/sso/jwks/client_web" };
 
+it("gives Production's app its place in its own release alone, once its Relay has an address", () => {
+  const OWN = "https://relay.zeros.build", PRODUCTION = "https://api.zeros.build";
+  const SIGN_IN = "https://auth-api.zeros.build", release = { ...env, VITE_CONTROL_PLANE_URL: PRODUCTION, AUTH_AUDIENCE: PRODUCTION, RELEASE_CHANNEL: "production",
+    AUTH_ISSUER: SIGN_IN + "/user_management/client_web", AUTH_JWKS_URL: SIGN_IN + "/sso/jwks/client_web" };
+  // release.yml names no channel for the app itself.
+  for (const channel of [undefined, "", "stable"]) {
+    const place = appPlace(channel, release, undefined, OWN)!;
+    expect(place).toMatchObject({ place: "production", title: "Zeros", api: PRODUCTION, relay: OWN });
+    expect(controllerBuild(channel, undefined, undefined, undefined, place).define).toEqual({ __ZEROS_INTERNAL_RELAY_TARGET__: JSON.stringify({ account: { origin: OWN } }), __ZEROS_CLI_PLACE__: JSON.stringify(place) });
+    expect(() => controllerBuild("alpha", undefined, undefined, undefined, place)).toThrow();
+    expect(() => controllerBuild("dev", undefined, undefined, undefined, place)).toThrow();
+    // Anybody's own build of that channel, and one from before the address.
+    expect(appPlace(channel, { ...release, RELEASE_CHANNEL: undefined }, undefined, OWN)).toBeNull();
+    expect(appPlace(channel, release, undefined, "")).toBeNull();
+    expect(() => appPlace(channel, { ...release, VITE_CONTROL_PLANE_URL: API }, undefined, OWN)).toThrow();
+    expect(() => appPlace(channel, release, undefined, RELAY)).toThrow("no address");
+  }
+  for (const channel of ["dev", "beta", "production"]) expect(appPlace(channel, release, undefined, OWN)).toBeNull();
+  // As the repository has it: the address that Production's Relay is put up at.
+  expect(appPlace(undefined, release)).toMatchObject({ relay: OWN });
+});
+
 it("turns Alpha's app on by the repository's own files alone, and no other channel", () => {
   for (const channel of ["stable", "production", "beta", "dev", "", undefined]) expect(appPlace(channel, env, true, RELAY)).toBeNull();
   expect(appPlace("alpha", { ...env, ZEROS_PACKAGE_CHANNEL: "alpha", ZEROS_INTERNAL_RELAY_ORIGIN: RELAY }, false, RELAY)).toBeNull();

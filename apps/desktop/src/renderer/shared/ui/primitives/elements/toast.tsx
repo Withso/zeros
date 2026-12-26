@@ -16,8 +16,8 @@
 //   • A status toast leads with its tone's 16px icon; info is accent-text
 //   • An optional action renders as a PRIMARY button (no icon) BELOW the text
 //   • Title 13/18 medium, description 12/16 fg2; both wrap if long
-//   • Default auto-dismiss after 4s; user can hover-pause
-//   • Errors stay 6s; successes 3s; info 4s
+//   • Auto-dismiss: 8s with a button, else errors 6s, successes 3s,
+//     others 4s; user can hover-pause
 //
 // API (use these helpers, never call sonner directly so we
 // keep the visual contract centralised):
@@ -230,8 +230,8 @@ function emit(
 ) {
   const publishOverlay = createNativeSurfaceOverlayIntent();
   publishOverlay(true);
-  const defaultDuration =
-    variant === "error" ? 6000 : variant === "success" ? 3000 : 4000;
+  const defaultDuration = opts?.action || opts?.actions ? 8000
+    : variant === "error" ? 6000 : variant === "success" ? 3000 : 4000;
   const id = sonnerToast.custom(
     (id) => (
       <ToastCard

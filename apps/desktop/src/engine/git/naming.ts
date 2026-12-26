@@ -164,6 +164,7 @@ const MAX_NUMBER_NAME_VARIANTS = 99;
  *  `w-<n>-2`, `w-<n>-3`… when that name is already a branch, a folder or a
  *  row here (another owner's `w-<n>`, a user's own branch, a leftover folder,
  *  or this workspace's earlier branch after Continue on a new branch).
+ *  `ending` follows the number: `w-<n>-<ending>`.
  *
  *  `usedNames` is the same lowercased used-set the colour allocator reads
  *  (collectUsedWorkspaceNames). Returns null only when every variant is taken;
@@ -173,10 +174,11 @@ const MAX_NUMBER_NAME_VARIANTS = 99;
 export function pickFreeWorkspaceNumberName(
   number: number,
   usedNames: Iterable<string>,
+  ending?: string,
 ): string | null {
   const used = new Set<string>();
   for (const n of usedNames) used.add(n.toLowerCase());
-  const base = workspaceNumberName(number);
+  const base = workspaceNumberName(number) + (ending ? `-${ending}` : "");
   if (!used.has(base.toLowerCase())) return base;
   for (let variant = 2; variant <= MAX_NUMBER_NAME_VARIANTS; variant++) {
     const candidate = `${base}-${variant}`;

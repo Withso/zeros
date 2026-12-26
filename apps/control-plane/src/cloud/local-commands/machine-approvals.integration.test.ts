@@ -5,6 +5,7 @@ import type { AuthedUser } from "../../auth.js";
 import { createCloudV2WorkerRoutes } from "../worker-routes.js";
 import { deviceApprovalInput, deviceApprovalInputMessage, deviceApprovalMessage, deviceMachineProofMessage, type DeviceApproval,
   type DeviceMachineProof } from "./machine-contract.js";
+import { AgentHandoverDelivery } from "../../remote-hosts/handover-delivery.js";
 import { localCommandsFixture, localDeviceStream, type LocalCommandsFixture } from "./test-fixture.js";
 
 const SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
@@ -260,6 +261,34 @@ database("approving a paired machine's commands from the app (CLOUD_V2_DEVICE_CO
     await gone();
     // An app that opens its stream while one waits is told at once; another person's never is.
     await s.onDevice(await s.command(), "received", { challenge: challenge() });
+    expect(await (await open(s.mac.device, s.app)).event("approvals")).toEqual({});
+    const heard = other.event("approvals").then(() => "told", () => "never");
+    await other.close();
+    expect(await heard).toBe("never");
+  });
+
+  it("tells the person's apps, and nobody else's, whenever a question about handed-over work opens, changes or closes", async () => {
+    const s = await setup(false), delivery = new AgentHandoverDelivery(pool, { currentKeyVersion: 1, keys: {} }, { open: () => { throw new Error("unused fixture signals"); } });
+    f.devices.alsoWaiting = (tx, userId) => delivery.waiting(tx, userId);
+    const computer = randomUUID(), work = randomUUID(), theirs = await f.register(randomUUID(), f.other);
+    const open = async (device: unknown, from: Record<string, string>) => {
+      const stream = await localDeviceStream(f, { device, headers: from } as never); streams.push(stream);
+      await stream.event("ready");
+      return stream;
+    };
+    const app = await open(s.mac.device, s.app), other = await open(theirs.device, { ...theirs.headers, "x-test-session": f.other.authentication.sessionId });
+    await pool.query("INSERT INTO remote_machines(id,owner_user_id,host_id,profile_id,host_key,name,offline_history) VALUES($1,$2,$3,$4,$5,'Studio','allowed')", [computer, f.owner.id, randomUUID(), randomUUID(), challenge()]);
+    await pool.query("INSERT INTO agent_handovers(id,user_id,workspace_id,chat_id,machine_id,input_sha256,deadline) VALUES($1,$2,$3,'chat',$4,$5,clock_timestamp()+interval '30 minutes')", [work, f.owner.id, f.workspaceId, computer, randomBytes(32)]);
+    const changes: [string, unknown[]][] = [
+      ["state='asking',challenge=$2", [challenge()]], ["answer='{}'", []], ["answer=NULL,refused_answers='[{}]'", []], ["challenge=$2,refused_answers='[]'", [challenge()]],
+      ["state='running',challenge=NULL", []],
+    ];
+    for (const [change, values] of changes) {
+      await pool.query(`UPDATE agent_handovers SET ${change} WHERE id=$1`, [work, ...values]);
+      expect(await app.event("approvals")).toEqual({});
+    }
+    await pool.query("UPDATE agent_handovers SET state='asking',challenge=$2 WHERE id=$1", [work, challenge()]);
+    expect(await app.event("approvals")).toEqual({});
     expect(await (await open(s.mac.device, s.app)).event("approvals")).toEqual({});
     const heard = other.event("approvals").then(() => "told", () => "never");
     await other.close();

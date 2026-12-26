@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import * as childProcess from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,7 +17,7 @@ import { openHostProfile } from "../start";
 import { HOST_UPDATING, HostUpdatingError, openUpdate } from "../update-gate";
 import { installationIdentity, recordHash, type PendingUpdate } from "../update-record";
 import { waitForUpdate } from "../update-wait";
-import { profileRoot, windowsTimeout } from "./profile-fixtures";
+import { madeProfileRoot, profileRoot, windowsTimeout } from "./profile-fixtures";
 
 const running = vi.hoisted(() => ({ installation: null as { root: string; version: number } | null }));
 vi.mock("../installation", () => ({ runningInstallation: () => running.installation }));
@@ -30,7 +30,7 @@ function updating() {
   const folder = mkdtempSync(join(realpathSync.native(tmpdir()), "zg-")), root = join(folder, "install");
   onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
   onTestFinished(() => { running.installation = null; });
-  mkdirSync(root);
+  madeProfileRoot(root);
   writeFileSync(join(root, "zeros.cjs"), "");
   const profile = profileRoot(join(folder, "p")), opened = openHostProfile({ root: profile });
   const { profileId } = ensureHostIdentity(opened.hostDb);

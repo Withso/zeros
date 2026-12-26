@@ -29,8 +29,12 @@ export function withoutOwnGitLogin(platform: NodeJS.Platform = process.platform,
   };
 }
 
+/** What a shell reads first. A session can have a file of its own in front of these (session-marks.ts of the host). */
+const START_FILES = ["ZDOTDIR", "BASH_ENV"];
+
 /** Those values out of a session's environment, when it runs without the owner's logins: an agent's own settings must not change them. */
 export function fixedGitLogin(env: Record<string, string> | undefined): Record<string, string> | null {
   const fixed = withoutOwnGitLogin();
-  return env && Object.entries(fixed).every(([name, value]) => env[name] === value) ? fixed : null;
+  if (!env || !Object.entries(fixed).every(([name, value]) => env[name] === value || (START_FILES.includes(name) && env[name]))) return null;
+  return Object.fromEntries(Object.keys(fixed).map(name => [name, env[name]!]));
 }

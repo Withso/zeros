@@ -16,6 +16,8 @@ export interface CanvasComposerSlot {
   owner: string;
   chatId: string;
   element: HTMLElement;
+  /** What Escape does in the composer once nothing in it needs the key. */
+  escape?: () => void;
 }
 
 let current: CanvasComposerSlot | null = null;
@@ -52,6 +54,13 @@ export function openCanvasComposer(slot: CanvasComposerSlot): void {
 export function closeCanvasComposer(owner?: string): void {
   if (!current || (owner !== undefined && current.owner !== owner)) return;
   publish(null);
+}
+
+/** Escape in this chat's composer: whether the canvas took it. */
+export function escapeCanvasComposer(chatId: string | null | undefined): boolean {
+  if (!chatId || current?.chatId !== chatId || !current.escape) return false;
+  current.escape();
+  return true;
 }
 
 export function readCanvasComposer(): CanvasComposerSlot | null {

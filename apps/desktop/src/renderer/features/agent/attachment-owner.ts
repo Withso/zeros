@@ -3,6 +3,7 @@ import { cachedBridgeWorkspaceRootForCwd } from "../../platform/bridge/workspace
 import { folderIsWithinRoot } from "../../state/workspace-resolution";
 import type { ComposerAttachment } from "./composer-attachments";
 import { cloudWorkspaceKey, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
+import { parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
 
 let localHost: string | undefined;
 function localRuntime(): string {
@@ -24,6 +25,7 @@ export function attachmentOwner(
 ): NonNullable<ComposerAttachment["owner"]> {
   const cloud = parseCloudWorkspaceKey(cwd);
   if (cloud) return { runtime: `cloud:${cloud.organizationId}:${cloud.workspaceId}`, cwd: cloudWorkspaceKey(cloud) };
+  if (parseRemoteWorkspaceKey(cwd)) return { runtime: "remote", cwd };
   const bridge = getActiveBridge();
   const identity = bridge?.executionIdentity;
   const root = bridge

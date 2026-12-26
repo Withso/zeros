@@ -53,7 +53,7 @@ public data class WorkspaceListQuery(
     /** The next page keeps every filter: the server's cursor doesn't carry them. */
     public fun next(page: WorkspaceListResponse): WorkspaceListQuery? = page.nextCursor?.let { copy(cursor = it) }
 
-    private companion object {
+    internal companion object {
         const val MAX_PAGE = 200
     }
 }

@@ -48,6 +48,28 @@ struct AccountStreamTests {
         #expect(foreign.end.ready && foreign.end.accountStream == nil)
     }
 
+    @Test func aChangeNamesItsWorkspaceOnceAndOtherDataNamesNone() {
+        func hint(_ payload: String, after cursor: Int64 = 0) -> WorkspaceHint? {
+            var parser = SecurityEventParser(cursor: cursor)
+            for line in ["id: 8", "event: organization.data_changed", #"data: {"organizationId":"org","payload":\#(payload)}"#, ""] {
+                parser.consume(line)
+            }
+            return parser.end.hint
+        }
+        let renamed = #"{"resource":"cloud_workspace","workspaceId":"ws","change":"updated"}"#
+        #expect(hint(renamed) == WorkspaceHint(organizationID: "org", workspaceID: "ws"))
+        #expect(hint(renamed, after: 8) == nil)
+        #expect(hint(#"{"resource":"cloud_workspace","workspaceId":"ws","change":"deleted"}"#)?.deleted == true)
+        #expect(hint(#"{"resource":"cloud_workspace","workspaceId":"ws","change":"updated","detail":false}"#) == nil)
+        #expect(hint(#"{"resource":"repository_icon","workspaceId":"ws"}"#) == nil)
+        #expect(hint("{") == nil)
+
+        var parser = SecurityEventParser()
+        for line in ["id: 8", "event: organization.data_changed", #"data: {"organizationId":"org","payload":\#(renamed)}"#, "",
+                     "id: 9", "event: other", "data: {}", ""] { parser.consume(line) }
+        #expect(parser.end.hint == nil)
+    }
+
     @Test func nothingIsAskedBeforeReadyAndLiveIsRequestedOnlyWhenOffered() throws {
         let (_, effects) = try readyFollower()
         let frames = try sent(effects)
@@ -80,6 +102,20 @@ struct AccountStreamTests {
         let idle = follower.receive(try frame(#"{"type":"live","workspaceId":"\#(one)","chatId":"a","revision":8,"state":"idle"}"#),
                                     now: start)
         #expect(idle == [.live([one: ["b": .waiting]])])
+    }
+
+    /// A workspace at rest and one the stream can't speak for are told apart: only the first ends work seen before.
+    @Test func liveStatesNameAWorkspaceAtRestAndLeaveOutOneNotAnswered() throws {
+        var follower = AccountStreamFollower()
+        _ = follower.follow([AccountStreamTarget(organizationId: org, workspaceId: one),
+                             AccountStreamTarget(organizationId: org, workspaceId: two)], now: start)
+        _ = follower.receive(try frame(#"{"type":"ready","state":"live","features":["live-v1"]}"#), now: start)
+        let effects = follower.receive(try frame(#"""
+            {"type":"subscribed","id":"s1","more":false,"refused":[],"workspaces":[{"workspaceId":"\#(one)","history":true,
+             "receipts":true,"chats":[{"chatId":"a","revision":0,"queueRevision":0}]},{"workspaceId":"\#(two)","history":true,
+             "receipts":true,"chats":null}]}
+            """#), now: start)
+        #expect(effects == [.live([one: [:]])])
     }
 
     @Test func historyWithoutAGrantOrAnUnnamedChatListForwardsNoRevisions() throws {
@@ -220,6 +256,19 @@ struct AccountStreamTests {
             return nil
         }
         #expect(counts == [1, 256, 256])
+    }
+
+    @Test func aWorkspaceWantedAgainBeforeItWasDroppedIsAskedForAnew() throws {
+        var (follower, _) = try readyFollower()
+        let target = AccountStreamTarget(organizationId: org, workspaceId: one)
+        #expect(follower.follow([], now: start.addingTimeInterval(1)) == [.followAt(start.addingTimeInterval(3))])
+        #expect(follower.follow([target], now: start.addingTimeInterval(2)) == [.followAt(start.addingTimeInterval(3))])
+        let frames = try sent(follower.resumeFollow(now: start.addingTimeInterval(3)))
+        #expect(frames.map { $0["type"] } == [.string("unsubscribe"), .string("subscribe")])
+        guard case .string(let id)? = frames.last?["id"] else { Issue.record("no id"); return }
+        let answer = #"{"type":"subscribed","id":"\#(id)","workspaces":[{"workspaceId":"\#(one)","history":true,"receipts":true,"#
+            + #""chats":[{"chatId":"chat","revision":0,"live":{"revision":2,"state":"working"}}]}],"refused":[],"more":false}"#
+        #expect(follower.receive(try frame(answer), now: start) == [.live([one: ["chat": .working]])])
     }
 
     @Test func expiringRenewsOnlyWhenOfferedAndOnlyWithAFreshToken() throws {

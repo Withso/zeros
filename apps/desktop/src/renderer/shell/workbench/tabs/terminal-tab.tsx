@@ -44,6 +44,7 @@ import {
   addWorkbenchTerminal,
   openWorkbenchTerminal,
   closeWorkbenchTerminal,
+  readyWorkbenchTerminal,
 } from "../open-terminal";
 import {
   clearFirstTerminalLanding,
@@ -373,7 +374,6 @@ export function TerminalPanel({
   const activeRaw = useTerminalStore(
     (state) => state.activeTerminalTabByFolder[folderKey] ?? null,
   );
-  const createSession = useTerminalStore((s) => s.createSession);
   const setActiveTerminalTab = useTerminalStore((s) => s.setActiveTerminalTab);
 
   const nativeReady = useNativeRuntime().ready;
@@ -521,11 +521,11 @@ export function TerminalPanel({
     if (!engineSynced) return; // don't duplicate another device's terminal
     seededFoldersRef.current.add(folderKey);
     if (plainTerminals.length === 0) {
-      createSession(folderKey, null, undefined, undefined, false);
+      readyWorkbenchTerminal(folderKey);
     }
     // plainTerminals.length intentionally not in deps — seed once per folder.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [surfaceActive, folderKey, nativeReady, engineSynced, createSession]);
+  }, [surfaceActive, folderKey, nativeReady, engineSynced]);
 
   const handleAddTerminal = useCallback(
     () => addWorkbenchTerminal(folderKey, "panel", scope),

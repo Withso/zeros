@@ -7,7 +7,7 @@ import { startRemoteWorkspaces, type RemoteWorkspacesRuntime } from "../../remot
 import { OfflineChats } from "../offline-chats";
 
 const toasts = vi.hoisted(() => vi.fn());
-vi.mock("../internal-features", () => ({ isInternalFeatureActive: () => true, useInternalFeatureActive: () => true }));
+vi.mock("../../remote-hosts/computers-gate", () => ({ computersActive: () => true, useComputersActive: () => true }));
 vi.mock("../../../shared/ui/primitives/elements", async load => {
   const real = await load<typeof import("../../../shared/ui/primitives/elements")>();
   return { ...real, toast: Object.assign(() => {}, real.toast, { error: toasts }) };

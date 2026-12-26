@@ -10,11 +10,17 @@ import {
 import { type OpenTerminalIntent } from "./terminal-tabs";
 import { useTerminalPanelLayoutStore } from "../terminal/terminal-panel-layout";
 
+/** Makes a plain shell ready without showing it. */
+export function readyWorkbenchTerminal(folder: string): void {
+  useTerminalStore.getState().createSession(folder, null, undefined, undefined, false);
+}
+
 export function openWorkbenchTerminal(
   folder: string,
   intent: OpenTerminalIntent,
   scope = workbenchScopeForFolder(folder),
 ): void {
+  useTerminalStore.getState().markOpened(intent.terminalId);
   const store = useWorkspaceStore.getState();
   store.dispatch({ type: "OPEN_WORKBENCH_TERMINAL", scope, ...intent });
   const tab = useWorkspaceStore
@@ -32,7 +38,9 @@ export function addWorkbenchTerminal(
   placement: "tab" | "panel" = "tab",
   scope = workbenchScopeForFolder(folder),
 ): void {
-  const session = useTerminalStore.getState().createSession(folder, null);
+  // The first one that a person opens is the one that is ready. A second would stand beside a "Terminal 1" that nobody opened.
+  const terminals = useTerminalStore.getState(), ready = terminals.sessions.find(({ folder: at, alive, unopened }) => at === folder && alive && unopened);
+  const session = ready ?? terminals.createSession(folder, null);
   openWorkbenchTerminal(
     folder,
     {

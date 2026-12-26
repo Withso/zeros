@@ -23,6 +23,7 @@ import {
   type DesignPreviewLevel,
   type DesignPreviewOwner,
 } from "../state/design-frame-previews";
+import type { DesignPreviewRecall } from "../state/design-thumbnail-batches";
 
 const local: DesignPreviewOwner = { scope: "local", workspaceId: "workspace-1", directoryId: "design_main" };
 const version = (n: number) => n.toString(16).padStart(24, "0");
@@ -51,7 +52,7 @@ function memoryStore(options: { readDelay?: () => Promise<void> } = {}) {
 function harness(options: {
   store?: DesignPreviewStore | null;
   canProduce?: (owner: DesignPreviewOwner) => boolean;
-  render?: (owner: DesignPreviewOwner, input: { file: string; sourceVersion: string; theme: string | null; maxDimension: number }) => Promise<DesignPreviewReply>;
+  render?: (owner: DesignPreviewOwner, input: { file: string; sourceVersion: string; theme: string | null; maxDimension: number }, recall?: DesignPreviewRecall) => Promise<DesignPreviewReply>;
   encode?: (png: Blob, level: DesignPreviewLevel) => Promise<Blob>;
   visible?: () => boolean;
   memoryBytes?: number;
@@ -62,6 +63,7 @@ function harness(options: {
   rendersFar?: (owner: DesignPreviewOwner) => boolean;
   renderGapMs?: (owner: DesignPreviewOwner) => number;
   concurrency?: (owner: DesignPreviewOwner, level?: DesignPreviewLevel) => number;
+  freesOnArrival?: (owner: DesignPreviewOwner, level: DesignPreviewLevel) => boolean;
   quietMs?: () => number;
   downscale?: (picture: Blob, width: number, height: number, level: DesignPreviewLevel) => Promise<Blob>;
 } = {}) {
@@ -74,9 +76,9 @@ function harness(options: {
   let urls = 0;
   const previews = new DesignFramePreviews({
     store: options.store === undefined ? memoryStore() : options.store,
-    render: async (owner, input) => {
+    render: async (owner, input, _signal, recall) => {
       renders.push({ owner, ...input });
-      if (options.render) return options.render(owner, input);
+      if (options.render) return options.render(owner, input, recall);
       const width = Math.min(input.maxDimension, 400);
       const data = options.pictureBytes ? Buffer.alloc(options.pictureBytes, 1).toString("base64") : PNG;
       return { sourceVersion: input.sourceVersion, theme: input.theme, mimeType: "image/png", width, height: Math.round(width * 0.75), data };
@@ -97,6 +99,7 @@ function harness(options: {
     ...(options.rendersFar ? { rendersFar: options.rendersFar } : {}),
     ...(options.renderGapMs ? { renderGapMs: options.renderGapMs } : {}),
     ...(options.concurrency ? { concurrency: options.concurrency } : {}),
+    ...(options.freesOnArrival ? { freesOnArrival: options.freesOnArrival } : {}),
     ...(options.quietMs ? { quietMs: options.quietMs } : {}),
     ...(options.downscale ? { downscale: options.downscale } : {}),
   });
@@ -489,21 +492,100 @@ it("renders up to its concurrency at once, never the same picture twice, and one
   }
 });
 
-it("renders up to 128 pictures at once for a batching engine and names their owner to the scheduler", async () => {
+it("renders up to 192 pictures at once for a batching engine and names their owner to the scheduler", async () => {
   const waiting: Array<() => void> = [];
   const h = harness({
-    concurrency: () => 200,
+    concurrency: () => 300,
     render: (_owner, input) => new Promise(resolve => waiting.push(() => resolve({ sourceVersion: input.sourceVersion, theme: input.theme,
       mimeType: "image/png", width: 128, height: 80, data: PNG }))),
   });
-  h.previews.setDemand(h.token, demand(local, Array.from({ length: 140 }, (_, index) => [`f${index}.html`, 1] as [string, number])));
+  h.previews.setDemand(h.token, demand(local, Array.from({ length: 210 }, (_, index) => [`f${index}.html`, 1] as [string, number])));
   await h.settle();
-  // Bounded at 128 (two engine batches) even when an owner asks for more.
-  expect(h.renders).toHaveLength(128);
-  expect(h.scheduled.slice(0, 128).every(capture => capture?.owner === local)).toBe(true);
+  // Bounded at 192 (two engine batches and the next) even when an owner asks for more.
+  expect(h.renders).toHaveLength(192);
+  expect(h.scheduled.slice(0, 192).every(capture => capture?.owner === local)).toBe(true);
   for (const finish of waiting.splice(0)) finish();
   await h.settle();
-  expect(h.renders).toHaveLength(140);
+  expect(h.renders).toHaveLength(210);
+});
+
+it("asks for a full batch when one arrives, before its pictures are encoded", async () => {
+  // Each encoded picture used to free one slot, so the next batch left with
+  // the first few and a 1,000-frame page took many small batches.
+  const waiting: Array<() => void> = [], encodes: Array<() => void> = [];
+  const h = harness({
+    concurrency: (_owner, level) => level === "detail" ? 2 : 64,
+    freesOnArrival: (_owner, level) => level !== "detail",
+    render: (_owner, input) => new Promise(resolve => waiting.push(() => resolve({ sourceVersion: input.sourceVersion, theme: input.theme,
+      mimeType: "image/png", width: 128, height: 80, data: PNG }))),
+    encode: (png) => new Promise(resolve => encodes.push(() => resolve(png))),
+  });
+  h.previews.setDemand(h.token, demand(local, [
+    ...Array.from({ length: 4 }, (_, index) => [`d${index}.html`, 1, "detail"] as [string, number, "detail"]),
+    ...Array.from({ length: 500 }, (_, index) => [`t${index}.html`, 1] as [string, number]),
+  ]));
+  await h.settle();
+  const arrive = async () => { for (const finish of waiting.splice(0)) finish(); await h.settle(); };
+  expect(h.renders).toHaveLength(64);
+  await arrive();
+  // 62 small ones arrived and 62 are asked for at once; the two large ones
+  // keep their slots until they are encoded.
+  expect(h.renders).toHaveLength(126);
+  expect(h.renders.filter(render => render.maxDimension === 1280)).toHaveLength(2);
+  // A slow encoder holds the engine back after 128 arrived pictures.
+  await arrive();
+  await arrive();
+  await arrive();
+  expect(h.renders).toHaveLength(64 + 128);
+  expect(encodes).toHaveLength(h.renders.length);
+  while (encodes.length || waiting.length) { for (const finish of encodes.splice(0)) finish(); await arrive(); }
+  expect(new Set(h.renders.map(render => render.file)).size).toBe(504);
+  expect(h.renders).toHaveLength(504);
+  expect(h.previews.usage().producing).toBe(0);
+});
+
+it("takes back pictures that wait when the camera shows frames without one, and makes them later", async () => {
+  const waiting = new Map<string, () => void>();
+  const h = harness({
+    concurrency: () => 4,
+    render: (_owner, input, recall) => new Promise((resolve, reject) => {
+      // Like a request that waits for its batch: "sent" ones can't be taken back.
+      if (!input.file.startsWith("sent")) recall!.signal.addEventListener("abort", () => { waiting.delete(input.file); reject(recall!.signal.reason); });
+      waiting.set(input.file, () => resolve({ sourceVersion: input.sourceVersion, theme: input.theme, mimeType: "image/png", width: 128, height: 80, data: PNG }));
+    }),
+  });
+  const files = ["sent0.html", "sent1.html", "a.html", "b.html", "c.html"];
+  h.previews.setDemand(h.token, demand(local, files.map(file => [file, 1] as [string, number])));
+  await h.settle();
+  expect([...waiting.keys()]).toEqual(["sent0.html", "sent1.html", "a.html", "b.html"]);
+  const far = (names: string[]) => names.map(file => [file, 1, "overview", false, false] as [string, number, "overview", boolean, boolean]);
+  // Everything near the screen is already in the making: nothing is taken back.
+  h.previews.setDemand(h.token, demand(local, [["a.html", 1], ...far(files.filter(file => file !== "a.html"))]));
+  await h.settle();
+  expect([...waiting.keys()]).toEqual(["sent0.html", "sent1.html", "a.html", "b.html"]);
+  h.previews.setDemand(h.token, demand(local, [["x.html", 1], ["a.html", 1], ...far(files.filter(file => file !== "a.html"))]));
+  await h.settle();
+  expect([...waiting.keys()]).toEqual(["sent0.html", "sent1.html", "a.html", "x.html"]);
+  while (waiting.size) { for (const [file, finish] of [...waiting]) { waiting.delete(file); finish(); } await h.settle(); }
+  // Taken back isn't failed: it needs no pause before the next try.
+  expect(h.renders.map(render => render.file)).toEqual(["sent0.html", "sent1.html", "a.html", "b.html", "x.html", "b.html", "c.html"]);
+  expect(h.previews.pictured(local, "dark", [...files, "x.html"].map(file => ({ file, sourceVersion: version(1) }))).size).toBe(6);
+  expect(h.previews.usage().producing).toBe(0);
+});
+
+it("tells the batch when a frame it took back is wanted again", async () => {
+  const recalls = new Map<string, DesignPreviewRecall>();
+  const h = harness({ concurrency: () => 3, render: (_owner, input, recall) => { recalls.set(input.file, recall!); return new Promise(() => {}); } });
+  const show = async (near: string[]) => {
+    const frame = (file: string) => near.includes(file) ? [file, 1] as [string, number] : [file, 1, "overview", false, false] as [string, number, "overview", boolean, boolean];
+    h.previews.setDemand(h.token, demand(local, ["a.html", "b.html", "c.html", "x.html", "y.html"].map(frame)));
+    await h.settle();
+    return ["a.html", "b.html"].map(file => ({ taken: recalls.get(file)!.signal.aborted, stands: recalls.get(file)!.stands() }));
+  };
+  h.previews.setDemand(h.token, demand(local, ["a.html", "b.html", "c.html"].map(file => [file, 1] as [string, number])));
+  await h.settle();
+  expect(await show(["b.html", "x.html"])).toEqual([{ taken: true, stands: true }, { taken: false, stands: false }]);
+  expect(await show(["a.html", "y.html"])).toEqual([{ taken: true, stands: false }, { taken: true, stands: true }]);
 });
 
 it("bounds large pictures by their own level limit while small ones fill the batch", async () => {

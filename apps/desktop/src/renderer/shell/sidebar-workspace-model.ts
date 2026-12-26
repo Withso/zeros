@@ -24,6 +24,8 @@
 // disappears from the navigation while the rest of the group is folded away.
 
 import type { Workspace } from "../platform/git";
+import type { MachineWorkspace } from "./sidebar-machine-workspace";
+import { workspaceCreatedAt } from "./sidebar-view-model";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import type { PendingWorkspaceCreate } from "../state/pending-workspaces";
 import type { Project } from "../state/projects-store";
@@ -76,6 +78,14 @@ export type SidebarWorkspaceItem =
       key: string;
       project: Project;
       pending: PendingWorkspaceCreate;
+    }
+  | {
+      /** A workspace on another of the person's computers. */
+      kind: "machine";
+      key: string;
+      /** The project here that stands for its repository, or its own name for one that none does. */
+      project: Project;
+      row: MachineWorkspace;
     };
 
 /** A second-level group under a group or repository (View › Group › Sub-group). */
@@ -133,7 +143,7 @@ export type SidebarWorkspaceEntry =
 /** The identity a row is selected by: the engine id, or the optimistic
  * create token until that create's real row replaces it. */
 export function sidebarItemSelectionKey(item: SidebarWorkspaceItem): string {
-  return item.kind === "workspace" ? item.workspace.id : item.pending.token;
+  return item.kind === "workspace" ? item.workspace.id : item.kind === "machine" ? item.row.key : item.pending.token;
 }
 
 function projectForPending(
@@ -171,9 +181,16 @@ function pendingItem(
   };
 }
 
+/** Without a project here its display identity stays in the row, never in the project registry. */
+function machineItem(project: Project | undefined, row: MachineWorkspace): SidebarWorkspaceItem {
+  return { kind: "machine", key: `machine:${row.key}`, row, project: project ?? { id: `machine-repository:${row.repository.key}`, name: row.repository.name,
+    repoRoot: row.key, repoSlug: row.key, originUrl: null, addedAt: 0 } };
+}
+
 function finiteTimestamp(value: number | null | undefined): number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
 }
+
 
 /** Project the live workspace union and in-flight creates into sidebar
  * entries. Inputs are never mutated; ordering is deterministic. */
@@ -234,6 +251,9 @@ export function buildSidebarWorkspaceEntries(args: {
   projects: readonly Project[];
   workspaces: readonly Workspace[];
   pending: readonly PendingWorkspaceCreate[];
+  /** Workspaces on the person's other computers, in the same order and groups as the rest. Under Repository, one that
+   *  no listed project stands for is left out: the caller shows it apart. */
+  machines?: readonly MachineWorkspace[];
   /** unified-workspaces: one group per GitHub repository, holding its local and cloud workspaces. */
   projectGroupOf?: (projectId: string) => readonly Project[] | undefined;
   /** Replaces the sort's order (name, direction, Needs you on top). */
@@ -259,7 +279,7 @@ export function buildSidebarWorkspaceEntries(args: {
     entries = entries.flatMap((entry): SidebarWorkspaceEntry[] => {
       const key = sidebarEntryGroupKey(entry);
       if (key === null || !hidden.has(key) || (entry.kind !== "repository" && entry.kind !== "group")) return [entry];
-      const kept = entry.items.filter(item => item.kind === "workspace" && item.workspace.id === args.keepWorkspaceId);
+      const kept = entry.items.filter(item => item.kind !== "pending" && sidebarItemSelectionKey(item) === args.keepWorkspaceId);
       return kept.length ? [{ ...entry, items: kept, subgroups: undefined, concealed: true }] : [];
     });
   }
@@ -321,13 +341,17 @@ function buildEntries(args: Parameters<typeof buildSidebarWorkspaceEntries>[0]):
     ? args.projects.filter(project => selectedIds.has(project.id))
     : args.projects;
   const visibleProjectIds = new Set(projects.map(project => project.id));
-  const orderWorkspaces = (rows: readonly Workspace[]) => [...rows].sort(args.compare ?? ((a, b) => {
+  const compare = args.compare ?? ((a: Workspace, b: Workspace) => {
     const timestamp = (workspace: Workspace) => sort === "created"
-      ? finiteTimestamp(workspace.createdAt)
+      ? workspaceCreatedAt(workspace)
       : Math.max(finiteTimestamp(workspace.createdAt), finiteTimestamp(workspace.lastActiveAt),
         finiteTimestamp(activity?.activeAtByWorkspaceId?.get(workspace.id)));
     return timestamp(b) - timestamp(a);
-  }));
+  });
+  const machines = args.machines ?? [];
+  const listedWorkspace = (item: SidebarWorkspaceItem) => item.kind === "machine" ? item.row.workspace : item.kind === "workspace" ? item.workspace : null;
+  /** Workspaces here, in Cloud and on the person's computers, in one order. */
+  const inOrder = (items: SidebarWorkspaceItem[]) => items.sort((a, b) => compare(listedWorkspace(a)!, listedWorkspace(b)!));
   const pendingByProject = new Map<string, PendingWorkspaceCreate[]>();
   const unregisteredCloudCreates: SidebarWorkspaceItem[] = [];
   for (const pending of args.pending) {
@@ -365,13 +389,14 @@ function buildEntries(args: Parameters<typeof buildSidebarWorkspaceEntries>[0]):
       })
       .sort((a, b) => finiteTimestamp(b.row.startedAt) - finiteTimestamp(a.row.startedAt))
       .map(({ project, row }) => pendingItem(project, row));
-    const workspaces: SidebarWorkspaceItem[] = [];
-    for (const workspace of orderWorkspaces(groups[0]?.workspaces ?? [])) {
+    const workspaces: SidebarWorkspaceItem[] = machines.map(row => machineItem(args.projects.find(project => project.id === row.projectId), row));
+    for (const workspace of groups[0]?.workspaces ?? []) {
       const project = findProjectForFolder(workspace.repoRoot, projects);
       // Cloud resolution uses the complete catalog. Recheck membership in this
       // projection so a filtered-out cloud repository cannot enter mixed rows.
       if (project && visibleProjectIds.has(project.id)) workspaces.push(workspaceItem(project, workspace));
     }
+    inOrder(workspaces);
     const mixed = [...unregisteredCloudCreates, ...pending]
       .sort((a, b) => (b.kind === "pending" ? finiteTimestamp(b.pending.startedAt) : 0) - (a.kind === "pending" ? finiteTimestamp(a.pending.startedAt) : 0))
       .concat(workspaces);
@@ -421,6 +446,7 @@ function buildEntries(args: Parameters<typeof buildSidebarWorkspaceEntries>[0]):
   // default local folder (members come default-first). That folder's header
   // key, and so its persisted collapse state, still applies.
   const painted = new Set<string>();
+  const machineItemsOf = (project: Project) => machines.filter(row => row.projectId === project.id).map(row => machineItem(project, row));
   const entries = projects.flatMap((project): SidebarWorkspaceEntry[] => {
     if (painted.has(project.id)) return [];
     const members = (projectGroupOf?.(project.id) ?? [project]).filter(member => visibleProjectIds.has(member.id));
@@ -434,8 +460,8 @@ function buildEntries(args: Parameters<typeof buildSidebarWorkspaceEntries>[0]):
         ...members.flatMap(member => (pendingByProject.get(member.id) ?? []).map(pending => ({ member, pending })))
           .sort((a, b) => finiteTimestamp(b.pending.startedAt) - finiteTimestamp(a.pending.startedAt))
           .map(({ member, pending }) => pendingItem(member, pending)),
-        ...orderWorkspaces(members.flatMap(member => workspacesByProject.get(member.id) ?? []))
-          .map(workspace => workspaceItem(memberOf.get(workspace.id)!, workspace)),
+        ...inOrder([...members.flatMap(member => workspacesByProject.get(member.id) ?? [])
+          .map(workspace => workspaceItem(memberOf.get(workspace.id)!, workspace)), ...members.flatMap(machineItemsOf)]),
       ];
       return [{ kind: "repository" as const, key: `project:${head.id}`, project: head, name: projectDisplayName(head, projectGroupOf), ...finish(items) }];
     }
@@ -443,9 +469,9 @@ function buildEntries(args: Parameters<typeof buildSidebarWorkspaceEntries>[0]):
       ...(pendingByProject.get(project.id) ?? []).map((pending) =>
         pendingItem(project, pending),
       ),
-      ...orderWorkspaces(workspacesByProject.get(project.id) ?? []).map((workspace) =>
+      ...inOrder([...(workspacesByProject.get(project.id) ?? []).map((workspace) =>
         workspaceItem(project, workspace),
-      ),
+      ), ...machineItemsOf(project)]),
     ];
     if (project.isGitRepository === false) {
       if (items.length === 0) {
@@ -491,7 +517,9 @@ export function sidebarNeighborAfterRemoval(
 ): SidebarWorkspaceItem | null {
   const items = sidebarWorkspaceItems(entries);
   const index = items.findIndex(item => item.kind === "workspace" && item.workspace.id === leaving.id);
-  const candidates = index < 0 ? items : [...items.slice(0, index).reverse(), ...items.slice(index + 1)];
+  // Archiving here never leads to another computer.
+  const candidates = (index < 0 ? items : [...items.slice(0, index).reverse(), ...items.slice(index + 1)])
+    .filter(item => item.kind !== "machine");
   for (const allowBusy of [false, true]) {
     const next = candidates.find(item => item.kind === "pending"
       ? !!item.pending.path && item.pending.path !== leaving.path
@@ -603,7 +631,7 @@ export function buildSidebarSharingSections(args: Parameters<typeof buildSidebar
     if (section) bySection[section].push(workspace);
   }
   return (["pinned", "mine", "following"] as const).flatMap(id => {
-    let entries = buildSidebarWorkspaceEntries({ ...base, workspaces: bySection[id], pending: id === "mine" ? base.pending : [] });
+    let entries = buildSidebarWorkspaceEntries({ ...base, workspaces: bySection[id], pending: id === "mine" ? base.pending : [], machines: id === "mine" ? base.machines : [] });
     if (id !== "mine") entries = entries.filter(entry => entry.kind !== "folder" && (entry.kind === "row" || entry.items.length > 0));
     if (id !== "mine" && entries.length === 0) return [];
     return [{ id, label: SECTION_LABELS[id], entries: entries.map(entry => ({ ...entry, key: `${id}:${entry.key}` })) }];

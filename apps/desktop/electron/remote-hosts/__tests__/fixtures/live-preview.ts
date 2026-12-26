@@ -8,7 +8,8 @@ import type { AddressInfo } from "node:net";
 import type { AuthedUser } from "../../../../../control-plane/src/auth";
 import { runMigrations } from "../../../../../control-plane/src/migrate";
 import { directorySigner } from "../../../../../control-plane/src/remote-hosts/directory-signer";
-import { createRemoteDirectoryRoute, createRemoteMachineRoutes } from "../../../../../control-plane/src/remote-hosts/machine-routes";
+import { ADDING_CHANNEL, RemoteMachineAdding } from "../../../../../control-plane/src/remote-hosts/adding";
+import { ADDING_PATHS, createRemoteDirectoryRoute, createRemoteMachineRoutes } from "../../../../../control-plane/src/remote-hosts/machine-routes";
 import { RemoteMachineSignals } from "../../../../../control-plane/src/remote-hosts/machine-signals";
 import { RemoteMachines } from "../../../../../control-plane/src/remote-hosts/machines";
 import type { RelayIssuer } from "../../../../../control-plane/src/remote-hosts/relay-issuer";
@@ -27,7 +28,7 @@ export async function livePreview(issuer: RelayIssuer, lease: string, database: 
   const pool = new Pool({ connectionString: database, max: 8 }), listening = new Pool({ connectionString: database, max: 2 });
   await pool.query("DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;");
   await runMigrations(pool);
-  const signals = new RemoteMachineSignals(listening);
+  const signals = new RemoteMachineSignals(listening, [ADDING_CHANNEL]);
   await signals.start();
   const organization = randomUUID();
   const people = Object.fromEntries((["a", "b", "c"] as const).map(name => [name, { id: randomUUID(), subject: "user_" + randomUUID(), email: `${name}@example.invalid` }])) as
@@ -40,15 +41,15 @@ export async function livePreview(issuer: RelayIssuer, lease: string, database: 
       [people[name].id, `tester-${name}`, name === "a" ? "101" : "102", `Tester ${name.toUpperCase()}`]);
   }
   const machines = new RemoteMachines(pool, directorySigner([{ sequence: 1, secret: randomBytes(32) }]), signals);
-  const app = new Hono();
-  app.route("/", createRemoteDirectoryRoute(machines));
+  const adding = new RemoteMachineAdding(pool, signals), app = new Hono();
+  app.route("/", createRemoteDirectoryRoute(machines, undefined, adding));
   app.use("*", async (c, next) => {
     const who = tokens.get(c.req.header("authorization")?.slice(7) ?? "");
     if (!who) return c.json({ error: { code: "unauthorized" } }, 401);
     (c as { set(name: string, value: unknown): void }).set("user", { id: people[who].id } as AuthedUser);
     await next();
   });
-  app.route("/", createRemoteMachineRoutes(machines));
+  app.route("/", createRemoteMachineRoutes(machines, undefined, adding));
 
   const signIns = deviceSignIn<Name>(who => people[who]), { tokens } = signIns;
   const owner = issuer.owner(people.a.id), asked: { path: string; body: string }[] = [];
@@ -64,11 +65,11 @@ export async function livePreview(issuer: RelayIssuer, lease: string, database: 
     // A preview without GitHub has no such route.
     if (route === "/v1/remote-hosts/github-access") return github ? json(200, github.access(body)) : json(404);
     if (route === "/v1/remote-hosts/pull-request" && github && tokens.has(bearer ?? "")) return json(200, github.look(body));
-    if (route.startsWith("/v1/remote-hosts/machines") || route === "/v1/remote-hosts/directory")
+    if (route.startsWith("/v1/remote-hosts/machines") || [...Object.values(ADDING_PATHS), "/v1/remote-hosts/directory"].includes(route))
       return app.request(route, { method, signal, headers: { "content-type": "application/json", ...(bearer && { authorization: "Bearer " + bearer }) }, ...(body && { body }) });
     const who = tokens.get(bearer ?? "");
     if (!who) return json(401, { error: { code: "unauthorized" } });
-    if (route === "/v1/me") return json(200, { user: { id: people[who].id, staffRole: STAFF_ROLE } });
+    if (route === "/v1/me") return json(200, { user: { id: people[who].id, staffRole: STAFF_ROLE }, capabilities: { createOrganization: false, remoteMachines: true } });
     if (route === "/v1/auth/sessions/end-current") { tokens.delete(bearer!); ended++; return json(204); }
     if (who !== "a") return json(403, { error: { code: "forbidden" } });
     const input = JSON.parse(body || "{}") as { roomId: string; roomKey: string; slot: string; issuedAt: number };

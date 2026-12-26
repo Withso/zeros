@@ -1,18 +1,18 @@
-// Remote workspaces entitlement: the `/v1/me` staff role, held in Electron
-// main's memory for one account, session and control-plane API at a time.
+// Who may use other computers, as `/v1/me` says it, held in Electron main's
+// memory for one account, session and control-plane API at a time.
 
 import { describe, expect, it } from "vitest";
 import { RemoteHostsEntitlements } from "../entitlement";
 
 const A = { account: "account-a", session: "session-1" };
 
-function entitlements(role: string | null, answeredFor = A.account) {
-  const state = { lookups: 0, api: "https://control-plane.test", fail: false };
+function entitlements(may: boolean, answeredFor = A.account) {
+  const state = { may, lookups: 0, api: "https://control-plane.test", fail: false };
   const store = new RemoteHostsEntitlements({
     lookup: async () => {
       state.lookups += 1;
       if (state.fail) throw new Error("unavailable");
-      return { accountId: answeredFor, staffRole: role };
+      return { accountId: answeredFor, remoteMachines: state.may };
     },
     api: () => state.api,
   });
@@ -20,17 +20,32 @@ function entitlements(role: string | null, answeredFor = A.account) {
 }
 
 describe("remote hosts entitlement", () => {
-  it("entitles the developer and platform_owner roles only, and nothing before the read", async () => {
-    for (const [role, entitled] of [["developer", true], ["platform_owner", true], ["support_admin", false], [null, false]] as const) {
-      const { store } = entitlements(role);
-      expect(store.entitled(A)).toBe(false);
+  it("follows Zeros' answer, and entitles nobody before it", async () => {
+    for (const may of [true, false]) {
+      const { store } = entitlements(may);
+      expect([store.entitled(A), store.decided(A)]).toEqual([false, false]);
       await store.ensure(A);
-      expect(store.entitled(A), String(role)).toBe(entitled);
+      expect([store.entitled(A), store.decided(A)]).toEqual([may, true]);
     }
   });
 
+  it("keeps the answer for the session, and after a no asks again only for whoever turns them on", async () => {
+    const { state, store } = entitlements(false);
+    await store.ensure(A);
+    state.may = true;
+    await store.ensure(A);
+    expect([store.entitled(A), state.lookups]).toEqual([false, 1]);
+    state.fail = true;
+    await store.ensure(A, true);
+    expect([store.entitled(A), store.decided(A)]).toEqual([false, true]);
+    state.fail = false;
+    await store.ensure(A, true);
+    await store.ensure(A, true);
+    expect([store.entitled(A), state.lookups]).toEqual([true, 3]);
+  });
+
   it("is bound to the account, the session and the API it was read from", async () => {
-    const { state, store } = entitlements("developer");
+    const { state, store } = entitlements(true);
     await store.ensure(A);
     expect(store.entitled(A)).toBe(true);
     expect(store.entitled({ ...A, session: "session-2" })).toBe(false);
@@ -42,12 +57,12 @@ describe("remote hosts entitlement", () => {
   });
 
   it("drops a read that an invalidation overtook, or that answered for another account, and fails closed on error", async () => {
-    const { state, store } = entitlements("developer");
+    const { state, store } = entitlements(true);
     const pending = store.ensure(A);
     store.invalidate();
     await pending;
     expect(store.entitled(A)).toBe(false);
-    const other = entitlements("developer", "account-b");
+    const other = entitlements(true, "account-b");
     await other.store.ensure(A);
     expect(other.store.entitled(A)).toBe(false);
     state.fail = true;

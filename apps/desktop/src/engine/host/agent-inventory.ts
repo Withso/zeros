@@ -50,7 +50,7 @@ const CLI_NAMES: Record<Provider, string> = {
 };
 const MANAGED = { opencode: { id: "opencode", runtime: openCodeRuntime }, antigravity: { id: "antigravity", runtime: antigravityRuntime } };
 
-/** How long a list is answered from cache, and how often a refresh may check again. */
+/** How long a list is answered from cache, and how often a refresh may check again. One that couldn't check an agent counts no longer than that. */
 export const AGENT_INVENTORY_TTL_MS = 5 * 60_000;
 export const AGENT_INVENTORY_REFRESH_MS = 30_000;
 const PROBE_TIMEOUT_MS = 8_000;
@@ -210,10 +210,13 @@ export class HostAgentInventory {
   /** Providers whose runtime is pinned, trusted, supported and allowed, signed in or not. */
   private signable = new Set<Provider>();
   private cached: RemoteAgentsList | null = null;
+  /** Told after {@link invalidate}. What this finds out by itself isn't told: whoever hears it looks again. */
+  changed?: () => void;
   /** Set after a sign-in: the next list checks again. */
   private stale = false;
   /** The PATH the last check searched, which a sign-in runs with. */
   private searched = "";
+  get searchedPath(): string { return this.searched; }
   private checkedHomes?: Record<string, string>;
   private policy: HostAgentPolicy = {};
   private checkedPolicy?: string;
@@ -247,10 +250,11 @@ export class HostAgentInventory {
       if (this.inflight === run) break;
     }
     const age = this.cached ? this.now() - this.cached.checkedAt : Infinity;
-    if (this.cached && !this.stale && age >= 0 && age < (params.refresh ? AGENT_INVENTORY_REFRESH_MS : AGENT_INVENTORY_TTL_MS)) return this.cached;
+    const again = params.refresh || this.cached?.agents.some(row => row.allowed && row.unavailable.includes("unverified"));
+    if (this.cached && !this.stale && age >= 0 && age < (again ? AGENT_INVENTORY_REFRESH_MS : AGENT_INVENTORY_TTL_MS)) return this.cached;
     this.stale = false;
     const run = this.detect().catch(error => {
-      this.invalidate();
+      this.forget();
       throw error;
     }).finally(() => { if (this.inflight === run) this.inflight = null; });
     this.inflight = run;
@@ -262,6 +266,14 @@ export class HostAgentInventory {
     this.checkCurrent();
     const row = this.cached?.agents.find(agent => agent.provider === provider);
     return row && row.unavailable.length === 0 ? this.runtimes.get(provider) : undefined;
+  }
+
+  /** The agent when no session of it can start now, for as long as the last check counts. */
+  lacking(provider: Provider): RemoteAgentRow | undefined {
+    this.checkCurrent();
+    const { cached } = this;
+    if (!cached || this.now() - cached.checkedAt >= AGENT_INVENTORY_TTL_MS || this.runtime(provider)) return undefined;
+    return cached.agents.find(agent => agent.provider === provider);
   }
 
   /**
@@ -284,8 +296,13 @@ export class HostAgentInventory {
     return this.policy.allowed?.[provider] ?? true;
   }
 
-  /** A login or a rule changed: the next list checks every provider again. */
+  /** A login, a rule or a program changed: the next list checks every provider again. */
   invalidate(): void {
+    this.forget();
+    this.changed?.();
+  }
+
+  private forget(): void {
     this.stale = true;
     this.cached = null;
     this.checkedHomes = undefined;
@@ -308,7 +325,7 @@ export class HostAgentInventory {
     if (!this.checkedHomes) return;
     try { if (this.checkedPolicy === this.options.policyVersion?.() && isDeepStrictEqual(this.checkedHomes, this.homes())) return; }
     catch { /* The login location can no longer be verified. */ }
-    this.invalidate();
+    this.forget();
   }
 
   private async searchPath() {
@@ -452,11 +469,10 @@ export class HostAgentInventory {
 
     const unavailable: RemoteAgentRow["unavailable"] = [];
     if (settings === null) unavailable.push("unverified");
-    else if (platformRefused && provider === "cursor") unavailable.push("unsupported-platform");
+    else if (platformRefused) unavailable.push("unsupported-platform");
     else if (!runtime) unavailable.push(found.untrusted && provider !== "cursor" ? "untrusted-location" : "not-installed");
     else if (changed) unavailable.push("changed");
     else if (refused) unavailable.push(refused);
-    else if (platformRefused) unavailable.push("unsupported-platform");
     else if (!supported(version)) unavailable.push("unsupported-version");
     else if (signIn === "signed-out" || signIn === "not-configured") unavailable.push("signed-out");
     else if (signIn !== "signed-in" && signIn !== "configured") unavailable.push("unverified");
@@ -562,3 +578,6 @@ export function hostAgentInventory(privateRoots: () => readonly string[] = () =>
   const policy = async () => ({ allowed: Object.fromEntries((await readForbiddenAgents(home)).map(provider => [provider, false])) });
   return new HostAgentInventory({ home, packaged, privateRoots, policy, policyVersion: () => hostAgentRulesVersion(home), log: line => console.error(line) });
 }
+
+/** Whether any agent has a sign-in on this computer. */
+export const agentSignedIn = async (home: string): Promise<boolean> => (await new HostAgentInventory({ home }).list()).agents.some(({ signIn }) => signIn === "signed-in" || signIn === "configured");

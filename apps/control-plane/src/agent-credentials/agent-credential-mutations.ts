@@ -87,7 +87,8 @@ async function organization(tx: Tx, userId: string, organizationId: string) {
     FOR SHARE OF member,organization`, [organizationId, userId])).rowCount !== 1) denied();
 }
 /** Freeze only verified nonsecret source identities. The public request never
- * selects an engine/funder, and org Remove never expands to global revoke. */
+ * selects an engine/funder, and org Remove never expands to global revoke: the
+ * database deletes a login that no organization is linked to any more (0366). */
 async function removalSource(tx: Tx, userId: string, target: CloudAgentCredentialRemovalTarget): Promise<RemovalSource> {
   if ("organizationId" in target) await organization(tx, userId, target.organizationId);
   let credentialId: string;

@@ -1,11 +1,15 @@
+import { withoutOwnGitLogin } from "../../../git-login";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { Options } from "@anthropic-ai/claude-agent-sdk";
+import type { HookCallback, Options } from "@anthropic-ai/claude-agent-sdk";
 import type { RequestPermissionRequest } from "@zeros/protocol/agent-events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ClaudeHostSandboxStatus } from "../host-sandbox";
+import { CLAUDE_HOST_TURN_RULE, type ClaudeHostSandboxStatus } from "../host-sandbox";
 import { claudeFlagSettingsProblems, claudeSdkOptionProblems } from "../../../../../../../../scripts/__tests__/claude-sdk-option-shapes";
+
+/** Out of the checkout, or on by itself once the turn is over. */
+const CLOSED = ["EnterWorktree", "ExitWorktree", "Workflow", "Monitor", "ScheduleWakeup", "CronCreate", "CronDelete", "CronList"];
 
 /** A local path as Claude Code's permission rules name it. */
 const rulePath = (file: string) => process.platform === "win32"
@@ -53,12 +57,12 @@ afterEach(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 
-async function session(host: boolean) {
+async function session(host: boolean | "open", env: Record<string, string> = {}, ownRules?: (id: string) => boolean) {
   const asked: RequestPermissionRequest[] = [];
   const stderr: string[] = [];
   const adapter = new ClaudeSdkAdapter({
     projectRoot: root, mcpServers: [],
-    ...(host ? { personAnswersPermissions: true, hostSandboxDenied: () => [profile] } : {}),
+    ...(host ? { personAnswersPermissions: true, onHost: true, ...(host !== "open" && { hostSandboxDenied: () => [profile] }), hostOwnRules: ownRules } : {}),
     emit: {
       onSessionUpdate: () => {}, onAgentExit: () => {}, onQuestionRequest: () => {},
       onAgentStderr: (_agent: string, line: string) => stderr.push(line),
@@ -66,7 +70,7 @@ async function session(host: boolean) {
     },
   } as never);
   adapters.push(adapter);
-  const { session } = await adapter.newSession({ cwd: checkout, env: { ZEROS_PERMISSION_MODE: "default" }, cliBinary: process.execPath });
+  const { session } = await adapter.newSession({ cwd: checkout, env: { ZEROS_PERMISSION_MODE: host === "open" ? "bypass" : "default", ...env }, cliBinary: process.execPath });
   const internals = adapter as unknown as Internals;
   const state = internals.sessions.get(session.sessionId);
   return { asked, stderr, state, options: () => internals.buildOptions(state), canUseTool: internals.canUseTool(state, false) };
@@ -90,11 +94,23 @@ describe("Claude on a remote host", () => {
     expect(built.settings).not.toHaveProperty("pluginConfigs");
     expect((built.settings as { permissions: { deny: string[] } }).permissions.deny).toContain(`Read(${rulePath(path.join(profile, "unlock-key"))})`);
     expect((built.systemPrompt as { append?: string }).append).toContain("AGENTS-TEXT");
+    expect((built.systemPrompt as { append?: string }).append).toContain(CLAUDE_HOST_TURN_RULE);
     expect(built.hooks?.PreToolUse?.map(hook => hook.matcher)).toEqual([CHECKOUT, READS, WRITES, "^(Bash|PowerShell)$"]);
-    expect(built.disallowedTools).toEqual(["EnterWorktree", "ExitWorktree"]);
+    expect(built.disallowedTools).toEqual(CLOSED);
     expect(checks.count).toBe(1);
     expect(claudeSdkOptionProblems(built)).toEqual([]);
     expect(claudeFlagSettingsProblems(built.settings as Record<string, unknown>)).toEqual([]);
+  });
+
+  it("runs as in Local for a person who chose Bypass, but stays in its checkout and keeps the Git login it was given", async () => {
+    const built = (await session("open", withoutOwnGitLogin())).options(), local = (await session(false)).options();
+    expect([built.settingSources, built.sandbox, built.canUseTool, built.allowDangerouslySkipPermissions]).toEqual([local.settingSources, undefined, undefined, true]);
+    expect((built.settings as { permissions: { deny: string[] } }).permissions.deny).toEqual([]);
+    expect(built.disallowedTools).toEqual(CLOSED);
+    expect(built.hooks?.PreToolUse?.map(hook => hook.matcher)).toEqual([CHECKOUT, "^AskUserQuestion$"]);
+    expect((built.settings as { env?: object }).env).toEqual(withoutOwnGitLogin());
+    // Also there nothing starts it again. In Local it does, and is told nothing of this.
+    expect([built, local].map(options => (options.systemPrompt as { append?: string }).append?.includes(CLAUDE_HOST_TURN_RULE) ?? false)).toEqual([true, false]);
   });
 
   it("asks before a command outside the sandbox even where an allow rule matches, and only once", async () => {
@@ -121,10 +137,59 @@ describe("Claude on a remote host", () => {
     const built = options();
     expect(built.sandbox).toBeUndefined();
     expect(built.hooks?.PreToolUse?.map(hook => hook.matcher)).toEqual([CHECKOUT, READS, WRITES, undefined]);
-    expect(built.disallowedTools).toEqual(["EnterWorktree", "ExitWorktree"]);
+    expect(built.disallowedTools).toEqual(CLOSED);
     expect((built.settings as { permissions: { deny: string[] } }).permissions.deny).toContain(`Edit(${rulePath(path.join(profile, "unlock-key"))})`);
     expect(built.settingSources).toEqual(["user"]);
     expect(stderr).toContain("[claude-sdk] Claude's sandbox is unavailable on this host: bubblewrap can't start a sandbox here");
+  });
+
+  it("asks about everything without the sandbox, but in the modes of a person who chose not to be asked", async () => {
+    status = { available: false, reason: "no sandbox" };
+    const { options, state } = await session(true), hook = options().hooks!.PreToolUse!.find(({ matcher }) => matcher === undefined)!.hooks[0]!;
+    const call = (mode: string, tool: string, input: object) => {
+      (state as { permissionMode: string }).permissionMode = mode;
+      return hook({ hook_event_name: "PreToolUse", tool_name: tool, tool_input: input, tool_use_id: "t", session_id: "s", transcript_path: "/t", cwd: checkout } as never, "t", { signal: new AbortController().signal });
+    };
+    for (const [tool, input] of [["Edit", { file_path: path.join(checkout, "a") }], ["Bash", { command: "date" }]] as const) {
+      for (const mode of ["default", "plan"]) expect(await call(mode, tool, input), mode).toMatchObject({ hookSpecificOutput: { permissionDecision: "ask" } });
+      for (const mode of ["accept-edits", "auto"]) expect(await call(mode, tool, input), mode).toEqual({});
+    }
+  });
+
+  it("leaves a plan in Claude's own folder to Claude's rule while it plans, and in no other mode", async () => {
+    status = { available: false, reason: "no sandbox" };
+    const config = path.join(root, "claude-config"), { options, state } = await session(true, { CLAUDE_CONFIG_DIR: config }), hook = options().hooks!.PreToolUse!.find(({ matcher }) => matcher === undefined)!.hooks[0]!;
+    const write = (mode: string, file_path: string) => {
+      (state as { permissionMode: string }).permissionMode = mode;
+      return hook({ hook_event_name: "PreToolUse", tool_name: "Write", tool_input: { file_path, content: "# Plan" }, tool_use_id: "t", session_id: "s", transcript_path: "/t", cwd: checkout } as never, "t", { signal: new AbortController().signal });
+    };
+    expect(await write("plan", path.join(config, "plans", "a.md"))).toEqual({});
+    for (const [mode, file] of [["default", path.join(config, "plans", "a.md")], ["plan", path.join(config, "a.md")], ["plan", path.join(checkout, "plans", "a.md")]] as const)
+      expect(await write(mode, file), `${mode} ${file}`).toMatchObject({ hookSpecificOutput: { permissionDecision: "ask" } });
+  });
+
+  it("lets Claude's own rules decide without the sandbox while the host says so for this session", async () => {
+    status = { available: false, reason: "no sandbox" };
+    const mine = new Set<string>();
+    const { options, state } = await session(true, {}, id => mine.has(id)), hook = options().hooks!.PreToolUse!.find(({ matcher }) => matcher === undefined)!.hooks[0]!;
+    const call = () => hook({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "date" }, tool_use_id: "t", session_id: "s", transcript_path: "/t", cwd: checkout } as never, "t", { signal: new AbortController().signal });
+    expect(await call()).toMatchObject({ hookSpecificOutput: { permissionDecision: "ask" } });
+    mine.add((state as { zerosSessionId: string }).zerosSessionId);
+    expect(await call()).toEqual({});
+  });
+
+  it("names what \"for this project\" would save to the host alone, and saves nothing itself", async () => {
+    const rules = [{ toolName: "Bash", ruleContent: "npm test:*" }], suggestions = [{ type: "addRules", rules, behavior: "allow", destination: "session" }];
+    const ask = async (host: boolean, tool: string, input: object, more: object = {}) => {
+      const { canUseTool, asked } = await session(host);
+      void canUseTool(tool, input as Record<string, unknown>, { signal: new AbortController().signal, toolUseID: "u", ...more } as never);
+      await vi.waitFor(() => expect(asked).toHaveLength(1));
+      return asked[0]!.host;
+    };
+    expect(await ask(true, "Bash", { command: "npm test" }, { suggestions })).toEqual({ rules });
+    expect((await ask(true, "Write", { file_path: "a", content: "" }))?.rules?.map(rule => rule.toolName)).toEqual(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
+    expect(await ask(true, "Bash", { command: "npm test" })).toBeUndefined();
+    expect(await ask(false, "Bash", { command: "npm test" }, { suggestions })).toBeUndefined();
   });
 
   // A hook runs before Claude's rules, so an allow rule for the chat or the account can't let a write through.
@@ -191,7 +256,9 @@ describe("Claude on a remote host", () => {
     expect(built.env).not.toHaveProperty("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD");
     expect((built.settings as { permissions: { deny: string[] } }).permissions.deny).toEqual([]);
     expect((built.systemPrompt as { append?: string }).append ?? "").not.toContain("AGENTS-TEXT");
-    expect(built.hooks?.PreToolUse).toBeUndefined();
+    // Only the one for a person who chooses Bypass during a turn, and it says nothing before that.
+    const [{ hooks: [bypass] }] = built.hooks!.PreToolUse as [{ hooks: [HookCallback] }];
+    expect([built.hooks!.PreToolUse!.length, await bypass({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "touch a" } } as never, "t1", { signal: new AbortController().signal })]).toEqual([1, {}]);
     expect(built).not.toHaveProperty("disallowedTools");
     expect(checks.count).toBe(0);
   });

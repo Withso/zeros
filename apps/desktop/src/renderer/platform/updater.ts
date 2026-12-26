@@ -20,8 +20,9 @@ export type UpdaterStatus = RevisionedStatus &
         downloaded: number;
         total?: number;
       }
-    /** `installing`: main is installing after Restart; the toast stays in its restarting state. */
-    | { kind: "ready"; version: string; installing?: true }
+    /** `installing`: main is installing after Restart; the toast stays in its restarting state.
+     * `onlyByHand`: macOS wanted an administrator and none was there, so nothing restarts by itself any more. */
+    | { kind: "ready"; version: string; installing?: true; onlyByHand?: true }
     | { kind: "error"; message: string }
   );
 
@@ -75,7 +76,7 @@ function parseUpdaterState(payload: unknown): UpdaterStatus | null {
       };
     case "ready":
       return typeof raw.version === "string"
-        ? { kind: "ready", revision, version: raw.version, ...(raw.installing === true ? { installing: true } : {}) }
+        ? { kind: "ready", revision, version: raw.version, ...(raw.installing === true ? { installing: true } : {}), ...(raw.onlyByHand === true ? { onlyByHand: true } : {}) }
         : null;
     case "error":
       return typeof raw.message === "string"

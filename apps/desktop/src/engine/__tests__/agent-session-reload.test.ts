@@ -42,6 +42,7 @@ interface ActivePromptRecord {
 interface TestEngineInternals {
   persistSessionUpdate(sessionId: string, notification: SessionNotification): void;
   pendingQuestionRequests: Map<string, { agentId: string; request: QuestionRequest }>;
+  replayPendingAgentInteractions(sessionId: string, client: TransportClient): void;
   hasPendingAgentInteraction(sessionId: string): boolean;
   clearPendingAgentInteractions(sessionId: string, includeAsync?: boolean): void;
   sessionMessages: Map<string, AgentMessage[]>;
@@ -55,6 +56,7 @@ interface TestEngineInternals {
   router: MessageRouter;
   agents: {
     cancel(agentId: string, sessionId: string): Promise<void>;
+    confirmGoOn(caller: { agentId: string; executionId: string }, title: string, signal: AbortSignal): Promise<boolean>;
     setMode(agentId: string, sessionId: string, modeId: string): Promise<void>;
     events: {
       onBoundaryStatusChanged(agentId: string, executionId: string, status: ExecutionBoundaryStatus): void;
@@ -183,6 +185,28 @@ describe("agent session continuity across a local renderer reload", () => {
     expect(state.pendingQuestionRequests.has("ask")).toBe(true);
     state.clearPendingAgentInteractions("session-1");
     expect(state.pendingQuestionRequests.has("ask")).toBe(false);
+  });
+  it("keeps the question whether agents may go on beyond the turn it came up in, and takes the person's answer then", async () => {
+    const engine = new ZerosEngine({ root: process.cwd(), port: 29_897 });
+    const state = internals(engine), { client, messages } = testClient();
+    state.router.register(client);
+    state.sessionAgent.set("session-1", "codex");
+    vi.spyOn(state.agents, "prompt").mockImplementation(async () => {
+      void state.agents.confirmGoOn({ agentId: "codex", executionId: "session-1" }, "Continue?", new AbortController().signal).then(yes => { answer = yes; });
+      return { stopReason: "end_turn" };
+    });
+    let answer: boolean | undefined;
+    await state.handleMessage({ type: "AGENT_PROMPT", id: "limit", source: "browser", timestamp: 1, agentId: "codex", sessionId: "session-1", prompt: [{ type: "text", text: "hi" }] } as EngineMessage, client);
+    expect(messages.some(message => message.type === "AGENT_PROMPT_COMPLETE")).toBe(true);
+    const [permissionId, pending] = [...state.pendingPermissionRequests][0]!;
+    expect([pending.request.ownAnswers, state.hasPendingAgentInteraction("session-1"), answer]).toEqual([true, true, undefined]);
+    // A window that comes anew hears it again.
+    const again = testClient("again");
+    state.replayPendingAgentInteractions("session-1", again.client);
+    expect(again.messages).toEqual([expect.objectContaining({ type: "AGENT_PERMISSION_REQUEST", permissionId })]);
+    await state.handleMessage({ type: "AGENT_PERMISSION_RESPONSE", id: "yes", source: "browser", timestamp: 1, permissionId, response: { outcome: { outcome: "selected", optionId: "allow_once" } } } as EngineMessage, client);
+    await vi.waitFor(() => expect(answer).toBe(true));
+    expect(state.pendingPermissionRequests.size).toBe(0);
   });
   it("passes the original desktop's lifetime to the provider preamble", async () => {
     const engine = new ZerosEngine({ root: process.cwd(), port: 29_899, independent: true });
@@ -497,6 +521,27 @@ describe("agent session continuity across a local renderer reload", () => {
       ]),
     );
     expect(state.conversationBindTokens.has("chat-1")).toBe(false);
+  });
+
+  it("tells a window that opens which chats work, so that it can attach to those nobody opens", async () => {
+    const engine = new ZerosEngine({ root: process.cwd(), port: 29_896 }), state = internals(engine);
+    const prompt = (sessionId: string, overrides: Partial<ActivePromptRecord & { terminalPublished: boolean; cancelledByUser: boolean }> = {}) =>
+      state.activePromptContexts.set(sessionId, activePrompt({ sessionId, chatId: `chat of ${sessionId}`, turnId: `turn of ${sessionId}`, ...overrides }));
+    prompt("works");
+    prompt("over", { terminalPublished: true });
+    prompt("stopped", { cancelledByUser: true });
+    prompt("no-chat", { chatId: null });
+    prompt("silent", { lastActivityAt: 0 });
+    prompt("asks", { lastActivityAt: 0 });
+    state.pendingPermissionRequests.set("p", { agentId: "codex", request: { sessionId: "asks" } as RequestPermissionRequest });
+    const connect = async (kind: "local" | "cloud") => {
+      const { client, messages } = testClient(kind, kind);
+      await (engine as unknown as { handleConnect(client: TransportClient): Promise<void> }).handleConnect(client);
+      return messages.map(message => message.type === "AGENT_SESSION_UPDATE" ? [message.chatId, message.executionId, message.notification.update] : message.type);
+    };
+    expect(await connect("local")).toEqual(["ENGINE_READY", ...["works", "asks"].map(id =>
+      [`chat of ${id}`, id, { sessionUpdate: "turn_state", turnId: `turn of ${id}`, state: "running", startedAt: 1_234 }])]);
+    expect(await connect("cloud")).toEqual(["ENGINE_READY"]);
   });
 
   it("prefers the chat's live execution over a stale explicit reload route", async () => {

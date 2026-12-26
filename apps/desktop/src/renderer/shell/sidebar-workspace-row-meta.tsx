@@ -11,6 +11,7 @@ import type { Workspace } from "../platform/git";
 import { shellOpenUrl } from "../platform/app";
 import { Tooltip } from "../shared/ui/primitives/tooltip";
 import { PrBadgeMenu } from "./pr/pr-badge-menu";
+import { AWAITING_WORDS } from "../features/agent/awaiting-words";
 import { formatCompactAge } from "../features/agent/format-age";
 import { useVisibleClockValue } from "../state/use-visible-clock";
 import { cn } from "../shared/ui/cn";
@@ -22,6 +23,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "../shared/ui/primitives/dropdown-menu";
+import { PAUSED_BY_ZEROS } from "../features/remote-hosts/remote-chat-words";
 import { cloudMarkState } from "./sidebar-cloud-mark";
 import {
   prMarkGroups,
@@ -154,9 +156,7 @@ export function sidebarRowStatus(args: {
   if (cloudError && args.cloudStatus !== "setup_failed") return { label: "Cloud error", tone: "failed" };
   if (args.setupFailed) return { label: "Setup failed", tone: "failed" };
   if (cloudError) return { label: "Cloud error", tone: "failed" };
-  if (args.awaiting === "input") return { label: "Needs input", tone: "attention" };
-  if (args.awaiting === "approval") return { label: "Needs approval", tone: "attention" };
-  if (args.awaiting === "plan") return { label: "Plan ready", tone: "attention" };
+  if (args.awaiting) return { label: AWAITING_WORDS[args.awaiting], tone: "attention" };
   if (args.runFailed) return { label: "Run failed", tone: "failed" };
   // Callers pass `working` already following the cloud lifecycle (cloudWorkspaceAsleep, cloudSendInFlight).
   if (args.working) return { label: args.compacting ? "Compacting" : "Working", tone: "working" };
@@ -295,7 +295,12 @@ function useWidth<T extends HTMLElement>() {
   return [ref, width] as const;
 }
 
-export function SidebarPlacementIcon({ cloud, cloudStatus }: { cloud: boolean; cloudStatus: string | null }) {
+/** Why another computer's row says no time. Null while it is connected. */
+export const machineAway = (machine?: { connected: boolean; paused?: true }) =>
+  !machine || machine.connected ? null : machine.paused ? PAUSED_BY_ZEROS : "Offline";
+
+export function SidebarPlacementIcon({ cloud, cloudStatus, machine }: { cloud: boolean; cloudStatus: string | null; machine?: boolean }) {
+  if (machine) return <Server strokeWidth={1.5} className="size-3 shrink-0" aria-label="Another computer" role="img" />;
   if (!cloud) return <Laptop strokeWidth={1.5} className="size-3 shrink-0" aria-label="This Mac" role="img" />;
   const state = cloudMarkState(cloudStatus);
   if (state === "starting") return <ZerosSpinner size={12} label="Cloud workspace, starting" />;
@@ -321,7 +326,7 @@ export function SidebarWorkspaceRowMeta({
   active = true,
 }: {
   workspace: Pick<Workspace, "id">;
-  machine?: { name: string; connected: boolean };
+  machine?: { name: string; connected: boolean; paused?: true };
   pulls: readonly SidebarPullRequest[];
   status: SidebarRowStatus | null;
   cloud: boolean;
@@ -333,9 +338,9 @@ export function SidebarWorkspaceRowMeta({
 }) {
   const [ref, width] = useWidth<HTMLSpanElement>();
   const groups = prMarkGroups(pulls);
-  const offline = machine?.connected === false;
+  const offline = machineAway(machine);
   const age = useSidebarRowAge(updatedAt ?? 0, active && !offline && updatedAt !== null);
-  const time = offline ? "Offline" : updatedAt === null ? "" : age;
+  const time = offline ?? (updatedAt === null ? "" : age);
   const statusPx = status ? status.label.length * STATUS_CHAR_PX + 8 : time.length * STATUS_CHAR_PX + 8;
   const available = Math.max(0, width - 20 - statusPx);
   const layout = width === 0 ? "separate" : prMarkLayout(groups, available);

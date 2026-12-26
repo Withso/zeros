@@ -59,7 +59,10 @@ import {
 } from "../workbench/tabs/changes-tab";
 import { notifyWorkspacesChanged } from "../../state/use-projects";
 import { useArchiveWorkspace } from "../../state/archive-actions";
-import { useGitRefreshKey } from "../use-git-refresh-key";
+import { triggerGitRefresh, useGitRefreshKey } from "../use-git-refresh-key";
+import { GithubDeclined } from "../../platform/bridge/remote-unavailable";
+import { changeErrorDescription, showPendingChange } from "./pending-remote-change";
+import { remoteActions, type RemoteCheckout } from "./remote-checkout";
 import { useShowReviewTab } from "./use-open-review-tab";
 import { openPrOnGithub, PrBadgeMenu } from "./pr-badge-menu";
 import { isMacPlatform } from "../../platform/external-links";
@@ -133,6 +136,8 @@ interface PrStatusIslandProps {
   active: boolean;
   /** Direct host-only lifecycle actions are absent in browser/relay sessions. */
   localDesktop: boolean;
+  /** The workspace is on another computer. */
+  computer?: RemoteCheckout;
   /** The row above Changes, or Review Overview's Git status card. Both read,
    *  claim and gate the same way; only what they draw differs. */
   presentation?: "row" | "git-status";
@@ -185,9 +190,12 @@ export function ViewPrChip({ prNumber, url, className, onShow }: {
   prNumber: number | null;
   url: string | null;
   className: string;
-  onShow: () => void;
+  /** Without it there is no Review here, and a click opens GitHub. */
+  onShow?: () => void;
 }) {
-  const label = url
+  const label = !onShow
+    ? `Open pull request #${prNumber} on GitHub`
+    : url
     ? `Show pull request #${prNumber} · ${isMacPlatform() ? "⌘" : "Ctrl"}-click to open on GitHub`
     : `Show pull request #${prNumber}`;
   return (
@@ -197,8 +205,8 @@ export function ViewPrChip({ prNumber, url, className, onShow }: {
           type="button"
           data-pr-view-chip=""
           onClick={(event) => {
-            if (url && (isMacPlatform() ? event.metaKey : event.ctrlKey)) openPrOnGithub(url);
-            else onShow();
+            if (url && (!onShow || (isMacPlatform() ? event.metaKey : event.ctrlKey))) openPrOnGithub(url);
+            else onShow?.();
           }}
           onAuxClick={(event) => {
             if (event.button !== 1 || !url) return;
@@ -351,11 +359,13 @@ export function PrStatusIsland({
   active,
   localDesktop,
   presentation = "row",
+  computer,
 }: PrStatusIslandProps) {
-  const local = !!workspace.path && !isCloudWorkspace(workspace.path) && !isCloudWorkspace(workspace.id) && !parseCloudScopedId(workspace.id);
+  const local = !!workspace.path && !computer && !isCloudWorkspace(workspace.path) && !isCloudWorkspace(workspace.id) && !parseCloudScopedId(workspace.id);
   const cloudDocument = useCloudGithubPrDocument(workspace.id);
   const scope = useCloudGithubPrScope(workspace.id);
-  const nativeReads = local || cloudDocument?.status === "ready" || cloudDocument?.status === "busy";
+  const nativeReads = computer ? computer.connected : local || cloudDocument?.status === "ready" || cloudDocument?.status === "busy";
+  const elsewhere = !!computer, agentsPush = !computer || computer.agentsPush;
   const foreground = useDocumentActive(active, true);
   const observing = foreground;
   const prNumber = workspace.prNumber;
@@ -363,7 +373,7 @@ export function PrStatusIsland({
   // The repo's configured push/PR remote — action prompts must name the same
   // remote the engine's own git ops use.
   const remote = useGitRemote(workspace.repoRoot);
-  const conflictInstructions = useRepositoryPrompts(workspace, foreground).resolve_merge_conflicts;
+  const conflictInstructions = useRepositoryPrompts(workspace, foreground && !computer).resolve_merge_conflicts;
   const waitForAllChecks = useWaitForAllChecks();
   const autoMergeSetting = autoMergeWhenReady.use();
   const [, setAutoMergeRefusals] = useState(0);
@@ -373,7 +383,7 @@ export function PrStatusIsland({
   // Show-checks action (which lands directly on its Checks sub-tab).
   const showPr = useShowReviewTab();
 
-  const dataKey = `${workspace.id}#${prNumber ?? "none"}${local ? "" : `@${scope}`}`;
+  const dataKey = `${workspace.id}#${prNumber ?? "none"}${local ? "" : `@${computer ? computer.account : scope}`}`;
   // Live state carries its key so a prNumber change can never render another
   // PR's stale batch; until this key's fetch lands we fall back to the module
   // cache (instant on remount) and only then to the loading row.
@@ -520,15 +530,17 @@ export function PrStatusIsland({
       ...(status.status === "fulfilled" ? { status: status.value } : {}),
       ...(counts.status === "fulfilled" ? { counts: counts.value } : {}),
     }));
-    void (local ? readGithub() : cloudPrReads.read(dataKey, readGithub, refsVersion)).then(([p, c]) => {
+    void (local || elsewhere ? readGithub() : cloudPrReads.read(dataKey, readGithub, refsVersion)).then(([p, c]) => {
       if (cancelled || cloudGithubPrScope(workspace.id) !== scope || cloudPrRefVersion(workspace.id) !== refsVersion) return;
+      const complete = p.status === "fulfilled" && c.status === "fulfilled";
       settle({
-        ...(p.status === "fulfilled" ? { pr: p.value } : {}),
+        // For another computer the row goes on with what its files say, so half of GitHub's answer must not read as "Ready to merge".
+        ...(p.status === "fulfilled" && (complete || !elsewhere) ? { pr: p.value } : {}),
         ...(c.status === "fulfilled" ? { checks: c.value } : {}),
-        githubLoaded: p.status === "fulfilled" && c.status === "fulfilled",
+        githubLoaded: complete || elsewhere,
       });
       if (
-        p.status === "fulfilled" &&
+        p.status === "fulfilled" && !elsewhere &&
         (local || !reconciledCloudPrReads.has(p)) &&
         shouldReconcileWorkspacePrState(workspace.prState, p.value.state)
       ) {
@@ -551,6 +563,7 @@ export function PrStatusIsland({
     observing,
     active,
     local,
+    elsewhere,
     workspace.id,
     workspace.path,
     workspace.prState,
@@ -623,7 +636,7 @@ export function PrStatusIsland({
 
   const openGithubSettings = useOpenGithubSettings();
   const actionErrorToast = useCallback((title: string, err: unknown) => {
-    toast.error(title, { description: gitErrorDescription(err), ...githubSettingsToastAction(err, openGithubSettings) });
+    toast.error(title, { description: changeErrorDescription(err), ...githubSettingsToastAction(err, openGithubSettings) });
   }, [openGithubSettings]);
 
   /** Direct engine actions: push, pull, ready, merge, and continue. They emit no
@@ -651,7 +664,7 @@ export function PrStatusIsland({
             // rather than failing.
             const res = await gitPull({
               workspaceId: workspace.id,
-              autoStash: true,
+              ...(!elsewhere && { autoStash: true }),
             });
             // A conflicted pull RESOLVES (with the conflict list) rather
             // than throwing — treating it as success would paint "up to date"
@@ -773,6 +786,7 @@ export function PrStatusIsland({
           }
         }
       } catch (err) {
+        if (err instanceof GithubDeclined || showPendingChange(err, workspace.id, action.behavior === "pull" ? "Pull" : "Push")) return;
         if (action.behavior === "push" && isGitErrorShape(err) && err.code === "FIRST_PUSH_PROBE_UNAVAILABLE") {
           const canRetry = () => pushRetryKey !== null && activePushRetryKey.current === pushRetryKey &&
             cloudGithubPrScope(workspace.id) === scope;
@@ -812,11 +826,13 @@ export function PrStatusIsland({
         else actionErrorToast(title, err);
       } finally {
         finishAction(owner);
+        if (elsewhere) triggerGitRefresh(workspace.id);
       }
     },
     [
       claimAction,
       finishAction,
+      elsewhere,
       data?.pr,
       stabilityKey,
       localDesktop,
@@ -852,7 +868,8 @@ export function PrStatusIsland({
         case "show-checks":
           // The action names its complete destination; publish tab + sub-tab
           // together so no intermediate Review/previous-subtab frame exists.
-          showPr("checks");
+          if (!elsewhere) showPr("checks");
+          else if (workspace.prUrl) openPrOnGithub(`${workspace.prUrl}/checks`);
           return;
         case "prompt": {
           const owner = claimAction(action.kind, action.behavior);
@@ -861,6 +878,7 @@ export function PrStatusIsland({
           const brief = buildActionPrompt(action.kind, {
             baseBranch: workspace.baseBranch,
             remote,
+            commitOnly: !agentsPush,
             publish: pushed?.pushBranch && pushed.pushRemote
               ? { remote: pushed.pushRemote, branch: pushed.pushBranch } : null,
             fork: pushed?.forkSource ?? null,
@@ -895,8 +913,11 @@ export function PrStatusIsland({
       claimAction,
       finishAction,
       workspace.baseBranch,
+      workspace.prUrl,
+      elsewhere,
       remote,
       conflictInstructions,
+      agentsPush,
       data?.status,
       sendToChat,
       runDirect,
@@ -939,17 +960,18 @@ export function PrStatusIsland({
   // the generation's last definitive state, so a resume never flaps the row
   // (pr-status-stability.ts). Before the first settled batch, render the durable
   // last-known state while the fetch runs.
-  const island = derived
+  const state = derived
     ? stabilizePrIslandState(stabilityKey, derived)
     : getPrIslandLastState(dataKey);
+  const island = state && computer ? { ...state, actions: remoteActions(state.actions, computer, { read: !!pr, conflicts: !!inputs?.status.conflicts }) } : state;
 
   // Persist each freshly DERIVED render (never the fallback echoing itself,
   // never an unmasked "checking") so the next relaunch resumes from it. The
   // JSON dep collapses referentially-new-but-identical derivations into one
   // localStorage write.
   const persistJson =
-    derived && island && island.kind !== "checking"
-      ? JSON.stringify({ stabilityKey, state: island })
+    derived && state && state.kind !== "checking"
+      ? JSON.stringify({ stabilityKey, state })
       : null;
   useEffect(() => {
     if (!persistJson) return;
@@ -1081,13 +1103,14 @@ export function PrStatusIsland({
         // The tab row's separator frames the tinted flush row above; its own
         // one-pixel hairline frames it against the Changes surface below.
         "flex h-10 shrink-0 items-center gap-2.5 border-b pr-1.5 pl-3",
+        "@container/pr-row",
         CARD_TONE[tone],
       )}
       aria-busy={!island || undefined}
     >
       {/* View PR ↗ — focuses the Review tab (the in-app review surface); the
           tab's own header keeps the "Open on GitHub" external link. */}
-      <ViewPrChip prNumber={prNumber} url={prWebUrl} className={CHIP_TONE[tone]} onShow={() => showPr()} />
+      <ViewPrChip prNumber={prNumber} url={prWebUrl} className={CHIP_TONE[tone]} onShow={elsewhere ? undefined : () => showPr()} />
       {island ? (
         <span
           className={cn(
@@ -1140,7 +1163,8 @@ export function PrStatusIsland({
                 ) : (
                   Icon && <Icon className="size-3.5" />
                 )}
-                <span>{action.label}</span>
+                {/* Beside Continue, a narrow panel has room for its icon only. */}
+                <span className={cn(action.kind === "archive" && island!.actions.length > 1 && "@max-[352px]/pr-row:sr-only")}>{action.label}</span>
               </button>
             </span>
           </Tooltip>

@@ -1,5 +1,6 @@
 import type { RemoteDirectory } from "@zeros/protocol/remote-directory";
 import { z } from "zod";
+import type { GitAuthor } from "./git-author";
 import type { HostAccessDirectory } from "./workspace-access";
 
 type Git = NonNullable<RemoteDirectory["members"][number]["git"]>;
@@ -17,6 +18,16 @@ export function hostGitActor(access: HostAccessDirectory | undefined, controller
   if (!member || !("git" in member)) return null;
   const parsed = git.safeParse(member.git);
   return parsed.success ? { accountId: member.accountId, ...parsed.data } : null;
+}
+
+/**
+ * On a person's own computer, the name and email Zeros knows them by, for a checkout where Git has none.
+ * Not a `HostGitActor`: an agent there keeps the account's own Git login.
+ */
+export function listedGitAuthor(access: HostAccessDirectory | undefined, controllerId: string, repositoryId: string): GitAuthor | undefined {
+  if (access?.machine?.kind !== "personal") return undefined;
+  const parsed = git.safeParse(access.member(controllerId, repositoryId)?.git);
+  return parsed.success ? { name: parsed.data.name, email: parsed.data.email } : undefined;
 }
 
 export function sameGitActor(left: HostGitActor | null | undefined, right: HostGitActor | null | undefined): boolean {

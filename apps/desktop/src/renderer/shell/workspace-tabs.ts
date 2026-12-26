@@ -162,10 +162,13 @@ export function workspaceTabDescription(args: {
   hasDraft?: boolean;
   /** An agent finished in one of its chats while that chat was off screen. */
   unread?: boolean;
+  /** The other computer it is on. */
+  machine?: string;
 }): string {
   const { additions, deletions } = args.changeLines;
   const lines = (count: number) => `${count} line${count === 1 ? "" : "s"}`;
   const parts = [`Open workspace ${args.label}`];
+  if (args.machine) parts.push(args.machine);
   if (args.unread) parts.push("unread");
   if (args.hasDraft) parts.push("unsent draft");
   if (args.runActionRunning) parts.push("run action running");
@@ -187,7 +190,7 @@ export function workspaceLabel(workspace: Workspace): string {
   const title = workspace.title?.trim();
   if (title) return title;
   // As its row in the sidebar.
-  if (workspace.placement === "remote" && workspace.branch) return workspace.branch;
+  if (workspace.placement === "remote") return workspace.branch || "Workspace";
   return workspace.parentWorkspaceId
     ? branchDisplayName(workspace.branch)
     : UNTITLED_WORKSPACE_TITLE;

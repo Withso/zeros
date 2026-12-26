@@ -18,6 +18,8 @@ export default defineConfig({
     // with duplicate_object. Keep schema-mutating files serial; CI splits the
     // files across separate Postgres services with `--shard` instead.
     fileParallelism: false,
+    // `expect.poll` gives up after one second by itself. A busy runner needs longer; a test ends after five.
+    expect: { poll: { timeout: 4_000 } },
     // Pins each migration-suite part to its own `--shard`; see src/migrations-part.ts.
     sequence: { sequencer: ControlPlaneSequencer },
   },

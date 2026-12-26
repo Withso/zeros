@@ -1,10 +1,10 @@
 "use client"
 
 import * as React from "react"
-import { CheckIcon, ChevronDownIcon, ChevronUpIcon } from "lucide-react"
 import { Select as SelectPrimitive } from "radix-ui"
 
 import { cn } from "@/renderer/shared/ui/cn"
+import { ControlIcon } from "@/renderer/shared/ui/control-icons"
 import { ANCHORED_OVERLAY_MOTION } from "@/renderer/shared/ui/anchored-overlay-motion"
 import {
   MENU_ITEM_RADIUS,
@@ -148,7 +148,7 @@ const SelectTrigger = React.forwardRef<
     >
       {children}
       <SelectPrimitive.Icon asChild>
-        <ChevronDownIcon data-slot="select-chevron" className={SELECT_CHEVRON} />
+        <ControlIcon name="chevron-down" data-slot="select-chevron" className={SELECT_CHEVRON} />
       </SelectPrimitive.Icon>
     </SelectPrimitive.Trigger>
   )
@@ -267,7 +267,7 @@ function SelectItem({
         className="absolute right-2 flex size-3.5 items-center justify-center"
       >
         <SelectPrimitive.ItemIndicator>
-          <CheckIcon className="size-3.5" />
+          <ControlIcon name="check" className="size-3.5" />
         </SelectPrimitive.ItemIndicator>
       </span>
       <SelectPrimitive.ItemText>{children}</SelectPrimitive.ItemText>
@@ -301,7 +301,7 @@ function SelectScrollUpButton({
       )}
       {...props}
     >
-      <ChevronUpIcon className="size-4" />
+      <ControlIcon name="chevron-up" className="size-4" />
     </SelectPrimitive.ScrollUpButton>
   )
 }
@@ -319,7 +319,7 @@ function SelectScrollDownButton({
       )}
       {...props}
     >
-      <ChevronDownIcon className="size-4" />
+      <ControlIcon name="chevron-down" className="size-4" />
     </SelectPrimitive.ScrollDownButton>
   )
 }

@@ -19,10 +19,24 @@ kotlin {
     }
 }
 
+// Android 12 has only parts of the Java library newer than 8, and lint doesn't look for that in plain Kotlin.
+tasks.compileJava {
+    sourceCompatibility = "1.8"
+    targetCompatibility = "1.8"
+}
+tasks.compileKotlin {
+    compilerOptions {
+        jvmTarget = JvmTarget.JVM_1_8
+        freeCompilerArgs.add("-Xjdk-release=8")
+    }
+}
+
 dependencies {
+    api(libs.coroutines.core)
     api(libs.serialization.json)
 
     testImplementation(platform(libs.junit.bom))
+    testImplementation(libs.coroutines.test)
     testImplementation(libs.kotlin.test.junit5)
     testRuntimeOnly(libs.junit.platform.launcher)
 }

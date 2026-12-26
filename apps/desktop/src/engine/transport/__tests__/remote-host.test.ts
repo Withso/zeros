@@ -1066,7 +1066,7 @@ describe("remote host transport: prompts and the clock", () => {
     const { entries } = window.result as { entries: Array<{ kind: string }> };
     expect(entries).toEqual([
       expect.objectContaining({ kind: "user" }),
-      expect.objectContaining({ kind: "update", update: expect.objectContaining({ sessionUpdate: "tool_call", status: "failed", title: "Nobody answered in time, so the agent stopped" }) }),
+      expect.objectContaining({ kind: "update", update: expect.objectContaining({ sessionUpdate: "tool_call", status: "completed", title: "Nobody answered in time, so the agent stopped" }) }),
       expect.objectContaining({ kind: "done", stopReason: "cancelled" }),
     ]);
     expect(h.port.answers).toEqual([]);
@@ -1088,7 +1088,7 @@ describe("remote host transport: prompts and the clock", () => {
   });
 });
 
-describe("remote host transport: socket directory", () => {
+describe.skipIf(process.platform === "win32")("remote host transport: socket directory", () => {
   it("listens in an owner-only directory with an owner-only socket and removes it on stop", async () => {
     const h = await host();
     const dir = path.dirname(h.socketPath);

@@ -8,7 +8,7 @@
 // ============================================
 
 import React, { useEffect, useRef, useState } from "react";
-import { ArrowUpRight, Copy, FileImage, Image as ImageIcon, Plus, Sparkles } from "lucide-react";
+import { ArrowUpRight, Copy, FileImage, Image as ImageIcon, Plus, Sparkles } from "./design-icons";
 
 import { Button, Tile, toast } from "../../shared/ui/primitives";
 import { EmptyState } from "../../shared/ui/layout/empty-state";

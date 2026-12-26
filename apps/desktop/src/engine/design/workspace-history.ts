@@ -1,6 +1,6 @@
 import { DESIGN_HISTORY_ENTRY_LIMIT } from "@zeros/protocol/design-runtime";
 import type { DesignLocalHistoryCheckpoint } from "@zeros/design-web";
-import type { DesignCatalogChange } from "./page-history";
+import { renameDesignCatalogChange, type DesignCatalogChange } from "./page-history";
 import {
   type DesignFrameChange,
   type DesignFrameGeometry,
@@ -52,6 +52,21 @@ export interface WorkspaceDesignHistoryState {
   undo: WorkspaceDesignHistoryEntry[];
   redo: WorkspaceDesignHistoryEntry[];
   bytes: number;
+}
+
+/** A Design folder that got another name. `generation` is the page layout its held steps were recorded in. */
+export interface DesignDirectoryRename {
+  from: string;
+  to: string;
+  generation: string | null;
+}
+
+/** The steps restore the same files, which are now found under the folder's new name. */
+export function renameWorkspaceDesignHistory(state: WorkspaceDesignHistoryState, { from, to }: DesignDirectoryRename): void {
+  const renamed = (entry: WorkspaceDesignHistoryEntry): WorkspaceDesignHistoryEntry =>
+    entry.kind === "catalog" ? { ...entry, change: renameDesignCatalogChange(entry.change, from, to) } : entry;
+  state.undo = state.undo.map(renamed);
+  state.redo = state.redo.map(renamed);
 }
 
 export const MAX_DESIGN_HISTORY_WORKSPACES = 16;

@@ -17,6 +17,7 @@
 // Emits a canonical QuestionResponse; the engine adapter reshapes it per provider.
 // ──────────────────────────────────────────────────────────
 
+import { createCardArming } from "./card-arming";
 import { DOCK_CARD_CLS } from "./composer-shell";
 import { QuestionMarkdown } from "./question-markdown";
 import {
@@ -89,12 +90,6 @@ function isMulti(q: QuestionSpec): boolean {
  *  — a clock ticking the whole time would read as pressure; the final
  *  5 minutes is the "answer now or the agent proceeds without you" window. */
 const SKIP_COUNTDOWN_WINDOW_MS = 5 * 60_000;
-
-/** Ignore card shortcuts for a beat after mount — long enough to absorb a
- *  keystroke already in flight when the card lands above the composer, short
- *  enough to be imperceptible to a user reading the question. Matches
- *  PermissionCard. */
-const KEYBOARD_ARM_MS = 250;
 
 function formatCountdown(ms: number): string {
   const totalSec = Math.max(0, Math.ceil(ms / 1000));
@@ -245,7 +240,7 @@ function McpFormCard({ request, onRespond }: QuestionCardProps) {
   );
   const rootRef = useRef<HTMLDivElement | null>(null);
   const respondedRef = useRef(false);
-  const armedAtRef = useRef(0);
+  const [arming] = useState(createCardArming);
   const imeRef = useRef<ReturnType<typeof createImeEnterGuard> | null>(null);
   const ime = imeRef.current ??= createImeEnterGuard();
   const answers = questions.map((question) => mcpFieldAnswer(question, values[question.id] ?? { selected: [], text: "" }));
@@ -276,9 +271,7 @@ function McpFormCard({ request, onRespond }: QuestionCardProps) {
     });
   };
 
-  useEffect(() => {
-    armedAtRef.current = performance.now() + KEYBOARD_ARM_MS;
-  }, []);
+  useEffect(() => arming.arm(), [arming]);
   // Enter in a field sends (Shift+Enter is a new line, and the Enter that
   // confirms an IME composition is the IME's); Escape cancels. Keys aimed
   // outside the card (the composer, another pane, an open menu) are theirs.
@@ -286,11 +279,11 @@ function McpFormCard({ request, onRespond }: QuestionCardProps) {
   actionsRef.current = { send, dismiss };
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.repeat || performance.now() < armedAtRef.current || respondedRef.current) return;
-      if (hasShortcutPriorityClaim() || !isInFocusedPane(rootRef.current)) return;
+      if (respondedRef.current || hasShortcutPriorityClaim() || !isInFocusedPane(rootRef.current)) return;
       const active = document.activeElement;
       const inCard = !!active && !!rootRef.current?.contains(active);
       if (!inCard && active instanceof HTMLElement && active !== document.body && active !== document.documentElement) return;
+      if (arming.tooEarly(event) || event.repeat) return;
       // The guard sees composing keys too, so it knows the Enter a browser
       // replays after the composition ends.
       if (inCard ? ime.shouldIgnoreKeyDown(event) : event.isComposing) return;
@@ -304,7 +297,7 @@ function McpFormCard({ request, onRespond }: QuestionCardProps) {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [ime]);
+  }, [arming, ime]);
 
   return (
     <div ref={rootRef} className="flex w-full min-w-0 flex-col gap-1.5">
@@ -578,15 +571,12 @@ function StructuredQuestionCard({ request, onRespond: respond, disabledReason }:
     if (previous.index !== index || previous.active || !qs.otherActive) return;
     optionsRef.current?.querySelector("[data-question-other]")?.scrollIntoView({ block: "nearest" });
   }, [qs.otherActive, index]);
-  const armedAtRef = useRef(0);
-  useEffect(() => {
-    armedAtRef.current = performance.now() + KEYBOARD_ARM_MS;
-  }, []);
+  const [arming] = useState(createCardArming);
+  useEffect(() => arming.arm(), [arming]);
   const stateRef = useRef({ q, multi, questionsLen: questions.length });
   stateRef.current = { q, multi, questionsLen: questions.length };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.repeat || performance.now() < armedAtRef.current) return;
       // An overlay that owns the keyboard (the composer's agent-model menu —
       // digits typed into its search must not toggle options here) takes
       // precedence while open — capture order alone would let this
@@ -606,7 +596,7 @@ function StructuredQuestionCard({ request, onRespond: respond, disabledReason }:
         el !== document.body &&
         el !== document.documentElement &&
         !rootRef.current?.contains(el);
-      if (aimedElsewhere) return;
+      if (aimedElsewhere || arming.tooEarly(e) || e.repeat) return;
       if (ime.shouldIgnoreKeyDown(e)) return;
       if (e.key === "Escape") {
         e.preventDefault();
@@ -652,7 +642,7 @@ function StructuredQuestionCard({ request, onRespond: respond, disabledReason }:
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [chooseOther, dismiss, ime, submit, toggleOption, request.blocking]);
+  }, [arming, chooseOther, dismiss, ime, submit, toggleOption, request.blocking]);
 
   return (
     <div ref={rootRef} className="flex w-full min-w-0 flex-col gap-1.5">
@@ -930,7 +920,7 @@ function OneClickApprovalCard({
 }: QuestionCardProps & { question: QuestionSpec }) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const respondedRef = useRef(false);
-  const armedAtRef = useRef(0);
+  const [arming] = useState(createCardArming);
   const [responded, setResponded] = useState(false);
   const skipRemainingMs = useSkipCountdown(request.expiresAt);
   const showCountdown = skipRemainingMs !== null && skipRemainingMs > 0;
@@ -974,14 +964,10 @@ function OneClickApprovalCard({
     [settle],
   );
 
-  useEffect(() => {
-    armedAtRef.current = performance.now() + KEYBOARD_ARM_MS;
-  }, []);
+  useEffect(() => arming.arm(), [arming]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (
-        event.repeat ||
-        performance.now() < armedAtRef.current ||
         respondedRef.current ||
         hasShortcutPriorityClaim() ||
         !isInFocusedPane(rootRef.current)
@@ -997,6 +983,7 @@ function OneClickApprovalCard({
       ) {
         return;
       }
+      if (arming.tooEarly(event) || event.repeat) return;
       if (event.key === "Escape") {
         event.preventDefault();
         dismiss();
@@ -1011,7 +998,7 @@ function OneClickApprovalCard({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [allowAlways, allowOnce, allowSession, answer, dismiss]);
+  }, [allowAlways, allowOnce, allowSession, answer, arming, dismiss]);
 
   const persistentButtons = [allowSession, allowAlways].filter(
     (option): option is NonNullable<typeof option> => Boolean(option),

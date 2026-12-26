@@ -44,6 +44,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
   Tooltip,
+  TruncateStart,
 } from "@/renderer/shared/ui/primitives";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { openTurnChanges, warmTurnChanges } from "@/renderer/shell/workbench/open-turn-changes";
@@ -85,6 +86,7 @@ import { Badge } from "@/renderer/shared/ui/primitives";
 import { turnCheckpointsAvailable } from "./chat-feature-availability";
 import { trackCloudChatMutation } from "./cloud-chat-mutation";
 import { cloudWorkspaceKey, isCloudWorkspace, parseCloudScopedId } from "@/renderer/platform/bridge/cloud-workspace-key";
+import { parseRemoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { agentFamily } from "./model-catalog";
 import { turnProducedWork } from "./retry-agent-turn";
 import type { TurnSummary } from "@zeros/protocol/turns";
@@ -269,6 +271,12 @@ export function canForkTurn(live: boolean, outputText: string): boolean {
   return !live && outputText.trim().length > 0;
 }
 
+/** A path's last three folders; "…/" stands for the ones before them. */
+function lastFolders(path: string): string {
+  const folders = path.split("/").slice(0, -1);
+  return (folders.length > 3 ? ["…", ...folders.slice(-3)] : folders).join("/");
+}
+
 function baseName(p: string): string {
   const i = p.lastIndexOf("/");
   return i >= 0 ? p.slice(i + 1) : p;
@@ -367,6 +375,7 @@ export const TurnFileRow = memo(function TurnFileRow({
     if (previewable && previewEnabled) prefetchWorkspaceFileDiff(diffQuery);
   }, [diffQuery, previewable, previewEnabled]);
 
+  const folder = lastFolders(file.path);
   const row = (
     <Button
       type="button"
@@ -376,10 +385,14 @@ export const TurnFileRow = memo(function TurnFileRow({
       variant="ghost"
       aria-label={`${file.path}, +${file.additions} −${file.deletions}`}
       data-turn-file={file.path}
-      className="text-fg2 hover:bg-bg1-hover hover:text-fg1 flex h-7 w-full min-w-0 justify-start gap-2 rounded-sm px-2 py-1 text-left font-normal"
+      className="group/turn-file text-fg2 hover:bg-bg1-hover hover:text-fg1 flex h-7 w-full min-w-0 justify-start gap-2 rounded-sm px-2 py-1 text-left font-normal"
     >
       <FileTypeIcon name={file.path} size={13} className="shrink-0" />
-      <span className="min-w-0 flex-1 truncate">{baseName(file.path)}</span>
+      {/* The name, then its folder, which gives way first and keeps its deepest part. */}
+      <span className="flex min-w-0 flex-1 gap-2">
+        <span className="max-w-full shrink-0 truncate">{baseName(file.path)}</span>
+        {folder && <TruncateStart className="text-fg3 group-hover/turn-file:text-fg2">{folder}</TruncateStart>}
+      </span>
       {/* Both halves render whenever the file changed at all — "+5 −0",
           not a lone "+5" — mirroring the edit rows' badge exactly. */}
       {previewable && (
@@ -461,6 +474,8 @@ interface TurnFooterProps {
   recordedSummary?: TurnSummary;
   /** Archived/missing workspaces expose saved metadata and copy only. */
   readOnly?: boolean;
+  /** In a chat that is read-only here: this person may take this turn back on the computer it runs on, which keeps no picture of the files. */
+  rewinds?: boolean;
   surfaceActive?: boolean;
   chatId: string;
   /** Opening user-message id = the turn id. */
@@ -516,6 +531,7 @@ interface TurnFooterProps {
 export const TurnFooter = memo(function TurnFooter({
   provisional = false,
   readOnly = false,
+  rewinds = false,
   surfaceActive = true,
   chatId,
   turnId,
@@ -559,6 +575,7 @@ export const TurnFooter = memo(function TurnFooter({
   // Resetting rewinds the chat only, unless files are asked for each time.
   const [resetFiles, setResetFiles] = useState(false);
   const [resetFileCount, setResetFileCount] = useState(0);
+  const resettable = !readOnly || rewinds;
   const forkSelectedRef = useRef(false);
   const changesId = useId();
   const changesKey = JSON.stringify([chatId, folder, turnId, threadTailKey]);
@@ -586,13 +603,13 @@ export const TurnFooter = memo(function TurnFooter({
     () => readTurnRow(chatId, turnId),
     { maxAgeMs: TURN_ROW_MAX_AGE_MS, enabled: !live && surfaceActive && checkpoints && !provisional },
   );
-  // Sleeping cloud history already contains this summary. Never mount a turn
+  // Sleeping cloud history already contains this summary, and so does a chat on another computer. Never mount a turn
   // read that would connect to or wake its worker just to paint the footer.
   const turn = useMemo(() => {
-    const cloudOwner = parseCloudScopedId(chatId);
-    return cloudOwner && recordedSummary ? {
-      ...recordedSummary, chatId, turnId,
-      folder: cloudWorkspaceKey(cloudOwner), workspaceId: cloudWorkspaceKey(cloudOwner),
+    const cloudOwner = parseCloudScopedId(chatId), remote = parseRemoteScopedId(chatId);
+    const owner = cloudOwner ? cloudWorkspaceKey(cloudOwner) : remote && remoteWorkspaceKey(remote);
+    return owner && recordedSummary ? {
+      ...recordedSummary, chatId, turnId, folder: owner, workspaceId: owner,
       preSnapshot: null, postSnapshot: null,
     } : turnRead.data ? { ...turnRead.data, folder: folder ?? turnRead.data.folder } : null;
   }, [chatId, turnId, recordedSummary, turnRead.data, folder]);
@@ -687,7 +704,7 @@ export const TurnFooter = memo(function TurnFooter({
   // never silent.
   const runReset = useCallback(async () => {
     setConfirmOpen(false);
-    if (resetting || readOnly) return;
+    if (resetting || !resettable) return;
     setResetting(true);
     const action = trackCloudChatMutation(chatId, folder);
     try {
@@ -759,7 +776,7 @@ export const TurnFooter = memo(function TurnFooter({
       action.dispose();
       setResetting(false);
     }
-  }, [chatId, turnId, folder, resetting, readOnly, resetFiles, doUndo, sessions]);
+  }, [chatId, turnId, folder, resetting, resettable, resetFiles, doUndo, sessions]);
 
   // While the turn is still streaming, render nothing: the working group's
   // ActivityShimmer already shows the live elapsed timer (grey, text-fg2) at the
@@ -875,7 +892,7 @@ export const TurnFooter = memo(function TurnFooter({
               </IconButton>
             </Tooltip>
           )}
-          {!readOnly && (onFork || turnId) && (
+          {resettable && (onFork || turnId) && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <IconButton
@@ -992,7 +1009,7 @@ export const TurnFooter = memo(function TurnFooter({
         </div>
       )}
 
-      {!readOnly && confirmOpen && (
+      {resettable && confirmOpen && (
         <Dialog open onOpenChange={(o) => !o && setConfirmOpen(false)}>
           <DialogContent
             className="max-w-md"
@@ -1004,15 +1021,15 @@ export const TurnFooter = memo(function TurnFooter({
             </DialogHeader>
             <DialogBody>
               <DialogDescription>
-                Removes this turn onward. You can undo.
+                Removes this turn onward. You can undo.{rewinds && " Files stay as they are."}
               </DialogDescription>
-              <Checkbox
+              {!rewinds && <Checkbox
                 className="mt-3"
                 checked={resetFiles}
                 disabled={resetting}
                 onChange={() => setResetFiles((on) => !on)}
                 label={resetFileCount > 0 ? `Also reset files (${resetFileCount})` : "Also reset files"}
-              />
+              />}
             </DialogBody>
             <DialogFooter>
               <Button

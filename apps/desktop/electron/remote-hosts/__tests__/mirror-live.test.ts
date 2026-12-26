@@ -46,7 +46,7 @@ const server = <T>(file: string) => import(pathToFileURL(resolve("apps/control-p
 it.runIf((linux || process.platform === "darwin") && process.env.ZEROS_TEST_MIRROR_LIVE === "1" && !!DATABASE)("goes on with a mirror's service after a new sign-in, and not after a sign-out", async ({ signal: cancelled }) => {
   const home = realpathSync(homedir()), vault = join(home, ".zeros-cli-dev"), services = join(home, ...linux ? [".config", "systemd", "user"] : ["Library", "LaunchAgents"]);
   const installed = () => existsSync(services) ? readdirSync(services).filter(name => /zeros/i.test(name)) : [];
-  const used = [vault, join(home, ".local-zeros")].filter(path => lstatSync(path, { throwIfNoEntry: false }));
+  const used = [vault, join(home, ".local-zeros-dev")].filter(path => lstatSync(path, { throwIfNoEntry: false }));
   if (used.length || installed().length) throw new Error("Zeros' command was used in this home before. Use an account of its own.");
   let late = AbortSignal.any([cancelled, AbortSignal.timeout(9 * MINUTES)]);
   const say = (line: string) => console.error(`[mirror-live] ${line}`);

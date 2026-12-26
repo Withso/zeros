@@ -326,6 +326,8 @@ describe("designer layout values", () => {
     expect(roundDesignLayoutValue("1395.140625px")).toBe("1395px");
     expect(roundDesignLayoutValue("650.875px")).toBe("651px");
     expect(roundDesignLayoutValue("-0.2deg")).toBe("0deg");
+    expect(roundDesignLayoutValue("33.4%")).toBe("33%");
+    for (const value of ["1.5rem", "0.25em", "0.25turn", "2.5vw"]) expect(roundDesignLayoutValue(value)).toBe(value);
     expect(roundDesignLayoutValue("calc(50% - 2.5px)")).toBe(
       "calc(50% - 2.5px)",
     );

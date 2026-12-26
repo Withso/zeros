@@ -117,7 +117,7 @@ describe.skipIf(process.platform === "win32")("a Cursor session on a host", () =
 
     const files = await packageFolder();
     const { gateway } = hostSessions(tripwire(), hostSupervisorScript(), files);
-    const events = { onSessionUpdate: () => {}, onPermissionRequest: () => {}, onQuestionRequest: () => {}, publishing: () => false } as unknown as HostSessionEvents;
+    const events = { onSessionUpdate: () => {}, onPermissionRequest: () => {}, onQuestionRequest: () => {}, publishing: () => false, handing: () => false } as unknown as HostSessionEvents;
     const sessions = gateway({ profileRoot: path.join(root, "profile"), privateRoots: () => [path.join(root, "profile"), checkout], events });
     stops.push(() => sessions.dispose());
     // The refused key ends the session's start; what matters is where its requests came from.

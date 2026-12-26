@@ -2,7 +2,7 @@
 // inside the normal list, and the agent's progress section by section, read
 // from what it has written so far.
 import { useEffect, useSyncExternalStore } from "react";
-import { Braces, Check, Component, FileText, Image, Sparkles, Square, SwatchBook } from "lucide-react";
+import { Braces, Check, Component, FileText, Image, Sparkles, Stop, DesignSystemGlyph } from "./design-icons";
 import { Button } from "../../shared/ui/primitives";
 import { ZerosSpinner } from "../../shared/ui/loading/zeros-spinner";
 import { useChatAgentActivity } from "../agent/sessions-store";
@@ -189,7 +189,7 @@ export function DesignSystemSetupStart({ directory, active, starting, onSetUp, o
   return (
     <div data-design-system-setup="start" className="flex min-h-full flex-col items-center justify-center gap-6 px-6 py-10">
       <div className="flex flex-col items-center gap-3">
-        <SwatchBook className="text-fg3 size-6" strokeWidth={1.5} aria-hidden />
+        <DesignSystemGlyph className="text-fg3 size-6" strokeWidth={1.5} aria-hidden />
         <p className="text-fg2 m-0 text-sm">No design system yet.</p>
         <div className="flex items-center gap-2">
           <Button variant="primary" disabled={!active || starting} onClick={onSetUp}>
@@ -227,7 +227,7 @@ export function DesignSystemSetupProgress({ steps, active, onStop }: {
         <div className="flex items-center gap-2 py-2.5 pr-2.5 pl-4">
           <h2 className="text-fg1 m-0 min-w-0 flex-1 text-sm font-medium">Setting up from this repo</h2>
           <Button variant="secondary" disabled={!active} onClick={onStop} data-design-system-setup-stop="">
-            <Square aria-hidden />Stop
+            <Stop aria-hidden />Stop
           </Button>
         </div>
         <ol className="m-0 list-none p-0">

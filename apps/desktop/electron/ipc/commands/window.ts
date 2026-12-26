@@ -299,12 +299,6 @@ export const appearanceSetMode: CommandHandler = async (args) => {
   }
 };
 
-/** `app_zoom_get` — the window's zoom factor, for Settings › Appearance. */
-export const appZoomGet: CommandHandler = async (_args, event) => {
-  const win = windowFromEvent(event);
-  return win && !win.isDestroyed() ? win.webContents.getZoomFactor() : 1;
-};
-
 /** `app_zoom_set` — Settings › Appearance › Zoom: apply to the window and keep it for the next launch. */
 export const appZoomSet: CommandHandler = async (args, event) => {
   const factor = clampAppZoom((args as { factor?: unknown } | undefined)?.factor);

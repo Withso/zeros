@@ -186,6 +186,7 @@ describe("Codex native review command", () => {
         model,
         effort: "high",
         ...tier,
+        approvalsReviewer: "user",
       },
     );
     expect(

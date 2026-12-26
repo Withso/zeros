@@ -17,6 +17,8 @@ import {
 import type { ConnectOptions, RemoteHostController, RemoteHostSession } from "../controller";
 import { pairWithHarness, socketCarrier, testController, type CarrierScript, type TestController } from "./controller-fixtures";
 import { fakePairedHost, fakeOverdue, fakeReconnects } from "./fake-host";
+import { createWorkspaceStorage, forgetSaved } from "../workspace-storage";
+import { accountControllerRoot } from "../controller-identity";
 
 type Frame = Record<string, unknown>;
 
@@ -61,7 +63,7 @@ const entitling = (...accounts: string[]) => ({ entitled: (identity: RemoteHosts
 const ownerOf = (caller: RemoteHostsCaller, identity: RemoteHostsIdentity) => ({ contents: caller.contents, document: caller.document, ...identity });
 
 /** A paired controller over a device harness, with every frame it sends counted and results holdable. */
-type SetupOptions = { expiresAt?: number; sessionCapabilities?: readonly ["agent-sessions"] | readonly [] | null };
+type SetupOptions = { expiresAt?: number; sessionCapabilities?: readonly ["agent-sessions"] | readonly [] | null; held?: Set<string> };
 async function setup(options: SetupOptions = {}) {
   const hostDir = tempDir();
   roots.push(hostDir);
@@ -113,6 +115,9 @@ async function setup(options: SetupOptions = {}) {
     },
     emit: (owner, event) => emitted.push({ owner, event }),
     now,
+    // As main: whether it still holds a sign-in of the account, and the account's own folder in this profile.
+    signedIn: id => options.held?.has(id) ?? true,
+    forgetSaved: id => forgetSaved(accountControllerRoot(c.dir, id), id),
   });
   const events = () => emitted.map(entry => entry.event);
   return {
@@ -602,7 +607,7 @@ describe("main owns admission", () => {
       { seq: 1, event: { kind: "update", turnId, update } },
       { seq: 2, event: { kind: "done", turnId, stopReason: "failed" } },
     ]);
-    expect(reads(sent, "session.capabilities")).toBe(1);
+    expect(reads(sent, "session.capabilities")).toBe(2);
     expect(await service.read(SECOND, HOST, "messages.window", destination, { chatId })).toMatchObject({ ok: false });
     expect(await service.read(OWNER, HOST, "messages.window", destination, { chatId })).toMatchObject({
       ok: true, result: { entries: expect.arrayContaining([expect.objectContaining({ kind: "update", update })]) },
@@ -766,6 +771,53 @@ describe("main owns admission", () => {
     expect(events().at(-1)).toEqual({ kind: "hosts", enabled: false, hosts: [] });
   });
 
+  it("forgets what an account saved of other computers' chats and workspaces once no sign-in of it is left, and keeps its pairings, keys and unsent messages", async () => {
+    const held = new Set([A.account, B.account]), { service, c, other } = await connectedService({ held });
+    const page = { method: "history" as const, messages: [{ id: "m1", role: "agent" as const, text: "kept answer" }], before: null };
+    const workspaces = { pairingId: "pairing", enrolled: false, organizationId: null, workspaces: [{
+      workspaceId: uuid(81), name: "zeros/web", github: null, updatedAt: 1, repository: { repositoryId: "web", name: "web" } }] };
+    const saved = (t: TestController, accountId: string) => {
+      const storage = createWorkspaceStorage(t.profile.root, t.sealing), scope = {
+        accountId, deviceId: uuid(82), owner: "personal", ownerId: uuid(83), projectId: "web", repositoryId: "web", workspaceId: uuid(81), chatId: "chat-1",
+        accessRevision: "v1", placement: "remote", pairingId: uuid(84), hostId: HOST, profileId: uuid(85), grantEpoch: 1, bindingGeneration: 1,
+      } as const;
+      return {
+        write: async () => {
+          await storage.cache.store(scope, page);
+          await storage.names.update({ accountId, hostId: HOST }, () => workspaces);
+          await storage.queue.putUnsent(scope, { operationId: uuid(86), text: "not sent yet" });
+        },
+        read: async () => ({ chat: !!await storage.cache.read(scope), names: (await storage.names.list(accountId)).length, unsent: (await storage.queue.list(scope)).length }),
+      };
+    };
+    const a = saved(c, A.account), b = saved(other, B.account), everything = { chat: true, names: 1, unsent: 1 }, unsentOnly = { chat: false, names: 0, unsent: 1 };
+    await a.write();
+    await b.write();
+    const pairingsAndKeys = () => [c.controller.paired().map(host => host.hostId), readdirSync(c.profile.keys).length > 0];
+    const pairedBefore = pairingsAndKeys();
+    // A new sign-in of the same account retires the old one: the account is still here, and so is what it saved.
+    const retires = (identity: RemoteHostsIdentity) => { service.sessionRetired(identity); service.forgetSavedOf(identity.account); };
+    retires({ ...A, session: "session-0" });
+    expect([await a.read(), await b.read()]).toEqual([everything, everything]);
+    // Another account, parked, goes: only its own saved chats and names go.
+    held.delete(B.account);
+    retires(B);
+    expect([await a.read(), await b.read()]).toEqual([everything, unsentOnly]);
+    // The owner signs out, here or elsewhere, or its sign-in isn't renewed: main announces each the same way.
+    held.delete(A.account);
+    retires(A);
+    expect([await a.read(), await b.read()]).toEqual([unsentOnly, unsentOnly]);
+    expect(pairingsAndKeys()).toEqual(pairedBefore);
+    expect(pairedBefore).toEqual([[HOST], true]);
+  });
+
+  it("forgets nothing of an account that never kept anything here, and makes no folder for it", () => {
+    const userData = tempDir("zfs-");
+    roots.push(userData);
+    forgetSaved(accountControllerRoot(userData, "account-c"), "account-c");
+    expect(readdirSync(userData)).toEqual([]);
+  });
+
   it("signing out ends the admission at once and refuses re-admission for that session until main holds another", async () => {
     const { service, c, account } = await connectedService();
     service.signingOut();
@@ -795,7 +847,7 @@ describe("main owns admission", () => {
         return { ok: true, session };
       },
       shutdown: () => void (shutdowns += 1),
-      noAccess: fakeReconnects(), addedAgain: fakeReconnects(), reconnects: fakeReconnects(), overdue: fakeOverdue(),
+      noAccess: fakeReconnects(), takenOff: fakeReconnects(), addedAgain: fakeReconnects(), reconnects: fakeReconnects(), overdue: fakeOverdue(),
     } as unknown as RemoteHostController;
     const emitted: RemoteHostsEvent[] = [];
     let identity: RemoteHostsIdentity = A;
@@ -921,7 +973,7 @@ describe("gate-off cancels admission in progress", () => {
         return { ok: true, session };
       },
       shutdown: () => {},
-      noAccess: fakeReconnects(), addedAgain: fakeReconnects(), reconnects: fakeReconnects(), overdue: fakeOverdue(),
+      noAccess: fakeReconnects(), takenOff: fakeReconnects(), addedAgain: fakeReconnects(), reconnects: fakeReconnects(), overdue: fakeOverdue(),
     } as unknown as RemoteHostController;
     const emitted: RemoteHostsEvent[] = [];
     const service = new RemoteHostsService({
@@ -1094,7 +1146,7 @@ describe("an authorization change being revalidated", () => {
         return { ok: true, session };
       },
       shutdown: () => {},
-      noAccess: fakeReconnects(), addedAgain: fakeReconnects(), reconnects: fakeReconnects(), overdue: fakeOverdue(),
+      noAccess: fakeReconnects(), takenOff: fakeReconnects(), addedAgain: fakeReconnects(), reconnects: fakeReconnects(), overdue: fakeOverdue(),
     } as unknown as RemoteHostController;
     const service = new RemoteHostsService({ controller: () => controller, authorizer: entitling(A.account), identity: () => A, emit: () => {} });
     service.setEnabled(OWNER, true);

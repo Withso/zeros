@@ -13,7 +13,9 @@ import {
   readDesignWebDocumentState,
 } from "./document";
 import { designDirectoryNameFor, withDesignDirectoryNameLease } from "./directory-registry";
+import { withDesignWorkspaceMutation } from "./document-write-lock";
 import { designPagesMigrationGeneration } from "./pages-migration";
+import type { DesignDirectoryRename } from "./workspace-history";
 import { currentDesignMovementGuard } from "./movement-guard";
 
 const MAX_WORKSPACE_DESIGN_APIS = 8;
@@ -56,6 +58,10 @@ export class DesignDraftStore implements DesignDocumentRepository {
     const result = await invoke(this.workspacePath);
     this.options.assertAuthorized?.();
     return result;
+  }
+
+  exclusively<T>(run: () => Promise<T>): Promise<T> {
+    return withDesignWorkspaceMutation(this.workspacePath, run);
   }
 
   async read(documentId: string): Promise<DesignWebDocumentInput> {
@@ -125,6 +131,15 @@ export function getWorkspaceDesignApi(workspacePath: string): DesignApi {
 
 export function designDocumentIdForFrame(frame: string): string {
   return designWebDocumentId(frame);
+}
+
+/** The held document sessions of a folder that got another name go on: they name frames, not the folder. */
+export function renameWorkspaceDesignApi(workspacePath: string, rename: DesignDirectoryRename): void {
+  const key = path.resolve(workspacePath);
+  const api = workspaceApis.get(key);
+  const layout = api && apiLayouts.get(api);
+  if (layout?.directory === rename.from && layout.generation === rename.generation)
+    apiLayouts.set(api!, { directory: rename.to, generation: designPagesMigrationGeneration(key, rename.to) });
 }
 
 export function forgetWorkspaceDesignApi(workspacePath: string): void {

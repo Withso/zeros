@@ -8,7 +8,7 @@ import { readPersistedAppZoom } from "../app-zoom";
 const mocks = vi.hoisted(() => ({
   buildFromTemplate: vi.fn((items: MenuItemConstructorOptions[]) => items),
   emitEvent: vi.fn(),
-  contents: { zoom: 1, getZoomFactor: () => mocks.contents.zoom, setZoomFactor: vi.fn() },
+  contents: { zoom: 1, getZoomFactor: () => mocks.contents.zoom, setZoomFactor: vi.fn(), send: vi.fn() },
   userData: "",
 }));
 vi.mock("electron", () => ({
@@ -21,7 +21,7 @@ vi.mock("../../src/engine/runtime", () => ({ channel: () => "stable" }));
 vi.mock("../runtime-mode", () => ({ IS_DEV: false, IS_LOCAL_DEVELOPMENT: false }));
 vi.mock("../devtools", () => ({ devToolsAccelerator: () => "Alt+CmdOrCtrl+I", toggleDevTools: vi.fn() }));
 vi.mock("../edit-history", () => ({ editHistoryItem: () => ({}) }));
-vi.mock("../ipc/events", () => ({ emitEvent: mocks.emitEvent, getMainWindow: () => ({ webContents: mocks.contents }) }));
+vi.mock("../ipc/events", () => ({ IPC_EVENT_CHANNEL: "zeros:event", emitEvent: mocks.emitEvent, getMainWindow: () => ({ webContents: mocks.contents }) }));
 vi.mock("../updater", () => ({
   getUpdaterStatus: () => ({ kind: "idle" }),
   installStagedUpdate: vi.fn(),
@@ -82,9 +82,16 @@ describe("app menu commands", () => {
       click(item("Zoom In"), true);
       expect(mocks.contents.setZoomFactor).toHaveBeenLastCalledWith(1.1);
       expect(readPersistedAppZoom(mocks.userData)).toBe(1.1);
+      mocks.contents.zoom = 1.1;
+      click(item("Zoom Out"), true);
+      expect(mocks.contents.send.mock.calls).toEqual([
+        ["zeros:event", { name: "app-zoom-changed", payload: 1.1 }],
+        ["zeros:event", { name: "app-zoom-changed", payload: 1 }],
+      ]);
       mocks.contents.zoom = 0.8;
       click(item("Zoom Out"), false);
       expect(mocks.contents.setZoomFactor).toHaveBeenLastCalledWith(0.8);
+      expect(mocks.contents.send).toHaveBeenCalledTimes(2);
     } finally {
       fs.rmSync(mocks.userData, { recursive: true, force: true });
     }

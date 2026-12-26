@@ -12,7 +12,9 @@ final class DesignGalleryTests: XCTestCase {
         app.buttons["New workspace"].tap()
         XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 3))
         app.buttons["Done"].tap()
-        for _ in 0..<4 where !app.buttons["Workspace context"].isHittable { app.swipeUp() }
+        // iOS 27 calls it hittable also behind the bar at the bottom.
+        let bar = app.buttons["Search"].frame.minY
+        for _ in 0..<4 where app.buttons["Workspace context"].frame.maxY > bar { app.swipeUp() }
         app.buttons["Workspace context"].tap()
         XCTAssertTrue(app.buttons["New session"].exists)
         app.buttons["Search"].tap()

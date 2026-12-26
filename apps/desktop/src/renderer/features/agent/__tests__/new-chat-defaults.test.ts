@@ -55,6 +55,7 @@ import type { BridgeRegistryAgent } from "../../../platform/bridge/messages";
 import { getSetting, setSetting } from "../../../platform/settings";
 import { acceptAgentPreferences, pendingAgentPreferences } from "../../../platform/agent-preferences";
 import { cloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
+import { setPermissionPreference } from "../permission-preferences";
 
 const CLOUD_FOLDER = cloudWorkspaceKey({
   organizationId: "11111111-1111-4111-8111-111111111111",
@@ -516,6 +517,16 @@ describe("favorite models — catalog fallbacks + user stars", () => {
       permissionMode: "auto",
       lastModeId: "auto",
     });
+  });
+
+  it("starts no other chat in Plan because one was left in it, and passes over one that was kept before", () => {
+    for (const [agent, plan, before] of [["claude", "plan", "accept-edits"], ["codex", "read-only", "ask"], ["cursor", "plan", "auto"]] as const) {
+      rememberPermissionMode(agent, before); rememberPermissionMode(agent, plan);
+      for (const folder of ["/Users/me/repo", CLOUD_FOLDER]) expect(newChatBornDefaults(agent, folder), agent).toMatchObject({ lastModeId: before });
+      setPermissionPreference(agent, plan);
+      expect(newChatBornDefaults(agent).permissionMode, agent).toBe("auto");
+    }
+    setPermissionPreference("someone-elses", "plan"); expect(newChatBornDefaults("someone-elses").lastModeId).not.toBe("plan");
   });
 
   it("lets the explicit plan default override and then reveal remembered modes", () => {

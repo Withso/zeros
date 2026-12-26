@@ -456,8 +456,10 @@ export function codexFileChangePaths(item: unknown): string[] {
   if (!Array.isArray(changes)) return [];
   const paths: string[] = [];
   for (const c of changes) {
-    const p = (c as { path?: unknown } | null)?.path;
-    if (typeof p === "string" && p.trim().length > 0) paths.push(p);
+    const change = c as { path?: unknown; kind?: { move_path?: unknown } | null } | null;
+    // A moved file is written at its new place.
+    for (const p of [change?.path, change?.kind?.move_path])
+      if (typeof p === "string" && p.trim().length > 0) paths.push(p);
   }
   return paths;
 }

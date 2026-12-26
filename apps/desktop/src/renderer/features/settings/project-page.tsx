@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { Button } from "../../shared/ui";
 import type { Project } from "../../state/projects-store";
+import { projectForRepository, type CloudProjects } from "../../platform/cloud-github-levels";
 import { joinProjects, registeredProjectSide, type ProjectSide } from "../../state/project-identity";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { parseRemote } from "../../shell/pr/github-url";
@@ -11,6 +12,15 @@ import { CloudRepositoryPanel } from "./cloud-repository-panel";
 import { ReadyCopySection } from "./ready-copy-section";
 import { PlaceLabel, SettingsGroup, SettingsPageSection, SettingsRow, SettingsSection } from "./settings-ui";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../shared/ui/primitives/select";
+
+/** A Cloud project of one repository has a name of its own. This Mac's folder, where there is one, goes first. */
+export function projectsByName(projects: SettingsProject[], cloud: CloudProjects | null | undefined): SettingsProject[] {
+  if (!cloud) return projects;
+  return projects.map(project => {
+    const name = project.local.length === 0 ? projectForRepository(cloud, project.cloudRepository)?.name : undefined;
+    return name && name !== project.label ? { ...project, label: name } : project;
+  });
+}
 
 /** One GitHub repository's sides as Settings lists them. */
 export interface SettingsProject {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { LoaderCircle } from "lucide-react";
+import { LoaderCircle } from "./design-icons";
 import { SkeletonLine } from "../../shared/ui/primitives/skeleton";
 
 const OPENING_LIMIT_MS = 6_000;

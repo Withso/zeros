@@ -217,6 +217,11 @@ export async function runDesignSavedEditingFreshDetailsSmoke({ page, check }) {
   await expect.poll(() => heading.evaluate(node => node.getBoundingClientRect().x)).toBe(72);
   await expect(page.locator('[data-design-workspace-surface]')).toHaveAttribute("data-design-saved-editing", "preparing");
   await page.keyboard.press("ArrowRight");
+  const weight = () => heading.evaluate(node => getComputedStyle(node).fontWeight), kept = await weight();
+  // The canvas hears this one before the workspace does.
+  await page.keyboard.press("ControlOrMeta+b");
+  await page.waitForTimeout(300);
+  expect(await weight()).toBe(kept);
   expect(await page.evaluate(() => window.__zerosHarnessFoundation.transactions.length)).toBe(0);
   await page.evaluate(() => { window.__savedDetailsBlocked = false; document.activeElement?.blur(); });
   await page.getByLabel("Design canvas", { exact: true }).focus();

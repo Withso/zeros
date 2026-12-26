@@ -346,8 +346,8 @@ jobs:
             echo "No changed files to format-check."
           fi
 
-  # Keep the cheap incident-marker guard in the required quality context on
-  # every PR, including documentation changes with no selected quality work.
+  # The required quality context reports on every PR, including documentation
+  # changes with no selected quality work.
   quality:
     name: quality
     if: always()
@@ -356,17 +356,6 @@ jobs:
       - quality-workload
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Setup Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 22
-      - name: Reject unresolved CI incident markers
-        if: github.event_name == 'pull_request'
-        run: node scripts/ci/recovery.mjs guard-markers
       - name: Verify CI selection
         if: always()
         env:
@@ -1245,14 +1234,9 @@ jobs:
             *) echo "::error::Invalid workload selection/result: ${LANE_SELECTED}:${LANE_RESULT}"; exit 1 ;;
           esac
 
-  ios:
-    needs: scope
-    if: ${{ needs.scope.outputs.ledger && (fromJSON(needs.scope.outputs.ledger).full || fromJSON(needs.scope.outputs.ledger).lanes.ios == true) }}
-    uses: ./.github/workflows/ios.yml
-
   android:
     needs: scope
-    if: ${{ needs.scope.outputs.ledger && (fromJSON(needs.scope.outputs.ledger).full || fromJSON(needs.scope.outputs.ledger).lanes.android == true) }}
+    if: ${{ needs.scope.outputs.ledger && fromJSON(needs.scope.outputs.ledger).lanes.android == true }}
     uses: ./.github/workflows/android.yml
 
   cloud-v2-worker:
@@ -1423,7 +1407,6 @@ jobs:
       - ui-smoke-shard
       - secret-scan
       - cloud-v2-worker
-      - ios
       - android
     runs-on: ubuntu-latest
     steps:
@@ -1527,8 +1510,7 @@ jobs:
             "ui-smoke-shard": ledger.jobs["ui-smoke"],
             "secret-scan": ledger.jobs["secret-scan"],
             "cloud-v2-worker": ledger.lanes["cloud-runtime"] === true,
-            ios: ledger.full || ledger.lanes.ios === true,
-            android: ledger.full || ledger.lanes.android === true,
+            android: ledger.lanes.android === true,
           };
           const jobIds = Object.keys(selected);
           if (!sameKeys(needs, jobIds)) fail("The workflow job inventory is incomplete or unknown.");

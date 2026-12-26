@@ -18,7 +18,8 @@ vi.mock("../../../shell/add-project-provider", () => ({
   useOptionalAddProject: () => (s.addProject ? { openGithubProject: s.openGithubProject } : null),
 }));
 
-import { ProjectPage, settingsProjects, type SettingsProject } from "../project-page";
+import { ProjectPage, projectsByName, settingsProjects, type SettingsProject } from "../project-page";
+import type { CloudProjects } from "../../../platform/cloud-github-levels";
 
 const folder = (id: string, originUrl: string | null, addedAt = 1): Project =>
   ({ id, name: id, repoRoot: `/Users/me/${id}`, repoSlug: id, originUrl, addedAt, isGitRepository: true }) as Project;
@@ -60,6 +61,16 @@ describe("Settings projects", () => {
     const [project] = settingsProjects([folder("zeros", "git@github.com:withso/zeros.git")], ["Withso/Zeros"]);
     expect(project).toMatchObject({ key: "github:withso/zeros", label: "zeros", subtitle: "Withso/Zeros", cloudRepository: "Withso/Zeros", github: "Withso/Zeros" });
     expect(project.local.map(row => row.id)).toEqual(["zeros"]);
+  });
+
+  it("calls a project by its own name, and by its folder's where this Mac has one", () => {
+    const mine = { id: "11111111-1111-4111-8111-111111111111", name: "trial", level: "organization", ownerUserId: null, canEdit: true, repositories: [{ repository: "acme/zeros-trial" }] };
+    const pair = { ...mine, id: "22222222-2222-4222-8222-222222222222", name: "both", repositories: [{ repository: "acme/web" }, { repository: "acme/api" }] };
+    const cloud = { projects: [mine, pair] } as unknown as CloudProjects, rows = settingsProjects([folder("app", "https://github.com/acme/app.git")], ["Acme/zeros-trial", "acme/web"]);
+    expect(projectsByName(rows, cloud).map(({ label, subtitle }) => [label, subtitle])).toEqual([["app", "acme/app"], ["trial", "Acme/zeros-trial"], ["web", "acme/web"]]);
+    const here = settingsProjects([folder("checkout", "https://github.com/acme/zeros-trial.git")], ["acme/zeros-trial"]);
+    expect(projectsByName(here, cloud).map(row => row.label)).toEqual(["checkout"]);
+    expect(projectsByName(rows, null)).toBe(rows);
   });
 
   it("lists local-only, cloud-only and remote-less projects, with stable references", () => {

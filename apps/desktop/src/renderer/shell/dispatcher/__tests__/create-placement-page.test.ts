@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const ORG = "11111111-1111-4111-8111-111111111111";
 const s = vi.hoisted(() => ({
   unified: true,
-  machines: [] as Array<{ name: string; hostId: string; pairing: string; connected: boolean }>,
+  machines: [] as Array<{ name: string; hostId: string; pairing: string; connected: boolean; local?: true; paused?: true; takenOff?: true }>,
   pick: vi.fn(),
   rows: [] as unknown[],
   owners: {} as Record<string, string | null | undefined>,
@@ -40,8 +40,8 @@ vi.mock("../../../features/remote-hosts/remote-create-here", async (original) =>
   ...(await original<object>()), pickForCreate: s.pick, machineOwner: ({ hostId }: { hostId: string }) => s.owners[hostId],
 }));
 vi.mock("../../../platform/bridge/remote-host-bridge", async (original) => ({ ...(await original<object>()), activeRemoteHostBridge: () => ({ rows: { view: () => s.rows } }) }));
-vi.mock("../remote-create-page", () => ({
-  RemoteCreatePage: (props: { machine: { name: string }; picker: React.ReactNode }) => createElement("main", { "data-remote": props.machine.name }, props.picker),
+vi.mock("../create-computer-page", () => ({
+  CreateComputerPage: (props: { machine: { name: string }; picker: React.ReactNode }) => createElement("main", { "data-remote": props.machine.name }, props.picker),
 }));
 vi.mock("../../../state/cloud-workspace-create", () => ({
   createCloudWorkspaceWithPending: (...args: unknown[]) => s.createCloud(...args),
@@ -164,7 +164,8 @@ vi.mock("../cloud-create", () => ({
 }));
 
 import { DispatcherPage } from "../dispatcher-modal";
-import { createDrafts, rememberCreateMachine } from "../../../features/remote-hosts/remote-create-here";
+import { createDrafts } from "../../../features/remote-hosts/remote-create-drafts";
+import { rememberCreateMachine } from "../../../features/remote-hosts/remote-create-here";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 import { createComposerDrafts, createComposerDraftKey, createComposerDraftOwner } from "../../../state/create-composer-drafts";
 import { CONTROL_PLANE_URL } from "../../../features/team/control-plane";
@@ -247,7 +248,9 @@ describe("Create placement control", () => {
     const online = { hostId: "host-a", pairing: "pair-a", name: "Studio", connected: true };
     s.machines = [online, { ...online, hostId: "host-b", pairing: "pair-b", connected: false }, { ...online, hostId: "host-c", pairing: "pair-c", name: "Mine" }];
     s.owners = { "host-a": ORG, "host-b": ORG, "host-c": null };
-    createComposerDrafts.set(localDraft, { text: "Fix the menu", json: null, attachments: [] });
+    const picked = (name: string, size: number, id: string) => ({ id: `att-${id}`, name, mimeType: "image/png", size, kind: "image" as const, data: "", validation: { ok: true }, sourceRecoveryId: id });
+    const plan = "66666666-6666-4666-8666-666666666661", film = "66666666-6666-4666-8666-666666666662";
+    createComposerDrafts.set(localDraft, { text: "Fix the menu", json: null, attachments: [picked("plan.png", 3, plan), picked("film.png", 100_000_001, film), { ...picked("notes", 3, ""), sourceRecoveryId: undefined }], additionalDirectories: ["/other"] });
     render();
     expect(control()).toBeNull();
     const trigger = container.querySelector<HTMLButtonElement>('[aria-label="Run on"]');
@@ -260,8 +263,12 @@ describe("Create placement control", () => {
     expect(items[3]!.getAttribute("aria-disabled")).toBe("true");
     act(() => items[2]!.click());
     expect(container.querySelector("[data-remote]")?.getAttribute("data-remote")).toBe("Studio");
-    expect(createDrafts.get({ account: "me", hostId: "host-a", repositoryId: null })).toEqual({ text: "Fix the menu" });
-    expect(createComposerDrafts.get(localDraft)?.draft.text).toBe("Fix the menu");
+    // A copy, which names the same bytes. On its computer it is another file, as each of these is there once.
+    // One that is only a path on this Mac has none.
+    const copy = createDrafts.get({ account: "me", hostId: "host-a", repositoryId: null })!;
+    expect(copy).toEqual({ text: "Fix the menu", files: [{ attachmentId: expect.not.stringMatching(plan), name: "plan.png", mimeType: "image/png", size: 3, sourceRecoveryId: plan }] });
+    expect(s.toastInfo).toHaveBeenCalledExactlyOnceWith("Files over 100 MB can’t go to another computer, so they stayed behind.");
+    expect(createComposerDrafts.get(localDraft)?.draft).toMatchObject({ text: "Fix the menu", attachments: [{ name: "plan.png" }, { name: "film.png" }, { name: "notes" }] });
     expect(s.createCloud).not.toHaveBeenCalled();
     expect(s.settings.has("create:placement:v1")).toBe(false);
     // The computer is gone: Create is what it was, and has sent nothing.
@@ -269,6 +276,18 @@ describe("Create placement control", () => {
     render();
     expect(control()).not.toBeNull();
     createDrafts.clear();
+  });
+
+  it("says This Mac beside a computer set up on this Mac, unless it says why that one can't be chosen", () => {
+    const here = { hostId: "host-a", pairing: "pair-a", name: "studio", connected: true, local: true as const };
+    s.machines = [here, { ...here, hostId: "host-b", pairing: "pair-b", connected: false }, { ...here, hostId: "host-c", pairing: "pair-c", name: "Mine" },
+      { ...here, hostId: "host-d", pairing: "pair-d", connected: false, paused: true }, { ...here, hostId: "host-e", pairing: "pair-e", connected: false, takenOff: true }];
+    s.owners = { "host-a": ORG, "host-b": ORG, "host-c": null, "host-d": ORG, "host-e": ORG };
+    render();
+    act(() => { container.querySelector('[aria-label="Run on"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    expect(items.map(item => item.textContent)).toEqual(["This Mac", "Cloud", "studioThis Mac", "studioOffline", "MineIn Personal", "studioPaused by Zeros", "studioNot added"]);
+    expect(items.map(item => item.getAttribute("aria-disabled"))).toEqual([null, null, null, "true", "true", "true", "true"]);
   });
 
   it("comes back to the chosen computer after Settings, also when Create was opened from a repository", () => {

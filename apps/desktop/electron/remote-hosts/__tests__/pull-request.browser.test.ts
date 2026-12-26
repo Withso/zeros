@@ -30,7 +30,7 @@ import { runCliAccount } from "../../../src/cli-account";
 import { appWindow } from "./fixtures/app-window";
 import { livePreview } from "./fixtures/live-preview";
 import { peer } from "./live-shared-peer";
-import { picturesOf, turnOnRemote } from "./live-shared-window";
+import { picturesOf } from "./live-shared-window";
 import { machineClicks, TITLE } from "./machine-clicks";
 import { localRelay } from "./recovery-fixture";
 import { handover, PULL, type Answered, type Confirmed, type Pasted } from "./relay-journey-handover";
@@ -118,7 +118,6 @@ it.runIf(!!FOLDER && process.platform !== "win32" && (!!LIVE || !!DATABASE))("le
   const person = (id: string) => ({ id, subject: "", email: "tester@example.invalid" });
   const { page } = await appWindow({ main, lease: LEASE, personal: randomUUID(), api: `https://dev-api.zeros.build/p/${LEASE}`,
     preview: { url: "", organization: organization ?? randomUUID(), people: { a: person(account), b: person(randomUUID()), c: person(randomUUID()) } } });
-  await turnOnRemote(page);
   const clicks = machineClicks(page), picture = picturesOf(page, join(folder, "pictures"));
   page.setDefaultTimeout(20_000);
   await clicks.openMachines();

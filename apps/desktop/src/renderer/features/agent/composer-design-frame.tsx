@@ -1,4 +1,4 @@
-import { cloudDesignTarget } from "../../platform/bridge/direct-design";
+import { cloudDesignAgentDirectory, cloudDesignTarget } from "../../platform/bridge/direct-design";
 import { textFileAttachment } from "./composer-editor/attachment-io";
 import { visibleCloudSelection } from "../design-workspace/state/visible-design-canvas";
 import type { MessageDesignFrame } from "@zeros/protocol/agent-messages";
@@ -101,7 +101,8 @@ export function useComposerDesignFrame({ cwd, active, messageOwner }: { cwd?: st
   const captureCloud = useCallback(() => {
     const value = read();
     if (!value || !("cloud" in value)) return;
-    const { repository, directory, revision, items } = value.cloud;
+    const { cwd, repository, revision, items } = value.cloud;
+    const directory = cloudDesignAgentDirectory(cwd, repository, value.cloud.directory);
     // Freeze the visible selection on Send. Queued delivery must never read
     // another tab or include page HTML, a server URL or an access grant.
     const text = [

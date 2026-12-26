@@ -239,6 +239,7 @@ interface TargetBranchButtonProps {
   /** Inert while the native bridge isn't ready (the popover needs it to list
    *  remote branches). */
   disabled?: boolean;
+  onChanged?: () => void;
 }
 
 /** The workspace's branch name (fg2) → the "<remote>/<base> ⇅" dropdown that
@@ -247,6 +248,7 @@ export function TargetBranchButton({
   workspace,
   disabled,
   emptyBranch,
+  onChanged,
 }: TargetBranchButtonProps) {
   const branch = <span className="text-fg2 min-w-0 truncate text-xs tabular-nums">{workspace.branch}</span>;
   // Another computer doesn't say what its workspace merges into.
@@ -254,13 +256,12 @@ export function TargetBranchButton({
   return (
     <Inline gap={2} align="center" className="min-w-0">
       {branch}
-      <TargetBranchPicker workspace={workspace} disabled={disabled} emptyBranch={emptyBranch} />
+      <TargetBranchPicker workspace={workspace} disabled={disabled} emptyBranch={emptyBranch} onChanged={onChanged} />
     </Inline>
   );
 }
 
-/** The arrow and the "<remote>/<base> ⇅" dropdown alone, for a row that shows its branch itself. */
-export function TargetBranchPicker({ workspace, disabled, emptyBranch, onChanged }: TargetBranchButtonProps & { onChanged?: () => void }) {
+function TargetBranchPicker({ workspace, disabled, emptyBranch, onChanged }: TargetBranchButtonProps) {
   const [open, setOpen] = useState(false);
   const remote = useGitRemote(workspace.repoRoot);
   return (

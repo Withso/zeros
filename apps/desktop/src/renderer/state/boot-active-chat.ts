@@ -68,11 +68,19 @@ export function resolveBootActiveChatId(
   savedId: string | null,
   savedCtx: BootRestoreContext,
 ): string | null {
-  // Nothing on this Mac can open a remote host's chat yet: drop a remembered
-  // remote selection rather than reopening it under a Local owner.
+  // The saved route names another computer only while its workspace is still
+  // open here (persist-ui-state). Then nothing else is on screen until that
+  // computer answers. Its chats are never selected under another owner.
+  const elsewhere = savedCtx.lastWorkspaceFolder;
+  if (isRemoteDestinationValue(elsewhere)) {
+    const here = allChats.filter((chat) => chat.folder === elsewhere && !chat.archived);
+    return here.find((chat) => chat.id === savedId)?.id
+      ?? here.find((chat) => chat.id === savedCtx.activeChatByFolder[elsewhere])?.id
+      ?? mostRecentLive(here);
+  }
   const chats = allChats.some(isRemoteChatRow) ? allChats.filter((chat) => !isRemoteChatRow(chat)) : allChats;
   const persistedId = isRemoteDestinationValue(savedId) ? null : savedId;
-  const ctx = isRemoteDestinationValue(savedCtx.lastWorkspaceFolder) ? { ...savedCtx, lastWorkspaceFolder: null } : savedCtx;
+  const ctx = savedCtx;
   // 1. The exact chat the user had open, when still live.
   if (persistedId) {
     const hit = chats.find((c) => c.id === persistedId);

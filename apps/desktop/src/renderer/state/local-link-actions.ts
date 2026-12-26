@@ -1,4 +1,6 @@
 import { localWorkShowsEverywhere } from "../features/team/organization-capabilities";
+import { formatComputerLink } from "@zeros/protocol/computer-link";
+import { parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import {
   LOCAL_WORKSPACE_LINK_OWNER,
   formatLocalLink,
@@ -26,9 +28,19 @@ import {
   localLinkWorkspaceId,
 } from "./local-link-scope";
 
+/** A workspace on another computer, by its own key. */
+function onComputer(workspace: Workspace | null): boolean {
+  try {
+    return parseRemoteWorkspaceKey(workspace?.path)?.relativePath === "";
+  } catch {
+    return false;
+  }
+}
+
 export function useCanCopyLocalLink(workspace: Workspace | null): boolean {
   const enabled = useAgentControlFeatureActive("localOrchestration");
   const organization = useActiveOrganization();
+  if (onComputer(workspace)) return true;
   return (
     enabled &&
     (localWorkShowsEverywhere() ||
@@ -57,10 +69,22 @@ export function localLinkFor(
   return formatLocalLink(scheme, chatId ? "chat" : "workspace", workspaceOrChatId);
 }
 
+/** A workspace or chat on another computer, by its key or id. */
+async function copyComputerLink(destination: string): Promise<void> {
+  try {
+    const link = formatComputerLink(await resolveLocalLinkScheme(), destination);
+    if (await copyToClipboardWithFallback(link)) toast.success("Link copied.");
+    else toast.error("Couldn't write to the clipboard — focus the app and retry.");
+  } catch {
+    toast.error("Couldn't copy the link. Try again in a moment.");
+  }
+}
+
 export async function copyLocalLink(
   workspace: Workspace,
   chatId?: string,
 ): Promise<void> {
+  if (onComputer(workspace)) return copyComputerLink(chatId ?? workspace.path);
   const bridge = getActiveBridge();
   const generation = getOrganizationStoreGeneration();
   const allowed = () =>

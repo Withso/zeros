@@ -1,6 +1,7 @@
 // Dev fixture only. The operator selects the endpoint. Neither an invitation
 // nor a room notice can choose the network destination or grant access.
 import { relayEndpoint, relayHeaders, type TestRelayTarget } from "./relay-target";
+import { logHungUp } from "./connection-log";
 import { WebSocket } from "ws";
 import { z } from "zod";
 import type { RemotePinnedHost } from "@zeros/protocol/remote-pairing";
@@ -176,7 +177,10 @@ export async function openDevRelay(
             check(ws.readyState === WebSocket.OPEN && !signal.aborted && mayAct());
             ws.send(packet, error => error ? close() : pump.wake());
           },
-          close,
+          close(why) {
+            if (why) logHungUp(options.pin.hostId, "relay-carrier", why);
+            close();
+          },
         }, "controller", receive);
         resolve({
           channel, ended, close,

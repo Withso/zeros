@@ -37,8 +37,11 @@ import { remoteTargetForValue } from "@zeros/protocol/remote-host";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
 import { activeRemoteHostBridge } from "../platform/bridge/remote-host-bridge";
 import { useMachineWorkspaceList } from "../features/remote-hosts/machine-workspaces";
-import { openRemoteWorkspace } from "../features/remote-hosts/open-remote-workspace";
+import { openRemoteWorkspace, remoteChatThread } from "../features/remote-hosts/open-remote-workspace";
+import { knownRemoteChats } from "../features/remote-hosts/remote-preview";
+import { useRemoteMachines } from "../features/remote-hosts/remote-workspaces-sync";
 import { isRemoteDestinationValue } from "../state/remote-destination";
+import { useRemoteChange } from "../state/use-remote-change";
 import { remoteProjectForFolder } from "../state/remote-workspace-catalog";
 import type { Workspace } from "../platform/git";
 import {
@@ -67,6 +70,7 @@ import {
 } from "../features/update/update-actions";
 import { openChangelog } from "../features/update/changelog";
 import { copyToClipboardWithFallback } from "../shared/lib/clipboard";
+import { readDesignPalette } from "../features/design-workspace/state/design-palette-source";
 import { setPrefs } from "../shared/theme/store";
 import { toast } from "../shared/ui/primitives/elements";
 import {
@@ -117,10 +121,11 @@ import { chatToCopy, copyActiveChat } from "./use-copy-chat-hotkey";
 import { CommandPalette } from "./command-palette";
 import { useRequestReview } from "./pr/use-request-review";
 import { useCommandPaletteFiles } from "./command-palette-files";
-import { useCommandPaletteMessages } from "./command-palette-messages";
+import { MESSAGE_SEARCH_MIN_LENGTH, MESSAGE_SEARCH_REMOTE_WORKSPACES, useCommandPaletteMessages } from "./command-palette-messages";
 import {
   actionPaletteEntries,
   chatPaletteEntries,
+  designActionEntries,
   filePaletteEntries,
   messagePaletteEntries,
   openInPaletteEntries,
@@ -146,7 +151,7 @@ import { getPrIslandKind, usePrIslandKindsVersion } from "./pr/pr-island-state-s
 import { toggleSidebarCollapsed } from "./sidebar-collapsed";
 import { sidebarWorkspaceActivity } from "./sidebar-workspace-activity";
 import { canRequestRun, requestRun } from "./terminal/run-shortcut-request";
-import { useTerminalStore } from "./terminal/terminal-store";
+import { addWorkbenchTerminal } from "./workbench/open-terminal";
 import { workspaceLabel } from "./workspace-tabs";
 import { buildDirectFileOpenAction } from "./workbench/direct-file-open";
 import {
@@ -157,6 +162,7 @@ import {
 } from "./workbench/tab-model";
 import { useOpenBrowserInWorkbench } from "./workbench/use-open-browser";
 import { repositoryOriginUrl } from "./workbench/repository-switcher";
+import { useRemoteCheckout } from "./pr/remote-checkout";
 import { gitShortcutsFor, runGitShortcut, type GitShortcut } from "./pr/git-shortcuts";
 
 const GIT_ACTIONS: Partial<Record<PaletteAction, GitShortcut>> = {
@@ -227,8 +233,10 @@ function CommandPaletteSession({
   toggleWorkbench,
 }: Props & { identity: string }) {
   const [query, setQuery] = useState("");
+  const [design] = useState(readDesignPalette);
+  const [designEntries] = useState(() => designActionEntries(design.entries));
   const [chosenCategory, setCategory] = useState<PaletteCategory | null>(
-    initialCategory === "files" ? null : "all",
+    () => initialCategory === "files" ? null : design.focused && designEntries.length ? "design" : "all",
   );
   const [workspaceFilter, setWorkspaceFilter] =
     useState<PaletteWorkspaceFilter>("active");
@@ -305,9 +313,10 @@ function CommandPaletteSession({
       ? resolvedActive
       : null;
   // The repository the side panel's PR row shows.
+  const computer = useRemoteCheckout(active.repositoryWorkspace, false);
   const gitTarget =
     ownedActive && active.repositoryWorkspace
-      ? {
+      ? computer ?? {
           workspace: active.repositoryWorkspace,
           originUrl: repositoryOriginUrl(active.workspace, active.repositoryWorkspace, active.project?.originUrl ?? null),
         }
@@ -363,6 +372,7 @@ function CommandPaletteSession({
     internalUser: false,
     localStorageSupported: isLocalStorageSupported(),
   };
+  const archiveThere = useRemoteChange(ownedActive?.path ?? "", "workspace.archive") === "yes";
   const capabilityInput = {
     workspace: ownedActive,
     folder: active.folder,
@@ -381,6 +391,7 @@ function CommandPaletteSession({
     chatSteps,
     gitShortcuts: gitShortcutsFor(gitTarget),
     canManage: !ownedActive || workspaceCanManage(ownedActive),
+    archiveThere,
     run: canRequestRun(),
     macFolder,
     updates: isElectron() && canRequestUpdateCheck(),
@@ -390,7 +401,8 @@ function CommandPaletteSession({
       !localOwner && isSettingsSectionAvailable("cloud-computer", settingsAvailability),
   };
   const capabilities = paletteCapabilities(capabilityInput);
-  const review = useRequestReview(ownedActive, capabilities.requestReview);
+  // The repository the side area shows, as its own Review button asks.
+  const review = useRequestReview(ownedActive && (active.repositoryWorkspace ?? ownedActive), capabilities.requestReview);
   const category =
     chosenCategory ?? (capabilities.workspace ? "files" : "all");
   const filesEnabled =
@@ -404,13 +416,25 @@ function CommandPaletteSession({
     () => sidebarWorkspaceActivity(visible, chats, activityByFolder),
     [visible, chats, activityByFolder],
   );
-  const machines = useMachineWorkspaceList(undefined, openElsewhere)?.rows;
+  const { rows: machines, archived } = useMachineWorkspaceList(undefined, openElsewhere) ?? {};
   const unopened = useMemo(() => unopenedMachineWorkspaces(machines ?? [], allWorkspaces), [machines, allWorkspaces]);
+  // Also one this window had open: its computer says that it is archived.
+  const archivedElsewhere = useMemo(() => unopenedMachineWorkspaces(archived ?? [], []), [archived]);
+  const computers = useRemoteMachines();
+  const answering = useMemo(() => {
+    const connected = new Set(computers.filter((computer) => computer.connected).map((computer) => computer.hostId));
+    return (machines ?? []).filter((row) => connected.has(remoteTargetForValue(row.key)?.hostId ?? ""));
+  }, [computers, machines]);
+  // The window has loaded no chat of a workspace it hasn't opened, but knows their names.
+  const elsewhere = useMemo(() => {
+    const rows = unopened.map(({ workspace }) => workspace), bridge = activeRemoteHostBridge();
+    return { rows, chats: rows.flatMap((row) => knownRemoteChats(bridge, row.path).map((chat) => remoteChatThread(row.path, chat))) };
+  }, [unopened]);
   const workspaceEntries = useMemo(() => {
     void prIslandVersion;
-    const repositories = new Map(unopened.map(({ workspace, repository }) => [workspace.id, repository]));
+    const there = [...unopened, ...archivedElsewhere], repositories = new Map(there.map(({ workspace, repository }) => [workspace.id, repository]));
     return workspacePaletteEntries(
-      [...visible, ...unopened.map(({ workspace }) => workspace)],
+      [...visible, ...there.map(({ workspace }) => workspace)],
       projects,
       category === "workspaces" ? workspaceFilter : "active",
       localWorkShowsEverywhere() ? projectGroupLookup(organizationProjects) : undefined,
@@ -426,7 +450,7 @@ function CommandPaletteSession({
         canRestore: workspaceCanManage,
       },
     );
-  }, [visible, unopened, projects, organizationProjects, category, workspaceFilter, activeAt, prIslandVersion]);
+  }, [visible, unopened, archivedElsewhere, projects, organizationProjects, category, workspaceFilter, activeAt, prIslandVersion]);
   const openInApps = useMemo(() => {
     const apps = [
       // "Reveal workspace in Finder" already covers Finder for a Local folder.
@@ -437,17 +461,18 @@ function CommandPaletteSession({
     return apps.filter((app): app is DetectedOpenApp => !!app);
   }, [detectedApps, capabilities.revealFolder]);
   const chatEntries = useMemo(
-    () => chatPaletteEntries(chats, visible, allWorkspaces, openedAt),
-    [chats, visible, allWorkspaces, openedAt],
+    () => chatPaletteEntries([...chats, ...elsewhere.chats], [...visible, ...elsewhere.rows], [...allWorkspaces, ...elsewhere.rows], openedAt),
+    [chats, elsewhere, visible, allWorkspaces, openedAt],
   );
   const messages = useCommandPaletteMessages(
     query,
     category === "all" || category === "chats",
     visible,
+    answering,
   );
   const messageEntries = useMemo(
-    () => messagePaletteEntries(messages.hits, chats, visible, allWorkspaces),
-    [messages.hits, chats, visible, allWorkspaces],
+    () => messagePaletteEntries(messages.hits, chats, [...visible, ...elsewhere.rows], [...allWorkspaces, ...elsewhere.rows]),
+    [messages.hits, chats, elsewhere, visible, allWorkspaces],
   );
   const groupProjects = localWorkShowsEverywhere();
   const projectGroupOf = useMemo(
@@ -479,6 +504,7 @@ function CommandPaletteSession({
     [filesEnabled, active.folder, files.files, query, recentFiles],
   );
   const entries = [
+    ...designEntries,
     ...workspaceEntries,
     ...projectEntries,
     ...chatEntries,
@@ -503,7 +529,7 @@ function CommandPaletteSession({
   const unarchive = (workspace: Workspace) =>
     restoreWorkspaceWithFeedback(workspace, {
       label: workspaceLabel(workspace),
-      onRestored: (result) => openWorkspace(result.workspace),
+      onRestored: (result) => isRemoteDestinationValue(workspace.path) ? openElsewhere(workspace.path) : openWorkspace(result.workspace),
     });
 
   const runAction = (action: PaletteAction): unknown => {
@@ -542,14 +568,7 @@ function CommandPaletteSession({
         return folder && spawnTerminalTab({ folder, dispatch });
       case "new-terminal": {
         if (!folder) return;
-        const terminal = useTerminalStore.getState().createSession(folder);
-        dispatch({
-          type: "OPEN_WORKBENCH_TERMINAL",
-          scope,
-          terminalId: terminal.id,
-          title: terminal.title,
-          placement: "tab",
-        });
+        addWorkbenchTerminal(folder, "tab", scope);
         return revealWorkbench();
       }
       case "files":
@@ -701,15 +720,19 @@ function CommandPaletteSession({
     const run = (): unknown => {
       switch (target.type) {
         case "workspace":
+          if (!isRemoteDestinationValue(target.workspace.path)) return openWorkspace(target.workspace);
+          // Nothing of an archived one can be read there.
+          if (target.workspace.archivedAt != null) return unarchive(target.workspace);
           // The window learns a workspace on another computer by opening it.
-          return isRemoteDestinationValue(target.workspace.path) && !remoteProjectForFolder(target.workspace.path)
-            ? openElsewhere(target.workspace.id) : openWorkspace(target.workspace);
+          return remoteProjectForFolder(target.workspace.path) ? openWorkspace(target.workspace) : openElsewhere(target.workspace.id);
         case "chat": {
           const chat = useWorkspaceStore
             .getState()
             .chats.find(
               (row) => row.id === target.chatId && row.folder === target.folder,
             );
+          // One this window hasn't loaded opens by its id, with its workspace.
+          if (!chat && isRemoteDestinationValue(target.folder)) return openElsewhere(target.chatId);
           if (!chat || (chat.archived && workspaceIsReadOnly(target.workspace)))
             return;
           // A closed chat reopens, as the session list's open does.
@@ -762,6 +785,10 @@ function CommandPaletteSession({
           return setPrefs({ mode: target.mode });
         case "open-in":
           return macFolder && openIn(target.app, macFolder);
+        case "design":
+          // Its keys go to the canvas, which has them again once this dialog is gone.
+          window.setTimeout(target.run);
+          return;
       }
     };
     try {
@@ -825,6 +852,9 @@ function CommandPaletteSession({
           : live.loading || archives.loading || (category === "chats" && messages.loading)
       }
       notice={notice}
+      layersUnread={design.partial && (category === "all" || category === "design")}
+      chatsElsewhere={(category === "all" || category === "chats") && query.trim().length >= MESSAGE_SEARCH_MIN_LENGTH &&
+        (messages.missed || answering.length > MESSAGE_SEARCH_REMOTE_WORKSPACES || answering.length < (machines?.length ?? 0))}
       onRetry={retry}
       onDismiss={onDismiss}
       onSelect={select}

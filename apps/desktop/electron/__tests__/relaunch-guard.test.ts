@@ -85,10 +85,11 @@ done < '${registry}'
   );
 }
 
-function openShim(next: "running" | "stopped"): string {
+function openShim(next: "running" | "stopped", failures = 0): string {
   return shim(
     "open",
     `printf '%s\\n' "$*" >> '${opened}'
+[ "$(wc -l < '${opened}')" -gt ${failures} ] || exit 1
 sleep 30 >/dev/null 2>&1 &
 child=$!
 ${next === "stopped" ? 'kill -STOP "$child"' : ":"}
@@ -106,15 +107,17 @@ async function guard(
   oldPid: number,
   next: "running" | "stopped" = "running",
   timing = FAST,
+  reopen?: { failures: number },
 ) {
   const child = startUpdateRelaunchGuard({
     platform: "darwin",
     executable,
     pid: oldPid,
+    ...(reopen ? { reopen: true } : {}),
     logPath,
     timing,
     psPath: psShim(),
-    openPath: openShim(next),
+    openPath: openShim(next, reopen?.failures),
   });
   expect(child).not.toBeNull();
   let exited = false;
@@ -204,6 +207,38 @@ describe.skipIf(process.platform === "win32")("update relaunch guard", () => {
     await run.finished();
 
     expect(alive(oldApp)).toBe(true);
+    expect(openedApps()).toEqual([]);
+  });
+
+  it("opens the app itself once it has closed, when nothing was installed", async () => {
+    const oldApp = await sleeper();
+    const run = await guard(oldApp, "running", FAST, { failures: 0 });
+    expect(openedApps()).toEqual([]);
+
+    process.kill(oldApp, "SIGTERM");
+    await run.finished();
+
+    expect(openedApps()).toEqual([bundle]);
+    expect(fs.existsSync(logPath)).toBe(false);
+  });
+
+  it("tries to open it again when macOS still takes the closed app for running", async () => {
+    const oldApp = await sleeper();
+    const run = await guard(oldApp, "running", FAST, { failures: 1 });
+
+    process.kill(oldApp, "SIGTERM");
+    await run.finished();
+
+    expect(openedApps()).toEqual([bundle, bundle]);
+    expect(fs.existsSync(logPath)).toBe(false);
+  });
+
+  it("opens nothing when the app never closes", async () => {
+    const oldApp = await sleeper();
+    const run = await guard(oldApp, "running", { ...FAST, exitWaitTicks: 10 }, { failures: 0 });
+
+    await run.finished();
+
     expect(openedApps()).toEqual([]);
   });
 

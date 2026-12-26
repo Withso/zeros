@@ -11,7 +11,9 @@ import type { AgentAdapter } from "../../agents/types";
 import { resetLoginShellPathForTests } from "../../agents/adapters/shared/login-shell-path";
 import { closeState, insertWorkspace, setStateRootForTesting } from "../../git/state";
 import type { HostAgentEvent } from "../adapter";
-import { hostSessionGateway } from "../agent-gateway";
+import { hostAgentGateway, hostSessionGateway } from "../agent-gateway";
+import { hostCursorFiles } from "../host-cursor-files";
+import { hostSupervisorScript } from "../supervisor-path";
 import { HostAgentSessions } from "../agent-sessions";
 import { CredentialTripwire } from "../credential-tripwire";
 
@@ -83,7 +85,7 @@ describe("an OpenCode session on a host", () => {
     await writeFile(path.join(root, "opencode"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     const runtime = await pinned(path.join(root, "opencode"));
     const sessions = new HostAgentSessions(events => {
-      const gateway = hostSessionGateway({ profileRoot: path.join(root, "profile"), privateRoots: () => [path.join(root, "profile"), checkout], events });
+      const gateway = hostAgentGateway({ profileRoot: path.join(root, "profile"), privateRoots: () => [path.join(root, "profile"), checkout], events }, hostSupervisorScript(), hostCursorFiles());
       (gateway as unknown as { adapters: Map<string, AgentAdapter> }).adapters.set("opencode", {
         agentId: "opencode",
         newSession: async (opts: { env: Record<string, string>; executionId: string }) => {
@@ -98,10 +100,11 @@ describe("an OpenCode session on a host", () => {
     stops.push(() => sessions.stop());
 
     start(sessions, "hello");
-    await vi.waitFor(() => expect(starts).toHaveLength(1));
+    // Windows asks PowerShell when this process began, before the first start.
+    await vi.waitFor(() => expect(starts).toHaveLength(1), { timeout: 20_000 });
     expect(starts[0]).toMatchObject({ OPENCODE_CONFIG_PROJECT_DISABLE: "1", OPENCODE_DISABLE_PROJECT_CONFIG: "1", OPENCODE_DISABLE_AUTOUPDATE: "1",
       ZEROS_OPENCODE_CHECKOUT_INSTRUCTIONS: "1" });
-  });
+  }, 45_000);
 });
 
 // Windows makes no symbolic links without a right of its own.

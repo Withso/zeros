@@ -108,7 +108,12 @@ export function initAnalytics(): Promise<void> {
       capture_performance: false,
       person_profiles: "identified_only",
       persistence: "localStorage",
+      // The window's address is the app's folder on this computer. The library adds it to every event, and keeps the first one for its flag requests.
+      property_denylist: ["$current_url", "$pathname", "$session_entry_url", "$session_entry_pathname"],
+      save_referrer: false,
+      save_campaign_params: false,
     });
+    posthog.unregister("$initial_person_info");
 
     posthog.register({
       app_surface: surface(),

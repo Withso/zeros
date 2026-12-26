@@ -365,8 +365,9 @@ database("device presence under a process lease (CLOUD_V2_DEVICE_PRESENCE_LEASE)
     });
 
     it("never adopts an open the lease did not take: a replacement moves only confirmed holds", async () => {
-      const lease = processLease({ reconcileEvery: 1 }), mac = await register(), id = await lease.acquire();
-      const key = randomUUID(); lease.hold(key);
+      const lease = processLease({ reconcileEvery: 1 }), mac = await register(), key = randomUUID();
+      // The first hold starts a renewal of its own. Still under way below, it would stand in for the one after the kill.
+      lease.hold(key); const id = await lease.acquire();
       expect(await f.devices.openStream(f.owner, mac.device, null, key)).toMatchObject({ leased: false, streamId: key });
       await kill(id); await lease.tick();
       expect(lease.current).not.toBe(id);

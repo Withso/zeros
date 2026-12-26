@@ -59,7 +59,8 @@ concurrency:
 
 jobs:
   # Hosted promotion and signing share this approval; the runtime transaction
-  # also keeps its own protected approval after resolving the exact pin.
+  # also keeps its own protected approval after resolving the exact pin, since
+  # no workspace ever goes back from a newer runtime.
   # `production-approval` holds the required reviewer and no secrets; the
   # `production` environment keeps the secrets, restricted to release/**.
   approve:
@@ -107,9 +108,45 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec tsx scripts/release/ci-cli.ts --wait
 
+  # Refuses before Production changes. Alpha can still move, so runtime-resolve asks again.
+  runtime-ahead:
+    name: Check cloud runtime
+    needs: approve
+    if: github.event.repository.fork == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    permissions:
+      contents: read
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_CHANNEL: production
+      RELEASE_SHA: ${{ github.sha }}
+      RELEASE_BRANCH: ${{ github.ref_name }}
+      ZEROS_CLOUD_WORKSPACES_ENABLED: ${{ vars.ZEROS_CLOUD_WORKSPACES_ENABLED || 'false' }}
+      ZEROS_RUNTIME_RELEASE: ${{ vars.ZEROS_RUNTIME_RELEASE }}
+      ZEROS_RUNTIME_KEEP_FOR: ${{ vars.ZEROS_RUNTIME_KEEP_FOR }}
+      ZEROS_HOSTED_PROMOTION: ${{ vars.ZEROS_HOSTED_PROMOTION }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm --dir apps/control-plane install --frozen-lockfile --ignore-scripts
+      - name: Require that Alpha's runtime goes along
+        run: pnpm exec tsx scripts/release/runtime-auto-cli.ts --check
+
   hosted:
     name: Hosted promotion (production)
-    needs: [approve, ci]
+    needs: [approve, ci, runtime-ahead]
     if: github.event.repository.fork == false
     permissions:
       contents: read
@@ -683,6 +720,7 @@ jobs:
       RELEASE_BRANCH: ${{ github.ref_name }}
       ZEROS_CLOUD_WORKSPACES_ENABLED: ${{ vars.ZEROS_CLOUD_WORKSPACES_ENABLED || 'false' }}
       ZEROS_RUNTIME_RELEASE: ${{ vars.ZEROS_RUNTIME_RELEASE }}
+      ZEROS_RUNTIME_KEEP_FOR: ${{ vars.ZEROS_RUNTIME_KEEP_FOR }}
       ZEROS_HOSTED_PROMOTION: ${{ vars.ZEROS_HOSTED_PROMOTION }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -718,8 +756,6 @@ jobs:
       runtime_sha256: ${{ needs.runtime-resolve.outputs.runtime_sha256 }}
       alpha_run_id: ${{ needs.runtime-resolve.outputs.alpha_run_id }}
       alpha_run_attempt: ${{ needs.runtime-resolve.outputs.alpha_run_attempt }}
-      # The `approve` job above is this release's one approval; the runner skips its own.
-      release_approved: true
     secrets: inherit
 
   publish:

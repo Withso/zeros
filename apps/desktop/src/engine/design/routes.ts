@@ -6,7 +6,8 @@ import {
   designRelocationSchema,
 } from "@zeros/protocol/design-relocation";
 import { DESIGN_CATALOG_BATCH_ENTRIES, designCatalogReadSchema, designNavigationReadSchema, designPreparedFrameSchema, designFramesLintSchema, designFramesPrepareSchema, designPageHashesSchema, type DesignCatalogRead, type DesignCatalogReply, type DesignPageHashes } from "@zeros/protocol/design-catalog";
-import { lintDesignFramesAtVersions, prepareDesignNavigationFrames } from "./document";
+import { confirmDesignFrames, lintDesignFramesAtVersions, MAX_MUTATION_SNAPSHOT_FILES, prepareDesignNavigationFrames } from "./document";
+import { designFramesConfirmSchema } from "@zeros/design-runtime/frame-confirm";
 import type { DesignCatalogAdmission } from "./catalog";
 import { encodeDesignFramePath, isDesignComponentVariantName } from "@zeros/protocol/design-path";
 import { DESIGN_MAX_FRAMES_PER_PAGE, designPageCreateInputSchema, designPageDeleteInputSchema, designPageIdSchema, designPageRenameInputSchema } from "@zeros/protocol/design-pages";
@@ -54,12 +55,9 @@ import { retryDesignFonts } from "./style-fonts";
 import { designStyleBuildSettings, forgetDesignStyleSourceCaches } from "./style-sources";
 import {
   designDirectoryFromSettings,
-  designDocumentMetadataPath,
-  readDesignDirectoryRegistry,
   readDesignStorageFile,
 } from "./metadata";
 import { MAX_DESIGN_TEXT_BYTES } from "./render-budget";
-import * as fs from "node:fs";
 import { GitError } from "../git/errors";
 import type { Workspace } from "../git";
 import { isKnownRepoRoot } from "./host/db-projects";
@@ -111,14 +109,11 @@ import {
   type DesignLintViolation,
   type DesignWorkspaceSnapshot,
 } from "./document";
-import {
-  discoverDesignDirectories,
-  previewDesignDirectoryForEnter,
-  resolveDesignDirectoryPointerState,
-} from "./directory";
+import { designDirectoryChangeRequestSchema } from "@zeros/design-runtime/directories";
+import { changeDesignDirectory, type DesignDirectoryChangeHost } from "./directory-changes";
+import { readDesignDirectoryListing } from "./directory-listing";
 import { DEFAULT_DESIGN_DIRECTORY_NAME } from "./directory-registry";
-import { stickyRecognizedDesignDirectories } from "./recognition-store";
-import { withDesignWorkspaceMutation } from "./document-write-lock";
+import { withDesignDocumentWrite, withDesignWorkspaceMutation } from "./document-write-lock";
 import { withMeasuredDesignMovement } from "./movement-guard";
 import { upsertDesignTheme } from "./theme-lifecycle";
 import { moveDesignComponentToCanvas } from "./component-move";
@@ -200,9 +195,14 @@ export interface DesignReadWorkspace {
   writeBack: boolean;
   designDirectory: string;
 }
-export interface DesignWorkspaceRouteHost {
+export interface DesignWorkspaceRouteHost extends DesignDirectoryChangeHost {
+  /** Runs a change to the workspace's Design folders alone: no other write to
+   * its document, and no agent's Design tool, starts before it is done. */
+  withDesignDirectoryChange<T>(workspaceId: string, run: (workspace: Workspace) => Promise<T>): Promise<T>;
   readDesignNavigation(workspaceId: string, remote: boolean, hostLocalResources: boolean, options?: { pageHashes?: boolean }): Promise<unknown>;
   previewJobs: DesignPreviewJobs;
+  /** A smaller limit for the picture data of one design.thumbnails.render reply. */
+  thumbnailReplyBytes?: number;
   readDesignCatalog(input: DesignCatalogRead, remote: boolean, admission: DesignCatalogAdmission): Promise<DesignCatalogReply>;
   resolveDesignWorkspace(workspaceId: string, remote: boolean): Workspace;
   resolveReadCwd(workspaceId: string, remote: boolean): string;
@@ -235,6 +235,8 @@ export interface DesignWorkspaceRouteHost {
       fresh?: boolean;
       affectedFrames?: string[];
       knownPages?: DesignPageHashes;
+      /** Set while the workspace's mutation lane is held. */
+      insideMutation?: boolean;
       includeComponentIdentity?: boolean;
     },
   ): Promise<DesignWorkspaceSnapshot & { protocolCapability: string | null }>;
@@ -249,6 +251,7 @@ const DESIGN_WORKSPACE_ROUTES = new Set([
   "design.navigation.read",
   "design.frames.prepare",
   "design.frames.lint",
+  "design.frames.confirm",
   "design.catalog.read",
   "design.capture",
   "design.preview",
@@ -309,6 +312,7 @@ const DESIGN_WORKSPACE_ROUTES = new Set([
   "design.save",
   "design.commit",
   "design.listDirectories",
+  "design.directory.change",
   "design.previewExistingDirectory",
   "design.adoptDirectory",
   "design.removeDirectory",
@@ -343,15 +347,34 @@ export async function handleDesignWorkspaceRoute(
     workspace: Parameters<DesignWorkspaceRouteHost["readDesignSnapshot"]>[0],
     frames: readonly string[],
     affectedFiles: readonly string[] = [],
+    insideMutation = false,
   ) =>
     host.readDesignSnapshot(workspace, remote, {
       hostLocalResources,
       fresh: true,
+      insideMutation,
       ...(params.snapshotMode === "scoped" && !affectedFiles.some(isSharedDesignSource)
         ? { affectedFrames: [...new Set(frames)], ...knownPagesParam(params) }
         : {}),
       ...(params.includeComponentIdentity === true ? { includeComponentIdentity: true } : {}),
     });
+  /** After a write to the canvas file. It lists every page, because the page
+   * hashes a client holds do not cover the notes on a page. More frames than
+   * one reply prepares are prepared once they are shown. */
+  const catalogSnapshot = (
+    workspace: Parameters<DesignWorkspaceRouteHost["readDesignSnapshot"]>[0],
+    frames: readonly string[] = [],
+    affectedFiles: readonly string[] = [],
+  ) =>
+    params.snapshotMode === "scoped" && !affectedFiles.some(isSharedDesignSource)
+      ? host.readDesignSnapshot(workspace, remote, {
+        hostLocalResources,
+        fresh: true,
+        affectedFrames: frames.slice(0, MAX_MUTATION_SNAPSHOT_FILES),
+        insideMutation: true,
+        ...(params.includeComponentIdentity === true ? { includeComponentIdentity: true } : {}),
+      })
+      : freshAggregateSnapshot(workspace);
   const freshAggregateSnapshot = (
     workspace: Parameters<DesignWorkspaceRouteHost["readDesignSnapshot"]>[0],
   ) =>
@@ -389,6 +412,12 @@ export async function handleDesignWorkspaceRoute(
       return host.withDesignReadWorkspace(input.workspaceId, remote, ({ root }) =>
         lintDesignFramesAtVersions(root, input.directoryId, input.frames));
     }
+    case "design.frames.confirm": {
+      if (remote || !hostLocalResources) throw new Error("Design preparation requires a Local workspace.");
+      const input = designFramesConfirmSchema.parse(params);
+      return host.withDesignReadWorkspace(input.workspaceId, remote, ({ root }) =>
+        confirmDesignFrames(root, input.directoryId, input.catalogRevision, input.frames));
+    }
     case "design.catalog.read": {
       if (!options.catalogAdmission) throw new GitError({ code: "REMOTE_RESTRICTED", message: "Design catalog requires a live connection." });
       const input = designCatalogReadSchema.parse(params);
@@ -419,7 +448,7 @@ export async function handleDesignWorkspaceRoute(
       }
       const input = designThumbnailsRenderSchema.parse(params);
       const run = (signal?: AbortSignal) =>
-        host.withDesignReadWorkspace(input.workspaceId, false, ({ root }) => renderDesignThumbnails(root, input, { signal }));
+        host.withDesignReadWorkspace(input.workspaceId, false, ({ root }) => renderDesignThumbnails(root, input, { signal, replyBytes: host.thumbnailReplyBytes }));
       if (!input.jobId) return run();
       if (!options.previewAdmission)
         throw new Error("Design thumbnail cancellation requires a live Local connection.");
@@ -714,216 +743,221 @@ export async function handleDesignWorkspaceRoute(
         remote,
       );
       const direction = op === "design.history.undo" ? "undo" : "redo";
-      // A scoped reply prepares only the frames this step restored. Page and
-      // theme steps keep the aggregate.
-      const restoredSnapshot = (frames: readonly string[], affectedFiles?: readonly string[]) =>
-        mutationSnapshot(workspace, frames, affectedFiles);
-      const history = host.designHistoryState(workspace.path);
-      const source = history?.[direction];
-      const entry = source?.pop();
-      if (history && source && entry) {
-        const destination = direction === "undo" ? history.redo : history.undo;
-        if (entry.kind === "catalog") {
-          const api = getWorkspaceDesignApi(workspace.path);
-          let currentHistory: Awaited<ReturnType<typeof captureCatalogDesignHistory>>;
-          const before = direction === "undo" ? entry.change.after : entry.change.before;
-          const after = direction === "undo" ? entry.change.before : entry.change.after;
-          const changedFiles = entry.change.sources.map(change => change.file.slice(before.directory.length + 1));
-          try {
-            const presentFiles = entry.change.sources.filter(change => (direction === "undo" ? change.after : change.before) !== null)
-              .map(change => change.file.slice(before.directory.length + 1)).filter(file => before.canvas.frames[file]);
-            currentHistory = await captureCatalogDesignHistory(presentFiles, file => api.captureLocalHistory(designDocumentIdForFrame(file)));
-            await restoreDesignCatalogChange(workspace.path, entry.change, direction);
-          } catch (error) {
-            if (error instanceof DesignPageTargetError) history.bytes = Math.max(0, history.bytes - entry.bytes);
-            else source.push(entry);
-            throw error;
+      // A step leaves its stack and comes back to it alone: a folder that gets
+      // another name meanwhile renames only the steps it finds on the stacks.
+      return withDesignDocumentWrite(workspace.path, async () => {
+        // A scoped reply prepares only the frames this step restored. Page and
+        // theme steps keep the aggregate.
+        const restoredSnapshot = (frames: readonly string[], affectedFiles?: readonly string[]) =>
+          mutationSnapshot(workspace, frames, affectedFiles, true);
+        const history = host.designHistoryState(workspace.path);
+        const source = history?.[direction];
+        const entry = source?.pop();
+        if (history && source && entry) {
+          const destination = direction === "undo" ? history.redo : history.undo;
+          if (entry.kind === "catalog") {
+            const api = getWorkspaceDesignApi(workspace.path);
+            let currentHistory: Awaited<ReturnType<typeof captureCatalogDesignHistory>>;
+            const before = direction === "undo" ? entry.change.after : entry.change.before;
+            const after = direction === "undo" ? entry.change.before : entry.change.after;
+            const changedFiles = entry.change.sources.map(change => change.file.slice(before.directory.length + 1));
+            try {
+              const presentFiles = entry.change.sources.filter(change => (direction === "undo" ? change.after : change.before) !== null)
+                .map(change => change.file.slice(before.directory.length + 1)).filter(file => before.canvas.frames[file]);
+              currentHistory = await captureCatalogDesignHistory(presentFiles, file => api.captureLocalHistory(designDocumentIdForFrame(file)));
+              await restoreDesignCatalogChange(workspace.path, entry.change, direction);
+            } catch (error) {
+              if (error instanceof DesignPageTargetError) history.bytes = Math.max(0, history.bytes - entry.bytes);
+              else source.push(entry);
+              throw error;
+            }
+            // A step may also add or remove a source that is not a frame, such as a
+            // components/ definition moved onto the canvas.
+            forgetWorkspaceDesignApiFrames(workspace.path, changedFiles.filter(file => before.canvas.frames[file] && !after.canvas.frames[file]));
+            const restored = direction === "undo" ? entry.beforeHistory : entry.afterHistory;
+            for (const checkpoint of restored) await api.restoreLocalHistory(checkpoint).catch(() => false);
+            if (direction === "undo") entry.afterHistory = currentHistory.checkpoints;
+            else entry.beforeHistory = currentHistory.checkpoints;
+            const bytes = currentHistory.complete ? catalogDesignHistoryBytes(entry) : MAX_DESIGN_HISTORY_BYTES + 1;
+            history.bytes += bytes - entry.bytes; entry.bytes = bytes;
+            destination.push(entry); pruneWorkspaceDesignHistory(history);
+            const snapshot = await catalogSnapshot(workspace, changedFiles.filter(file => after.canvas.frames[file]), changedFiles);
+            const page = snapshot.pages?.find(page => page.id === entry.pageId);
+            const itemHistory = entry.itemId !== undefined;
+            const historyPageId = page?.id ?? (itemHistory ? undefined : snapshot.pages?.[0]?.id);
+            return { result: null, snapshot,
+              ...(entry.pageId ? { ...(historyPageId ? { historyPageId } : {}),
+                historySelection: itemHistory ? null : (page ?? snapshot.pages?.[0])?.frameFiles[0] ?? null,
+                ...(itemHistory ? { historyItemId: page?.items?.some(item => item.id === entry.itemId) ? entry.itemId : null } : {}) } : {}) };
           }
-          // A step may also add or remove a source that is not a frame, such as a
-          // components/ definition moved onto the canvas.
-          forgetWorkspaceDesignApiFrames(workspace.path, changedFiles.filter(file => before.canvas.frames[file] && !after.canvas.frames[file]));
-          const restored = direction === "undo" ? entry.beforeHistory : entry.afterHistory;
-          for (const checkpoint of restored) await api.restoreLocalHistory(checkpoint).catch(() => false);
-          if (direction === "undo") entry.afterHistory = currentHistory.checkpoints;
-          else entry.beforeHistory = currentHistory.checkpoints;
-          const bytes = currentHistory.complete ? catalogDesignHistoryBytes(entry) : MAX_DESIGN_HISTORY_BYTES + 1;
-          history.bytes += bytes - entry.bytes; entry.bytes = bytes;
-          destination.push(entry); pruneWorkspaceDesignHistory(history);
-          const snapshot = await host.readDesignSnapshot(workspace, remote, { hostLocalResources, fresh: true });
-          const page = snapshot.pages?.find(page => page.id === entry.pageId);
-          const itemHistory = entry.itemId !== undefined;
-          const historyPageId = page?.id ?? (itemHistory ? undefined : snapshot.pages?.[0]?.id);
-          return { result: null, snapshot,
-            ...(entry.pageId ? { ...(historyPageId ? { historyPageId } : {}),
-              historySelection: itemHistory ? null : (page ?? snapshot.pages?.[0])?.frameFiles[0] ?? null,
-              ...(itemHistory ? { historyItemId: page?.items?.some(item => item.id === entry.itemId) ? entry.itemId : null } : {}) } : {}) };
-        }
-        if (entry.kind === "transfer") {
-          const api = getWorkspaceDesignApi(workspace.path);
-          let currentHistory: DesignLocalHistoryCheckpoint[];
-          try {
-            currentHistory = [];
-            for (const change of entry.changes) {
-              const point = direction === "undo" ? change.after : change.before;
-              if (point)
-                currentHistory.push(
-                  await api.captureLocalHistory(
-                    designDocumentIdForFrame(point.file),
-                  ),
+          if (entry.kind === "transfer") {
+            const api = getWorkspaceDesignApi(workspace.path);
+            let currentHistory: DesignLocalHistoryCheckpoint[];
+            try {
+              currentHistory = [];
+              for (const change of entry.changes) {
+                const point = direction === "undo" ? change.after : change.before;
+                if (!point) continue;
+                const checkpoint = await api.captureLocalHistory(
+                  designDocumentIdForFrame(point.file),
                 );
-            }
-            await restoreDesignFrameChanges(
-              workspace.path,
-              entry.changes,
-              direction,
-            );
-          } catch (error) {
-            if (error instanceof DesignPageTargetError)
-              history.bytes = Math.max(0, history.bytes - entry.bytes);
-            else source.push(entry);
-            throw error;
-          }
-          const replacementHistory =
-            direction === "undo" ? entry.beforeHistory : entry.afterHistory;
-          for (const checkpoint of replacementHistory) {
-            // Source restoration already committed atomically. If an
-            // external writer won next, load() must keep its reconciliation.
-            await api.restoreLocalHistory(checkpoint).catch(() => false);
-          }
-          if (direction === "undo") entry.afterHistory = currentHistory;
-          else entry.beforeHistory = currentHistory;
-          const bytes = transferDesignHistoryBytes(entry);
-          history.bytes += bytes - entry.bytes;
-          entry.bytes = bytes;
-          destination.push(entry);
-          pruneWorkspaceDesignHistory(history);
-          const snapshot = await restoredSnapshot(entry.changes.flatMap((change) => {
-            const point = direction === "undo" ? change.before : change.after;
-            return point ? [point.file] : [];
-          }));
-          return {
-            result: null,
-            snapshot,
-            historySelection:
-              direction === "redo"
-                ? entry.frame
-                : (entry.changes[0]?.before?.file ?? null),
-            historyFrame: direction === "redo" ? entry.frame : (entry.changes[0]?.before?.file ?? entry.frame),
-          };
-        }
-        if (entry.kind === "geometry") {
-          try {
-            await moveDesignFrameGeometries(
-              workspace.path,
-              entry.moves.map((move) => ({
-                file: move.file,
-                from: direction === "undo" ? move.after : move.before,
-                to: direction === "undo" ? move.before : move.after,
-              })),
-            );
-          } catch (error) {
-            if (error instanceof DesignPageTargetError)
-              history.bytes = Math.max(0, history.bytes - entry.bytes);
-            else source.push(entry);
-            throw error;
-          }
-          destination.push(entry);
-          return {
-            result: null,
-            snapshot: await restoredSnapshot(entry.moves.map((move) => move.file)),
-            historySelection: entry.frame,
-            historyFrame: entry.frame,
-          };
-        }
-        if (entry.kind === "frame") {
-          const expected = direction === "undo" ? entry.after : entry.before;
-          const replacement = direction === "undo" ? entry.before : entry.after;
-          try {
-            if (expected && replacement) {
-              await replaceDesignFrameFromHistory(
+                // Without a step of its own it would only use up the shared limit.
+                if (checkpoint.session.undoStack.length || checkpoint.session.redoStack.length)
+                  currentHistory.push(checkpoint);
+              }
+              await restoreDesignFrameChanges(
                 workspace.path,
-                expected,
-                replacement,
+                entry.changes,
+                direction,
               );
-            } else if (expected) {
-              await deleteDesignFrame(workspace.path, expected.file, expected);
-            } else if (replacement) {
-              await restoreDesignFrame(workspace.path, replacement);
-            } else {
-              throw new Error("Design frame history entry is empty.");
+            } catch (error) {
+              if (error instanceof DesignPageTargetError)
+                history.bytes = Math.max(0, history.bytes - entry.bytes);
+              else source.push(entry);
+              throw error;
             }
+            const replacementHistory =
+              direction === "undo" ? entry.beforeHistory : entry.afterHistory;
+            for (const checkpoint of replacementHistory) {
+              // Source restoration already committed atomically. If an
+              // external writer won next, load() must keep its reconciliation.
+              await api.restoreLocalHistory(checkpoint).catch(() => false);
+            }
+            if (direction === "undo") entry.afterHistory = currentHistory;
+            else entry.beforeHistory = currentHistory;
+            const bytes = transferDesignHistoryBytes(entry);
+            history.bytes += bytes - entry.bytes;
+            entry.bytes = bytes;
+            destination.push(entry);
+            pruneWorkspaceDesignHistory(history);
+            const snapshot = await restoredSnapshot(entry.changes.flatMap((change) => {
+              const point = direction === "undo" ? change.before : change.after;
+              return point ? [point.file] : [];
+            }));
+            return {
+              result: null,
+              snapshot,
+              historySelection:
+                direction === "redo"
+                  ? entry.frame
+                  : (entry.changes[0]?.before?.file ?? null),
+              historyFrame: direction === "redo" ? entry.frame : (entry.changes[0]?.before?.file ?? entry.frame),
+            };
+          }
+          if (entry.kind === "geometry") {
+            try {
+              await moveDesignFrameGeometries(
+                workspace.path,
+                entry.moves.map((move) => ({
+                  file: move.file,
+                  from: direction === "undo" ? move.after : move.before,
+                  to: direction === "undo" ? move.before : move.after,
+                })),
+              );
+            } catch (error) {
+              if (error instanceof DesignPageTargetError)
+                history.bytes = Math.max(0, history.bytes - entry.bytes);
+              else source.push(entry);
+              throw error;
+            }
+            destination.push(entry);
+            return {
+              result: null,
+              snapshot: await restoredSnapshot(entry.moves.map((move) => move.file)),
+              historySelection: entry.frame,
+              historyFrame: entry.frame,
+            };
+          }
+          if (entry.kind === "frame") {
+            const expected = direction === "undo" ? entry.after : entry.before;
+            const replacement = direction === "undo" ? entry.before : entry.after;
+            try {
+              if (expected && replacement) {
+                await replaceDesignFrameFromHistory(
+                  workspace.path,
+                  expected,
+                  replacement,
+                );
+              } else if (expected) {
+                await deleteDesignFrame(workspace.path, expected.file, expected);
+              } else if (replacement) {
+                await restoreDesignFrame(workspace.path, replacement);
+              } else {
+                throw new Error("Design frame history entry is empty.");
+              }
+            } catch (error) {
+              if (error instanceof DesignPageTargetError)
+                history.bytes = Math.max(0, history.bytes - entry.bytes);
+              else source.push(entry);
+              throw error;
+            }
+            destination.push(entry);
+            // As in a design tool, undoing a copy selects the frame it was made from.
+            const copySource = !replacement && entry.source ? entry.source : undefined;
+            const snapshot = await restoredSnapshot(replacement ? [replacement.file] : []);
+            const pageId = (replacement ?? expected)?.pageId;
+            const affectedPage = snapshot.pages?.find(page => page.id === pageId);
+            const scopedPage = snapshot.pageCatalog?.pages.find(page => page.id === pageId);
+            const restoredSource = copySource && (affectedPage?.frameFiles.includes(copySource) ||
+              snapshot.frames.some(frame => frame.file === copySource) ||
+              (snapshot.mutationCatalog ?? snapshot.pageCatalog)?.frames.some(frame => frame.source === copySource))
+              ? copySource : undefined;
+            return {
+              result: null,
+              snapshot,
+              historySelection:
+                replacement?.file ?? restoredSource ?? (affectedPage ? affectedPage.frameFiles[0]
+                  : scopedPage ? (snapshot.pageCatalog!.frames.find(frame => frame.pageId === pageId)?.source ?? null)
+                  : (snapshot.mutationCatalog?.frames[0]?.source ?? snapshot.pageCatalog?.frames[0]?.source ?? snapshot.frames[0]?.file)) ?? null,
+              historyFrame: (replacement ?? expected)!.file,
+            };
+          }
+
+          const api = getWorkspaceDesignApi(workspace.path);
+          const documentId = designDocumentIdForFrame(entry.frame);
+          let result;
+          try {
+            result =
+              direction === "undo"
+                ? await api.undo(documentId)
+                : await api.redo(documentId);
           } catch (error) {
             if (error instanceof DesignPageTargetError)
               history.bytes = Math.max(0, history.bytes - entry.bytes);
             else source.push(entry);
             throw error;
           }
-          destination.push(entry);
-          // As in a design tool, undoing a copy selects the frame it was made from.
-          const copySource = !replacement && entry.source ? entry.source : undefined;
-          const snapshot = await restoredSnapshot(replacement ? [replacement.file] : []);
-          const pageId = (replacement ?? expected)?.pageId;
-          const affectedPage = snapshot.pages?.find(page => page.id === pageId);
-          const scopedPage = snapshot.pageCatalog?.pages.find(page => page.id === pageId);
-          const restoredSource = copySource && (affectedPage?.frameFiles.includes(copySource) ||
-            snapshot.frames.some(frame => frame.file === copySource) ||
-            (snapshot.mutationCatalog ?? snapshot.pageCatalog)?.frames.some(frame => frame.source === copySource))
-            ? copySource : undefined;
+          if (result) destination.push(entry);
+          else history.bytes = Math.max(0, history.bytes - entry.bytes);
           return {
-            result: null,
-            snapshot,
-            historySelection:
-              replacement?.file ?? restoredSource ?? (affectedPage ? affectedPage.frameFiles[0]
-                : scopedPage ? (snapshot.pageCatalog!.frames.find(frame => frame.pageId === pageId)?.source ?? null)
-                : (snapshot.mutationCatalog?.frames[0]?.source ?? snapshot.pageCatalog?.frames[0]?.source ?? snapshot.frames[0]?.file)) ?? null,
-            historyFrame: (replacement ?? expected)!.file,
+            result,
+            snapshot: await restoredSnapshot([entry.frame], result?.affectedFiles),
+            ...(result ? { historyFrame: entry.frame } : {}),
           };
         }
 
-        const api = getWorkspaceDesignApi(workspace.path);
-        const documentId = designDocumentIdForFrame(entry.frame);
-        let result;
-        try {
-          result =
-            direction === "undo"
-              ? await api.undo(documentId)
-              : await api.redo(documentId);
-        } catch (error) {
-          if (error instanceof DesignPageTargetError)
-            history.bytes = Math.max(0, history.bytes - entry.bytes);
-          else source.push(entry);
-          throw error;
+        // Compatibility fallback for a history session created before this
+        // service began tracking workspace-wide ordering. An empty canvas has
+        // no fallback document, but a structural deletion above still works.
+        const frame = optStr(params, "frame");
+        if (!frame) {
+          return {
+            result: null,
+            snapshot: await restoredSnapshot([]),
+          };
         }
-        if (result) destination.push(entry);
-        else history.bytes = Math.max(0, history.bytes - entry.bytes);
+        const documentId = designDocumentIdForFrame(frame);
+        const api = getWorkspaceDesignApi(workspace.path);
+        const result =
+          direction === "undo"
+            ? await api.undo(documentId)
+            : await api.redo(documentId);
         return {
           result,
-          snapshot: await restoredSnapshot([entry.frame], result?.affectedFiles),
-          ...(result ? { historyFrame: entry.frame } : {}),
+          snapshot: await restoredSnapshot([frame]),
+          ...(result ? { historyFrame: frame } : {}),
         };
-      }
-
-      // Compatibility fallback for a history session created before this
-      // service began tracking workspace-wide ordering. An empty canvas has
-      // no fallback document, but a structural deletion above still works.
-      const frame = optStr(params, "frame");
-      if (!frame) {
-        return {
-          result: null,
-          snapshot: await restoredSnapshot([]),
-        };
-      }
-      const documentId = designDocumentIdForFrame(frame);
-      const api = getWorkspaceDesignApi(workspace.path);
-      const result =
-        direction === "undo"
-          ? await api.undo(documentId)
-          : await api.redo(documentId);
-      return {
-        result,
-        snapshot: await restoredSnapshot([frame]),
-        ...(result ? { historyFrame: frame } : {}),
-      };
+      });
     }
     case "design.context.create": {
       const workspaceId = reqStr(params, "workspaceId");
@@ -1424,7 +1458,7 @@ export async function handleDesignWorkspaceRoute(
           );
           return {
             deleted: { pageId: input.pageId },
-            snapshot: await freshAggregateSnapshot(workspace),
+            snapshot: await catalogSnapshot(workspace),
           };
         }
         let page;
@@ -1438,7 +1472,7 @@ export async function handleDesignWorkspaceRoute(
           page = await renameDesignPage(workspace.path, input.pageId, input.title,
             change => host.recordDesignHistory(workspace.path, catalogDesignHistoryEntry(change, input.pageId)));
         }
-        return { page, snapshot: await freshAggregateSnapshot(workspace) };
+        return { page, snapshot: await catalogSnapshot(workspace) };
       });
     }
     case "design.canvas.item.put":
@@ -1455,7 +1489,7 @@ export async function handleDesignWorkspaceRoute(
           : { deleted: await deleteDesignCanvasItem(workspace.path, { pageId, itemId: params.itemId }, capture) };
         const itemId = "item" in result ? result.item?.id : result.deleted?.id;
         if (change && itemId) host.recordDesignHistory(workspace.path, catalogDesignHistoryEntry(change, pageId, [], true, itemId));
-        return { ...result, snapshot: await freshAggregateSnapshot(workspace) };
+        return { ...result, snapshot: await catalogSnapshot(workspace) };
       });
     }
     case "design.component.move": {
@@ -1544,22 +1578,36 @@ export async function handleDesignWorkspaceRoute(
         remote,
       );
       const file = reqStr(params, "frame");
-      const before = await captureDesignFrameRestorePoint(workspace.path, file);
-      const frame = await renameDesignFrame(
-        workspace.path,
-        file,
-        reqStr(params, "title"),
-      );
-      const after = await captureDesignFrameRestorePoint(workspace.path, file);
-      if (!sameDesignFrameRestorePoint(before, after)) {
-        host.recordDesignHistory(
+      const frame = await withDesignDocumentWrite(workspace.path, async () => {
+        // The new title changes the frame's source outside its document, which
+        // then drops the edits it could undo. They are kept with this step.
+        const history = await getWorkspaceDesignApi(workspace.path)
+          .captureLocalHistory(designDocumentIdForFrame(file))
+          .catch(() => null);
+        const before = await captureDesignFrameRestorePoint(workspace.path, file);
+        const renamed = await renameDesignFrame(
           workspace.path,
-          frameDesignHistoryEntry(before, after),
+          file,
+          reqStr(params, "title"),
         );
-      }
+        const after = await captureDesignFrameRestorePoint(workspace.path, file);
+        if (!sameDesignFrameRestorePoint(before, after)) {
+          const entry: Extract<WorkspaceDesignHistoryEntry, { kind: "transfer" }> = {
+            kind: "transfer",
+            changes: [{ before, after }],
+            frame: file,
+            beforeHistory: history?.session.undoStack.length ? [history] : [],
+            afterHistory: [],
+            bytes: 0,
+          };
+          entry.bytes = transferDesignHistoryBytes(entry);
+          host.recordDesignHistory(workspace.path, entry);
+        }
+        return renamed;
+      });
       return {
         frame,
-        snapshot: await freshAggregateSnapshot(workspace),
+        snapshot: await mutationSnapshot(workspace, [file]),
       };
     }
     case "design.frame.duplicate": {
@@ -1567,24 +1615,27 @@ export async function handleDesignWorkspaceRoute(
         reqStr(params, "workspaceId"),
         remote,
       );
-      const frame = await duplicateDesignFrame(
-        workspace.path,
-        reqStr(params, "frame"),
-        { pageId: designPageIdSchema.optional().parse(params.pageId),
-          ...(params.componentCopy !== undefined || params.geometry !== undefined
-            ? designMovementGuardSchema.parse({ sourceVersion: params.sourceVersion, ...(params.geometry !== undefined ? { geometry: params.geometry } : {}) })
-            : {}),
-          ...(params.componentCopy !== undefined ? { componentCopy: designComponentCopySchema.parse(params.componentCopy) } : {}),
-          ...(params.cutSource !== undefined ? { cutSource: reqStr(params, "cutSource"), cutFrameId: designPageIdSchema.optional().parse(params.cutFrameId), cutTitle: optStr(params, "cutTitle"), cutKind: designPreparedFrameSchema.shape.kind.optional().parse(params.cutKind), sourceVersion: reqStr(params, "sourceVersion") } : {}) },
-      );
-      host.recordDesignHistory(
-        workspace.path,
-        frameDesignHistoryEntry(
-          null,
-          await captureDesignFrameRestorePoint(workspace.path, frame.file),
+      const frame = await withDesignDocumentWrite(workspace.path, async () => {
+        const copy = await duplicateDesignFrame(
+          workspace.path,
           reqStr(params, "frame"),
-        ),
-      );
+          { pageId: designPageIdSchema.optional().parse(params.pageId),
+            ...(params.componentCopy !== undefined || params.geometry !== undefined
+              ? designMovementGuardSchema.parse({ sourceVersion: params.sourceVersion, ...(params.geometry !== undefined ? { geometry: params.geometry } : {}) })
+              : {}),
+            ...(params.componentCopy !== undefined ? { componentCopy: designComponentCopySchema.parse(params.componentCopy) } : {}),
+            ...(params.cutSource !== undefined ? { cutSource: reqStr(params, "cutSource"), cutFrameId: designPageIdSchema.optional().parse(params.cutFrameId), cutTitle: optStr(params, "cutTitle"), cutKind: designPreparedFrameSchema.shape.kind.optional().parse(params.cutKind), sourceVersion: reqStr(params, "sourceVersion") } : {}) },
+        );
+        host.recordDesignHistory(
+          workspace.path,
+          frameDesignHistoryEntry(
+            null,
+            await captureDesignFrameRestorePoint(workspace.path, copy.file),
+            reqStr(params, "frame"),
+          ),
+        );
+        return copy;
+      });
       return {
         frame,
         snapshot: await mutationSnapshot(workspace, [frame.file, reqStr(params, "frame")]),
@@ -2135,45 +2186,22 @@ export async function handleDesignWorkspaceRoute(
         });
       }
       const workspace = getWorkspaceById(target);
-      const repoRoot = workspace?.repoRoot ?? cwd;
-      const [directories, pointerState, sticky] = await Promise.all([
-        discoverDesignDirectories(cwd),
-        resolveDesignDirectoryPointerState(
-          workspace
-            ? { repoRoot, workspacePath: workspace.path }
-            : { repoRoot },
-        ),
-        stickyRecognizedDesignDirectories(cwd),
-      ]);
-      const pointer = pointerState.directory;
-      let entryTarget: { directory: string; exists: boolean } | null = null;
-      try {
-        const directory = await previewDesignDirectoryForEnter(
-          { path: cwd, repoRoot },
-          { strict: false, additionalRecognized: sticky },
-        );
-        entryTarget = {
-          directory,
-          // Code-agent admission may reserve an empty directory so a future
-          // Design switch cannot race its sandbox boundary. That vnode is
-          // not a Design document yet: only the canvas marker means the
-          // requested "Create design directory" action has completed.
-          exists: fs.existsSync(designDocumentMetadataPath(cwd, directory)),
-        };
-      } catch {
-        entryTarget = null;
-      }
-      return {
-        directories,
-        directoryIds: Object.fromEntries(
-          Object.entries(
-            readDesignDirectoryRegistry(cwd)?.directories ?? {},
-          ).map(([id, entry]) => [entry.path, id]),
-        ),
-        pointer,
-        active: designDirectoryNameFor(cwd),
-        target: entryTarget,
-      };
+      return readDesignDirectoryListing({
+        path: cwd,
+        repoRoot: workspace?.repoRoot ?? cwd,
+        ...(workspace ? { workspacePath: workspace.path } : {}),
+      });
+    }
+
+    case "design.directory.change": {
+      if (remote)
+        throw new GitError({
+          code: "REMOTE_RESTRICTED",
+          message: "Design folders are managed in the desktop app.",
+        });
+      const input = designDirectoryChangeRequestSchema.parse(params);
+      return host.withDesignDirectoryChange(input.workspaceId, (workspace) =>
+        changeDesignDirectory(workspace, input.change, host));
     }
 
     case "design.previewExistingDirectory":

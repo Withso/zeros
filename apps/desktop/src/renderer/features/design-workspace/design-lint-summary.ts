@@ -73,6 +73,58 @@ export function groupDesignLintViolations(
   );
 }
 
+/** The same said without words from the code, where the label has some. */
+const PLAIN_LABELS: Record<string, string> = {
+  contrast: "Text is hard to read",
+  overflow: "Something doesn’t fit",
+  "literal-token-value": "This value isn’t a token",
+  "unknown-token": "This token doesn’t exist",
+  "unknown-class": "This class doesn’t exist",
+  "spacing-scale": "Spacing off the scale",
+  "repeated-inline-style": "The same style, written many times",
+  "repeated-markup": "The same part, built many times",
+  "component-undefined": "Its main component is gone",
+  "component-control-unread": "This control changes nothing",
+  "component-control-shadowed": "A style covers a control",
+  "canvas-item-link-missing": "The linked file is gone",
+};
+
+export interface DesignWarning {
+  key: string;
+  title: string;
+  severity: DesignLintViolationWire["severity"];
+  /** What is wrong, or for several places what to do about it. */
+  detail: string;
+  file: string;
+  /** Every layer it is about, once each. */
+  layers: readonly string[];
+  findings: readonly DesignLintViolationWire[];
+}
+
+/** What is wrong on a page: one line for each problem of a frame, with all the
+ * layers that have it. Errors first, then in the order of the frames. */
+export function designPageWarnings(
+  violations: readonly DesignLintViolationWire[],
+  files: readonly string[],
+): DesignWarning[] {
+  const byFrame = designLintFindingsByFrame(violations);
+  const warnings = files.flatMap((file) => {
+    const byRule = new Map<string, DesignLintViolationWire[]>();
+    for (const finding of byFrame.get(file) ?? []) {
+      const key = `${finding.severity}:${finding.ruleId}`, same = byRule.get(key);
+      if (same) same.push(finding);
+      else byRule.set(key, [finding]);
+    }
+    return [...byRule].map(([key, findings]): DesignWarning => {
+      const { ruleId, severity, message, fix } = findings[0]!;
+      return { key: `${file}:${key}`, title: PLAIN_LABELS[ruleId] ?? RULE_LABELS[ruleId] ?? ruleId, severity,
+        detail: findings.length > 1 && fix ? fix : message, file, findings,
+        layers: [...new Set(findings.flatMap(({ oid }) => oid ?? []))] };
+    });
+  });
+  return [...warnings.filter(({ severity }) => severity === "error"), ...warnings.filter(({ severity }) => severity !== "error")];
+}
+
 export function lintReviewBadgeLabel(
   groups: readonly DesignLintViolationGroup[],
 ): string {
@@ -93,14 +145,17 @@ export function designLintFindingsByFrame(
 
 const counted = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
 
-export function designFrameLintBadgeLabel(
+export function designFindingsLabel(
   violations: readonly DesignLintViolationWire[],
 ): string {
   const errors = violations.filter((violation) => violation.severity === "error").length;
   const warnings = violations.length - errors;
   const parts = [errors ? counted(errors, "error") : "", warnings ? counted(warnings, "warning") : ""].filter(Boolean);
-  return `${parts.join(" and ")} to review`;
+  return parts.join(" and ");
 }
+
+export const designFrameLintBadgeLabel = (violations: readonly DesignLintViolationWire[]): string =>
+  `${designFindingsLabel(violations)} to review`;
 
 export function frameBlockingDesignLintErrors(
   violations: readonly DesignLintViolationWire[],

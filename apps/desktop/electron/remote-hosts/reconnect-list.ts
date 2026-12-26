@@ -33,7 +33,7 @@ const changed = (current: readonly string[], alias: string, on: boolean, paired:
 /** Some of an account's pairings. */
 export class PairingList {
   private readonly file: PairingFile;
-  constructor(root: string, name: "reconnect.json" | "no-access.json" | "added-again.json") { this.file = new PairingFile(root, name); }
+  constructor(root: string, name: "reconnect.json" | "no-access.json" | "taken-off.json" | "added-again.json") { this.file = new PairingFile(root, name); }
 
   /** None on a list that can't be read. */
   aliases(): readonly string[] {

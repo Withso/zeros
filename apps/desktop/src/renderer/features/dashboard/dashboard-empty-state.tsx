@@ -12,7 +12,7 @@ export interface DashboardEmptyStateProps {
   archiveError: Error | null;
   query: string;
   repoFilter: string | null;
-  /** Another computer is paired. Its workspaces aren't listed here, so none here doesn't mean there are none. */
+  /** Another computer is paired. It may not have said yet what it has, so none here doesn't mean there are none. */
   paired?: boolean;
   refreshArchives: () => void;
   /** The sidebar's Create action; absent where no create flow is mounted. */

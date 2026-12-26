@@ -71,6 +71,7 @@ import {
   agentFamily,
   agentSupportsEffort,
   agentSupportsFast,
+  catalogModelId,
   displayModelLabel,
   effectiveEffort,
   effectiveModelSpeed,
@@ -171,9 +172,10 @@ function effortLevelsForRow(row: Row) {
 }
 
 /** Antigravity lists each model, and its effort levels, per account rather
- *  than in the bundled catalog; hand that one model to the catalog helpers. */
-function accountRowCatalog(row: Row): InitializeResponse | null {
-  return row.family === "antigravity" ? ({ protocolVersion: 1, _meta: { models: [row.model] } } as InitializeResponse) : null;
+ *  than in the bundled catalog, and another computer lists its own; hand that
+ *  one model to the catalog helpers. */
+function rowCatalog(row: Row, elsewhere: boolean): InitializeResponse | null {
+  return elsewhere || row.family === "antigravity" ? { protocolVersion: 1, _meta: { models: [row.model], ...(elsewhere && { modelsElsewhere: true }) } } : null;
 }
 
 function rowSupportsEffort(row: Row): boolean {
@@ -223,10 +225,10 @@ export function AgentModelMenu({
   /** Registry snapshot override (the dispatcher passes its own). When
    *  omitted, the shared agents cache is used (the chat composer). */
   agents?: BridgeRegistryAgent[] | null;
-  /** The whole list, as another computer gives it. This Mac's own agents,
-   *  favorites, model options and Settings then have no part in the menu. */
+  /** The whole list, as another computer gives it, in place of this Mac's own
+   *  agents and models. The person's favorites count for what it offers. */
   offered?: readonly OfferedAgent[];
-  /** Opens that computer's agents in Settings, for someone who may change them. */
+  /** Edit opens that computer's agents in Settings, for someone who may change them. */
   onManageOffered?: () => void;
   /** The workspace's registry has not answered yet (a cloud workspace still waking). */
   agentsPending?: boolean;
@@ -239,13 +241,15 @@ export function AgentModelMenu({
   value: {
     agentId: string | null;
     model: string | null;
-    effort: ModelConfiguration["effort"];
+    /** Null: as the agent starts it, on a computer that doesn't say how. */
+    effort: ModelConfiguration["effort"] | null;
     fast: boolean;
     speed?: ChatSpeed;
   } | null;
   onSelect: (next: AgentModelSelection) => void;
-  /** Applies an inline configuration change to the selected chat/dispatcher. */
-  onConfigure: (configuration: ModelConfiguration) => void;
+  /** Applies an inline configuration change to the selected chat/dispatcher.
+   *  `changed` is the part the person changed. */
+  onConfigure: (configuration: ModelConfiguration, changed: Partial<ModelConfiguration>) => void;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /** Tooltip label on the trigger (empty ⇒ no tooltip). */
@@ -318,14 +322,13 @@ export function AgentModelMenu({
     ? resolveModelOption(defaultAgent.id, defaultValue, modelCatalogInitialize(defaultAgent.id, value?.agentId, initialize))
     : null, [defaultAgent, defaultValue, value?.agentId, initialize]);
 
-  const rowUnavailable = useCallback((agent: BridgeRegistryAgent, model: ModelOption) =>
-    !isEnabled(agent.id, agent.beta) || !isSelectableAgent(agent) || model.selectable === false || modelBlockedBy(agent, model) !== null, [isEnabled]);
+  const rowUnavailable = useCallback(({ agent, reason }: Pick<AgentGroup, "agent" | "reason">, model: ModelOption) => offered ? !!reason :
+    !isEnabled(agent.id, agent.beta) || !isSelectableAgent(agent) || model.selectable === false || modelBlockedBy(agent, model) !== null, [isEnabled, offered]);
 
   // Only confirmed connections supply selectable models. The chat's persisted
   // identity stays on the trigger while its provider needs configuration.
   const groups = useMemo<AgentGroup[]>(() => {
-    if (offered) return offered.map(({ id, name, models, reason }) => ({ agent: { id, name } as BridgeRegistryAgent, family: agentFamily(id), reason,
-      models: models.map(model => ({ ...model, effortLevels: [], supportsFast: false })) }));
+    if (offered) return offered.map(({ id, name, models, reason }) => ({ agent: { id, name } as BridgeRegistryAgent, family: agentFamily(id), reason, models: [...models] }));
     const fromRegistry = (registry ?? [])
       .filter((a) => isEnabled(a.id, a.beta) && isSelectableAgent(a))
       .map((agent) => {
@@ -365,6 +368,19 @@ export function AgentModelMenu({
       );
   }, [offered, organizationLocal, registry, isEnabled, value?.agentId, value?.model, initialize, hasSavedDefault, defaultAgent, defaultFamily, defaultOption,
     liveModel, accountAgent, accountModels, inventoryAgentId, inventoryModels, selectedModelIds, selectedModelsByAgent, selectedOpenCodeModels, discoveryAvailable]);
+
+  // Favorites, resolved against what can run here. The store seeds and
+  // keeps them; the picker only reads.
+  const dock = useFavorites();
+  const favoriteOf = useCallback((group: AgentGroup | undefined, model: string) => group?.models.find((option) => option.value === model) ??
+    (offered ? group?.models.find((option) => option.value && catalogModelId(group.agent.id, option.value) === catalogModelId(group.agent.id, model)) : undefined), [offered]);
+  const groupOf = useCallback((agentId: string) => groups.find((candidate) => candidate.agent.id === agentId) ??
+    groups.find((candidate) => candidate.family !== "" && candidate.family === agentFamily(agentId)), [groups]);
+  /** A computer that has none of them to choose shows all it has instead. */
+  const showsAll = useMemo(() => !!offered && !dock.entries.some(({ agentId, model }) => {
+    const group = groupOf(agentId);
+    return !group?.reason && !!favoriteOf(group, model);
+  }), [dock, favoriteOf, groupOf, offered]);
 
   const currentManaged = discoveryAgents.some(agent => agent.id === value?.agentId);
   const currentFamily = agentFamily(value?.agentId ?? null) || (liveModel || currentManaged ? value?.agentId ?? "" : "");
@@ -408,7 +424,7 @@ export function AgentModelMenu({
   // Empty search intentionally returns no cmdk rows: the selected-model
   // browser below is the sole default row.
   const rows = useMemo<Row[]>(() => {
-    if (!searching && !offered) return [];
+    if (!searching && !showsAll) return [];
     const q = search.trim().toLowerCase();
     return groups
       .flatMap((g) =>
@@ -417,7 +433,7 @@ export function AgentModelMenu({
           family: g.family,
           model,
           reason: g.reason,
-          unavailable: offered ? !!g.reason : rowUnavailable(g.agent, model),
+          unavailable: rowUnavailable(g, model),
         })),
       )
       .filter(
@@ -426,7 +442,7 @@ export function AgentModelMenu({
           r.model.value.toLowerCase().includes(q) ||
           agentTitle(r.agent, r.family).toLowerCase().includes(q),
       );
-  }, [groups, offered, search, searching, rowUnavailable]);
+  }, [groups, showsAll, search, searching, rowUnavailable]);
 
   // The row carrying the ✓: the current agent's current model (null model ⇒
   // its effective favorite, matching what the trigger pill displays).
@@ -444,6 +460,8 @@ export function AgentModelMenu({
       groups.find((candidate) => candidate.family === currentFamily);
     if (!group) return null;
     const model = group.models.find((option) => option.value === activeModel) ??
+      // One its computer doesn't list goes by its id: this app's name for it could be another model's.
+      (offered ? { value: activeModel, label: activeModel, effortLevels: [], supportsFast: false } : null) ??
       resolveModelOption(value.agentId, activeModel, initialize, selectedOpenCodeModels) ?? {
         value: activeModel,
         label: activeModel,
@@ -454,7 +472,7 @@ export function AgentModelMenu({
       agent: group.agent,
       family: currentFamily,
       model,
-      unavailable: rowUnavailable(group.agent, model),
+      unavailable: rowUnavailable(group, model),
     };
   })();
 
@@ -462,19 +480,20 @@ export function AgentModelMenu({
   // is the same clamp the composer pill's label and the spawn env apply, so a
   // stored tier the current ladder no longer advertises reads identically in
   // all three places instead of "Ultracode" on the pill and "Max" in here.
-  const activeSpeed = value?.agentId
-    ? effectiveModelSpeed(value.agentId, activeModel, initialize, value.speed, value.fast)
-    : "off";
   // An Antigravity chat's levels come from the account list, not the session.
-  const activeAccountCatalog = activeRow ? accountRowCatalog(activeRow) : null;
+  const activeAccountCatalog = activeRow ? rowCatalog(activeRow, !!offered) : null;
   const activeCatalog = activeAccountCatalog ?? initialize;
+  const speedCatalog = offered ? activeCatalog : initialize;
+  const activeSpeed = value?.agentId
+    ? effectiveModelSpeed(value.agentId, activeModel, speedCatalog, value.speed, value.fast)
+    : "off";
   const activeConfiguration: ModelConfiguration | null =
     value?.agentId && activeModel
       ? {
           effort: effectiveEffort(
             value.agentId,
             activeModel,
-            value.effort,
+            value.effort ?? "high",
             activeCatalog,
           ),
           speed: activeSpeed,
@@ -483,48 +502,48 @@ export function AgentModelMenu({
         }
       : null;
   const canConfigureActive =
-    !offered && (!!activeAccountCatalog || (!liveModel && !currentManaged)) &&
+    (!!activeAccountCatalog || (!liveModel && !currentManaged)) &&
     !!value?.agentId &&
     !!activeModel &&
     !activeRow?.unavailable &&
     (agentSupportsEffort(value.agentId, activeModel, activeCatalog) ||
-      agentSupportsFast(value.agentId, activeModel, initialize) || !!activeRow?.model.supportsUltrafast ||
+      agentSupportsFast(value.agentId, activeModel, speedCatalog) || !!activeRow?.model.supportsUltrafast ||
       !!modelContextOptions(activeRow?.model));
 
+  /** What this app remembers a model's effort and speed under. */
+  const rememberedAs = (agentId: string, model: string) => offered ? catalogModelId(agentId, model) : model;
   const configureActive = (next: Partial<ModelConfiguration>) => {
     if (!value?.agentId || !activeModel || !activeConfiguration) return;
     const speed = next.speed ?? activeSpeed;
     const configuration = { ...activeConfiguration, ...next, speed, fast: speed !== "off" };
-    rememberModelConfiguration(value.agentId, activeModel, next, activeCatalog);
-    onConfigure(configuration);
+    rememberModelConfiguration(value.agentId, rememberedAs(value.agentId, activeModel), next, activeCatalog);
+    onConfigure(configuration, next);
   };
 
-  // Favorites, resolved against what can run here. The store seeds and
-  // keeps them; the picker only reads.
-  const dock = useFavorites();
-  const favoriteRows = (offered ? [] : dock.entries).map((entry) => {
-    const group = groups.find((candidate) => candidate.agent.id === entry.agentId) ??
-      groups.find((candidate) => candidate.family !== "" && candidate.family === agentFamily(entry.agentId));
-    const model = group?.models.find((option) => option.value === entry.model);
+  const favoriteRows = dock.entries.map((entry, index) => {
+    const group = groupOf(entry.agentId), model = favoriteOf(group, entry.model);
     const row: Row | null = group && model
-      ? { agent: group.agent, family: group.family, model, unavailable: rowUnavailable(group.agent, model) }
+      ? { agent: group.agent, family: group.family, model, unavailable: rowUnavailable(group, model) }
       : null;
     const provider = registry?.find((agent) => agent.id === entry.agentId);
     const fullLabel = model?.label ?? resolveModelOption(entry.agentId, entry.model, null)?.label ?? entry.model;
     const label = displayModelLabel(entry.agentId, fullLabel);
     const active = !!row && currentFamily === row.family && activeModel === row.model.value;
-    return { entry, row, label, fullLabel, active, iconUrl: provider?.icon ?? null, agentName: provider?.name || familyTitle(agentFamily(entry.agentId)) || entry.agentId };
-  });
+    return { entry, index, row, label, fullLabel, active, iconUrl: provider?.icon ?? null, agentName: provider?.name || familyTitle(agentFamily(entry.agentId)) || entry.agentId };
+  }).filter(({ row }) => !offered || (!!row && !row.unavailable));
   const extraRow = activeRow && !favoriteRows.some((favorite) => favorite.active) ? activeRow : null;
+  // The model a computer's agent starts with has no name here. It stands above the favorites.
+  const startGroup = offered && !showsAll ? groups.find((group) => group.agent.id === value?.agentId) : undefined;
+  const startRow = startGroup?.models[0]?.value === "" ? { agent: startGroup.agent, family: startGroup.family, model: startGroup.models[0] } : null;
 
   // ← → step through one list per connected agent and wrap back to Favorites.
   // A shortcut only: nothing on screen names the page, and every open starts
   // on Favorites.
-  const pageAgents = useMemo(() => (registry ?? [])
+  const pageAgents = useMemo(() => offered ? showsAll ? [] : groups.map((group) => group.agent) : (registry ?? [])
     .filter((agent) => isEnabled(agent.id, agent.beta) && isSelectableAgent(agent) &&
       (agentFamily(agent.id) !== "" || (discoveryAvailable && !!agent.managedAcp)))
     .sort((a, b) => familyOrder(agentFamily(a.id) || a.id) - familyOrder(agentFamily(b.id) || b.id)),
-  [registry, isEnabled, discoveryAvailable]);
+  [groups, offered, registry, showsAll, isEnabled, discoveryAvailable]);
   const [page, setPage] = useState(0);
   useEffect(() => {
     if (open) setPage(0);
@@ -535,7 +554,7 @@ export function AgentModelMenu({
   }, [pageAgent, accountAgent, discoveryAvailable, discoveryScope]);
   const pageGroup = pageAgent ? groups.find((group) => group.agent.id === pageAgent.id) ?? null : null;
   const pageRows: Row[] = pageGroup
-    ? pageGroup.models.map((model) => ({ agent: pageGroup.agent, family: pageGroup.family, model, unavailable: rowUnavailable(pageGroup.agent, model) }))
+    ? pageGroup.models.map((model) => ({ agent: pageGroup.agent, family: pageGroup.family, model, reason: pageGroup.reason, unavailable: rowUnavailable(pageGroup, model) }))
     : [];
   // Placeholder rows only before an agent's very first list arrives.
   const pageLoading = !!pageAgent && pageRows.length === 0 && (pageAgent === accountAgent
@@ -547,6 +566,7 @@ export function AgentModelMenu({
     setHlMode("idle");
   };
 
+  const hasFooter = !offered || !!onManageOffered || !showsAll;
   const openSettings = (section: string) => {
     requestUserSettingsSection(section);
     useWorkspaceStore.getState().dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
@@ -595,9 +615,7 @@ export function AgentModelMenu({
     }
     return null;
   };
-  const pickFavorite = (index: number) => {
-    const favorite = favoriteRows[index];
-    if (!favorite) return;
+  const pickFavorite = (favorite: (typeof favoriteRows)[number]) => {
     if (favorite.row && !favorite.row.unavailable) pick(favorite.row);
     else signInFor(favorite);
   };
@@ -630,7 +648,8 @@ export function AgentModelMenu({
     if (!shortcut) return false;
     if (shortcut.kind === "model-favorite") {
       if (shortcut.index >= FAVORITES_SIZE) return false;
-      const favorite = favoriteRows[shortcut.index];
+      // One that a computer doesn't offer keeps its number, so that a key is the same model everywhere.
+      const favorite = favoriteRows.find(({ index }) => index === shortcut.index);
       if (!favorite) return false;
       if (favorite.row && !favorite.row.unavailable) {
         onSelect({ agentId: favorite.row.agent.id, agentName: agentTitle(favorite.row.agent, favorite.row.family), model: favorite.row.model.value });
@@ -648,7 +667,7 @@ export function AgentModelMenu({
     if (shortcut.kind === "model-effort") {
       const levels = effortLevelsForRow(activeRow);
       if (levels.length === 0) return false;
-      const index = levels.indexOf(activeConfiguration.effort as (typeof levels)[number]);
+      const index = value?.effort === null ? -1 : levels.indexOf(activeConfiguration.effort as (typeof levels)[number]);
       configureActive({ effort: levels[(index + 1) % levels.length] });
       return true;
     }
@@ -677,9 +696,13 @@ export function AgentModelMenu({
   const configurationFor = (row: Row, isActive: boolean) =>
     isActive && activeConfiguration
       ? activeConfiguration
-      : resolveModelConfiguration(row.agent.id, row.model.value,
-        accountRowCatalog(row) ?? modelCatalogInitialize(row.agent.id, value?.agentId, initialize));
-  const shortcutRange = favoriteRows.length > 1 ? `⌃⌘1–${favoriteRows.length}` : "⌃⌘1";
+      : resolveModelConfiguration(row.agent.id, rememberedAs(row.agent.id, row.model.value),
+        rowCatalog(row, !!offered) ?? modelCatalogInitialize(row.agent.id, value?.agentId, initialize));
+  const metadataOf = (row: Row, isActive: boolean) => rowMetadata(row, configurationFor(row, isActive), isActive && value?.effort === null);
+  const firstKey = (favoriteRows[0]?.index ?? 0) + 1, lastKey = firstKey + favoriteRows.length - 1;
+  const shortcutRange = lastKey > firstKey ? `⌃⌘${firstKey}–${lastKey}` : `⌃⌘${firstKey}`;
+  /** One that a computer doesn't offer leaves a gap. */
+  const keysInARow = favoriteRows.length > 0 && favoriteRows.at(-1)!.index + 1 === lastKey;
 
   return (
     <>
@@ -711,7 +734,7 @@ export function AgentModelMenu({
         data-model-picker
         className={cn(
           "bg-bg1 flex max-h-[var(--radix-popover-content-available-height)] flex-col overflow-y-auto px-1 pt-1 pb-0",
-          MODEL_PICKER_WIDTH, offered && !onManageOffered && "pb-1",
+          MODEL_PICKER_WIDTH, !hasFooter && "pb-1",
         )}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
@@ -750,7 +773,7 @@ export function AgentModelMenu({
           }}
         >
           <CommandInput value={search} onValueChange={setSearch} onClear={() => setSearch("")} placeholder="Search models" />
-          {groups.length > 0 || dock.entries.length > 0 || pageAgents.length > 0 ? (
+          {groups.length > 0 || (!offered && dock.entries.length > 0) || pageAgents.length > 0 ? (
             <CommandList
               data-model-page={searching ? "search" : pageAgent ? pageAgent.id : "favorites"}
               className={cn("max-h-[320px] py-1", MODEL_COMMAND_ITEM_STACK)}
@@ -761,7 +784,7 @@ export function AgentModelMenu({
               }}
             >
               {searching && <CommandEmpty>No models match “{search.trim()}”</CommandEmpty>}
-              {searching || offered ? rows.map((row, index) => {
+              {searching || showsAll ? rows.map((row, index) => {
                 const isActive = currentFamily === row.family && activeModel === row.model.value;
                 const key = `${row.agent.id}:${row.model.value}`;
                 return (
@@ -776,10 +799,11 @@ export function AgentModelMenu({
                       value={key}
                       row={row}
                       configuration={configurationFor(row, isActive)}
+                      metadata={metadataOf(row, isActive)}
                       isActive={isActive}
                       redirects={redirectCrossAgent && row.family !== currentFamily}
                       showIcon={false}
-                      showCheck={!!offered}
+                      showCheck={showsAll}
                       highlightMode={hlMode}
                       showCmdkSelection={showCmdkSelection}
                       onPick={() => pick(row)}
@@ -813,6 +837,7 @@ export function AgentModelMenu({
                       value={key}
                       row={row}
                       configuration={configurationFor(row, isActive)}
+                      metadata={metadataOf(row, isActive)}
                       isActive={isActive}
                       redirects={redirectCrossAgent && row.family !== currentFamily}
                       showIcon={false}
@@ -824,10 +849,23 @@ export function AgentModelMenu({
                 })
               ) : (
                 <>
-                  {favoriteRows.map((favorite, index) => {
-                    const { row } = favorite;
+                  {startRow && (
+                    <ModelRowItem
+                      value={`${startRow.agent.id}:`}
+                      row={startRow}
+                      configuration={configurationFor(startRow, false)}
+                      metadata={[]}
+                      isActive={activeModel === ""}
+                      redirects={false}
+                      highlightMode={hlMode}
+                      showCmdkSelection={showCmdkSelection}
+                      onPick={() => pick(startRow)}
+                    />
+                  )}
+                  {favoriteRows.map((favorite) => {
+                    const { row, index } = favorite;
                     const metadata = row
-                      ? rowMetadata(row, configurationFor(row, favorite.active))
+                      ? metadataOf(row, favorite.active)
                       : favoriteMetadata(favorite.entry.agentId, favorite.entry.model);
                     return (
                       <ListItem
@@ -842,7 +880,7 @@ export function AgentModelMenu({
                         favorite
                         highlightMode={hlMode}
                         showCmdkSelection={showCmdkSelection}
-                        onPick={() => pickFavorite(index)}
+                        onPick={() => pickFavorite(favorite)}
                       />
                     );
                   })}
@@ -851,6 +889,7 @@ export function AgentModelMenu({
                       value={`${extraRow.agent.id}:${extraRow.model.value}`}
                       row={extraRow}
                       configuration={configurationFor(extraRow, true)}
+                      metadata={metadataOf(extraRow, true)}
                       isActive
                       redirects={false}
                       highlightMode={hlMode}
@@ -879,18 +918,19 @@ export function AgentModelMenu({
               <ModelOptions
                 row={activeRow}
                 configuration={activeConfiguration}
+                effortUnset={value?.effort === null}
                 onChange={configureActive}
                 submenuProps={submenuProps}
               />
             </div>
           )}
         </div>
-        {(!offered || onManageOffered) && <div data-model-picker-footer className="text-fg3 flex h-8.5 shrink-0 items-center gap-2 pr-1 text-3xxs leading-4">
+        {hasFooter && <div data-model-picker-footer className="text-fg3 flex h-8.5 shrink-0 items-center gap-2 pr-1 text-3xxs leading-4">
           <Button type="button" variant="ghost" size="compact" className="text-fg2 gap-1.5 px-2" onClick={() => { if (!onManageOffered) return openSettings("models"); onOpenChange(false); onManageOffered(); }}>
             <Settings aria-hidden="true" className="size-3.5" />
             Edit
           </Button>
-          {favoriteRows.length > 0 && <Kbd className="ml-auto gap-0" aria-label={`Control Command 1 to ${favoriteRows.length}: switch favorite`}>{shortcutRange}</Kbd>}
+          {keysInARow && <Kbd className="ml-auto gap-0" aria-label={`Control Command ${firstKey} to ${lastKey}: switch favorite`}>{shortcutRange}</Kbd>}
         </div>}
         {footer}
       </PopoverContent>
@@ -980,10 +1020,10 @@ function rowSpeedLabel(row: Row, configuration: ModelConfiguration): string {
   return configuration.fast && fast ? " Fast" : "";
 }
 
-/** A row's grey metadata: its effort, then Fast when on. */
-function rowMetadata(row: Row, configuration: ModelConfiguration): string[] {
+/** A row's grey metadata: its effort, then Fast when on. `effortUnset`: a computer that doesn't say how hard its agent starts it. */
+function rowMetadata(row: Row, configuration: ModelConfiguration, effortUnset = false): string[] {
   return [
-    rowSupportsEffort(row) ? effortLabel(row.agent.id, configuration.effort) : null,
+    rowSupportsEffort(row) && !effortUnset ? effortLabel(row.agent.id, configuration.effort) : null,
     rowSpeedLabel(row, configuration).trim() || null,
   ].filter((part): part is string => part !== null);
 }
@@ -1093,6 +1133,7 @@ function ModelRowItem({
   value,
   row,
   configuration,
+  metadata,
   isActive,
   redirects,
   showIcon = true,
@@ -1104,6 +1145,7 @@ function ModelRowItem({
   value: string;
   row: Row;
   configuration: ModelConfiguration;
+  metadata: string[];
   isActive: boolean;
   redirects: boolean;
   showIcon?: boolean;
@@ -1121,7 +1163,7 @@ function ModelRowItem({
       label={label}
       fullLabel={row.model.label}
       badge={row.model.badge}
-      metadata={rowMetadata(row, configuration)}
+      metadata={metadata}
       isActive={isActive}
       disabled={row.unavailable}
       title={row.unavailable ? unavailableReason(row) : undefined}
@@ -1162,11 +1204,14 @@ const OPTION_ROW =
 function ModelOptions({
   row,
   configuration,
+  effortUnset,
   onChange,
   submenuProps,
 }: {
   row: Row;
   configuration: ModelConfiguration;
+  /** Nobody chose one, and its computer doesn't say how hard its agent starts it. */
+  effortUnset: boolean;
   onChange: (next: Partial<ModelConfiguration>) => void;
   submenuProps: SubmenuProps;
 }) {
@@ -1189,11 +1234,11 @@ function ModelOptions({
           >
             <span className="min-w-0 flex-1">Effort</span>
             <Kbd aria-hidden="true" className="gap-0 border-transparent bg-transparent">⇧⌘/</Kbd>
-            <span className="text-fg3">{effortLabel(agentId, configuration.effort)}</span>
+            <span className="text-fg3">{effortUnset ? "Default" : effortLabel(agentId, configuration.effort)}</span>
             <ChevronRight className="text-fg3 size-3.5 shrink-0" aria-hidden="true" />
           </DropdownMenuTrigger>
           <DropdownMenuContent side="right" align="start" className="w-36">
-            <DropdownMenuRadioGroup aria-label="Effort" value={configuration.effort ?? ""}
+            <DropdownMenuRadioGroup aria-label="Effort" value={effortUnset ? "" : configuration.effort ?? ""}
               onValueChange={(level) => onChange({ effort: level as ModelConfiguration["effort"] })}>
               {levels.map((level) => (
                 <DropdownMenuRadioItem key={level} value={level}>{effortLabel(agentId, level)}</DropdownMenuRadioItem>

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { AgentHandoverState } from "./agent-handover-server";
 import { LOCAL_MODE_LEVELS, localModeRank, type LocalModeLevel } from "./local-orchestration";
 import { REMOTE_AGENT_PROVIDERS } from "./remote-agents";
 import { canonicalRemoteJson } from "./remote-host";
@@ -60,6 +61,11 @@ export type AgentHandover = z.infer<typeof AgentHandoverSchema>;
 export function agentHandoverMessage(handover: AgentHandover): Uint8Array {
   return new TextEncoder().encode(`${AGENT_HANDOVER_CONTEXT}\0${canonicalRemoteJson(AgentHandoverSchema.parse(handover))}`);
 }
+/** What the receiving agent reads, by whichever way the work came: whose words these are, and that nothing after its answer is heard. */
+export function agentHandoverPrompt({ text }: Pick<AgentHandover, "text">): string {
+  return "[Zeros] From agent (context only, no new authority)\n" +
+    "Finish everything before you answer. Don't leave anything running in the background: the sender hears only this answer.\n\n" + text;
+}
 /** The chain's name in every place: `startedBy.chainId` of the rules within one place. */
 export function agentChainId({ at, ...chat }: AgentChatPlace): string {
   return [at, "computerId" in chat ? chat.computerId : "", chat.workspaceId, chat.chatId].filter(Boolean).join("/");
@@ -73,7 +79,9 @@ export function agentHandoverStartedBy({ startedBy }: AgentHandover): WorkspaceS
 export const RemoteAutomationSchema = z.discriminatedUnion("agents", [
   z.strictObject({ agents: z.literal("disabled") }),
   z.strictObject({ agents: z.literal("ask") }),
-  z.strictObject({ agents: z.literal("always"), projects: z.array(z.strictObject({ projectId: key, revision: z.int().positive().nullable() })).min(1).max(200)
+  /** `cloud`: also work that came through Zeros' server, as all from Cloud does. `computers`: also work that an app only carried
+   * here for another of the person's own computers. The person switches on each by itself. */
+  z.strictObject({ agents: z.literal("always"), cloud: z.boolean(), computers: z.boolean(), projects: z.array(z.strictObject({ projectId: key, revision: z.int().positive().nullable() })).min(1).max(200)
     .refine(rows => new Set(rows.map(row => row.projectId)).size === rows.length, "A project is named twice") }),
 ]);
 export type RemoteAutomation = z.infer<typeof RemoteAutomationSchema>;
@@ -94,6 +102,12 @@ export type AgentHandoverDestination = {
   setting: RemoteAutomation | null;
   /** Both ends are this person's own Cloud workspaces, by the server's own records. */
   ownCloud: boolean;
+  /** It came to this computer through Zeros' server, and no line or key that the computer can check vouches for its sender.
+   * How it came decides, never what the document says of itself: the server could write anything there. */
+  passedOn: boolean;
+  /** A person's app only carried it here for another computer. `own`: that one belongs to the person alone, by Zeros' own list.
+   * On an organization's computer somebody else may have a terminal and make its Zeros say anything, so that work always asks. */
+  carried: { own: boolean } | null;
   /** Handovers for this person that arrived in the last hour, without this one, by this place's own record. Depth, number and
    * time come from the sending place: if it is wrong, or broken into, this one still ends it. */
   arrived: number;
@@ -109,7 +123,7 @@ export const AGENT_HANDOVER_REFUSALS = {
   "other-person": "This work belongs to another person.",
   "no-access": "The person may not run agents there.",
   "no-chat": "That chat isn't there.",
-  "not-possible": "That place can't start a chat with this agent, model, effort or mode. Leave it out or choose another, then send it again.",
+  "not-possible": "That place can't do this as asked: with this agent, model, effort or mode, this branch, or a name for the workspace. Leave it out or choose another, then send it again.",
   "administrator": "An administrator doesn't let agents from elsewhere work there.",
   "disabled": "The person doesn't let agents from elsewhere work there.",
   "stopped-by-person": "The user stopped that chat. Agents cannot restart it until the user sends a message there.",
@@ -117,8 +131,47 @@ export const AGENT_HANDOVER_REFUSALS = {
   "without-person": "Agents have handed work on too often without a person. Say what is open and end your turn. It goes on when the person writes.",
   "too-many": "Agents from elsewhere have sent this person's 300 messages for this hour. Say what is open and end your turn. Try again later.",
   "busy": "8 chats of this work are already working there, the most at once. Do the work here, or wait until one has finished and send it again.",
+  "unanswered": "The person didn't answer in time, so nothing was decided. Say what is open and end your turn.",
 } as const;
 export type AgentHandoverRefusal = keyof typeof AGENT_HANDOVER_REFUSALS;
+/** Which of a place's models an agent means by an ID: exactly that one, or else the one that differs only in the mark for a long context,
+ * which Cloud's list has and a computer's doesn't. Null: none of them, also for a short word. */
+export function agentModelThere(model: string, has: readonly string[]): string | null {
+  const plain = (id: string) => id.replace(/\[1m\]$/i, "");
+  return has.find(id => id === model) ?? has.find(id => plain(id) === plain(model)) ?? null;
+}
+const NAMED_MODELS = 20, MISSING_MODEL_CHARS = 900;
+/** What an agent hears when the place for its work has no model with the ID it named: handed over work never runs on another one.
+ * `where`: "on mac-a", or "in Cloud". `has`: the IDs in that place's own order. A long list is cut, since an app from before reads
+ * at most 1,000 characters. */
+export function agentModelMissing(agent: string, where: string, model: string, has: readonly string[]): string {
+  return listing(has, ids => `${agent} ${where} has no model "${short(model)}". It has: ${ids}. Without a model it takes its default.`);
+}
+/** The same for an effort, by the names that the model has for it there. Without a model nobody knows which one it would be for. */
+export function agentEffortMissing(agent: string, where: string, model: string | null, effort: string, has: readonly string[]): string {
+  if (model === null) return `${agent} ${where} takes an effort only for a model that is named with it. Name the model too, or leave the effort out.`;
+  return has.length ? listing(has, names => `"${short(model)}" ${where} has no effort "${effort}". It has: ${names}. Without an effort it takes its default.`)
+    : `"${short(model)}" ${where} has no effort to choose. Leave it out, and it takes its default.`;
+}
+const short = (id: string) => id.length > 100 ? `${id.slice(0, 100)}…` : id;
+function listing(has: readonly string[], say: (names: string) => string): string {
+  let shown = has.slice(0, NAMED_MODELS);
+  const said = () => say(shown.join(", ") + (shown.length < has.length ? " and more" : ""));
+  while (shown.length > 1 && said().length > MISSING_MODEL_CHARS) shown = shown.slice(0, -1);
+  return said();
+}
+
+/** Why work ended without being done, in the words that its sender hears, whichever way the news came. Null: nothing to say. */
+export function agentHandoverEnded(state: AgentHandoverState, reason: AgentHandoverRefusal | null): string | null {
+  switch (state) {
+    case "refused": return reason && AGENT_HANDOVER_REFUSALS[reason];
+    case "failed": return reason === "no-access" ? "This work was ended before it was done, because the person has no access there any more."
+      : reason ? `This work was ended before it was done. ${AGENT_HANDOVER_REFUSALS[reason]}` : "This work was cut off there before it was done.";
+    case "dropped": return "This work was dropped before it began.";
+    case "stopped": return "This work was stopped before it was done.";
+    default: return null;
+  }
+}
 export type AgentHandoverDecision = { decision: "yes" } | { decision: "ask" } | { decision: "no"; reason: AgentHandoverRefusal };
 
 /** The one decision, for every destination: when it arrives, and again when it starts. A person's yes answers an `ask` and
@@ -141,7 +194,7 @@ export function decideAgentHandover(handover: AgentHandover, here: AgentHandover
   if (ownCloud) return { decision: "yes" };
   // A chat that is there already keeps its mode. In one that may do more than the sender, the person has to agree.
   const mode = to.kind === "chat" ? here.chat!.mode : to.mode;
-  const always = here.setting?.agents === "always" && mode !== "full" && localModeRank(mode) <= localModeRank(from.mode) &&
+  const always = here.setting?.agents === "always" && (here.setting.cloud || !here.passedOn) && (!here.carried || (here.carried.own && here.setting.computers)) && mode !== "full" && localModeRank(mode) <= localModeRank(from.mode) &&
     here.setting.projects.some(({ projectId, revision }) => projectId === here.project.projectId && revision === here.project.revision);
   return { decision: always ? "yes" : "ask" };
 }

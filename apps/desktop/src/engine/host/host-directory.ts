@@ -17,7 +17,7 @@ import { DirectoryAge, type DirectoryClock } from "./directory-age";
 import { HostDirectoryStore } from "./directory-store";
 import { hostSigned } from "./named-room";
 import { acceptDirectory, followKeys, type DirectoryRefusal, type DirectoryTrust } from "./directory-trust";
-import { decideLaunch, mayReceive, untrustedCanEdit, type LaunchFacts, type TerminalIsolation } from "./launch-decision";
+import { decideLaunch, mayReceive, sharedWith, untrustedCanEdit, type LaunchFacts, type TerminalIsolation } from "./launch-decision";
 import type { HostAccessDirectory, HostMember, HostWorkspaceSharing } from "./workspace-access";
 
 type Person = RemoteDirectory["members"][number];
@@ -39,6 +39,7 @@ export interface HostDirectoryDeps {
   isolatedTerminal?: (forSpace: boolean) => TerminalIsolation;
   /** Whether somebody isolated has run something in this workspace. */
   isolatedRan?: (nativeWorkspaceId: string) => boolean;
+  archived?: (nativeWorkspaceId: string) => boolean;
 }
 /** `age` counts from when it was asked, so an answer held back on the way is as old as its question. */
 export interface DirectoryQuestion { nonce: string; age: DirectoryAge; signed: RemoteSignedText }
@@ -102,6 +103,11 @@ export class HostDirectory implements HostAccessDirectory {
   /** Whether Zeros may install its new versions here by itself. */
   get updatesItself(): boolean { return this.held?.machine.automaticUpdates !== false; }
 
+  /** An administrator's word on work from agents elsewhere. A yes opens nothing: each person decides. Null on a personal machine. */
+  get elsewhere(): "allowed" | "disabled" | null {
+    return this.held?.machine.kind !== "organization" ? null : this.held.machine.agentsFromElsewhere === false ? "disabled" : "allowed";
+  }
+
   /** No device is let in here by Zeros. */
   get unlisted(): boolean { return this.held !== null && this.people.size === 0; }
 
@@ -134,6 +140,12 @@ export class HostDirectory implements HostAccessDirectory {
     }));
   }
 
+  projects(controllerId: string) {
+    if (this.held?.machine.kind !== "organization") return null;
+    const { projects } = this.held, name = (id: string) => projects.find(row => row.projectId === id)!.name;
+    return (this.person(controllerId)?.projects ?? []).map(({ projectId, revision }) => ({ projectId, revision, name: name(projectId) }));
+  }
+
   member(controllerId: string, repositoryId: string): HostMember | undefined {
     const person = this.person(controllerId);
     if (person && this.held?.machine.kind === "personal")
@@ -144,6 +156,16 @@ export class HostDirectory implements HostAccessDirectory {
       accountId: person.accountId, git: person.git, projectId, otherWorkspaces: project.otherWorkspaces,
       trustedMachine: person.trusted, capabilities: project.capabilities,
     } : undefined;
+  }
+
+  mayRunAgents(accountId: string, repositoryId: string, binding: RemoteWorkspaceBinding | null): boolean {
+    const person = this.held?.members.find(member => member.accountId === accountId);
+    if (!person) return false;
+    if (this.held!.machine.kind === "personal") return true;
+    const project = person.projects.find(row => row.projectId === this.projectOf(repositoryId)), sharing = binding ? this.sharing(binding) ?? null : null;
+    if (!project || (!binding && !project.capabilities.includes("create-workspace"))) return false;
+    if (binding && (!sharing || (sharing.owner !== accountId && !sharedWith(sharing, accountId)))) return false;
+    return decideLaunch("agent", { ...this.launchFacts("", sharing), person, capabilities: project.capabilities }).ok && project.capabilities.includes("read");
   }
 
   sharing(binding: RemoteWorkspaceBinding): HostWorkspaceSharing | undefined {
@@ -271,26 +293,42 @@ export class HostDirectory implements HostAccessDirectory {
     return mayReceive(this.held?.members ?? [], accountId, projectId);
   }
 
-  /** Workspaces they own in this project here, a create still under way included. */
+  full(binding: RemoteWorkspaceBinding): boolean {
+    const owner = this.sharing(binding)?.owner;
+    return !!owner && this.atLimit(owner, binding.repositoryId);
+  }
+
+  /** Workspaces they own in this project here, a create still under way included and archived ones not. */
   private atLimit(accountId: string, repositoryId: string): boolean {
     const projectId = this.projectOf(repositoryId);
     const limit = this.held?.members.find(member => member.accountId === accountId)?.projects.find(project => project.projectId === projectId)?.workspaceLimit;
     if (limit === null || limit === undefined) return false;
-    const owned = this.deps.db.prepare(`SELECT count(*) FROM remote_workspace_access a
+    const owned = this.deps.db.prepare(`SELECT b.native_workspace_id AS native FROM remote_workspace_access a
       LEFT JOIN remote_workspace_bindings b ON b.workspace_id = a.workspace_id
       LEFT JOIN remote_workspace_reservations r ON r.workspace_id = a.workspace_id AND r.abandoned_at IS NULL AND b.workspace_id IS NULL
       JOIN host_repository_projects p ON p.repository_id = coalesce(b.repository_id, r.repository_id) AND p.project_id = ?
-      WHERE a.owner_account = ? AND NOT EXISTS (SELECT 1 FROM remote_workspace_retirements t WHERE t.workspace_id = a.workspace_id)`).pluck().get(projectId, accountId) as number;
-    return owned >= limit;
+      WHERE a.owner_account = ? AND NOT EXISTS (SELECT 1 FROM remote_workspace_retirements t WHERE t.workspace_id = a.workspace_id)`).all(projectId, accountId) as { native: string | null }[];
+    return owned.filter(({ native }) => native === null || !this.deps.archived?.(native)).length >= limit;
   }
 
   /**
    * Someone who lost a project loses what was shared with them in it, so being
-   * let in again never brings it back. Its owner may share it again.
+   * let in again never brings it back. Its owner may share it again. Someone
+   * taken off the machine also loses what they let agents from elsewhere do,
+   * and the modes they chose last. What they allowed their agents for longer
+   * than once goes with the project or with their full terminal.
    */
   dropLostShares(): void {
     const { db } = this.deps;
     withImmediate(db, () => {
+      for (const table of ["host_automation", "host_person_modes"] as const)
+        for (const id of db.prepare(`SELECT DISTINCT account_id FROM ${table}`).pluck().all() as string[])
+          if (!this.held?.members.some(member => member.accountId === id)) db.prepare(`DELETE FROM ${table} WHERE account_id = ?`).run(id);
+      for (const { account_id: id, repository_id: repositoryId } of db.prepare("SELECT DISTINCT account_id, repository_id FROM host_kept_approvals").all() as { account_id: string; repository_id: string }[]) {
+        const person = this.held?.members.find(member => member.accountId === id), projectId = this.projectOf(repositoryId);
+        const stays = !!person && (this.held?.machine.kind === "personal" || (person.trusted && person.fullTerminal && person.projects.some(project => project.projectId === projectId)));
+        if (!stays) db.prepare("DELETE FROM host_kept_approvals WHERE account_id = ? AND repository_id = ?").run(id, repositoryId);
+      }
       const rows = db.prepare(`SELECT s.workspace_id, s.account_id, p.project_id FROM remote_workspace_shares s
         JOIN remote_workspace_bindings b ON b.workspace_id = s.workspace_id JOIN host_repository_projects p ON p.repository_id = b.repository_id`).all() as
         { workspace_id: string; account_id: string; project_id: string }[];
@@ -313,7 +351,7 @@ export class HostDirectory implements HostAccessDirectory {
       { owner_revision: number; revision: number; visible_since: number };
   }
 
-  private named(accountId: string) {
+  named(accountId: string) {
     return { accountId, name: this.deps.db.prepare("SELECT name FROM host_people WHERE account_id = ?").pluck().get(accountId) as string | undefined ?? null };
   }
 

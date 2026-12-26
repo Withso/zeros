@@ -1,8 +1,9 @@
 import { execFile } from "node:child_process";
-import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import type { SandboxSettings } from "@anthropic-ai/claude-agent-sdk";
 import type { RequestPermissionRequest } from "@zeros/protocol/agent-events";
+import { forms, splitAroundCheckout } from "../shared/around-checkout";
 import { hostProjectRoots } from "../shared/host-project-roots";
 
 /** Whether Claude Code's own sandbox can run a host session's commands, and why not. */
@@ -33,11 +34,13 @@ export function claudeToolRunsOutsideSandbox(toolName: string, input: Record<str
  * worktree Claude would otherwise let commands move every workspace's refs,
  * and in a clone a written `.git/commondir` would point plain `git`, run later
  * on the host account outside any sandbox, at another repository's config
- * and hooks. Zeros' own Git calls already disable those.
+ * and hooks. Zeros' own Git calls already disable those. `shown` stays
+ * readable inside the hidden paths, but not writable.
  */
-export function claudeHostSandbox(denied: readonly string[], cwd: string): SandboxSettings {
+export function claudeHostSandbox(denied: readonly string[], cwd: string, shown: readonly string[] = []): SandboxSettings {
   const { whole, around, holders, checkout } = splitAroundCheckout(denied, cwd);
   const gitDirs = hostProjectRoots(cwd).map(root => path.join(root, ".git"));
+  const readable = [...(holders.length ? checkout : []), ...shown.flatMap(forms)];
   return {
     enabled: true,
     failIfUnavailable: true,
@@ -46,8 +49,8 @@ export function claudeHostSandbox(denied: readonly string[], cwd: string): Sandb
     filesystem: {
       denyRead: [...new Set(denied)],
       // A folder that holds the checkout can't be denied for writes, or the checkout couldn't be written either.
-      ...(holders.length ? { allowRead: checkout } : {}),
-      denyWrite: [...new Set([...whole, ...around, ...gitDirs])],
+      ...(readable.length ? { allowRead: readable } : {}),
+      denyWrite: [...new Set([...whole, ...around, ...shown.flatMap(forms), ...gitDirs])],
     },
   };
 }
@@ -105,8 +108,22 @@ export function claudeHostWriteRefusal(toolName: string, input: Record<string, u
   return null;
 }
 
-/** Claude's tools a host session never offers, to the session or its subagents; the hook below refuses them too. */
-export const CLAUDE_HOST_DISALLOWED_TOOLS: readonly string[] = ["EnterWorktree", "ExitWorktree"];
+/** Claude's tools a host session never offers, to the session or its subagents. The hook below refuses the first two as well;
+ * with the others Claude would go on by itself once its turn is over, which reaches nobody here (`CLAUDE_HOST_ENV`). */
+export const CLAUDE_HOST_DISALLOWED_TOOLS: readonly string[] = ["EnterWorktree", "ExitWorktree",
+  "Workflow", "Monitor", "ScheduleWakeup", "CronCreate", "CronDelete", "CronList"];
+
+/**
+ * What Claude leaves to its background starts it again when it ends. On a host nobody's rights stand behind such a turn, so what
+ * it asks for is refused and what it says is dropped: the person waits for a report that never comes. By itself it puts
+ * subagents there, and each command after two minutes. So here all of that ends before its answer, and a command may take long.
+ */
+export const CLAUDE_HOST_ENV = { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1", BASH_DEFAULT_TIMEOUT_MS: String(10 * 60_000), BASH_MAX_TIMEOUT_MS: String(12 * 60 * 60_000) } as const;
+
+/** The same, for Claude itself: it says what it can't do instead of promising it. */
+export const CLAUDE_HOST_TURN_RULE = "Your turn on this computer ends with your answer, and nothing starts you again after it. So commands and " +
+  "subagents run to their end before you answer; give a long command a `timeout` that is long enough. Never promise to report later. What has to " +
+  "keep running after your answer, such as a development server, the user starts in the workspace's terminal or with Run.";
 
 /** The `PreToolUse` matcher for Claude's tools that can take a session out of its checkout. */
 export const CLAUDE_CHECKOUT_TOOLS_MATCHER = "^(EnterWorktree|ExitWorktree|Agent)$";
@@ -161,9 +178,11 @@ const HARMLESS_TOOLS = /^(Agent|AskUserQuestion|EnterPlanMode|ExitPlanMode|Task(
  * Whether a tool asks first on a host where Claude has no sandbox: every one
  * does, also one the host doesn't know, except those that act on nothing and
  * a read or search of the checkout.
+ * `plans`: where Claude keeps its plans, while it plans. Whether a session writes one there is left to Claude's own rule,
+ * which lets it write its own and asks for each other one.
  */
-export function claudeHostAsksUnsandboxed(toolName: string, input: Record<string, unknown>, cwd: string): boolean {
-  if (HARMLESS_TOOLS.test(toolName)) return false;
+export function claudeHostAsksUnsandboxed(toolName: string, input: Record<string, unknown>, cwd: string, plans: string | null = null): boolean {
+  if (HARMLESS_TOOLS.test(toolName) || (plans && writesPlan(toolName, input, plans))) return false;
   const field = READ_TOOLS[toolName];
   if (!field) return true;
   const named = input[field] ?? cwd;
@@ -173,6 +192,14 @@ export function claudeHostAsksUnsandboxed(toolName: string, input: Record<string
   const target = plain(named) ? landing(path.resolve(cwd, named)) : null;
   const checkout = landing(path.resolve(cwd));
   return target === null || checkout === null || !within(target, checkout);
+}
+
+/** A change to one file directly in the folder of Claude's plans, and nowhere else through a link or `..`. */
+function writesPlan(toolName: string, input: Record<string, unknown>, plans: string): boolean {
+  const named = WRITE_TOOLS[toolName] === "file_path" ? input.file_path : null;
+  if (typeof named !== "string" || !path.isAbsolute(named) || path.extname(named) !== ".md") return false;
+  const target = landing(named), folder = landing(plans);
+  return target !== null && folder !== null && path.dirname(target) === folder && path.basename(target) === path.basename(named);
 }
 
 /** Where a path lands once its existing part is followed; null when a link on the way can't be followed. */
@@ -196,55 +223,17 @@ function landing(at: string): string | null {
   }
 }
 
+/** Where in a folder a file would land, through links. Null: outside of it, or it can't be followed. */
+export function landsIn(file: string, folder: string): string | null {
+  const target = landing(path.resolve(folder, file)), root = landing(path.resolve(folder));
+  return target && root && within(target, root) ? path.relative(root, target) : null;
+}
+
 /** Windows and macOS compare names without case. */
 function within(child: string, parent: string): boolean {
   const fold = process.platform === "win32" || process.platform === "darwin";
   const relative = fold ? path.relative(parent.toLowerCase(), child.toLowerCase()) : path.relative(parent, child);
   return relative === "" || (relative.split(path.sep)[0] !== ".." && !path.isAbsolute(relative));
-}
-
-function splitAroundCheckout(denied: readonly string[], cwd: string) {
-  const checkout = forms(cwd);
-  const whole: string[] = [];
-  const around: string[] = [];
-  const holders: string[] = [];
-  for (const entry of denied) {
-    const held = checkout.find(form => form !== entry && isInside(form, entry));
-    if (checkout.includes(entry)) continue;
-    if (!held) {
-      whole.push(entry);
-      continue;
-    }
-    holders.push(entry);
-    for (let dir = entry; dir !== held;) {
-      const next = path.join(dir, path.relative(dir, held).split(path.sep)[0]!);
-      for (const name of list(dir)) if (path.join(dir, name) !== next) around.push(path.join(dir, name));
-      dir = next;
-    }
-  }
-  return { whole, around, holders, checkout };
-}
-
-function list(dir: string): string[] {
-  try {
-    return readdirSync(dir).sort();
-  } catch {
-    return [];
-  }
-}
-
-function forms(entry: string): string[] {
-  const resolved = path.resolve(entry);
-  try {
-    return [...new Set([resolved, realpathSync.native(resolved)])];
-  } catch {
-    return [resolved];
-  }
-}
-
-function isInside(child: string, parent: string): boolean {
-  const relative = path.relative(parent, child);
-  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
 }
 
 /** The most of each checkout instruction file a host session carries. */

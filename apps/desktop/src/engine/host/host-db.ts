@@ -1202,6 +1202,357 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
       CREATE TABLE host_stopped_chats (chat_id TEXT PRIMARY KEY) WITHOUT ROWID;
     `,
   },
+  {
+    version: 26,
+    name: "what each person lets agents elsewhere start",
+    sql: `
+      CREATE TABLE host_automation (
+        account_id    TEXT PRIMARY KEY,
+        setting       TEXT NOT NULL CHECK (json_valid(setting)),
+        -- The app that chose it last. Work that Zeros' server passes on has no more rights than this app.
+        controller_id TEXT NOT NULL,
+        chosen_at     INTEGER NOT NULL
+      ) WITHOUT ROWID;
+      -- "Every repository, also those you add later" stays while the list names no device of the owner, as when they may not
+      -- connect computers for a time. It gives nothing then, and the server never lists a removed device again.
+      DROP TRIGGER host_personal_projects_listed;
+      CREATE TRIGGER host_personal_projects_listed AFTER UPDATE OF document ON host_directory
+        BEGIN
+          DELETE FROM host_personal_projects
+          WHERE machine_id IS NOT NEW.machine_id OR machine_id IS NOT json_extract(NEW.document, '$.machine.machineId')
+            OR owner_id IS NOT json_extract(NEW.document, '$.machine.ownerId')
+            OR json_extract(NEW.document, '$.machine.kind') IS NOT 'personal';
+        END;
+    `,
+  },
+  {
+    version: 27,
+    name: "how far agents have handed work on",
+    sql: `
+      -- Set when the work begins, and empty for what began before this version.
+      ALTER TABLE host_handovers ADD COLUMN depth INTEGER CHECK (depth BETWEEN 1 AND 3);
+      ALTER TABLE host_handovers ADD COLUMN hand_ons INTEGER CHECK (hand_ons > 0);
+      ALTER TABLE host_handovers ADD COLUMN person_at INTEGER;
+      -- The chat elsewhere in which the person wrote. Empty: they wrote in this one, later.
+      ALTER TABLE host_handovers ADD COLUMN began_in TEXT CHECK (json_valid(began_in));
+      -- The computer whose chat sent it, from its arrival on. Empty for Cloud.
+      ALTER TABLE host_handovers ADD COLUMN sent_from TEXT;
+      -- When each person last wrote in a chat here.
+      CREATE TABLE host_chat_people (
+        chat_id    TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        wrote_at   INTEGER NOT NULL,
+        PRIMARY KEY (chat_id, account_id)
+      ) WITHOUT ROWID;
+    `,
+  },
+  {
+    version: 28,
+    name: "work that agents hand over through Zeros",
+    sql: `
+      -- One row for each piece of work Zeros' server offered, by its number. The document itself is never here:
+      -- Zeros sends it again with a person's answer, and its digest has to match.
+      CREATE TABLE host_server_handovers (
+        handover_id TEXT PRIMARY KEY CHECK (handover_id = lower(handover_id)),
+        digest      TEXT NOT NULL CHECK (length(digest) = 64),
+        arrived_at  INTEGER NOT NULL,
+        -- By this host's own clock: after it, a person's answer is too late.
+        deadline    INTEGER NOT NULL,
+        -- While it asks: this host's number for the question, saved before the question goes out, and since when.
+        challenge   TEXT,
+        asked_at    INTEGER,
+        -- Its newest report, numbered, and the newest that Zeros confirmed.
+        counter     INTEGER NOT NULL DEFAULT 0,
+        state       TEXT,
+        report      TEXT CHECK (report IS NULL OR json_valid(report)),
+        sent        INTEGER NOT NULL DEFAULT 0,
+        CHECK ((report IS NULL) = (counter = 0) AND (state IS NULL) = (counter = 0))
+      ) WITHOUT ROWID;
+      CREATE INDEX host_server_handovers_unsent ON host_server_handovers (arrived_at) WHERE counter > sent;
+      CREATE INDEX host_server_handovers_open ON host_server_handovers (state, deadline);
+    `,
+  },
+  {
+    version: 29,
+    name: "work that its sender stopped",
+    sql: `
+      -- When the agent that handed it over stopped it. Nothing of it starts after that, however a yes comes.
+      ALTER TABLE host_handovers ADD COLUMN stopped_at INTEGER;
+    `,
+  },
+  {
+    version: 30,
+    name: "work that agents here hand to other computers",
+    sql: `
+      -- One row for each piece of work, by its number and in the order it went out. Its text is never here.
+      CREATE TABLE host_sent_work (
+        handover_id  TEXT PRIMARY KEY CHECK (handover_id = lower(handover_id)),
+        -- SHA-256 of where it goes and its text: the same number never stands for other work.
+        digest       TEXT NOT NULL CHECK (length(digest) = 64),
+        account_id   TEXT NOT NULL,
+        chat_id      TEXT NOT NULL,
+        computer_id  TEXT NOT NULL,
+        -- The rest of its document, so that asking again sends the same one.
+        numbers      TEXT NOT NULL CHECK (json_valid(numbers)),
+        sent_at      INTEGER NOT NULL,
+        -- Where it began there.
+        workspace_id TEXT,
+        to_chat_id   TEXT,
+        declined     INTEGER NOT NULL DEFAULT 0 CHECK (declined IN (0, 1)),
+        CHECK ((workspace_id IS NULL) = (to_chat_id IS NULL))
+      );
+      CREATE INDEX host_sent_work_chat ON host_sent_work (chat_id);
+      CREATE INDEX host_sent_work_sent ON host_sent_work (sent_at);
+    `,
+  },
+  {
+    version: 31,
+    name: "why handed over work ended",
+    sql: `
+      -- Nobody stopped it and it isn't done: its person lost access, didn't answer in time, or its turn was cut off otherwise.
+      ALTER TABLE host_handovers ADD COLUMN cut_off TEXT CHECK (cut_off IN ('no-access', 'unanswered', 'other'));
+      -- Where it would begin, so that its question ends once the person may not run agents there any more.
+      ALTER TABLE host_handovers ADD COLUMN goal TEXT CHECK (goal IS NULL OR json_valid(goal));
+    `,
+  },
+  {
+    version: 32,
+    name: "GitHub for git and gh in a person's name",
+    sql: `
+      -- A person's word for one repository, as their device signed it. Zeros' server decides at each use whether it still counts.
+      CREATE TABLE host_github_standing (
+        project    TEXT PRIMARY KEY COLLATE NOCASE,
+        device_key TEXT NOT NULL CHECK (length(device_key) = 43),
+        payload    TEXT NOT NULL CHECK (json_valid(payload)),
+        signature  TEXT NOT NULL,
+        signed_at  INTEGER NOT NULL,
+        answer     TEXT
+      );
+    `,
+  },
+  {
+    version: 33,
+    name: "the permission mode each person last chose for an agent",
+    sql: `
+      CREATE TABLE host_person_modes (
+        account_id TEXT NOT NULL,
+        provider   TEXT NOT NULL,
+        mode_id    TEXT NOT NULL,
+        PRIMARY KEY (account_id, provider)
+      ) WITHOUT ROWID;
+    `,
+  },
+  {
+    version: 34,
+    name: "what people allowed their agents for longer than once",
+    sql: `
+      CREATE TABLE host_kept_approvals (
+        approval_id   TEXT PRIMARY KEY,
+        account_id    TEXT NOT NULL,
+        repository_id TEXT NOT NULL REFERENCES host_repositories(repository_id),
+        provider      TEXT NOT NULL,
+        -- Only in this chat, whose workspace is named too. Without them, in the whole repository.
+        workspace_id  TEXT,
+        chat_id       TEXT,
+        rule          TEXT NOT NULL CHECK (json_valid(rule)),
+        -- What it allows, as the person sees it when they look.
+        shown         TEXT NOT NULL,
+        -- The device they said it on.
+        controller_id TEXT NOT NULL,
+        kept_at       INTEGER NOT NULL,
+        CHECK ((workspace_id IS NULL) = (chat_id IS NULL))
+      );
+      CREATE INDEX host_kept_approvals_of ON host_kept_approvals (account_id, repository_id, provider);
+      -- It lasts no longer than the full terminal of that device, which ends with the device, the workspace of its chat, or the repository.
+      CREATE TRIGGER host_kept_approvals_consent AFTER DELETE ON host_device_consents WHEN OLD.consent = 'full-terminal'
+        BEGIN DELETE FROM host_kept_approvals WHERE controller_id = OLD.controller_id; END;
+      CREATE TRIGGER host_kept_approvals_workspace AFTER INSERT ON remote_workspace_retirements
+        BEGIN DELETE FROM host_kept_approvals WHERE workspace_id = NEW.workspace_id; END;
+      CREATE TRIGGER host_kept_approvals_repository AFTER UPDATE OF retired_at ON host_repositories WHEN NEW.retired_at IS NOT NULL
+        BEGIN DELETE FROM host_kept_approvals WHERE repository_id = NEW.repository_id; END;
+    `,
+  },
+  {
+    version: 35,
+    name: "the effort and speed a waiting message was sent with",
+    sql: `
+      -- NULL is as its provider starts the model.
+      ALTER TABLE host_prompt_queue ADD COLUMN effort TEXT;
+      ALTER TABLE host_prompt_queue ADD COLUMN speed TEXT CHECK (speed IN ('fast', 'ultrafast'));
+      DROP TRIGGER host_prompt_queue_fixed;
+      CREATE TRIGGER host_prompt_queue_fixed BEFORE UPDATE ON host_prompt_queue
+        WHEN NEW.operation_id IS NOT OLD.operation_id OR NEW.workspace_id IS NOT OLD.workspace_id
+          OR NEW.binding_generation IS NOT OLD.binding_generation OR NEW.repository_id IS NOT OLD.repository_id
+          OR NEW.native_workspace_id IS NOT OLD.native_workspace_id OR NEW.chat_id IS NOT OLD.chat_id
+          OR NEW.grant_epoch IS NOT OLD.grant_epoch OR NEW.mode_id IS NOT OLD.mode_id OR NEW.model_id IS NOT OLD.model_id
+          OR NEW.effort IS NOT OLD.effort OR NEW.speed IS NOT OLD.speed
+          OR NEW.prompt IS NOT OLD.prompt OR (OLD.turn_id IS NOT NULL AND NEW.turn_id IS NOT OLD.turn_id)
+        BEGIN SELECT RAISE(ABORT, 'A waiting message keeps what was sent'); END;
+    `,
+  },
+  {
+    version: 36,
+    name: "the codes an invitation gave",
+    sql: `
+      ALTER TABLE host_relay_routes ADD COLUMN offers INTEGER NOT NULL DEFAULT 0 CHECK (offers >= 0);
+      CREATE TRIGGER host_relay_offers_counted BEFORE UPDATE OF offers ON host_relay_routes
+        WHEN NEW.offers < OLD.offers
+        BEGIN SELECT RAISE(ABORT, 'An invitation cannot give a code again'); END;
+    `,
+  },
+  {
+    version: 37,
+    name: "work elsewhere whose end its chat hears",
+    sql: `
+      -- The message of the turn that sent it, and the ID that its agent has for the chat there.
+      ALTER TABLE host_sent_work ADD COLUMN sent_in TEXT;
+      ALTER TABLE host_sent_work ADD COLUMN session_id TEXT;
+      -- open: it goes on there. over: it ended, and its chat isn't told yet. held: the same, too often without a person.
+      -- closed: its agent knows, or nobody will be told. Empty: nobody could tell it, as before this version.
+      ALTER TABLE host_sent_work ADD COLUMN follow TEXT CHECK (follow IN ('open', 'over', 'held', 'closed'));
+      ALTER TABLE host_sent_work ADD COLUMN ended TEXT CHECK (ended IN ('completed', 'failed'));
+      ALTER TABLE host_sent_work ADD COLUMN ended_at INTEGER;
+      -- When this host last heard that it goes on, and once it is closed, since when.
+      ALTER TABLE host_sent_work ADD COLUMN heard_at INTEGER;
+      -- The message that told its agent.
+      ALTER TABLE host_sent_work ADD COLUMN told_in TEXT;
+      CREATE INDEX host_sent_work_follow ON host_sent_work (follow) WHERE follow IN ('open', 'over', 'held');
+      CREATE INDEX host_sent_work_sent_in ON host_sent_work (sent_in) WHERE sent_in IS NOT NULL;
+      CREATE INDEX host_sent_work_told_in ON host_sent_work (told_in) WHERE told_in IS NOT NULL;
+      -- The messages that tell an agent here that work elsewhere is over, with the numbers of the turn that each one began.
+      CREATE TABLE host_results_told (
+        operation_id TEXT PRIMARY KEY,
+        chat_id      TEXT NOT NULL,
+        account_id   TEXT NOT NULL,
+        hand_ons     INTEGER NOT NULL CHECK (hand_ons > 0),
+        person_at    INTEGER NOT NULL,
+        -- As in host_handovers: the chat elsewhere in which the person wrote.
+        began_in     TEXT CHECK (began_in IS NULL OR json_valid(began_in)),
+        told_at      INTEGER NOT NULL,
+        cut_off      TEXT CHECK (cut_off IN ('no-access', 'unanswered', 'other'))
+      ) WITHOUT ROWID;
+      CREATE INDEX host_results_told_chat ON host_results_told (chat_id);
+      CREATE INDEX host_results_told_at ON host_results_told (told_at);
+    `,
+  },
+  {
+    version: 38,
+    name: "chats that went on from an earlier point",
+    sql: `
+      -- What a person took back stays in the transcript, which only grows, and is left out of what is read from it.
+      CREATE TABLE host_chat_rewinds (
+        rewind_id          TEXT PRIMARY KEY CHECK (rewind_id = lower(rewind_id)),
+        workspace_id       TEXT NOT NULL,
+        binding_generation INTEGER NOT NULL CHECK (binding_generation > 0),
+        chat_id            TEXT NOT NULL,
+        from_seq           INTEGER NOT NULL CHECK (from_seq > 0),
+        to_seq             INTEGER NOT NULL CHECK (to_seq >= from_seq),
+        account_id         TEXT,
+        controller_id      TEXT NOT NULL,
+        of_others          INTEGER NOT NULL CHECK (of_others IN (0, 1)),
+        rewound_at         INTEGER NOT NULL,
+        undone_at          INTEGER
+      );
+      CREATE INDEX host_chat_rewinds_of ON host_chat_rewinds (workspace_id, chat_id, binding_generation);
+      CREATE TRIGGER host_chat_rewinds_fixed BEFORE UPDATE ON host_chat_rewinds
+        WHEN OLD.undone_at IS NOT NULL OR NEW.undone_at IS NULL OR NEW.rewind_id <> OLD.rewind_id OR NEW.workspace_id <> OLD.workspace_id OR
+          NEW.binding_generation <> OLD.binding_generation OR NEW.chat_id <> OLD.chat_id OR NEW.from_seq <> OLD.from_seq OR NEW.to_seq <> OLD.to_seq OR
+          NEW.account_id IS NOT OLD.account_id OR NEW.controller_id <> OLD.controller_id OR NEW.of_others <> OLD.of_others OR NEW.rewound_at <> OLD.rewound_at
+        BEGIN SELECT RAISE(ABORT, 'Going back can only be undone, once'); END;
+      CREATE TRIGGER host_chat_rewinds_kept BEFORE DELETE ON host_chat_rewinds
+        BEGIN SELECT RAISE(ABORT, 'Going back stays in the record'); END;
+    `,
+  },
+  {
+    version: 39,
+    name: "files that came with a message",
+    sql: `
+      -- The files themselves lie in their workspace, below .context/attachments/.
+      CREATE TABLE host_attachments (
+        attachment_id      TEXT PRIMARY KEY CHECK (attachment_id = lower(attachment_id)),
+        workspace_id       TEXT NOT NULL,
+        binding_generation INTEGER NOT NULL CHECK (binding_generation > 0),
+        sender_account     TEXT CHECK (sender_account = lower(sender_account)),
+        sender_controller  TEXT NOT NULL,
+        -- As people see it, and as the disk has it.
+        name               TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 255),
+        file               TEXT NOT NULL CHECK (length(file) BETWEEN 1 AND 81),
+        mime_type          TEXT NOT NULL CHECK (length(mime_type) BETWEEN 3 AND 128),
+        size               INTEGER NOT NULL CHECK (size BETWEEN 0 AND 100000000),
+        digest             TEXT NOT NULL CHECK (length(digest) = 64),
+        -- 1 once the whole file is there.
+        placed             INTEGER NOT NULL DEFAULT 0 CHECK (placed IN (0, 1)),
+        -- Since when no message names it. NULL: one does.
+        unsent_since       INTEGER
+      ) WITHOUT ROWID;
+      CREATE INDEX host_attachments_workspace ON host_attachments (workspace_id);
+      -- One file can belong to more than one message: to the one that was taken back, and to the one that replaced it.
+      CREATE TABLE host_prompt_attachments (
+        operation_id  TEXT NOT NULL CHECK (operation_id = lower(operation_id)),
+        position      INTEGER NOT NULL CHECK (position >= 0),
+        attachment_id TEXT NOT NULL REFERENCES host_attachments(attachment_id),
+        PRIMARY KEY (operation_id, position),
+        UNIQUE (operation_id, attachment_id)
+      ) WITHOUT ROWID;
+      CREATE INDEX host_prompt_attachments_file ON host_prompt_attachments (attachment_id);
+      -- Such a message can have no words. Otherwise as versions 21 and 35 made it: SQLite can't change a column's check.
+      CREATE TABLE host_prompt_queue_39 (
+        operation_id        TEXT PRIMARY KEY REFERENCES host_prompt_states(operation_id),
+        workspace_id        TEXT NOT NULL,
+        binding_generation  INTEGER NOT NULL CHECK (binding_generation > 0),
+        repository_id       TEXT NOT NULL,
+        native_workspace_id TEXT NOT NULL,
+        chat_id             TEXT NOT NULL,
+        position            INTEGER NOT NULL,
+        grant_epoch         INTEGER NOT NULL CHECK (grant_epoch > 0),
+        mode_id             TEXT,
+        model_id            TEXT,
+        prompt              TEXT NOT NULL CHECK (length(CAST(prompt AS BLOB)) <= 100000),
+        turn_id             TEXT UNIQUE,
+        effort              TEXT,
+        speed               TEXT CHECK (speed IN ('fast', 'ultrafast'))
+      ) WITHOUT ROWID;
+      INSERT INTO host_prompt_queue_39 SELECT * FROM host_prompt_queue;
+      DROP TABLE host_prompt_queue;
+      ALTER TABLE host_prompt_queue_39 RENAME TO host_prompt_queue;
+      CREATE UNIQUE INDEX host_prompt_queue_order ON host_prompt_queue
+        (workspace_id, binding_generation, chat_id, position) WHERE turn_id IS NULL;
+      CREATE UNIQUE INDEX host_prompt_queue_running ON host_prompt_queue
+        (workspace_id, binding_generation, chat_id) WHERE turn_id IS NOT NULL;
+      CREATE TRIGGER host_prompt_queue_fixed BEFORE UPDATE ON host_prompt_queue
+        WHEN NEW.operation_id IS NOT OLD.operation_id OR NEW.workspace_id IS NOT OLD.workspace_id
+          OR NEW.binding_generation IS NOT OLD.binding_generation OR NEW.repository_id IS NOT OLD.repository_id
+          OR NEW.native_workspace_id IS NOT OLD.native_workspace_id OR NEW.chat_id IS NOT OLD.chat_id
+          OR NEW.grant_epoch IS NOT OLD.grant_epoch OR NEW.mode_id IS NOT OLD.mode_id OR NEW.model_id IS NOT OLD.model_id
+          OR NEW.effort IS NOT OLD.effort OR NEW.speed IS NOT OLD.speed
+          OR NEW.prompt IS NOT OLD.prompt OR (OLD.turn_id IS NOT NULL AND NEW.turn_id IS NOT OLD.turn_id)
+        BEGIN SELECT RAISE(ABORT, 'A waiting message keeps what was sent'); END;
+    `,
+  },
+  {
+    version: 40,
+    name: "relay certificate generations in Production",
+    sql: `
+      CREATE TABLE host_relay_generations_next (
+        environment TEXT NOT NULL CHECK (environment IN ('dev', 'staging', 'alpha', 'production')),
+        room_id TEXT NOT NULL,
+        generation INTEGER NOT NULL CHECK (generation BETWEEN 1 AND 4294967295),
+        issued_at INTEGER NOT NULL CHECK (issued_at >= 0),
+        PRIMARY KEY (environment, room_id)
+      ) STRICT, WITHOUT ROWID;
+      INSERT INTO host_relay_generations_next SELECT environment, room_id, generation, issued_at FROM host_relay_generations;
+      DROP TABLE host_relay_generations;
+      ALTER TABLE host_relay_generations_next RENAME TO host_relay_generations;
+    `,
+  },
+  {
+    version: 41,
+    name: "waiting messages that a running turn took",
+    sql: `
+      -- Such a message begins no turn of its own, so its state is 'dropped', and this names the turn that has it.
+      ALTER TABLE host_prompt_states ADD COLUMN joined_turn TEXT CHECK (joined_turn IS NULL OR state = 'dropped');
+    `,
+  },
 ]);
 
 /** Commit before signing. A crash after allocation skips a number, never

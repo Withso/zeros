@@ -39,6 +39,7 @@ it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("walks a new person'
   onTestFinished(() => host.cleanup());
   const model = await installOpenCode(host, { archive: process.env.ZEROS_TEST_OPENCODE_ARCHIVE! }, message =>
     message.includes(AWAY) ? { command: "", lines: 1_200 }
+      : message.includes(WHERE) ? { command: "", lines: 0, says: "It is in `notes/two.txt`." }
       : message.includes(promptFor("allow")) ? { command: `printf %s ${EDIT} > README.md`, lines: 0 }
       : message.includes(ASK) ? { command: "", lines: 0, tool: { name: "zeros_open_pull_request", arguments: PULL }, onTool: content => { heard.push(JSON.stringify(content)); } }
       : message.includes("Commit all changes.") ? { command: "git add README.md && git commit -m Walk", lines: 0 } : { command: "", lines: 1 });
@@ -86,7 +87,10 @@ it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("walks a new person'
   host.cli("host", "repositories", "place", "web", "--project", project);
   await command(["host", "people", "trust", "on", ...at], [signIn]);
   const everything = "read,edit,create-workspace,commit-local,push-publish,run-agent,terminal";
-  for (const who of ["a", "b"] as const) await command(["host", "people", "set", preview.people[who].id, "--project", `${project}=${everything}`, ...(who === "a" ? ["--trusted", "--full-terminal"] : []), ...at], [signIn]);
+  // Only a computer that keeps closed spaces takes somebody with a terminal who isn't trusted.
+  const spaces = await terminal(["host", "spaces", "status", ...host.profileArgs]).exit === 0;
+  console.log(`[walk] this computer keeps ${spaces ? "" : "no "}closed spaces`);
+  for (const who of ["a", "b"] as const) await command(["host", "people", "set", preview.people[who].id, "--project", `${project}=${who === "a" || spaces ? everything : everything.replace(",terminal", "")}`, ...(who === "a" ? ["--trusted", "--full-terminal"] : []), ...at], [signIn]);
   const serving = terminal(["host", "start", "--relay", relay.origin, ...at, "--terminal"], [unlock, signIn]);
   await expect.poll(() => serving.text(), { timeout: 40_000 }).toContain("is online through Relay");
 
@@ -112,7 +116,7 @@ it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("walks a new person'
     const last = found.at(-1)!;
     console.log(`[walk] ${last.ok ? "ok  " : "GAP "} ${last.step}${last.note ? `: ${last.note}` : ""}`);
   };
-  await walk({ page, step, terminal, host, commands, main, preview, relay, questions, operated });
+  await walk({ page, step, terminal, spaces, host, commands, main, preview, relay, questions, operated });
   console.log(`[walk] ${JSON.stringify(found)}`);
   // No message for another computer goes to Zeros, not even to name its chat.
   expect(preview.asked.filter(({ path, body }) => path === "/v1/chat-titles" || body.includes(promptFor("allow"))).map(({ path }) => path)).toEqual([]);
@@ -122,6 +126,8 @@ it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("walks a new person'
 interface Day {
   page: Page; step(name: string, work: () => Promise<string | void>): Promise<void>;
   terminal(args: string[], answers?: [string, string][]): { exit: Promise<number>; text(): string; type(line: string): void };
+  /** This computer keeps closed spaces. */
+  spaces: boolean;
   host: Awaited<ReturnType<typeof installedDirectHost>>; commands: Record<string, (args: never) => unknown>;
   main: ReturnType<typeof peer>; preview: Awaited<ReturnType<typeof livePreview>>; relay: Awaited<ReturnType<typeof localRelay>>;
   /** What macOS asked about GitHub, and what the window asked other computers to do. */
@@ -131,15 +137,11 @@ interface Day {
 const EDIT = randomUUID();
 /** Asks for an answer that takes a few seconds. */
 const AWAY = "Count while I am away";
+const WHERE = "Where is the note?";
 const CONTENT = /[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}/;
-async function walk({ page, step, terminal, host, commands, main, preview, relay, questions, operated }: Day) {
+async function walk({ page, step, terminal, spaces, host, commands, main, preview, relay, questions, operated }: Day) {
   const settings = () => page.getByRole("button", { name: "Settings", exact: true }).last().click();
-  await step("switch it on", async () => {
-    await settings();
-    await page.getByText("Internal", { exact: true }).first().click();
-    await page.getByRole("switch", { name: "Remote workspaces" }).click();
-  });
-  await step("open Machines", async () => { await page.getByText("Machines", { exact: true }).first().click(); await page.getByRole("button", { name: "Add machine" }).waitFor(); });
+  await step("open Machines", async () => { await settings(); await page.getByText("Machines", { exact: true }).first().click(); await page.getByRole("button", { name: "Add machine" }).waitFor(); });
   await step("add the machine", async () => {
     const invite = terminal(["host", "invite", ...host.profileArgs]);
     await expect.poll(() => invite.text().split(/\r?\n/).find(line => line.startsWith("{")), { timeout: 20_000 }).toBeTruthy();
@@ -183,7 +185,7 @@ async function walk({ page, step, terminal, host, commands, main, preview, relay
     return (await page.locator("[data-remote-create]").innerText()).replace(/\s*\n\s*/g, " | ");
   });
   await step("write the first message and create", async () => {
-    await page.getByRole("textbox", { name: "Prompt" }).fill(promptFor("allow"));
+    await page.locator("[data-remote-create]").getByRole("textbox").fill(promptFor("allow"));
     await page.locator("[data-remote-create]").getByRole("button", { name: "Create", exact: true }).click();
     await page.locator("[data-permission-card]").waitFor({ timeout: 60_000 });
     // As on this Mac, the workspace takes the name of its first chat, and the chat the words of its first message.
@@ -197,7 +199,7 @@ async function walk({ page, step, terminal, host, commands, main, preview, relay
   await step("make exactly one workspace", async () => { if (rows.length !== 1) throw new Error(`${rows.length} workspaces`); });
   const workspaceId = rows[0] ?? "";
   await step("answer the approval", async () => {
-    await page.locator("[data-permission-card]").getByRole("button", { name: /Approve once/ }).click();
+    await page.locator("[data-permission-card]").getByRole("button", { name: /^(Approve once|Yes)\b/ }).click();
     await page.locator("[data-permission-card]").waitFor({ state: "hidden" });
     await conversation().getByText("Finished").first().waitFor({ timeout: 40_000 });
   });
@@ -223,6 +225,30 @@ async function walk({ page, step, terminal, host, commands, main, preview, relay
     await page.keyboard.press("Enter");
     await page.locator(".xterm-rows").getByText(CONTENT).first().waitFor({ timeout: 10_000 });
   });
+  await step("see, open and remove a file made in the terminal", async () => {
+    const changed = (count: number) => page.locator("[data-workbench-tab]").filter({ hasText: /^Changes/ }).getByText(String(count), { exact: true });
+    const opened = () => page.locator(".cm-content:visible").getByText("two", { exact: true });
+    await changed(1).waitFor();
+    await page.keyboard.type("mkdir notes && echo two > notes/two.txt && echo KEY=1 > .env");
+    await page.keyboard.press("Enter");
+    await changed(2).waitFor({ timeout: 10_000 });
+    await page.getByText("Files", { exact: true }).first().click();
+    await page.locator('[data-item-path="notes/"]:visible').first().click();
+    await page.locator('[data-item-path="notes/two.txt"]:visible').first().click();
+    expect(await page.locator('[data-item-path=".env"]').count()).toBe(0);
+    await opened().waitFor({ timeout: 10_000 });
+    await page.getByText("Changes", { exact: true }).first().click();
+    await opened().waitFor({ state: "hidden" });
+    await box().fill(WHERE);
+    await box().press("Enter");
+    await conversation().locator('[data-file-path="notes/two.txt"]').first().click({ timeout: 40_000 });
+    await opened().waitFor({ timeout: 10_000 });
+    await page.locator("[data-workbench-tab]").filter({ hasText: /^Terminal/ }).click();
+    await page.locator(".xterm:visible").first().click();
+    await page.keyboard.type("rm -r notes .env");
+    await page.keyboard.press("Enter");
+    await changed(1).waitFor({ timeout: 10_000 });
+  });
   await step("share it", async () => {
     await row().click({ button: "right" });
     await page.getByRole("menuitem", { name: "Share…" }).click();
@@ -242,8 +268,12 @@ async function walk({ page, step, terminal, host, commands, main, preview, relay
   });
   await step("trust the other person", async () => {
     await page.getByRole("button", { name: /^Access for Person B/ }).click();
-    await page.getByRole("menuitemradio", { name: "Isolated", exact: true }).hover();
-    await page.getByRole("tooltip").filter({ hasText: "This computer isn’t ready for Isolated." }).first().waitFor({ state: "attached" });
+    const isolated = page.getByRole("menuitemradio", { name: "Isolated", exact: true });
+    if (spaces) expect(await isolated.getAttribute("aria-checked")).toBe("true");
+    else {
+      await isolated.hover();
+      await page.getByRole("tooltip").filter({ hasText: "This computer isn’t ready for Isolated." }).first().waitFor({ state: "attached" });
+    }
     await page.screenshot({ path: join(SHOTS, "levels.png") });
     await page.getByRole("menuitemradio", { name: "Trusted", exact: true }).click();
     await page.getByRole("button", { name: /^Access for Person B.*: Trusted$/ }).waitFor({ timeout: 10_000 });
@@ -313,7 +343,7 @@ async function walk({ page, step, terminal, host, commands, main, preview, relay
   await step("commit with the agent", async () => {
     await button("Commit").click();
     await page.getByText("Commit all changes.", { exact: true }).first().waitFor();
-    const approve = page.locator("[data-permission-card]").getByRole("button", { name: /Approve once/ });
+    const approve = page.locator("[data-permission-card]").getByRole("button", { name: /^(Approve once|Yes)\b/ });
     await approve.waitFor({ timeout: 30_000 });
     await why("Commit", "Agent is working — available when the turn finishes");
     await approve.click();
@@ -374,7 +404,7 @@ async function walk({ page, step, terminal, host, commands, main, preview, relay
     for (const text of ["Commit 1 file and push to acme/web", "Into main", PULL.body]) await card.getByText(text).first().waitFor();
     await page.screenshot({ path: join(SHOTS, "pull-request-card.png") });
     const before = questions.length;
-    await card.getByRole("button", { name: /Approve once/ }).click();
+    await card.getByRole("button", { name: /^(Approve once|Yes)\b/ }).click();
     // Committed there in the person's name. The preview has no GitHub App, so nothing more, and the agent hears that.
     await expect.poll(async () => (await read("git.log", { limit: 1 }))?.commits?.[0]?.subject, { timeout: 20_000, interval: 800 }).toBe(PULL.title);
     await expect.poll(() => heard.at(-1), { timeout: 20_000 }).toContain("GitHub couldn't be reached");
@@ -421,8 +451,9 @@ async function walk({ page, step, terminal, host, commands, main, preview, relay
   const inView = (text: string) => page.getByText(text, { exact: true }).filter({ visible: true }).first();
   const first = () => page.getByRole("button", { name: `Open workspace ${promptFor("allow")}, ` }).first();
   const answered = async () => {
-    await inView("Finished").waitFor({ timeout: 40_000 });
-    const [question, answer] = [await inView(promptFor("allow")).boundingBox(), await inView("Finished").boundingBox()];
+    const said = (text: string) => conversation().filter({ visible: true, hasText: promptFor("allow") }).first().getByText(text, { exact: true });
+    await said("Finished").waitFor({ timeout: 40_000 });
+    const [question, answer] = [await said(promptFor("allow")).boundingBox(), await said("Finished").boundingBox()];
     if (!question || !answer || question.y >= answer.y) throw new Error(`The answer is at ${answer?.y}, its question at ${question?.y}`);
   };
   await step("open its workspace again, and read the question above its answer", async () => {
@@ -480,7 +511,7 @@ async function walk({ page, step, terminal, host, commands, main, preview, relay
     await inView(promptFor("allow")).waitFor({ timeout: 10_000 });
     if (await page.locator("[data-turn-footer-actions]").filter({ visible: true }).count()) throw new Error("It looks finished while it waits");
     await page.locator("[data-workspace-header]").getByText(promptFor("allow"), { exact: true }).filter({ visible: true }).first().waitFor({ timeout: 5_000 });
-    await card.getByRole("button", { name: /Approve once/ }).click();
+    await card.getByRole("button", { name: /^(Approve once|Yes)\b/ }).click();
     await answered();
     await page.locator("[data-turn-footer-actions]").filter({ visible: true }).first().waitFor({ timeout: 10_000 });
     return `Offered: ${offered.join(", ")}`;
@@ -526,7 +557,7 @@ async function walk({ page, step, terminal, host, commands, main, preview, relay
 
 /** Create, when the connection ends right after the request left and before its answer. */
 async function createWithTrouble({ page, step, commands, settings }: Pick<Day, "page" | "step" | "commands"> & { settings(): Promise<void> }) {
-  const create = page.locator("[data-remote-create]"), prompt = page.getByRole("textbox", { name: "Prompt" });
+  const create = page.locator("[data-remote-create]"), prompt = create.getByRole("textbox");
   const state = page.getByRole("region", { name: "Machines" }).or(page.locator("section[aria-label=Machines]")).first();
   const machine = async (action: "Connect" | "Disconnect", then: string) => {
     await settings();
@@ -536,7 +567,7 @@ async function createWithTrouble({ page, step, commands, settings }: Pick<Day, "
     await state.getByText(then, { exact: true }).waitFor({ timeout: 20_000 });
     await page.getByRole("button", { name: "Back", exact: true }).click();
   };
-  const openCreate = async () => { if (!await create.or(prompt).first().isVisible()) await page.getByRole("button", { name: /^(Create|New workspace|Create workspace)/ }).first().click(); };
+  const openCreate = async () => { if (!await create.isVisible()) await page.getByRole("button", { name: /^(Create|New workspace|Create workspace)/ }).first().click(); };
   const workspaces = async () => {
     const { hosts } = await commands.remote_hosts_list!({} as never) as { hosts: { hostId: string }[] }, hostId = hosts[0]!.hostId;
     const reply = await commands.remote_hosts_read!({ hostId, operation: "workspace.list", params: {} } as never) as { result?: { workspaces: unknown[] } };
@@ -566,7 +597,7 @@ async function createWithTrouble({ page, step, commands, settings }: Pick<Day, "
     };
     await create.getByRole("button", { name: "Create", exact: true }).click();
     await page.getByText(/^Waiting for .* It may have made the workspace\.$/).waitFor({ timeout: 20_000 });
-    if (await prompt.inputValue() !== TEXT) throw new Error("The text is gone");
+    if (await prompt.innerText() !== TEXT) throw new Error("The text is gone");
   });
   await step("see that an offline computer can't be chosen", async () => {
     await page.getByRole("button", { name: "Run on" }).click();
@@ -583,7 +614,7 @@ async function createWithTrouble({ page, step, commands, settings }: Pick<Day, "
     const elsewhere = page.locator("main[aria-labelledby=create-workspace-title]:not([data-remote-create])");
     for (const end = Date.now() + 20_000; !await sent.isVisible() && !await open.isVisible(); await page.waitForTimeout(50)) {
       if (await elsewhere.isVisible()) throw new Error("Create is set to another place, without the text");
-      const empty = async () => await create.isVisible() && await prompt.inputValue({ timeout: 500 }).catch(() => TEXT) === "" && !await open.isVisible();
+      const empty = async () => await create.isVisible() && (await prompt.innerText({ timeout: 500 }).catch(() => TEXT)).trim() === "" && !await open.isVisible();
       // A toast takes a moment to be drawn.
       if (await empty() && (await page.waitForTimeout(400), await empty())) throw new Error("Create lost the text");
       if (Date.now() > end) throw new Error("It never went on");

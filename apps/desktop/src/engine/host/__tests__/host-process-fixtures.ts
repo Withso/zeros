@@ -7,7 +7,7 @@ import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { canonicalRemoteOperationInput, type RemoteDestination, type RemotePrincipal } from "@zeros/protocol/remote-host";
+import { canonicalRemoteOperationInput, type RemoteCapability, type RemoteDestination, type RemotePrincipal } from "@zeros/protocol/remote-host";
 import { setHostGitEnvironment } from "../../git/host-git-environment";
 import { HostControllers } from "../controllers";
 import { ensureHostIdentity, type HostIdentity } from "../host-db";
@@ -40,7 +40,8 @@ export async function cleanUpHostProcesses(): Promise<void> {
     if (value === undefined) delete process.env[name];
     else process.env[name] = value;
   }
-  for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  // Windows keeps a folder for as long as a program that was ended still holds a file in it.
+  for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true, ...(onWindows && { maxRetries: 40, retryDelay: 100 }) });
 }
 
 export function tempDir(prefix: string): string {
@@ -61,7 +62,7 @@ export function git(cwd: string, ...args: string[]): string {
 export function gitWorktrees(repo: string): string[] {
   return git(repo, "worktree", "list", "--porcelain").split("\n")
     .filter(line => line.startsWith("worktree "))
-    .map(line => line.slice("worktree ".length))
+    .map(line => path.normalize(line.slice("worktree ".length)))
     .filter(worktree => worktree !== repo)
     .sort();
 }
@@ -84,7 +85,7 @@ export interface ProvisionedHost {
  * repository automation a create must ignore: a setup script and a
  * files-to-copy rule for an ignored file.
  */
-export function provisioned(options: { origin?: string; automation?: boolean; profileName?: string } = {}): ProvisionedHost {
+export function provisioned(options: { origin?: string; automation?: boolean; profileName?: string; capabilities?: RemoteCapability[] } = {}): ProvisionedHost {
   const t = tempDir("zh-proc-");
   const seed = path.join(t, "seed");
   fs.mkdirSync(seed);
@@ -112,11 +113,14 @@ export function provisioned(options: { origin?: string; automation?: boolean; pr
     const repositories = new HostRepositories(opened.hostDb, { profileRoot: opened.layout.root, desktopRoots: opened.desktopRoots });
     repositories.approve("web", repo);
     const controllers = new HostControllers(opened.hostDb, identity, { repositoryActive: id => repositories.isActive(id) });
-    return { t, profile, repo, identity, issued: controllers.issue({ repositories: { web: FULL } }) };
+    return { t, profile, repo, identity, issued: controllers.issue({ repositories: { web: options.capabilities ?? FULL } }) };
   } finally {
     opened.release();
   }
 }
+
+/** How a process ends that killed itself. Windows knows no signals. */
+export const KILLED = onWindows ? 1 : "SIGKILL";
 
 export interface HostProcess {
   child: ChildProcess;

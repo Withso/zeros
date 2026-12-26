@@ -2,23 +2,22 @@ import type { Locator, Page } from "@playwright/test";
 import { expect, it } from "vitest";
 import { assignedLaunch, createPersonalChat, ownMacSignIn, showMachines, soleWriter } from "./installed-own-mac";
 
-function windowActions(options: { staff?: boolean; remote?: boolean; publishing?: boolean; crumb?: boolean; pages?: string[] } = {}) {
+function windowActions(options: { computers?: boolean; publishing?: boolean; crumb?: boolean; pages?: string[] } = {}) {
   const actions: string[] = [];
   const pages = options.pages ?? ["favorites", "opencode"];
   let index = 0;
-  let remote = !!options.remote, publishing = options.publishing ?? true;
+  let publishing = options.publishing ?? true;
   const item = (name: string): Locator => ({
     ...selectors,
     async click() {
-      if (name === "Internal" && options.staff === false) throw new Error("No staff controls");
+      if (name === "Machines" && options.computers === false) throw new Error("No Machines");
       actions.push(name);
-      if (name === "Remote workspaces") remote = !remote;
       if (name === "Create a private GitHub repo") publishing = !publishing;
     },
     async getAttribute(key: string) {
       if (key === "data-model-page") return pages[index];
       if (key === (options.crumb ? "data-session-crumb" : "data-chat-id") && (!options.crumb || name.includes("data-session-crumb"))) return "existing-chat";
-      if (key === "aria-checked") return String(name === "Remote workspaces" ? remote : publishing);
+      if (key === "aria-checked") return String(publishing);
       return null;
     },
     async press(key: string) {
@@ -41,16 +40,14 @@ function windowActions(options: { staff?: boolean; remote?: boolean; publishing?
   return { actions, page: selectors as unknown as Page };
 }
 
-it("enables Remote workspaces through Internal once, then opens Machines without editing preferences", async () => {
+it("opens Machines without editing preferences", async () => {
   const { page, actions } = windowActions();
   await showMachines(page);
-  expect(actions).toEqual(["Settings", "Internal", "Remote workspaces", "Machines"]);
-  await showMachines(page);
-  expect(actions.filter(name => name === "Remote workspaces")).toHaveLength(1);
+  expect(actions).toEqual(["Settings", "Machines"]);
 });
 
-it("stops when the test owner has no staff controls", async () => {
-  const { page, actions } = windowActions({ staff: false });
+it("stops when the test owner may not use computers", async () => {
+  const { page, actions } = windowActions({ computers: false });
   await expect(showMachines(page)).rejects.toThrow();
   expect(actions).toEqual(["Settings"]);
 });

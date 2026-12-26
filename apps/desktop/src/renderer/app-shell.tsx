@@ -64,6 +64,7 @@ import { UpdateNotifications } from "./features/update/update-notifications";
 import { ReleaseCandidatesSync } from "./features/update/release-candidates-sync";
 import { RemoteAttention } from "./features/remote-hosts/remote-attention";
 import { RemoteWorkspacesSync } from "./features/remote-hosts/remote-workspaces-sync";
+import { CloudHandoutHost } from "./features/remote-hosts/cloud-handouts";
 import { useCopyLogsHotkey } from "./shell/use-copy-logs-hotkey";
 import { useNewTabHotkeys } from "./shell/use-new-chat-hotkey";
 import { useGoHomeHotkey } from "./shell/use-go-home-hotkey";
@@ -104,8 +105,10 @@ import { openRemoteWorkspace } from "./features/remote-hosts/open-remote-workspa
 import { toggleSidebarCollapsed, useSidebarCollapsed } from "./shell/sidebar-collapsed";
 import { useMenuAppCommands } from "./shell/menu-app-commands";
 import { useGitShortcutKeys } from "./shell/use-git-shortcut-keys";
+import { useRemoteCheckout } from "./shell/pr/remote-checkout";
 import { repositoryOriginUrl } from "./shell/workbench/repository-switcher";
 import { ShellFrame } from "./shell/shell-frame";
+import { DataGate } from "./shell/data-unavailable";
 import { sidebarPeekShown, useSidebarPeekPhase } from "./shell/sidebar-peek";
 import { ShellTabStrip } from "./shell/shell-tab-strip";
 import { recordShellTabWorkbench } from "./shell/shell-tabs-store";
@@ -115,7 +118,7 @@ import { useWorkspacePrSync } from "./shell/pr/use-workspace-pr-sync";
 import { useMergedArchiveCoordinator } from "./shell/pr/merged-archive";
 import { useProjectCapabilitiesRefresh } from "./shell/use-project-capabilities-refresh";
 import { useEditHistoryMenu } from "./shell/use-edit-history-menu";
-import { isRemoteDestinationValue } from "./state/remote-destination";
+import { isRemoteChatRow, isRemoteDestinationValue } from "./state/remote-destination";
 import { workspaceIsReadOnly } from "./state/workspace-history";
 import { useCloudFolderIsReader } from "./state/cloud-workspace-creators";
 import {
@@ -552,7 +555,8 @@ function ChatsPersistence() {
     // clicked), the prior sticky defaults stay in charge.
     if (activeChatId) {
       const active = chats.find((c) => c.id === activeChatId);
-      if (active) {
+      // A chat on another computer runs with choices of its own there.
+      if (active && !isRemoteChatRow(active)) {
         saveStickyDefaults({
           agentId: active.agentId,
           folder: active.folder || null,
@@ -739,16 +743,17 @@ function ShellRouter() {
 
   // Git keys (⇧⌘P, ⇧⌘K, ⌥⌘L, ⇧⌘M, ⇧⌘X, ⇧⌘G, ⇧⌘C) act on the repository the
   // side panel's PR row shows.
-  const gitShortcutWorkspace = active.repositoryWorkspace;
+  const activePage = useActivePage(), computer = useRemoteCheckout(active.repositoryWorkspace, workspaceToolsAvailable && activePage === "workspace");
+  const gitShortcutWorkspace = computer?.workspace ?? active.repositoryWorkspace;
   const gitShortcutTarget = React.useMemo(
     () =>
       workspaceToolsAvailable && gitShortcutWorkspace && gitShortcutWorkspace.kind !== "design"
         ? {
             workspace: gitShortcutWorkspace,
-            originUrl: repositoryOriginUrl(active.workspace, gitShortcutWorkspace, active.project?.originUrl ?? null),
+            originUrl: computer ? computer.originUrl : repositoryOriginUrl(active.workspace, gitShortcutWorkspace, active.project?.originUrl ?? null),
           }
         : null,
-    [workspaceToolsAvailable, gitShortcutWorkspace, active.workspace, active.project?.originUrl],
+    [workspaceToolsAvailable, gitShortcutWorkspace, computer, active.workspace, active.project?.originUrl],
   );
   useGitShortcutKeys(gitShortcutTarget);
 
@@ -1396,9 +1401,12 @@ export function AppShell() {
         <AuthSecurityEventHandler />
         <ArchivedSyncCleanupNotifications />
         <AuthGate>
-          <AppShellBody />
-          <LocalCommandApprovalHost />
-          <NotifyUserHost />
+          <DataGate>
+            <AppShellBody />
+            <LocalCommandApprovalHost />
+            <CloudHandoutHost />
+            <NotifyUserHost />
+          </DataGate>
         </AuthGate>
       </AuthProvider>
     </AppearanceProvider>

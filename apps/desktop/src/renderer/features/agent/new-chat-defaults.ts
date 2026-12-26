@@ -140,14 +140,16 @@ export function rememberModelConfiguration(
  * hovered — is a much bigger promise than the click made. The chat still
  * switches; only the durable default is left on its last non-danger value. A
  * user who genuinely wants that default can still write it in settings.toml,
- * where it is an explicit, visible choice rather than a side effect. */
+ * where it is an explicit, visible choice rather than a side effect.
+ *
+ * Plan stays with its chat too: an agent that may change nothing in every later
+ * chat is no choice that somebody made by planning once. "Start in plan mode"
+ * in Settings is that choice. */
 export function rememberPermissionMode(
   agentId: string | null | undefined,
   modeId: string | null | undefined,
 ): void {
-  if (modeId && permissionForAgentMode(modeId, agentId ?? null) === "danger") {
-    return;
-  }
+  if (modeId && ["danger", "plan"].includes(permissionForAgentMode(modeId, agentId ?? null))) return;
   setPermissionPreference(agentId, modeId);
   notify();
   mirrorModelsToSettings();

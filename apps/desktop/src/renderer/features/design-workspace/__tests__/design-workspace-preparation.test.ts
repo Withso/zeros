@@ -31,6 +31,20 @@ it("retains exact-owner covers after a scoped mutation without promoting uncheck
   expect(projectDesignMutationSnapshot(previous, next).preparation!.epoch).not.toBe(projected.preparation!.epoch);
 });
 
+it("shows the notes of a reply that read no frame and keeps every frame on screen", () => {
+  const files = ["f0.html", "f1.html"].map(frame);
+  const previous = { ...snapshot(), frames: files };
+  const items = [{ id: "n1", kind: "note" as const, x: 0, y: 0, width: 200, height: 80, text: "Later" }];
+  const page = { id: "page", title: "Checkout", folder: "", frameFiles: files.map(({ file }) => file), frameIds: files.map(({ frameId }) => frameId!), items };
+  const projected = projectDesignMutationSnapshot(previous, { ...snapshot(), preparation: undefined, pages: [page],
+    mutationCatalog: { revision: "b".repeat(64), frames: files.map((frame, order) => ({ ...frame, id: frame.frameId!, pageId: frame.pageId!, source: frame.file,
+      kind: "html" as const, order, preparation: "unprepared" as const })) } });
+  expect(projected.pages).toEqual([page]);
+  expect(projected.frames).toEqual(files);
+  expect(projected.frames[0]).toBe(files[0]);
+  expect(designFrameViews(projected).map((view) => "previous" in view && view.previous)).toEqual(files);
+});
+
 it("keeps other frames' confirmed lint across a scoped mutation", () => {
   const violation = (file: string) => ({ ruleId: "local-refs-only", severity: "error" as const, message: "Outside reference.", file, line: 1, column: 1 });
   const previous = { ...snapshot(), frames: [frame("f0.html"), frame("f1.html")],
@@ -110,6 +124,156 @@ it("starts no new preparation batch while a camera gesture is live, then resumes
     expect(prepare).toHaveBeenCalledTimes(1);
     expect(prepare.mock.calls[0]![3]).toEqual(["f0.html", "f1.html"]);
   } finally { vi.useRealTimers(); }
+});
+
+/** A page of `count` frames whose batches the test answers one by one. */
+function lane(count: number) {
+  const state = { current: snapshot(1, count), quiet: 0, published: [] as number[], log: [] as string[] };
+  const files = state.current.preparation!.descriptions.map(({ file }) => file);
+  const asked: Array<{ files: readonly string[]; answer: ReturnType<typeof deferred<ReturnType<typeof reply>>> }> = [];
+  const coordinator = new DesignFramePreparation({ snapshot: () => state.current, canPrepare: () => true, quietMs: () => state.quiet,
+    publish: (_, value) => { state.current = value; state.published.push(value.preparation!.current.length); state.log.push("publish"); },
+    prepare: (_workspace, _directory, _revision, batch) => {
+      const answer = deferred<ReturnType<typeof reply>>();
+      asked.push({ files: batch, answer });
+      state.log.push("ask");
+      return answer.promise;
+    } });
+  const settle = async () => { for (let turn = 0; turn < 12; turn++) await Promise.resolve(); };
+  const answer = async (batches = 1, version = "a") => {
+    for (let index = 0; index < batches; index++) {
+      const { files: batch, answer } = asked.at(-1)!;
+      answer.resolve({ ...reply(batch), frames: batch.map((file) => ({ ...frame(file), sourceVersion: version.repeat(24) })) });
+      await settle();
+    }
+  };
+  return { state, files, asked, coordinator, answer, settle };
+}
+
+it("publishes the first batches at once and the rest of a large page in growing steps", async () => {
+  // Every publication re-renders the whole canvas: 1,000 frames took 63 of them.
+  const { state, files, asked, coordinator, answer } = lane(1_000);
+  coordinator.setDemand({}, { workspaceId: "personal", files });
+  await answer();
+  expect(state.published).toEqual([16]);
+  // The engine has the next batch before the canvas renders this one.
+  expect(state.log).toEqual(["ask", "ask", "publish"]);
+  await answer(62);
+  expect(asked).toHaveLength(63);
+  expect(asked.flatMap((batch) => batch.files)).toEqual(files);
+  expect(state.published).toEqual([16, 32, 64, 128, 256, 384, 512, 640, 768, 896, 1_000]);
+  expect(state.current.frames).toHaveLength(1_000);
+  expect(coordinator.usage()).toMatchObject({ running: 0, prepared: 1_000 });
+});
+
+it("starts with small steps again when a moved camera wants other frames first", async () => {
+  const { state, files, asked, coordinator, answer } = lane(600);
+  const token = {};
+  coordinator.setDemand(token, { workspaceId: "personal", files });
+  await answer(8);
+  expect(state.published).toEqual([16, 32, 64, 128]);
+  // The same order again, as after a selection, keeps the larger steps.
+  coordinator.setDemand(token, { workspaceId: "personal", files: [...files] });
+  await answer();
+  expect(state.published).toHaveLength(4);
+  const wanted = files.slice(400, 416);
+  coordinator.setDemand(token, { workspaceId: "personal", files: [...wanted, ...files] });
+  // What was waiting is shown now, the batch under way and the wanted one as soon as they arrive.
+  expect(state.published.at(-1)).toBe(144);
+  await answer();
+  expect(asked.at(-1)!.files).toEqual(wanted);
+  await answer();
+  expect(state.published).toEqual([16, 32, 64, 128, 144, 160, 176]);
+  expect(wanted.every((file) => state.current.preparation!.current.includes(file))).toBe(true);
+  await answer(2);
+  expect(state.published).toEqual([16, 32, 64, 128, 144, 160, 176, 208]);
+});
+
+it("renders nothing during a camera gesture, and shows what is prepared once it rests", async () => {
+  vi.useFakeTimers();
+  try {
+    const { state, files, asked, coordinator, answer } = lane(100);
+    coordinator.setDemand({}, { workspaceId: "personal", files });
+    await answer(3);
+    state.quiet = 120;
+    await answer();
+    expect(state.published).toEqual([16, 32]);
+    expect(asked).toHaveLength(4);
+    state.quiet = 0;
+    await vi.advanceTimersByTimeAsync(120);
+    expect(state.published).toEqual([16, 32, 64]);
+    expect(asked).toHaveLength(5);
+  } finally { vi.useRealTimers(); }
+});
+
+it("shows what is prepared after half a second when the engine is slow", async () => {
+  vi.useFakeTimers();
+  try {
+    const { state, files, asked, coordinator, answer } = lane(200);
+    coordinator.setDemand({}, { workspaceId: "personal", files });
+    await answer(3);
+    expect(state.published).toEqual([16, 32]);
+    await vi.advanceTimersByTimeAsync(499);
+    expect(state.published).toEqual([16, 32]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(state.published).toEqual([16, 32, 48]);
+    // The batch under way is asked for only once.
+    expect(asked).toHaveLength(4);
+    await answer(2);
+    expect(state.published).toEqual([16, 32, 48, 80]);
+    expect(new Set(asked.flatMap((batch) => batch.files)).size).toBe(96);
+  } finally { vi.useRealTimers(); }
+});
+
+it("prepares a frame again when its source changes before its preparation is published", async () => {
+  const { state, files, asked, coordinator, answer } = lane(100);
+  coordinator.setDemand({}, { workspaceId: "personal", files });
+  await answer(3);
+  expect(state.published).toEqual([16, 32]);
+  // One waits for the next step, the other is at the engine.
+  const waiting = files[36]!, sent = files[52]!;
+  expect(asked[2]!.files).toContain(waiting);
+  expect(asked[3]!.files).toContain(sent);
+  coordinator.forget("other", [files[37]!]);
+  coordinator.forget("personal", [waiting, sent]);
+  await answer(1);
+  expect(asked[4]!.files.slice(0, 2)).toEqual([waiting, sent]);
+  await answer(4, "b");
+  expect(state.current.frames).toHaveLength(100);
+  const version = (file: string) => state.current.frames.find((entry) => entry.file === file)!.sourceVersion[0];
+  expect([waiting, sent, files[37]!].map(version)).toEqual(["b", "b", "a"]);
+});
+
+it("prepares a frame again that changed while its batch failed", async () => {
+  const { state, files, asked, coordinator, answer, settle } = lane(3);
+  coordinator.setDemand({}, { workspaceId: "personal", files });
+  coordinator.forget("personal", [files[1]!]);
+  asked[0]!.answer.reject(new Error("The engine was busy."));
+  await settle();
+  // Only the frames that did not change keep the error of that batch.
+  expect(Object.keys(state.current.preparation!.errors)).toEqual([files[0], files[2]]);
+  expect(asked.map((batch) => batch.files)).toEqual([files, [files[1]]]);
+  await answer();
+  expect(state.current.preparation!.current).toEqual([files[1]]);
+});
+
+it("never publishes what it holds over a newer catalog or another visit", async () => {
+  const { state, files, asked, coordinator, answer, settle } = lane(100);
+  const token = {};
+  coordinator.setDemand(token, { workspaceId: "personal", files });
+  await answer(3);
+  state.current = snapshot(2, 100);
+  await answer();
+  expect(state.published).toEqual([16, 32]);
+  expect(asked[4]!.files).toEqual(files.slice(0, 16));
+  await answer(3);
+  expect(state.published).toEqual([16, 32, 16, 32]);
+  coordinator.setDemand(token, null);
+  await settle();
+  coordinator.setDemand(token, { workspaceId: "personal", files });
+  await answer();
+  expect(state.published).toEqual([16, 32, 16, 32]);
+  expect(asked.at(-1)!.files).toEqual(files.slice(32, 48));
 });
 
 it("fences late batches across identical catalog revisions, owner switches, and mutation publication", async () => {

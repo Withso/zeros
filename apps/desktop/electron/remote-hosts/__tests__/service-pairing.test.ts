@@ -5,9 +5,10 @@
 // step it is, leaving no key, pin or record unless the host may already have
 // committed. Forget removes the host's pin and key.
 
+import { randomUUID } from "node:crypto";
 import { readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { FULL, settle, startHarness, tempDir, type Harness } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import { deviceKeyFingerprint } from "../../../src/engine/host/device-key-fingerprint";
 import {
@@ -41,7 +42,7 @@ async function until(check: () => boolean, what: string, timeoutMs = 5_000) {
   }
 }
 
-async function setup(options: { gate?: DropGate; script?: CarrierScript; scanSshHost?: SshHostScanner } = {}) {
+async function setup(options: { gate?: DropGate; script?: CarrierScript; scanSshHost?: SshHostScanner; github?: ConstructorParameters<typeof RemoteHostsService>[0]["github"] } = {}) {
   const h = await startHarness(tempDir(), { device: {} });
   harnesses.push(h);
   const carrier = socketCarrier(() => h.socketPath, options.gate, options.script);
@@ -63,6 +64,7 @@ async function setup(options: { gate?: DropGate; script?: CarrierScript; scanSsh
     now: () => h.clock.now,
     readSshIdentity,
     ...(options.scanSshHost ? { scanSshHost: options.scanSshHost } : {}),
+    ...(options.github && { github: options.github }),
   });
   const steps = (pairingId: string): RemotePairingProgress[] => emitted.flatMap(({ event }) =>
     event.kind === "pairing" && event.pairingId === pairingId ? [event.progress] : []);
@@ -208,6 +210,37 @@ describe("ending the admission stops a pairing in progress", () => {
   });
 });
 
+it("takes the person's word for GitHub only from the window that added the computer, for that computer, once", async () => {
+  const github = { connected: vi.fn(async () => {}), used: vi.fn(async () => {}), first: vi.fn(async () => ["me/web"]), shown: vi.fn(async () => {}) };
+  const s = await setup({ github }), pairingId = await started(s);
+  s.service.answerPairing(OWNER, pairingId, true);
+  await approveOnHost(s.h);
+  await until(() => s.step(pairingId) === "approved", "approval");
+  const { hostId } = s.service.hosts(OWNER).hosts[0]!;
+  for (const shown of [false, true]) {
+    for (const [caller, id] of [[SECOND, hostId], [{ ...OWNER, contents: 9 }, hostId], [{ ...OWNER, document: 9 }, hostId], [OWNER, randomUUID()]] as const)
+      expect(await s.service.githubAdded(caller, id, shown)).toEqual([]);
+  }
+  expect([github.first.mock.calls, github.shown.mock.calls]).toEqual([[], []]);
+  expect(await s.service.githubAdded(OWNER, hostId, false)).toEqual(["me/web"]);
+  for (const _ of [1, 2]) expect(await s.service.githubAdded(OWNER, hostId, true)).toEqual([]);
+  expect([github.first.mock.calls, github.shown.mock.calls]).toEqual([[[hostId]], [[hostId]]]);
+});
+
+it("takes no word for it from a window that opened anew since", async () => {
+  const github = { connected: vi.fn(async () => {}), used: vi.fn(async () => {}), first: vi.fn(async () => ["me/web"]), shown: vi.fn(async () => {}) };
+  const s = await setup({ github }), pairingId = await started(s), anew = { ...OWNER, document: 9 };
+  s.service.answerPairing(OWNER, pairingId, true);
+  await approveOnHost(s.h);
+  await until(() => s.step(pairingId) === "approved", "approval");
+  const { hostId } = s.service.hosts(OWNER).hosts[0]!;
+  expect(await s.service.githubAdded(OWNER, hostId, false)).toEqual(["me/web"]);
+  expect(s.service.setEnabled(anew, true)).toEqual({ enabled: true });
+  expect(s.service.hosts(anew).hosts).toHaveLength(1);
+  expect(await s.service.githubAdded(anew, hostId, true)).toEqual([]);
+  expect(github.shown).not.toHaveBeenCalled();
+});
+
 describe("paired hosts", () => {
   it("Forget removes the host's record, SSH pin and device key, and the window hears an empty list", async () => {
     const s = await setup();
@@ -270,7 +303,7 @@ describe("the SSH steps before pairing", () => {
     key.fingerprint = sshKeyFingerprint(key.key);
     const scanned: Array<{ host: string; port: number }> = [];
     const service = (controller: boolean) => new RemoteHostsService({
-      controller: () => (controller ? ({ paired: () => [], noAccess: fakeReconnects(), addedAgain: fakeReconnects(), reconnects: fakeReconnects(), overdue: fakeOverdue() } as never) : null), authorizer: { entitled: () => true }, identity: () => A,
+      controller: () => (controller ? ({ paired: () => [], noAccess: fakeReconnects(), takenOff: fakeReconnects(), addedAgain: fakeReconnects(), reconnects: fakeReconnects(), overdue: fakeOverdue() } as never) : null), authorizer: { entitled: () => true }, identity: () => A,
       emit: () => {}, scanSshHost: async target => {
         scanned.push(target);
         return { ok: true, keys: [key] };

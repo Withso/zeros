@@ -151,7 +151,7 @@ export async function journey({ hostId, first, second, other, agentId, prepareAg
   const pending = await permission(other, revokedTurn);
   await share(first, workspaceId);
   await expect.poll(() => first.events().some(event => event.kind === "done" &&
-    event.turnId === revokedTurn && event.stopReason === "cancelled"), { timeout: 10_000 }).toBe(true);
+    event.turnId === revokedTurn && event.stopReason === "interrupted"), { timeout: 10_000 }).toBe(true);
   expect((await other.answer(pending)).ok).toBe(false);
   expect(await visible(other)).toEqual([privateId]);
   expect(await other.read("workspace.get", dest)).toMatchObject({ ok: false, reason: "unknown-workspace" });

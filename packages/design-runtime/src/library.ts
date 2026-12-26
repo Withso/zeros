@@ -3,7 +3,7 @@ import postcss from "postcss";
 import { DESIGN_LIMITS, type DesignLibraryAction, type DesignLibraryResult } from "@zeros/protocol/cloud-design";
 import { previewScene } from "./canvas-file";
 import { TOKENS_SEED } from "./document-seeds";
-import { parseDesignManifest, serializeDesignRegistration } from "./manifest";
+import { DESIGN_MANIFEST_FILE, HIDDEN_DESIGN_MANIFEST_FILE, parseDesignManifest, serializeDesignRegistration } from "./manifest";
 import { DESIGN_RULES } from "./project-rules";
 import { DesignSourceConflict, type DesignFileHost } from "./source-store";
 import { readDesignStyleSourceCatalog } from "./style-catalog";
@@ -14,8 +14,8 @@ type Publish = (host: DesignFileHost, edits: { path: string; before: string | nu
 
 export async function updateLibrary(host: DesignFileHost, action: DesignLibraryAction, live: () => boolean, publish: Publish): Promise<DesignLibraryResult> {
   const { directory } = action;
-  const marker = directory + "/meta/design.toml";
-  const inactive = directory + "/meta/design.unregistered.toml";
+  const marker = directory + "/meta/" + DESIGN_MANIFEST_FILE;
+  const inactive = directory + "/meta/" + HIDDEN_DESIGN_MANIFEST_FILE;
   const path = directory + "/meta/canvas.json";
   const tokens = directory + "/tokens.css";
   const check = () => { if (!live()) throw new DesignSourceConflict(); };

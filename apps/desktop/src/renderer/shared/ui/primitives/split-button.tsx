@@ -1,7 +1,7 @@
 import * as React from "react";
-import { ChevronDown } from "lucide-react";
 
 import { cn } from "@/renderer/shared/ui/cn";
+import { ControlIcon } from "@/renderer/shared/ui/control-icons";
 import { ZerosSpinner } from "@/renderer/shared/ui/loading/zeros-spinner";
 import { DropdownMenu, DropdownMenuTrigger } from "./dropdown-menu";
 import { Tooltip } from "./tooltip";
@@ -122,7 +122,7 @@ export function SplitButton({
   if (disabledReason) return (
     <div data-slot="split-button" className={cn(classes.shell, className)}>
       <Tooltip label={disabledReason}><button type="button" className={classes.action} aria-disabled>{children}</button></Tooltip>
-      <Tooltip label={disabledReason}><button type="button" className={classes.chevron} aria-disabled aria-label={menuLabel}><ChevronDown aria-hidden /></button></Tooltip>
+      <Tooltip label={disabledReason}><button type="button" className={classes.chevron} aria-disabled aria-label={menuLabel}><ControlIcon name="chevron-down" aria-hidden /></button></Tooltip>
     </div>
   );
   return (
@@ -151,7 +151,7 @@ export function SplitButton({
             disabled={menuDisabled || loading}
             aria-label={menuLabel}
           >
-            <ChevronDown aria-hidden />
+            <ControlIcon name="chevron-down" aria-hidden />
           </button>
         </DropdownMenuTrigger>
       </div>

@@ -6,8 +6,7 @@ import { load } from "js-yaml";
 import { describe, expect, it } from "vitest";
 
 // CI selects whole workloads while Preflight remains full release evidence.
-// Its required quality aggregate also runs the incident-marker guard on every
-// PR. The executable selection suite verifies each selection-only exception.
+// The executable selection suite verifies each selection-only exception.
 
 type Step = {
   name?: string;
@@ -63,21 +62,19 @@ const PR_ONLY_JOBS = new Set([
   "full-assurance",
   // The VM worker uses its own Node 24 PR job.
   "cloud-v2-worker",
-  "ios",
   "android",
 ]);
 // The Alpha gate and composer browser shards run only in full Preflight.
 const PREFLIGHT_ONLY_JOBS = new Set(["alpha-gate"]);
 const PR_ONLY_STEPS = new Set([
   "Prettier — changed files only (advisory)",
-  "Reject unresolved CI incident markers",
   "Verify scope result",
   "Verify CI selection",
   "Verify runtime selection",
   "Combine database selections",
 ]);
-// Preflight's quality workload has its own producer in CI so the required
-// quality check can enforce incident markers even when that workload skips.
+// Preflight's quality workload has its own producer in CI, so the required
+// quality check still reports when that workload skips.
 const CI_WORKLOADS: Record<string, string> = { quality: "quality-workload" };
 const SELECTION_INPUTS: Record<string, string> = {
   "Enforce the test result": "TEST_RESULT",

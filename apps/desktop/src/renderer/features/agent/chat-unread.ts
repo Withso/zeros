@@ -16,6 +16,8 @@
 
 import { useSyncExternalStore } from "react";
 
+import { parseRemoteScopedId, parseRemoteWorkspaceKey, remoteWorkspaceKey, type RemoteWorkspaceTarget } from "@zeros/protocol/remote-host";
+
 import { getSetting, setSetting } from "../../platform/settings";
 import { useWorkspaceStore } from "../../state/workspace-store";
 import { chatAgentActivity } from "./agent-activity";
@@ -132,6 +134,14 @@ export function noteChatsFinished(chatIds: readonly string[]): void {
   if (fresh.size === 0) return;
   // Re-appended, so the most recent finishes survive the bound.
   write([...[...current()].filter((id) => !fresh.has(id)), ...fresh]);
+}
+
+/** Owner removal: the chats of workspaces on other computers that the window lets go of. */
+export function forgetRemoteUnread(keeps: (workspace: RemoteWorkspaceTarget) => boolean): void {
+  forgetChatUnread([...current()].filter((id) => {
+    const remote = parseRemoteScopedId(id);
+    return remote !== null && !keeps(remote);
+  }));
 }
 
 /** Owner removal: a closed chat tab forgets its unread. */
@@ -257,6 +267,33 @@ export function useAnyChatUnread(chatIds: readonly string[]): boolean {
     () => false,
   );
 }
+
+/** Whether any chat of a workspace on another computer is unread, also of one never opened here. */
+export function useRemoteWorkspaceUnread(key: string): boolean {
+  return useSyncExternalStore(
+    subscribe,
+    () => remoteWorkspaceUnread(key),
+    () => false,
+  );
+}
+
+let elsewhere: { of: ReadonlySet<string>; workspaces: ReadonlyMap<string, string[]> } | null = null;
+/** The unread chats of a workspace on another computer. The sidebar asks for all its rows each time it draws, so the chats are gone through once for each change. */
+export function remoteUnreadChats(key: string): readonly string[] {
+  const of = current(), at = parseRemoteWorkspaceKey(key);
+  if (elsewhere?.of !== of) {
+    const workspaces = new Map<string, string[]>();
+    for (const id of of) {
+      const chat = parseRemoteScopedId(id), workspace = chat && remoteWorkspaceKey(chat);
+      if (workspace) workspaces.set(workspace, [...workspaces.get(workspace) ?? [], id]);
+    }
+    elsewhere = { of, workspaces };
+  }
+  return at && elsewhere.workspaces.get(remoteWorkspaceKey(at)) || [];
+}
+
+/** Whether there is one, read now. */
+export const remoteWorkspaceUnread = (key: string): boolean => remoteUnreadChats(key).length > 0;
 
 /** Test-only reset for the module state. */
 export function resetChatUnreadForTests(): void {

@@ -471,3 +471,15 @@ it("signs in as A, signs out, signs in as B without restart, and shows B nothing
   expect(Object.keys(store().editComposerDrafts)).toEqual([]);
   expect(store().chats.map(chat => chat.id)).toEqual(["local"]);
 });
+
+it("keeps the open places of other computers when the same account signs in again, and forgets them when it signs out", async () => {
+  const m = await seed(), places = await import("../remote-workspace-catalog"), key = "remote://aaaaaaaa-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+  places.publishRemoteProject(key, "web");
+  m.workspace.useWorkspaceStore.getState().dispatch({ type: "OPEN_WORKSPACE", folder: key, repoRoot: key, chatId: null });
+  const kept = () => [places.openRemoteWorkspaceKeys(), storage.get("zeros:remote-places:v1")?.includes(key) ?? false, m.workspace.useWorkspaceStore.getState().lastWorkspaceFolder === key];
+  expect(kept()).toEqual([[key], true, true]);
+  m.identity.installAccountPresentationIdentity({ ...user, sessionId: "sign-in-b" });
+  expect(kept()).toEqual([[key], true, true]);
+  m.identity.installAccountPresentationIdentity(null);
+  expect(kept()).toEqual([[], false, false]);
+});

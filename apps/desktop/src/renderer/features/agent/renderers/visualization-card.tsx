@@ -7,7 +7,7 @@ import {
 } from "@zeros/protocol/visualize";
 import { useAppThemeRevision, useThemeVariant } from "../../../shared/theme/use-theme-variant";
 import { Button, Dialog, DialogCloseButton, DialogContent, DialogTitle, DialogTrigger } from "../../../shared/ui/primitives";
-import { isNativeRuntime, nativeInvoke } from "../../../platform/runtime";
+import { useDocumentAddress } from "../../../platform/use-document-address";
 import { loadWorkspaceFileRead, useWorkspaceFileReadSnapshot } from "../../../shell/workspace-file-data-cache";
 import { useCloudWorkspaceStatus } from "../../../shell/sidebar-cloud-mark";
 import type { AgentToolMessage } from "../use-agent-session";
@@ -125,8 +125,6 @@ function Artifact({ title, source }: { title: string; source: string }) {
   const [kit, setKit] = useState<Kit>();
   const [error, setError] = useState(false);
   const [expanded, setExpanded] = useState(false);
-  // undefined while the app is asked for an address; null where there is none.
-  const [address, setAddress] = useState<string | null>();
   const frame = useRef<HTMLIFrameElement>(null);
 
   useEffect(() => {
@@ -146,19 +144,7 @@ function Artifact({ title, source }: { title: string; source: string }) {
   }, []);
 
   const html = useMemo(() => kit?.htmlArtifactHtml(source, true), [kit, source]);
-  // The app serves the document from its own address: a srcdoc frame would
-  // inherit the app's script policy, which blocks the artifact's own script.
-  useEffect(() => {
-    if (!html) return;
-    if (!isNativeRuntime()) { setAddress(null); return; }
-    let current = true, opened: string | undefined;
-    const close = () => { if (opened) void nativeInvoke("artifact_close", { url: opened }).catch(() => {}); };
-    nativeInvoke<string>("artifact_open", { html }).then(url => {
-      opened = url;
-      if (current) setAddress(url); else close();
-    }, () => { if (current) setAddress(null); });
-    return () => { current = false; setAddress(undefined); close(); };
-  }, [html]);
+  const address = useDocumentAddress(html);
 
   if (error) return <p className="text-red-text">Unable to load the artifact. Reopen the chat to retry.</p>;
   if (!kit || !html || address === undefined) return <div aria-busy="true" aria-label="Loading artifact" className="h-64 rounded-lg bg-bg1-raised" />;

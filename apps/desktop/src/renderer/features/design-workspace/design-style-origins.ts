@@ -3,6 +3,7 @@
 // here), a parent, a reset, or a rule forcing it. One pure model per runtime
 // details object, so every field reads its answer in constant time.
 
+import { cssPropertyLonghands } from "@zeros/design-core/css-longhands";
 import type {
   DesignRuntimeAuthoredStyle,
   DesignRuntimeNodeDetails,
@@ -254,7 +255,7 @@ function themesOf(
 const COMPUTED_FUNCTION =
   /(?:^|[^\w-])(calc|clamp|min|max|round|mod|rem|abs|sign|sqrt|pow|hypot|log|exp|sin|cos|tan|asin|acos|atan2?)\(/i;
 
-function computedFunction(value: string): string | undefined {
+export function designComputedFunction(value: string): string | undefined {
   return COMPUTED_FUNCTION.exec(value)?.[1]?.toLowerCase();
 }
 
@@ -305,6 +306,9 @@ function originOfStyle(
   key = property,
 ): DesignStyleOrigin {
   const own = ownStyle(style, oid);
+  // `border` or `font` says more than this one value, so taking it away
+  // would take the rest too.
+  const partOnly = key !== property && !designStyleShorthands(property).includes(key);
   if (own) {
     const replaced = style.replaced;
     if (!replaced) {
@@ -316,13 +320,13 @@ function originOfStyle(
       };
       const themes = themesOf(style, context);
       if (themes) card.themes = themes;
-      const computed = computedFunction(style.value);
+      const computed = designComputedFunction(style.value);
       // Only the style attribute: the editor removes its declaration exactly.
       // A computed value is edited in CSS, so the card offers that instead.
-      if (style.scope === "inline" && !computed) card.clear = { properties: [key], text: removalText(property, key, "Clear") };
+      if (style.scope === "inline" && !computed && !partOnly) card.clear = { properties: [key], text: removalText(property, key, "Clear") };
       return withWritten({ kind: "set-here", from: "this layer", card }, style.value, computed);
     }
-    const declared = style.declared ?? property;
+    const declared = style.declared ?? key;
     const card: DesignStyleCard = {
       rows: [
         { key: "Value", text: `${tokenPhrase(style.value, style.tokens, (name) => name)}, changed on this layer` },
@@ -332,14 +336,14 @@ function originOfStyle(
           text: `${tokenPhrase(replaced.value, replaced.tokens, (name, resolved) => `${name} (${resolved})`)} from ${fromPhrase(sourceOf(replaced, context))}`,
         },
       ],
-      reset: { properties: [declared], text: removalText(property, declared, "Reset") },
+      ...(partOnly ? {} : { reset: { properties: [declared], text: removalText(property, declared, "Reset") } }),
     };
     const themes = themesOf(style, context);
     if (themes) card.themes = themes;
     if (replaced.others) {
       card.foot = `Used by ${plural(replaced.others, "other layer", "other layers")} in this frame`;
     }
-    return withWritten({ kind: "changed", from: "this layer", card }, style.value, computedFunction(style.value));
+    return withWritten({ kind: "changed", from: "this layer", card }, style.value, designComputedFunction(style.value));
   }
   const source = sourceOf(style, context);
   const from = style.state ? `${fromPhrase(source)}, ${stateClause(style.state)}` : fromPhrase(source);
@@ -351,7 +355,7 @@ function originOfStyle(
   if (label) rows.push({ key: "Source", text: label });
   rows.push(...tokenRows(style, label, context));
   const themes = themesOf(style, context);
-  const computed = computedFunction(style.value);
+  const computed = designComputedFunction(style.value);
   if (style.important) {
     const card: DesignStyleCard = { rows, forcedBy: source.name || (style.selector ?? "") };
     if (label) card.forcedSource = label;
@@ -443,6 +447,24 @@ const MODELS = new WeakMap<
   { context: DesignStyleOriginsContext; model: DesignStyleOrigins }
 >();
 
+/** The property a layer's file sets a value with: its own, or a shorthand,
+ * the narrowest first (`border-top` before `border`). */
+export function designWrittenStyle(
+  details: Pick<DesignRuntimeNodeDetails, "authoredStyles">,
+  property: string,
+): string | undefined {
+  const styles = details.authoredStyles ?? {};
+  if (styles[property]) return property;
+  return designStyleShorthands(property).find((shorthand) => styles[shorthand]) ??
+    Object.keys(styles).filter((declared) => declared !== "all" && setsWhole(declared, property))
+      .sort((a, b) => cssPropertyLonghands(a).size - cssPropertyLonghands(b).size)[0];
+}
+
+function setsWhole(declared: string, property: string): boolean {
+  const longhands = cssPropertyLonghands(declared);
+  return longhands.size > 1 && [...cssPropertyLonghands(property)].every((longhand) => longhands.has(longhand));
+}
+
 /** One model per details object and context; fields ask it per property. */
 export function designStyleOrigins(
   details: DesignRuntimeNodeDetails,
@@ -453,7 +475,7 @@ export function designStyleOrigins(
   const styles = details.authoredStyles ?? {};
   const answers = new Map<string, DesignStyleOrigin | null>();
   const resolve = (property: string): DesignStyleOrigin | null => {
-    const key = styles[property] ? property : designStyleShorthands(property).find((shorthand) => styles[shorthand]);
+    const key = designWrittenStyle(details, property);
     const style = key ? styles[key] : undefined;
     if (style) return originOfStyle(property, style, details.oid, context, key);
     if (details.baseStyleProperties?.includes(property)) {

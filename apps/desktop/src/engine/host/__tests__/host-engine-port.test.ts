@@ -1,8 +1,9 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { z } from "zod";
 
 const probes = vi.hoisted(() => ({ fetchRemote: 0, detectRemote: [] as Array<{ offline?: boolean } | undefined>, readdirs: [] as string[], seeds: [] as string[] }));
 // seedWorktreeFiles resolves files-to-copy before anything else, so this counts every seeding attempt.
@@ -40,6 +41,7 @@ vi.mock("../../git/default-branch", async importOriginal => {
 });
 
 import { createHash, randomUUID } from "node:crypto";
+import { CLAUDE_HOST_ENV } from "../../agents/adapters/claude-sdk/host-sandbox";
 import { deleteChat, upsertChat as upsertEngineChat, getChat, updateChatProviderIdentity } from "../../db/chats";
 import { openZerosDb } from "../../db/database";
 import { beginWorkspaceLifecycle, getWorkspaceById, getWorkspaceLifecycle, setWorkspaceMeta, type WorkspaceLifecycleJournal } from "../../git/state";
@@ -80,8 +82,8 @@ import type { HostGatewayFactory } from "../agent-gateway";
 import { CredentialTripwire, HOST_TRIPWIRE_TEXT, normalizedForMatch } from "../credential-tripwire";
 import type { HostAgentInventory } from "../agent-inventory";
 import type { AgentSessionConfigOption } from "@zeros/protocol/agent-events";
-import type { HostSessionEvents, HostSessionGateway } from "../agent-sessions";
-import { describeDirectHost, itDirectHost, onWindows, profileRoot } from "./profile-fixtures";
+import { HostAgentSessions, type HostSessionEvents, type HostSessionGateway } from "../agent-sessions";
+import { onWindows, profileRoot } from "./profile-fixtures";
 
 const ENV_NAMES = [
   ...Object.keys(hostProfileEnv(hostProfileLayout("/x"))), "HOME", "USERPROFILE", "APPDATA", "XDG_CONFIG_HOME", "ZEROS_STATE_ROOT", "ZEROS_LOG_DIR",
@@ -414,6 +416,7 @@ describe("approved repositories", () => {
     fs.renameSync(w.repo, `${w.repo}-other`);
     fs.renameSync(`${w.repo}-old`, w.repo);
     expect(port.repositoryApproved("a")).toBe(true);
+    expect([port.repositoryName("a"), port.repositoryName("unknown")]).toEqual([path.basename(w.repo), null]);
   });
 
   it("keeps an existing workspace readable after a macOS restart gives the volume a new device number", async () => {
@@ -710,8 +713,8 @@ describe("real engine port: diff and edit only in the proven managed checkout", 
   it("does not adopt the branch of another registered worktree moved onto the checkout path", async () => {
     const b = await bound();
     const original = getWorkspaceById(b.native)!.branch;
-    git(b.w.repo, "worktree", "move", b.checkout, b.moved);
-    git(b.w.repo, "worktree", "move", b.sibling, b.checkout);
+    git(b.w.repo, "worktree", "move", "-f", "-f", b.checkout, b.moved);
+    git(b.w.repo, "worktree", "move", "-f", "-f", b.sibling, b.checkout);
     git(b.checkout, "switch", "-qc", "other-worktree");
     const restarted = new RealHostEnginePort(b.w.repositories, () => {});
     expect(await restarted.diff(b.native, "a", LIMITS)).toBeNull();
@@ -1384,7 +1387,7 @@ describe("host startup recovery", () => {
   });
 });
 
-describeDirectHost("host shutdown drains accepted work", () => {
+describe("host shutdown drains accepted work", () => {
   it("keeps the profile owned until a create whose controller left has settled on the real port", async () => {
     const w = world();
     host!.release();
@@ -1472,7 +1475,7 @@ async function controllerOn(socketPath: string, controllerId: string, secret: st
   return { client, principal, operate, read, editTurn };
 }
 
-describeDirectHost("a host-selected text provider", () => {
+describe("a host-selected text provider", () => {
   it("allows only the approved controller to spend the selected login even with equal repository rights", async () => {
     const w = world();
     w.repositories.approve("repo-1", w.repo);
@@ -1585,7 +1588,7 @@ describeDirectHost("a host-selected text provider", () => {
   });
 });
 
-describeDirectHost("host shutdown drains controlled edits", () => {
+describe("host shutdown drains controlled edits", () => {
   it("keeps the profile owned until a suspended edit whose controller left has settled, across concurrent stops", async () => {
     const w = world();
     host!.release();
@@ -1633,7 +1636,7 @@ describeDirectHost("host shutdown drains controlled edits", () => {
   });
 });
 
-describeDirectHost("a served host starts a turn only while access still holds", () => {
+describe("a served host starts a turn only while access still holds", () => {
   it("checks Run agent and Read again after the real port's ownership lookup, and starts no provider when the grant lapses there", async () => {
     const w = world();
     host!.release();
@@ -1697,7 +1700,7 @@ describeDirectHost("a served host starts a turn only while access still holds", 
   });
 });
 
-describeDirectHost("a served host runs the whole fixture proof on the real port", () => {
+describe("a served host runs the whole fixture proof on the real port", () => {
   it("edits with permission, shows a bounded diff, is visible to a second controller, and restores the transcript after a restart", async () => {
     const w = world();
     host!.release();
@@ -1768,7 +1771,7 @@ describeDirectHost("a served host runs the whole fixture proof on the real port"
   });
 });
 
-describeDirectHost("a served host refuses an edit its turn's owner isn't granted", () => {
+describe("a served host refuses an edit its turn's owner isn't granted", () => {
   const REFUSED = { kind: "refused", capability: "edit", reason: "capability-not-granted" } as const;
 
   it("never offers the prompt, and shows one refusal live, on replay, in snapshots, in messages.window and after a restart", async () => {
@@ -1866,7 +1869,7 @@ function hostDbOf(running: { profile: unknown }) {
   return (running.profile as OpenHostProfile).hostDb;
 }
 
-describeDirectHost("a served host runs the providers' own sessions", () => {
+describe("a served host runs the providers' own sessions", () => {
   const AGENT = [...FULL, "edit", "terminal"] as typeof FULL;
 
   /** A gateway that answers each prompt as the test scripts it, recording what the host asked. */
@@ -1874,7 +1877,11 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
     const state = {
       events: null as HostSessionEvents | null,
       opened: [] as Array<{ agentId: string; cwd: string; workspaceId: string; cliBinary: string; env: Record<string, string>; loaded?: ProviderBinding }>,
+      /** Each session's variables with the mark by which the host finds what it leaves running. */
+      marked: [] as Record<string, string>[],
       binding: undefined as ProviderBinding | undefined,
+      /** What each turn gave its agent. */
+      given: [] as string[][],
       answers: [] as unknown[],
       cancels: 0,
       finish: new Map<string, (reason: "end_turn" | "cancelled") => void>(),
@@ -1884,23 +1891,33 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       /** The options each session reports when it opens, as an ACP provider's do. */
       configOptions: undefined as AgentSessionConfigOption[] | undefined,
     };
+    const unmarked = (all: Record<string, string>) => {
+      // Windows has no marks: there Zeros doesn't look for what an agent left running.
+      if (process.platform !== "win32") expect(all.ZEROS_AGENT_SESSION).toMatch(/^[0-9a-f]{32}\.[0-9a-f]{32}$/);
+      state.marked.push(all);
+      return Object.fromEntries(Object.entries(all).filter(([name]) => !/^(ZEROS_AGENT_|ZDOTDIR$|BASH_ENV$)/.test(name)));
+    };
     const gateway: HostSessionGateway = {
       async newSession(agentId, { cwd, workspaceId, cliBinary, env }) {
-        state.opened.push({ agentId, cwd, workspaceId, cliBinary, env });
+        state.opened.push({ agentId, cwd, workspaceId, cliBinary, env: unmarked(env) });
         return { sessionId: `session-${state.opened.length}`, ...(state.binding ? { providerBinding: state.binding } : {}),
           ...(state.configOptions ? { configOptions: state.configOptions } : {}) };
       },
       async loadSession(agentId, binding, { cwd, workspaceId, cliBinary, env }) {
-        state.opened.push({ agentId, cwd, workspaceId, cliBinary, env, loaded: binding });
+        state.opened.push({ agentId, cwd, workspaceId, cliBinary, env: unmarked(env), loaded: binding });
         return { executionId: `session-${state.opened.length}`, providerBinding: binding, ...(state.configOptions ? { configOptions: state.configOptions } : {}) };
       },
-      prompt: (_agentId, sessionId) => new Promise(resolve => state.finish.set(sessionId, stopReason => resolve({ stopReason }))),
+      prompt: (_agentId, sessionId, prompt) => {
+        state.given.push(prompt.map(block => block.type === "text" ? block.text : block.type));
+        return new Promise(resolve => state.finish.set(sessionId, stopReason => resolve({ stopReason })));
+      },
       async cancel(_agentId, sessionId) { state.cancels += 1; state.finish.get(sessionId)?.("cancelled"); },
       async endSession() {},
       answerPermission(_id, response) { state.answers.push(response); return true; },
       answerQuestion() { return true; },
       async setMode(_agentId, sessionId, modeId) { state.changed.push(`mode:${sessionId}:${modeId}`); },
       async setModel(_agentId, sessionId, model) { state.changed.push(`model:${sessionId}:${model}`); },
+      async updateConfig(_agentId, sessionId, env) { state.changed.push(`config:${sessionId}:${JSON.stringify(env)}`); },
       async currentAgentInitialize() { return state.advertised ? { protocolVersion: 1, _meta: { models: state.advertised } } as never : null; },
       async dispose() {},
     };
@@ -2023,6 +2040,48 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
     } finally {
       await running.stop();
     }
+  });
+
+  it("ends what a finished turn left open once its device may no longer run it, and nobody else's", async () => {
+    const { running, fake } = await served(world());
+    const ended: string[] = [], commands: Array<{ over?: true }> = [];
+    // Windows has no marks by which Zeros would find such a command.
+    const marks = process.platform !== "win32", found = marks ? { over: true } : {};
+    fake.gateway.endSession = async (_agentId, sessionId) => { ended.push(sessionId); };
+    try {
+      const chat = async () => {
+        const issued = running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
+        const device = await controllerOn(running.services.transport.socketPath!, issued.controllerId, issued.secret);
+        await device.client.call("snapshot", {});
+        const { workspaceId } = await device.operate("workspace.create", repoDestination("repo-1"), {}) as { workspaceId: string };
+        const chatId = randomUUID(), destination = workspaceDestination(workspaceId), before = fake.state.opened.length;
+        await device.operate("chats.upsert", destination, { chat: { chatId, agentId: "claude" } });
+        await device.operate("AGENT_PROMPT", destination, { chatId, prompt: "Run the tests in the background" });
+        const sessionId = `session-${before + 1}`;
+        await vi.waitFor(() => expect(fake.state.finish.has(sessionId)).toBe(true));
+        fake.state.events!.onSessionUpdate("claude", { sessionId, update: { sessionUpdate: "background_tasks_update", waiting: true,
+          tasks: [{ taskId: "job", name: "tests", startedAt: 1, updatedAt: 1 }] } });
+        // Out of the agent's own processes, as a shell command that it leaves in the background.
+        const env = fake.state.marked[before]!, command: { over?: true } = {};
+        if (marks) spawn(process.platform === "darwin" ? "/bin/zsh" : "/bin/sh", ["-c", "sleep 300; :"], { env: { ...process.env, ...env }, detached: true, stdio: "ignore" }).once("exit", () => { command.over = true; });
+        commands.push(command);
+        fake.state.finish.get(sessionId)!("end_turn");
+        await device.client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "done");
+        return { controllerId: issued.controllerId, sessionId, close: () => device.client.close() };
+      };
+      const stolen = await chat(), kept = await chat();
+      expect(ended).toEqual([]);
+      running.services.admin.revokeController(stolen.controllerId);
+      await vi.waitFor(() => expect(ended).toEqual([stolen.sessionId]));
+      await vi.waitFor(() => expect(commands).toEqual([found, {}]), 10_000);
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(ended).toEqual([stolen.sessionId]);
+      expect(commands).toEqual([found, {}]);
+      await Promise.all([stolen.close(), kept.close()]);
+    } finally {
+      await running.stop();
+    }
+    await vi.waitFor(() => expect(commands).toEqual([found, found]));
   });
 
   it.each(["continue", "create", "rename", "switch", "owner", "detach"])("keeps the turn and terminal through Git %s on the same worktree", async change => {
@@ -2187,7 +2246,7 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       await vi.waitFor(() => expect(fake.state.finish.size).toBe(1));
       expect(fake.state.opened).toEqual([{
         agentId: "claude", cwd: getWorkspaceById(native)!.path, workspaceId: native, cliBinary: runtime.executable,
-        env: { ZEROS_PERMISSION_MODE: "default" },
+        env: { ...CLAUDE_HOST_ENV, ZEROS_PERMISSION_MODE: "default" },
       }]);
       fake.state.events!.onSessionUpdate("claude", { sessionId: "session-1", turnId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Running them." } } });
       fake.state.events!.onPermissionRequest("claude", "perm-1", {
@@ -2259,7 +2318,7 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       const native = new HostWorkspaceBindings(hostDbOf(second.running)).get(workspaceId)!.nativeWorkspaceId;
       expect(fake.state.opened[1]).toEqual({
         agentId: "claude", cwd: getWorkspaceById(native)!.path, workspaceId: native, cliBinary: second.runtime.executable,
-        env: { ZEROS_PERMISSION_MODE: "default" }, loaded: fake.state.binding,
+        env: { ...CLAUDE_HOST_ENV, ZEROS_PERMISSION_MODE: "default" }, loaded: fake.state.binding,
       });
       // Only the host's sentence would say a resume failed; this one didn't.
       expect(a.client.events().map(frame => frame.event).filter(event => event.kind === "text")).toEqual([]);
@@ -2267,6 +2326,53 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
     } finally {
       await second.running.stop();
     }
+  });
+
+  it("goes on from an earlier message with a new session that knows only what the chat still says, also after a restart", async () => {
+    const w = world(), fake = fakeGateway();
+    fake.state.binding = { version: 1, providerId: "claude", kind: "native", resumeId: "claude-native-1" };
+    const chatId = randomUUID();
+    let workspaceId = "", grant: { controllerId: string; secret: string };
+    const open = async (running: Awaited<ReturnType<typeof served>>["running"]) => {
+      grant ??= running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
+      const a = await controllerOn(running.services.transport.socketPath!, grant.controllerId, grant.secret);
+      expect(await a.client.call("read", { request: { principal: a.principal, operation: "session.capabilities", params: { announce: ["agent-sessions", "authority", "chat-rewinds"] } } })).toMatchObject({ ok: true });
+      expect(await a.client.call("snapshot", {})).toMatchObject({ ok: true });
+      const say = async (prompt: string, rewinds?: { from: number; lastPrompt: number }) => {
+        const opened = fake.state.given.length;
+        const { turnId } = await a.operate("AGENT_PROMPT", workspaceDestination(workspaceId), { chatId, prompt, ...(rewinds && { rewinds }) }) as { turnId: string };
+        await vi.waitFor(() => expect(fake.state.given.length).toBe(opened + 1));
+        fake.state.events!.onSessionUpdate("claude", { sessionId: [...fake.state.finish.keys()].at(-1)!, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `Answer to ${prompt}` } } });
+        fake.state.finish.get([...fake.state.finish.keys()].at(-1)!)!("end_turn");
+        await a.client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "done" && (frame as unknown as EventFrame).event.turnId === turnId);
+        return fake.state.given.at(-1)!;
+      };
+      return { ...a, say };
+    };
+    const first = await served(w, undefined, fake);
+    let rewindId: string;
+    try {
+      const a = await open(first.running);
+      ({ workspaceId } = await a.operate("workspace.create", repoDestination("repo-1"), { agentId: "claude" }) as { workspaceId: string });
+      await a.operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId, agentId: "claude" } });
+      expect([await a.say("one"), await a.say("two")]).toEqual([["one"], ["two"]]);
+      const [before, edited, ...rest] = await a.say("three", { from: 4, lastPrompt: 4 });
+      expect([before!.match(/<user>.*|<assistant>.*/g), edited, rest]).toEqual([["<user>one</user>", "<assistant>Answer to one</assistant>"], "three", []]);
+      // The chat's new session is taken up again like any other.
+      expect(await a.say("four")).toEqual(["four"]);
+      ({ rewindId } = await a.operate("chats.rewind", workspaceDestination(workspaceId), { chatId, at: { from: 10, lastPrompt: 10 } }) as { rewindId: string });
+      expect(getChat(chatId)?.providerBinding).toBeNull();
+      await a.client.close();
+    } finally { await first.running.stop(); }
+    const second = await served(w, undefined, fake);
+    try {
+      const a = await open(second.running);
+      expect(await a.operate("chats.undoRewind", workspaceDestination(workspaceId), { chatId, rewindId })).toEqual({ state: "undone" });
+      const [before, next] = await a.say("five");
+      expect([before!.match(/<user>.*/g), next]).toEqual([["<user>one</user>", "<user>three</user>", "<user>four</user>"], "five"]);
+      expect(fake.state.opened.some(session => session.loaded)).toBe(false);
+      await a.client.close();
+    } finally { await second.running.stop(); }
   });
 
   it("refuses choices and provider detection when access ends during chat lookup", async () => {
@@ -2285,8 +2391,8 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       scope: { hostId: HOST, profileId: PROFILE, controllerId: randomUUID(), grantEpoch: 1, repositoryId: "repo-1" },
       nativeWorkspaceId: native, chatId, turnId: randomUUID(), prompt: "hello", authorize: () => allowed, mayRunCommand: () => true,
     });
-    const mode = port.setChatMode!(native, chatId, "default", () => allowed);
-    const model = port.setChatModel!(native, chatId, null, () => allowed);
+    const mode = port.setChatMode!(native, chatId, "default", { authorize: () => allowed });
+    const model = port.setChatModel!(native, chatId, null, { authorize: () => allowed });
     allowed = false;
     expect(await Promise.all([mode, model])).toEqual(["not-available", "not-available"]);
     expect(getChat(chatId)?.lastModeId).toBe("plan");
@@ -2294,18 +2400,65 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
     expect(list).not.toHaveBeenCalled();
   });
 
-  it("makes a new chat with its mode and model, leaves those of one that is there, and knows an agent before its chat", async () => {
+  it("gives a turn the listed name only for a checkout where Git has none", async () => {
+    const w = world(), gitAuthor = { name: "Cleo", email: "cleo@example.invalid" };
+    w.repositories.approve("repo-1", w.repo);
+    for (const name of ["HOME", "USERPROFILE", "XDG_CONFIG_HOME"]) vi.stubEnv(name, w.home);
+    const start = vi.spyOn(HostAgentSessions.prototype, "start").mockResolvedValue(true);
+    onTestFinished(() => { vi.unstubAllEnvs(); start.mockRestore(); });
+    const port = new RealHostEnginePort(w.repositories, () => {}, Date.now, null, undefined, undefined, undefined,
+      { list: async () => ({ agents: [], checkedAt: Date.now() }), runtime: () => ({}) } as unknown as HostAgentInventory,
+      { gateway: fakeGateway().factory, tripwire: new CredentialTripwire(() => {}) });
+    const { nativeWorkspaceId: native } = await createVia(port, "repo-1"), chatId = randomUUID();
+    await port.upsertChatIfOwnedOrAbsent(native, { chatId, agentId: "claude" });
+    const given = async () => {
+      expect(await port.startTurn({ scope: { hostId: HOST, profileId: PROFILE, controllerId: randomUUID(), grantEpoch: 1, repositoryId: "repo-1" }, nativeWorkspaceId: native, chatId, turnId: randomUUID(), prompt: "hello", gitAuthor, authorize: () => true, mayRunCommand: () => true })).toBe(true);
+      return start.mock.lastCall![0];
+    };
+    const config = (...args: string[]) => execFileSync("git", ["-C", w.repo, "config", ...args]);
+    config("user.name", "Work"); config("user.email", "work@example.invalid");
+    expect((await given()).gitAuthor).toBeUndefined();
+    config("--unset", "user.name"); config("--unset", "user.email");
+    expect(await given()).toMatchObject({ gitAuthor, gitActor: undefined });
+    fs.writeFileSync(path.join(w.home, ".gitconfig"), "[user]\n\tname = Ann\n\temail = ann@example.invalid\n");
+    expect((await given()).gitAuthor).toBeUndefined();
+  });
+
+  it("makes a new chat with its mode, model and settings, leaves those of one that is there, and knows an agent before its chat", async () => {
     const w = world();
     w.repositories.approve("repo-1", w.repo);
     const port = new RealHostEnginePort(w.repositories, () => {}, Date.now, null, undefined, undefined, undefined,
       { list: async () => ({ agents: [], checkedAt: Date.now() }), runtime: (provider: string) => provider === "claude" ? {} : undefined } as unknown as HostAgentInventory,
       { gateway: fakeGateway().factory, tripwire: new CredentialTripwire(() => {}) });
-    const { nativeWorkspaceId: native } = await createVia(port, "repo-1"), chatId = randomUUID(), choice = { modeId: "plan", modelId: "claude-opus" } as const;
+    const { nativeWorkspaceId: native } = await createVia(port, "repo-1"), chatId = randomUUID(), choice = { modeId: "plan", modelId: "claude-opus", effort: "high", speed: "ultrafast" } as const;
     expect([await port.agentAvailable(chatId, "claude"), await port.agentAvailable(chatId, "codex"), await port.agentAvailable(chatId)]).toEqual([true, false, false]);
+    // Only by the whole ID, with or without the mark for a long context, and a provider that has listed none yet may have any.
+    expect(await Promise.all((["claude/claude-haiku-5-5", "claude/claude-haiku-5-5[1m]", "claude/haiku", "opencode/haiku"]).map(id => port.modelThere(id.split("/")[0]!, id.split("/")[1]!)))).toEqual(["claude-haiku-5-5", "claude-haiku-5-5", null, "haiku"]);
+    // An effort only by the name its model has for it. A model that has none takes none, and neither does one that nobody has listed.
+    expect(await Promise.all(([["claude", "claude-opus-5-5", "high"], ["claude", "claude-opus-5-5[1m]", "high"], ["claude", "claude-opus-5-5", "highest"], ["claude", "claude-opus-5-5", "ultracode"], ["claude", "claude-haiku-4-5", "high"], ["opencode", "haiku", "high"]] as const).map(([provider, model, effort]) => port.modelThere(provider, model, effort))))
+      .toEqual(["claude-opus-5-5", "claude-opus-5-5", null, null, null, null]);
     await port.upsertChatIfOwnedOrAbsent(native, { chatId, agentId: "claude", choice });
     expect(port.chatChoice(chatId)).toEqual(choice);
     await port.upsertChatIfOwnedOrAbsent(native, { chatId, agentId: "claude", choice: { modeId: "default", modelId: null } });
     expect(port.chatChoice(chatId)).toEqual(choice);
+  });
+
+  it("looks again before it refuses a message, since what kept an agent from starting may be over", async () => {
+    const w = world(), asked: object[] = [];
+    // As the real list does it: what it found counts for a while, unless somebody asks for a newer look.
+    let found = false, there = false;
+    const port = new RealHostEnginePort(w.repositories, () => {}, Date.now, null, undefined, undefined, undefined,
+      { list: async (params: { refresh?: boolean } = {}) => { asked.push(params); if (params.refresh) found = there; return { agents: [], checkedAt: Date.now() }; },
+        runtime: () => found ? {} : undefined } as unknown as HostAgentInventory,
+      { gateway: fakeGateway().factory, tripwire: new CredentialTripwire(() => {}) });
+    // The disk was full when it looked.
+    expect(await port.agentAvailable(randomUUID(), "claude")).toBe(false);
+    there = true;
+    expect([await port.agentAvailable(randomUUID(), "claude"), await port.agentAvailable(randomUUID(), "claude", true)]).toEqual([true, true]);
+    // One that is there needs no second look.
+    asked.length = 0;
+    await port.agentAvailable(randomUUID(), "claude");
+    expect(asked).toEqual([{ forLaunch: true }]);
   });
 
   it("saves a chat's mode and model for its next turn, keeps them through a rename, and lists what may be chosen", async () => {
@@ -2330,16 +2483,21 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       expect(await choose("AGENT_SET_MODE", { modeId: "plan" })).toEqual({ ok: false, reason: "not-available" });
       const sessions = (running.services.transport as unknown as { sessions: Map<string, Set<{ agentSessions: boolean }>> }).sessions;
       for (const session of sessions.get(issued.controllerId)!) session.agentSessions = true;
-      // A mode that acts without asking is no choice on a host.
-      expect(await choose("AGENT_SET_MODE", { modeId: "bypass" })).toEqual({ ok: false, reason: "invalid-params" });
+      // A mode that acts without asking needs a person with the full terminal, and this host knows no people.
+      expect(await choose("AGENT_SET_MODE", { modeId: "bypass" })).toEqual({ ok: false, reason: "capability-not-granted" });
+      expect(await choose("AGENT_SET_MODE", { modeId: "dontAsk" })).toEqual({ ok: false, reason: "invalid-params" });
       expect(await choose("AGENT_SET_MODE", { modeId: "read-only" })).toMatchObject({ ok: false, error: { code: "agent-choice-invalid" } });
       expect(await choose("AGENT_SET_MODE", { modeId: "plan" })).toEqual({ ok: true, result: { modeId: "plan", appliesTo: "next-turn" } });
-      // No list yet: the provider hasn't run since the host started.
-      expect(await choose("AGENT_SET_MODEL", { modelId: "claude-opus" })).toMatchObject({ ok: false, error: { code: "agent-choice-unavailable" } });
+      // Not run since the host started: the catalog's models its program knows, until the provider lists its own.
+      const offered = await a.client.call("read", { request: { principal: a.principal, operation: "agents.list", params: { models: true } } });
+      const catalog = (offered as { result: { agents: Array<{ models?: Array<{ id: string; name: string }> }> } }).result.agents[0]!.models;
+      expect(catalog).toContainEqual(expect.objectContaining({ id: "claude-haiku-5-5", name: "Claude Haiku 5.5" }));
+      expect(catalog?.map(model => model.id)).not.toContain("claude-opus-5-6");
+      expect(await choose("AGENT_SET_MODEL", { modelId: "claude-opus" })).toMatchObject({ ok: false, error: { code: "agent-choice-invalid" } });
 
       const { turnId } = await a.operate("AGENT_PROMPT", destination, { chatId, prompt: "plan it" }) as { turnId: string };
       await vi.waitFor(() => expect(fake.state.finish.size).toBe(1));
-      expect(fake.state.opened[0]!.env).toEqual({ ZEROS_PERMISSION_MODE: "plan" });
+      expect(fake.state.opened[0]!.env).toEqual({ ...CLAUDE_HOST_ENV, ZEROS_PERMISSION_MODE: "plan" });
       fake.state.advertised = [{ value: "claude-opus", label: "Opus" }];
       expect(await choose("AGENT_SET_MODEL", { modelId: "claude-unlisted" })).toMatchObject({ ok: false, error: { code: "agent-choice-invalid" } });
       expect(await choose("AGENT_SET_MODEL", { modelId: "claude-opus" })).toEqual({ ok: true, result: { modelId: "claude-opus", appliesTo: "next-turn" } });
@@ -2356,8 +2514,8 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
 
       const list = await a.client.call("read", { request: { principal: a.principal, operation: "agents.list", params: { models: true } } });
       expect(list).toMatchObject({ ok: true, result: { agents: [{
-        provider: "claude", permissionModes: [{ id: "default", name: "Default" }, { id: "plan", name: "Plan" }],
-        models: [{ id: "claude-opus", name: "Opus" }],
+        provider: "claude", permissionModes: [{ id: "default", name: "Manual" }, { id: "plan", name: "Plan" }],
+        models: expect.arrayContaining([{ id: "claude-opus", name: "Opus" }, expect.objectContaining({ id: "claude-haiku-5-5", name: "Claude Haiku 5.5" })]),
       }] } });
       const plain = await a.client.call("read", { request: { principal: a.principal, operation: "agents.list", params: {} } });
       expect((plain as { result: { agents: object[] } }).result.agents[0]).not.toHaveProperty("models");
@@ -2370,6 +2528,80 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       await a.client.close();
     } finally {
       await running.stop();
+    }
+  });
+
+  it("keeps a model's effort and speed through a rename and a restart, and speaks to an app from before them in its own words", async () => {
+    const w = world(), fake = fakeGateway(), chatId = randomUUID();
+    const row: RemoteAgentRow = {
+      provider: "claude", installed: null, runtime: { source: "installed", version: "2.1.341", supported: true }, signIn: "signed-in",
+      allowed: true, unavailable: [],
+    };
+    const model = "claude-fable-5-2", chosen = { ZEROS_PERMISSION_MODE: "default", ANTHROPIC_MODEL: model }, env = { ...CLAUDE_HOST_ENV, ...chosen };
+    let issued = { controllerId: "", secret: "" }, workspaceId = "";
+    const connect = async (running: Awaited<ReturnType<typeof served>>["running"]) => {
+      const a = await controllerOn(running.services.transport.socketPath!, issued.controllerId, issued.secret);
+      expect(await a.client.call("snapshot", {})).toMatchObject({ ok: true });
+      const sessions = (running.services.transport as unknown as { sessions: Map<string, Set<{ agentSessions: boolean }>> }).sessions;
+      for (const session of sessions.get(issued.controllerId)!) session.agentSessions = true;
+      return {
+        a, choose: (params: object) => a.client.call("operate", operation(a.principal, "AGENT_SET_MODEL", workspaceDestination(workspaceId), { chatId, modelId: model, ...params })),
+        listed: async (params: object) => (await a.client.call("read", { request: { principal: a.principal, operation: "agents.list", params: { models: true, ...params } } }) as { result: { agents: { models: { id: string }[] }[] } })
+          .result.agents[0]!.models.find(({ id }) => id === model),
+        run: async (sessionId: string) => {
+          const { turnId } = await a.operate("AGENT_PROMPT", workspaceDestination(workspaceId), { chatId, prompt: "go on" }) as { turnId: string };
+          await vi.waitFor(() => expect(fake.state.finish.has(sessionId)).toBe(true));
+          const end = fake.state.finish.get(sessionId)!;
+          fake.state.finish.delete(sessionId);
+          end("end_turn");
+          await a.client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "done" && (frame as unknown as EventFrame).event.turnId === turnId);
+        },
+      };
+    };
+    // As an app read it before: a field it didn't know was refused.
+    const listedBefore = z.strictObject({ id: z.string(), name: z.string(), efforts: z.array(z.string()).optional() });
+    const kept = { model, effort: "max", fast: true };
+    fake.state.binding = { version: 1, providerId: "claude", kind: "native", resumeId: "native-1" };
+    const first = await served(w, undefined, fake, [row]);
+    try {
+      issued = first.running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
+      const setup = await controllerOn(first.running.services.transport.socketPath!, issued.controllerId, issued.secret);
+      expect(await setup.client.call("snapshot", {})).toMatchObject({ ok: true });
+      ({ workspaceId } = await setup.operate("workspace.create", repoDestination("repo-1"), { agentId: "claude" }) as { workspaceId: string });
+      await setup.operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId, agentId: "claude" } });
+      await setup.client.close();
+      const { a, choose, listed, run } = await connect(first.running);
+      const efforts = ["low", "medium", "high", "xhigh", "max"];
+      expect(await listed({ speeds: true })).toEqual({ id: model, name: "Claude Fable 5.2", efforts, speeds: ["fast"] });
+      expect(listedBefore.parse(await listed({}))).toEqual({ id: model, name: "Claude Fable 5.2", efforts });
+      const saved = { ok: true, result: { modelId: model, appliesTo: "next-turn" } };
+      expect(await choose({ effort: "max", speed: "fast" })).toEqual(saved);
+      for (const ask of [{ effort: "ultracode" }, { speed: "ultrafast" }]) expect(await choose(ask)).toMatchObject({ ok: false, error: { code: "agent-choice-invalid" } });
+      expect(getChat(chatId)).toMatchObject(kept);
+      await a.operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId, title: "Renamed" } });
+      // The app from before names the model alone: its settings stay.
+      expect(await choose({})).toEqual(saved);
+      await run("session-1");
+      expect(fake.state.opened[0]!.env).toEqual({ ...env, ZEROS_THINKING_EFFORT: "max", ZEROS_FAST_MODE: "1" });
+      expect(await choose({ effort: "low" })).toEqual(saved);
+      expect(fake.state.changed).toEqual([]);
+      await run("session-1");
+      expect(fake.state.changed).toEqual([`config:session-1:${JSON.stringify({ ...chosen, ZEROS_THINKING_EFFORT: "low", ZEROS_FAST_MODE: "1" })}`]);
+      await a.client.close();
+    } finally {
+      await first.running.stop();
+    }
+    const second = await served(w, undefined, fake, [row]);
+    try {
+      const { a, choose, run } = await connect(second.running);
+      expect(getChat(chatId)).toMatchObject({ ...kept, effort: "low" });
+      await run("session-2");
+      expect(fake.state.opened[1]).toMatchObject({ loaded: fake.state.binding, env: { ...env, ZEROS_THINKING_EFFORT: "low", ZEROS_FAST_MODE: "1" } });
+      expect(await choose({ effort: null, speed: "off" })).toMatchObject({ ok: true });
+      expect(getChat(chatId)).toMatchObject({ model, effort: "", fast: false });
+      await a.client.close();
+    } finally {
+      await second.running.stop();
     }
   });
 
@@ -2423,16 +2655,16 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       await setup.client.close();
       const { a, choose, turn, finish } = await connect(first.running);
 
-      // OpenCode has no mode a host offers, and no model list before one of its sessions opened.
-      expect(await choose("AGENT_SET_MODE", { modeId: "plan" })).toMatchObject({ ok: false, error: { code: "agent-choice-unavailable" } });
+      // OpenCode offers no model list before one of its sessions opened.
+      expect(await choose("AGENT_SET_MODE", { modeId: "build" })).toMatchObject({ ok: true });
       expect(await choose("AGENT_SET_MODEL", { modelId: "opencode/hy4-flash-free" })).toMatchObject({ ok: false, error: { code: "agent-choice-unavailable" } });
 
       const started = await turn("session-1");
       const native = new HostWorkspaceBindings(hostDbOf(first.running)).get(workspaceId)!.nativeWorkspaceId;
-      // Its model is never a variable, and no mode is asked of it.
+      // Its model is never a variable, and it reads no mode there.
       expect(fake.state.opened).toEqual([{
         agentId: "opencode", cwd: getWorkspaceById(native)!.path, workspaceId: native, cliBinary: first.runtime.executable,
-        env: { OPENCODE_CONFIG_PROJECT_DISABLE: "1", OPENCODE_DISABLE_PROJECT_CONFIG: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", ZEROS_OPENCODE_CHECKOUT_INSTRUCTIONS: "1", ZEROS_OPENCODE_HOST_QUESTIONS: "1" },
+        env: { OPENCODE_CONFIG_PROJECT_DISABLE: "1", OPENCODE_DISABLE_PROJECT_CONFIG: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", ZEROS_OPENCODE_CHECKOUT_INSTRUCTIONS: "1", ZEROS_OPENCODE_HOST_QUESTIONS: "1", ZEROS_PERMISSION_MODE: "build" },
       }]);
       expect(await choose("AGENT_SET_MODEL", { modelId: "opencode/unlisted" })).toMatchObject({ ok: false, error: { code: "agent-choice-invalid" } });
       expect(await choose("AGENT_SET_MODEL", { modelId: "opencode/hy4-flash-free" }))
@@ -2850,7 +3082,7 @@ describe("a served host signs in to a provider for one controller", () => {
     }
   }, 30_000);
 
-  itDirectHost("gives a link sign-in's code only to the controller that started it, and never records it", async () => {
+  it.skipIf(process.platform === "win32")("gives a link sign-in's code only to the controller that started it, and never records it", async () => {
     const w = world();
     host!.release();
     host = null;

@@ -37,7 +37,6 @@ const OPERATIONS: Array<[string, () => Promise<unknown>]> = [
   ["turns.get", () => bridge.bridgeTurnsGet(client, CHAT, TURN)],
   ["turns.diff", () => bridge.bridgeTurnsDiff(client, { chatId: CHAT, turnId: TURN })],
   ["turns.reset", () => bridge.bridgeTurnsReset(client, { chatId: CHAT, turnId: TURN })],
-  ["turns.undoReset", () => bridge.bridgeTurnsUndoReset(client, { resetId: CHAT })],
   ["codeReview.list", () => review.listCodeReviewThreads(at as never)],
   ["codeReview.list, as the panel loads it", () => loadCodeReview(codeReviewCacheKey(KEY, KEY))],
   ["codeReview.create", () => review.createCodeReviewThread({ ...at, anchor, body: "x" } as never)],

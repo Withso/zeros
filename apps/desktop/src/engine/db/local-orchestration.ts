@@ -124,6 +124,7 @@ export function forgetLocalChat(chatId: string): void {
   const db = openZerosDb();
   db.transaction(() => {
     db.prepare("DELETE FROM local_orchestration_links WHERE chat_id = ?").run(chatId);
+    db.prepare("DELETE FROM local_orchestration_elsewhere WHERE chat_id = ?").run(chatId);
     db.prepare("DELETE FROM local_orchestration_follows WHERE follower_chat_id = ? OR target_chat_id = ?").run(chatId, chatId);
     db.prepare(
       "UPDATE local_orchestration_notifications SET state = 'retired', updated_at = ? WHERE (follower_chat_id = ? OR source_chat_id = ?) AND state = 'pending'",
@@ -291,6 +292,25 @@ export function deleteLocalTurnFollow(followerChatId: string, targetChatId: stri
   openZerosDb()
     .prepare("DELETE FROM local_orchestration_follows WHERE follower_chat_id = ? AND target_chat_id = ? AND turn_id = ?")
     .run(followerChatId, targetChatId, turnId);
+}
+
+/** `turnId` of a follow whose turn has ended while a result from elsewhere could still start another one in that chat. It counts for
+ * any later end, once, also after a restart. */
+export const LOCAL_FOLLOW_HELD = ">";
+/** A follow of one turn becomes such a row, from the same moment. One without a turn stays beside it. */
+export function holdLocalFollow({ followerChatId, targetChatId, turnId, createdAt }: Pick<LocalFollowRow, "followerChatId" | "targetChatId" | "turnId" | "createdAt">): void {
+  openZerosDb().transaction(() => {
+    if (turnId) deleteLocalTurnFollow(followerChatId, targetChatId, turnId);
+    upsertLocalFollow({ followerChatId, targetChatId, events: ["done"], turnId: LOCAL_FOLLOW_HELD, now: createdAt });
+  })();
+}
+/** Every chat with such a follow. */
+export function localHeldTargets(): string[] {
+  return (openZerosDb().prepare("SELECT DISTINCT target_chat_id AS id FROM local_orchestration_follows WHERE turn_id = ?").all(LOCAL_FOLLOW_HELD) as { id: string }[]).map(row => row.id);
+}
+/** Whether this chat has ever handed work to another place. */
+export function localHandedElsewhere(chatId: string): boolean {
+  return !!openZerosDb().prepare("SELECT 1 FROM local_orchestration_elsewhere WHERE chat_id = ? LIMIT 1").get(chatId);
 }
 
 export function localFollowersOf(targetChatId: string): LocalFollowRow[] {
@@ -609,6 +629,71 @@ export function lastAcceptedTurn(requesterChatId: string, targetChatId: string):
     )
     .get(requesterChatId, targetChatId) as { turn_id: string } | undefined;
   return row?.turn_id ?? null;
+}
+
+/** Whether this chat's family handed work to that chat on another computer. */
+export function localRequestedElsewhere(chatId: string, sessionId: string): boolean {
+  const root = localRootOf(chatId), rows = openZerosDb()
+    .prepare("SELECT DISTINCT requester_chat_id FROM local_orchestration_requests WHERE target_chat_id = ?").pluck().all(sessionId) as string[];
+  return rows.some(requester => localRootOf(requester) === root);
+}
+
+/** The requests with which this chat's family handed work to that chat, the newest first. */
+export function localSentElsewhere(chatId: string, sessionId: string, most: number): { chatId: string; requestId: string }[] {
+  const root = localRootOf(chatId), rows = openZerosDb()
+    .prepare("SELECT requester_chat_id AS chatId, request_id AS requestId FROM local_orchestration_requests WHERE target_chat_id = ? AND state = 'completed' ORDER BY created_at DESC, rowid DESC").all(sessionId) as { chatId: string; requestId: string }[];
+  return rows.filter(row => localRootOf(row.chatId) === root).slice(0, most);
+}
+
+export type LocalElsewhereState = "open" | "over" | "telling" | "told" | "dropped";
+export interface LocalElsewhereRow { chatId: string; requestId: string; sessionId: string; status: string | null; heardAt: number; endedAt: number | null }
+
+/** Work of this chat began there. Asking for the same again leaves it as it stands. */
+export function keepLocalElsewhere(chatId: string, requestId: string, sessionId: string, now: number): void {
+  openZerosDb().prepare("INSERT OR IGNORE INTO local_orchestration_elsewhere (chat_id, request_id, session_id, state, heard_at) VALUES (?, ?, ?, 'open', ?)").run(chatId, requestId, sessionId, now);
+}
+
+type ElsewhereOf = { chatId?: string; sessionId?: string; requestId?: string };
+const elsewhereOf = ({ chatId, sessionId, requestId }: ElsewhereOf) => {
+  const parts = ([["chat_id", chatId], ["session_id", sessionId], ["request_id", requestId]] as const).filter(([, value]) => value !== undefined);
+  return { sql: parts.map(([column]) => ` AND ${column} = ?`).join(""), values: parts.map(([, value]) => value!) };
+};
+
+export function localElsewhere(state: LocalElsewhereState, of: ElsewhereOf = {}): LocalElsewhereRow[] {
+  const { sql, values } = elsewhereOf(of);
+  return openZerosDb().prepare(`SELECT chat_id AS chatId, request_id AS requestId, session_id AS sessionId, status, heard_at AS heardAt, ended_at AS endedAt
+    FROM local_orchestration_elsewhere WHERE state = ?${sql} ORDER BY heard_at, rowid`).all(state, ...values) as LocalElsewhereRow[];
+}
+
+/** Only from the states named, so that a Stop meanwhile wins. Returns how many moved. */
+export function moveLocalElsewhere(of: ElsewhereOf, from: readonly LocalElsewhereState[], to: LocalElsewhereState, end?: { status: string; endedAt: number }): number {
+  const { sql, values } = elsewhereOf(of), set = end ? ", status = ?, ended_at = ?" : "";
+  return openZerosDb().prepare(`UPDATE local_orchestration_elsewhere SET state = ?${set} WHERE state IN (${from.map(() => "?").join(", ")})${sql}`)
+    .run(to, ...(end ? [end.status, end.endedAt] : []), ...from, ...values).changes;
+}
+
+/** What this chat has handed on since then, elsewhere and to other chats here, starts nothing in it any more. The work itself goes on. */
+export function letGoLocalSince(chatId: string, since: number): void {
+  const db = openZerosDb();
+  db.transaction(() => {
+    db.prepare(`UPDATE local_orchestration_elsewhere SET state = 'dropped' WHERE chat_id = ? AND state IN ('open', 'over', 'telling')
+      AND request_id IN (SELECT request_id FROM local_orchestration_requests WHERE requester_chat_id = ? AND created_at >= ?)`).run(chatId, chatId, since);
+    // A note that waits has no follow any more. It belongs to what that chat was last given before it.
+    db.prepare(`UPDATE local_orchestration_notifications AS note SET state = 'retired', updated_at = ? WHERE follower_chat_id = ? AND state = 'pending'
+      AND (SELECT MAX(created_at) FROM local_orchestration_requests WHERE requester_chat_id = ? AND target_chat_id = note.source_chat_id AND created_at <= note.created_at) >= ?`).run(Date.now(), chatId, chatId, since);
+    db.prepare("DELETE FROM local_orchestration_follows WHERE follower_chat_id = ? AND created_at >= ?").run(chatId, since);
+  })();
+}
+
+/** That place answered, and the work goes on. */
+export function heardLocalElsewhere(sessionId: string, now: number): void {
+  openZerosDb().prepare("UPDATE local_orchestration_elsewhere SET heard_at = ? WHERE state = 'open' AND session_id = ?").run(now, sessionId);
+}
+
+/** The name a chat on another computer got when an agent here started it. */
+export function localNameElsewhere(sessionId: string): string | null {
+  const name: unknown = openZerosDb().prepare("SELECT json_extract(result_json, '$.name') FROM local_orchestration_requests WHERE target_chat_id = ? AND command = 'chat.create' LIMIT 1").pluck().get(sessionId);
+  return typeof name === "string" ? name : null;
 }
 
 /** The request (by this requester) that started or steered a turn. */

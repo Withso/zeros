@@ -26,14 +26,14 @@ import { Bot, Check, ChevronDown, FolderGit2, House, Plus, Server, Settings, X, 
 import { CustomizeIcon } from "../shared/ui/customize-icon";
 
 import { AgentActivityIndicator } from "../features/agent/agent-activity-indicator";
-import { useAnyChatUnread } from "../features/agent/chat-unread";
+import { useAnyChatUnread, useRemoteWorkspaceUnread } from "../features/agent/chat-unread";
 import { useAnyChatAwaitingKind, useAnyChatCloudSendInFlight, useAnyChatFinished, useAnyChatWorkingActivity } from "../features/agent/sessions-store";
 import type { Workspace } from "../platform/git";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import { setupFailureShown, useSetupFailureAcknowledged } from "../state/setup-failure-acknowledgements";
 import { useWorkspaceStore } from "../state/store";
 import { isRemoteDestinationValue } from "../state/remote-destination";
-import { useProjects, useWorkspaceRowsFor } from "../state/use-projects";
+import { remoteRowIsUnnamed, useProjects, useWorkspaceRowsFor } from "../state/use-projects";
 import { findWorkspaceForFolder } from "../state/workspace-resolution";
 import { cn } from "../shared/ui/cn";
 import { prefersReducedMotion } from "../shared/ui/motion/soft-motion";
@@ -48,6 +48,7 @@ import { IconButton } from "../shared/ui/primitives/icon-button";
 import { Tooltip } from "../shared/ui/primitives/tooltip";
 import { useCloudLiveTurn } from "./sidebar-cloud-live";
 import { useRemoteActivity } from "../features/remote-hosts/remote-activity";
+import { useRemoteUnnamedLabel } from "../features/remote-hosts/remote-computer-expired";
 import { useCloudWorkspaceAsleep, useCloudWorkspaceStatus } from "./sidebar-cloud-mark";
 import { SidebarPlacementIcon, sidebarRowStatus, sidebarStatusDot } from "./sidebar-workspace-row-meta";
 import { useShellTabHotkeys } from "./shell-tab-hotkeys";
@@ -389,9 +390,15 @@ export function tabTitle({ destination }: ShellTab, workspace: Workspace | null,
   return PAGE_TABS[destination.kind].label;
 }
 
+/** A start brings another computer's tab back at once, and its name a moment later. */
+function useTabTitle(tab: ShellTab, workspace: Workspace | null, projectName: string | null): string {
+  const unnamed = useRemoteUnnamedLabel(workspace && remoteRowIsUnnamed(workspace) ? workspace.path : null);
+  return workspace && remoteRowIsUnnamed(workspace) ? unnamed : tabTitle(tab, workspace, projectName);
+}
+
 function ShellTabName({ tab, workspaces, projectName }: { tab: ShellTab; workspaces: readonly Workspace[]; projectName: string | null }) {
-  const workspace = useTabWorkspace(tab, workspaces);
-  return <><ShellTabMark tab={tab} workspace={workspace} /><span className="truncate">{tabTitle(tab, workspace, projectName)}</span></>;
+  const workspace = useTabWorkspace(tab, workspaces), title = useTabTitle(tab, workspace, projectName);
+  return <><ShellTabMark tab={tab} workspace={workspace} /><span className="truncate">{title}</span></>;
 }
 
 const ShellTabItem = memo(function ShellTabItem({
@@ -418,7 +425,7 @@ const ShellTabItem = memo(function ShellTabItem({
   onDragEnd: () => void;
 }) {
   const workspace = useTabWorkspace(tab, workspaces);
-  const title = tabTitle(tab, workspace, projectName);
+  const title = useTabTitle(tab, workspace, projectName);
   return (
     <div
       role="tab"
@@ -495,7 +502,7 @@ function WorkspaceTabMark({ workspace, folder }: { workspace: Workspace | null; 
   const liveTurn = useCloudLiveTurn(folder), remote = useRemoteActivity(folder);
   const activity = useAnyChatWorkingActivity(chatIds) ?? (liveTurn === "working" || remote === "working" ? "running" : null);
   const awaiting = useAnyChatAwaitingKind(chatIds) ?? (liveTurn === "waiting" ? "input" : remote === "working" ? null : remote);
-  const unread = useAnyChatUnread(chatIds);
+  const chatUnread = useAnyChatUnread(chatIds), unread = useRemoteWorkspaceUnread(folder) || chatUnread;
   const setupAcknowledged = useSetupFailureAcknowledged(workspace?.id ?? "");
   const runFailed = useRunFailureShown(workspace ? folder : null);
   const cloudStatus = useCloudWorkspaceStatus(cloud ? folder : null);

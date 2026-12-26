@@ -95,7 +95,7 @@ function decodeHtmlAttributeValue(value: string): string {
 
 /** Attribute parsing decodes entities, while edits must address their original
  * spans. URL boundaries never split a character reference. */
-function migrationHtmlAttributeSource(source: string): {
+export function htmlAttributeSource(source: string): {
   value: string;
   offset: (index: number) => number;
 } {
@@ -163,7 +163,7 @@ function resolveMigrationReference(
   if (/[\\\u0000-\u001f\u007f]/.test(reference)) return null;
   const raw = reference.trim();
   const decoded = htmlAttribute
-    ? migrationHtmlAttributeSource(raw)
+    ? htmlAttributeSource(raw)
     : { value: raw, offset: (index: number) => index };
   const value = decoded.value;
   if (
@@ -516,7 +516,7 @@ function rebaseCssReferences(
   )
     return source;
   const css = htmlAttribute
-    ? migrationHtmlAttributeSource(source)
+    ? htmlAttributeSource(source)
     : { value: source, offset: (index: number) => index };
   let previousUrl: string | undefined;
   let replacement = "";

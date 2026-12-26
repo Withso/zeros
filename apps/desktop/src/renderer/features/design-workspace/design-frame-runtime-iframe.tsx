@@ -19,6 +19,7 @@ import type { DesignRuntimeSnapshot } from "@zeros/protocol/design-runtime";
 
 import type { DesignCanvasFrameWire } from "../../platform/git";
 import { useNativeRuntime } from "../../platform/runtime";
+import { useDocumentAddress } from "../../platform/use-document-address";
 import {
   connectDesignFrameRuntime,
   designFrameRuntime,
@@ -32,6 +33,7 @@ import {
   settleDesignSelectionDetails,
 } from "./state/design-selection";
 import { forgetDesignHeldStateRelease } from "./state/design-held-state";
+import { restoreDesignLayerVisibility } from "./state/design-kept-visibility";
 import {
   designFrameDocumentCache,
   designFrameDocumentKey,
@@ -116,11 +118,17 @@ const FRAME_HANDSHAKE_TIMEOUT_MS = 5_000;
  * reloads once, silently, and shows its error only if that fails too. */
 const FRAME_LOAD_RETRY_DELAY_MS = 1_500;
 
+/** One loaded document. The same generation can load again beside itself. */
+function designFrameDocumentId(sourceVersion: string, attempt: number): string {
+  return `${sourceVersion}:${attempt}`;
+}
+
 interface DesignFrameDocumentBufferProps {
   workspaceId: string;
   protocolCapability: string | null;
   folder: string;
   frame: DesignCanvasFrameWire;
+  documentId: string;
   documentSourceVersion: string;
   variant: string | null;
   buffer: DesignDocumentBuffer;
@@ -140,11 +148,11 @@ interface DesignFrameDocumentBufferProps {
   stylesheetPreviews: ReadonlyMap<string, DesignAgentStylesheetPreview>;
   onSnapshot: (snapshot: DesignRuntimeSnapshot) => void;
   onConnection: (
-    documentSourceVersion: string,
+    documentId: string,
     connection: DesignFrameRuntimeConnection | null,
   ) => void;
   onReady: (
-    documentSourceVersion: string,
+    documentId: string,
     connection: DesignFrameRuntimeConnection,
   ) => void;
   onLoadFailure: (documentSourceVersion: string) => void;
@@ -160,6 +168,7 @@ function DesignFrameDocumentBuffer({
   protocolCapability,
   folder,
   frame,
+  documentId,
   documentSourceVersion,
   variant,
   buffer,
@@ -413,7 +422,7 @@ function DesignFrameDocumentBuffer({
       connection.destroy();
       connectionRef.current = null;
       loadedKeyRef.current = null;
-      onConnection(documentSourceVersion, null);
+      onConnection(documentId, null);
       if (useProtocol) {
         // HTTP error pages fire load but cannot complete the private handshake.
         // Recover this one frame through the existing bounded, sanitized bridge
@@ -426,6 +435,7 @@ function DesignFrameDocumentBuffer({
     },
     [
       clearHandshakeTimer,
+      documentId,
       documentSourceVersion,
       onConnection,
       onLoadFailure,
@@ -461,18 +471,18 @@ function DesignFrameDocumentBuffer({
         if (!priorNode.isConnected) priorConnection.destroy(true);
       });
       connectionRef.current = null;
-      onConnection(documentSourceVersion, null);
+      onConnection(documentId, null);
       iframeRef.current = node;
       if (!node) loadedKeyRef.current = null;
     },
-    [clearHandshakeTimer, documentSourceVersion, onConnection],
+    [clearHandshakeTimer, documentId, onConnection],
   );
 
   const connectCurrentIframe = useCallback(() => {
     const node = iframeRef.current;
     if (!node) return;
     connectionRef.current?.destroy();
-    onConnection(documentSourceVersion, null);
+    onConnection(documentId, null);
     const connection = connectDesignFrameRuntime(
       workspaceId,
       frame.file,
@@ -498,16 +508,17 @@ function DesignFrameDocumentBuffer({
               connectionRef.current === connection &&
               connection.sourceVersion === latestRef.current.frame.sourceVersion
             ) {
-              onReady(documentSourceVersion, connection);
+              onReady(documentId, connection);
             }
           };
+          const hidden = restoreDesignLayerVisibility(workspaceId, frame.file, connection);
           if (!latestRef.current.runtimeActive) {
             onSnapshot(snapshot);
             finishReady();
             return;
           }
-          void connection
-            .setTheme(latestRef.current.theme, latestRef.current.baseTheme)
+          void hidden
+            .then(() => connection.setTheme(latestRef.current.theme, latestRef.current.baseTheme))
             .then(async (themedSnapshot) => {
               onSnapshot(themedSnapshot);
               // An agent's in-flight stylesheet shows before this generation
@@ -530,10 +541,11 @@ function DesignFrameDocumentBuffer({
     );
     connectionRef.current = connection;
     setConnectedRuntime(connection);
-    onConnection(documentSourceVersion, connection);
+    onConnection(documentId, connection);
     watchHandshake(connection);
   }, [
     clearHandshakeTimer,
+    documentId,
     documentSourceVersion,
     failConnection,
     frame.file,
@@ -555,12 +567,12 @@ function DesignFrameDocumentBuffer({
       clearHandshakeTimer();
       connectionRef.current?.destroy();
       connectionRef.current = null;
-      onConnection(documentSourceVersion, null);
+      onConnection(documentId, null);
     };
   }, [
     clearHandshakeTimer,
     connectCurrentIframe,
-    documentSourceVersion,
+    documentId,
     loadKey,
     onConnection,
   ]);
@@ -688,8 +700,11 @@ function DesignFrameDocumentBuffer({
     runtimeActive,
     useProtocol,
   ]);
+  const document = useProtocol ? undefined : fallback.data?.srcDoc;
+  const address = useDocumentAddress(document, "design");
+  const source = useProtocol ? protocolSource : address;
   const fallbackSrcDoc =
-    fallback.data?.srcDoc ??
+    (address === null ? document : undefined) ??
     '<!doctype html><html><body style="margin:0"></body></html>';
   const interactive = ready && runtimeActive && buffer === "displayed" &&
     playbackSessionId !== null && playingSessionId === playbackSessionId;
@@ -697,7 +712,7 @@ function DesignFrameDocumentBuffer({
   return (
     <iframe
       ref={setIframe}
-      {...(useProtocol ? { src: protocolSource } : { srcDoc: fallbackSrcDoc })}
+      {...(source ? { src: source } : { srcDoc: fallbackSrcDoc })}
       sandbox="allow-scripts"
       data-design-document-source-version={documentSourceVersion}
       data-design-source-version={frame.sourceVersion}
@@ -720,7 +735,8 @@ function DesignFrameDocumentBuffer({
       aria-label={`${frame.title} design frame`}
       aria-hidden={buffer === "incoming" || !runtimeActive ? true : undefined}
       onLoad={() => {
-        if (!useProtocol && !fallback.data) return;
+        // The empty page of a frame that waits for its document.
+        if (!source && !(address === null && document)) return;
         connectionRef.current?.destroy(true);
         connectionRef.current = null;
         loadedKeyRef.current = loadKey;
@@ -781,15 +797,25 @@ function DesignFrameRuntimeSession({
     string | null
   >(null);
   const [replacementSourceVersion, setReplacementSourceVersion] = useState<string | null>(null);
-  const [readySourceVersions, setReadySourceVersions] = useState<string[]>([]);
+  const [readyDocuments, setReadyDocuments] = useState<string[]>([]);
   const [failedSourceVersion, setFailedSourceVersion] = useState<string | null>(
     null,
   );
+  // The attempt the displayed document came from, and the one the next loads in.
+  const [displayedAttempt, setDisplayedAttempt] = useState(0);
   const [retryAttempt, setRetryAttempt] = useState(0);
+  const displayedDocument = designFrameDocumentId(displayedSourceVersion, displayedAttempt);
+  const incomingDocument = incomingSourceVersion === null ? null : designFrameDocumentId(incomingSourceVersion, retryAttempt);
+  const documentReady = readyDocuments.includes(displayedDocument);
   const reloadDocuments = useCallback(() => {
+    const attempt = latestRef.current.retryAttempt + 1;
     setFailedSourceVersion(null);
-    setReadySourceVersions([]);
-    setRetryAttempt((current) => current + 1);
+    setRetryAttempt(attempt);
+    // A document that is shown stays until its replacement can be.
+    if (!latestRef.current.documentReady) {
+      setDisplayedAttempt(attempt);
+      setReplacementSourceVersion((current) => current === latestRef.current.displayedSourceVersion ? null : current);
+    }
     void refreshDesignWorkspaceSnapshot(workspaceId).catch(() => {});
   }, [workspaceId]);
   // The generation that has had its silent reload; a manual Retry that fails
@@ -819,8 +845,7 @@ function DesignFrameRuntimeSession({
     new Map<string, DesignFrameRuntimeConnection>(),
   );
   const replacement = useDesignDocumentReplacement(
-    active && displayedSourceVersion !== frame.sourceVersion &&
-      replacementSourceVersion === frame.sourceVersion && failedSourceVersion !== frame.sourceVersion
+    active && replacementSourceVersion === frame.sourceVersion && failedSourceVersion !== frame.sourceVersion
       ? JSON.stringify([workspaceId, folder, designDirectory, frame.file, frame.sourceVersion, retryAttempt])
       : null,
     selected,
@@ -839,7 +864,9 @@ function DesignFrameRuntimeSession({
     autoCapture,
     theme,
     displayedSourceVersion,
-    incomingSourceVersion,
+    documentReady,
+    retryAttempt,
+    incomingDocument,
   });
   latestRef.current = {
     workspaceId,
@@ -852,7 +879,9 @@ function DesignFrameRuntimeSession({
     autoCapture,
     theme,
     displayedSourceVersion,
-    incomingSourceVersion,
+    documentReady,
+    retryAttempt,
+    incomingDocument,
   };
 
   const cancelSwap = useCallback(() => {
@@ -910,16 +939,16 @@ function DesignFrameRuntimeSession({
 
   const handleConnection = useCallback(
     (
-      sourceVersion: string,
+      documentId: string,
       connection: DesignFrameRuntimeConnection | null,
     ) => {
       if (connection) {
-        connectionsByDocumentRef.current.set(sourceVersion, connection);
+        connectionsByDocumentRef.current.set(documentId, connection);
       } else {
-        connectionsByDocumentRef.current.delete(sourceVersion);
-        setReadySourceVersions((current) =>
-          current.includes(sourceVersion)
-            ? current.filter((version) => version !== sourceVersion)
+        connectionsByDocumentRef.current.delete(documentId);
+        setReadyDocuments((current) =>
+          current.includes(documentId)
+            ? current.filter((id) => id !== documentId)
             : current,
         );
       }
@@ -928,14 +957,15 @@ function DesignFrameRuntimeSession({
   );
 
   const handleDocumentReady = useCallback(
-    (sourceVersion: string, connection: DesignFrameRuntimeConnection) => {
-      if (connectionsByDocumentRef.current.get(sourceVersion) !== connection) {
+    (documentId: string, connection: DesignFrameRuntimeConnection) => {
+      if (connectionsByDocumentRef.current.get(documentId) !== connection) {
         return;
       }
-      setReadySourceVersions((current) =>
-        current.includes(sourceVersion)
+      const [sourceVersion, attempt] = documentId.split(":") as [string, string];
+      setReadyDocuments((current) =>
+        current.includes(documentId)
           ? current
-          : [...current, sourceVersion].slice(-2),
+          : [...current, documentId].slice(-2),
       );
       setFailedSourceVersion((current) =>
         current === sourceVersion ? null : current,
@@ -943,7 +973,7 @@ function DesignFrameRuntimeSession({
       if (silentlyReloadedRef.current === sourceVersion) silentlyReloadedRef.current = null;
       const latest = latestRef.current;
       if (
-        latest.incomingSourceVersion !== sourceVersion ||
+        latest.incomingDocument !== documentId ||
         latest.frame.sourceVersion !== sourceVersion
       ) {
         return;
@@ -956,9 +986,9 @@ function DesignFrameRuntimeSession({
           swapFrameRef.current = null;
           const current = latestRef.current;
           if (
-            current.incomingSourceVersion !== sourceVersion ||
+            current.incomingDocument !== documentId ||
             current.frame.sourceVersion !== sourceVersion ||
-            connectionsByDocumentRef.current.get(sourceVersion) !==
+            connectionsByDocumentRef.current.get(documentId) !==
               connection ||
             designFrameRuntime(current.workspaceId, current.frame.file) !==
               connection
@@ -966,8 +996,10 @@ function DesignFrameRuntimeSession({
             return;
           }
           setDisplayedSourceVersion(sourceVersion);
+          setDisplayedAttempt(Number(attempt));
           setIncomingSourceVersion(null);
-          setReadySourceVersions([sourceVersion]);
+          setReplacementSourceVersion(null);
+          setReadyDocuments([documentId]);
         });
       });
     },
@@ -983,9 +1015,7 @@ function DesignFrameRuntimeSession({
       setReplacementSourceVersion(null);
       return;
     }
-    const displayedConnection = connectionsByDocumentRef.current.get(
-      displayedSourceVersion,
-    );
+    const displayedConnection = connectionsByDocumentRef.current.get(displayedDocument);
     if (
       displayedConnection &&
       designFrameRuntime(workspaceId, frame.file) === displayedConnection &&
@@ -995,7 +1025,7 @@ function DesignFrameRuntimeSession({
       return;
     }
     setReplacementSourceVersion(frame.sourceVersion);
-  }, [displayedSourceVersion, frame.file, frame.sourceVersion, workspaceId]);
+  }, [displayedDocument, displayedSourceVersion, frame.file, frame.sourceVersion, workspaceId]);
 
   useLayoutEffect(() => {
     if (!replacement || replacementSourceVersion !== frame.sourceVersion) {
@@ -1007,9 +1037,8 @@ function DesignFrameRuntimeSession({
     }
     if (incomingSourceVersion === frame.sourceVersion) return;
     cancelSwap();
-    setReadySourceVersions((current) =>
-      current.filter((sourceVersion) => sourceVersion !== frame.sourceVersion),
-    );
+    const next = designFrameDocumentId(frame.sourceVersion, retryAttempt);
+    setReadyDocuments((current) => current.filter((id) => id !== next));
     setIncomingSourceVersion(frame.sourceVersion);
   }, [
     cancelSwap,
@@ -1017,18 +1046,33 @@ function DesignFrameRuntimeSession({
     incomingSourceVersion,
     replacement,
     replacementSourceVersion,
+    retryAttempt,
   ]);
 
   // A replacement takes the frame's runtime as soon as it connects, before it
   // is swapped in. When the frame goes back to the generation still displayed
   // first (an undo straight after an edit), the replacement is abandoned and
   // the displayed document takes the frame back, so it is never left dead.
+  const replacedDocumentRef = useRef<string | null>(null);
   useLayoutEffect(() => {
-    if (!active || incomingSourceVersion !== null || displayedSourceVersion !== frame.sourceVersion) return;
-    const displayed = connectionsByDocumentRef.current.get(displayedSourceVersion);
-    if (!displayed || designFrameRuntime(workspaceId, frame.file) === displayed || !displayed.reinstate?.()) return;
-    void displayed.getSnapshot().then(handleSnapshot).catch(() => {});
-  }, [active, displayedSourceVersion, frame.file, frame.sourceVersion, handleSnapshot, incomingSourceVersion, workspaceId]);
+    const abandoned = incomingSourceVersion === null && replacedDocumentRef.current === displayedDocument;
+    replacedDocumentRef.current = incomingSourceVersion === null ? null : displayedDocument;
+    if (!active || incomingSourceVersion !== null) return;
+    const displayed = connectionsByDocumentRef.current.get(displayedDocument);
+    if (!displayed || displayedSourceVersion !== frame.sourceVersion && displayed.sourceVersion !== frame.sourceVersion) return;
+    if (designFrameRuntime(workspaceId, frame.file) === displayed ? !abandoned
+      : displayedSourceVersion !== frame.sourceVersion || !displayed.reinstate?.()) return;
+    // The edit that asked for the replacement can still be painted here, and
+    // undo passed this document by while the replacement was loading.
+    const saved = displayed.supports("restoreGeneration") ? displayed.restoreGeneration(frame.sourceVersion, true) : null;
+    void Promise.resolve(saved).then(() => displayed.getSnapshot()).then(handleSnapshot, () => {
+      const latest = latestRef.current;
+      if (designFrameRuntime(workspaceId, frame.file) !== displayed || latest.frame.sourceVersion !== frame.sourceVersion || latest.incomingDocument !== null) return;
+      // It stays on the canvas while its generation loads beside it.
+      if (displayedSourceVersion === frame.sourceVersion) setRetryAttempt((current) => current + 1);
+      setReplacementSourceVersion(frame.sourceVersion);
+    });
+  }, [active, displayedDocument, displayedSourceVersion, frame.file, frame.sourceVersion, handleSnapshot, incomingSourceVersion, workspaceId]);
 
   useEffect(
     () => () => {
@@ -1039,22 +1083,23 @@ function DesignFrameRuntimeSession({
     [cancelSwap],
   );
 
-  const documentReady = readySourceVersions.includes(displayedSourceVersion);
   const transitionCoverUrl =
     transitionCover?.sourceVersion === displayedSourceVersion ||
     transitionCover?.sourceVersion === frame.sourceVersion
       ? transitionCover.dataUrl
       : null;
   const buffers: Array<{
+    id: string;
     sourceVersion: string;
     buffer: DesignDocumentBuffer;
   }> = [
-    { sourceVersion: displayedSourceVersion, buffer: "displayed" },
+    { id: displayedDocument, sourceVersion: displayedSourceVersion, buffer: "displayed" },
     ...(active && replacement &&
     incomingSourceVersion &&
-    incomingSourceVersion !== displayedSourceVersion
+    incomingDocument &&
+    incomingDocument !== displayedDocument
       ? ([
-          { sourceVersion: incomingSourceVersion, buffer: "incoming" },
+          { id: incomingDocument, sourceVersion: incomingSourceVersion, buffer: "incoming" },
         ] as const)
       : []),
   ];
@@ -1070,16 +1115,17 @@ function DesignFrameRuntimeSession({
     >
       {buffers.map((entry) => (
         <DesignFrameDocumentBuffer
-          key={`${entry.sourceVersion}:${retryAttempt}`}
+          key={entry.id}
           workspaceId={workspaceId}
           protocolCapability={protocolCapability}
           folder={folder}
           frame={frame}
+          documentId={entry.id}
           documentSourceVersion={entry.sourceVersion}
           variant={variant}
           buffer={entry.buffer}
           replacement={entry.buffer === "incoming" ? replacement : null}
-          ready={readySourceVersions.includes(entry.sourceVersion)}
+          ready={readyDocuments.includes(entry.id)}
           retiring={retiring}
           runtimeActive={
             active &&

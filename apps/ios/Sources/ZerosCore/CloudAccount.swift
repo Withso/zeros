@@ -32,6 +32,9 @@ public struct CloudOrganizationSummary: Codable, Sendable, Equatable {
     public let workspaceCapabilities: CloudOrganizationWorkspaceCapabilities
     public let teamCapabilities: CloudOrganizationTeamCapabilities
     public let seat: String?
+
+    /// Whether you only read cloud workspaces here. As on the Mac, starting one takes a Pro seat that isn't on hold.
+    public var viewOnly: Bool { workspaceCapabilities.cloud && (seat == "free" || seat == "hold") }
 }
 
 public struct CloudOrganizationWorkspaceCapabilities: Codable, Sendable, Equatable {

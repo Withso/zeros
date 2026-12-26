@@ -2,9 +2,10 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 /** For zsh and bash: puts a folder that is on the PATH in front of it again. A login shell reads the system's files, which
- * put the system's folders first, and then the person's own. `folder` is shell code for the folder, in double quotes. */
-export function pathFrontCommand(folder: string): string {
-  return `__zeros_path_front() { local d="${folder}" p=":$PATH:"; case "$p" in ":$d:"*) ;; *":$d:"*) p="\${p/":$d:"/:}"; p="\${p#:}"; PATH="$d:\${p%:}";; esac; }; __zeros_path_front; unset -f __zeros_path_front`;
+ * put the system's folders first, and then the person's own. `folder` is shell code for the folder, in double quotes.
+ * `always`: also when those files have thrown it out, as the ones of Debian and Arch do. */
+export function pathFrontCommand(folder: string, always = false): string {
+  return `__zeros_path_front() { local d="${folder}" p=":$PATH:"; case "$p" in ":$d:"*) ;; *":$d:"*) p="\${p/":$d:"/:}"; p="\${p#:}"; PATH="$d:\${p%:}";;${always ? ' *) PATH="$d:$PATH";;' : ""} esac; }; __zeros_path_front; unset -f __zeros_path_front`;
 }
 
 /** Where the person's own zsh files lie, for the files below. Empty is the home folder, as zsh has it. */
@@ -13,9 +14,9 @@ const PERSON_ZDOTDIR = "ZEROS_GIT_AUTH_USER_ZDOTDIR";
 /** A zsh folder (ZDOTDIR) in `parent`, a folder that `parent`'s programs are found in. Its files read the person's own
  * ones, which see their own ZDOTDIR, and then put `parent` in front. Codex also reads .zshrc after .zlogin, and starts a
  * last shell that reads only .zshenv, so the line stands in each of them. */
-export async function writeZshFolder(parent: string): Promise<void> {
+export async function writeZshFolder(parent: string, always = false): Promise<void> {
   const own = zshFolder(parent), quoted = "'" + own.replaceAll("'", "'\\''") + "'";
-  const front = pathFrontCommand(parent.replace(/["$`\\]/g, "\\$&"));
+  const front = pathFrontCommand(parent.replace(/["$`\\]/g, "\\$&"), always);
   const person = (name: string) => `if [[ -n "\${${PERSON_ZDOTDIR}-}" ]]; then export ZDOTDIR="$${PERSON_ZDOTDIR}"; else unset ZDOTDIR; fi
 [[ -f "\${ZDOTDIR:-$HOME}/${name}" ]] && source "\${ZDOTDIR:-$HOME}/${name}"
 `;

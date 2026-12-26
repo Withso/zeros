@@ -10,7 +10,7 @@ const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 const request = { notificationId: "0f0e0d0c-0b0a-4908-8706-050403020100", chatId: "chat", userMessageId: "user-1", executionId: "exec", kind: "review" as const, title: "Ready", message: "Done." };
 
-async function fixture(answers: number[]) {
+async function fixture(answers: number[], other?: (path: string, body: unknown) => Response) {
   const directory = await mkdtemp(join(tmpdir(), "hybrid-notify-")), tokenFile = join(directory, "token");
   await writeFile(tokenFile, "synthetic-worker-token", { mode: 0o600 });
   const posts: Array<{ body: unknown; headers: Headers }> = [];
@@ -23,7 +23,7 @@ async function fixture(answers: number[]) {
       const status = answers.shift() ?? 202;
       return status === 202 ? new Response(null, { status }) : Response.json({ error: { code: status === 409 ? "already_notified" : "refused" } }, { status });
     }
-    return Response.json({ prompts: [], stops: [] });
+    return other?.(path, init?.body ? JSON.parse(String(init.body)) : undefined) ?? Response.json({ prompts: [], stops: [] });
   };
   const transport = new HybridTransport({ apiUrl: "https://api.example.test", workspaceId: config.workspace.id, runtimeSha256: "a".repeat(64), tokenFile,
     publicKeys: [generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString()], port: 0, fetch: fetcher, retryBaseMs: 10, retryMaxMs: 20 });
@@ -50,4 +50,21 @@ it("retries a lost or failed reply with the same id and body, and gives up on a 
   await expect(refused.transport.notifyUser(request)).rejects.toThrow();
   expect(refused.posts).toHaveLength(1);
   await expect((await fixture([])).transport.notifyUser({ ...request, title: "x".repeat(81) })).rejects.toThrow();
+});
+
+it("carries an agent's work to the server's own routes, and what the server says to it back", async () => {
+  const asked: unknown[] = [];
+  const { transport } = await fixture([], (path, body) => {
+    asked.push([path, body]);
+    if (path === "agent-handovers/computers") return Response.json({ computers: [] });
+    if (path === "agent-handovers") return Response.json({ error: { code: "handover_refused", message: "An administrator said no." } }, { status: 409 });
+    if (path === "agent-handovers/chat") return new Response("<html>", { status: 502 });
+    return Response.json({ prompts: [], stops: [] });
+  });
+  expect(await transport.agentHandover("/computers", { chatId: "chat" }, 5_000)).toEqual({ computers: [] });
+  await expect(transport.agentHandover("", { text: "x" }, 5_000)).rejects.toMatchObject({ status: 409, said: { code: "handover_refused", message: "An administrator said no." } });
+  const failed = await transport.agentHandover("/chat", {}, 5_000).catch((error: unknown) => error);
+  expect(failed).toMatchObject({ status: 502 });
+  expect((failed as { said?: unknown }).said).toBeUndefined();
+  expect(asked.filter(([path]: any) => path.startsWith("agent-handovers"))).toEqual([["agent-handovers/computers", { chatId: "chat" }], ["agent-handovers", { text: "x" }], ["agent-handovers/chat", {}]]);
 });

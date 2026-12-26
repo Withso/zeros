@@ -108,6 +108,16 @@ describe("isInternalUser — the staff gate", () => {
     signedInAs(null);
     expect(store.isInternalFeatureActive("designGpuCanvas")).toBe(false);
   });
+  it("keeps the new Design tab off until staff turn it on", async () => {
+    installLocalStorageStub();
+    const store = await freshStore();
+    signedInAs("developer");
+    expect(store.isInternalFeatureActive("newDesignTab")).toBe(false);
+    store.setInternalFeatureEnabled("newDesignTab", true);
+    expect(store.isInternalFeatureActive("newDesignTab")).toBe(true);
+    signedInAs(null);
+    expect(store.isInternalFeatureActive("newDesignTab")).toBe(false);
+  });
   it("is true for owners and developers, not a legacy support capability", async () => {
     const store = await freshStore();
 

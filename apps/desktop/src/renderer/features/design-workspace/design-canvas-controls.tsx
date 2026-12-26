@@ -1,5 +1,5 @@
 import React, { useEffect } from "react";
-import { Frame, Square, Type, ChevronDown, Hand, MousePointer2, SlidersHorizontal } from "lucide-react";
+import { Frame, Square, Type, ChevronDown, Hand, MousePointer2, StylePanel } from "./design-icons";
 import { cn } from "../../shared/ui/cn";
 import {
   Button, DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup,
@@ -196,7 +196,7 @@ export function DesignPanelToggle({ active, panelVisible, workspaceId, findings,
         aria-keyshortcuts={"Meta+\\ Control+\\"}
         onClick={onTogglePanel}
       >
-        <SlidersHorizontal />
+        <StylePanel />
         {findings?.total ? (
           <span
             data-design-page-findings={findings.errors ? "error" : "warning"}
@@ -212,10 +212,11 @@ export function DesignPanelToggle({ active, panelVisible, workspaceId, findings,
   );
 }
 
-/** ⌘\ / Ctrl+\ puts the properties panel away and brings it back. */
-function isDesignPanelToggleShortcut(event: KeyboardEvent): boolean {
+/** ⌘\ / Ctrl+\ puts the properties panel away and brings it back, and ⌘.
+ * does so with everything around the canvas. */
+function isDesignSurfaceChord(event: KeyboardEvent, key: string): boolean {
   return (
-    event.key === "\\" &&
+    event.key === key &&
     (event.metaKey || event.ctrlKey) &&
     !event.altKey &&
     !event.shiftKey &&
@@ -224,19 +225,20 @@ function isDesignPanelToggleShortcut(event: KeyboardEvent): boolean {
   );
 }
 
-export function useDesignPanelShortcut(
+export function useDesignSurfaceChord(
+  key: "\\" | ".",
   surfaceActive: boolean,
   workspaceId: string | null | undefined,
   sectionRef: React.RefObject<HTMLElement | null>,
-  togglePanel: () => void,
+  run: () => void,
 ) {
-  // A visible Design surface owns the panel shortcut wherever its own focus
+  // A visible Design surface owns the shortcut wherever its own focus
   // is (canvas, panel, pill) or when nothing holds focus; the conversation
   // column and other surfaces keep the chord.
   useEffect(() => {
     if (!surfaceActive || !workspaceId) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!isDesignPanelToggleShortcut(event)) return;
+      if (!isDesignSurfaceChord(event, key)) return;
       const focused = document.activeElement;
       if (
         focused &&
@@ -247,9 +249,9 @@ export function useDesignPanelShortcut(
         return;
       }
       event.preventDefault();
-      togglePanel();
+      run();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [surfaceActive, togglePanel, workspaceId, sectionRef]);
+  }, [key, run, surfaceActive, workspaceId, sectionRef]);
 }

@@ -239,6 +239,63 @@ describe("page operations through WorkspaceService", () => {
     await expect(readFile(path.join(root, initial.directory, source.file))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  it("undoes and redoes the edits from before and after a frame got a new title", async () => {
+    const call = (op: string, extra = {}) => service.handle(op, { ...params, ...extra }, options);
+    const { frame } = await call("design.frame.create", { title: "Home" }) as { frame: { file: string } };
+    const file = path.join(root, initial.directory, frame.file);
+    await writeFile(file, '<!doctype html><html><head><title>Home</title></head><body><main data-oid="root"><p data-oid="text">Hello</p></main></body></html>');
+    const style = async (color: string) => {
+      const { summary } = await call("design.foundation.open", { frame: frame.file }) as { summary: { documentId: string; revision: string } };
+      await call("design.transaction.apply", { frame: frame.file, transaction: { schemaVersion: 1, transactionId: `style-${color}`, documentId: summary.documentId, baseRevision: summary.revision,
+        actor: { kind: "human", id: "person" }, intent: "Style", createdAt: Date.now(), operations: [{ operationId: `color-${color}`, type: "node.set-styles", nodeId: "text", styles: { color }, scope: "auto", responsiveContext: "base", stateContext: "default" }] } });
+    };
+    const steps = [await readFile(file, "utf8")];
+    for (const edit of [() => style("red"), () => call("design.frame.rename", { frame: frame.file, title: "Start" }), () => style("blue")]) {
+      await edit();
+      steps.push(await readFile(file, "utf8"));
+    }
+    expect(new Set(steps).size).toBe(4);
+    for (const round of [1, 2]) {
+      for (const before of steps.slice(0, -1).reverse()) {
+        await call("design.history.undo");
+        expect(await readFile(file, "utf8"), `undo, round ${round}`).toBe(before);
+      }
+      for (const after of steps.slice(1)) {
+        await call("design.history.redo");
+        expect(await readFile(file, "utf8"), `redo, round ${round}`).toBe(after);
+      }
+    }
+  });
+
+  it("keeps the edits of all frames undoable when a large frame gets several new titles", async () => {
+    const call = (op: string, extra = {}) => service.handle(op, { ...params, ...extra }, options);
+    const files: string[] = [];
+    for (const title of ["Large", "Small"]) files.push((await call("design.frame.create", { title }) as { frame: { file: string } }).frame.file);
+    const [large, small] = files as [string, string];
+    const read = async () => Promise.all(files.map(file => readFile(path.join(root, initial.directory, file), "utf8")));
+    for (const file of files) await writeFile(path.join(root, initial.directory, file),
+      `<!doctype html><html><head><title>Frame</title></head><body><main data-oid="root"><p data-oid="text">Hello</p>${file === large ? `<!--${"x".repeat(1_000_000)}-->` : ""}</main></body></html>`);
+    const style = async (frame: string, color: string) => {
+      const { summary } = await call("design.foundation.open", { frame }) as { summary: { documentId: string; revision: string } };
+      await call("design.transaction.apply", { frame, transaction: { schemaVersion: 1, transactionId: `style-${color}`, documentId: summary.documentId, baseRevision: summary.revision,
+        actor: { kind: "human", id: "person" }, intent: "Style", createdAt: Date.now(), operations: [{ operationId: `color-${color}`, type: "node.set-styles", nodeId: "text", styles: { color }, scope: "auto", responsiveContext: "base", stateContext: "default" }] } });
+    };
+    const steps = [await read()];
+    for (const edit of [() => style(small, "red"), () => style(large, "blue"),
+      ...["One", "Two", "Three"].map(title => () => call("design.frame.rename", { frame: large, title })), () => style(large, "green")]) {
+      await edit();
+      steps.push(await read());
+    }
+    for (const before of steps.slice(0, -1).reverse()) {
+      await call("design.history.undo");
+      expect(await read()).toEqual(before);
+    }
+    for (const after of steps.slice(1)) {
+      await call("design.history.redo");
+      expect(await read()).toEqual(after);
+    }
+  }, 60_000);
+
   it("keeps history selection on an empty affected page when another page still has frames", async () => {
     const call = (op: string, extra = {}) => service.handle(op, { ...params, ...extra }, options);
     await call("design.frame.create", { title: "First", pageId: initial.pages[0]!.id });
@@ -325,6 +382,106 @@ describe("page operations through WorkspaceService", () => {
     expect((await readFrame()).source).toBe(edited.source);
     await call("design.history.redo", { frame: file });
     expect(existsSync(path.join(root, initial.directory, file))).toBe(false);
+  });
+
+  describe("scoped replies", () => {
+    type Scoped = {
+      page: Snapshot["pages"][number];
+      item?: { id: string };
+      frame: Snapshot["frames"][number];
+      snapshot: Omit<Snapshot, "pages"> & {
+        pages: Array<Snapshot["pages"][number] & { items?: unknown[] }>;
+        mutationCatalog: { frames: Array<{ source: string }> };
+      };
+    };
+    const call = (op: string, extra: Record<string, unknown> = {}) =>
+      service.handle(op, { ...params, snapshotMode: "scoped", ...extra }, { hostLocalResources: true }) as Promise<Scoped>;
+    const prepared = (reply: Scoped) => reply.snapshot.frames.map(frame => frame.file).sort();
+    const listed = (reply: Scoped) => reply.snapshot.mutationCatalog.frames.map(frame => frame.source).sort();
+    const note = { kind: "note", x: 0, y: 0, width: 200, height: 80, text: "Later" };
+
+    it("reads no frame for a page or note, and one for a frame title, in both history directions", async () => {
+      const pageId = initial.pages[0]!.id;
+      const first = (await call("design.frame.create", { title: "First", pageId })).frame.file;
+      const second = (await call("design.frame.create", { title: "Second", pageId })).frame.file;
+      const files = [...initial.frames.map(frame => frame.file), first, second].sort();
+
+      const added = await call("design.canvas.item.put", { pageId, item: note });
+      const page = await call("design.page.create", { title: "Checkout" });
+      const renamed = await call("design.page.rename", { pageId: page.page.id, title: "Purchase" });
+      const deleted = await call("design.page.delete", { pageId: page.page.id, expectedFrameIds: [] });
+      const undone = await call("design.history.undo");
+      const redone = await call("design.history.redo");
+      for (const reply of [added, page, renamed, deleted, undone, redone]) {
+        expect(prepared(reply)).toEqual([]);
+        expect(listed(reply)).toEqual(files);
+        expect(reply.snapshot.pages.find(({ id }) => id === pageId)?.items).toEqual([added.item]);
+      }
+      expect(undone.snapshot.pages.map(({ title }) => title)).toEqual(renamed.snapshot.pages.map(({ title }) => title));
+      expect(redone.snapshot.pages).toEqual(deleted.snapshot.pages);
+
+      const titled = await call("design.frame.rename", { frame: first, title: "Start" });
+      expect(titled.frame).toMatchObject({ file: first, title: "Start" });
+      for (const reply of [titled, await call("design.history.undo"), await call("design.history.redo")]) {
+        expect(prepared(reply)).toEqual([first]);
+        expect(listed(reply)).toEqual(files);
+      }
+    });
+
+    it("answers with every frame when a client asks for no scope", async () => {
+      const pageId = initial.pages[0]!.id;
+      const { frame } = await call("design.frame.create", { title: "First", pageId });
+      const reply = await call("design.canvas.item.put", { pageId, item: note, snapshotMode: undefined });
+      expect(prepared(reply)).toContain(frame.file);
+      expect(reply.snapshot).not.toHaveProperty("mutationCatalog");
+    });
+
+    it("lists every frame of a restored page and prepares as many as one reply holds", async () => {
+      const { page } = await call("design.page.create", { title: "Checkout" });
+      const frames: Scoped["frame"][] = [];
+      for (let index = 0; index < 17; index++)
+        frames.push((await call("design.frame.create", { title: `Step ${index}`, pageId: page.id })).frame);
+      await call("design.page.delete", { pageId: page.id, expectedFrameIds: frames.map(frame => frame.frameId) });
+      const restored = await call("design.history.undo");
+      expect(restored.snapshot.pages.find(({ id }) => id === page.id)?.frameFiles).toHaveLength(17);
+      expect(listed(restored)).toEqual(expect.arrayContaining(frames.map(frame => frame.file)));
+      expect(prepared(restored)).toHaveLength(16);
+    });
+
+    it("completes notes written while other replies wait for the same lane, each showing its own write", async () => {
+      const pageId = initial.pages[0]!.id;
+      const { frame } = await call("design.frame.create", { title: "First", pageId });
+      const replies = await Promise.all([
+        call("design.frame.rename", { frame: frame.file, title: "One" }),
+        call("design.canvas.item.put", { pageId, item: { ...note, text: "One" } }),
+        call("design.frame.rename", { frame: frame.file, title: "Two" }),
+        call("design.canvas.item.put", { pageId, item: { ...note, text: "Two" } }),
+        call("design.page.rename", { pageId, title: "Three" }),
+      ]);
+      const shown = (reply: Scoped) => reply.snapshot.pages.find(({ id }) => id === pageId)!;
+      expect(shown(replies[1]).items).toContainEqual(replies[1].item);
+      expect(shown(replies[3]).items).toContainEqual(replies[3].item);
+      expect(shown(replies[4]).title).toBe("Three");
+      // Calls sent together may reach the lane in any order. Each reply is read
+      // right behind its own write, so the three show one, two and three writes.
+      const writes = [replies[1], replies[3], replies[4]]
+        .map(reply => (shown(reply).items?.length ?? 0) + (shown(reply).title === "Three" ? 1 : 0));
+      expect(writes.sort()).toEqual([1, 2, 3]);
+    });
+
+    it("completes Undo and Redo while the replies of other changes wait for the same lane", async () => {
+      const { frame } = await call("design.frame.create", { title: "First" });
+      const rename = (title: string) => call("design.frame.rename", { frame: frame.file, title });
+      for (const title of ["One", "Two", "Three"]) await rename(title);
+      for (let round = 0; round < 5; round++) {
+        const replies = await Promise.all([rename(`Four ${round}`), rename(`Five ${round}`), call("design.history.undo"),
+          call("design.history.undo"), call("design.history.redo"), call("design.history.undo")]);
+        // Calls sent together may reach the lane in any order: a Redo ahead of every Undo has nothing to do.
+        const [redo] = replies.splice(4, 1);
+        for (const reply of replies) expect(prepared(reply)).toEqual([frame.file]);
+        expect([[], [frame.file]]).toContainEqual(prepared(redo!));
+      }
+    });
   });
 
   it("refuses a catalog inverse after an external metadata edit without consuming it", async () => {

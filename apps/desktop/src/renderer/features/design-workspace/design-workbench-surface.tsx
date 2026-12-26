@@ -3,7 +3,7 @@ import {
   useDesignCheckoutStatus,
 } from "./design-checkout-state";
 import React, { useCallback, useState } from "react";
-import { PenTool } from "lucide-react";
+import { PenTool } from "./design-icons";
 import type {
   Workspace,
   DesignWorkspaceSnapshotWire,
@@ -31,6 +31,7 @@ import { Button } from "../../shared/ui/primitives/button";
 import { EmptyState } from "../../shared/ui/layout/empty-state";
 import { ZerosSpinner } from "../../shared/ui/loading/zeros-spinner";
 import { primeDesignWorkspaceSnapshot } from "./state/design-workspace-cache";
+import { DesignIconSet } from "./design-icon-set";
 import { designWorkspaceClient } from "./design-workspace-client";
 import {
   cloudDesignEngineState,
@@ -41,7 +42,8 @@ import {
 import { subscribeCloudWorkspaces } from "../../state/cloud-workspace-catalog";
 import { DesignPreviewWorkspace } from "./design-preview-workspace";
 import { DesignWorkspaceColumn } from "./design-workspace";
-import { useOpenFileInWorkbench } from "../../shell/workbench/use-open-file";
+import { openDirectFileTab, useOpenFileInWorkbench } from "../../shell/workbench/use-open-file";
+import type { DesignOpenFile } from "./design-show-code";
 import { reportDesignDirectoryFailure } from "./design-directory-failure";
 import { DesignGitSetup } from "./design-git-setup";
 
@@ -52,7 +54,11 @@ interface WorkbenchProps {
   cloudPreviewKey?: string | undefined;
 }
 
-export function DesignWorkbenchSurface({ workspace, folder, active, cloudPreviewKey }: WorkbenchProps) {
+export function DesignWorkbenchSurface(props: WorkbenchProps) {
+  return <DesignIconSet><DesignWorkbench {...props} /></DesignIconSet>;
+}
+
+function DesignWorkbench({ workspace, folder, active, cloudPreviewKey }: WorkbenchProps) {
   const engine = useCloudDesignEngine(cloudPreviewKey ? workspace.path : null, active);
   const client = React.useMemo(() => designWorkspaceClient(workspace, folder, cloudPreviewKey, engine),
     [workspace, folder, cloudPreviewKey, engine]);
@@ -123,7 +129,11 @@ function DesignEditorWorkspace({ workspace, folder, active }: WorkbenchProps) {
   const project = useProjectForFolder(folder);
   const [creating, setCreating] = useState(false);
   // A components/ file has no frame to select; its source opens in Files.
-  const openFile = useOpenFileInWorkbench();
+  const openInFiles = useOpenFileInWorkbench();
+  const openFile = useCallback<DesignOpenFile>(
+    (path, place) => place ? openDirectFileTab(folder, path, place) : openInFiles(path),
+    [folder, openInFiles],
+  );
   const loadError = target.error ?? checkout.error;
   useWorkbenchStatusSource(
     {

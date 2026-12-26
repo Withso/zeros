@@ -2,11 +2,13 @@
 import { chromium, type Browser } from "@playwright/test";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TooltipProvider } from "../../../shared/ui/primitives";
 import { DesignFieldOverlaysContext, type DesignFieldOverlaysApi } from "../design-field-overlays";
-import { InspectorEditField } from "../design-inspector";
+import { InspectorEditField, InspectorStyleField } from "../design-inspector";
+import { designLayoutActionStyles, type DesignLayoutAction } from "../design-layout-values";
 import { designAdvancedDeclarationSupport } from "../design-style-advanced";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -142,6 +144,27 @@ const FIELDS: readonly FieldCase[] = [
   },
 ];
 
+// These fields show and write whole pixels, but not whole rems.
+const WHOLE = FIELDS.filter(({ property }) => ["border-radius", "gap", "padding-top", "width"].includes(property));
+const WHOLE_VALUES = [["12.5px", "13px"], ["1.5rem", "1.5rem"], ["0.4em", "0.4em"], ["2.5vw", "2.5vw"]] as const;
+
+// Written from a measured number, so a unit other than their own is refused.
+const MEASURED = [
+  { label: "X", property: "left", shown: "40", written: "12px", takes: "pixels" },
+  { label: "Y", property: "top", shown: "30", written: "12px", takes: "pixels" },
+  { label: "Width", property: "width", shown: "240", written: "12px", takes: "pixels" },
+  { label: "Height", property: "height", shown: "120", written: "12px", takes: "pixels" },
+  { label: "Rotation", property: "rotate", shown: "0", written: "12deg", takes: "degrees" },
+] as const;
+const LOST_LENGTHS = ["2rem", "2.5vw", "20%"], LOST_TURNS = ["0.25turn", "1rad"];
+const lostUnits = (property: string) => property === "rotate" ? LOST_TURNS : LOST_LENGTHS;
+const LAYER = {
+  oid: "card", tag: "div", name: "Card", text: null, visible: true, breadcrumb: [],
+  rect: { x: 40, y: 30, width: 240, height: 120 },
+  layout: { x: 40, y: 30, parentId: "page", parentWidth: 400, parentHeight: 300, parentDisplay: "block", parentPosition: "relative", isContainingBlock: true },
+  styles: { position: "absolute", left: "40px", top: "30px", width: "240px", height: "120px", boxSizing: "border-box", rotate: "none", transform: "none" },
+} as unknown as DesignRuntimeNodeDetails;
+
 // Which values a property takes is the browser's to say: ask Chromium once.
 const answers = new Map<string, boolean>();
 let browser: Browser | null = null;
@@ -152,6 +175,8 @@ beforeAll(async () => {
     for (const [typed, written] of field.valid) pairs.push([field.property, typed], [field.property, written]);
     for (const typed of field.invalid) pairs.push([field.property, typed], [field.property, `${typed}px`]);
   }
+  for (const field of WHOLE) for (const [typed, written] of WHOLE_VALUES) pairs.push([field.property, typed], [field.property, written]);
+  for (const { property, written } of MEASURED) for (const value of [written, ...lostUnits(property)]) pairs.push([property, value]);
   pairs.push(["clip-path", "inherit"], ["clip-path", "circle(50%)"], ["clip-path", "12px"]);
   browser = await chromium.launch({ headless: true });
   const page = await browser.newPage();
@@ -183,7 +208,7 @@ const overlays: DesignFieldOverlaysApi = {
   showFieldMessage: (_field, text, tone) => messages.push({ text, tone }),
 };
 
-function mount(field: FieldCase, commits: string[]) {
+function mount(field: FieldCase, commits: string[], whole = false) {
   act(() => {
     root = createRoot(host);
     root.render(createElement(TooltipProvider, null,
@@ -193,18 +218,22 @@ function mount(field: FieldCase, commits: string[]) {
           value: field.value,
           styleProperty: field.property,
           applied: true,
+          whole,
           onCommit: async (next: string) => { commits.push(next); },
         }))));
   });
   return host.querySelector<HTMLInputElement>("input")!;
 }
 
-async function typeAndEnter(input: HTMLInputElement, text: string) {
+/** `text` in one piece, as pasted, or letter by letter behind what the field shows. */
+async function typeAndEnter(input: HTMLInputElement, text: string, letters = false) {
   act(() => input.focus());
-  act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
+  const set = (value: string) => act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
+  if (letters) [...text].forEach((letter, index) => set(index ? input.value + letter : letter));
+  else set(text);
   await act(async () => {
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   });
@@ -238,6 +267,17 @@ describe("a typed Style value", () => {
       }
     });
 
+    it(`${field.label} writes the same typed letter by letter`, async () => {
+      for (const [typed, written] of field.valid) {
+        // Its exponent is worked out as soon as it is a number.
+        if (typed === "1e3px") continue;
+        const commits: string[] = [];
+        await typeAndEnter(mount(field, commits), typed, true);
+        expect(commits, `${field.label} ${typed}`).toEqual([written]);
+        unmount();
+      }
+    });
+
     it(`${field.label} refuses what ${field.property} does not take, and keeps its value`, async () => {
       for (const typed of field.invalid) {
         const commits: string[] = [];
@@ -254,6 +294,48 @@ describe("a typed Style value", () => {
       }
     });
   }
+
+  it("keeps half a rem where pixels are whole", async () => {
+    for (const field of WHOLE) {
+      for (const [typed, written] of WHOLE_VALUES) {
+        const commits: string[] = [];
+        const input = mount(field, commits, true);
+        await typeAndEnter(input, typed, true);
+        expect([commits, Number.parseFloat(input.value)], `${field.label} ${typed}`).toEqual([[written], Number.parseFloat(written)]);
+        unmount();
+      }
+    }
+  });
+
+  it("writes X, Y, W, H and rotation in their own unit only", async () => {
+    for (const { label, property, shown, written, takes } of MEASURED) {
+      const styles: unknown[] = [];
+      const mountMeasured = () => {
+        act(() => {
+          root = createRoot(host);
+          root.render(createElement(TooltipProvider, null,
+            createElement(DesignFieldOverlaysContext.Provider, { value: overlays },
+              createElement(InspectorStyleField, {
+                workspaceId: "ws", frame: "home.html", nodeId: LAYER.oid, label, property, value: "", computedValue: "",
+                options: { whole: true, compact: true, geometry: true }, details: LAYER, active: true, applied: true,
+                onLayoutAction: async (action: DesignLayoutAction) => { styles.push(designLayoutActionStyles(LAYER, action)[property]); },
+                onCommitStyles: async () => { throw new Error("Written as a plain style"); },
+              }))));
+        });
+        return host.querySelector<HTMLInputElement>("input")!;
+      };
+      for (const typed of lostUnits(property)) {
+        messages.length = 0;
+        const input = mountMeasured();
+        await typeAndEnter(input, typed, true);
+        expect([styles, input.value, messages], `${label} ${typed}`).toEqual([[], shown,
+          [{ text: `${label} takes ${takes} here. Kept ${shown}.`, tone: "error" }]]);
+        unmount();
+      }
+      for (const typed of ["12", written]) await typeAndEnter(mountMeasured(), typed, true).then(unmount);
+      expect(styles, label).toEqual([written, written]);
+    }
+  });
 
   it("checks More styles declarations against the browser and leaves custom properties open", () => {
     expect(designAdvancedDeclarationSupport("clip-path", "circle(50%)")).toEqual({ name: true, value: true });

@@ -7,9 +7,14 @@ import { AlphaAdmissionReceipt, AlphaAdmissionRejectedError, AlphaDestinationUna
 /** Another Alpha release's hosted promotion and runtime publication take about
  * 25 minutes; a destination unavailable for longer than this is red. */
 const DESTINATION_WAIT_MS = 45 * 60_000;
+/** GitHub counts this repository's requests by the hour, for every run together. A candidate that still waits has
+ * changed nothing, so it outlasts that hour. */
+const PROVIDER_WAIT_MS = 75 * 60_000;
+/** Many candidates wait at once when runners are short, and their questions alone can use that hour up. */
+const WAIT_PACE_MS = 60_000, FRESHNESS_MS = 3 * 60_000;
 import { waitForRequiredCI } from "./ci";
 import { githubClient } from "./github";
-import { command } from "./io";
+import { command, ProviderUnavailableError, sleep } from "./io";
 import { alphaIdentity, requireAlphaRanFirst } from "./alpha-first";
 import { migrationManifest } from "./source";
 
@@ -21,9 +26,21 @@ async function main() {
     "Alpha-first proof is available only with Production --verify --alpha-first");
   requireCheck((await command("git", ["rev-parse", "HEAD"])).trim() === source.sourceSha, "CI gate checkout differs from the event SHA");
   const github = githubClient(source, process.env);
-  const automaticAlpha = source.channel === "alpha" && await github.automaticAlpha();
   const expectedAlphaBarrier = source.channel === "alpha" && mode === "--wait" && process.env.GITHUB_JOB === "ci" &&
     process.env.GITHUB_WORKFLOW_REF?.includes("/.github/workflows/release-alpha.yml@");
+  let refusedSince: number | undefined;
+  const outlast = (error: unknown) => {
+    if (!expectedAlphaBarrier || !(error instanceof ProviderUnavailableError)) throw error;
+    refusedSince ??= Date.now();
+    if (Date.now() - refusedSince >= PROVIDER_WAIT_MS) throw new PromotionError(`${error.message} It was refused for ${PROVIDER_WAIT_MS / 60_000} minutes.`);
+  };
+  const patiently = async <T>(read: () => Promise<T>): Promise<T> => {
+    for (;;) {
+      try { return await read(); } catch (error) { outlast(error); }
+      await sleep(WAIT_PACE_MS);
+    }
+  };
+  const automaticAlpha = source.channel === "alpha" && await patiently(() => github.automaticAlpha());
   requireCheck(!expectedAlphaBarrier || automaticAlpha,
     "Automatic Alpha barrier identity could not be authenticated; verify the release-alpha.yml parent run, run attempt, repository, source SHA and GITHUB_WORKFLOW_REF before retrying.");
   const barrier = automaticAlpha && mode === "--wait" && process.env.GITHUB_JOB === "ci";
@@ -31,23 +48,31 @@ async function main() {
     requireCheck(process.env.GITHUB_OUTPUT, "Automatic Alpha barrier requires a readiness output destination");
     await appendFile(process.env.GITHUB_OUTPUT, `ready=${value}\n`);
   };
-  const required = await github.requiredWorkflows();
+  const required = await patiently(() => github.requiredWorkflows());
   let publicationPending: { since: number; observations: number; error: AlphaPublicationPendingError } | undefined;
-  let destinationUnavailableSince: number | undefined;
+  let destinationUnavailableSince: number | undefined, freshAt = -Infinity;
   try {
     if (mode === "--wait") await waitForRequiredCI(async () => {
       if (publicationPending && Date.now() - publicationPending.since >= 120_000) throw publicationPending.error;
       try {
-        await github.assertCurrent();
+        // Asked again below before a green gate counts, whenever it was asked last.
+        if (!barrier || publicationPending || destinationUnavailableSince !== undefined || Date.now() - freshAt >= FRESHNESS_MS) {
+          await github.assertCurrent();
+          freshAt = Date.now();
+        }
         const evidence = await github.requiredChecks();
         // Keep the completion check inside the poll: an overlapping publisher
         // here must retry CI as well as every frontier, not reuse old green CI.
         if (barrier && required.every(check => evidence.some(item => item.workflow === check.name && item.succeeded))) await github.assertCurrent();
         if (publicationPending && Date.now() - publicationPending.since >= 120_000) throw publicationPending.error;
         publicationPending = undefined;
-        destinationUnavailableSince = undefined;
+        destinationUnavailableSince = refusedSince = undefined;
         return evidence;
       } catch (error) {
+        if (barrier && error instanceof ProviderUnavailableError) {
+          outlast(error);
+          return [];
+        }
         // Skipping here left the newest green commit off Alpha until the next
         // push (160ba5e, 2026-11-11). Wait for the other release instead.
         if (barrier && error instanceof AlphaDestinationUnavailableError) {
@@ -65,11 +90,11 @@ async function main() {
         if (++publicationPending.observations >= 12 || Date.now() - publicationPending.since >= 120_000) throw error;
         return [];
       }
-    }, { failFast: barrier }, required);
+    }, { failFast: barrier, sleep: ms => sleep(barrier && !publicationPending ? WAIT_PACE_MS : ms) }, required);
     else await github.assertRequiredChecks();
     if (!barrier) await github.assertCurrent();
   } catch (error) {
-    if (barrier && (error instanceof CandidateSupersededError || error instanceof AlphaAdmissionRejectedError) && await github.alphaBarrierUnmutated()) {
+    if (barrier && (error instanceof CandidateSupersededError || error instanceof AlphaAdmissionRejectedError) && await patiently(() => github.alphaBarrierUnmutated())) {
       await ready(false);
       console.log(error instanceof CandidateSupersededError
         ? "::notice::Automatic Alpha candidate was superseded before any destination mutation; downstream publication skipped."

@@ -15,7 +15,7 @@ import {
   TabsList,
   TabsTrigger,
 } from "../../shared/ui/primitives/tabs";
-import { readCloudSourceBranches, readCloudSourcePrs, type CloudSourceBranch } from "../../platform/cloud-source-direct";
+import { readCloudSourceBranches, readCloudSourcePrs, type CloudSourceBranch, type CloudSourcePr } from "../../platform/cloud-source-direct";
 import {
   computerBranchesCache,
   computerPrsCache,
@@ -61,22 +61,29 @@ export function readComputerPrs(key: string) {
     throw readError(error);
   });
 }
-export function warmComputerSources(key: string): void {
+/** How a place reads the two lists by its key. Without `pulls`, a workspace there can't go on with a pull request. */
+export interface SourceReads {
+  branches(key: string): Promise<CloudSourceBranch[]>;
+  pulls?(key: string): Promise<CloudSourcePr[]>;
+}
+const CLOUD_READS: SourceReads = { branches: readComputerBranches, pulls: readComputerPrs };
+export function warmComputerSources(key: string, reads: SourceReads = CLOUD_READS): void {
   void computerBranchesCache
-    .load(key, () => readComputerBranches(key), {
+    .load(key, () => reads.branches(key), {
       maxAgeMs: GITHUB_READ_MAX_AGE_MS,
     })
     .catch(() => {});
-  void computerPrsCache
-    .load(key, () => readComputerPrs(key), { maxAgeMs: GITHUB_READ_MAX_AGE_MS })
+  if (reads.pulls) void computerPrsCache
+    .load(key, () => reads.pulls!(key), { maxAgeMs: GITHUB_READ_MAX_AGE_MS })
     .catch(() => {});
 }
-export function computerBranchBase(name: string): DispatcherBase {
+/** `source` "remote": as another computer itself knows it, which is all of a repository without GitHub. */
+export function computerBranchBase(name: string, source: "github" | "remote" = "github"): DispatcherBase {
   return {
     kind: "branch",
     branch: `refs/heads/${name}`,
     label: name,
-    source: "github",
+    source,
   };
 }
 /** The worker checks out origin/<head branch> of the installed repository,
@@ -103,7 +110,10 @@ export function computerPrBase(row: { number: number; title: string; url: string
   };
 }
 const EMPTY_BRANCHES: CloudSourceBranch[] = [];
-const EMPTY_REMOTE_BASE = computerBranchBase("");
+const NO_PRS = async (): Promise<CloudSourcePr[]> => [];
+const NO_BRANCHES = async (): Promise<CloudSourceBranch[]> => EMPTY_BRANCHES;
+const sourceWords = (base: DispatcherBase) =>
+  `Create from ${base.kind === "pr" ? "pull request" : base.source === "local" ? "local branch" : base.source === "remote" ? "branch" : "GitHub branch"}: ${base.label}`;
 export function computerBranchRows(
   rows: CloudSourceBranch[],
   defaultBranch: string | null,
@@ -113,8 +123,15 @@ export function computerBranchRows(
     : rows;
 }
 
+/** Where a workspace in Cloud or on another computer begins. */
 export function CloudComputerSourcePicker({
   readKey,
+  reads = CLOUD_READS,
+  source = "github",
+  placement = "cloud",
+  own,
+  off,
+  waiting = false,
   repository,
   defaultBranch,
   value,
@@ -125,7 +142,18 @@ export function CloudComputerSourcePicker({
   onOpenRequestHandled,
 }: {
   readKey: string | null;
-  repository: CloudComputerRepository | null;
+  /** Left out: Cloud's own. */
+  reads?: SourceReads;
+  /** Whose branches they are: GitHub's, or what a computer has of them. */
+  source?: "github" | "remote";
+  placement?: "cloud" | "computer";
+  /** Beside GitHub's: the branches that the computer itself has, as This Mac's are beside GitHub's. */
+  own?: { readKey: string; read(key: string): Promise<CloudSourceBranch[]>; label: string };
+  /** Why there is nothing to choose from here now. */
+  off?: string;
+  /** Nobody knows yet what to read here. */
+  waiting?: boolean;
+  repository: CloudComputerRepository | { owner: string; name: string } | null;
   defaultBranch: string | null;
   value: DispatcherBase | null;
   onChange: (base: DispatcherBase | null) => void;
@@ -137,34 +165,39 @@ export function CloudComputerSourcePicker({
   onOpenRequestHandled?: () => void;
 }) {
   const [open, setOpen] = useState(false);
-  const [tab, setTab] = useState("branches");
+  const [chosenTab, setTab] = useState("branches"), tab = (chosenTab === "prs" ? reads.pulls : chosenTab === "own" ? own : null) ? chosenTab : "branches";
   // A chosen source opens its own tab; otherwise the tab used last.
-  const openTab = () => value ? (value.kind === "pr" ? "prs" : "branches") : rememberedCreateSourceTab("cloud") ?? "branches";
+  const openTab = () => value ? (value.kind === "pr" ? "prs" : own && value.source === "remote" ? "own" : "branches") : rememberedCreateSourceTab(placement) ?? "branches";
   const [query, setQuery] = useState("");
   const branches = useRecoveringRead(
     computerBranchesCache,
     readKey,
-    readComputerBranches,
+    reads.branches,
     { enabled: active, maxAgeMs: GITHUB_READ_MAX_AGE_MS },
   );
-  const prs = useRecoveringRead(computerPrsCache, readKey, readComputerPrs, {
+  const prs = useRecoveringRead(computerPrsCache, readKey, reads.pulls ?? NO_PRS, {
     enabled: active && open && tab === "prs",
     maxAgeMs: GITHUB_READ_MAX_AGE_MS,
   });
+  const ownBranches = useRecoveringRead(computerBranchesCache, own?.readKey ?? null, own?.read ?? NO_BRANCHES, {
+    enabled: active && open && tab === "own",
+    maxAgeMs: GITHUB_READ_MAX_AGE_MS,
+  });
+  const usable = active && !disabled && !off;
   useEffect(() => {
-    if (!active || disabled) setOpen(false);
-  }, [active, disabled]);
-  const selected =
-    value ?? (defaultBranch ? computerBranchBase(defaultBranch) : null);
+    if (!usable) setOpen(false);
+  }, [usable]);
+  const base = (name: string) => computerBranchBase(name, source);
+  const selected = value ?? (defaultBranch ? base(defaultBranch) : null);
   const warm = () => {
-    if (active && !disabled && readKey) warmComputerSources(readKey);
+    if (active && !disabled && readKey) warmComputerSources(readKey, reads);
   };
   // A requested open behaves like clicking the trigger. Keyed by request id
   // only; the caller clears the id once handled so a remount never reopens it.
   useEffect(() => {
     if (openRequestId == null) return;
     onOpenRequestHandled?.();
-    if (!active || disabled || !repository) return;
+    if (!usable || !repository) return;
     setQuery("");
     setTab(openTab());
     warm();
@@ -181,16 +214,18 @@ export function CloudComputerSourcePicker({
     : [];
   const hiddenForkPrs = (prs.data?.length ?? 0) - supportedPrs.length;
   const prRows = searchPullRequests(supportedPrs, query);
-  const pick = (base: DispatcherBase) => {
+  const pick = (next: DispatcherBase) => {
     onChange(
-      base.kind === "branch" && base.label === defaultBranch ? null : base,
+      next.kind === "branch" && next.source === source && next.label === defaultBranch ? null : next,
     );
     setOpen(false);
   };
+  const trigger = selected ? sourceWords(selected) : "Create from source";
   return (
     <Popover
-      open={active && !disabled && open}
+      open={usable && open}
       onOpenChange={(next) => {
+        if (off) return;
         setOpen(next);
         if (next) {
           setQuery("");
@@ -198,33 +233,22 @@ export function CloudComputerSourcePicker({
         }
       }}
     >
-      <Tooltip
-        label={
-          selected
-            ? `Create from ${selected.kind === "pr" ? "pull request" : selected.source === "local" ? "local branch" : "GitHub branch"}: ${selected.label}`
-            : "Create from source"
-        }
-       
-        disabled={open}
-      >
+      <Tooltip label={off ?? trigger} disabled={open}>
         <PopoverTrigger asChild>
           <Button
             type="button"
             variant="ghost"
             data-create-source-trigger=""
             disabled={!repository || disabled}
-            aria-label={
-              selected
-                ? `Create from ${selected.kind === "pr" ? "pull request" : selected.source === "local" ? "local branch" : "GitHub branch"}: ${selected.label}`
-                : "Create from source"
-            }
+            aria-disabled={off ? true : undefined}
+            aria-label={trigger}
             onPointerEnter={warm}
             onFocus={warm}
             className="group/source text-fg2 h-7 min-w-0 gap-1.5 px-2 text-sm font-normal hover:bg-transparent"
           >
-            <SourceIcon base={selected ?? EMPTY_REMOTE_BASE} />
+            <SourceIcon base={selected ?? base("")} />
             <span className="max-w-[200px] truncate">
-              {selected?.label ?? "Choose branch"}
+              {selected?.label ?? (source === "github" ? "Choose branch" : "Default branch")}
             </span>
             <ChevronDown className="text-fg2 size-3 shrink-0" />
           </Button>
@@ -249,7 +273,7 @@ export function CloudComputerSourcePicker({
             className="text-fg1 placeholder:text-fg3 min-w-0 flex-1 bg-transparent text-xs outline-none"
           />
           <span className="text-fg2 inline-flex min-w-0 items-center gap-1.5 text-xs">
-            <GithubIcon className="size-3.5 shrink-0" aria-hidden="true" />
+            {source === "github" && <GithubIcon className="size-3.5 shrink-0" aria-hidden="true" />}
             <span className="max-w-[100px] truncate">{repository?.name}</span>
           </span>
           <Tooltip label="Refresh sources">
@@ -257,8 +281,9 @@ export function CloudComputerSourcePicker({
               type="button"
               size="standard"
               label="Refresh sources"
-              disabled={branches.refreshing || prs.refreshing}
+              disabled={branches.refreshing || prs.refreshing || ownBranches.refreshing}
               onClick={() => {
+                if (tab === "own") return ownBranches.refresh();
                 branches.refresh();
                 if (tab === "prs") prs.refresh();
               }}
@@ -271,7 +296,8 @@ export function CloudComputerSourcePicker({
           value={tab}
           onValueChange={(next) => {
             setTab(next);
-            if (next === "branches" || next === "prs") rememberCreateSourceTab("cloud", next);
+            if (next === "branches" || next === "prs") rememberCreateSourceTab(placement, next);
+            else if (next === "own") rememberCreateSourceTab("computer", next);
           }}
           className="flex min-h-0 flex-col"
         >
@@ -279,20 +305,37 @@ export function CloudComputerSourcePicker({
             aria-label="Source type"
             className="border-border1 h-auto w-full shrink-0 flex-wrap justify-start gap-0 rounded-none border-b bg-transparent p-1"
           >
+            {own && <TabsTrigger value="own" aria-label={own.label} variant="chrome" className="gap-1.5">
+              <SourceIcon base={computerBranchBase("", "remote")} />
+              Branches
+            </TabsTrigger>}
             <TabsTrigger
               value="branches"
-              aria-label="Branches"
+              aria-label={own ? "GitHub branches" : "Branches"}
               variant="chrome"
               className="gap-1.5"
             >
-              <GithubIcon className="size-3.5" aria-hidden="true" />
+              <SourceIcon base={base("")} />
               Branches
             </TabsTrigger>
-            <TabsTrigger value="prs" variant="chrome">
+            {reads.pulls && <TabsTrigger value="prs" variant="chrome">
               Pull requests
-            </TabsTrigger>
+            </TabsTrigger>}
           </TabsList>
           <div className="flex min-h-0 flex-col">
+            {own && <TabsContent value="own" className="m-0 min-h-0 max-h-[300px] flex-col data-[state=active]:flex">
+              <ReadState loading={ownBranches.loading} error={!ownBranches.data ? ownBranches.error : null} onRetry={ownBranches.refresh}>
+                <BaseList
+                  key={JSON.stringify([own.readKey, q])}
+                  virtualizeBranches
+                  rows={searchBranches(ownBranches.data ?? EMPTY_BRANCHES, query).map(row => {
+                    const base = computerBranchBase(row.name, "remote");
+                    return { base, selected: selected?.source === "remote" && selected.branch === base.branch, onClick: () => pick(base) };
+                  })}
+                  emptyLabel={`No branches ${q ? "match your search" : "available"}.`}
+                />
+              </ReadState>
+            </TabsContent>}
             <TabsContent value="branches" className="m-0 min-h-0 max-h-[300px] flex-col data-[state=active]:flex">
               {branches.data && branches.error && (
                 <p className="text-fg3 px-3 py-2 text-xs" role="status">
@@ -300,7 +343,7 @@ export function CloudComputerSourcePicker({
                 </p>
               )}
               <ReadState
-                loading={branches.loading && branchRows.length === 0}
+                loading={(waiting || branches.loading) && branchRows.length === 0}
                 error={!branches.data ? branches.error : null}
                 onRetry={branches.refresh}
               >
@@ -308,18 +351,16 @@ export function CloudComputerSourcePicker({
                   key={JSON.stringify([readKey, q])}
                   virtualizeBranches
                   rows={branchRows.map((row) => ({
-                    base: computerBranchBase(row.name),
+                    base: base(row.name),
                     selected:
-                      selected?.kind === "branch" &&
+                      selected?.kind === "branch" && selected.source === source &&
                       selected.branch === `refs/heads/${row.name}`,
                     secondary:
                       row.name === defaultBranch ? "Default" : undefined,
-                    onClick: () => pick(computerBranchBase(row.name)),
+                    onClick: () => pick(base(row.name)),
                   }))}
                   emptyLabel={
-                    q
-                      ? "No remote branches match your search."
-                      : "No remote branches available."
+                    `No ${source === "github" ? "remote branches" : "branches"} ${q ? "match your search" : "available"}.`
                   }
                 />
               </ReadState>
@@ -353,7 +394,7 @@ export function CloudComputerSourcePicker({
                 />
                 {hiddenForkPrs > 0 && (
                   <p className="text-fg3 px-3 pb-2 text-xs" role="note">
-                    Pull requests from forks aren't supported in cloud workspaces yet.
+                    {placement === "cloud" ? "Pull requests from forks aren't supported in cloud workspaces yet." : "Pull requests from forks aren't supported on another computer yet."}
                   </p>
                 )}
               </ReadState>
@@ -365,11 +406,12 @@ export function CloudComputerSourcePicker({
   );
 }
 
-/** Create's "Merge into" for a cloud repository: its GitHub branches. With no
+/** Create's "Merge into" for a repository in Cloud or on another computer: its GitHub branches. With no
  * choice a fresh branch targets the branch it starts from; a continued branch
  * targets GitHub's default, a pull request its base. */
-export function CloudCreateTarget({ readKey, defaultBranch, source, value, onChange, active, disabled }: {
+export function CloudCreateTarget({ readKey, reads = CLOUD_READS, defaultBranch, source, value, onChange, active, disabled }: {
   readKey: string | null;
+  reads?: SourceReads;
   defaultBranch: string | null;
   source: DispatcherBase | null;
   value: string | null;
@@ -377,13 +419,13 @@ export function CloudCreateTarget({ readKey, defaultBranch, source, value, onCha
   active: boolean;
   disabled: boolean;
 }) {
-  const branches = useRecoveringRead(computerBranchesCache, readKey, readComputerBranches, { enabled: active, maxAgeMs: GITHUB_READ_MAX_AGE_MS });
+  const branches = useRecoveringRead(computerBranchesCache, readKey, reads.branches, { enabled: active, maxAgeMs: GITHUB_READ_MAX_AGE_MS });
   const rows = branches.data ?? EMPTY_BRANCHES;
   const fallback = source?.targetBranch
     ?? (source ? rows.find(row => row.isDefault)?.name ?? defaultBranch : defaultBranch);
   return (
     <CreateTargetPicker branches={rows.map(row => row.name).filter(isCloudV2BaseBranch)} fallback={fallback} value={value} onChange={onChange}
       loading={branches.loading} active={active} disabled={disabled || !readKey}
-      onIntent={() => { if (active && !disabled && readKey) warmComputerSources(readKey); }} />
+      onIntent={() => { if (active && !disabled && readKey) warmComputerSources(readKey, reads); }} />
   );
 }

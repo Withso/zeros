@@ -736,7 +736,7 @@ describe("repository layout contracts", () => {
     expect(alpha).not.toContain("workflow_dispatch:");
     // Beta is retired: no workflow builds or deploys it.
     expect(existsSync(".github/workflows/release-beta.yml")).toBe(false);
-    // The read-only resolver needs channel variables; the other jobs need secrets.
+    // The read-only check and resolver need channel variables; the other jobs need secrets.
     const productionJobs = [
       ...stable.matchAll(
         /^  ([a-z][a-z_-]*):\n(?:(?!^  [a-z][a-z_-]*:\n)[\s\S])*?^    environment: production$/gm,
@@ -746,6 +746,7 @@ describe("repository layout contracts", () => {
       "build",
       "notarize",
       "publish",
+      "runtime-ahead",
       "runtime-resolve",
       "submit",
     ]);

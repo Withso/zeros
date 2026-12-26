@@ -3,10 +3,11 @@ name: Android
 on:
   workflow_call:
   workflow_dispatch:
+  # A change of the app itself runs these checks in android-play.yml, before its upload.
   push:
     branches: [main]
     paths:
-      - "apps/android/**"
+      - "apps/ios/AppTests/PuzzleVectors.json"
       - "apps/ios/Tests/ZerosCoreTests/Fixtures/**"
       - "styles/tokens/**"
       - ".github/workflows/android.yml"
@@ -30,8 +31,8 @@ jobs:
         run: echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
       - name: Verify the Gradle wrapper
         run: echo "621008afc4f5d59357fcf06ffa644dd5aade5e091bdc363742710445f73cdaf8  gradle/wrapper/gradle-wrapper.jar" | sha256sum --check
-      - name: Style, core tests and lint
-        run: ./gradlew --continue checkStyle :core:test :design:testDebugUnitTest lint
+      - name: Style, tests and lint
+        run: ./gradlew --continue checkStyle test lint
       - name: Release build
         run: ./gradlew assembleRelease bundleRelease
 

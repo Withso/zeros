@@ -10,6 +10,7 @@
 // lifecycle operation.
 // ──────────────────────────────────────────────────────────
 
+import type { AgentHandoverDraft, HandoverAsk, HandoverChat, HandoverComputer, HandoverSent, HandoverStopped } from "../../../shared/agent-handover";
 import type { InitializeResponse, QuestionRequest, QuestionResponse, RequestPermissionRequest, RequestPermissionResponse } from "@zeros/protocol/agent-events";
 import type { LocalLinkScheme } from "@zeros/protocol/local-orchestration";
 import type { LocalMessageChatRef, LocalMessageNote } from "@zeros/protocol/agent-messages";
@@ -116,7 +117,30 @@ export interface LocalCreateWorkspaceInput {
   agentId?: string;
 }
 
+/** Another of the person's computers, reached through the app's main process. */
+export interface LocalElsewherePort {
+  /** Whether the person has one at all. Without it nothing here is mentioned to an agent. */
+  available(): boolean;
+  computers(signal?: AbortSignal): Promise<HandoverComputer[]>;
+  /** `agreed`: the person's yes to exactly this draft. `always`: and to its project there from now on. */
+  send(draft: AgentHandoverDraft, agreed: boolean, signal?: AbortSignal, always?: boolean): Promise<HandoverSent>;
+  /** `messages`: false for the state alone. `after`: only later ones. `known`: Cloud answers once the state is another one, or after a while. `work`: the number of the newest work there. */
+  read(at: { hostId: string; workspaceId: string; chatId: string }, messages: boolean, signal?: AbortSignal, seen?: { after?: string | undefined; known?: HandoverChat["state"] | undefined; work?: string | undefined }): Promise<HandoverChat>;
+  /** Ends what one chat there does for this chat's family, by the numbers of all that it sent there, the newest first. */
+  stop(hostId: string, handoverIds: readonly string[], signal?: AbortSignal): Promise<HandoverStopped>;
+  /** Whether a chat here goes on by itself once work elsewhere is over. Zeros can switch it off. */
+  resultsCome(): boolean;
+  /** The same right before a chat does, as Zeros says it now. */
+  mayGoOn(): Promise<boolean>;
+  /** The question in the sending chat. Only the person can say yes, never an agent. */
+  confirm(chatId: string, ask: HandoverAsk, signal?: AbortSignal): Promise<"once" | "always" | null>;
+}
+
 export interface LocalOrchestrationPorts {
+  /** Absent without an app that could reach another computer. */
+  elsewhere?: LocalElsewherePort;
+  /** Asks the person in that chat whether agents may go on without them. Null: nothing runs there that could ask, or it went without an answer. */
+  askToGoOn?(chatId: string, title: string, signal: AbortSignal): Promise<"yes" | "no" | null>;
   /** Engine boot identity (changes on restart). */
   engineId(): string;
   linkScheme(): LocalLinkScheme;

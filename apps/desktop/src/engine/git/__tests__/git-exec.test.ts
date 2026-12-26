@@ -946,6 +946,12 @@ describe("runGit — transient lock retry", () => {
         username: "x-access-token",
         password: "pull-secret",
       });
+
+      // Git's short name of the branch is another one where a tag has the same.
+      await execFileAsync("git", ["tag", "main"], { cwd: repo });
+      credentialReads = 0;
+      await runGit(repo, ["pull", "--ff-only"], { timeoutMs: 10_000 });
+      expect(credentialReads).toBeGreaterThan(0);
     } finally {
       await server.close();
     }

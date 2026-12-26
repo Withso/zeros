@@ -70,6 +70,10 @@ export const RemoteWorkspaceReassignParamsSchema = z.strictObject({
 export const RemotePromptResultSchema = z.discriminatedUnion('state', [
   z.strictObject({ state: z.literal('started'), turnId: uuid }),
   z.strictObject({ state: z.literal('queued'), ahead: z.int().nonnegative().max(32) }),
+  /** Only with `replaces`: that message no longer waits. Or with `rewinds`: the chat isn't as the app knew it. Nothing was sent. */
+  z.strictObject({ state: z.literal('gone') }),
+  /** Only with `rewinds`: the agent has to be stopped first. Nothing was sent. */
+  z.strictObject({ state: z.literal('working') }),
 ]);
 /** Another person's steer joins the queue. `turn-ended`: nothing was sent. `interrupted`: it may have been read. */
 export const RemoteSteerResultSchema = z.discriminatedUnion('state', [
@@ -79,9 +83,10 @@ export const RemoteSteerResultSchema = z.discriminatedUnion('state', [
 /** `status` of a saved prompt. `running` stays once it was given to an agent, however that turn ended. */
 export const RemotePromptStatusSchema = z.strictObject({ state: z.enum(['queued', 'running', 'dropped']), turnId: uuid.nullable() })
   .refine(({ state, turnId }) => (state === 'running') === (turnId !== null), 'Only a message given to an agent has a turn');
-/** `operationId` is the waiting prompt's own. */
-export const RemoteUnqueueParamsSchema = z.strictObject({ chatId: uuid, operationId: uuid });
-export const RemoteUnqueueResultSchema = z.strictObject({ removed: z.boolean() });
+/** `operationId` is the waiting prompt's own. With `hold` it stays, and nothing starts from it on while its sender changes it; false lets go. */
+export const RemoteUnqueueParamsSchema = z.strictObject({ chatId: uuid, operationId: uuid, hold: z.boolean().optional() });
+/** `held`: only with `hold`. False: it no longer waits, or it was let go. */
+export const RemoteUnqueueResultSchema = z.strictObject({ removed: z.boolean(), held: z.boolean().optional() });
 
 /** Stop pauses what waits in a chat. Anyone with Run agent there may resume it; sending does too. */
 export const RemoteResumeQueueParamsSchema = z.strictObject({ chatId: uuid });
@@ -101,11 +106,15 @@ export const RemoteChatQueueSchema = z.strictObject({
   chatId: uuid, paused: RemoteQueuePauseSchema.nullable(),
   /** In order. `cut`: the text is longer than what is shown here. */
   waiting: z.array(z.strictObject({ sender: RemoteSenderSchema, text: z.string().max(REMOTE_QUEUE_TEXT_LENGTH), cut: z.boolean() })).max(32),
+  /** One's own waiting message in full, only when asked for (`whole`). Null: it no longer waits, or is somebody else's. */
+  whole: z.strictObject({ operationId: uuid, text: RemoteTranscriptTextSchema }).nullable().optional(),
   /** What the chat's next turn runs with, only when asked for (`includeChoice`). Left out where its agent offers no choice. */
   choice: RemoteAgentChoiceSchema.optional(),
+  /** What waits starts once other agents on the host are done. Only when asked for (`includeReason`). */
+  waitsForOthers: z.literal(true).optional(),
 });
 export type RemoteChatQueue = z.infer<typeof RemoteChatQueueSchema>;
-/** The queue was paused, or goes on (`null`). Also sent, with the pause as it is, when the chat's choice changed. */
+/** The queue was paused, or goes on (`null`). Also sent, with the pause as it is, when the chat's choice changed, or what it waits for. */
 export const RemoteQueueEventSchema = z.strictObject({
   kind: z.literal('queue'), workspaceId: uuid, chatId: uuid, paused: RemoteQueuePauseSchema.nullable(),
 });
@@ -152,8 +161,16 @@ export const REMOTE_AUTHORITY_REFUSALS = {
   'git-actor-missing': 'Connect your GitHub account to Zeros so your commits here carry your name.',
   'github-app-required': 'Connect the Zeros GitHub App to use GitHub from this computer.',
   'publish-refused': 'GitHub did not allow this push with your account. Nothing was pushed.',
+  // For a workspace that goes on with a branch of GitHub's.
+  'default-branch': 'This is the repository’s default branch now, so nothing was pushed. Put your commits on a new branch first.',
+  'branch-gone': 'That branch isn’t on GitHub any more. Nothing was created.',
   'fetch-refused': 'GitHub did not let your account read this repository. Nothing was fetched.',
   'github-unavailable': 'Zeros could not check your GitHub access. Nothing was pushed or fetched. Try again.',
+  // Why a push or fetch stopped on that computer, before anything left it. An app from before them says only that it was refused.
+  'git-folder-refused': 'This repository shares its Git data with another folder, so Zeros can’t push or fetch here. Nothing was pushed or fetched. Use a full clone instead.',
+  'github-denied': 'GitHub didn’t accept the access for this repository. Nothing was pushed or fetched. Check that the Zeros GitHub App may use it, then try again.',
+  'github-unreachable': 'This computer couldn’t reach GitHub. Nothing was pushed or fetched. Check its internet connection, then try again.',
+  'git-stopped': 'Git stopped with an error on this computer. Nothing was pushed or fetched. Its log says where.',
   'device-clock-wrong': 'This took too long, or the clock on this device is wrong. Try again.',
   'github-not-set': 'The owner of this computer has not said which GitHub repository this is.',
 } as const;

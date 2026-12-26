@@ -4,8 +4,10 @@ import {
   RemoteMessageEventSchema, RemoteQueueEventSchema, RemoteSenderSchema, RemoteWorkspaceAccessSummarySchema,
 } from "@zeros/protocol/remote-authority";
 import { RemoteHistoryEventSchema } from "@zeros/protocol/remote-history";
+import { RemoteQuestionsSchema } from "@zeros/protocol/remote-questions";
+import { RemoteRewoundEventSchema, RemoteRewoundSchema } from "@zeros/protocol/remote-rewinds";
 import {
-  RemoteAgentUpdateSchema, RemoteStopReasonSchema, remoteUpdateText, type RemoteAgentUpdate, type RemoteStopReason,
+  RemoteAgentUpdateSchema, RemotePermissionOptionsSchema, RemoteStopReasonSchema, remoteUpdateText, type RemoteAgentUpdate, type RemoteStopReason,
 } from "@zeros/protocol/remote-agents";
 
 /**
@@ -45,11 +47,11 @@ const OrderSchema = z.object({ bootId: uuid, sequence: count }).strict();
 const eventBase = { workspaceId: uuid, chatId: uuid, turnId: uuid };
 const prompt = { ...eventBase, requestId: uuid, resolverEpoch: z.number().int().positive().safe(), expiresAt: time };
 const PromptSchema = z.discriminatedUnion("kind", [
-  z.object({ ...prompt, kind: z.literal("permission"), title: z.string(), publish: RemotePublishRequestSchema.optional() }).strict(),
-  z.object({ ...prompt, kind: z.literal("question"), prompt: z.string() }).strict(),
+  z.object({ ...prompt, kind: z.literal("permission"), title: z.string(), options: RemotePermissionOptionsSchema.optional(), publish: RemotePublishRequestSchema.optional() }).strict(),
+  z.object({ ...prompt, kind: z.literal("question"), prompt: z.string(), questions: RemoteQuestionsSchema.optional() }).strict(),
 ]);
 const HostEventSchema = z.discriminatedUnion("kind", [
-  RemoteMessageEventSchema, RemoteQueueEventSchema, RemoteHistoryEventSchema,
+  RemoteMessageEventSchema, RemoteQueueEventSchema, RemoteHistoryEventSchema, RemoteRewoundEventSchema,
   z.object({ ...eventBase, kind: z.literal("text"), text: z.string() }).strict(),
   ...PromptSchema.options,
   z.object({ ...eventBase, kind: z.literal("update"), update: RemoteAgentUpdateSchema }).strict(),
@@ -64,7 +66,7 @@ const SnapshotSchema = z.object({
   workspaces: z.array(SnapshotWorkspaceSchema),
   requests: z.array(PromptSchema),
   transcripts: z.array(z.object({
-    workspaceId: uuid, chatId: uuid, entries: z.array(RemoteTranscriptEntrySchema), hasOlder: z.boolean(), unrecorded: count.optional(),
+    workspaceId: uuid, chatId: uuid, entries: z.array(RemoteTranscriptEntrySchema), hasOlder: z.boolean(), unrecorded: count.optional(), rewound: RemoteRewoundSchema.optional(),
   }).strict()),
   transcriptsTruncated: z.boolean(),
   workspacesTruncated: z.boolean(),
@@ -186,6 +188,11 @@ export function applyRemoteStream(
   if (data.seq > content.nextSeq) return { content, outcome: { kind: "resync", reason: "gap" } };
   const next = { ...content, nextSeq: content.nextSeq + 1, order: data.order };
   const event = data.event;
+  if (event.kind === "rewound") {
+    const held = content.transcripts[event.chatId];
+    if (held) next.transcripts = { ...content.transcripts, [event.chatId]: { ...held, entries: held.entries.filter(({ seq }) => seq < event.from || seq > event.to) } };
+    return { content: next, outcome: { kind: "applied" } };
+  }
   if (event.kind === "message" || event.kind === "queue" || event.kind === "history") return { content: next, outcome: { kind: "applied" } };
   const turn: RemoteLiveTurn = content.live[event.turnId] ?? { workspaceId: event.workspaceId, chatId: event.chatId, text: "", refusals: [], done: null };
   if (turn.workspaceId !== event.workspaceId || turn.chatId !== event.chatId)
@@ -237,15 +244,15 @@ export function runningTurn(content: RemoteHostContent | null, chatId: string): 
   return last && last.kind !== "done" && last.kind !== "gap" ? last.turnId : null;
 }
 
-/** Of all chats in a workspace. What waits for this person comes first, as in a Local workspace. */
-export function workspaceActivity(content: RemoteHostContent, workspaceId: string): RemoteActivity {
-  const asks = Object.values(content.prompts).filter(prompt => prompt.workspaceId === workspaceId);
+/** Of all chats in a workspace, or of one of them. What waits for this person comes first, as in a Local workspace. */
+export function workspaceActivity(content: RemoteHostContent, workspaceId: string, only?: string): RemoteActivity {
+  const asks = Object.values(content.prompts).filter(prompt => prompt.workspaceId === workspaceId && (only === undefined || prompt.chatId === only));
   if (asks.some(prompt => prompt.kind === "question")) return "input";
   if (asks.length) return "approval";
   const chats = new Set<string>();
   for (const { workspaceId: of, chatId } of Object.values(content.live)) if (of === workspaceId) chats.add(chatId);
   for (const [chatId, { workspaceId: of }] of Object.entries(content.transcripts)) if (of === workspaceId) chats.add(chatId);
-  return [...chats].some(chatId => runningTurn(content, chatId) !== null) ? "working" : null;
+  return [...chats].some(chatId => (only === undefined || chatId === only) && runningTurn(content, chatId) !== null) ? "working" : null;
 }
 
 export function hostBusy(content: RemoteHostContent): boolean {

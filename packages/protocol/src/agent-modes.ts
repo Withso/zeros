@@ -4,8 +4,9 @@ import type { CloudAgentProviderId } from "./agent-providers";
 export type CloudPermissionMode = "plan" | "bypass";
 export type CloudInteractionAgent = CloudAgentProviderId;
 
-export function claudeRequiresExplicitApproval(options: { matchedAskRule?: unknown; defaultToNo?: boolean; suppressAlwaysAllowRule?: boolean; autoModeUnchecked?: unknown }): boolean {
-  return options.matchedAskRule != null || options.defaultToNo === true || options.suppressAlwaysAllowRule === true ||
+export function claudeRequiresExplicitApproval(options: { matchedAskRule?: unknown; decisionReasonType?: unknown; defaultToNo?: boolean; suppressAlwaysAllowRule?: boolean; autoModeUnchecked?: unknown }): boolean {
+  // Claude names an ask rule by `matchedAskRule` only where the request has another reason of its own.
+  return options.matchedAskRule != null || options.decisionReasonType === "rule" || options.defaultToNo === true || options.suppressAlwaysAllowRule === true ||
     options.autoModeUnchecked === true;
 }
 
@@ -123,17 +124,19 @@ export function codexLocalSessionsAllowed(requirements: CodexPolicyRequirements 
 const CODEX_REVIEWERS = ["user", "auto_review", "guardian_subagent"] as const;
 export type CodexApprovalsReviewer = (typeof CODEX_REVIEWERS)[number];
 
-/** Every Zeros mode answers approvals through the person's own prompt unless
- * managed policy decides otherwise. A reviewer is always sent on thread and
- * turn: unset, Codex defaults eligible sessions to automatic review, and an
- * omitted field would keep a reviewer already stored on a resumed thread. */
+/** Who answers what Codex asks: its own checker in Approve for me, the person
+ * in every other mode, unless managed policy decides otherwise. A reviewer is
+ * always sent on thread and turn: unset, Codex defaults eligible sessions to
+ * automatic review, and an omitted field would keep a reviewer already stored
+ * on a resumed thread. */
 export function codexApprovalsReviewer(
   requirements: CodexPolicyRequirements | null | undefined,
   model?: string | null,
+  modeId?: CodexPermissionModeId,
 ): { approvalsReviewer: CodexApprovalsReviewer } | Record<string, never> {
   const required = requirements?.autoReviewRequiredOnModels;
   const preferred: CodexApprovalsReviewer =
-    typeof model === "string" && Array.isArray(required) && required.includes(model) ? "auto_review" : "user";
+    modeId === "auto-edit" || (typeof model === "string" && Array.isArray(required) && required.includes(model)) ? "auto_review" : "user";
   const allowed = requirements?.allowedApprovalsReviewers;
   if (!Array.isArray(allowed)) return { approvalsReviewer: preferred };
   const reviewer = allowed.includes(preferred) ? preferred : CODEX_REVIEWERS.find((value) => allowed.includes(value));

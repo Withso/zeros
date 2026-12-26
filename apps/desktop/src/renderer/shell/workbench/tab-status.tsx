@@ -36,7 +36,7 @@ import type { WorkbenchTab, WorkbenchTabType } from "./tab-model";
 import { ActivityScope } from "../../shared/ui/loading/activity-scope";
 import { ZerosSpinner } from "../../shared/ui/loading/zeros-spinner";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
-import { useRemoteComputerOffline } from "../../features/remote-hosts/remote-computer-expired";
+import { useRemoteComputerOffline, useRemoteOfflineLine } from "../../features/remote-hosts/remote-computer-expired";
 import { CHANGES_OFFLINE, FILE_OFFLINE, FILES_OFFLINE, PANEL_OFFLINE } from "../../features/remote-hosts/remote-chat-words";
 import {
   BrowserFrameStatusCard,
@@ -208,7 +208,7 @@ export function WorkbenchTabFrame({
     visible,
   } = useWorkbenchAvailability(folder, active);
   const usesRuntime = workbenchTabUsesWorkspaceRuntime(tab);
-  const offline = useRemoteComputerOffline(usesRuntime ? folder : null);
+  const offline = useRemoteComputerOffline(usesRuntime ? folder : null), offlineLine = useRemoteOfflineLine(usesRuntime ? folder : null);
   const availabilityStatus = usesRuntime ? workspaceStatus : null;
   useLayoutEffect(() => {
     if (visible && !cloud) return registerWorkbenchFrameVisibility(folder);
@@ -323,7 +323,7 @@ export function WorkbenchTabFrame({
               <WorkbenchEmptyStateContent
                 type={tab.type}
                 message={offline
-                  ? tab.type === "files" ? tab.filePath ? FILE_OFFLINE : FILES_OFFLINE : tab.type === "changes" ? CHANGES_OFFLINE : PANEL_OFFLINE
+                  ? offlineLine(tab.type === "files" ? tab.filePath ? FILE_OFFLINE : FILES_OFFLINE : tab.type === "changes" ? CHANGES_OFFLINE : PANEL_OFFLINE)
                   : cloud && !status
                   ? describeCloudNotReady(tab.type, !!tab.filePath)
                   : describeWorkbenchEmptyState(

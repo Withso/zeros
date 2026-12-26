@@ -26,11 +26,9 @@ describe("permission-mode UI routing", () => {
     expect(planCase).not.toContain("session.setMode");
   });
 
-  it("records every user-driven enter, exit, and direct native-mode pick", () => {
+  it("records every user-driven exit and direct native-mode pick, and leaves Plan with its chat", () => {
     const source = agentChatSource();
-    expect(source).toContain(
-      "rememberPermissionMode(chatAgentId, planAgentModeId);",
-    );
+    expect(source).not.toContain("rememberPermissionMode(chatAgentId, planAgentModeId)");
     expect(source).toContain("rememberPermissionMode(chatAgentId, backId);");
     expect(source).toContain("rememberPermissionMode(chatAgentId, modeId);");
   });

@@ -5,6 +5,7 @@ import { designDirectoryNameFor } from "./directory-registry";
 import { designPagesMigrationGeneration } from "./pages-migration";
 
 import type { DesignLintViolation } from "./document";
+import type { DesignDirectoryRename } from "./workspace-history";
 
 /** Every frame of a full page keeps its audit; the warning total holds
  * retained memory to the earlier bound of 256 full audits. */
@@ -102,6 +103,16 @@ export function getDesignRuntimeAudit(
   audits.delete(key);
   audits.set(key, audit);
   return audit.warnings;
+}
+
+/** What was measured in a folder's frames still holds under its new name. */
+export function renameDesignRuntimeAudits(workspacePath: string, rename: DesignDirectoryRename): void {
+  const prefix = `${path.resolve(workspacePath)}\u0000`;
+  const migrationGeneration = designPagesMigrationGeneration(workspacePath, rename.to);
+  for (const [key, audit] of audits) {
+    if (key.startsWith(prefix) && audit.directory === rename.from && audit.migrationGeneration === rename.generation)
+      audits.set(key, { ...audit, directory: rename.to, migrationGeneration });
+  }
 }
 
 export function forgetDesignRuntimeAudits(workspacePath: string): void {

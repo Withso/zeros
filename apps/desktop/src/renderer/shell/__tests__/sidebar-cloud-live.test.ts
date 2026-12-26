@@ -23,7 +23,9 @@ describe("a cloud row's turn on another Mac", () => {
     expect(cloudLiveTurnOf(`cloud://${ORG.toUpperCase()}/${W.toUpperCase()}`)).toBe("working");
     expect(cloudLiveTurnOf(`cloud://${ORG}/${W}/src`)).toBeNull();
     expect(cloudLiveTurnOf(`/Users/me/${W}`)).toBeNull();
-    announce!({ [W]: { a: { state: "waiting", revision: 3 } } });
+    announce!({ [W]: { a: { state: "waiting", revision: 3 }, "b c": { state: "working", revision: 1 } } });
     expect(cloudLiveTurnOf(`cloud://${ORG}/${W}`)).toBe("waiting");
+    // Of one chat, by the id that this app has for it.
+    expect(["a", "b%20c", "c"].map(chat => cloudLiveTurnOf(`cloud:${ORG}:${W}:${chat}`))).toEqual(["waiting", "working", null]);
   });
 });

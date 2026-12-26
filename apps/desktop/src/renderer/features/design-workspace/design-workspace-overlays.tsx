@@ -11,7 +11,7 @@ import {
 
 // --- IMPORTS ---
 
-import { Component as ComponentGlyph, Diamond } from "lucide-react";
+import { Component as ComponentGlyph, Diamond } from "./design-icons";
 import React, { useLayoutEffect, useRef } from "react";
 
 import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";

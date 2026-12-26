@@ -12,10 +12,13 @@ export function localWindowsPath(file: string): boolean {
     !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part));
 }
 
+// None of PowerShell's own commands before their module is named: to find one it can search all modules, which took 20 seconds
+// for each check on a new Windows installation. A path has no line break in it (localWindowsPath).
 const base = String.raw`
 $ErrorActionPreference = 'Stop'
-$inputPaths = [Console]::In.ReadToEnd() | ConvertFrom-Json
-$root = $inputPaths.root
+$lines = [Console]::In.ReadToEnd().Split([char]10)
+$root = $lines[0]
+$paths = @(for ($i = 1; $i -lt $lines.Length; $i++) { $lines[$i] })
 $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($root))
 if ($drive.DriveType -ne 'Fixed' -or $drive.DriveFormat -ne 'NTFS') { throw 'unsupported drive' }
 $me = [Security.Principal.WindowsIdentity]::GetCurrent().User
@@ -31,14 +34,14 @@ $acl = [Security.AccessControl.DirectorySecurity]::new()
 $acl.SetOwner($me)
 $acl.SetAccessRuleProtection($true, $false)
 $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($me, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow'))
-$temp = $inputPaths.paths[0]
+$temp = $paths[0]
 $null = [IO.Directory]::CreateDirectory($temp, $acl)
 try { [IO.Directory]::Move($temp, $root) }
 catch { [IO.Directory]::Delete($temp, $false); throw }
 `;
 
 const inspect = String.raw`
-foreach ($item in (@($root) + $inputPaths.paths)) {
+foreach ($item in (@($root) + $paths)) {
   $attributes = [IO.File]::GetAttributes($item)
   if ($attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'indirect entry' }
   $directory = $attributes -band [IO.FileAttributes]::Directory
@@ -63,11 +66,12 @@ foreach ($item in (@($root) + $inputPaths.paths)) {
 // Node cannot fsync a directory on Windows. Move only within the checked
 // private directory, with MOVEFILE_WRITE_THROUGH and without replacing a file.
 const publish = String.raw`
+Import-Module Microsoft.PowerShell.Utility
 Add-Type -Namespace Zeros -Name Publish -MemberDefinition '
   [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
   public static extern bool MoveFileEx(string from, string to, int flags);
 '
-if (![Zeros.Publish]::MoveFileEx($inputPaths.paths[0], $inputPaths.paths[1], 8)) { throw 'failed to publish' }
+if (![Zeros.Publish]::MoveFileEx($paths[0], $paths[1], 8)) { throw 'failed to publish' }
 `;
 
 type Action = typeof inspect | typeof create | typeof publish;
@@ -86,9 +90,9 @@ function command(action: Action, root: string, paths: string[]) {
       "[Console]::InputEncoding = [Text.Encoding]::UTF8\n" + base + action + "\n[Console]::Write('OK')"],
     options: {
       env: { SystemRoot: system, WINDIR: system, PATH: bin, PSModulePath: path.join(shell, "Modules"), TEMP: temp, TMP: temp },
-      cwd: bin, windowsHide: true, timeout: 15_000, maxBuffer: 4096, encoding: "utf8" as const,
+      cwd: bin, windowsHide: true, timeout: 60_000, maxBuffer: 4096, encoding: "utf8" as const,
     },
-    input: JSON.stringify({ root, paths }),
+    input: [root, ...paths].join("\n"),
   };
 }
 

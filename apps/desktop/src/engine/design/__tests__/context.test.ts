@@ -34,6 +34,18 @@ describe("Design frame context ownership", () => {
     expect(await readFile(source, "utf8")).toBe(before);
   });
 
+  it("needs no other frame's file, and reports its own as missing", async () => {
+    const directory = path.join(root, designDirectoryNameFor(root));
+    const other = (await createDesignFrame(root, { title: "Other screen" })).file;
+    const reference = await createDesignContextReference(root, "workspace", frame);
+    await rm(path.join(directory, other));
+    expect(await createDesignContextReference(root, "workspace", frame)).toEqual(reference);
+    expect(await inspectDesignContext(root, reference)).toMatchObject({ status: "ready", reference });
+    await rm(path.join(directory, frame));
+    await expect(createDesignContextReference(root, "workspace", frame)).rejects.toThrow(/no longer exists/);
+    expect(await inspectDesignContext(root, reference)).toEqual({ status: "missing", reference });
+  });
+
   it("rejects a directory switch before reference creation instead of retargeting the same filename", async () => {
     await expect(createDesignContextReference(root, "workspace", frame, undefined, "design_replaced"))
       .rejects.toThrow(/directory.*changed/i);

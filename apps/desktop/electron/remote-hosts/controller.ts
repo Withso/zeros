@@ -3,19 +3,26 @@ import {
   type RemoteHistoryParams, type RemoteChatHistory,
 } from "@zeros/protocol/remote-history";
 import { REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_READS, type RemoteScriptLog } from "@zeros/protocol/remote-scripts";
+import type { AgentHandover } from "@zeros/protocol/agent-handover";
+import { agentHandoverAnswerMessage, type AgentHandoverAnswer } from "@zeros/protocol/agent-handover-server";
+import { HandoverAnswerSchema } from "../../shared/agent-handover";
+import { handoutComputer } from "../../shared/agent-handout";
 import { githubDeclined } from "../../shared/remote-github-confirmation";
 import type { GithubDialog } from "./github-dialog";
 import { GithubAgreements, type GithubConfirmation } from "./github-agreements";
-import { remoteGithubSigned, RemoteGithubProjectSchema, remotePullRequestText, RemotePublishRequestSchema, type RemoteGithubIntent, type RemotePublishConsent, type RemotePublishRequest } from "@zeros/protocol/remote-github";
+import { HOST_GITHUB_CHANGES, HOST_GITHUB_READS, type HostGithubRepository } from "@zeros/protocol/remote-host-github";
+import { remoteGithubSigned, RemoteGithubProjectSchema, remotePullRequestText, RemotePublishRequestSchema, type RemoteGithubIntent, type RemoteGithubStanding, type RemotePublishConsent, type RemotePublishRequest } from "@zeros/protocol/remote-github";
 import {
   REMOTE_AUTHORITY_REFUSALS, type RemoteAccessFrame, RemoteAccessFrameSchema, RemoteChatQueueSchema, RemoteMessageEventSchema, RemotePromptStatusSchema, RemotePromptResultSchema, RemoteQueueEventSchema,
   RemoteResumeQueueResultSchema, RemoteSenderSchema, RemoteSteerResultSchema, RemoteUnqueueResultSchema, RemoteWorkspaceAccessSchema, type RemoteWorkspaceAccess,
   RemoteWorkspaceAccessSummarySchema,
 } from "@zeros/protocol/remote-authority";
+import { remoteArchivedList, RemoteWorkspaceArchiveResultSchema, RemoteWorkspaceRestoreResultSchema } from "@zeros/protocol/remote-archive";
 import { remoteMachineDeviceProof } from "@zeros/protocol/remote-machines";
 import { promptQueueKey, type StoredHistoryCache, type StoredWorkspaceNames, type StoredPromptQueue } from "./workspace-storage";
 import { workspaceScopeKey, type DevicePrompt, type WorkspaceScope } from "@zeros/protocol/workspace-client";
 import { terminalResults, terminalView } from "../../shared/remote-terminal-contract";
+import { answersAttachment, ATTACHMENT_CHANGES, ATTACHMENT_READS } from "../../shared/remote-attachment-contract";
 import { answersRefList, answersStashPage, type StashPage, base64Bytes, checkoutSwitches, checkoutReadResults, checkoutWriteResults, DEFAULT_BINARY_READ_BYTES, unsignedFetch } from "../../shared/remote-checkout-contract";
 import { createHash, randomUUID } from "node:crypto";
 import type { Duplex } from "node:stream";
@@ -57,7 +64,6 @@ import {
   answersRemoteHistory, remoteHistoryResults, type RemoteHistoryResult,
   REMOTE_RELAY_RECOVERY_PASS_READ,
   REMOTE_SESSION_CAPABILITIES_READ,
-  REMOTE_SESSION_CAPABILITIES_WAIT_MS,
   RemoteAgentSignInCancelResultSchema, RemoteAgentSetModeResultSchema, RemoteAgentSetModelResultSchema,
   RemoteAgentSignInLinkResultSchema,
   RemoteAgentSignInStateSchema,
@@ -65,21 +71,31 @@ import {
   RemoteMessageSearchResultSchema, answersRemoteSearch, type RemoteMessageSearchResult,
   RemoteAgentUpdateSchema,
   RemoteSessionCapabilitiesResultSchema,
+  REMOTE_SESSION_CAPABILITIES_AT_ONCE,
   RemoteStopReasonSchema,
+  RemoteOptionAnswerSchema, RemotePermissionOptionsSchema,
   type RemoteSessionCapability,
 } from "@zeros/protocol/remote-agents";
 import { HOST_AGENT_CHANGES, HOST_AGENT_READS } from "@zeros/protocol/remote-host-agents";
+import { HANDED_WORK_READS, HANDOUT_READS } from "../../shared/agent-handout";
+import { HOST_APPROVAL_CHANGES, HOST_APPROVAL_READS } from "@zeros/protocol/remote-host-approvals";
+import { HOST_AUTOMATION_CHANGES, HOST_AUTOMATION_READS } from "@zeros/protocol/remote-host-automation";
 import { HOST_SPACES_READS } from "@zeros/protocol/remote-host-spaces";
-import { HOST_UPDATE_CHANGES, HOST_UPDATE_READS } from "@zeros/protocol/remote-host-update";
+import { HOST_UPDATE_CHANGES, HOST_UPDATE_READS, type HostUpdate } from "@zeros/protocol/remote-host-update";
 import { OperationCatalogSchema, REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import { newRemoteNonce, nodeRemoteCrypto as crypto } from "../../src/engine/host/device-keys";
 import { RepositoryCancelPrepareResultSchema, RepositoryPrepareResultSchema } from "@zeros/protocol/remote-repositories";
+import { RemoteChatAgentSchema } from "@zeros/protocol/remote-chat-agent";
+import { RemoteRewindResultSchema, RemoteRewoundEventSchema, RemoteRewoundSchema, RemoteUndoRewindResultSchema } from "@zeros/protocol/remote-rewinds";
+import { answersRemoteQuestions, RemoteQuestionAnswersSchema, RemoteQuestionsSchema } from "@zeros/protocol/remote-questions";
 import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS, HOST_WIDE_READS, REMOTE_PROMPT_LIMITS, sessionResponses } from "../../src/engine/host/operation-params";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "../../src/engine/transport/remote-frames";
 import { remoteHostStateOf, type RemoteHostContext, type RemoteHostEvidence, type RemoteHostStateReading } from "./connection-state";
 import { deviceKeyFingerprint } from "../../src/engine/host/device-key-fingerprint";
+import { logHungUp, type HungUp } from "./connection-log";
 import { ControllerIdentityError, type ControllerProfile, type PairingKeys } from "./controller-identity";
-import { selectedSsh, PairedHostStoreError, type PairedHost, type PairedHostStore, type PendingPairing } from "./paired-hosts";
+import { LOCAL_LABEL, selectedSsh, PairedHostStoreError, type PairedHost, type PairedHostStore, type PendingPairing } from "./paired-hosts";
+import { isPushed } from "./pushed-frames";
 import { ListedPairings, OverdueList, PairingList, ReconnectList } from "./reconnect-list";
 import {
   forgetSshHostPin, recordSshHostPin,
@@ -205,6 +221,11 @@ export interface PairInput {
   confirmCode(view: PairCodeView): Promise<boolean>;
   /** "Waiting for approval on <host>": the owner types the code on the host and chooses what to allow. */
   onWaiting?(view: PairCodeView): void;
+  /**
+   * After the host's approval, for a host that Zeros named and not the owner: whether that host says "Connected.". Another one
+   * could have taken the code. Until `until`. False, or left out: nothing of it is kept.
+   */
+  confirmConnected?(until: number): Promise<boolean>;
   /** Cancels the pairing at any step; the host is told whenever it can be. */
   signal?: AbortSignal;
   /**
@@ -275,6 +296,8 @@ export interface ConnectOptions {
   onGrant?: () => void;
   /** What the host says of this person's access: at the start, then whenever something in it changes. */
   onAccess?: (access: RemoteAccessFrame) => void;
+  /** What agents there ask of an app that carries work for them, only after this one read `handout.open`. */
+  onHandout?: (frame: unknown) => void;
   /** A request no longer waits: answered here, on another device or on that computer, or its turn is over. */
   onAnswered?: (requestId: string) => void;
 }
@@ -318,6 +341,8 @@ const PROOF_MS = 5_000;
 const SILENCE_MS = 45_000;
 // Access checks, scoped-token propagation and Git can consume separate waits on the host.
 const GIT_TRANSFER_TIMEOUT_MS = 100_000;
+/** Agents stop, a script may run, Git saves and brings back whole folders. A host that takes longer is asked how it went. */
+const LONG_OPERATIONS: ReadonlySet<string> = new Set(["git.push", "git.fetch", "workspace.archive", "workspace.restore"]);
 /** Frames nobody waits for (such as a result after its request timed out) are dropped past this many. */
 const UNCLAIMED_FRAME_LIMIT = 256;
 /** Events held while a session catches up; a host that sends more is not following the protocol. */
@@ -406,7 +431,8 @@ const AgentSessionEntrySchema = z.discriminatedUnion("kind", [
 const windowOf = (entries: z.ZodType<z.infer<typeof AgentSessionEntrySchema>>) =>
   ({ chatId: uuid, entries: z.array(entries), hasOlder: z.boolean(), unrecorded: count.optional() });
 const transcriptWindow = windowOf(TranscriptEntrySchema);
-const agentSessionWindow = windowOf(AgentSessionEntrySchema);
+/** `rewound`: only to a session that announced `chat-rewinds`. */
+const agentSessionWindow = { ...windowOf(AgentSessionEntrySchema), rewound: RemoteRewoundSchema.optional() };
 const BoundWindowSchema = z.strictObject({
   ...agentSessionWindow,
   binding: z.strictObject({ workspaceId: uuid, repositoryId: workspaceRow.repository.shape.repositoryId, generation: z.int().positive() }),
@@ -415,9 +441,13 @@ const eventBase = { workspaceId: uuid, chatId: uuid, turnId: uuid };
 const prompt = { ...eventBase, requestId: uuid, resolverEpoch: z.number().int().positive().safe(), expiresAt: time };
 const PromptSchema = z.discriminatedUnion("kind", [
   z.object({ ...prompt, kind: z.literal("permission"), title: z.string().max(REMOTE_PROMPT_LIMITS.title),
+    /** Only to a session that announced `permission-options`, for a person who may take more than once. */
+    options: RemotePermissionOptionsSchema.optional(),
     /** Only to a session that announced `publish-requests`. */
     publish: RemotePublishRequestSchema.optional() }).strict(),
-  z.object({ ...prompt, kind: z.literal("question"), prompt: z.string().max(REMOTE_PROMPT_LIMITS.prompt) }).strict(),
+  z.object({ ...prompt, kind: z.literal("question"), prompt: z.string().max(REMOTE_PROMPT_LIMITS.prompt),
+    /** Only to a session that announced `questions`. */
+    questions: RemoteQuestionsSchema.optional() }).strict(),
 ]);
 type RemotePrompt = z.infer<typeof PromptSchema>;
 export type RemoteHostPrompt = RemotePrompt;
@@ -432,7 +462,7 @@ export const RemoteHostEventSchema = z.discriminatedUnion("kind", [
 ]);
 /** What a session that negotiated agent sessions may see: a provider's activity and every stop reason too. */
 export const RemoteAgentSessionEventSchema = z.discriminatedUnion("kind", [
-  textEvent, RemoteMessageEventSchema, RemoteQueueEventSchema, RemoteHistoryEventSchema,
+  textEvent, RemoteMessageEventSchema, RemoteQueueEventSchema, RemoteHistoryEventSchema, RemoteRewoundEventSchema,
   ...PromptSchema.options,
   z.object({ ...eventBase, kind: z.literal("done"), stopReason: RemoteStopReasonSchema }).strict(),
   refusedEvent,
@@ -456,7 +486,7 @@ const ResumeResultSchema = z.object({
   cursor: RemoteEventCursorSchema,
   replayed: count,
 }).strict();
-const snapshotOf = (window: typeof agentSessionWindow) => z.object({
+const snapshotOf = (window: typeof transcriptWindow | typeof agentSessionWindow) => z.object({
   bootId: uuid,
   cursor: RemoteEventCursorSchema,
   workspaces: z.array(SnapshotWorkspaceSchema),
@@ -481,10 +511,21 @@ const OPERATION_RESULTS = {
   "workspace.create": z.object({ workspaceId: uuid }).strict(),
   "workspace.createFromBranch": z.strictObject({ workspaceId: uuid }),
   "chats.createChild": z.strictObject({ chatId: uuid, parentChatId: uuid, rootChatId: uuid }),
+  "chats.attach": ATTACHMENT_CHANGES["chats.attach"].result,
+  "chats.detach": ATTACHMENT_CHANGES["chats.detach"].result,
   "chats.upsert": z.object({ chat: ChatRowSchema }).strict(),
+  "workspace.rename": z.strictObject({ workspaceId: uuid, title: z.string() }),
+  "workspace.setStatus": z.strictObject({ workspaceId: uuid, status: z.string() }),
+  "workspace.archive": RemoteWorkspaceArchiveResultSchema,
+  "workspace.restore": RemoteWorkspaceRestoreResultSchema,
+  "chats.rename": z.strictObject({ chatId: uuid, title: z.string() }),
+  "chats.rewind": RemoteRewindResultSchema,
+  "chats.undoRewind": RemoteUndoRewindResultSchema,
   AGENT_COMPACT: sessionResponses.AGENT_COMPACT,
   AGENT_STOP_BACKGROUND_TASK: sessionResponses.AGENT_STOP_BACKGROUND_TASK,
   AGENT_PROMPT: z.union([z.object({ turnId: uuid }).strict(), RemotePromptResultSchema]),
+  "agent.handover": HandoverAnswerSchema,
+  "agent.handoverApart": HandoverAnswerSchema,
   AGENT_UNQUEUE: RemoteUnqueueResultSchema,
   AGENT_RESUME_QUEUE: RemoteResumeQueueResultSchema,
   AGENT_STEER: RemoteSteerResultSchema,
@@ -507,8 +548,13 @@ const OPERATION_RESULTS = {
   "hostAgents.cancel": HOST_AGENT_CHANGES["hostAgents.cancel"].result,
   "hostUpdate.start": HOST_UPDATE_CHANGES["hostUpdate.start"].result,
   "hostUpdate.cancel": HOST_UPDATE_CHANGES["hostUpdate.cancel"].result,
+  "hostApprovals.remove": HOST_APPROVAL_CHANGES["hostApprovals.remove"].result,
+  "hostAutomation.set": HOST_AUTOMATION_CHANGES["hostAutomation.set"].result,
+  "hostGithub.allow": HOST_GITHUB_CHANGES["hostGithub.allow"].result,
+  "hostGithub.end": HOST_GITHUB_CHANGES["hostGithub.end"].result,
 } as const;
 type RemoteOperationName = keyof typeof OPERATION_RESULTS;
+const MAKES_WORKSPACE: ReadonlySet<string> = new Set(["workspace.create", "workspace.createFromBranch", "agent.handoverApart"]);
 const isOperationName = (name: string): name is RemoteOperationName => Object.hasOwn(OPERATION_RESULTS, name);
 
 /** The results of the reads this controller sends. */
@@ -524,10 +570,16 @@ const READ_RESULTS = {
   ...checkoutReadResults,
   PTY_LIST: terminalView,
   AGENT_BACKGROUND_TASK_OUTPUT: sessionResponses.AGENT_BACKGROUND_TASK_OUTPUT,
-  "workspace.list": z.object({ workspaces: z.array(WorkspaceRowSchema) }).strict(),
+  "workspace.list": z.strictObject({
+    workspaces: z.array(WorkspaceRowSchema.extend({ mayArchive: z.boolean().optional() })),
+    ...remoteArchivedList,
+  }),
   "workspace.get": WorkspaceRowSchema,
   "workspace.access": RemoteWorkspaceAccessSchema,
   "chats.queue": RemoteChatQueueSchema,
+  "chats.agent": RemoteChatAgentSchema,
+  "chats.attachments": ATTACHMENT_READS["chats.attachments"].result,
+  "chats.attachment": ATTACHMENT_READS["chats.attachment"].result,
   "chats.list": z.object({ chats: z.array(ChatRowSchema) }).strict(),
   "git.diff": z.object({
     // Null for a binary file, whose line counts Git does not know.
@@ -541,6 +593,15 @@ const READ_RESULTS = {
   "agents.signIn": RemoteAgentSignInStateSchema,
   "hostUpdate.show": HOST_UPDATE_READS["hostUpdate.show"].result,
   "hostSpaces.show": HOST_SPACES_READS["hostSpaces.show"].result,
+  "hostApprovals.list": HOST_APPROVAL_READS["hostApprovals.list"].result,
+  "hostAutomation.show": HOST_AUTOMATION_READS["hostAutomation.show"].result,
+  "hostGithub.projects": HOST_GITHUB_READS["hostGithub.projects"].result,
+  "hostGithub.show": HOST_GITHUB_READS["hostGithub.show"].result,
+  "handout.open": HANDOUT_READS["handout.open"].result,
+  "handout.press": HANDOUT_READS["handout.press"].result,
+  "handout.answer": HANDOUT_READS["handout.answer"].result,
+  "agent.handoverState": HANDED_WORK_READS["agent.handoverState"].result,
+  "agent.handoverStop": HANDED_WORK_READS["agent.handoverStop"].result,
   "hostAgents.list": HOST_AGENT_READS["hostAgents.list"].result,
   "hostAgents.signInState": HOST_AGENT_READS["hostAgents.signInState"].result,
   "hostAgents.terminal": HOST_AGENT_READS["hostAgents.terminal"].result,
@@ -571,7 +632,9 @@ export const RemoteAnswerSchema = z.object({
 }).strict();
 export const RemoteAnswerResponseSchema = z.union([
   z.object({ decision: z.enum(["allow", "deny"]) }).strict(),
+  RemoteOptionAnswerSchema,
   z.object({ text: z.string().max(4096) }).strict(),
+  z.object({ answers: RemoteQuestionAnswersSchema }).strict(),
 ]);
 
 /** A status answer for one operation; `unconfirmed` must name the operation asked about. */
@@ -613,7 +676,7 @@ class FrameLink {
   heardAt = performance.now();
   readonly done: Promise<void>;
 
-  constructor(readonly connection: CarrierConnection | AdmittedChannel) {
+  constructor(readonly connection: CarrierConnection | AdmittedChannel, private readonly hostId: string) {
     this.done = new Promise(resolve => (this.finish = resolve));
     const end = () => this.end();
     const receive = (chunk: Buffer) => {
@@ -623,13 +686,13 @@ class FrameLink {
       try {
         decoded = this.decoder.push(chunk);
       } catch {
-        this.close();
+        this.hangUp("bad-frame");
         return;
       }
       for (const frame of decoded) {
         if (this.closed) return;
         if (!isFrame(frame)) {
-          this.close();
+          this.hangUp("bad-frame");
           return;
         }
         if (this.claimer?.(frame)) continue;
@@ -645,6 +708,11 @@ class FrameLink {
       connection.stream.on("close", end);
     } else connection.listen(receive);
     void connection.ended.then(end);
+  }
+
+  private hangUp(reason: HungUp): void {
+    if (!this.closed) logHungUp(this.hostId, reason);
+    this.close();
   }
 
   /**
@@ -666,7 +734,7 @@ class FrameLink {
     if ("stream" in this.connection) this.connection.stream.write(encoded);
     else {
       try { this.connection.send(encoded); }
-      catch { this.close(); return false; }
+      catch { this.hangUp("not-sent"); return false; }
     }
     return true;
   }
@@ -784,6 +852,8 @@ export class RemoteHostController {
    * what was learned before it was asked.
    */
   private readonly workspaceRepositories = new Map<string, Map<string, { repositoryId: string; at: number }>>();
+  /** Archived ones are no workspaces of the host's list. Only archiving and restoring reach them. */
+  private readonly archivedRepositories = new Map<string, Map<string, string>>();
   /** Per host, the names its repositories were last read under: labels only, never a path. */
   private readonly repositoryNames = new Map<string, Map<string, string>>();
   private readonly lastWorkspaceList = new Map<string, number>();
@@ -805,6 +875,7 @@ export class RemoteHostController {
   readonly listed: ListedPairings;
   /** Those an administrator ended, and of them those whose person was added there again. */
   readonly noAccess: PairingList;
+  readonly takenOff: PairingList;
   readonly addedAgain: PairingList;
 
   constructor(private readonly deps: RemoteControllerDeps) {
@@ -813,6 +884,7 @@ export class RemoteHostController {
     this.overdue = new OverdueList(deps.profile.root);
     this.listed = new ListedPairings(deps.profile.root);
     this.noAccess = new PairingList(deps.profile.root, "no-access.json");
+    this.takenOff = new PairingList(deps.profile.root, "taken-off.json");
     this.addedAgain = new PairingList(deps.profile.root, "added-again.json");
     this.now = deps.now ?? Date.now;
     this.timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -1054,7 +1126,7 @@ export class RemoteHostController {
         ? this.deps.open({ ...input.ssh, pinDirectory: pins, hostKeyAlias: alias, expectedPin: input.sshPin })
         : this.openLocal(input.profileId);
       if (!opened.ok) return { ok: false, reason: "carrier", reading: remoteHostStateOf(opened.evidence, { paired: false }) };
-      const link = new FrameLink(opened.connection);
+      const link = new FrameLink(opened.connection, "new");
       run.link = link;
       // Stopped while the carrier started: nothing goes out on it.
       if (input.signal?.aborted) link.close();
@@ -1206,7 +1278,7 @@ export class RemoteHostController {
       pairingAlias: alias, startedAt: this.now(), expiresAt: offer.expiresAt,
       ...("ssh" in input
         ? { label: input.ssh.host, carrier: "ssh" as const, carriers: { ssh: { ...input.ssh, sshPin: { ...input.sshPin } } } }
-        : { label: "This Mac", carrier: "local" as const, carriers: { local: true as const } }),
+        : { label: LOCAL_LABEL, carrier: "local" as const, carriers: { local: true as const } }),
     };
     const pairingGeneration = this.pairingGenerationOf(alias);
     const fenced = () => pairingGeneration !== this.pairingGenerationOf(alias);
@@ -1316,7 +1388,7 @@ export class RemoteHostController {
       return { ok: false, reason: "not-available", pending: alias };
     const opened = this.openDirect(pending);
     if (!opened.ok) return { ok: false, reason: "carrier", reading: remoteHostStateOf(opened.evidence, { paired: false }), pending: alias };
-    const link = new FrameLink(opened.connection);
+    const link = new FrameLink(opened.connection, pending.hostId);
     this.recoveries.set(alias, link);
     try {
       const pinned = { hostId: pending.hostId, profileId: pending.profileId, hostKey: pending.hostKey };
@@ -1410,6 +1482,14 @@ export class RemoteHostController {
     this.forgetRecord(hostId);
   }
 
+  /** The name that Zeros lists a computer under. Nobody names one in the app itself. True: it changed. */
+  nameListed(alias: string, name: string): boolean {
+    const host = this.deps.store.list().find(entry => entry.pairingAlias === alias);
+    if (!host || !name || host.label === name) return false;
+    this.deps.store.rename(host.hostId, name);
+    return true;
+  }
+
   private forgetRecord(hostId: string): void {
     this.deps.relay?.invitations.stop({ hostId });
     this.disconnect(hostId);
@@ -1429,6 +1509,7 @@ export class RemoteHostController {
     this.cursors.delete(hostId);
     this.readings.delete(hostId);
     this.workspaceRepositories.delete(hostId);
+    this.archivedRepositories.delete(hostId);
     this.lastWorkspaceList.delete(hostId);
     this.repositoryNames.delete(hostId);
     for (const [operationId, send] of this.uncertain) if (send.hostId === hostId) this.settleSend(operationId);
@@ -1586,14 +1667,14 @@ export class RemoteHostController {
           return { ok: false, reading: current() ? REVALIDATING : FORGOTTEN };
         }
         ready = result;
-        link = new FrameLink(result.channel);
+        link = new FrameLink(result.channel, hostId);
       } finally {
         if (this.dialing.get(hostId) === run) this.dialing.delete(hostId);
       }
     } else {
       const opened = this.openDirect(host);
       if (!opened.ok) return this.settle(hostId, remoteHostStateOf(opened.evidence, { paired: true }), generation);
-      link = new FrameLink(opened.connection);
+      link = new FrameLink(opened.connection, hostId);
     }
     this.attempts.set(hostId, link);
     // Every way out but a published session closes this run, whatever threw.
@@ -1629,6 +1710,7 @@ export class RemoteHostController {
         ...(options.pendingRevalidation ? { pendingRevalidation: options.pendingRevalidation } : {}),
         ...(options.onGrant ? { onGrant: options.onGrant } : {}),
         ...(options.onAccess ? { onAccess: options.onAccess } : {}),
+        ...(options.onHandout ? { onHandout: options.onHandout } : {}),
         ...(options.onAnswered ? { onAnswered: options.onAnswered } : {}),
         onCursor: cursor => {
           if (current()) this.cursors.set(hostId, cursor);
@@ -1694,11 +1776,24 @@ export class RemoteHostController {
 
   /** Proves this pairing's key to Zeros, for one account and enrolled computer (`remoteMachineDeviceProof`). Null once it can't. */
   async machineProof(hostId: string, input: Parameters<typeof remoteMachineDeviceProof>[0]): Promise<string | null> {
+    const signer = await this.pairingSigner(hostId, input.accountId);
+    return signer && signer.sign(new TextEncoder().encode(remoteMachineDeviceProof(input)));
+  }
+
+  /** The person's answer to what a computer asks through Zeros: only that computer's own pairing signs it, as the account that
+   * the document names, and only while `still`. */
+  async handoverAnswer(handover: AgentHandover, said: Pick<AgentHandoverAnswer, "decision" | "challenge">, still: () => boolean): Promise<AgentHandoverAnswer | null> {
+    const hostId = handoutComputer(handover), signer = hostId === null ? null : await this.pairingSigner(hostId, handover.startedBy.accountId);
+    if (!signer || !still()) return null;
+    const answer = { ...said, signedAt: this.clock() };
+    return { ...answer, deviceKey: signer.publicKey, signature: signer.sign(agentHandoverAnswerMessage(answer, handover)) };
+  }
+
+  private async pairingSigner(hostId: string, accountId: string): Promise<RemoteDeviceSigner | null> {
     const host = this.deps.store.get(hostId);
-    if (!host || !this.ownsAccount(input.accountId)) return null;
+    if (!host || !this.ownsAccount(accountId)) return null;
     const signer = await this.deps.keys.load(host.pairingAlias).catch(() => null);
-    return signer && signer.publicKey === host.controllerKey && this.currentPairing(hostId, host.pairingAlias, host.controllerId)
-      ? signer.sign(new TextEncoder().encode(remoteMachineDeviceProof(input))) : null;
+    return signer?.publicKey === host.controllerKey && this.currentPairing(hostId, host.pairingAlias, host.controllerId) ? signer : null;
   }
 
   /** @internal The host's current grant as its session last confirmed it. A record that can't be kept is confirmed again at the next Connect. */
@@ -1718,6 +1813,29 @@ export class RemoteHostController {
   /** @internal */
   repositoryOf(hostId: string, workspaceId: string): string | undefined {
     return this.workspaceRepositories.get(hostId)?.get(workspaceId)?.repositoryId;
+  }
+
+  archivedRepositoryOf(hostId: string, workspaceId: string): string | undefined {
+    return this.archivedRepositories.get(hostId)?.get(workspaceId);
+  }
+
+  learnArchived(hostId: string, rows: ReadonlyArray<{ workspaceId: string; repository: { repositoryId: string } }>): void {
+    this.archivedRepositories.set(hostId, new Map(rows.map(row => [row.workspaceId, row.repository.repositoryId])));
+  }
+
+  /** Before the host is asked: it says that the workspace is gone before it answers, and an answer may never come. */
+  noteArchived(destination: RemoteDestination): void {
+    if (destination.kind !== "workspace") return;
+    const { hostId, workspaceId } = destination, repositoryId = this.repositoryOf(hostId, workspaceId);
+    if (repositoryId === undefined) return;
+    const known = this.archivedRepositories.get(hostId) ?? new Map<string, string>();
+    this.archivedRepositories.set(hostId, known.set(workspaceId, repositoryId));
+  }
+
+  noteRestored(destination: RemoteDestination): void {
+    if (destination.kind !== "workspace") return;
+    const { hostId, workspaceId } = destination, repositoryId = this.archivedRepositoryOf(hostId, workspaceId);
+    if (repositoryId !== undefined) this.learnWorkspaces(hostId, [{ workspaceId, repository: { repositoryId } }], false);
   }
 
   /** A read that answers for one of these afterwards is dropped with it. */
@@ -1870,7 +1988,9 @@ export class RemoteHostController {
    */
   requireSnapshot(hostId: string): void {
     this.cursors.delete(hostId);
-    this.sessions.get(hostId)?.close();
+    const session = this.sessions.get(hostId);
+    if (session && !session.closed) logHungUp(hostId, "snapshot-needed");
+    session?.close();
   }
 
   /** Notices this keychain could not read: shown, never silently dropped. */
@@ -1908,6 +2028,7 @@ export interface RemoteHostSessionOptions {
   pendingRevalidation?: ConnectOptions["pendingRevalidation"];
   onGrant?: ConnectOptions["onGrant"];
   onAccess?: ConnectOptions["onAccess"];
+  onHandout?: ConnectOptions["onHandout"];
   onAnswered?: ConnectOptions["onAnswered"];
   onCursor: (cursor: RemoteEventCursor) => void;
 }
@@ -2005,6 +2126,14 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
     case "chats.historyChanges":
     case "chats.queue":
       return asked.chatId === (result as { chatId: string }).chatId;
+    case "chats.attach":
+      return answersAttachment.piece(params, result);
+    case "chats.detach":
+      return (params as { attachmentId: string }).attachmentId === (result as { attachmentId: string }).attachmentId;
+    case "chats.attachments":
+      return answersAttachment.files(params, result);
+    case "chats.attachment":
+      return answersAttachment.read(params, result);
     case "hostAgents.install":
       return (result as { provider: string }).provider === (params as { provider: string }).provider;
     case "hostAgents.allow": {
@@ -2056,8 +2185,8 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
     case "git.push":
     case "git.fetch": {
       const report = result as { branch: string; project: string; state: string; sha: string | null };
-      const input = params as { expectedHead: string; project: string };
-      if (destination?.kind !== "workspace" || report.branch !== "zeros/" + destination.workspaceId) return false;
+      const input = params as { expectedHead: string; project: string; branch?: string };
+      if (destination?.kind !== "workspace" || report.branch !== (input.branch ?? "zeros/" + destination.workspaceId)) return false;
       return (operation === "git.fetch" && !input.project) || (input.project === report.project &&
         (report.state !== "published" || report.sha === input.expectedHead));
     }
@@ -2159,6 +2288,16 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
       const child = result as { chatId: string; parentChatId: string };
       return child.chatId === asked.chatId && child.parentChatId === (params as { parentChatId: string }).parentChatId;
     }
+    case "workspace.list":
+      return ("archived" in (result as object)) === ("archived" in (params as object));
+    case "workspace.archive":
+    case "workspace.restore":
+      return destination?.kind === "workspace" && (result as { workspaceId: string }).workspaceId === destination.workspaceId;
+    case "workspace.rename":
+    case "workspace.setStatus":
+      return destination?.kind === "workspace" && isDeepStrictEqual(result, { workspaceId: destination.workspaceId, ...(params as object) });
+    case "chats.rename":
+      return isDeepStrictEqual(result, params);
     case "chats.upsert":
       return (result as { chat: { chatId: string } }).chat.chatId === asked.chat?.chatId;
     default:
@@ -2183,6 +2322,8 @@ export class RemoteHostSession {
     return !!this.access?.machine;
   }
   private accessEnded: RemoteHostStateReading | null = null;
+  /** This computer keeps the person's yes for its programs (`hostGithub.show`), so the window says so. */
+  private keepsGithub = false;
   /** The consumer threw on an event: the connection ends and the cursor stays before that event. */
   private deliveryFailed = false;
   private live = false;
@@ -2271,8 +2412,7 @@ export class RemoteHostSession {
   /**
    * The host accepted agent sessions on this connection: it may send
    * `AGENT_SIGN_IN` and is shown `lastSignIn`. A connection that announced
-   * them parses a provider's activity either way, so a host that accepted
-   * after this controller stopped waiting is still understood.
+   * them parses a provider's activity either way.
    */
   get agentSessions(): boolean {
     return this.agentSessionsAccepted;
@@ -2283,6 +2423,12 @@ export class RemoteHostSession {
   }
 
   close(): void {
+    this.link.close();
+  }
+
+  /** The app ends it by itself, for something that came or didn't come from there. */
+  private hangUp(reason: HungUp, detail?: unknown): void {
+    if (!this.closed) logHungUp(this.host.hostId, reason, detail);
     this.link.close();
   }
 
@@ -2298,7 +2444,7 @@ export class RemoteHostSession {
     return this.proving ??= (async () => {
       const { received } = this.link;
       await this.call("read", { request: { principal: this.principal, operation: REMOTE_OPERATION_CATALOG_READ, params: {} } }, Math.min(PROOF_MS, this.options.timeoutMs), true);
-      if (this.link.received === received) this.close();
+      if (this.link.received === received) this.hangUp("no-answer");
     })().finally(() => { this.proving = undefined; });
   }
 
@@ -2352,24 +2498,32 @@ export class RemoteHostSession {
   }
 
   private claim(frame: Frame): boolean {
-    if (frame.type === "event") {
+    const { type: kind } = frame;
+    if (kind === "access-ended") {
+      const verified = verifyRemoteAccessEnded(crypto, this.host.hostKey, this.transcript, frame);
+      if (verified.ok) this.accessEnded = remoteHostStateOf({ kind: "access-ended", verified: true, reason: verified.reason }, { paired: true });
+      this.hangUp(verified.ok ? "access-ended" : "unsigned-end");
+      return true;
+    }
+    if (!isPushed(kind)) return false;
+    if (kind === "event") {
       const parsed = (this.announcedAgentSessions ? AgentSessionEventFrameSchema : EventFrameSchema).safeParse(frame);
       if (!parsed.success || !this.owned(parsed.data.cursor)) {
-        this.link.close();
+        this.hangUp("bad-event");
         return true;
       }
       if (!this.live) {
-        if (this.held.length >= CATCH_UP_EVENT_LIMIT) this.link.close();
+        if (this.held.length >= CATCH_UP_EVENT_LIMIT) this.hangUp("too-many-events");
         else this.held.push(parsed.data);
         return true;
       }
       this.emit(parsed.data);
       return true;
     }
-    if (frame.type === "grant") {
+    if (kind === "grant") {
       const update = RemoteGrantUpdateSchema.safeParse(frame);
       if (!update.success || !this.options.announce?.includes("grant-updates") || update.data.grant.grantEpoch !== this.principal.grantEpoch) {
-        this.link.close();
+        this.hangUp("bad-grant");
         return true;
       }
       const { grant, prepares } = update.data;
@@ -2382,10 +2536,10 @@ export class RemoteHostSession {
       }
       return true;
     }
-    if (frame.type === "access") {
+    if (kind === "access") {
       const update = RemoteAccessFrameSchema.safeParse(frame);
       if (!update.success || !this.options.announce?.includes("authority") ||
-          (update.data.account && !this.controller.ownsAccount(update.data.account.accountId))) this.link.close();
+          (update.data.account && !this.controller.ownsAccount(update.data.account.accountId))) this.hangUp("bad-access");
       else {
         this.access = update.data;
         if (this.options.alive()) {
@@ -2395,13 +2549,10 @@ export class RemoteHostSession {
       }
       return true;
     }
-    if (frame.type === "access-ended") {
-      const verified = verifyRemoteAccessEnded(crypto, this.host.hostKey, this.transcript, frame);
-      if (verified.ok) this.accessEnded = remoteHostStateOf({ kind: "access-ended", verified: true, reason: verified.reason }, { paired: true });
-      this.link.close();
-      return true;
-    }
-    return false;
+    // Doesn't compile once the list has a kind that nothing here takes.
+    kind satisfies "handout";
+    if (this.options.alive()) this.options.onHandout?.(frame);
+    return true;
   }
 
   private notePrompt(prompt: RemotePrompt, at: number): void {
@@ -2480,7 +2631,7 @@ export class RemoteHostSession {
     } catch {
       if (prompted) this.forgetPrompt(event.requestId);
       this.deliveryFailed = true;
-      this.link.close();
+      this.hangUp("event-not-taken", event.kind);
       return false;
     }
     this.last = entry.cursor;
@@ -2494,15 +2645,15 @@ export class RemoteHostSession {
 
   /** @internal Catches up after admission. Events are held, not delivered, until {@link goLive}. */
   async start(previous: RemoteEventCursor | undefined): Promise<{ ok: true } | { ok: false; reason: string }> {
-    const invalid = (reason: string) => {
-      this.link.close();
+    const end = (reason: string) => {
+      this.hangUp("start", reason);
       return { ok: false as const, reason };
     };
     // Each catch-up request is a send like any other: the owner's hold applies to it too.
     const holding = () => !!this.options.mayDispatch && !this.options.mayDispatch();
     if (this.options.announce?.length) {
-      if (holding()) return invalid("revalidating");
-      await this.negotiate(this.options.announce);
+      if (holding()) return end("revalidating");
+      if (!await this.negotiate(this.options.announce)) return end("no-answer");
     }
     const { onWorkspaces } = this.options, known = this.controller.knownWorkspaces(this.host.hostId);
     let listed: boolean | undefined;
@@ -2515,27 +2666,26 @@ export class RemoteHostSession {
     let from = previous && this.owned(previous) ? previous : undefined;
     if (from && onWorkspaces) {
       const reason = await list();
-      if (reason === "revalidating") return invalid(reason);
-      if (reason === "no-answer") return { ok: false, reason };
+      if (reason === "revalidating" || reason === "no-answer") return end(reason);
       if (!listed) from = undefined;
     }
     if (from) {
-      if (holding()) return invalid("revalidating");
+      if (holding()) return end("revalidating");
       const resumed = await this.call("resume", { bootId: from.bootId, cursor: from });
-      if (!resumed) return { ok: false, reason: "no-answer" };
+      if (!resumed) return end("no-answer");
       if (resumed.ok) {
         const parsed = ResumeResultSchema.safeParse(resumed.result);
         if (!parsed.success || parsed.data.bootId !== this.bootId || !this.owned(parsed.data.cursor) || parsed.data.cursor.sequence < from.sequence)
-          return invalid("invalid-resume");
+          return end("invalid-resume");
         // A replay starts after the saved cursor, so prompts shown before it are read again: the session starts with none.
         // Every event received before the refresh is asked was sent before the host read its pending prompts.
         this.refreshedAt = Math.max(parsed.data.cursor.sequence, this.held.at(-1)?.cursor.sequence ?? -1);
-        if (holding()) return invalid("revalidating");
+        if (holding()) return end("revalidating");
         const pending = await this.call("pending", {});
-        if (!pending) return { ok: false, reason: "no-answer" };
-        if (!pending.ok) return { ok: false, reason: pending.reason ?? "refused" };
+        if (!pending) return end("no-answer");
+        if (!pending.ok) return end(pending.reason ?? "refused");
         const prompts = PendingResultSchema.safeParse(pending.result);
-        if (!prompts.success) return invalid("invalid-pending");
+        if (!prompts.success) return end("invalid-pending");
         this.recovered = prompts.data.requests;
         this.mode = "replayed";
         this.replayed = parsed.data.replayed;
@@ -2543,17 +2693,17 @@ export class RemoteHostSession {
         this.catchUp = parsed.data.cursor;
         return { ok: true };
       }
-      if (resumed.reason !== "snapshot-required") return { ok: false, reason: resumed.reason ?? "refused" };
+      if (resumed.reason !== "snapshot-required") return end(resumed.reason ?? "refused");
     }
-    if (holding()) return invalid("revalidating");
+    if (holding()) return end("revalidating");
     const snapshot = await this.call("snapshot", {});
-    if (!snapshot) return { ok: false, reason: "no-answer" };
-    if (!snapshot.ok) return { ok: false, reason: snapshot.reason ?? "refused" };
+    if (!snapshot) return end("no-answer");
+    if (!snapshot.ok) return end(snapshot.reason ?? "refused");
     const parsed = (this.announcedAgentSessions ? AgentSessionSnapshotSchema : SnapshotResultSchema).safeParse(snapshot.result);
-    if (!parsed.success || parsed.data.bootId !== this.bootId || !this.owned(parsed.data.cursor)) return invalid("invalid-snapshot");
+    if (!parsed.success || parsed.data.bootId !== this.bootId || !this.owned(parsed.data.cursor)) return end("invalid-snapshot");
     if (onWorkspaces && listed === undefined && known.size) {
       if (!parsed.data.workspacesTruncated) onWorkspaces(parsed.data.workspaces, known);
-      else if (await list() === "revalidating") return invalid("revalidating");
+      else if (await list() === "revalidating") return end("revalidating");
     }
     this.mode = "resynced";
     this.snapshot = deepFreeze(parsed.data);
@@ -2593,28 +2743,31 @@ export class RemoteHostSession {
   }
 
   /**
-   * Announces what this connection speaks, once and without retrying. Any
-   * answer but an accepted list of names it announced (a refusal such as an
-   * earlier host's `unknown-operation`, no answer within
-   * `REMOTE_SESSION_CAPABILITIES_WAIT_MS`, a dropped connection) leaves
-   * nothing accepted, and catching up goes on.
+   * Announces what this connection speaks, once and without retrying. False
+   * when no answer came: every host answers this, an earlier one with a refusal
+   * such as `unknown-operation`, so silence says that the line is slow or broken
+   * and never that the host is an earlier one. A refusal, or an answer that names
+   * what wasn't announced, leaves nothing accepted, and catching up goes on.
    */
-  private async negotiate(announce: readonly RemoteSessionCapability[]): Promise<void> {
-    const id = `c${++this.ids}`;
-    const request = { principal: { ...this.principal }, operation: REMOTE_SESSION_CAPABILITIES_READ, params: { announce: [...announce] } };
-    if (!this.link.send({ type: "read", id, request })) return;
-    const frame = await this.link.next(candidate => candidate.type === "result" && candidate.id === id,
-      Math.min(REMOTE_SESSION_CAPABILITIES_WAIT_MS, this.options.timeoutMs));
-    const outer = frame ? ResultFrameSchema.safeParse(frame) : null;
-    const result = outer?.success ? ResultSchema.safeParse(outer.data.result) : null;
-    if (!result?.success || !result.data.ok) return;
-    const answer = RemoteSessionCapabilitiesResultSchema.safeParse(result.data.result);
-    if (!answer.success || answer.data.accepted.some(name => !announce.includes(name))) return;
-    this.agentSessionsAccepted = answer.data.accepted.includes("agent-sessions");
-    this.transcriptBindingAccepted = answer.data.accepted.includes("transcript-binding");
-    this.relayRecoveryAccepted = answer.data.accepted.includes("relay-recovery");
-    this.repositoryPreparationAccepted = answer.data.accepted.includes("repository-preparation");
-    this.operationCatalogAccepted = answer.data.accepted.includes("operation-catalog");
+  private async negotiate(announce: readonly RemoteSessionCapability[]): Promise<boolean> {
+    const rounds: RemoteSessionCapability[][] = [];
+    for (let from = 0; from < announce.length; from += REMOTE_SESSION_CAPABILITIES_AT_ONCE) rounds.push(announce.slice(from, from + REMOTE_SESSION_CAPABILITIES_AT_ONCE));
+    // Sent together. A host that takes only the first refuses the second, and the session goes on without what it names.
+    return (await Promise.all(rounds.map(names => this.announce(names)))).every(Boolean);
+  }
+
+  private async announce(announce: readonly RemoteSessionCapability[]): Promise<boolean> {
+    const result = await this.call("read", { request: { principal: { ...this.principal }, operation: REMOTE_SESSION_CAPABILITIES_READ, params: { announce: [...announce] } } });
+    // A host says `not-available` here only while it pauses for an update, never because it is an earlier one.
+    if (!result || result.reason === "not-available") return false;
+    const accepted = result.ok ? RemoteSessionCapabilitiesResultSchema.safeParse(result.result).data?.accepted ?? [] : [];
+    if (accepted.some(name => !announce.includes(name))) return true;
+    this.agentSessionsAccepted ||= accepted.includes("agent-sessions");
+    this.transcriptBindingAccepted ||= accepted.includes("transcript-binding");
+    this.relayRecoveryAccepted ||= accepted.includes("relay-recovery");
+    this.repositoryPreparationAccepted ||= accepted.includes("repository-preparation");
+    this.operationCatalogAccepted ||= accepted.includes("operation-catalog");
+    return true;
   }
 
   /**
@@ -2650,7 +2803,7 @@ export class RemoteHostSession {
     const outer = ResultFrameSchema.safeParse(frame);
     const parsed = outer.success ? ResultSchema.safeParse(outer.data.result) : null;
     if (!parsed?.success) {
-      this.link.close();
+      this.hangUp("bad-result", type);
       return null;
     }
     return parsed.data as RemoteCallResult;
@@ -2664,8 +2817,8 @@ export class RemoteHostSession {
   }
 
   /** A successful answer whose payload is not in the expected shape: the host left the protocol, so the connection ends. */
-  private malformed(): null {
-    this.link.close();
+  private malformed(operation: string): null {
+    this.hangUp("bad-answer", operation);
     return null;
   }
 
@@ -2685,7 +2838,8 @@ export class RemoteHostSession {
   private authorizeLocally(operation: string, destination: unknown, required?: RemoteCapability): RemoteCallResult | null {
     const reason = remoteLocalRefusal({
       grant: this.grant, principal: this.principal, operation, destination, now: this.controller.clock(),
-      repositoryOf: workspaceId => this.controller.repositoryOf(this.principal.hostId, workspaceId),
+      repositoryOf: workspaceId => this.controller.repositoryOf(this.principal.hostId, workspaceId) ??
+        (operation === "workspace.archive" || operation === "workspace.restore" ? this.controller.archivedRepositoryOf(this.principal.hostId, workspaceId) : undefined),
       ...(required ? { required } : {}),
     });
     if (reason) return refuse(reason);
@@ -2726,9 +2880,10 @@ export class RemoteHostSession {
     return { operation, destination, check };
   }
 
-  private promptRequest(scope: RemoteScope, { operationId, text, modeId, modelId }: DevicePrompt) {
+  private promptRequest(scope: RemoteScope, { operationId, text, files, modeId, modelId, effort, speed, replaces }: DevicePrompt) {
     const destination = { kind: "workspace" as const, hostId: scope.hostId, workspaceId: scope.workspaceId };
-    const params = { chatId: scope.chatId, prompt: text, ...(modeId !== undefined && { modeId }), ...(modelId !== undefined && { modelId }) };
+    const params = { chatId: scope.chatId, prompt: text, ...(modeId !== undefined && { modeId }), ...(modelId !== undefined && { modelId }),
+      ...(effort !== undefined && { effort }), ...(speed !== undefined && { speed }), ...(files && { attachments: files.map(file => file.attachmentId) }), ...(replaces !== undefined && { replaces }) };
     const unsigned = { operationId, principal: { ...this.principal }, destination, operation: "AGENT_PROMPT" };
     return { request: { ...unsigned, payloadDigest: sha256(canonicalRemoteOperationInput(unsigned, params)) }, params };
   }
@@ -2744,7 +2899,7 @@ export class RemoteHostSession {
     if (!reply?.ok) return reply ?? refuse("uncertain");
     const status = statusSchema("AGENT_PROMPT").safeParse(reply.result);
     if (!status.success || (status.data.state === "unconfirmed" && status.data.operationId !== operationId))
-      return this.malformed() ?? refuse("invalid-response");
+      return this.malformed("AGENT_PROMPT") ?? refuse("invalid-response");
     const { state } = status.data;
     if (state === "unconfirmed") return reply;
     await queue.noteReceipt(scope, operationId);
@@ -2813,7 +2968,7 @@ export class RemoteHostSession {
       if (stale) return stale;
       if (!reply) return refuse("uncertain");
       if (reply.ok && !OPERATION_RESULTS.AGENT_PROMPT.safeParse(reply.result).success)
-        return this.malformed() ?? refuse("invalid-response");
+        return this.malformed("AGENT_PROMPT") ?? refuse("invalid-response");
       if (reply.reason === "outcome-unknown") await queue.noteReceipt(scope, operationId);
       if (reply.started === false) {
         await queue.restoreUnsent(scope, operationId);
@@ -2844,15 +2999,16 @@ export class RemoteHostSession {
     if (!isOperationName(operation)) return refuse("not-available");
     let frozen = frozenJson(params);
     const transfer = operation === "git.fetch" || operation === "git.push";
-    if (transfer && frozen && typeof frozen === "object" && "intent" in frozen) return refuse("invalid-params");
+    if (frozen && typeof frozen === "object" && ((transfer && "intent" in frozen) || (operation === "workspace.create" && "github" in frozen))) return refuse("invalid-params");
     if (transfer && this.access?.machine && operation === "git.fetch") {
-      if (!unsignedFetch.safeParse(frozen).success) return refuse("invalid-params");
+      const asked = unsignedFetch.safeParse(frozen).data;
+      if (!asked) return refuse("invalid-params");
       const access = await this.read("workspace.access", destination);
       if (!access.ok) return access;
       const { github } = RemoteWorkspaceAccessSchema.parse(access.result);
       if (!github) return refuse("github-not-set");
-      if ((frozen as { project?: string }).project && (frozen as { project: string }).project !== github) return refuse("fetch-refused");
-      frozen = Object.freeze({ project: github });
+      if (asked.project && asked.project !== github) return refuse("fetch-refused");
+      frozen = Object.freeze({ ...asked, project: github });
     } else if (frozen === null || !paramsAdmitted(operation, frozen)) return refuse("invalid-params");
     const unsigned = { operationId: randomUUID(), principal: { ...this.principal }, destination: { ...destination }, operation };
     const request: Readonly<RemoteOperationRequest> = deepFreeze({ ...unsigned, payloadDigest: sha256(canonicalRemoteOperationInput(unsigned, frozen)) });
@@ -2884,6 +3040,16 @@ export class RemoteHostSession {
     return { payload, deviceKey: signer.publicKey, signature: signer.sign(remoteGithubSigned("intent", payload)) };
   }
 
+  /** This person's word for one fetch, so that a new workspace on an organization's computer begins from what GitHub has now. Only where
+   * they said yes to GitHub there before: nothing asks for it. Their own computer has a word of theirs already. */
+  private async wordToFetch({ operationId, destination }: Readonly<RemoteOperationRequest>) {
+    if (destination.kind !== "repository" || this.access?.machine?.kind !== "organization" || !this.access.account || !this.options.signer) return null;
+    const { hostId, profileId } = this.principal, { repositoryId } = destination, reply = await this.read("hostGithub.projects", { kind: "host", hostId });
+    const project = reply.ok && HOST_GITHUB_READS["hostGithub.projects"].result.parse(reply.result).repositories.find(row => row.repositoryId === repositoryId)?.project;
+    return project && this.controller.github.agreed({ hostId, profileId, pairingAlias: this.host.pairingAlias, repositoryId, project })
+      ? { project, intent: this.signIntent({ operationId, project, use: "fetch" }) } : null;
+  }
+
   /** Null once this person agreed to this repository's GitHub project on that host, and nothing changed since. */
   private async agreedProject(destination: RemoteDestination, project: string, refusal: string, operation: RemoteOperationName, ask?: GithubDialog): Promise<RemoteCallResult & { ok: false } | null> {
     const { hostId, profileId } = this.principal;
@@ -2898,7 +3064,7 @@ export class RemoteHostSession {
     const confirm: GithubConfirmation | undefined = ask && (async ({ project }) => {
       if (this.refusal()) return false;
       const name = this.controller.repositoryLabels(hostId)[repositoryId] ?? repositoryId;
-      return await ask(this.host.label, name, project) && !this.refusal();
+      return await ask(this.host.label, name, project, this.keepsGithub) && !this.refusal();
     });
     if (!await this.controller.github.allows({ ...agreement, project: github }, confirm)) {
       const ended = this.refusal();
@@ -2912,11 +3078,54 @@ export class RemoteHostSession {
     return null;
   }
 
+  /** The repositories that programs on this person's own computer may use on GitHub, in its own words. Null: it keeps no such
+   * permission. Undefined: it hasn't said yet whose it is. */
+  async githubThere(): Promise<HostGithubRepository[] | null | undefined> {
+    if (!this.access) return undefined;
+    if (this.access.machine?.kind !== "personal" || !this.access.account || !this.options.signer) return null;
+    const { hostId } = this.host, reply = await this.read("hostGithub.show", { kind: "host", hostId });
+    this.keepsGithub = reply.ok;
+    return reply.ok ? HOST_GITHUB_READS["hostGithub.show"].result.parse(reply.result).repositories : null;
+  }
+
+  /** Zeros on this person's own computer. Null: it isn't theirs, or can't say. */
+  async updateThere(): Promise<HostUpdate | null> {
+    if (this.access?.machine?.kind !== "personal") return null;
+    const reply = await this.read("hostUpdate.show", { kind: "host", hostId: this.host.hostId });
+    return reply.ok ? HOST_UPDATE_READS["hostUpdate.show"].result.parse(reply.result) : null;
+  }
+
+  /** Asks for its newest version without a press. It says its version either way, and asking twice is once. */
+  async followApp(): Promise<void> {
+    const reply = await this.operate("hostUpdate.start", { kind: "host", hostId: this.host.hostId }, { byItself: true });
+    if (!reply.ok && reply.operationId) try { this.controller.dismissUncertain(reply.operationId); } catch { /* It stays in the list of what may have run. */ }
+  }
+
+  /** Lets programs there use this repository as this person, from now on for REMOTE_GITHUB_STANDING_MS. Null ends all of them there. */
+  async letGithub(project: string | null): Promise<boolean> {
+    const { signer } = this.options, { hostId, profileId } = this.principal;
+    if (this.access?.machine?.kind !== "personal" || !signer) return false;
+    const payload = project && canonicalRemoteJson({ format: 1, hostId, profileId, project, at: this.controller.clock() } satisfies RemoteGithubStanding);
+    const reply = await (payload
+      ? this.operate("hostGithub.allow", { kind: "host", hostId }, { standing: { payload, deviceKey: signer.publicKey, signature: signer.sign(remoteGithubSigned("standing", payload)) } })
+      : this.operate("hostGithub.end", { kind: "host", hostId }));
+    // Whether it came through shows at the next look, and saying it twice changes nothing.
+    if (!reply.ok && reply.operationId) try { this.controller.dismissUncertain(reply.operationId); } catch { /* It stays in the list of what may have run. */ }
+    return reply.ok;
+  }
+
+  /** The person's saved yes for exactly this repository there. Without one `ask` is asked, once: the app does so by itself. `shown`: they
+   * saw its name just now. On this computer they chose its projects in this same app. */
+  async agreedGithub({ repositoryId, project }: Pick<HostGithubRepository, "repositoryId" | "project">, given?: GithubDialog | "shown"): Promise<boolean> {
+    const { hostId, profileId } = this.principal, { pairingAlias, label, carrier } = this.host, ask = given ?? (carrier === "local" ? "shown" : undefined);
+    const name = this.controller.repositoryLabels(hostId)[repositoryId] ?? repositoryId;
+    return await this.controller.github.allows({ hostId, profileId, pairingAlias, repositoryId, project },
+      ask && (async () => ask === "shown" || (!this.refusal() && await ask(label, name, project, true) && !this.refusal())), true);
+  }
+
   /** What Allow on a pull request carries: this device's word for exactly what its person read. */
   private async consentTo({ project, pullRequest }: RemotePublishRequest, destination: RemoteDestination, ask?: GithubDialog): Promise<RemoteCallResult & { ok: false } | { consent: RemotePublishConsent }> {
     if (!this.options.signer || !this.access?.machine || !this.access.account) return { ok: false, reason: "publish-refused" };
-    // The one signed word that the card leaves out.
-    if (destination.kind !== "workspace" || pullRequest.head !== "zeros/" + destination.workspaceId) return { ok: false, reason: "publish-refused" };
     const refused = await this.agreedProject(destination, project, "publish-refused", "git.push", ask);
     return refused ?? { consent: {
       push: this.signIntent({ operationId: randomUUID(), project, use: "push" }),
@@ -2943,16 +3152,28 @@ export class RemoteHostSession {
       }
       delivery = { ...params as object, intent: this.signIntent({ operationId, project: project.data, use: operation === "git.push" ? "push" : "fetch" }) };
     }
-    const timeout = operation === "git.push" || operation === "git.fetch" ? GIT_TRANSFER_TIMEOUT_MS : undefined;
+    if (operation === "workspace.create") {
+      const github = await this.wordToFetch(request), again = this.refusal() ?? this.authorizeLocally(operation, request.destination);
+      if (again) {
+        this.controller.settleSend(operationId);
+        return { ...again, operationId };
+      }
+      if (github) delivery = { ...params as object, github };
+    }
+    if (operation === "workspace.archive") this.controller.noteArchived(request.destination);
+    // A computer first asks GitHub what a new workspace begins from, for up to 30 s, and for up to 80 s when somebody picked it.
+    const timeout = LONG_OPERATIONS.has(operation) || (operation === "workspace.create" && "continues" in (params as object)) ? GIT_TRANSFER_TIMEOUT_MS
+      : request.destination.kind === "repository" ? this.options.timeoutMs * 3 : undefined;
     const result = await this.call("operate", { request, params: delivery }, timeout);
     if (!result) return uncertain;
     if (result.ok) {
       const parsed = OPERATION_RESULTS[operation].safeParse(result.result);
       // A success without its result, or about another id, is no conclusion: the send stays uncertain.
-      if (!parsed.success || !answersRequest(operation, request.destination, params, parsed.data, operationId)) return this.malformed() ?? uncertain;
+      if (!parsed.success || !answersRequest(operation, request.destination, params, parsed.data, operationId)) return this.malformed(operation) ?? uncertain;
       this.controller.settleSend(operationId);
       if (this.options.alive()) this.learnPrepared(request, parsed.data);
-      if ((operation === "workspace.create" || operation === "workspace.createFromBranch") && this.options.alive())
+      if (operation === "workspace.restore" && this.options.alive()) this.controller.noteRestored(request.destination);
+      if (MAKES_WORKSPACE.has(operation) && this.options.alive())
         await this.learnCreated(request, parsed.data, result.replayed || this.controller.listRevision(this.host.hostId) !== listed);
       return { ok: true, result: parsed.data, ...(result.replayed ? { replayed: true as const } : {}), operationId };
     }
@@ -2971,8 +3192,9 @@ export class RemoteHostSession {
 
   private async learnCreated(request: Readonly<RemoteOperationRequest>, result: unknown, refresh: boolean): Promise<void> {
     if (request.destination.kind !== "repository") return;
-    const { workspaceId } = result as z.infer<(typeof OPERATION_RESULTS)["workspace.create"]>;
-    if (this.controller.repositoryOf(this.host.hostId, workspaceId) !== undefined) return;
+    // Handed over work names one only once it has begun.
+    const { workspaceId } = result as Partial<z.infer<(typeof OPERATION_RESULTS)["workspace.create"]>>;
+    if (workspaceId === undefined || this.controller.repositoryOf(this.host.hostId, workspaceId) !== undefined) return;
     // A receipt proves creation, but the workspace may since have been retired.
     if (!refresh) {
       this.controller.learnWorkspaces(this.host.hostId, [{ workspaceId, repository: { repositoryId: request.destination.repositoryId } }], false);
@@ -3027,7 +3249,7 @@ export class RemoteHostSession {
     const parsed = statusSchema(operation).safeParse(result.result);
     if (!parsed.success || (parsed.data.state === "unconfirmed" && parsed.data.operationId !== operationId) ||
       (parsed.data.state === "succeeded" && !answersRequest(operation, request.destination, send.params, parsed.data.result, operationId)))
-      return this.malformed() ?? refuse("invalid-response");
+      return this.malformed(operation) ?? refuse("invalid-response");
     const status = parsed.data;
     // A retry since this lookup was asked makes its answer stale; a held receipt never reads as unconfirmed again.
     if (this.controller.uncertain.get(operationId) !== send || lookup < send.applied) return refuse("superseded");
@@ -3035,7 +3257,7 @@ export class RemoteHostSession {
     if (status.state === "succeeded" || status.state === "failed" || status.state === "queued" || status.state === "running" || status.state === "dropped") {
       this.controller.settleSend(operationId);
       if (status.state === "succeeded" && this.options.alive()) this.learnPrepared(request, status.result);
-      if (status.state === "succeeded" && (operation === "workspace.create" || operation === "workspace.createFromBranch") && this.options.alive())
+      if (status.state === "succeeded" && MAKES_WORKSPACE.has(operation) && this.options.alive())
         await this.learnCreated(request, status.result, true);
     } else if (status.state === "unconfirmed" && RECEIPT_HELD.has(send.status)) {
       // The host reported a receipt before: that stands, and is what the caller hears.
@@ -3105,7 +3327,7 @@ export class RemoteHostSession {
       const page = BoundWindowSchema.safeParse(result.result);
       if (!page.success || target?.kind !== "workspace" || page.data.chatId !== asked.chatId ||
           page.data.binding.workspaceId !== target.workspaceId || page.data.binding.repositoryId !== repository)
-        return this.malformed() ?? refuse("invalid-response");
+        return this.malformed(operation) ?? refuse("invalid-response");
       const { binding, ...window } = page.data;
       // The workspace UUID and chat can survive a remap while this page is in transit.
       const checked = await this.read("workspace.get", target, {
@@ -3121,7 +3343,7 @@ export class RemoteHostSession {
     const schema = discover ? PromptWorkspaceSchema : (this.announcedAgentSessions ? AGENT_SESSION_READ_RESULTS : READ_RESULTS)[operation];
     const parsed = schema.safeParse(result.result);
     if (!parsed.success || (discover && (parsed.data as z.infer<typeof PromptWorkspaceSchema>).promptTarget.chatId !== prompt.chatId) ||
-        !answersRequest(operation, target, asked, parsed.data)) return this.malformed() ?? refuse("invalid-response");
+        !answersRequest(operation, target, asked, parsed.data)) return this.malformed(operation) ?? refuse("invalid-response");
     if (operation === "chats.titleSeeds" || operation === "chats.summariesForFolder") {
       const page = parsed.data as RemoteHistoryResult;
       const rows = "seeds" in page ? page.seeds : page.summaries;
@@ -3132,8 +3354,9 @@ export class RemoteHostSession {
     }
     if (this.options.alive()) {
       if (operation === "workspace.list") {
-        const { workspaces } = parsed.data as RemoteWorkspaceList;
+        const { workspaces, archived } = parsed.data as RemoteWorkspaceList;
         if (!this.controller.learnWorkspaces(this.host.hostId, workspaces, true, askedAt)) return refuse("binding-changed");
+        if (archived) this.controller.learnArchived(this.host.hostId, archived);
       } else if (operation === "workspace.get") {
         if (!this.controller.confirmWorkspace(this.host.hostId, parsed.data as z.infer<typeof WorkspaceRowSchema>))
           return refuse("binding-changed");
@@ -3151,7 +3374,7 @@ export class RemoteHostSession {
     if (!result || result.reason === "not-available") return refuse("no-answer");
     if (!result.ok) return result;
     const catalog = OperationCatalogSchema.safeParse(result.result);
-    return catalog.success ? { ok: true, result: catalog.data } : this.malformed() ?? refuse("invalid-response");
+    return catalog.success ? { ok: true, result: catalog.data } : this.malformed(REMOTE_OPERATION_CATALOG_READ) ?? refuse("invalid-response");
   }
 
   /**
@@ -3172,7 +3395,10 @@ export class RemoteHostSession {
     if (!shown || shown.workspaceId !== destination.workspaceId || shown.turnId !== target.data.turnId ||
       shown.kind !== target.data.kind || shown.resolverEpoch !== target.data.resolverEpoch)
       return refuse("wrong-request");
-    if (("decision" in reply.data) !== (shown.kind === "permission")) return refuse("wrong-kind");
+    if (("decision" in reply.data || "optionId" in reply.data) !== (shown.kind === "permission")) return refuse("wrong-kind");
+    const { data } = reply;
+    if ("optionId" in data && !(shown.kind === "permission" && shown.options?.some(option => option.optionId === data.optionId))) return refuse("invalid-request");
+    if ("answers" in reply.data && !(shown.kind === "question" && shown.questions && answersRemoteQuestions(shown.questions, reply.data.answers))) return refuse("invalid-request");
     if (shown.expiresAt <= this.controller.clock()) {
       this.retirePrompt(requestId);
       return refuse("expired");
@@ -3190,7 +3416,7 @@ export class RemoteHostSession {
     if (!result) return refuse("uncertain");
     if (!result.ok) return result;
     const parsed = AnsweredSchema.safeParse(result.result);
-    if (!parsed.success) return this.malformed() ?? refuse("invalid-response");
+    if (!parsed.success) return this.malformed("answer") ?? refuse("invalid-response");
     this.retirePrompt(requestId);
     return { ok: true, result: parsed.data };
   }
@@ -3217,7 +3443,7 @@ export class RemoteHostSession {
     if (!result) return refuse("no-answer");
     if (!result.ok) return result;
     const parsed = PendingResultSchema.safeParse(result.result);
-    if (!parsed.success) return this.malformed() ?? refuse("invalid-response");
+    if (!parsed.success) return this.malformed("pending") ?? refuse("invalid-response");
     // The host may have read its list before a turn finished or a prompt was answered here: those stay retired.
     const requests = parsed.data.requests.filter(request => !retired.has(request.requestId));
     if (this.options.alive()) this.reconcilePrompts(requests, askedAt);

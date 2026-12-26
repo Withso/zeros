@@ -78,12 +78,25 @@ struct AuthorizationAttempt {
     }
 }
 
+/// An account that is to be deleted.
+public struct AccountDeletion: Sendable, Equatable {
+    public let email: String
+    public let date: Date
+
+    public init(email: String, date: Date) {
+        self.email = email
+        self.date = date
+    }
+}
+
 public enum AuthFailure: Error, Equatable {
     case upgradeRequired(String?)
     case callback, providerDenied, missingCallback, clientDisabled, timeout, unavailable, invalidGrant, binding, signedOut, busy, storage
     /// The provider answered a refresh and turned it down for a reason other than a used refresh token. Unlike
     /// `unavailable`, it is an answer, so it never counts as being offline.
     case refused
+    /// The account waits for its deletion, and `AuthSession.restoreAccount` still keeps it.
+    case deletionScheduled(AccountDeletion)
 
     var isUpgrade: Bool {
         if case .upgradeRequired = self { return true }
@@ -212,7 +225,7 @@ struct NativeAuthNetwork: Sendable {
                 let previous = stream.end.cursor
                 stream.consume(String(decoding: line, as: UTF8.self))
                 if stream.end.cursor != previous, let cursor = stream.end.cursor {
-                    await observer.consumed(cursor, stream.end.gap)
+                    await observer.consumed(cursor, stream.end.gap, stream.end.hint)
                 }
                 if stream.end.ready && !announced {
                     announced = true
@@ -236,10 +249,33 @@ struct SecurityEventEnd: Sendable {
     var accountStream: URL?
     var authorityHint = false
     var gap = false
+    var hint: WorkspaceHint?
+}
+
+/// The server's word that a workspace changed, which leaves out how. Its document says so, or without one the list.
+public struct WorkspaceHint: Sendable, Equatable {
+    public let organizationID: String
+    public let workspaceID: String
+    public let deleted: Bool
+
+    public init(organizationID: String, workspaceID: String, deleted: Bool = false) {
+        self.organizationID = organizationID
+        self.workspaceID = workspaceID
+        self.deleted = deleted
+    }
+
+    /// Nil for other data, and for a change that isn't in the workspace's document.
+    init?(_ data: Data) {
+        guard let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let organization = event["organizationId"] as? String, let payload = event["payload"] as? [String: Any],
+              payload["resource"] as? String == "cloud_workspace", let workspace = payload["workspaceId"] as? String,
+              payload["detail"] as? Bool != false else { return nil }
+        self.init(organizationID: organization, workspaceID: workspace, deleted: payload["change"] as? String == "deleted")
+    }
 }
 
 struct EventObserver: Sendable {
-    var consumed: @Sendable (Int64, Bool) async -> Void
+    var consumed: @Sendable (Int64, Bool, WorkspaceHint?) async -> Void
     var offered: @Sendable (URL?) async -> Void = { _ in }
     #if DEBUG
     var diagnostics: RequestDiagnostics
@@ -249,6 +285,7 @@ struct EventObserver: Sendable {
 struct SecurityEventParser {
     private(set) var end = SecurityEventEnd()
     private var event = ""
+    private var data = ""
     private var id: Int64?
     private var readyCursor: Int64?
     private var readyStream: String?
@@ -257,8 +294,9 @@ struct SecurityEventParser {
 
     mutating func consume(_ line: String) {
         if line.isEmpty {
-            defer { event = ""; id = nil; readyCursor = nil; readyStream = nil }
+            defer { event = ""; data = ""; id = nil; readyCursor = nil; readyStream = nil }
             end.gap = false
+            end.hint = nil
             if let id, let cursor = end.cursor, id <= cursor { return }
             if let id { end.cursor = id }
             if event == "ready" {
@@ -269,6 +307,7 @@ struct SecurityEventParser {
                     end.cursor = readyCursor
                 }
             }
+            if event == "organization.data_changed" { end.hint = WorkspaceHint(Data(data.utf8)) }
             if event == "session.revoked" || event == "account.revoked" { end.authorityHint = true }
             return
         }
@@ -280,6 +319,7 @@ struct SecurityEventParser {
             let body = try? JSONSerialization.jsonObject(with: Data(value.utf8)) as? [String: Any]
             if let next = body?["cursor"] as? Int64, next >= 0 { readyCursor = next }
             readyStream = body?["accountStreamUrl"] as? String
+        case "data": data = value
         case "id":
             if let next = Int64(value), next >= 0 { id = next }
         default: break
@@ -330,7 +370,8 @@ struct NativeAuthWire: Sendable {
         return data
     }
 
-    func grant(_ body: [String: String], refreshing: Bool,
+    /// `pause` waits before the next try, for as long as the provider asks.
+    func grant(_ body: [String: String], refreshing: Bool, pause: (@Sendable (TimeInterval) async throws -> Void)? = nil,
                beforeRetry: @Sendable () async throws -> Void = {}) async throws -> TokenReply {
         var fields = body
         fields["client_id"] = config.clientID
@@ -356,7 +397,7 @@ struct NativeAuthWire: Sendable {
                 let delay = http?.retryAfter ?? Double(attempt)
                 // Do not truncate a long Retry-After and retry earlier than the provider allows.
                 guard delay <= 600 else { throw AuthFailure.unavailable }
-                try await sleep(delay)
+                try await (pause ?? sleep)(delay)
             }
         }
         throw AuthFailure.unavailable
@@ -369,6 +410,22 @@ struct NativeAuthWire: Sendable {
         guard !me.user.id.isEmpty, expected == nil || me.user.id == expected,
               me.user.email.caseInsensitiveCompare(reply.user.email) == .orderedSame else { throw AuthFailure.binding }
         return me
+    }
+
+    /// The deletion this account waits for, while it can still be restored.
+    func scheduledDeletion(_ reply: TokenReply) async throws -> (id: String, account: AccountDeletion)? {
+        struct Answer: Decodable {
+            struct Deletion: Decodable { let id, state, purgeAfter: String }
+            let deletion: Deletion?
+        }
+        let data = try await request(.deletion, bearer: reply.access_token)
+        guard let deletion = try JSONDecoder().decode(Answer.self, from: data).deletion, deletion.state == "scheduled",
+              let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(deletion.purgeAfter) else { return nil }
+        return (deletion.id, AccountDeletion(email: reply.user.email, date: date))
+    }
+
+    func restoreAccount(_ bearer: String, deletion: String) async throws {
+        _ = try await request(.restoreAccount, bearer: bearer, body: ["requestId": deletion])
     }
 
     func revoke(_ bearer: String, scope: AuthScope) async throws {

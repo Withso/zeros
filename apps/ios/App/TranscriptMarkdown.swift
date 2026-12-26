@@ -454,6 +454,7 @@ private struct ExpandedView<Content: View>: View {
                 }
             }
         }
+        .tint(ZerosColor.ink)
     }
 
     private func zoom(to value: CGFloat) {

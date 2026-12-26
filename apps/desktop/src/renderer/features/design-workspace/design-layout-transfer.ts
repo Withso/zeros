@@ -88,10 +88,12 @@ async function preparedDropDestination(workspaceId: string, frame: DesignFrameVi
   if (!initial?.preparation) return isPreparedDesignFrame(frame) ? frame : null;
   const read = () => {
     const snapshot = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data;
-    if (!isCurrent() || !snapshot || snapshot.directoryId !== initial.directoryId ||
-      snapshot.preparation?.epoch !== initial.preparation!.epoch) return null;
+    if (!isCurrent() || !snapshot?.preparation || snapshot.directoryId !== initial.directoryId) return null;
     const current = designFrameViews(snapshot).find((candidate) => candidate.file === frame.file);
-    if (!current || snapshot.preparation.errors[frame.file]) return null;
+    // A page read may restart the preparation while the drop waits; the frame
+    // has to be where the layer was released.
+    if (!current || snapshot.preparation.errors[frame.file] || current.frameId !== frame.frameId ||
+      current.x !== frame.x || current.y !== frame.y || current.width !== frame.width || current.height !== frame.height) return null;
     return isPreparedDesignFrame(current) ? current : undefined;
   };
   const ready = read();

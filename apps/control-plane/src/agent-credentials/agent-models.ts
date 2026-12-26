@@ -75,6 +75,9 @@ export function cloudAgentPickerCatalog(): readonly CloudAgentCatalogFamily[] { 
 export function cloudAgentModels(providerOrKind: string): readonly string[] {
   return models[providerOrKind.split("-")[0]!] ?? [];
 }
+export function cloudAgentEfforts(provider: string, model: string): readonly string[] {
+  return publicCatalog.find(({ agent }) => agent === provider)?.models.find(({ id }) => id === model)?.effortLevels ?? [];
+}
 export function cloudAgentModelAllowed(kind: string, model: string, explicit: readonly string[], allModels: boolean): boolean {
   return (allModels ? cloudAgentModels(kind) : explicit).includes(model);
 }

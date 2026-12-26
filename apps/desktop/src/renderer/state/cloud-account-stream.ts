@@ -34,10 +34,11 @@ export function subscribeAccountStreamLive(listener: () => void): () => void {
   liveListeners.add(listener);
   return () => { liveListeners.delete(listener); };
 }
-/** A workspace's turn state across its chats on any Mac: a turn waiting on a person outranks one that runs. */
-export function accountStreamLiveTurn(snapshot: AccountStreamLiveSnapshot, workspaceId: string): "waiting" | "working" | null {
+/** A workspace's turn state across its chats on any Mac, or that of one chat: a turn waiting on a person outranks one that runs. */
+export function accountStreamLiveTurn(snapshot: AccountStreamLiveSnapshot, workspaceId: string, only?: string): "waiting" | "working" | null {
   let turn: "waiting" | "working" | null = null;
-  for (const chat of Object.values(snapshot[workspaceId.toLowerCase()] ?? {})) {
+  for (const [chatId, chat] of Object.entries(snapshot[workspaceId.toLowerCase()] ?? {})) {
+    if (only !== undefined && chatId !== only) continue;
     if (chat.state === "waiting") return "waiting";
     if (chat.state === "queued" || chat.state === "working" || chat.state === "stopping") turn = "working";
   }

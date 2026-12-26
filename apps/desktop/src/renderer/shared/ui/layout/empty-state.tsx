@@ -1,7 +1,7 @@
 import * as React from "react";
-import { CircleAlert } from "lucide-react";
 
 import { cn } from "@/renderer/shared/ui/cn";
+import { ControlIcon } from "../control-icons";
 
 /** A failure inside an empty state: one red 12/16 line with its 14px icon,
  *  under the text and above the action, which stays ready to try again. */
@@ -20,7 +20,7 @@ export function EmptyStateError({
       )}
       {...props}
     >
-      <CircleAlert className="mt-px size-3.5 shrink-0" aria-hidden />
+      <ControlIcon name="alert" className="mt-px size-3.5 shrink-0" aria-hidden />
       <span className="min-w-0">{children}</span>
     </p>
   );

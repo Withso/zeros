@@ -7,6 +7,9 @@ import {
   type MessageSearchHit,
 } from "../platform/bridge/workspace-bridge";
 import type { Workspace } from "../platform/git";
+import { activeRemoteHostBridge } from "../platform/bridge/remote-host-bridge";
+import { remoteChatThread } from "../features/remote-hosts/open-remote-workspace";
+import type { ChatThread } from "../state/store";
 import { isRemoteWorkspaceRow } from "../state/remote-destination";
 import { messageMatchLine, type PaletteMessageHit } from "./command-palette-model";
 
@@ -16,16 +19,26 @@ const LOCAL_LIMIT = 40;
 const CLOUD_LIMIT = 10;
 /** Each cloud workspace is its own mirror read; search the most recent few. */
 export const MESSAGE_SEARCH_CLOUD_WORKSPACES = 8;
+/** And each on another computer is a question to that computer. */
+export const MESSAGE_SEARCH_REMOTE_WORKSPACES = 8;
+
+/** A workspace on a computer that can answer now. */
+export interface SearchableElsewhere {
+  key: string;
+  updatedAt: number | null;
+}
 
 interface SearchPlan {
   query: string;
   local: boolean;
   cloudFolders: string[];
+  remoteFolders?: string[];
 }
 
 export function messageSearchPlan(
   query: string,
   workspaces: readonly Workspace[],
+  elsewhere: readonly SearchableElsewhere[] = [],
 ): SearchPlan | null {
   const term = query.trim();
   if (term.length < MESSAGE_SEARCH_MIN_LENGTH) return null;
@@ -36,7 +49,7 @@ export function messageSearchPlan(
     if (isCloudWorkspace(workspace.path)) cloud.push(workspace);
     else if (workspace.placement !== "cloud") local = true;
   }
-  if (!local && !cloud.length) return null;
+  if (!local && !cloud.length && !elsewhere.length) return null;
   cloud.sort(
     (a, b) =>
       (b.lastActiveAt ?? b.createdAt) - (a.lastActiveAt ?? a.createdAt) ||
@@ -52,34 +65,59 @@ export function messageSearchPlan(
           .map((workspace) => workspace.path),
       ),
     ],
+    ...(elsewhere.length > 0 && {
+      remoteFolders: [...elsewhere]
+        .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || a.key.localeCompare(b.key))
+        .slice(0, MESSAGE_SEARCH_REMOTE_WORKSPACES)
+        .map((row) => row.key),
+    }),
   };
 }
 
 type Search = (query: string, limit: number, folder?: string) => Promise<MessageSearchHit[]>;
 
+export interface MessageSearchResult {
+  hits: PaletteMessageHit[];
+  /** Nothing could be searched. */
+  failed: boolean;
+  /** A computer that didn't answer. */
+  missed?: true;
+}
+
+const chatsThere = async (folder: string): Promise<ChatThread[]> =>
+  ((await activeRemoteHostBridge()?.chats(folder)) ?? []).map((chat) => remoteChatThread(folder, chat));
+
 /** Local searches the engine's index once; cloud reads each workspace's
- * history mirror, which never opens or wakes its machine. */
+ * history mirror, which never opens or wakes its machine. Another computer
+ * searches its own chats, and `onHere` gets the rest while it does. */
 export async function searchPaletteMessages(
   plan: SearchPlan,
   search: Search,
-): Promise<{ hits: PaletteMessageHit[]; failed: boolean }> {
-  const reads = [
+  { chatsOf = chatsThere, onHere }: { chatsOf?: (folder: string) => Promise<ChatThread[]>; onHere?: (hits: PaletteMessageHit[]) => void } = {},
+): Promise<MessageSearchResult> {
+  const found = (hits: readonly MessageSearchHit[], chats: readonly ChatThread[] = []) =>
+    hits.flatMap(({ chatId, msgId, payload, createdAt }): PaletteMessageHit[] => {
+      const line = messageMatchLine(searchableMessageText(payload), plan.query);
+      const chat = chats.find((row) => row.id === chatId);
+      return line ? [{ chatId, msgId, line, createdAt, ...(chat && { chat }) }] : [];
+    });
+  const hitsOf = (settled: readonly PromiseSettledResult<PaletteMessageHit[]>[]) =>
+    settled.flatMap((result) => (result.status === "fulfilled" ? result.value : []));
+  const here = Promise.allSettled([
     ...(plan.local ? [search(plan.query, LOCAL_LIMIT)] : []),
     ...plan.cloudFolders.map((folder) => search(plan.query, CLOUD_LIMIT, folder)),
-  ];
-  const settled = await Promise.allSettled(reads);
-  const hits: PaletteMessageHit[] = [];
-  for (const result of settled) {
-    if (result.status !== "fulfilled") continue;
-    for (const hit of result.value) {
-      const line = messageMatchLine(searchableMessageText(hit.payload), plan.query);
-      if (line)
-        hits.push({ chatId: hit.chatId, msgId: hit.msgId, line, createdAt: hit.createdAt });
-    }
-  }
+  ].map((read) => read.then((hits) => found(hits))));
+  const there = Promise.allSettled((plan.remoteFolders ?? []).map(async (folder) => {
+    const hits = await search(plan.query, CLOUD_LIMIT, folder);
+    return hits.length ? found(hits, await chatsOf(folder)) : [];
+  }));
+  const shown = await here;
+  if (plan.remoteFolders) onHere?.(hitsOf(shown));
+  const elsewhere = await there, all = [...shown, ...elsewhere];
   return {
-    hits,
-    failed: reads.length > 0 && settled.every((result) => result.status === "rejected"),
+    hits: hitsOf(all),
+    failed: all.length > 0 && all.every((result) => result.status === "rejected"),
+    ...(elsewhere.some((result) => result.status === "rejected") && { missed: true as const }),
   };
 }
 
@@ -90,8 +128,9 @@ export function useCommandPaletteMessages(
   query: string,
   enabled: boolean,
   workspaces: readonly Workspace[],
+  elsewhere: readonly SearchableElsewhere[] = [],
 ) {
-  const plan = enabled ? messageSearchPlan(query, workspaces) : null;
+  const plan = enabled ? messageSearchPlan(query, workspaces, elsewhere) : null;
   const key = plan ? JSON.stringify(plan) : null;
   const [retry, setRetry] = useState(0);
   const [state, setState] = useState<{
@@ -99,6 +138,7 @@ export function useCommandPaletteMessages(
     hits: PaletteMessageHit[];
     loading: boolean;
     failed: boolean;
+    missed?: true;
   } | null>(null);
   useEffect(() => {
     if (!key) return;
@@ -111,12 +151,14 @@ export function useCommandPaletteMessages(
     );
     const timer = setTimeout(() => {
       const bridge = getActiveBridge();
-      const done = (result: { hits: PaletteMessageHit[]; failed: boolean }) => {
+      const done = (result: MessageSearchResult) => {
         if (current) setState({ key, ...result, loading: false });
       };
       if (!bridge) return done({ hits: NO_HITS, failed: false });
       void searchPaletteMessages(searched, (term, limit, folder) =>
         bridgeMessageSearch(bridge, term, limit, folder),
+        // A slow computer doesn't hold back what is found here.
+        { onHere: (hits) => { if (current) setState({ key, hits, loading: true, failed: false }); } },
       ).then(done, () => done({ hits: NO_HITS, failed: true }));
     }, MESSAGE_SEARCH_DEBOUNCE_MS);
     return () => {
@@ -129,6 +171,7 @@ export function useCommandPaletteMessages(
     hits: exact ? state.hits : NO_HITS,
     loading: !!key && (!exact || state.loading),
     failed: exact && state.failed,
+    missed: exact && !!state.missed,
     retry: () => setRetry((value) => value + 1),
   };
 }

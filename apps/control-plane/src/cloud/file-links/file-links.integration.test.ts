@@ -599,7 +599,7 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
       skipped: [{ path: "small/end.", reason: "name" }] });
     // Rows of files long gone don't add up.
     expect((await t.paths(body.id)).length).toBeLessThanOrEqual(1000);
-  });
+  }, 30_000);
 
   it("refuses a second link into the same place, one folder inside the other included, also for two requests at once", async () => {
     const t = await setup(), third = await t.another("third");

@@ -132,12 +132,13 @@ export function branchPrefixFor(
   }
 }
 
-/** The allocators' name shapes — a numbered workspace's `w-<n>` (with a
- *  `-<k>` variant when that name was taken), or a legacy capitalized colour,
+/** The allocators' name shapes — a numbered workspace's `w-<n>` (with six
+ *  characters of its id on a person's own connected computer, and a `-<k>`
+ *  variant when that name was taken), or a legacy capitalized colour,
  *  optionally `-vN`. Their distinctiveness is what lets branchDisplayName strip
  *  a prefix it has never seen: only a name in these shapes could have come
  *  from pickFreeWorkspaceNumberName or pickFreeColourName. */
-const NUMBER_NAME = "w-[1-9][0-9]{0,9}(?:-[1-9][0-9]?)?";
+const NUMBER_NAME = "w-[1-9][0-9]{0,9}(?:-[0-9a-f]{6})?(?:-[1-9][0-9]?)?";
 const COLOUR_NAME = "[A-Z][a-z]{2,15}(?:-v[1-9][0-9]{0,2})?";
 const ALLOCATED_NAME_RE = new RegExp(`^(?:${NUMBER_NAME}|${COLOUR_NAME})$`);
 const NUMBER_NAME_SUFFIX_RE = new RegExp(`(?:^|[^A-Za-z0-9])(${NUMBER_NAME})$`);

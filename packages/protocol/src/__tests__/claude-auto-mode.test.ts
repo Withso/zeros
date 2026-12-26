@@ -48,4 +48,9 @@ describe("Claude actions Auto mode hands to a person", () => {
     expect(claudeRequiresExplicitApproval({ autoModeUnchecked: true })).toBe(true);
     expect(claudeRequiresExplicitApproval({ autoModeUnchecked: "true" })).toBe(false);
   });
+
+  it("takes an ask rule for one, whichever way Claude names it, and not a command whose parts were checked", () => {
+    for (const options of [{ matchedAskRule: { source: "userSettings", toolName: "Write" } }, { decisionReasonType: "rule" }]) expect(claudeRequiresExplicitApproval(options)).toBe(true);
+    for (const decisionReasonType of ["subcommandResults", "mode", undefined]) expect(claudeRequiresExplicitApproval({ decisionReasonType })).toBe(false);
+  });
 });

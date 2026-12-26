@@ -2,7 +2,7 @@ import { RemoteHostsService } from "../service";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { rmSync } from "node:fs";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { FULL, HOST, repoDestination } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import { RemoteHostController, type ConnectOptions, type ControllerRelay, type RemoteControllerDeps } from "../controller";
 import { DevControllerRelay } from "../controller-relay";
@@ -555,4 +555,58 @@ it("delivers 300 changed workspaces over Relay after negotiating authority", asy
   expect(await session.read("workspace.list")).toMatchObject({ ok: true });
   expect(session).toMatchObject({ access: { changed } });
   expect(session.closed).toBe(false);
+});
+
+it("hears a computer's question to this app over Relay, answers it and keeps the line", async () => {
+  const c = await setup(), askId = randomUUID(), asked: unknown[] = [], answered: unknown[] = [];
+  c.h.adapter.openHandouts = (_session, send) => ({
+    read(request) {
+      const { operation, params } = request as { operation: string; params: unknown };
+      if (operation === "handout.open") {
+        send({ type: "handout", ask: { askId, kind: "places" } });
+        send({ type: "handout", over: askId });
+        return { ok: true, result: { asks: [] } };
+      }
+      answered.push(params);
+      return { ok: true, result: { taken: true } };
+    },
+    close() {},
+  });
+  const direct = await c.connect();
+  expect(await direct.enableRelay()).toBe(true);
+  expect(c.select("relay")).toBe(true);
+  const session = await c.connect({ onHandout: frame => asked.push(frame) }), here = { kind: "host", hostId: HOST } as const;
+  expect(await session.read("handout.open", here, {})).toEqual({ ok: true, result: { asks: [] } });
+  expect(asked).toEqual([{ type: "handout", ask: { askId, kind: "places" } }, { type: "handout", over: askId }]);
+  const answer = { askId, answer: { places: [] } };
+  expect(await session.read("handout.answer", here, answer)).toEqual({ ok: true, result: { taken: true } });
+  expect(answered).toEqual([answer]);
+  expect(session.closed).toBe(false);
+});
+
+it("ends the line for a kind that it doesn't know, and names it in the app's log", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {}); onTestFinished(() => { warn.mockRestore(); });
+  const c = await setup();
+  c.h.adapter.openHandouts = (_session, send) => ({ read() { (send as (frame: object) => void)({ type: "later", words: "private" }); return { ok: true, result: { asks: [] } }; }, close() {} });
+  const direct = await c.connect();
+  expect(await direct.enableRelay()).toBe(true); expect(c.select("relay")).toBe(true);
+  const session = await c.connect();
+  void session.read("handout.open", { kind: "host", hostId: HOST }, {});
+  await session.ended;
+  expect(warn.mock.calls.flat()).toEqual([`[remote-hosts] connection ended here computer=${HOST.slice(0, 8)} reason=relay-frame detail=later`]);
+});
+
+it("says in the app's log that it ended the line for a message that nobody can read", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  onTestFinished(() => { warn.mockRestore(); });
+  const c = await setup(), direct = await c.connect();
+  expect(await direct.enableRelay()).toBe(true);
+  expect(c.select("relay")).toBe(true);
+  const session = await c.connect(), host = c.h.transport as unknown as { write(session: unknown, frame: Buffer, urgent?: boolean): boolean }, write = host.write.bind(host);
+  const words = Buffer.from("private words"), length = Buffer.alloc(4);
+  length.writeUInt32BE(words.length);
+  host.write = (to, _frame, urgent) => write(to, Buffer.concat([length, words]), urgent);
+  void session.read("workspace.list");
+  await session.ended;
+  expect(warn.mock.calls.flat()).toEqual([`[remote-hosts] connection ended here computer=${HOST.slice(0, 8)} reason=bad-frame`]);
 });

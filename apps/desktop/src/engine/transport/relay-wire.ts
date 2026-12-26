@@ -7,9 +7,12 @@ import { ReassemblyBudget, RelayStream, RelayWriter, type Lane } from "@zeros/pr
 import { MAX_BRIDGE_FRAME_BYTES } from "@zeros/protocol/schemas";
 import { RemoteFrameDecoder } from "./remote-frames";
 
+/** Why this side ended a stream by itself. */
+export type StreamEnding = "damaged-record" | "too-much-waiting" | "lasted-a-day";
 export interface RecordSink {
   send(packet: Uint8Array): void;
-  close(): void;
+  /** Without a reason, the reader or the other side ended it. */
+  close(why?: StreamEnding): void;
   readonly bufferedAmount?: number;
 }
 
@@ -215,7 +218,7 @@ export class RelayWire extends EventEmitter {
     super();
     this.stream = new RelayStream(id, channel, role, pump.memory);
     pump.add(this);
-    this.lifetime = setTimeout(() => this.destroy(), 86_400_000);
+    this.lifetime = setTimeout(() => this.destroy("lasted-a-day"), 86_400_000);
     this.lifetime.unref();
   }
 
@@ -230,8 +233,10 @@ export class RelayWire extends EventEmitter {
 
   packet(bytes: Uint8Array) {
     if (this.destroyed) return;
+    let frame: Uint8Array | null;
+    try { frame = this.stream.receive(bytes); }
+    catch { return this.destroy("damaged-record"); }
     try {
-      const frame = this.stream.receive(bytes);
       if (!this.channel.active) return this.destroy();
       if (frame && !this.writableEnded) this.receive(frame, "control");
       this.pump.wake();
@@ -246,7 +251,7 @@ export class RelayWire extends EventEmitter {
   private enqueue(lane: Lane, bytes: Buffer) {
     if (this.destroyed || this.writableEnded) return;
     if (this.writableLength + bytes.length > 2 * MAX_BRIDGE_FRAME_BYTES ||
-      this.queue[lane].length >= 2048) return this.destroy();
+      this.queue[lane].length >= 2048) return this.destroy("too-much-waiting");
     this.queue[lane].push(bytes);
     this.pendingBytes += bytes.length;
     this.pump.wake();
@@ -286,14 +291,14 @@ export class RelayWire extends EventEmitter {
     this.pump.wake();
   }
 
-  destroy() {
+  destroy(why?: StreamEnding) {
     if (this.destroyed) return;
     this.destroyed = true;
     clearTimeout(this.lifetime);
     this.pump.remove(this);
     this.stream.abort();
     this.queue.bulk.length = this.queue.control.length = this.pendingBytes = 0;
-    this.sink.close();
+    this.sink.close(why);
     this.emit("close");
   }
 }

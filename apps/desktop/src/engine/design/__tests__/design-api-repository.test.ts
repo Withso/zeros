@@ -18,6 +18,8 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { getWorkspaceDesignApi, resetWorkspaceDesignApisForTests } from "../design-api";
+import { withDesignWorkspaceMutation } from "../document-write-lock";
 import { designDocumentMetadataPath } from "../metadata";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -47,9 +49,31 @@ describe("filesystem Design API repository", () => {
   });
 
   afterEach(async () => {
+    resetWorkspaceDesignApisForTests();
     if (previousDataDir === undefined) delete process.env.ZEROS_DATA_DIR;
     else process.env.ZEROS_DATA_DIR = previousDataDir;
     await rm(root, { recursive: true, force: true });
+  });
+
+  it("lets a caller that holds the checkout reach a frame someone else is waiting for", async () => {
+    const documentId = designWebDocumentId((await createDesignFrame(root, { title: "Order" })).file);
+    const api = getWorkspaceDesignApi(root);
+    let entered!: () => void;
+    const holding = new Promise<void>((resolve) => { entered = resolve; });
+    let proceed!: () => void;
+    const waiting = new Promise<void>((resolve) => { proceed = resolve; });
+    // What deleting a page does: the checkout first, then each frame's history.
+    const deleting = withDesignWorkspaceMutation(root, async () => {
+      entered();
+      await waiting;
+      return api.captureLocalHistory(documentId);
+    });
+    await holding;
+    const reading = api.open(documentId);
+    await new Promise((resolve) => setImmediate(resolve));
+    proceed();
+    const [checkpoint, summary] = await Promise.all([deleting, reading]);
+    expect(checkpoint.session.state.revision).toBe(summary.revision);
   });
 
   it("compare-and-swaps the same pure transaction result into authored source", async () => {

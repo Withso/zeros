@@ -32,7 +32,7 @@ import { DesignFramePill, validMessageDesignFrame } from "../design-frame-pill";
 // ──────────────────────────────────────────────────────────
 
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type SyntheticEvent } from "react";
-import { AlarmClock, ChevronDown, ChevronUp, CornerDownRight, Play } from "lucide-react";
+import { AlarmClock, ChevronDown, ChevronUp, CornerDownRight, Play, RotateCcw } from "lucide-react";
 import type { Renderer, RendererContext } from "./types";
 import type {
   AgentTextMessage,
@@ -71,6 +71,7 @@ import { SENT_IMAGE_THUMBNAILS, sentMessageImages, type ImagePreviewItem } from 
 import { RevealHeldContext, useTextReveal } from "./use-text-reveal";
 import { fallbackDisplayText } from "../model-fallback";
 import { wakeupDisplayText } from "../wakeup-notice";
+import type { RemoteWentBack } from "../../../platform/bridge/remote-transcripts";
 import { LocalLinkHtml, LocalLinkText } from "../local-links/text";
 import { LocalNoteRow } from "../local-links/note-row";
 import { parseReply, previewText } from "../chat-selection";
@@ -285,10 +286,11 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
     if (message.resumeBoundary || message.retracted) return null;
     if (message.moderation && message.moderation.mode !== "show") return <AgentNotice message={moderationNotice(message.moderation)} />;
     if (message.localNote) return <LocalNoteRow note={message.localNote} />;
-    if (message.wakeupNotice) return (
-      <div data-wakeup-notice role={ctx.isStreaming ? "status" : undefined} className="text-fg3 flex items-start gap-2 py-1 text-reading leading-5">
-        <AlarmClock aria-hidden="true" className="text-fg2 mt-0.5 size-4 shrink-0" />
-        <span>{wakeupDisplayText(message.wakeupNotice)}</span>
+    const Sign = message.wakeupNotice ? AlarmClock : (message as RemoteWentBack).wentBack ? RotateCcw : null;
+    if (Sign) return (
+      <div data-wakeup-notice={message.wakeupNotice ? "" : undefined} role={ctx.isStreaming ? "status" : undefined} className="text-fg3 flex items-start gap-2 py-1 text-reading leading-5">
+        <Sign aria-hidden="true" className="text-fg2 mt-0.5 size-4 shrink-0" />
+        <span>{message.wakeupNotice ? wakeupDisplayText(message.wakeupNotice) : message.text}</span>
       </div>
     );
 

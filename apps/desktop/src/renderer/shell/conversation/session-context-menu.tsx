@@ -27,6 +27,7 @@ import {
   useCanCopyCloudChatLink,
 } from "../../state/cloud-workspace-link-actions";
 import { copyLocalLink, useCanCopyLocalLink } from "../../state/local-link-actions";
+import { isNewRemoteChat } from "../../state/remote-new-chats";
 import { useWorkspaceStore, type ChatThread } from "../../state/store";
 import { buildLocalMainWorkspace, canRestoreFolderWorkspace } from "../../state/local-main-workspace";
 import type { Project } from "../../state/projects-store";
@@ -57,7 +58,7 @@ function SessionCopyItems({ chat }: { chat: ChatThread }) {
   const canCopyLocalLink = useCanCopyLocalLink(workspace);
   const canCopyCloudLink = useCanCopyCloudChatLink(workspace);
   const cloud = !!workspace && isCloudWorkspace(workspace.path);
-  const linkWorkspace = workspace && !chat.archived &&
+  const linkWorkspace = workspace && !chat.archived && !isNewRemoteChat(chat.id) &&
     (cloud
       ? canCopyCloudLink && isCloudChatOfWorkspace(workspace, chat.id)
       : canCopyLocalLink && folderIsWithinRoot(chat.folder, workspace.path))

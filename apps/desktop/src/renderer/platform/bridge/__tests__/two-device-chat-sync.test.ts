@@ -4,7 +4,9 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { CloudV2WorkerFrame } from "@zeros/protocol/cloud-v2-relay";
 import { CloudWorker } from "../../../../../../cloud-worker/src/worker";
-import { CLIENT_A, CLIENT_B, FakeRelay, browserFrame, config } from "../../../../../../cloud-worker/src/__tests__/worker-fixtures";
+import type { Agents } from "../../../../../../cloud-worker/src/agents";
+import type { SessionStore } from "../../../../../../cloud-worker/src/sessions/session-store";
+import { CLIENT_A, CLIENT_B, FakeDriver, FakeRelay, browserFrame, config } from "../../../../../../cloud-worker/src/__tests__/worker-fixtures";
 import { RuntimeClient } from "../ws-client";
 import { WorkspaceRuntimeClient, type CloudPeer } from "../workspace-runtime-client";
 import { cloudScopedId, cloudWorkspaceKey } from "../cloud-workspace-key";
@@ -92,7 +94,7 @@ async function twoDevices(readHistory = false) {
   const directory = await mkdtemp(join(tmpdir(), "two-device-chat-sync-")), root = join(directory, "checkout");
   await mkdir(root);
   const relay = new TwoClientRelay();
-  const worker = new CloudWorker({ directory, transport: relay, prepareCheckout: async () => {}, drivers: {} });
+  const worker = new CloudWorker({ directory, transport: relay, prepareCheckout: async () => {}, drivers: { codex: () => new FakeDriver() } });
   cleanups.push(async () => { await worker.dispose(); await rm(directory, { recursive: true, force: true }); });
   worker.start();
   await relay.receive({ ...config, workspace: { ...config.workspace, checkoutPath: root } });
@@ -139,6 +141,7 @@ async function twoDevices(readHistory = false) {
         });
         cleanups.push(stop);
       },
+      add(chat: ChatThread) { setChats([...chats, chat]); },
       edit(id: string, updates: Partial<ChatThread>) {
         setChats(chats.map(chat => chat.id === id ? { ...chat, ...updates, updatedAt: nextChatUpdatedAt(chat) } : chat));
       },
@@ -182,4 +185,25 @@ it.each([["the whole-list path", false], ["the production history path", true]])
   expect(pushes.a).toBeLessThanOrEqual(3);
   expect(pushes.b).toBeLessThanOrEqual(3);
   expect(writes).toBeLessThanOrEqual(3);
+}, 20_000);
+
+it("keeps the name that a chat got while its cloud computer was still starting", async () => {
+  const { worker, folder, chatId, a, b } = await twoDevices(true);
+  // The name is there soon after the message. Only then does the computer take the message, and makes the chat's row.
+  a.add({ id: chatId, folder, kind: "chat", agentId: "codex", agentName: "Codex", model: null, effort: "high", fast: false, additionalDirectories: [],
+    permissionMode: "auto", title: "Untitled", createdAt: 100, updatedAt: 100, pinned: false, archived: false });
+  a.edit(chatId, { title: "List the files here" });
+  await delay(5);
+  const { agents, store } = worker as unknown as { agents: Agents; store: SessionStore };
+  await agents.receiveOutbox({ deliveryId: "33333333-3333-4333-8333-333333333333",
+    receipt: { workspaceId: config.workspace.id, chatId: "chat", userMessageId: "one", epoch: "1", sequence: "1", acceptedAt: new Date(0).toISOString(), workspaceState: "running" },
+    payload: { chatId: "chat", userMessageId: "one", agentId: "codex", startedAt: 1, prompt: [{ type: "text", text: "List the files here" }] } } as never);
+  expect(store.metadata("chat")?.chat?.title).toBe("");
+  await a.connect();
+  await vi.waitFor(() => expect([a.chat(chatId)?.title, store.metadata("chat")?.chat?.title]).toEqual(["List the files here", "List the files here"]), { timeout: 5_000 });
+  await b.connect();
+  await vi.waitFor(() => expect(b.chat(chatId)?.title).toBe("List the files here"), { timeout: 5_000 });
+  // One write is enough, and nobody writes it back.
+  await delay(LIST_READ_MS + 4 * LATENCY_MS);
+  expect([a.pushes.count, b.pushes.count]).toEqual([1, 0]);
 }, 20_000);

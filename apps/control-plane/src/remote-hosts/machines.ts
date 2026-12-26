@@ -8,7 +8,7 @@ import { withSystemTx, type Tx } from "../db.js";
 import { githubGitAuthor } from "../github-git-author.js";
 import { heldOpen } from "../request-timing.js";
 import {
-  REMOTE_DIRECTORY_CONTEXTS, REMOTE_DIRECTORY_DEFAULT_AGE_MS, needsFormatTwo, REMOTE_DIRECTORY_FORMATS, REMOTE_DIRECTORY_MAX_BYTES,
+  REMOTE_DIRECTORY_CONTEXTS, REMOTE_DIRECTORY_DEFAULT_AGE_MS, directoryFormatFor, REMOTE_DIRECTORY_FORMATS, REMOTE_DIRECTORY_MAX_BYTES,
   RemoteDirectoryRequestSchema, type RemoteDirectory, type RemoteDirectoryReply, type SignedText,
 } from "./directory-contract.js";
 import type { DirectorySigner } from "./directory-signer.js";
@@ -22,9 +22,9 @@ import { requireNotPaused } from "./pause.js";
 import { MAY_CONNECT } from "./staff.js";
 
 type Input<T extends z.ZodType> = z.infer<T>;
-type MachineRow = {
+export type MachineRow = {
   id: string; org_id: string | null; owner_user_id: string | null; host_id: string; profile_id: string; host_key: string; name: string | null;
-  trusted_people: boolean; offline_history: "allowed" | "prohibited"; max_age_ms: string | null; automatic_updates: boolean; revision: string; facts_sha256: Buffer | null;
+  trusted_people: boolean; offline_history: "allowed" | "prohibited"; max_age_ms: string | null; automatic_updates: boolean; agents_from_elsewhere: boolean; revision: string; facts_sha256: Buffer | null;
   last_answered_at: Date | null; released_at: Date | null; room_id: string | null; room_slot: string | null;
 };
 export type MachineRoom = { roomId: string; slot: string };
@@ -44,7 +44,7 @@ const limited = (what: string) => new HttpError(409, "machine_limit", `This comp
 const tooLarge = () => new HttpError(409, "machine_directory_full",
   "This computer has too many people and projects for one list. Remove some people or projects first.");
 const changed = () => new HttpError(409, "machine_changed", "Who can use this computer changed. Check it, then try again.");
-const released = () => new HttpError(410, "machine_released", "This computer was removed from its owner's account");
+export const released = () => new HttpError(410, "machine_released", "This computer was removed from its owner's account");
 
 /** The latest record of a host. One that was released and enrolled again has two. */
 const OF_HOST = "SELECT * FROM remote_machines WHERE host_id = $1 AND profile_id = $2 ORDER BY released_at DESC NULLS FIRST LIMIT 1";
@@ -107,7 +107,7 @@ async function factsOf(tx: Tx, machine: MachineRow): Promise<Facts> {
     machine: {
       machineId: machine.id, kind: kindOf(machine), ownerId: (machine.org_id ?? machine.owner_user_id)!,
       trustedPeople: machine.trusted_people, offlineHistory: machine.offline_history,
-      ...(!machine.automatic_updates && { automaticUpdates: false }),
+      ...(!machine.automatic_updates && { automaticUpdates: false }), ...(!machine.agents_from_elsewhere && { agentsFromElsewhere: false }),
     },
     projects: [...new Map(access.map(row => [row.project_id, { projectId: row.project_id, name: shown(row.name, "Project") }])).values()],
     members: people.map(person => {
@@ -125,13 +125,13 @@ async function factsOf(tx: Tx, machine: MachineRow): Promise<Facts> {
   };
 }
 
-/** What a host that reads only format 1 can be told. A yes it can't be told is a no there. */
-const inFormatOne = (facts: Facts): Facts => ({
-  ...facts, machine: { ...facts.machine, automaticUpdates: undefined },
+/** What a host that reads no newer format can be told. A yes it can't be told is a no there. */
+const upTo = (newest: number, facts: Facts): Facts => newest >= 3 ? facts : newest === 2 ? { ...facts, machine: { ...facts.machine, agentsFromElsewhere: undefined } } : ({
+  ...facts, machine: { ...facts.machine, automaticUpdates: undefined, agentsFromElsewhere: undefined },
   members: facts.members.map(person => ({ ...person, agentsMayControl: undefined, projects: person.projects.map(project => ({ ...project, agentsMayControl: undefined })) })),
 });
 
-const documentOf = (machine: MachineRow, format: 1 | 2, facts: Facts, revision: number, nonce: string, issuedAt: number): RemoteDirectory => ({
+const documentOf = (machine: MachineRow, format: RemoteDirectory["format"], facts: Facts, revision: number, nonce: string, issuedAt: number): RemoteDirectory => ({
   format, audience: { hostId: machine.host_id, profileId: machine.profile_id, hostKey: machine.host_key },
   revision, nonce, issuedAt, ...facts,
 });
@@ -143,8 +143,8 @@ export class RemoteMachines {
 
   private now() { return (this.options.now ?? Date.now)(); }
 
-  private fresh(at: number) {
-    if (Math.abs(this.now() - at) > REMOTE_MACHINE_PROOF_MS)
+  private fresh(at: number, withinMs = REMOTE_MACHINE_PROOF_MS) {
+    if (Math.abs(this.now() - at) > withinMs)
       throw new HttpError(409, "machine_clock_wrong", "The clock on this computer or device is wrong. Correct it, then try again.");
   }
 
@@ -196,12 +196,20 @@ export class RemoteMachines {
     });
   }
 
-  private async ofHost(context: string, { payload, signature }: SignedText, { hostId, profileId, at }: { hostId: string; profileId: string; at: number },
-    proven: (machineId: string) => void): Promise<MachineRow> {
+  /** What an enrolled computer says, and which one it is. Without `at` it names a number of its own instead of the time. */
+  async said<T extends { hostId: string; profileId: string; at?: number }>(context: string, text: SignedText, schema: z.ZodType<T>, withinMs: number | undefined,
+    proven: (machineId: string) => void): Promise<{ machine: MachineRow; said: T }> {
+    const parsed = schema.safeParse((() => { try { return JSON.parse(text.payload) as unknown; } catch { return null; } })());
+    if (!parsed.success) throw new HttpError(400, "invalid_request", "That isn't something a computer says here");
+    return { machine: await this.ofHost(context, text, parsed.data, proven, withinMs), said: parsed.data };
+  }
+
+  private async ofHost(context: string, { payload, signature }: SignedText, { hostId, profileId, at }: { hostId: string; profileId: string; at?: number },
+    proven: (machineId: string) => void, withinMs?: number): Promise<MachineRow> {
     const row = await withSystemTx(this.pool, async tx => (await tx.query<MachineRow>(OF_HOST, [hostId, profileId])).rows[0]);
     if (!row || !ed25519Verified(row.host_key, Buffer.from(`${context}\0${payload}`, "utf8"), signature)) throw proofInvalid();
     proven(row.id);
-    this.fresh(at);
+    if (at !== undefined) this.fresh(at, withinMs);
     return row;
   }
 
@@ -212,7 +220,7 @@ export class RemoteMachines {
       if (!machine) throw proofInvalid();
       // One that was removed is still told so.
       if (!machine.released_at) await requireNotPaused(tx);
-      const all = await factsOf(tx, machine), facts = formats.newest < 2 ? inFormatOne(all) : all, format = needsFormatTwo(facts) || formats.oldest > 1 ? 2 : 1;
+      const all = await factsOf(tx, machine), facts = upTo(formats.newest, all), format = Math.max(directoryFormatFor(facts), formats.oldest) as RemoteDirectory["format"];
       // Of what this host is told, so a host that begins to read more is told more under a new number.
       const digest = createHash("sha256").update(JSON.stringify(format === 1 ? facts : [format, facts])).digest();
       let revision = Number(machine.revision);
@@ -277,14 +285,14 @@ export class RemoteMachines {
     });
   }
 
-  /** `withUpdates`: an app that does not ask for that rule reads the answer strictly. */
-  detail(userId: string, machineId: string, withUpdates = false): Promise<RemoteMachineDetail> {
+  /** `asked`: the rules that an app says it knows. An older one reads the answer strictly. */
+  detail(userId: string, machineId: string, asked: { updates?: boolean; elsewhere?: boolean } = {}): Promise<RemoteMachineDetail> {
     return withSystemTx(this.pool, async tx => {
       const machine = await this.administered(tx, userId, machineId, false);
       const facts = await factsOf(tx, machine), own = facts.members.find(person => person.accountId === userId);
       return {
         machine: view(machine, true, own?.devices ?? null),
-        settings: { trustedPeople: machine.trusted_people, offlineHistory: machine.offline_history, maxAgeMs: facts.maxAgeMs, ...(withUpdates && { automaticUpdates: machine.automatic_updates }) },
+        settings: { trustedPeople: machine.trusted_people, offlineHistory: machine.offline_history, maxAgeMs: facts.maxAgeMs, ...(asked.updates && { automaticUpdates: machine.automatic_updates }), ...(asked.elsewhere && { agentsFromElsewhere: machine.agents_from_elsewhere }) },
         people: facts.members.map(person => ({
           accountId: person.accountId, name: person.name, trusted: person.trusted, fullTerminal: person.fullTerminal, devices: person.devices.length,
           projects: person.projects.map(({ revision: _revision, ...project }) => project),
@@ -322,11 +330,12 @@ export class RemoteMachines {
       if (!machine.org_id && Object.keys(rules).length)
         throw new HttpError(409, "machine_personal", "Those settings are for an organization's computer");
       if ((expected?.trustedPeople ?? machine.trusted_people) !== machine.trusted_people || (expected?.offlineHistory ?? machine.offline_history) !== machine.offline_history ||
-        (expected?.automaticUpdates ?? machine.automatic_updates) !== machine.automatic_updates ||
+        (expected?.automaticUpdates ?? machine.automatic_updates) !== machine.automatic_updates || (expected?.agentsFromElsewhere ?? machine.agents_from_elsewhere) !== machine.agents_from_elsewhere ||
         (expected?.maxAgeMs !== undefined && expected.maxAgeMs !== Number(machine.max_age_ms))) throw changed();
       await tx.query(`UPDATE remote_machines SET name = coalesce($2, name), trusted_people = coalesce($3, trusted_people),
-        offline_history = coalesce($4, offline_history), max_age_ms = coalesce($5, max_age_ms), automatic_updates = coalesce($6, automatic_updates) WHERE id = $1`,
-      [machineId, name ?? null, rules.trustedPeople ?? null, rules.offlineHistory ?? null, rules.maxAgeMs ?? null, rules.automaticUpdates ?? null]);
+        offline_history = coalesce($4, offline_history), max_age_ms = coalesce($5, max_age_ms), automatic_updates = coalesce($6, automatic_updates),
+        agents_from_elsewhere = coalesce($7, agents_from_elsewhere) WHERE id = $1`,
+      [machineId, name ?? null, rules.trustedPeople ?? null, rules.offlineHistory ?? null, rules.maxAgeMs ?? null, rules.automaticUpdates ?? null, rules.agentsFromElsewhere ?? null]);
       if (rules.trustedPeople === false)
         await tx.query("UPDATE remote_machine_people SET trusted = false, full_terminal = false WHERE machine_id = $1 AND trusted", [machineId]);
       return { fields: Object.keys(input).filter(field => field !== "expected") };

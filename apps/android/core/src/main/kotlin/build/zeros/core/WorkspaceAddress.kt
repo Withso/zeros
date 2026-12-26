@@ -5,15 +5,17 @@ import kotlinx.serialization.Serializable
 
 /** Where a workspace runs. This version opens only [Cloud]. */
 @Serializable
-public enum class Placement {
+public enum class Placement(
+    public val wireName: String,
+) {
     @SerialName("cloud")
-    Cloud,
+    Cloud("cloud"),
 
     @SerialName("local")
-    Local,
+    Local("local"),
 
     @SerialName("remote")
-    Remote,
+    Remote("remote"),
 }
 
 /** Names one workspace in routes, requests and saved data. Placement is part of it, so keys stay valid when more open. */

@@ -1,4 +1,4 @@
-import { Folder, GitBranch, type LucideIcon } from "lucide-react";
+import { Folder, GitBranch, Server, type LucideIcon } from "lucide-react";
 import { Tooltip } from "../../shared/ui/primitives";
 import { Popover, PopoverContent } from "../../shared/ui/primitives/popover";
 import { useWorkspaceStore } from "../../state/workspace-store";
@@ -39,10 +39,12 @@ function DetailRow({ Icon, label, value, tooltip, note }: {
   );
 }
 
-/** What a Local workspace is: its title (else its name), its branch when it
- * has one, and the folder it lives in on this computer. */
-export function LocalWorkspaceDetailsCard({ name, title, branch, checkedOutBranch, folder, onRename, onRenameBranch, onCopyLink }: {
+/** What a workspace on a person's own computers is: its title (else its name), its branch when it
+ * has one, and the folder it lives in here, or the other computer it is on. */
+export function LocalWorkspaceDetailsCard({ name, title, branch, checkedOutBranch, folder, machine, onRename, onRenameBranch, onCopyLink }: {
   name: string; title?: string; branch?: string; checkedOutBranch?: string | null; folder: string;
+  /** The other computer's name. */
+  machine?: string;
   onRename?: (name: string) => Promise<void>;
   onRenameBranch?: (name: string) => Promise<void>;
   onCopyLink?: () => void;
@@ -63,16 +65,19 @@ export function LocalWorkspaceDetailsCard({ name, title, branch, checkedOutBranc
             </dd>
           </div>
         )}
-        <DetailRow Icon={Folder} label="Folder" value={displayFolderPath(folder)} tooltip={folder} note="Local" />
+        {machine !== undefined
+          ? <DetailRow Icon={Server} label="Computer" value={machine} note="Remote" />
+          : <DetailRow Icon={Folder} label="Folder" value={displayFolderPath(folder)} tooltip={folder} note="Local" />}
       </dl>
     </>
   );
 }
 
-/** The header's name and laptop, opening the Local details. Mount it keyed by
+/** The header's name and laptop, or another computer's icon, opening the details. Mount it keyed by
  * folder so a switch closes the popup. */
-export function LocalWorkspaceDetails({ folder, name, title, branch, workspaceId, readOnly, onRename, owner = null }: {
+export function LocalWorkspaceDetails({ folder, name, title, branch, machine, workspaceId, readOnly, onRename, owner = null }: {
   folder: string; name: string; title?: string; branch?: string; workspaceId?: string; readOnly?: boolean;
+  machine?: string;
   onRename?: (name: string) => Promise<void>;
   /** The workspace itself, for Copy link and Copy ID. */
   owner?: Workspace | null;
@@ -83,9 +88,10 @@ export function LocalWorkspaceDetails({ folder, name, title, branch, workspaceId
   const checkedOutBranch = checkout?.data;
   return (
     <Popover open={shown} onOpenChange={setOpen}>
-      <WorkspaceIdentityTrigger name={name} title={title} placement="local" open={shown} linkActions={linkActions} folder={folder} />
-      <PopoverContent align="start" sideOffset={6} aria-label="Local workspace details">
-        <LocalWorkspaceDetailsCard name={name} title={title} branch={branch} checkedOutBranch={checkedOutBranch} folder={folder} onRename={onRename}
+      <WorkspaceIdentityTrigger name={name} title={title} placement={machine === undefined ? "local" : "remote"} open={shown} linkActions={linkActions}
+        folder={machine === undefined ? folder : undefined} />
+      <PopoverContent align="start" sideOffset={6} aria-label={machine === undefined ? "Local workspace details" : "Remote workspace details"}>
+        <LocalWorkspaceDetailsCard name={name} title={title} branch={branch} checkedOutBranch={checkedOutBranch} folder={folder} machine={machine} onRename={onRename}
           onCopyLink={linkActions.copyLink}
           onRenameBranch={!readOnly && workspaceId && checkedOutBranch && !checkout.error
             ? name => renameCheckedOutBranch(folder, workspaceId, checkedOutBranch, name) : undefined} />

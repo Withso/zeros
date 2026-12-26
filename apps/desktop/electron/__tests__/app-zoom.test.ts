@@ -20,10 +20,11 @@ describe("app zoom", () => {
   });
 
   it("applies a zoom and reads it back on the next launch", () => {
-    const userData = tmp(), contents = { setZoomFactor: vi.fn() };
+    const userData = tmp(), contents = { getZoomFactor: () => 1, setZoomFactor: vi.fn(), send: vi.fn() };
     expect(readPersistedAppZoom(userData)).toBeNull();
     setAppZoom(contents, userData, 1.2);
     expect(contents.setZoomFactor).toHaveBeenCalledWith(1.2);
+    expect(contents.send).toHaveBeenCalledWith("zeros:event", { name: "app-zoom-changed", payload: 1.2 });
     expect(readPersistedAppZoom(userData)).toBe(1.2);
     fs.writeFileSync(path.join(userData, "zoom.json"), "{not json");
     expect(readPersistedAppZoom(userData)).toBeNull();

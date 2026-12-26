@@ -1,7 +1,7 @@
 import { emptyChangesText } from "./changes-empty-text";
 import { ChangesScopeMenu } from "./changes-scope-menu";
 import { CHANGES_OFFLINE } from "@/renderer/features/remote-hosts/remote-chat-words";
-import { useRemoteComputerOffline } from "@/renderer/features/remote-hosts/remote-computer-expired";
+import { useRemoteComputerOffline, useRemoteOfflineLine } from "@/renderer/features/remote-hosts/remote-computer-expired";
 import { setChangesScope } from "./changes-filter-store";
 import { useGitShortcutRequests, type SurfaceGitShortcut } from "../../pr/git-shortcuts";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
@@ -50,6 +50,7 @@ import React, {
 import { FileDiff, Folders, Search } from "lucide-react";
 
 import { selectActiveFolder, useWorkspaceDispatch, useWorkspaceStore } from "@/renderer/state/store";
+import { inWorkspaceFolder } from "@/renderer/state/workspace-repositories";
 import { useActiveWorkspace } from "@/renderer/state/use-active-workspace";
 import { useGithubReview } from "@/renderer/features/code-review/use-github-review";
 import type { CodeReviewExternalSource } from "@/renderer/features/code-review/review-thread-model";
@@ -123,8 +124,7 @@ export const ChangesWorkbenchSurface = React.memo(
     // The same owner as useSourceTarget and the scope, not a lingering new-agent folder.
     const cwd = useWorkspaceStore(selectActiveFolder) ?? undefined;
     const { workspace, isLocalMain, changesTarget } = useSourceTarget();
-    // Review asks the chat's own workspace, which owns every repository of a workspace of several.
-    const { project, workspace: owner } = useActiveWorkspace();
+    const { project } = useActiveWorkspace();
     // The same live refresh bus as the File tabs: agent turn-end / git
     // writes / editor saves re-pull the list, the PR row, and the open diff.
     const gitRefresh = useGitRefreshKey(cwd, changesTarget, active);
@@ -174,7 +174,8 @@ export const ChangesWorkbenchSurface = React.memo(
             folder={workspace?.path ?? ""}
             refreshKey={gitRefresh}
             onChanged={handleChanged}
-            reviewAction={owner ? <RequestReviewButton workspace={owner} active={active} /> : null}
+            // The repository whose changes are shown: the agent's own command and a branch need one checkout.
+            reviewAction={workspace ? <RequestReviewButton workspace={workspace} active={active} /> : null}
           />
         ) : (
           <EmptyState title="Open this folder as a workspace to review its changes" />
@@ -198,7 +199,7 @@ interface ChangesSurfaceProps {
   folder: string;
   refreshKey: number;
   onChanged: (changedCwd?: string) => void;
-  /** The toolbar's Review request, owned by the workspace surface. */
+  /** The toolbar's Review request, for the repository shown. */
   reviewAction?: React.ReactNode;
 }
 
@@ -323,7 +324,7 @@ export function ChangesSurface({
   // Re-render the sidebar rows when any file's viewed-state changes so the
   // dimming stays in sync with the viewer's checkbox.
   const viewedVersion = useViewedVersion();
-  const offline = useRemoteComputerOffline(cwd);
+  const offline = useRemoteComputerOffline(cwd), offlineLine = useRemoteOfflineLine(cwd);
   const model = useChangesModel({
     active,
     workspaceId,
@@ -677,7 +678,7 @@ export function ChangesSurface({
     (file: ChangedFile) => {
       const intent = changeOpenIntent(model.scope, model.turnFilter, file);
       if (dirtyEditorIds.has(tab.id) && file.path !== selected) {
-        openInWorkbench(file.path, intent);
+        openInWorkbench(inWorkspaceFolder(folder, file.path).path, intent);
         return;
       }
       applySelection(file.path, intent);
@@ -690,6 +691,7 @@ export function ChangesSurface({
       tab.id,
       selected,
       openInWorkbench,
+      folder,
       applySelection,
     ],
   );
@@ -745,7 +747,7 @@ export function ChangesSurface({
         return;
       }
       if (dirtyEditorIds.has(tab.id) && path !== selected) {
-        openInWorkbench(path, opts);
+        openInWorkbench(inWorkspaceFolder(folder, path).path, opts);
         return;
       }
       applySelection(path, opts);
@@ -757,6 +759,7 @@ export function ChangesSurface({
       tab.id,
       selected,
       openInWorkbench,
+      folder,
       applySelection,
     ],
   );
@@ -1058,7 +1061,7 @@ export function ChangesSurface({
                     {selected && tab.changesRequestedFile === selected
                       ? `No current changes for ${selected}`
                       : model.error
-                        ? offline && fileCount === 0 ? CHANGES_OFFLINE : "Choose another comparison or retry."
+                        ? offline && fileCount === 0 ? offlineLine(CHANGES_OFFLINE) : "Choose another comparison or retry."
                         : fileCount > 0
                           ? "Select a change to review its diff"
                           : emptyChangesText(model.scope.kind, model.trackedOnly)}

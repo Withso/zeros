@@ -5,11 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   OptionActionRow,
+  OptionButtonRow,
   OptionEntryRow,
   OptionGroupHeading,
   OptionNumberRow,
   OptionRangeRow,
   OptionRow,
+  OptionRowLookProvider,
   OptionSegmentedRow,
   OptionSwitchRow,
   OptionTextRow,
@@ -234,5 +236,106 @@ describe("a name typed in place", () => {
     expect(host.querySelector('[role="alert"]')).toBeNull();
     key(input, "Escape");
     expect(cancels).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the quiet look, in a small card", () => {
+  const quiet = (element: ReturnType<typeof createElement>) => render(createElement(OptionRowLookProvider, { value: "quiet" }, element));
+  const row = () => host.querySelector<HTMLElement>("[data-option-row]")!;
+  const width = { label: "Width", value: 40, min: 0, max: 100, unit: "px" };
+  /** 100 values on 220px: a row of 232 with its grip from 8 to 228. */
+  const wide = () => Object.defineProperty(row(), "clientWidth", { configurable: true, value: 232 });
+
+  it("is a 28px row without a box, and its value has one", () => {
+    quiet(createElement(OptionButtonRow, { label: "Variant", "aria-label": "Variant" }, "Default"));
+    expect(row().classList).toContain("h-7");
+    expect(row().className).not.toMatch(/(^| )bg-/);
+    const button = host.querySelector("button")!;
+    expect(button.getAttribute("aria-label")).toBe("Variant");
+    expect(button.classList).toContain("bg-bg2");
+    // The press reaches over the whole row, the name too.
+    expect(button.className).toContain("after:inset-0");
+  });
+
+  it("keeps an action beside the value, outside its button", () => {
+    quiet(createElement(OptionButtonRow, { label: "Mode", changed: true, action: createElement("button", { "data-reset": "" }) }, "Plan"));
+    expect(host.querySelector("[data-reset]")!.parentElement!.closest("button")).toBeNull();
+    expect(host.querySelector("[data-option-changed]")).not.toBeNull();
+  });
+
+  it("slides while pulled, under the hand, and keeps the value when let go", () => {
+    const onPreview = vi.fn(), onCommit = vi.fn();
+    quiet(createElement(OptionRangeRow, { ...width, onPreview, onCommit }));
+    wide();
+    expect(host.querySelector("[data-pull-track]")).toBeNull();
+    pointer(row(), "pointerdown", 100);
+    pointer(row(), "pointermove", 102);
+    expect(host.querySelector("[data-pull-track]")).toBeNull();
+    pointer(row(), "pointermove", 125);
+    expect(onPreview).toHaveBeenLastCalledWith(50);
+    expect(host.querySelector("[data-pull-track]")).not.toBeNull();
+    expect(host.querySelector('[role="slider"]')!.getAttribute("aria-valuenow")).toBe("50");
+    pointer(row(), "pointerup", 125);
+    expect(onCommit.mock.calls).toEqual([[50]]);
+    expect(host.querySelector("[data-pull-track]")).toBeNull();
+  });
+
+  it("stops at its ends and in its own steps", () => {
+    const onCommit = vi.fn();
+    quiet(createElement(OptionRangeRow, { ...width, step: 5, onCommit }));
+    wide();
+    pointer(row(), "pointerdown", 100);
+    pointer(row(), "pointermove", 116);
+    expect(host.querySelector('[role="slider"]')!.getAttribute("aria-valuenow")).toBe("45");
+    pointer(row(), "pointerup", 900);
+    expect(onCommit.mock.calls).toEqual([[100]]);
+  });
+
+  it("puts the value back with Escape, wherever the focus is", () => {
+    const onCancel = vi.fn(), onCommit = vi.fn();
+    quiet(createElement(OptionRangeRow, { ...width, onCancel, onCommit }));
+    wide();
+    pointer(row(), "pointerdown", 100);
+    pointer(row(), "pointermove", 160);
+    key(document.body, "Escape");
+    pointer(row(), "pointerup", 160);
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(host.querySelector('[role="slider"]')!.getAttribute("aria-valuenow")).toBe("40");
+  });
+
+  it("types after a press alone, and the arrows still step", () => {
+    const onCommit = vi.fn();
+    quiet(createElement(OptionRangeRow, { ...width, onCommit }));
+    key(host.querySelector('[role="slider"]')!, "ArrowUp", { shiftKey: true });
+    expect(onCommit).toHaveBeenLastCalledWith(50);
+    pointer(row(), "pointerdown", 100);
+    pointer(row(), "pointerup", 100);
+    const input = host.querySelector("input")!;
+    expect(document.activeElement).toBe(input);
+    expect([input.selectionStart, input.selectionEnd]).toEqual([0, 2]);
+  });
+
+  it("takes back a preview when it goes away while pulled", () => {
+    const onCancel = vi.fn();
+    quiet(createElement(OptionRangeRow, { ...width, onCancel, onCommit: () => {} }));
+    wide();
+    pointer(row(), "pointerdown", 100);
+    pointer(row(), "pointermove", 160);
+    render(createElement("div"));
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("types in a number, a text and a name in the box of the value", () => {
+    quiet(createElement(OptionNumberRow, { label: "Gap", value: 8, unit: "px", onCommit: () => {} }));
+    // Pixels need no word, other units do.
+    expect(row().textContent).toBe("Gap");
+    expect(row().tagName).toBe("LABEL");
+    quiet(createElement(OptionNumberRow, { label: "Delay", value: 8, unit: "ms", onCommit: () => {} }));
+    expect(row().textContent).toBe("Delayms");
+    quiet(createElement(OptionTextRow, { label: "Label", value: "Send", onCommit: () => {} }));
+    expect(host.querySelector("input")!.classList).toContain("field-sizing-content");
+    quiet(createElement(OptionSwitchRow, { label: "Toolbar", value: true, onCommit: () => {} }));
+    expect(host.querySelector('[role="switch"]')).not.toBeNull();
   });
 });

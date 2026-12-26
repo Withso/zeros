@@ -61,13 +61,13 @@ it("never prompts or returns a hook decision for any other Full access tool", as
 it.each(["bypass", "plan"])("leaves an unsupported peer's %s question channels unchanged", async mode => {
   const t = await setup(undefined, mode);
   expect(t.query.args.options.permissionPromptToolName).toBeUndefined();
-  expect(t.query.args.options.hooks?.PreToolUse).toBeUndefined();
+  expect(t.query.args.options.hooks?.PreToolUse?.filter(({ matcher }) => matcher) ?? []).toEqual([]);
   await t.finish();
 });
 
 it("keeps supported Plan questions on the existing canUseTool path", async () => {
   const t = await setup(async () => answered, "plan");
-  expect(t.query.args.options.hooks?.PreToolUse).toBeUndefined();
+  expect(t.query.args.options.hooks?.PreToolUse?.filter(({ matcher }) => matcher) ?? []).toEqual([]);
   expect(t.query.args.options.permissionPromptToolName).toBeUndefined();
   await expect(t.query.args.options.canUseTool!("AskUserQuestion", payload, { signal: new AbortController().signal, toolUseID: "native-ask", requestId: "permission-native" }))
     .resolves.toMatchObject({ behavior: "deny", message: expect.stringContaining("B") });

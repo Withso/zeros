@@ -19,7 +19,10 @@ it("requires an explicit Allow from the same open window and treats Escape and c
     buttons: ["Allow", "Cancel"], cancelId: 1,
   }));
   showMessageBox.mockResolvedValueOnce({ response: 0 });
-  expect(await ask("Lab", "Site", "owner/web")).toBe(true);
+  expect(await ask("Lab", "Site", "owner/web", true)).toBe(true);
+  expect(showMessageBox).toHaveBeenLastCalledWith(window, expect.objectContaining({
+    detail: "Site on Lab\n\nYour agents and terminals there can use owner/web on GitHub as you, until you stop it in Settings › GitHub.",
+  }));
   showMessageBox.mockImplementationOnce(async () => { window.emit("closed"); return { response: 0 }; });
   expect(await ask("Lab", "Site", "owner/web")).toBe(false);
   current = false;

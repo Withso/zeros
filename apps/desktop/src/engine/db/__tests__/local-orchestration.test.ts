@@ -18,6 +18,7 @@ import {
   insertLocalNotification,
   insertLocalShare,
   isHumanStopped,
+  letGoLocalSince,
   lastAcceptedTurn,
   localChildrenOf,
   localFamilyMembers,
@@ -117,6 +118,20 @@ describe("local orchestration store", () => {
     expect(pendingLocalNotifications("p").map((n) => n.event)).toEqual(["question"]);
     expect(retireLocalNotifications("p")).toBe(1);
     expect(pendingLocalNotifications("p")).toEqual([]);
+  });
+
+  it("lets go of the notes that wait for work given since a moment, and of no others", () => {
+    useTmpDb();
+    const gave = (requestId: string, targetChatId: string, now: number) => {
+      claimLocalRequest({ requesterChatId: "p", requestId, command: "message.send", payloadHash: requestId, now }); updateLocalRequest("p", requestId, { state: "completed", targetChatId });
+    };
+    const note = (sourceChatId: string, eventKey: string, now: number) => insertLocalNotification({ followerChatId: "p", sourceChatId, event: "done", eventKey, text: eventKey, now });
+    // Both chats end after 20. "old" got its work before that; "again" got more of it later, and one of its notes is older.
+    gave("1", "old", 10); gave("2", "again", 10); gave("3", "again", 25); gave("4", "new", 25);
+    note("old", "old", 30); note("again", "first", 15); note("again", "second", 30); note("new", "new", 30); note("followed", "followed", 30);
+    letGoLocalSince("other", 0); expect(pendingLocalNotifications("p")).toHaveLength(5);
+    letGoLocalSince("p", 20);
+    expect(pendingLocalNotifications("p").map(row => row.eventKey).sort()).toEqual(["first", "followed", "old"]);
   });
 
   it("keeps a note's presentation with it, and reads older rows without one", () => {

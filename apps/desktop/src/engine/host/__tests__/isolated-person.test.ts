@@ -9,7 +9,7 @@ import { HostTerminals } from "../terminals";
 import { notedSpaces } from "./space-fixture";
 import { requests } from "./host-requests";
 import { EVERYTHING, git, peopleOnOneHost } from "./people-fixtures";
-import { itDirectHost } from "./profile-fixtures";
+import { posixOnly } from "./profile-fixtures";
 
 // How full this computer is, is not what these tests are about.
 vi.mock("../space/watch", async original => ({ ...await original<typeof import("../space/watch")>(), free: () => 50 * 2 ** 30 }));
@@ -19,7 +19,7 @@ afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await 
 const FILES_AND_GIT = EVERYTHING.filter(name => name !== "run-agent" && name !== "terminal");
 
 /** A computer that holds no closed space, as every one from before there were any. Its closed terminal is for trusted people. */
-itDirectHost("may do nothing more than a limited person where there is no closed space", async () => {
+it("may do nothing more than a limited person where there is no closed space", async () => {
   const started: string[] = [];
   const terminals = new HostTerminals(root => {
     let exit = () => {};
@@ -55,7 +55,7 @@ itDirectHost("may do nothing more than a limited person where there is no closed
   expect((await w.operate("owner", "workspace.rerunSetup", shared, {})).ok).toBe(false);
 }, 120_000);
 
-itDirectHost("loses what ran outside a space as soon as trust is taken away", async () => {
+it("loses what ran outside a space as soon as trust is taken away", async () => {
   const ended: string[] = [];
   const terminals = new HostTerminals(root => {
     let exit = () => {};
@@ -74,7 +74,7 @@ itDirectHost("loses what ran outside a space as soon as trust is taken away", as
   expect(ended).toHaveLength(1);
 }, 60_000);
 
-itDirectHost("runs a terminal and scripts of someone isolated in one closed space, and nothing else of that workspace anywhere again", async () => {
+posixOnly("runs a terminal and scripts of someone isolated in one closed space, and nothing else of that workspace anywhere again", async () => {
   const outside: string[] = [], ended: string[] = [];
   const terminals = new HostTerminals(root => {
     let exit = () => {};
@@ -133,7 +133,7 @@ itDirectHost("runs a terminal and scripts of someone isolated in one closed spac
   expect(outside).toHaveLength(1);
 }, 60_000);
 
-itDirectHost("stops in time though somebody inside lets no program be ended, and saves their setup as stopped", async () => {
+posixOnly("stops in time though somebody inside lets no program be ended, and saves their setup as stopped", async () => {
   let noted!: ReturnType<typeof notedSpaces>;
   const w = await peopleOnOneHost(["owner", "priya"], clean => cleanups.push(clean), false, { createPort: (repositories, emit) => {
     noted = notedSpaces(repositories.profileRoot!, "", { stoppable: false });
@@ -157,7 +157,7 @@ itDirectHost("stops in time though somebody inside lets no program be ended, and
 }, 60_000);
 
 /** On a Linux computer that keeps closed spaces, with an account that has a systemd session: `ZEROS_TEST_SPACES=1`. */
-(process.env.ZEROS_TEST_SPACES === "1" ? itDirectHost : it.skip)("does the same with real closed spaces on this computer", async () => {
+(process.env.ZEROS_TEST_SPACES === "1" ? it : it.skip)("does the same with real closed spaces on this computer", async () => {
   const w = await peopleOnOneHost(["owner", "priya"], clean => cleanups.push(clean), false, { createPort: (repositories, emit) => new RealHostEnginePort(repositories, emit, Date.now, null,
     new HostTerminals(() => { throw new Error("wrong shell"); }), undefined, undefined, undefined, undefined, undefined, profileSpaces(repositories.profileRoot!, () => "/usr/bin/bwrap")) });
   w.plane.publish({ members: [w.member("owner", { role: "admin" }), w.member("priya", { trusted: false,

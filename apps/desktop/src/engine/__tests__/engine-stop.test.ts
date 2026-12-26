@@ -1,3 +1,4 @@
+import { HandoverLine } from "../local-orchestration/handover-line";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../pty/node-pty-spawn", () => ({
@@ -53,7 +54,7 @@ describe("ZerosEngine.stop", () => {
         },
       },
       mcpCallback: { stop: async () => calls.push("mcp-callback") },
-      mcpHost: { close: () => calls.push("mcp-host") },
+      handoverLine: new HandoverLine(() => {}), mcpHost: { close: () => calls.push("mcp-host") },
       vaultConfirmation: { close: () => calls.push("vault-confirmation") },
       mcpServerRoutes: { stop: async () => calls.push("mcp-routes") },
       launchedMcp: { stop: async () => calls.push("launched-mcp") },

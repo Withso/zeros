@@ -304,6 +304,11 @@ public and permanent. The `pr rules` check (`scripts/ci/pr-rules.mjs`) checks
 the format and the safe-text patterns below on every title, description and
 commit message, and runs again when the title or description is edited.
 
+For some days before a release `main` takes only repairs, so that what is
+tested is what goes out (`scripts/ci/quiet-days.json`). The same check then
+fails for every pull request without the label `release-repair`. Leave yours
+open; it goes in right after.
+
 - Title: `type(scope): summary`. Types: `feat` (new capability), `fix` (bug
   fix), `perf` (faster or lighter, same behavior), `refactor` (no behavior
   change), `test`, `docs`, `build`, `ci`, `chore` and `revert`; add `!`

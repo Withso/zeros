@@ -47,6 +47,7 @@ import { randomUUID } from "node:crypto";
 import { MAX_IMAGE_CONTENT_LENGTH, readGeneratedImage } from "./generated-image";
 import type { ToolArtwork } from "@zeros/protocol/tool-artwork";
 import type { CodexToolIdentity } from "./tool-artwork";
+import type { CODEX_REVIEW_NOTICES } from "./safety-review";
 
 import type { ToolCallContent } from "@zeros/protocol/agent-events";
 
@@ -151,6 +152,8 @@ export class CodexAppServerTranslator {
   >();
   private readonly safetyReviewToolCalls = new Map<string, string>();
   private readonly completedSafetyReviewIds = new Set<string>();
+  private lastReviewRefused = false;
+  private folderStop = false;
 
   /** Monotonic suffix for error_notice ids — each retry attempt / advisory
    *  in a turn gets its OWN timeline row (never appended into one blob). */
@@ -528,6 +531,8 @@ export class CodexAppServerTranslator {
     this.messagePhases.clear();
     this.emittedMessagePhases.clear();
     this.completedReview = undefined;
+    this.lastReviewRefused = false;
+    this.folderStop = false;
     this.completedPlan = undefined;
     this.terminalCodeReported = false;
     this.awaitingDisplay.clear();
@@ -1747,6 +1752,8 @@ export class CodexAppServerTranslator {
     const toolCallId = this.ensureToolCallId(`safety:${p.reviewId}`);
     const status =
       typeof p.review?.status === "string" ? p.review.status : "inProgress";
+    const rationale = typeof p.review?.rationale === "string" ? truncate(p.review.rationale, 2_000) : undefined;
+    if (completed) this.lastReviewRefused = status === "denied" && !!p.review?.riskLevel;
     const retryId =
       typeof p.zerosRetryId === "string" ? p.zerosRetryId : undefined;
     if (retryId) this.safetyReviewToolCalls.set(retryId, toolCallId);
@@ -1766,11 +1773,12 @@ export class CodexAppServerTranslator {
           ...(typeof p.review?.riskLevel === "string"
             ? { riskLevel: truncate(p.review.riskLevel, 80) }
             : {}),
-          ...(typeof p.review?.rationale === "string"
-            ? { rationale: truncate(p.review.rationale, 2_000) }
-            : {}),
+          ...(rationale !== undefined ? { rationale } : {}),
         },
       },
+      // What a chat on another computer shows, which gets no rawOutput.
+      ...(completed && { content: [{ type: "content" as const, content: { type: "text" as const,
+        text: [status === "approved" ? "Allowed" : this.lastReviewRefused ? "Not allowed" : "Not checked, so not allowed", rationale].filter(Boolean).join(": ") } }] }),
     });
     if (retryId) {
       this.emit({
@@ -1782,6 +1790,29 @@ export class CodexAppServerTranslator {
         },
       });
     }
+  }
+
+  /** Whether a turn that was interrupted ended without anybody pressing Stop. Codex does that itself once its checker has refused several actions in a row. */
+  stoppedByItself(): boolean {
+    if (this.folderStop) return true;
+    if (!this.lastReviewRefused) return false;
+    this.emitReviewNotice("review_refusals", "Codex stopped because its safety check refused several actions in a row. Send a message to go on.");
+    return true;
+  }
+
+  stoppedForFolder(subagent: boolean): void {
+    if (subagent) return this.emitReviewNotice("subagent_folder_hidden", "A subagent was stopped, because a command was to start in a folder this chat can't open.");
+    this.folderStop = true;
+    this.emitReviewNotice("command_folder_hidden", "Stopped, because a command was to start in a folder this chat can't open. Send a message to go on.");
+  }
+
+  reviewUnavailable(): void {
+    this.emitReviewNotice("review_unavailable", "Codex couldn't run its own safety check, so it asks you instead.");
+  }
+
+  private emitReviewNotice(code: keyof typeof CODEX_REVIEW_NOTICES, message: string): void {
+    this.emit({ sessionId: this.sessionId, update: { sessionUpdate: "error_notice", noticeId: `${this.turnPrefix}-review-${this.noticeSeq++}`,
+      severity: "warning", recoverable: true, code, message } });
   }
 
   private onStrictReviewRequired(params: unknown): void {

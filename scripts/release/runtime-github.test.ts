@@ -56,26 +56,24 @@ describe("runtime release source and workflow provenance", () => {
   ] as const)("authenticates the %s automatic caller and its approval", async (channel, file, event) => {
     const f = fixture(channel); Object.assign(f.config, { workflowFile: file });
     f.run.path = `.github/workflows/${file}`; f.run.event = event;
-    // One approval per release: Production's automatic caller is authorized by the release's own approval job.
-    Object.assign(f.state, channel === "production" ? { approvalName: "Approve Production release", approvalStep: "Record the approved candidate" }
-      : { approvalName: "Cloud runtime / Approve runtime promotion" });
+    Object.assign(f.state, { approvalName: "Cloud runtime / Approve runtime promotion" });
     await expect(f.client.source()).resolves.toBeUndefined();
     f.run.path = ".github/workflows/runtime-release.yml";
     await expect(f.client.source()).rejects.toThrow();
   });
   it.each([
-    ["Cloud runtime / Approve runtime promotion", "Record runtime approval"], ["Other / Approve Production release", "Record the approved candidate"],
+    ["Approve Production release", "Record the approved candidate"], ["Cloud runtime / Approve runtime promotion", "Record the approved candidate"],
     ["Approve Production release", "Record runtime approval"], ["Approve runtime promotion", "Record runtime approval"],
-  ])("refuses anything but the release's own approval for the automatic Production caller: %s / %s", async (name, step) => {
+  ])("refuses anything but the runtime's own approval for the automatic Production caller: %s / %s", async (name, step) => {
     const f = fixture("production"); Object.assign(f.config, { workflowFile: "release.yml" });
     f.run.path = ".github/workflows/release.yml"; Object.assign(f.state, { approvalName: name, approvalStep: step });
     await expect(f.client.source()).rejects.toThrow(/approval/);
   });
-  it("refuses the release's approval from another attempt or a failed approval", async () => {
+  it("refuses the runtime's approval from another attempt or a failed one", async () => {
     for (const patch of [{ approvalAttempt: 1 }, { approval: false }]) {
       const f = fixture("production"); Object.assign(f.config, { workflowFile: "release.yml" });
       f.run.path = ".github/workflows/release.yml";
-      Object.assign(f.state, { approvalName: "Approve Production release", approvalStep: "Record the approved candidate" }, patch);
+      Object.assign(f.state, { approvalName: "Cloud runtime / Approve runtime promotion" }, patch);
       await expect(f.client.source()).rejects.toThrow(/approval/);
     }
   });

@@ -1837,8 +1837,8 @@ export async function initRepoInPlace(
   }
   const branch =
     (
-      await runGit(repoRoot, ["symbolic-ref", "--quiet", "--short", "HEAD"])
-    ).stdout.trim() || "main";
+      await runGit(repoRoot, ["symbolic-ref", "--quiet", "HEAD"])
+    ).stdout.trim().replace(/^refs\/heads\//, "") || "main";
   return { branch, initialized };
 }
 
@@ -1919,7 +1919,7 @@ export async function publishRepoToGithub(
       await runGit(repoRoot, ["remote", "add", remote, originUrl]);
     }
     remoteMutated = true;
-    await runGit(repoRoot, ["push", "-u", remote, branch], {
+    await runGit(repoRoot, ["push", "-u", remote, `refs/heads/${branch}`], {
       timeoutMs: 60_000,
       mapErrorCode: (stderr) =>
         classifyGitTransportError(stderr) ?? "GIT_COMMAND_FAILED",

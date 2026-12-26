@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -15,7 +15,9 @@ import { RealHostEnginePort } from "../engine-port";
 import { ensureHostIdentity } from "../host-db";
 import { runInternalHost } from "../internal-launch";
 import { HostRepositories } from "../repositories";
+import { SessionMarks } from "../session-marks";
 import { openHostProfile } from "../start";
+import { HostWorkspaceAdmin } from "../workspace-removal";
 import { FULL } from "../../transport/__tests__/remote-host-fixtures";
 import { cleanUpHostProcesses, connectController, markFixtureProfile, remoteRequest, REPO_ROOT, spawnHostProcess } from "./host-process-fixtures";
 import { itDirectHost, onWindows, profileRoot, windowsTimeout } from "./profile-fixtures";
@@ -146,6 +148,33 @@ describe("removing a retired workspace's checkout", () => {
     expect(err.at(-1)).toContain("already removed");
     expect(fs.readFileSync(path.join(w.repo, "README.md"), "utf8")).toBe("one\n");
   }, windowsTimeout(240_000));
+
+  it.runIf(!onWindows)("ends what an agent left running there under a host that was ended hard", async () => {
+    const w = await hostWithWorkspace(), { run } = cli(w.root);
+    const marks = new SessionMarks(w.binding.profileId, path.join(w.root, "runtime"));
+    // On a Mac by the shell that an agent uses there: /bin/sh reads no start file, and hides its variables.
+    const left = spawn(process.platform === "darwin" ? "/bin/zsh" : "/bin/sh", ["-c", "sleep 300; :"],
+      { cwd: w.checkout, detached: true, stdio: "ignore", env: { ...process.env, ...marks.variables(marks.create()) } });
+    try {
+      expect(await run("retire", w.binding.workspaceId, "--generation", "1")).toBe(0);
+      expect(left.signalCode).toBeNull();
+      expect(await run("remove", w.binding.workspaceId, "--generation", "1")).toBe(0);
+      await vi.waitFor(() => expect(left.signalCode).toBe("SIGTERM"), 5_000);
+      expect(fs.existsSync(w.checkout)).toBe(false);
+    } finally {
+      try { process.kill(-left.pid!, "SIGKILL"); } catch { /* It ended. */ }
+    }
+  }, 60_000);
+
+  it("removes nothing while an agent's command there can't be ended", async () => {
+    const binding = { workspaceId: "w", hostId: "h", profileId: "p", generation: 1, nativeWorkspaceId: "n", repositoryId: "r" };
+    const removeRetiredCheckout = vi.fn(), endCommands = vi.fn(async () => { throw new Error("still there"); });
+    const admin = new HostWorkspaceAdmin({ identity: { hostId: "h", profileId: "p" }, port: { removeRetiredCheckout, reclaimStagedCheckouts: vi.fn() }, endCommands,
+      bindings: { retired: () => binding, removal: () => undefined } as unknown as HostWorkspaceBindings });
+    expect(await admin.remove("w", 1, { deleteBranch: false, discardChanges: false })).toEqual({ state: "busy" });
+    expect(endCommands).toHaveBeenCalledWith("n");
+    expect(removeRetiredCheckout).not.toHaveBeenCalled();
+  });
 
   it.each(["fetched", "with Git data of its own", "with a commit that exists only there"])("refuses a checkout whose submodule may hold unsaved work: %s", async kind => {
     const w = await hostWithWorkspace();

@@ -15,7 +15,7 @@ import type { z } from "zod";
 import {
   RemoteAccessPauseSchema, RemoteMachineDetailSchema, RemoteMachineListSchema, type RemoteMachinePersonSchema, type RemoteMachineSettingsSchema,
 } from "@zeros/protocol/remote-machines";
-import { RemotePullRequestStateSchema, type RemotePullRequestLook } from "@zeros/protocol/remote-github";
+import { RemotePullRequestStateSchema, type RemotePullRequestAction, type RemoteGithubSourcesLook, type RemotePullRequestLook } from "@zeros/protocol/remote-github";
 import { getSession, type AuthUser } from "../auth/auth-store";
 import { controlPlaneFetch } from "../update/control-plane-fetch";
 import { cloudRequestCensus } from "../../platform/cloud-request-census";
@@ -90,6 +90,8 @@ export type Me = {
   capabilities?: {
     createOrganization: boolean;
     pro?: boolean;
+    /** This person may use other computers. */
+    remoteMachines?: boolean;
   };
   organizations?: OrganizationSummary[];
   /** Compatibility mirror returned by the control plane. */
@@ -314,11 +316,15 @@ export const controlPlane = {
 
   /** Computers people control from another device, and who may use each. */
   listMachines: async () => RemoteMachineListSchema.parse(await request<unknown>("GET", MACHINES)).machines,
-  machine: async (machineId: string) => RemoteMachineDetailSchema.parse(await request<unknown>("GET", `${MACHINES}/${machineId}?updates=1`)),
+  machine: async (machineId: string) => RemoteMachineDetailSchema.parse(await request<unknown>("GET", `${MACHINES}/${machineId}?updates=1&elsewhere=1`)),
   remoteAccessPause: async () => RemoteAccessPauseSchema.parse(await request<unknown>("GET", "/v1/remote-hosts/pause")),
   setRemoteAccessPause: async (paused: boolean) => RemoteAccessPauseSchema.parse(await request<unknown>("PUT", "/v1/remote-hosts/pause", { paused, reason: null })),
   /** The pull request of one workspace's branch there, as this person sees it on GitHub. */
   remotePullRequest: async (look: RemotePullRequestLook) => RemotePullRequestStateSchema.parse(await request<unknown>("POST", "/v1/remote-hosts/pull-request", look)),
+  /** What a new workspace there can go on with, as this person sees it on GitHub. Its answer is Cloud's (cloud-source-direct.ts). */
+  remoteGithubSources: (look: RemoteGithubSourcesLook) => request<unknown>("POST", "/v1/remote-hosts/github-sources", look),
+  /** Its answer is Cloud's for the same operation (cloud-github-pr.ts). */
+  remotePullRequestAct: async (action: RemotePullRequestAction) => (await request<{ result: unknown }>("POST", "/v1/remote-hosts/pull-request/act", action)).result,
   setMachineRules: (machineId: string, change: z.input<typeof RemoteMachineSettingsSchema>) =>
     request<void>("PATCH", `${MACHINES}/${machineId}`, change),
   setMachinePerson: (machineId: string, accountId: string, person: z.input<typeof RemoteMachinePersonSchema>) =>

@@ -63,7 +63,7 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_CONNECT_LIVE ===
     if (!reply) {
       const route = request.url!.slice(at.length), known = signIns.tokens.has(request.headers.authorization?.slice(7) ?? "");
       if (!known) reply = Response.json({ error: { code: "unauthorized" } }, { status: 401 });
-      else if (route === "/v1/me") reply = Response.json({ user: { id: owner.id, staffRole: null } });
+      else if (route === "/v1/me") reply = Response.json({ user: { id: owner.id, staffRole: null }, capabilities: { createOrganization: false, remoteMachines: true } });
       else if (route === "/v1/auth/sessions/end-current") reply = new Response(null, { status: 204 });
       else {
         const headers = Object.fromEntries(Object.entries(request.headers).flatMap(([key, value]) => typeof value === "string" && !["host", "connection", "content-length", "transfer-encoding"].includes(key) ? [[key, value]] : []));

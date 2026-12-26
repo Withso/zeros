@@ -1,5 +1,5 @@
-// Replays the requests each kept desktop release and cloud worker runtime sends
-// and checks every reply with that release's own parser. A backend change that
+// Replays the requests each kept desktop release, iPhone app and cloud worker
+// runtime sends and checks every reply with that release's own parser. A backend change that
 // breaks an app still in its support window, or the previous runtime during a
 // pin handover, fails here, before Production. *-next.json describe main;
 // released/<client>-X.Y.Z.json are shipped releases, copied from their tags with
@@ -10,7 +10,9 @@ import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { z } from "zod";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { cloudAgentModels } from "../agent-credentials/agent-models.js";
 import { executionFixture, type ExecutionFixture } from "../cloud/execution/test-fixture.js";
+import { createRoutes } from "../routes.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const response = z.record(z.string(), z.unknown());
@@ -37,7 +39,20 @@ const WorkerContract = z.object({
     response,
   })).min(1),
 });
-const CLIENTS = { desktop: DesktopContract, worker: WorkerContract } as const;
+// The iPhone app's file is written by its ServerContractTests, from its own requests and its own decoders.
+const IosContract = z.object({
+  version: z.literal(1),
+  client: z.literal("ios"),
+  entries: z.array(z.object({
+    id: z.string().min(1),
+    method: z.enum(["GET", "POST"]),
+    path: z.string().startsWith("/v1/"),
+    headers: z.record(z.string(), z.string()),
+    body: z.record(z.string(), z.unknown()).optional(),
+    response,
+  })).min(1),
+});
+const CLIENTS = { desktop: DesktopContract, ios: IosContract, worker: WorkerContract } as const;
 
 function clientContracts<C extends keyof typeof CLIENTS>(client: C, dir = here): { name: string; contract: z.infer<(typeof CLIENTS)[C]> }[] {
   const pattern = new RegExp(`^${client}-[0-9]+\\.[0-9]+\\.[0-9]+\\.json$`);
@@ -63,7 +78,7 @@ const rejected = (schema: Record<string, unknown>, body: unknown) => {
 const database = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 
 describe("kept client contracts", () => {
-  it.each(["desktop", "worker"] as const)("parse, and keep at most %s on main plus two releases", client => {
+  it.each(["desktop", "ios", "worker"] as const)("parse, and keep at most %s on main plus two releases", client => {
     const contracts = clientContracts(client);
     expect(contracts[0]!.name).toBe(`${client}-next`);
     expect(contracts.length).toBeLessThanOrEqual(3);
@@ -93,6 +108,61 @@ for (const { name, contract } of clientContracts("desktop")) {
       const body: unknown = await response.json().catch(() => null);
       expect(response.status, `${entry.id} answered ${JSON.stringify(body)}`).toBeLessThan(300);
       expect(rejected(entry.response, body), `${name} would reject ${entry.id}`).toEqual([]);
+    });
+  });
+}
+
+/** Whether each list the schema describes came back with rows. Without any, the answer proves nothing about them. */
+function rowsSeen(schema: Record<string, unknown>, body: unknown, at = "", seen = new Map<string, boolean>()): Map<string, boolean> {
+  for (const option of (schema.anyOf ?? []) as Record<string, unknown>[]) if (body !== null && option.type !== "null") rowsSeen(option, body, at, seen);
+  if (Array.isArray(body) && schema.items) {
+    seen.set(at, seen.get(at) === true || body.length > 0);
+    for (const item of body) rowsSeen(schema.items as Record<string, unknown>, item, `${at}[]`, seen);
+  } else if (typeof body === "object" && body !== null) {
+    for (const [key, property] of Object.entries((schema.properties ?? {}) as Record<string, Record<string, unknown>>))
+      rowsSeen(property, (body as Record<string, unknown>)[key], `${at}.${key}`, seen);
+  }
+  return seen;
+}
+
+for (const { name, contract } of clientContracts("ios")) {
+  database(`${name} still works against this control plane`, () => {
+    let pool: pg.Pool, f: ExecutionFixture;
+    const chatId = "contract-chat", repository = "example/project", model = cloudAgentModels("claude")[0]!;
+    beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 8, statement_timeout: 5000 }); });
+    beforeEach(async () => {
+      f = await executionFixture(pool);
+      f.app.route("/", createRoutes(pool));
+      const github = f.fetcher.getMockImplementation()!;
+      f.fetcher.mockImplementation(async (value, init) => {
+        const { pathname } = new URL(String(value)), head = { name: "main", commit: { sha: "a".repeat(40) } };
+        if (pathname.endsWith("/branches")) return Response.json([head]);
+        return pathname.endsWith("/branches/main") ? Response.json(head) : github(value, init);
+      });
+      // What an organization that uses Cloud already has: an agent login, an icon, a computer with its repository, a chat.
+      await f.login();
+      const icons = `/v1/cloud-v2/organizations/${f.organizationId}/repository-icons?repository=${repository}`;
+      expect((await f.call(icons, "PUT", { icon: { kind: "lucide", value: "rocket" } })).status).toBe(200);
+      const { computers } = f.cp.routes, build = await computers.enqueue(f.organizationId, f.creator.id, { repositories: [{ repository, branch: "main" }] });
+      await computers.claim();
+      await computers.activate(build.id, "contract-snapshot");
+      await f.cp.store.writeHistory(f.workspace.id, { chatDeletions: ["deleted-chat"] });
+      for (const id of ["message-1", "message-2"]) await f.cp.store.writeHistory(f.workspace.id, { chats: [{ id: chatId }], messages: { chatId,
+        rows: [{ msgId: id, kind: "text", createdAt: 1, payload: JSON.stringify({ id, kind: "text", role: "user", text: id, createdAt: 1 }) }] } });
+    });
+    afterEach(async () => { await f?.close(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+    afterAll(() => pool.end());
+
+    it.each(contract.entries.map(entry => [entry.id, entry] as const))("%s", async (_id, entry) => {
+      if (entry.id === "workspaces.archived") await pool.query("UPDATE cloud_v2_workspaces SET archived_at=now(), archive_reason='manual' WHERE id=$1", [f.workspace.id]);
+      if (entry.id === "prompts.list" || entry.id === "prompts.stop") expect((await f.send(f.prompt(undefined, { chatId }))).status).toBe(201);
+      const values = { organizationId: f.organizationId, workspaceId: f.workspace.id, chatId, repository, model, requestId: "77777777-7777-4777-8777-777777777777" };
+      const response = await f.call(fill(entry.path, values, entry.id, encodeURI), entry.method,
+        entry.body && fill(entry.body, values, entry.id), f.creator, fill(entry.headers, values, entry.id));
+      const body: unknown = await response.json().catch(() => null);
+      expect(response.status, `${entry.id} answered ${JSON.stringify(body)}`).toBeLessThan(300);
+      expect(rejected(entry.response, body), `${name} would reject ${entry.id}`).toEqual([]);
+      expect([...rowsSeen(entry.response, body)].filter(([, rows]) => !rows), `${entry.id} answered without rows`).toEqual([]);
     });
   });
 }

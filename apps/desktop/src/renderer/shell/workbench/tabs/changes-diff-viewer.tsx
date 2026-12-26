@@ -63,6 +63,7 @@ import {
   prefetchWorkspaceFileRead,
   type WorkspaceFileDiffQuery,
 } from "../../workspace-file-data-cache";
+import { inWorkspaceFolder } from "@/renderer/state/workspace-repositories";
 import { useOpenFileInWorkbench, useOpenLinkedFileInWorkbench } from "../use-open-file";
 import { MarkdownPreview } from "./markdown-preview";
 import { ChangesImageCompare } from "./changes-image-compare";
@@ -73,6 +74,7 @@ import {
   setChangedMarkdownPreview,
 } from "./changes-markdown-preview";
 import type { ChangedFile } from "./changes-parse";
+import { FilePathLabel } from "./review-shared-components";
 import { CHANGE_EDIT_INTENT, canEditChangedFile } from "./changes-open-intent";
 import { shouldSkipInitialLocalConflictNavigation } from "./changes-selection";
 import { setDiffStyle, useDiffStyle } from "./diff-style-store";
@@ -511,8 +513,8 @@ export function ChangesDiffViewer({
   const openFile = useRef(openInWorkbench);
   openFile.current = openInWorkbench;
   const editFile = useCallback(
-    (path: string) => openFile.current(path, CHANGE_EDIT_INTENT),
-    [],
+    (path: string) => openFile.current(inWorkspaceFolder(cwd, path).path, CHANGE_EDIT_INTENT),
+    [cwd],
   );
   const warmFile = useCallback(
     (path: string) => prefetchWorkspaceFileRead(cwd, path),
@@ -2074,7 +2076,7 @@ function ChangesDiffHeader({
         </IconButton>
       </Tooltip>
       <button
-        className="hover:text-fg1 min-w-0 truncate text-left"
+        className="hover:text-fg1 min-w-0 text-left"
         onClick={onToggle}
         title={
           file.oldPath && file.oldPath !== file.path
@@ -2082,7 +2084,7 @@ function ChangesDiffHeader({
             : file.path
         }
       >
-        {file.path}
+        <FilePathLabel path={file.path} />
       </button>
       {file.lineCountsKnown !== false && (
         <span className="flex shrink-0 gap-1 tabular-nums">

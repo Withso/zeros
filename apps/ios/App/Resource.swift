@@ -5,6 +5,8 @@ import Observation
 final class Resource<Value: Sendable> {
     private(set) var value: Value?
     private(set) var failed = false
+    /// The last read that ended brought no value. Unlike `failed` it holds until one does, also while that is read.
+    private(set) var missed = false
     private(set) var loading = false
     @ObservationIgnored private var flight: Task<Void, Never>?
     @ObservationIgnored private var valid = true
@@ -56,11 +58,12 @@ final class Resource<Value: Sendable> {
                 let next = try await fetch()
                 if valid && !Task.isCancelled {
                     value = next
+                    missed = false
                     answers += 1
                 }
             } catch is CancellationError {
             } catch {
-                if valid && !Task.isCancelled { failed = true }
+                if valid && !Task.isCancelled { (failed, missed) = (true, true) }
             }
         }
         flight = task
@@ -72,6 +75,7 @@ final class Resource<Value: Sendable> {
         flight?.cancel()
         value = nil
         failed = false
+        missed = false
         loading = false
     }
 }

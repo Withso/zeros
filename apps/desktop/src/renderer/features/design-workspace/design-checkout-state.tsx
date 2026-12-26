@@ -9,7 +9,7 @@ import {
   useGitRefreshKey,
   triggerGitRefresh,
 } from "../../shell/use-git-refresh-key";
-import { ChevronRight, CirclePause, File } from "lucide-react";
+import { ChevronRight, CirclePause, File } from "./design-icons";
 import { Button } from "../../shared/ui/primitives/button";
 import { EmptyState } from "../../shared/ui/layout/empty-state";
 import { openFilePill, warmFilePill } from "../../shell/workbench/file-pill-navigation";

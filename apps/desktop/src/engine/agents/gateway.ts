@@ -4,6 +4,7 @@ import { ProviderDeviceSession } from "./adapters/codex/provider-device";
 import { gatewayRegistration, MCP_GATEWAY_CAPABILITY_ENV, MCP_GATEWAY_SERVER_NAME, type McpGatewayEndpoint } from "./gateway/capability";
 import type { McpGatewayCaller, McpGatewayCallers } from "./gateway/callers";
 import { McpToolApprovals } from "./gateway/tool-approvals";
+import type { HandoverQuestion } from "../../../shared/agent-handover";
 import type { McpRouteSpec, McpRouteUpstream, McpServerRouter } from "./gateway/server-routes";
 import {
   deliveredMcpInventory,
@@ -4295,6 +4296,14 @@ export class AgentGateway {
   private mcpCallers?: McpGatewayCallers;
   private mcpApprovalBroker?: McpToolApprovals;
   private get mcpApprovals(): McpToolApprovals { return this.mcpApprovalBroker ??= new McpToolApprovals(this.events); }
+  /** The question for work on another computer, in the chat whose agent wants it (local-orchestration/elsewhere.ts). */
+  confirmHandover(caller: { agentId: string; executionId: string }, question: HandoverQuestion, signal: AbortSignal): Promise<"once" | "always" | null> {
+    return this.mcpApprovals.confirm(caller, question, signal);
+  }
+  /** Whether agents may go on, in the chat where the person last wrote (local-orchestration/hand-ons.ts). */
+  confirmGoOn(caller: { agentId: string; executionId: string }, title: string, signal: AbortSignal): Promise<boolean | null> {
+    return this.mcpApprovals.goOn(caller, title, signal);
+  }
   /** Each chat gets its own gateway capability, so a tool set to Ask is
    * asked in that chat (gateway/callers.ts). */
   setMcpCallers(callers: McpGatewayCallers): void {
@@ -5665,7 +5674,10 @@ export class AgentGateway {
     const host = this.hostPolicy;
     if (!host) return undefined;
     const excluded = [cwd, ...(workspace?.path ? [workspace.path] : []), ...(workspace?.repoRoot ? [workspace.repoRoot] : [])];
-    return (probed: string) => hostSessionPath(probed, [...excluded, ...host.privateRoots()]);
+    return (probed: string) => {
+      const front = host.pathFront?.(), own = hostSessionPath(probed, [...excluded, ...host.privateRoots()]);
+      return front ? [front, ...own.split(path.delimiter).filter(entry => entry && entry !== front)].join(path.delimiter) : own;
+    };
   }
 
   private async completeSessionSpawnEnv(
@@ -7921,6 +7933,9 @@ export class AgentGateway {
     // Session dir must exist before adapters write per-session config into
     // it (idempotent).
     await fsp.mkdir(sessionsRoot(), { recursive: true });
+    // Another chat may have opened meanwhile. A second adapter would replace the one that has its session.
+    const meanwhile = this.adapters.get(agentId);
+    if (meanwhile) return meanwhile;
 
     const ctx: AgentAdapterContext = {
       projectRoot: this.projectRoot,
@@ -7940,7 +7955,10 @@ export class AgentGateway {
       sessionDirRoot: sessionsRoot(),
       emit: this.events,
       ...(this.personAnswersPermissions ? { personAnswersPermissions: true } : {}),
-      ...(this.hostPolicy ? { hostSandboxDenied: this.hostPolicy.sandboxDenied.bind(this.hostPolicy) } : {}),
+      ...(this.hostPolicy ? { onHost: true as const } : {}),
+      ...(this.hostPolicy?.sandboxDenied ? { hostSandboxDenied: this.hostPolicy.sandboxDenied.bind(this.hostPolicy) } : {}),
+      ...(this.hostPolicy?.sandboxShown ? { hostSandboxShown: this.hostPolicy.sandboxShown.bind(this.hostPolicy) } : {}),
+      ...(this.hostPolicy?.ownRules ? { hostOwnRules: this.hostPolicy.ownRules.bind(this.hostPolicy) } : {}),
       ...(this.cursorHost ? { cursorHost: this.cursorHost } : {}),
     };
     const adapter = entry.createAdapter(ctx);

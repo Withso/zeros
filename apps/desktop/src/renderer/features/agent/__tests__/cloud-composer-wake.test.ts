@@ -24,6 +24,7 @@ import { backgroundBlocksPrompt } from "../background-task-state";
 import { takeQueuedPromptDispatch, type QueuedPromptDispatch } from "../local-prompt-admission";
 import { getFollowUpBehavior } from "../../settings/follow-up-behavior";
 import { queuedTranscriptPresentation } from "./helpers/queued-transcript-presentation";
+import { QUEUED_EDIT_HANDLERS } from "./helpers/queued-edit-handlers";
 import { hasDesignFrameAttachmentSelection } from "../design-frame-selection";
 import { providerFollowUpPolicy } from "../composer-submit-action";
 import { sessionOptionsBlockSend } from "../session-config-options";
@@ -49,7 +50,7 @@ function callbacks(sourceFile: ts.SourceFile, names: readonly string[]) {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   }).outputText;
 }
-const composerCode = callbacks(ast, ["parkComposerTurn", "parkUnreadableTranscriptSend", "runSend", "handleSend", "saveQueuedEdit", "drainParkedTurns"]);
+const composerCode = callbacks(ast, ["parkComposerTurn", "parkUnreadableTranscriptSend", "runSend", "handleSend", "drainParkedTurns"]);
 let pendingSubmissionEffect: ts.Expression | undefined;
 ast.forEachChild(function findPendingSubmissionEffect(node) {
   if (ts.isCallExpression(node) && node.expression.getText(ast) === "useEffect" &&
@@ -111,7 +112,7 @@ function harness(cloud = true, status = "stopped", resident = true) {
   }
   const connection = (status: string) => { connectionStatus = status; for (const changed of connectionListeners) changed(); };
 
-  const provider: any = { ...lifecycle, ...retention, backgroundBlocksPrompt, takeQueuedPromptDispatch, Error, BLANK: {}, useCallback: (fn: unknown) => fn, isCloudWorkspace, parseCloudWorkspaceKey, parseCloudScopedId,
+  const provider: any = { ...lifecycle, ...retention, backgroundBlocksPrompt, takeQueuedPromptDispatch, askForNotifications: vi.fn(), Error, BLANK: {}, useCallback: (fn: unknown) => fn, isCloudWorkspace, parseCloudWorkspaceKey, parseCloudScopedId,
     providerFollowUpPolicy, sessionOptionsBlockSend, queuedMessagesInSendOrder,
     cloudPrompts: { available: () => false, send: vi.fn() }, migrateCloudSends: vi.fn(async () => {}),
     listAgents: vi.fn(),
@@ -476,6 +477,14 @@ describe("cloud composer readiness queue", () => {
     expect(h.delivered).not.toHaveBeenCalled();
   });
 
+  it("sends a new chat's first message with the chat's agent when nobody has opened the chat since its machine became ready", async () => {
+    const h = harness(); Object.assign(h.store.sessions.chat, { agentId: null, status: "idle" });
+    await h.send(); h.ready(); await vi.advanceTimersByTimeAsync(0);
+    expect(h.failureNotice).not.toHaveBeenCalled();
+    expect(h.provider.ensureSessionRef.current).toHaveBeenCalledWith("chat", "codex", expect.objectContaining({ cwd: h.store.sessions.chat.cwd }));
+    expect(h.delivered).toHaveBeenCalledOnce();
+  });
+
   it("retains the original wake deadline and display origin through readiness re-entry", async () => {
     const h = harness(); await h.send();
     const startedAt = h.store.sessions.chat.cloudSendWait.startedAt;
@@ -505,12 +514,14 @@ describe("cloud composer readiness queue", () => {
     h.composer.session.editQueued = vi.fn();
     const prepareAdditional = vi.fn(async () => h.draft.attachments);
     h.composer.session.getQueuedDraft = () => ({ prepareAdditional });
-    expect(await h.composer.actions.saveQueuedEdit()).toBe(true);
+    Object.assign(h.composer, { queueSelectedRef: { current: null }, setQueueSelectedId: vi.fn(), dockQueue: [], queuedMessages: [] });
+    const saveQueuedEdit = vm.runInNewContext(`${QUEUED_EDIT_HANDLERS}; saveQueuedEdit`, h.composer) as () => Promise<boolean>;
+    expect(await saveQueuedEdit()).toBe(true);
     expect(h.composer.session.editQueued).toHaveBeenCalledWith("queued", expect.objectContaining({ cloudQueue: expect.objectContaining({ draft: expect.objectContaining({ prepareAdditional }) }) }));
     expect(prepareAdditional).not.toHaveBeenCalled();
     h.composer.session.editQueued.mockClear();
     h.composer.session.getQueuedDraft = () => undefined;
-    expect(await h.composer.actions.saveQueuedEdit()).toBe(false);
+    expect(await saveQueuedEdit()).toBe(false);
     expect(h.composer.session.editQueued).not.toHaveBeenCalled();
   });
 

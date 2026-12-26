@@ -50,7 +50,8 @@ describe("chat width", () => {
 
   it("sizes every part of the conversation from it, with no fixed width left", () => {
     const uses: Record<string, Record<string, number>> = {
-      "features/agent/agent-chat.tsx": { "max-w-(--chat-column)": 4 },
+      "features/agent/agent-chat.tsx": { "max-w-(--chat-column)": 3 },
+      "features/agent/chat-box.tsx": { "max-w-(--chat-column)": 1 },
       "features/agent/turn-event-list.tsx": { "max-w-(--chat-lane)": 1 },
       "features/agent/turn-container.tsx": { "max-w-(--chat-lane)": 1 },
       // The archived, read-only and no-Creator bars share one frame.

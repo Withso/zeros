@@ -14,6 +14,7 @@ import {
   assertPrivateSocket, encodeRemoteFrame, preparePrivateSocket, RemoteFrameDecoder, removePrivateSocket,
   type ControllerSocketLocation,
 } from "../transport/remote-host";
+import type { AddingNow } from "./adding";
 import type { HostAdmin, RelayOffer } from "./admin";
 import { HostControllerError, type ListedController } from "./controllers";
 import type { DesktopStanding } from "./desktop-attachment";
@@ -100,6 +101,7 @@ export type HostAdminResult =
   | { ok: true; removal: WorkspaceRemovalOutcome }
   | { ok: true; invitation: unknown }
   | { ok: true; offer: RelayOffer | null }
+  | { ok: true; adding: AddingNow }
   | { ok: true; paired: { controllerId: string; grantEpoch: number } }
   | { ok: false; reason: HostAdminRefusal; message?: string };
 
@@ -126,7 +128,7 @@ const desktop = z.strictObject({ account: z.string().min(1).max(256), controller
 const expectedGrant = z.strictObject({ hostId: uuid, profileId: uuid, epoch: z.int().positive() }).optional();
 const AdminRequestSchema = z.discriminatedUnion("op", [
   z.object({ ...envelope, op: z.literal("status") }).strict(),
-  z.object({ ...envelope, op: z.literal("stop-if-idle"), bootId: uuid }).strict(),
+  z.object({ ...envelope, op: z.literal("stop-if-idle"), bootId: uuid, byItself: z.literal(true).optional() }).strict(),
   z.object({ ...envelope, op: z.literal("stop") }).strict(),
   z.object({ ...envelope, desktop, op: z.literal("grants.list") }).strict(),
   z.strictObject({ ...envelope, op: z.literal("devices.projects"), controllerId: uuid, choice: PersonalProjectChoiceSchema.optional() }),
@@ -170,6 +172,7 @@ const AdminRequestSchema = z.discriminatedUnion("op", [
     deleteBranch: z.boolean(), discardChanges: z.boolean(),
   }).strict(),
   z.object({ ...envelope, op: z.literal("relay.invite"), mode: z.enum(["pair", "reentry"]).optional() }).strict(),
+  z.object({ ...envelope, op: z.literal("relay.listen") }).strict(),
   z.object({ ...envelope, op: z.literal("relay.review"), invitationId: encoded(16).optional() }).strict(),
   z.object({
     ...envelope, op: z.literal("relay.approve"), organizationMachine: uuid.optional(), pairingId: uuid, code: z.string().min(6).max(7),
@@ -270,7 +273,10 @@ export class HostAdminChannel {
   private readonly answering = new Set<Promise<void>>();
 
   constructor(private readonly deps: {
-    prepareUpdate?: () => boolean;
+    /** `byItself`: nobody asked for this update, so it also waits for a device that is being added. */
+    prepareUpdate?: (byItself: boolean) => boolean;
+    /** Whether agents left something running that such an update waits for too. */
+    leftRunning?: () => Promise<boolean>;
     /** The app exposes invitation actions only. Null means access has ended. */
     macProjects?: () => readonly string[] | null;
     profileRoot: string; runtimeDir: string;
@@ -451,10 +457,12 @@ export class HostAdminChannel {
         case "stop":
           return this.deps.requestStop ? { ok: true, stopping: true } : { ok: false, reason: "invalid-request" };
         case "stop-if-idle":
+          // Nobody would start this host again for an updater that gave up meanwhile.
+          if (request.byItself && (await this.deps.leftRunning?.() || socket.destroyed)) return { ok: false, reason: "not-available" };
           // The idle check and admission fence run synchronously on this boot.
           // A replacement host cannot consume another boot's stop request.
           return this.deps.requestStop && this.answering.size === 1 && this.deps.status().bootId === request.bootId &&
-            this.deps.prepareUpdate?.() === true ? { ok: true, stopping: true } : { ok: false, reason: "not-available" };
+            this.deps.prepareUpdate?.(request.byItself === true) === true ? { ok: true, stopping: true } : { ok: false, reason: "not-available" };
         case "status":
           return { ok: true, status: this.deps.status() };
         case "devices.projects":
@@ -603,6 +611,10 @@ export class HostAdminChannel {
           const invitation = await relay.invite(request.mode ?? "pair");
           if (mac && (!this.server || !this.deps.macProjects?.())) return { ok: false, reason: "not-available" };
           return { ok: true, invitation };
+        }
+        case "relay.listen": {
+          const adding = mac ? null : this.admin.relay?.listen?.();
+          return adding ? { ok: true, adding } : { ok: false, reason: "not-available" };
         }
         case "relay.review":
           if (request.invitationId && !this.admin.relay?.inviting(request.invitationId)) return { ok: false, reason: "not-available" };

@@ -32,7 +32,7 @@ export interface HostCliIo {
 
 export interface HostCliDeps {
   platform?: NodeJS.Platform;
-  launch?: Pick<Parameters<typeof hostServeSteps>[0], "expectRoot" | "deviceAdmission" | "createPort" | "directory" | "mayAdmit">;
+  launch?: Pick<Parameters<typeof hostServeSteps>[0], "expectRoot" | "deviceAdmission" | "createPort" | "directory" | "handovers" | "mayAdmit">;
   io?: HostCliIo;
   /** Resolves when a foreground host should stop; by default SIGINT or SIGTERM. */
   untilStopped?: () => Promise<void>;
@@ -345,6 +345,7 @@ async function start(profile: string, io: HostCliIo, deps: HostCliDeps): Promise
   const stopped = new Promise<void>(resolve => { requestStop = resolve; });
   const admitting = new HostAdminChannel({
     prepareUpdate: () => running.services.transport.prepareUpdate(() => running.services.adapter.idleForUpdate()),
+    leftRunning: () => running.services.adapter.leftRunning(),
     requestStop,
     profileRoot: running.profile.layout.root, runtimeDir: running.profile.layout.runtimeDir, admin, status: statusNow,
   });

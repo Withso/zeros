@@ -1,5 +1,6 @@
 import { designCreateComponentBrief } from "./design-agent-brief";
 import { deliverFilesToChat } from "../agent/composer-file-attachment-delivery";
+import { cloudDesignAgentDirectory } from "../../platform/bridge/direct-design";
 import { DesignSceneInspection } from "./design-scene-inspection";
 import { DesignPagePicker } from "./design-page-picker";
 import { DesignCanvasBackgroundEditor } from "./design-canvas-background-editor";
@@ -21,7 +22,7 @@ import { DesignPageTools, useDesignCanvasAsk } from "./design-page-tools";
 import { DesignInlineTextEditor, type NewInlineTextEdit } from "./design-inline-text-editor";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Button } from "../../shared/ui/primitives";
 import React, { useCallback, useLayoutEffect, useRef, useState } from "react";
-import { Check, Component, Maximize, Pencil, RefreshCw } from "lucide-react";
+import { Check, Component, FitView, Pencil, RefreshCw } from "./design-icons";
 import type { DesignPreviewClient, PreviewDirectory, PreviewPage } from "./design-preview-client";
 import { SceneSheetCache } from "./design-scene-cache";
 import { DesignPictureSelection } from "./design-picture-selection";
@@ -342,7 +343,9 @@ export function DesignPictureCanvas({
               <DesignSceneInspection key={JSON.stringify([revision, frame.file, editor.details?.oid, confirmedRefresh])}
                 view={state.current} client={client} target={{ directory: name, directoryId, revision, frameId: frame.file }}
                 componentBrief={componentFrame?.file && chatId ? () => {
-                  const brief = designCreateComponentBrief({ directory: name, file: componentFrame.file!, title: frame.title,
+                  const brief = designCreateComponentBrief({
+                    directory: cloudDesignAgentDirectory(workspaceId, client.identity?.repository, name),
+                    file: componentFrame.file!, title: frame.title,
                     layer: editor.details && { id: editor.details.oid, name: editor.details.name } });
                   deliverFilesToChat(chatId, { id: "design-component-" + crypto.randomUUID(),
                     files: [new File([brief.text], "component-request.txt", { type: "text/plain" })] });
@@ -454,7 +457,7 @@ export function DesignPictureCanvas({
               askRequested={ask.askRequested} toggleAsk={ask.toggleAsk} /> : <>
             <span className="zd-canvas-toolbar-divider" aria-hidden="true" />
             <DesignToolbarButton label="Fit all frames" shortcut="⇧1" tooltipSide="top"
-              onClick={() => actions.current?.zoomToFit()}><Maximize /></DesignToolbarButton>
+              onClick={() => actions.current?.zoomToFit()}><FitView /></DesignToolbarButton>
             </>}
           </DesignCanvasTools>
         )}

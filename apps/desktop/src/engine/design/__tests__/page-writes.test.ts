@@ -21,7 +21,9 @@ import {
   deleteDesignFrame,
   deleteDesignPage,
   duplicateDesignFrame,
+  listDesignFrames,
   readDesignFrameRenderIdentity,
+  renameDesignFrame,
   restoreDesignFrame,
   restoreDesignFrameChanges,
   transferDesignNode,
@@ -67,6 +69,15 @@ describe("page-owned frame writes", () => {
     delete process.env.ZEROS_DATA_DIR;
     rmSync(root, { recursive: true, force: true });
   });
+
+  it("answers a new frame title from that frame alone, as the full list would", () =>
+    run(async () => {
+      const renamed = await renameDesignFrame(root, "page-1/home.html", "Start");
+      expect(renamed).toMatchObject({ title: "Start", pageId: "screens" });
+      expect((await listDesignFrames(root)).find((frame) => frame.file === renamed.file)).toEqual(renamed);
+      rmSync(path.join(root, pagesDirectory, "checkout/home.html"));
+      expect(await renameDesignFrame(root, "page-1/home.html", "Home")).toMatchObject({ title: "Home" });
+    }));
 
   it("creates in an explicit page, preserves memberships and creates a missing folder", () =>
     run(async () => {

@@ -90,6 +90,23 @@ export async function runDesignDoubleClickSelectionSmoke({ page, check }) {
     "double-click descends through auto-layout containers before editing the selected text layer",
     true,
   );
+  await showPropertiesTab(page);
+  await doubleClick();
+  await expect(editor).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.type(" Now");
+  await page.getByLabel("Align text right").click();
+  await expect(editor).toHaveCount(0);
+  await expect(heading).toHaveCSS("text-align", "end");
+  check("a value changed right after typing saves both, and the text is shown by its frame again", (await heading.innerText()).endsWith(" Now"), await heading.innerText());
+  await doubleClick();
+  await expect(editor).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.type(" and");
+  for (const side of ["left", "center", "right"]) await page.getByLabel(`Align text ${side}`).click();
+  await expect(editor).toHaveCount(0);
+  await expect(heading).toHaveCSS("text-align", "end");
+  check("so do several values one after the other", (await heading.innerText()).endsWith(" Now and"), await heading.innerText());
 
   await open("?layoutGestures");
   await page
@@ -186,7 +203,45 @@ export async function runDesignDescentHoverSmoke({ page, check }) {
     JSON.stringify(await selection()) === JSON.stringify(["home-heading"]),
     JSON.stringify(await selection()),
   );
+
+  // Scrolling moves the layers under a pointer at rest.
+  const start = await box("home-copy"), target = await box("home-action"), frame = await page.locator('[data-design-frame="home.html"]').boundingBox();
+  const point = { x: target.x + target.width / 2, y: start.y + start.height / 2 };
+  const scroll = async (deltaY) => { await page.mouse.wheel(0, deltaY); await settle(); };
+  await page.mouse.move(point.x, point.y, { steps: 3 });
+  await settle();
+  const scrolled = [await hovered()];
+  await scroll(Math.round(target.y + target.height / 2 - point.y));
+  scrolled.push(await hovered());
+  const away = Math.ceil(frame.y + frame.height - point.y);
+  await scroll(away);
+  scrolled.push(await hovered());
+  await scroll(-away);
+  scrolled.push(await hovered());
+  check(
+    "after a scroll the outline is on the layer that came under the resting pointer, and gone when the frame left it",
+    JSON.stringify(scrolled) === '[["home-copy"],["home-action"],[],["home-action"]]',
+    JSON.stringify(scrolled),
+  );
+
+  // The pointer moves on before the scroll has ended.
+  const moved = [];
+  for (const next of [await box("home-copy"), { x: frame.x + frame.width + 24, y: frame.y, width: 0, height: 0 }]) {
+    const action = await box("home-action");
+    await page.mouse.move(action.x + action.width / 2, action.y + action.height / 2);
+    await settle();
+    await page.mouse.wheel(0, 8);
+    await page.mouse.move(next.x + next.width / 2, next.y - 8 + next.height / 2);
+    await settle();
+    moved.push(await hovered());
+  }
+  check(
+    "a pointer that moves on before the scroll has ended keeps the outline of its new place",
+    JSON.stringify(moved) === '[["home-copy"],[]]',
+    JSON.stringify(moved),
+  );
 }
+
 // Layer structure: a selection's parent is dotted, and ⌘/Ctrl-hover dots the
 // hovered layer's parent and direct children, with no edge stroked twice.
 export async function runDesignLayerStructureSmoke({ page, check }) {

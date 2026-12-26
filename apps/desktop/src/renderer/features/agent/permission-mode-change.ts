@@ -15,3 +15,8 @@ export class PermissionModeChanges {
     };
   }
 }
+
+/** What a refused change says. A cloud workspace refuses in sentences for the person; anything else is a program's text. */
+export function modeRefusal(cloud: boolean, reply?: { code: string; message: string }): string {
+  return cloud && reply && reply.code !== "AGENT_ERROR" ? reply.message : "Couldn’t change the mode. Try again.";
+}

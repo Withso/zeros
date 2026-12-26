@@ -28,7 +28,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Main owns every decision and execution; the renderer only shows approvals
  * and relays the person's choice for a request main raised. */
-export function installLocalCommands(options: { notifyUser?(event: NotifyUserEvent): void } = {}): {
+export function installLocalCommands(options: { notifyUser?(event: NotifyUserEvent): void; approvals?(opened: boolean): void } = {}): {
   dispose(): Promise<void>; enabled: boolean; control: DeviceControl; device(): LocalCommandDevice | undefined;
   /** 12.z: the device channel's hints for workspace sync. */
   onSyncHint(listener: () => void): () => void;
@@ -87,7 +87,10 @@ export function installLocalCommands(options: { notifyUser?(event: NotifyUserEve
     publish: () => publish(),
     notify: notifyAway,
     // Zeros says so at once when one waits as a stream opens, so an opening matters only to what is shown already.
-    machineApprovals: opened => { if (!opened || machines.views().length || machines.elsewhere().length) void machines.refresh(); },
+    machineApprovals: opened => {
+      if (!opened || machines.views().length || machines.elsewhere().length) void machines.refresh();
+      options.approvals?.(opened);
+    },
     ...(options.notifyUser ? { notifyUser: options.notifyUser } : {}),
     syncHint: () => { for (const listener of syncHints) listener(); },
   });

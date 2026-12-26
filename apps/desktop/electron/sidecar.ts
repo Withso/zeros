@@ -1,3 +1,4 @@
+import { DATA_PROBLEM_MESSAGE, parseDataProblem, type DataProblem } from "../shared/data-problem";
 import { isMacMessage } from "../shared/mac-access";
 import { installedDevProfile } from "../shared/installed-dev-profile";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
@@ -121,9 +122,32 @@ const state: SidecarStateShape = {
   healthActivity: null,
   watchdogTimer: null,
 };
+/** The last engine ended because it couldn't open the data. None is started by itself then: the window shows why, and somebody tries again. */
+let dataProblem: DataProblem | null = null;
+export const currentDataProblem = () => dataProblem;
+export async function tryDataAgain(): Promise<void> {
+  if (!dataProblem) return;
+  await spawnEngine(currentRoot() ?? defaultProjectRoot());
+}
 let mcpControlClient: McpControlClient | null = null;
 let macControl: ((message: unknown) => void) | undefined;
 let macAttached: (() => void) | undefined;
+let handoverRequest: ((message: unknown) => void) | undefined;
+let handoverWrite: ((line: string) => boolean) | undefined;
+let otherComputers = false, resultsCome = false;
+
+const tellOtherComputers = () => handoverWrite?.(`${JSON.stringify({ type: "host.handover.computers", any: otherComputers, results: resultsCome })}\n`);
+/** Work that agents hand to another computer (remote-hosts/agent-handover-control.ts). `any`: whether the person has one, and `results`: whether a chat goes on by
+ * itself when its work there is over, both also for the next engine. */
+export function attachHandovers(receive: (message: unknown) => void) {
+  handoverRequest = receive;
+  return {
+    write: (line: string) => handoverWrite?.(line) ?? false,
+    ended: (sessionId: string) => { if (resultsCome) handoverWrite?.(`${JSON.stringify({ type: "host.handover.ended", sessionId })}\n`); },
+    back: (hostId: string) => { if (resultsCome) handoverWrite?.(`${JSON.stringify({ type: "host.handover.back", hostId })}\n`); },
+    any: (any: boolean, results: boolean) => { if (any !== otherComputers || results !== resultsCome) { otherComputers = any; resultsCome = results; tellOtherComputers(); } },
+  };
+}
 
 /** `attached` runs for each engine this app attaches to, which knows nothing of the one before. */
 export function attachMacControl(receive: (message: unknown) => void, attached: () => void) {
@@ -1103,6 +1127,7 @@ export function ensureEngineRunning(): Promise<number> {
   const port = currentPort();
   if (port !== null) return Promise.resolve(port);
   if (pendingSpawn) return pendingSpawn;
+  if (dataProblem) return Promise.reject(new Error("This Mac's data can't be opened."));
   return spawnEngine(currentRoot() ?? defaultProjectRoot());
 }
 
@@ -1379,6 +1404,7 @@ async function doSpawnEngine(
     resolveFeatures: () => mcpResolveFeatures(channel()),
   });
   mcpControlClient = mcpControl;
+  handoverWrite = writeMcpControl;
   child.once("close", () => { mcpControl.dispose(); if (mcpControlClient === mcpControl) mcpControlClient = null; });
   const healthActivity = createEngineHealthActivityTracker();
   state.healthActivity = healthActivity;
@@ -1446,6 +1472,7 @@ async function doSpawnEngine(
         // Bind the secret to the exact child generation whose pipe delivered
         // it. A stale child racing after replacement cannot overwrite state.
         if (state.child === child) state.localToken = authority;
+        tellOtherComputers();
         return;
       }
       let controlValue: unknown;
@@ -1476,8 +1503,17 @@ async function doSpawnEngine(
           return;
         }
       }
+      if (controlValue && typeof controlValue === "object" && "type" in controlValue && controlValue.type === DATA_PROBLEM_MESSAGE) {
+        dataProblem = parseDataProblem(controlValue);
+        emitEvent("data-problem", dataProblem);
+        return;
+      }
       if (controlValue && typeof controlValue === "object" && "type" in controlValue && controlValue.type === "mcp.request") {
         void mcpControl.receive(controlValue);
+        return;
+      }
+      if (controlValue && typeof controlValue === "object" && "type" in controlValue && (controlValue.type === "handover.request" || controlValue.type === "handover.cancel")) {
+        if (currentMcpChild()) handoverRequest?.(controlValue);
         return;
       }
       if (
@@ -1621,7 +1657,7 @@ async function doSpawnEngine(
       !!signal &&
       ["SIGSEGV", "SIGABRT", "SIGBUS", "SIGILL", "SIGFPE"].includes(signal);
     if (
-      !state.shuttingDown &&
+      !state.shuttingDown && !dataProblem &&
       ((typeof code === "number" && code !== 0) || hardSignal)
     ) {
       emitEvent("engine-crash", { code: code ?? null, signal: signal ?? null });
@@ -1693,6 +1729,7 @@ async function doSpawnEngine(
       // can never expose a manifest-only listener to the renderer.
       state.instance = manifest.instance;
       state.port = port;
+      if (dataProblem) emitEvent("data-problem", dataProblem = null);
       console.log(
         `[Zeros] engine ready and externally verified on port ${manifest.port}`,
       );

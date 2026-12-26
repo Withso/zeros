@@ -28,14 +28,22 @@ type PreviewOperation = { op: "design.library"; params: { repository: string; ac
   { op: "design.preview.sheet"; params: Omit<DesignSheetTarget, "workspaceId"> } |
   { op: "design.preview.render"; params: SourceTarget & { revision: string; inspect?: DesignInspectionTarget; playback?: DesignPlayback; maxDimension?: DesignPreviewSize; knownRevision?: string } };
 
-function identity(folder: string, repository: string, preview = false) {
+/** The active cloud workspace where this account may use Design, whether or not its machine runs. */
+function designWorkspace(folder: string, preview: boolean) {
   const target = parseCloudWorkspaceKey(folder);
   if (!target || target.relativePath || getActiveWorkspaceFolder() !== cloudWorkspaceKey(target)) return;
   const doc = cloudWorkspaceDocument(target);
-  if (!doc || !canReadCloudWorkspace(doc) || !doc.capabilities.canWrite || doc.sharing?.readOnly ||
-    isCloudWorkspaceLifecyclePending(doc) || (doc.status !== "ready" && doc.status !== "busy")) return;
+  if (!doc || !canReadCloudWorkspace(doc) || !doc.capabilities.canWrite || doc.sharing?.readOnly) return;
   if (preview && (doc.capabilities.designPreview !== 1 || doc.sharing?.teamWriting ||
     (doc.sharing && doc.sharing.viewerRole !== "creator"))) return;
+  return { target, doc };
+}
+
+function identity(folder: string, repository: string, preview = false) {
+  const allowed = designWorkspace(folder, preview);
+  if (!allowed) return;
+  const { target, doc } = allowed;
+  if (isCloudWorkspaceLifecyclePending(doc) || (doc.status !== "ready" && doc.status !== "busy")) return;
   const layout = cloudRepositoryLayout(target);
   if (layout ? !layout.repositories.some(entry => entry.repository === repository)
     : repository !== `${doc.repository.owner}/${doc.repository.name}`) return;
@@ -63,7 +71,20 @@ export function cloudDesignRepository(key: string): { folder: string; repository
   return repository ? { folder: cloudWorkspaceKey(target), repository } : undefined;
 }
 
-/** Catalog-only visibility. No connection, worker wake or grant on hover. */
+/** A Design folder as the workspace's agents name it. They run in the project folder, where each of several repositories has a folder of its own. */
+export function cloudDesignAgentDirectory(workspace: string, repository: string | undefined, directory: string): string {
+  const target = parseCloudWorkspaceKey(workspace);
+  const folder = target && cloudRepositoryLayout(target)?.repositories.find(entry => entry.repository === repository)?.folder;
+  return folder ? `${folder}/${directory}` : directory;
+}
+
+/** Whether a cloud workspace has the Design tab. It keeps the tab while its machine sleeps, starts or stops. */
+export function cloudDesignVisible(folder: string): boolean {
+  const allowed = designWorkspace(folder, true);
+  return !!allowed && cloudRepositoryLayout(allowed.target)?.repositories.length !== 0;
+}
+
+/** Catalog-only: what the Design tab connects to while the machine runs. No connection, worker wake or grant on hover. */
 export function cloudDesignTarget(folder: string) {
   const target = parseCloudWorkspaceKey(folder);
   if (!target || target.relativePath) return;

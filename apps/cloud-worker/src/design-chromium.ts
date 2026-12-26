@@ -7,6 +7,8 @@ import type { Browser, BrowserContext, Page } from "playwright-core";
 import { DESIGN_LIMITS, DESIGN_LAYER_PROPERTIES, DESIGN_RUNTIME_STYLE_PROPERTIES, type DesignLayers, type DesignLayerBox } from "@zeros/protocol/cloud-design";
 import { DESIGN_SURFACE_STATIC_CSS } from "@zeros/protocol/design-surface";
 import { designCaptureSheetDocument, type DesignCaptureSheet } from "@zeros/design-runtime/capture-sheet";
+import type { DesignBatchCaptureRequest, DesignCaptureRequest } from "@zeros/protocol/design-capture";
+import { drawDesignSheets } from "./design-capture-sheets";
 import type { PreviewHost, SheetItem } from "./design-preview";
 
 const ORIGIN = "https://preview.invalid/";
@@ -18,7 +20,8 @@ export function previewExecutable() {
 }
 
 /** The Cloud Computer image supplies Chromium. No downloads, debug ports, user
- * profiles, checkout URLs or inherited provider environment. Called serially. */
+ * profiles, checkout URLs or inherited provider environment. The older previews
+ * take turns; the Design engine's pictures are drawn beside them. */
 export class ChromiumPreview implements PreviewHost {
   private readonly live = new LiveBrowser();
 
@@ -91,6 +94,7 @@ export class ChromiumPreview implements PreviewHost {
   private browser?: Browser;
   private starting?: Promise<Browser>;
   private idle?: NodeJS.Timeout;
+  private working = 0;
 
   private async start() {
     const executablePath = previewExecutable();
@@ -118,7 +122,10 @@ export class ChromiumPreview implements PreviewHost {
 
   private retireWhenIdle() {
     clearTimeout(this.idle);
-    this.idle = setTimeout(() => { void this.dispose(); }, IDLE_MS).unref();
+    this.idle = setTimeout(() => {
+      if (this.working) this.retireWhenIdle();
+      else void this.dispose();
+    }, IDLE_MS).unref();
   }
 
   async captureSheet(sheet: DesignCaptureSheet, items: Map<string, SheetItem>, signal: AbortSignal) {
@@ -130,13 +137,35 @@ export class ChromiumPreview implements PreviewHost {
   private async withBrowser<T>(signal: AbortSignal, run: (browser: Browser) => Promise<T>) {
     signal.throwIfAborted();
     clearTimeout(this.idle);
-    const browser = await this.open();
+    this.working++;
     try {
+      const browser = await this.open();
       signal.throwIfAborted();
       return await run(browser);
     } finally {
+      this.working--;
       this.retireWhenIdle();
     }
+  }
+
+  /** Names this browser in every picture it draws for the Design engine: a picture stored under another name is drawn again. */
+  private rendererOf(browser: Browser) { return `cloud/chromium-${browser.version()}`; }
+
+  renderer(signal: AbortSignal) {
+    return this.withBrowser(signal, async browser => this.rendererOf(browser));
+  }
+
+  drawBatch(input: DesignBatchCaptureRequest, signal: AbortSignal) {
+    return this.withBrowser(signal, async browser => ({ renderer: this.rendererOf(browser), items: await drawDesignSheets(browser, input, signal) }));
+  }
+
+  /** One frame, at up to the full capture size. */
+  async draw(input: DesignCaptureRequest, signal: AbortSignal) {
+    const { renderer, items: [picture] } = await this.drawBatch({ version: 1, revision: input.revision, colorScheme: input.colorScheme, stylesheets: {},
+      items: [{ id: "frame", html: input.html, viewport: input.layoutViewport ?? { width: input.width, height: input.height },
+        maxDimension: Math.max(input.width, input.height) }] }, signal);
+    if (!picture || "error" in picture) throw new Error(picture?.error ?? "Design capture failed.");
+    return { bytes: picture.bytes, renderer };
   }
 
   async capture(source: string, viewport: { width: number; height: number }, signal: AbortSignal, maxDimension: number = DESIGN_LIMITS.maxEdge) {

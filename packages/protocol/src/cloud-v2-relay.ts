@@ -415,6 +415,8 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
      * `device` and ListCommandTargets joins it. */
     deviceCommands: z.literal(1).optional(),
     workspaceCommands: z.literal(1).optional(),
+    /** agent-handovers-v1, in a workspace without acting users: its owner has a computer. */
+    agentHandovers: z.literal(1).optional(),
     /** notify-user-v1: NotifyUser on zeros_workspace (batch B1). */
     notifyUser: z.literal(1).optional(),
     loginRevision: z.string().regex(/^(0|[1-9][0-9]{0,19})$/),
@@ -552,6 +554,9 @@ export const MCP_ALWAYS_ALLOW_WORKER_FEATURE = "mcp-always-allow-v1";
 /** mcp-tool-account-v1: the worker parses each server's `account` and names it on the chat's Ask card. Without it the
  * control plane leaves `account` out. */
 export const MCP_TOOL_ACCOUNT_WORKER_FEATURE = "mcp-tool-account-v1";
+/** agent-handovers-v1: the worker offers its agents the person's own computers (`agentHandovers` in the configuration, or in the
+ * turn's lease where each turn has its person). Without it both leave the field out. */
+export const AGENT_HANDOVERS_WORKER_FEATURE = "agent-handovers-v1";
 export const CloudV2TurnEventSchema = z.discriminatedUnion("t", [
   z.object({ t: z.literal("outcome"), outcome: CloudV2PromptOutcomeSchema }).strict(),
   z.object({ t: z.literal("retired"), contextId: z.uuid(), retired: z.lazy(() => CloudV2RetiredRequestSchema) }).strict(),
@@ -640,6 +645,8 @@ export const CloudV2TurnLeaseSchema = z.object({
   /** mcp-always-allow-v1: the IDs of `mcpServers` whose tool rules the turn's person may change (their own; the
    * organization's while they are an admin), so its Ask card offers Always allow for those alone. */
   mcpEditable: z.array(z.uuid()).max(128).optional(),
+  /** agent-handovers-v1: the turn's person has a computer. */
+  agentHandovers: z.literal(1).optional(),
 }).strict();
 export type CloudV2TurnLease = z.infer<typeof CloudV2TurnLeaseSchema>;
 export const CloudV2TerminalLeaseRequestSchema = z.object({ clientId: z.uuid(), terminalId: CloudV2PromptIdSchema, requestId: CloudV2PromptIdSchema }).strict();

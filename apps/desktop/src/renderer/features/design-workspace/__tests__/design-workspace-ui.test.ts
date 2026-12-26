@@ -173,6 +173,20 @@ describe("design workspace UI memory", () => {
     },
   );
 
+  it.each(["personal-workspace", "organization-local-workspace", "cloud://organization/workspace"])(
+    "keeps what changed during a camera movement when it lands in %s", workspaceId => {
+      const store = useDesignWorkspaceUiStore.getState();
+      store.setSelection(workspaceId, "home.html", "title");
+      const start = designWorkspaceView(workspaceId);
+      store.setSelection(workspaceId, "home.html", "button");
+      store.setPanels(workspaceId, { propertiesOpen: !start.propertiesOpen });
+      store.setActiveTheme(workspaceId, "dark");
+      const meanwhile = designWorkspaceView(workspaceId);
+      store.setViewport(workspaceId, { ...start, zoom: 0.5, panX: 12, panY: 24 });
+      expect(designWorkspaceView(workspaceId)).toEqual({ ...meanwhile, zoom: 0.5, panX: 12, panY: 24, updatedAt: expect.any(Number) });
+    },
+  );
+
   it("keeps frame-selected only while the frame is the selection target", () => {
     // A persisted frame-selected flag survives only alongside its frame and
     // never together with a node selection.

@@ -101,6 +101,13 @@ describe("branch ops", () => {
     expect(ours?.origin).toBe("zeros");
   });
 
+  it("keeps a branch's own name after a switch where a tag has the same name", async () => {
+    await execFileAsync("git", ["branch", "v1.2"], { cwd: repoRoot });
+    await execFileAsync("git", ["tag", "v1.2"], { cwd: repoRoot });
+    await checkoutBranch({ workspaceId, branchName: "v1.2" });
+    expect(getWorkspace(workspaceId).branch).toBe("v1.2");
+  });
+
   it("listBranches reports lastCommitDate", async () => {
     const branches = await listBranches(workspaceId);
     for (const b of branches) {

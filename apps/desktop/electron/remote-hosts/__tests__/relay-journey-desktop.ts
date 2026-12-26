@@ -170,7 +170,7 @@ export async function relayJourney(app: JourneyApp, names: readonly string[], op
     }, ms, `The app never reached "${wanted}".`);
     async function ask() {
       const asked = await app.invoke<RemoteCallResult & { pairingId?: string }>("remote_hosts_pair",
-        { carrier: "relay", controllerName: "Relay journey", invitation, source: "copied-text", label: name });
+        { carrier: "relay", invitation, source: "copied-text", label: name });
       answered(asked, "The app did not start pairing");
       pairingId = asked.pairingId;
       return reached("confirm-code", 20_000);

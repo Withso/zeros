@@ -80,29 +80,30 @@ function fixture(directory?: NonNullable<ConstructorParameters<typeof HostContro
       server.session.close();
       client.close();
     };
-    const request = (key: ReturnType<typeof device>, identity: Parameters<typeof introduce>[2], versions?: number[]) => {
-      const made = introduce(client, key, identity);
-      const intro = versions ? { ...made, versions } as typeof made : made;
+    const request = (key: ReturnType<typeof device>, given: Parameters<typeof introduce>[2], older?: { versions: number[] }) => {
+      const number = randomToken(32), identity = { ...given, number };
+      const { commitment, ...made } = introduce(client, key, identity) as ReturnType<typeof introduce> & { commitment?: string };
+      const intro = older ? { ...made, ...older } as typeof made : { ...made, ...(commitment && { commitment }) };
       const challenge = exchange.introduce(intro);
       if (!challenge) throw new Error("no-challenge");
       const answer = answerChallenge(client, room, cert.generation, pin, key, identity, intro, challenge);
       return {
         verify: (reply: unknown) => verifyReply(pin, answer.transcript, reply, now()),
         decision: (offer: unknown, action: "confirm" | "cancel" = "confirm") =>
-          respondToOffer(pin, key, answer.transcript, offer, action, now()),
+          respondToOffer(pin, key, answer.transcript, offer, action, now(), commitment && !older ? number : undefined),
         authenticate: () => exchange.authenticate(answer.frame),
         close,
       };
     };
     return { client, exchange, request, close };
   }
-  const invite = (mode: "pair" | "reentry" = "pair") => current.auth.invite(cert, mode);
-  const requestPair = (inv: Awaited<ReturnType<typeof invite>>, key: ReturnType<typeof device>) =>
+  const invite = (mode: "pair" | "reentry" = "pair", code?: "offered" | "required") => current.auth.invite(cert, mode, code);
+  const requestPair = (inv: Awaited<ReturnType<typeof invite>>, key: ReturnType<typeof device>, older?: { versions: number[] }) =>
     connect(inv.pass).request(key, {
       mode: "pair", invitationId: inv.invitationId, secret: inv.secret, controllerName: "Fixture laptop",
-    });
-  const pair = async (inv: Awaited<ReturnType<typeof invite>>, key: ReturnType<typeof device>) => {
-    const request = requestPair(inv, key);
+    }, older);
+  const pair = async (inv: Awaited<ReturnType<typeof invite>>, key: ReturnType<typeof device>, older?: { versions: number[] }) => {
+    const request = requestPair(inv, key, older);
     const result = await request.authenticate();
     if (result.kind !== "offer") throw new Error("expected offer");
     result.current();
@@ -119,7 +120,7 @@ it("emits no identity for an invitation pass alone, SSH hello or a proof from an
   const { invite, connect, current, promoted } = fixture();
   const inv = await invite();
   const key = device();
-  const identity = { mode: "pair" as const, controllerName: "Mac", secret: inv.secret, invitationId: inv.invitationId };
+  const identity = { mode: "pair" as const, controllerName: "Mac", secret: inv.secret, invitationId: inv.invitationId, number: randomToken(32) };
   const a = connect(inv.pass);
   const proof = introduce(a.client, key, identity);
   expect(connect(inv.pass).exchange.introduce(proof)).toBeNull();
@@ -526,12 +527,12 @@ it("keeps a held recovery pass that lasts as long as the grant, even near its en
 it("registers a device with no repository only when it said it takes that, and leaves nothing of one that didn't", async () => {
   const { current, invite, connect } = fixture();
   const preparation = { sources: ["https://git.example/org"], capabilities: ["read" as const, "create-workspace" as const] };
-  const offer = async (versions?: number[]) => {
+  const offer = async (older?: { versions: number[] }) => {
     const inv = await invite();
     const key = device();
     const request = connect(inv.pass).request(key, {
       mode: "pair", invitationId: inv.invitationId, secret: inv.secret, controllerName: "Fixture laptop",
-    }, versions);
+    }, older);
     const result = await request.authenticate();
     if (result.kind !== "offer") throw new Error("expected offer");
     const { frame, code } = request.decision(result.reply);
@@ -539,7 +540,7 @@ it("registers a device with no repository only when it said it takes that, and l
     return { request, result, inv, approve: () => current.auth.approve(frame.pairingId, code, { repositories: {}, preparation }) };
   };
   // An earlier controller's introduction, exactly as it sends it.
-  const older = await offer([4]);
+  const older = await offer({ versions: [4] });
   expect(older.approve).toThrow(OutdatedControllerError);
   expect(current.controllers.list()).toEqual([]);
   current.auth.cancel(older.inv.invitationId);
@@ -624,4 +625,89 @@ it.skipIf(process.platform === "win32")("selects the app explicitly alongside a 
   expect(running.runningMacHosts()).toEqual([]);
   expect(await inviteRelayDevice(["--app"], io)).toBe(1);
   expect(events.filter(event => event === "invitation")).toHaveLength(1);
+});
+
+const EARLIER = { versions: [4, 5] };
+
+it("makes a device's code of both numbers, and has none before the device's own is there", async () => {
+  const { invite, pair, current } = fixture();
+  const p = await pair(await invite(), device());
+  expect(p.reply.body).toMatchObject({ type: "pair-offer", number: expect.stringMatching(/^[\w-]{43}$/) });
+  expect(current.auth.review()).toMatchObject({ state: "connected", confirmed: false });
+  expect(p.approve).toThrow("relay-admission-refused");
+  expect(() => current.auth.approve(p.confirm.frame.pairingId, undefined as never, input)).toThrow("relay-admission-refused");
+  p.decide(p.confirm.frame);
+  expect(current.auth.review()).toMatchObject({ confirmed: true });
+  const { pairingId } = p.confirm.frame, other = p.confirm.code === "000000" ? "000001" : "000000";
+  expect(() => current.auth.approve(pairingId, other, input)).toThrow("relay-admission-refused");
+  expect(p.approve()).toMatchObject({ grantEpoch: 1 });
+});
+
+it("gives an invitation three codes, counted before each leaves and kept over a restart", async () => {
+  const { invite, pair, requestPair, restart, current } = fixture();
+  const inv = await invite(), key = device();
+  // Counted from the offer on, though nobody confirms it.
+  const first = await pair(inv, key);
+  first.close();
+  const second = await pair(inv, key);
+  expect(second.confirm.code).not.toBe(first.confirm.code);
+  expect(() => current.db.exec("UPDATE host_relay_routes SET offers = 0")).toThrow("cannot give a code again");
+  restart();
+  const third = await pair(inv, key);
+  restart();
+  expect(current.auth.inviting(inv.invitationId)).toBe(true);
+  await expect(requestPair(inv, key).authenticate()).rejects.toThrow("relay-admission-refused");
+  expect(current.auth.inviting(inv.invitationId)).toBe(false);
+  expect(() => third.decide(third.confirm.frame)).toThrow();
+  expect(() => requestPair(inv, key)).toThrow("no-challenge");
+});
+
+it("ends quietly when this computer stops while a code waits, and keeps the count", async () => {
+  const { invite, pair, requestPair, restart, current } = fixture();
+  const inv = await invite(), key = device();
+  for (let i = 0; i < 2; i++) (await pair(inv, key)).close();
+  const last = await pair(inv, key);
+  // Its database is closed before the line's end is heard.
+  current.db.close();
+  expect(() => last.close()).not.toThrow();
+  restart();
+  await expect(requestPair(inv, key).authenticate()).rejects.toThrow("relay-admission-refused");
+  expect(current.auth.inviting(inv.invitationId)).toBe(false);
+});
+
+it("ends an invitation with its third code, but not while that one still waits for the person", async () => {
+  const { invite, pair, requestPair, current } = fixture();
+  const inv = await invite(), key = device();
+  for (let i = 0; i < 2; i++) (await pair(inv, key)).close();
+  const last = await pair(inv, key);
+  const beside = requestPair(inv, key);
+  await expect(beside.authenticate()).rejects.toThrow("relay-admission-refused");
+  beside.close();
+  expect(current.auth.review()).toMatchObject({ state: "connected", pairingId: last.confirm.frame.pairingId });
+  last.decide(last.confirm.frame);
+  expect(last.approve()).toMatchObject({ grantEpoch: 1 });
+  last.close();
+  expect((await requestPair(inv, key).authenticate()).kind).toBe("final");
+
+  const lost = await invite(), other = device();
+  for (let i = 0; i < 3; i++) (await pair(lost, other)).close();
+  expect(current.auth.inviting(lost.invitationId)).toBe(false);
+});
+
+it("pairs an earlier app as before, and not at all with an invitation that asks for the committed code alone", async () => {
+  const { invite, pair, requestPair, connect, current } = fixture();
+  const inv = await invite(), key = device();
+  for (let i = 0; i < 3; i++) (await pair(inv, key, EARLIER)).close();
+  const p = await pair(inv, key, EARLIER);
+  expect(p.reply.body).not.toHaveProperty("number");
+  p.decide(p.confirm.frame);
+  expect(p.approve()).toMatchObject({ grantEpoch: 1 });
+
+  const sent = await invite("pair", "required");
+  expect(() => requestPair(sent, device(), EARLIER)).toThrow("no-challenge");
+  expect(connect(sent.pass)).toBeDefined();
+  const newer = await pair(sent, device());
+  newer.decide(newer.confirm.frame);
+  expect(newer.approve()).toMatchObject({ grantEpoch: 1 });
+  expect(current.auth.adding()).toBe(false);
 });

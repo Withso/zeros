@@ -51,14 +51,35 @@ const emptyGrantTag = (nonce: Uint8Array) =>
   sha256Hash(
     concatBytes(domain("empty-grant-invitation"), nonce),
   ).subarray(0, 8);
+const committedTag = (code: CommittedCode, nonce: Uint8Array) =>
+  sha256Hash(
+    concatBytes(domain("committed-code-" + code), nonce),
+  ).subarray(0, 4);
 /**
- * An invitation id that tells a newer controller its host also takes
- * version 5 beside 4: its second half is a hash of its first. Earlier
- * controllers read it as any other id. It is public; the secret is separate.
+ * Whether a host takes the code that both sides commit to: beside the earlier
+ * one, or it alone. An invitation can ask for this code alone. One that didn't
+ * come by the person's own hands has to.
  */
-export function emptyGrantInvitationId() {
-  const nonce = randomBytes(8);
+export type CommittedCode = "offered" | "required";
+/**
+ * An invitation id that tells a newer controller what its host takes: version
+ * 5 beside 4 (its second half is a hash of its first) and the committed code
+ * (so is the first half's own). Earlier controllers read it as any other id.
+ * It is public; the secret is separate.
+ */
+export function pairingInvitationId(code: CommittedCode = "offered") {
+  const random = randomBytes(4);
+  const nonce = concatBytes(random, committedTag(code, random));
   return toBase64(concatBytes(nonce, emptyGrantTag(nonce)));
+}
+export function committedCode(invitationId: string): CommittedCode | undefined {
+  if (!acceptsEmptyGrant(invitationId)) return;
+  const id = fromBase64(invitationId);
+  return (["offered", "required"] as const).find(
+    (code) =>
+      toBase64(committedTag(code, id.subarray(0, 4))) ===
+      toBase64(id.subarray(4, 8)),
+  );
 }
 export function acceptsEmptyGrant(invitationId: string) {
   const id = fromBase64(encoded(16).parse(invitationId));

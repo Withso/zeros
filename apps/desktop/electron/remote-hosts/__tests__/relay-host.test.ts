@@ -12,6 +12,9 @@ import { mf, start } from "../../../../../apps/relay/test/harness";
 import * as relayVersions from "@zeros/protocol/relay/credentials";
 import { runHostCli } from "../../../src/engine/host/cli";
 import { accountVault } from "../../../src/cli-vault";
+import { hostSigned } from "../../../src/engine/host/named-room";
+import { inviteMachine } from "../../../src/engine/host/machine-invite";
+import { newSealKey, openForWish, REMOTE_ADDING_CONTEXTS } from "@zeros/protocol/remote-adding";
 import * as services from "../../../src/engine/host/service-inventory";
 import * as running from "../../../src/engine/host/direct-registration";
 import { hostServiceLabel } from "../../../src/engine/host/service-definition";
@@ -19,6 +22,9 @@ import { callHostAdmin, HostNotRunningError } from "../../../src/engine/host/adm
 import { readHostIdentity } from "../../../src/engine/host/host-db";
 import { readHostDeviceKey } from "../../../src/engine/host/device-key-store";
 import { loopbackDirectory } from "../../../src/engine/host/__tests__/directory-fixtures";
+import { loopbackHandovers } from "../../../src/engine/host/__tests__/handover-fixtures";
+import { madeProfileRoot, onWindows } from "../../../src/engine/host/__tests__/profile-fixtures";
+import { HANDOVER_PROBLEM_TEXT } from "../../../src/engine/host/handover-requests";
 import { HostDirectoryStore } from "../../../src/engine/host/directory-store";
 import { runInternalHost } from "../../../src/engine/host/internal-launch";
 import {
@@ -47,8 +53,10 @@ const LEASE = "zd-1/0123456789ab";
 const HOST_PHRASE = "host phrase for tests";
 const CLI_PHRASE = "cli phrase for tests";
 const source = join(__dirname, "../../../src/internal-host-entry.ts");
-// A Linux machine without systemd-creds: a stored unlock key goes to the user-only file.
-const STORE: HostUnlockStoreDeps = { platform: "linux", exists: () => false };
+// A Linux machine without systemd-creds: a stored unlock key goes to the user-only file. Windows keeps it its own way.
+const STORE: HostUnlockStoreDeps = onWindows ? {} : { platform: "linux", exists: () => false };
+/** With the app's own half, which keeps its keys in a folder only a Mac or Linux can check. */
+const withApp = it.skipIf(onWindows);
 const never = async (): Promise<string> => { throw new Error("asked for a phrase"); };
 
 /** The typed lines a person enters at the host terminal. */
@@ -80,7 +88,7 @@ async function setup(live?: { issuer: RelayIssuer; origin: string }, of: Pick<Aw
   }
   const target: TestRelayTarget = { account: { origin: origin! } };
   const dir = mkdtempSync(join(realpathSync.native(tmpdir()), "relay-host-"));
-  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true, ...(onWindows && { maxRetries: 40, retryDelay: 100 }) }));
   const root = join(dir, "profile"), repo = join(dir, "repo"), home = join(dir, "home");
   mkdirSync(home, { mode: 0o700 });
   const init = async (folder: string) => {
@@ -239,7 +247,7 @@ async function pairAndResume(w: Awaited<ReturnType<typeof setup>>) {
   expect(await second.stop()).toBe(0);
 }
 
-it("asks about a full terminal in the step that takes the typed code, on an enrolled host", async () => {
+withApp("asks about a full terminal in the step that takes the typed code, on an enrolled host", async () => {
   const w = await setup(), owner = terminal();
   const opened = openHostProfile({ root: w.root });
   try {
@@ -269,7 +277,7 @@ it("asks about a full terminal in the step that takes the typed code, on an enro
   expect(grants.ok && "grants" in grants && grants.grants.map(grant => !!grant.fullTerminal)).toEqual([true, false]);
 }, 90_000);
 
-it("brings a signed-in host online through Relay, pairs a controller and resumes without the login", async () => {
+withApp("brings a signed-in host online through Relay, pairs a controller and resumes without the login", async () => {
   await pairAndResume(await setup());
 }, 120_000);
 
@@ -357,7 +365,37 @@ it.each(["its list of devices", "Relay"])("ends for good when its owner removes 
   for (const again of [w.base, args]) expect([await w.run(again).done, w.errors.at(-1)]).toEqual([SERVICE_EXIT.ended, gone]);
 }, 90_000);
 
-it("tells a device over Relay why an enrolled host refuses it", async () => {
+it("asks the Zeros it was enrolled with for work that agents hand over right after each start, and writes nothing while Zeros has none", async () => {
+  const w = await setup(), opened = openHostProfile({ root: w.root }), device = generateDeviceKey().signer.publicKey;
+  let plane!: Awaited<ReturnType<typeof loopbackDirectory>>, server!: Awaited<ReturnType<typeof loopbackHandovers>>;
+  try {
+    const { hostId, profileId } = readHostIdentity(opened.hostDb)!, hostKey = readHostDeviceKey(opened.hostDb)!, machineId = randomUUID(), owner = randomUUID();
+    plane = await loopbackDirectory({ hostId, profileId, hostKey }, {
+      revision: 1, maxAgeMs: null, projects: [], machine: { machineId, kind: "personal", ownerId: owner, trustedPeople: false, offlineHistory: "prohibited" },
+      members: [{ accountId: owner, name: "Owner", role: "member", trusted: false, fullTerminal: false, git: null, devices: [device], projects: [] }],
+    });
+    onTestFinished(() => plane.close());
+    server = await loopbackHandovers(() => ({ hostId, profileId, hostKey }));
+    onTestFinished(() => server.close());
+    new HostDirectoryStore(opened.hostDb).enroll({ machineId, personalOwner: owner, origin: plane.origin, trust: plane.trust }, Date.now());
+  } finally { opened.release(); }
+  plane.rooms("kept");
+  const args = [...w.base, "--preview", LEASE], lines = Object.values(HANDOVER_PROBLEM_TEXT);
+  // Zeros without that switch on answers 404: asked at the start, once more for the list it hears then, and not again for an hour.
+  const off = w.run(args);
+  onTestFinished(async () => { await off.stop(); });
+  await expect.poll(() => w.output.some(line => line.includes("is online through Relay")) && plane.handoversAsked.length > 0, { timeout: 30_000 }).toBe(true);
+  expect(await off.stop()).toBe(0);
+  expect([plane.handoversAsked.length <= 2, w.errors.filter(line => lines.includes(line))]).toEqual([true, []]);
+  // Its switch goes on: a restart is enough.
+  plane.handovers(server.origin);
+  const on = w.run(args);
+  onTestFinished(async () => { await on.stop(); });
+  await expect.poll(() => server.questions.length, { timeout: 30_000 }).toBeGreaterThan(0);
+  expect(w.errors.filter(line => lines.includes(line))).toEqual([]);
+}, 90_000);
+
+withApp("tells a device over Relay why an enrolled host refuses it", async () => {
   const w = await setup(), owner = terminal();
   const opened = openHostProfile({ root: w.root });
   try {
@@ -407,11 +445,11 @@ it.skipIf(process.env.ZEROS_TEST_RELAY_ACCOUNT !== "1")("does the same through t
   expect(done.done ? null : JSON.parse(done.value)).toEqual({ disabled: true });
 }, 600_000);
 
-it("pairs a controller with an empty host through Relay, which brings a repository and works in it", async () => {
+withApp("pairs a controller with an empty host through Relay, which brings a repository and works in it", async () => {
   const w = await setup();
   const owner = terminal();
   const folder = join(w.dir, "code"), source = pathToFileURL(w.repo).href;
-  mkdirSync(folder);
+  madeProfileRoot(folder);
   const run = w.run([...w.base, "--preview", LEASE, "--prepare", source, "--prepare-folder", folder, "--grant", "read,create-workspace"], { lines: owner.lines });
   onTestFinished(async () => { await run.stop(); });
   await expect.poll(() => w.output.find(line => line.startsWith("{")), { timeout: 30_000 }).toBeTruthy();
@@ -642,6 +680,8 @@ it("starts unattended from the stored unlock key, and gives an ended or lapsed l
   expect(await unattended.stop()).toBe(0);
   expect(w.calls.length).toBe(calls);
 
+  // Windows seals it for its account, so nobody can write another one in its place.
+  if (onWindows) return;
   // Only a key the profile refuses is removed.
   const entry = JSON.parse(readFileSync(join(w.root, HOST_UNLOCK_FILE), "utf8"));
   writeFileSync(join(w.root, HOST_UNLOCK_FILE), JSON.stringify({ ...entry, key: randomBytes(32).toString("hex") }), { mode: 0o600 });
@@ -649,7 +689,21 @@ it("starts unattended from the stored unlock key, and gives an ended or lapsed l
   expect(existsSync(join(w.root, HOST_UNLOCK_FILE))).toBe(false);
 }, 120_000);
 
-it("lets a paired device back in with a re-entry invitation once the room is registered again", async () => {
+it("holds an update that nobody asked for back while an invitation is open, and no other", async () => {
+  const w = await setup(), run = w.run([...w.base, "--preview", LEASE, "--repository", "web=" + w.repo]);
+  onTestFinished(async () => { await run.stop(); });
+  // It prints one as it comes online.
+  await expect.poll(() => w.output.some(line => line.startsWith("{")), { timeout: 30_000 }).toBe(true);
+  const status = await callHostAdmin(w.root, { op: "status" });
+  if (!status.ok || !("status" in status)) throw new Error("no status");
+  const stop = (byItself?: true) => callHostAdmin(w.root, { op: "stop-if-idle", bootId: status.status.bootId, ...(byItself && { byItself }) });
+  expect(await stop(true)).toEqual({ ok: false, reason: "not-available" });
+  expect(await callHostAdmin(w.root, { op: "status" })).toMatchObject({ ok: true });
+  expect(await stop()).toEqual({ ok: true, stopping: true });
+  await run.done;
+}, 60_000);
+
+withApp("lets a paired device back in with a re-entry invitation once the room is registered again", async () => {
   const w = await setup();
   const invite = (args: string[]) => inviteRelayDevice(args, { out: line => w.output.push(line), err: line => w.errors.push(line) });
   const reentry = ["--reentry", "--profile", w.root];
@@ -730,7 +784,7 @@ it("lets a paired device back in with a re-entry invitation once the room is reg
   expect(await again.stop()).toBe(0);
 }, 180_000);
 
-it("lets a paired device back in through its recovery pass once the room is registered again, never a copy of it or a revoked device", async () => {
+withApp("lets a paired device back in through its recovery pass once the room is registered again, never a copy of it or a revoked device", async () => {
   const w = await setup();
   const pairing = [...w.base, "--preview", LEASE, "--repository", "web=" + w.repo];
   const online = () => w.output.filter(line => line.startsWith("Host ") && line.includes("online")).length;
@@ -820,7 +874,7 @@ it("lets a paired device back in through its recovery pass once the room is regi
   expect(await last.stop()).toBe(0);
 }, 240_000);
 
-it("takes pairing, workspace and stop commands from another terminal while the Relay host runs", async () => {
+withApp("takes pairing, workspace and stop commands from another terminal while the Relay host runs", async () => {
   const w = await setup();
   const owner = terminal();
   const run = w.run([...w.base, "--preview", LEASE, "--repository", "web=" + w.repo, "--own-workspaces"], { lines: owner.lines });
@@ -991,7 +1045,62 @@ it.each(["answers", "doesn't answer", "is waited for no longer"])("waits for the
   expect(seconds).toBeLessThan(20);
 }, 60_000);
 
-it("invites from the only installed host and requires the selected access and the Mac code", async () => {
+withApp("lets in a device that its owner adds through Zeros while setup waits, with nothing but the code of both sides", async () => {
+  const w = await setup(), opened = openHostProfile({ root: w.root }), machineId = randomUUID(), ownerId = randomUUID(), identity = readHostIdentity(opened.hostDb)!;
+  const plane = await loopbackDirectory({ ...identity, hostKey: readHostDeviceKey(opened.hostDb)! }, {
+    revision: 1, maxAgeMs: null, projects: [], machine: { machineId, ownerId, kind: "personal", trustedPeople: false, offlineHistory: "prohibited" },
+    members: [{ accountId: ownerId, name: "Owner", role: "member", trusted: false, fullTerminal: false, git: null, devices: [], projects: [] }],
+  });
+  onTestFinished(plane.close);
+  try {
+    new HostDirectoryStore(opened.hostDb).enroll({ machineId, origin: plane.origin, trust: plane.trust, personalOwner: ownerId }, Date.now());
+  } finally { opened.release(); }
+  const host = w.run([...w.base, "--preview", LEASE, "--repository", "web=" + w.repo]);
+  onTestFinished(async () => { await host.stop(); });
+  await expect.poll(() => w.output.some(line => line.includes("online through Relay")), { timeout: 30_000 }).toBe(true);
+  // Nobody runs setup, so nothing listens.
+  expect(plane.adding.listening).toBeUndefined();
+  const lines: string[] = [], said: string[] = [], codes: string[] = [];
+  const waiting = inviteMachine(["--profile", w.root], { everything: true, out: line => lines.push(line), err: line => said.push(line),
+    prompt: async question => {
+      if (!question.startsWith("Type the code")) return "";
+      // Another one asks while this one's code is awaited.
+      expect((await ask("Another")).answer).toEqual({ state: "busy" });
+      return codes[0]!;
+    } });
+  const seal = newSealKey(), wish = (deviceName: string) => {
+    const { signer } = generateDeviceKey();
+    return hostSigned(signer, REMOTE_ADDING_CONTEXTS.wish, { ...identity, machineId, accountId: ownerId, deviceKey: signer.publicKey, deviceName, sealKey: seal.publicKey, listening: plane.adding.listening });
+  };
+  const listens = (before?: string) => expect.poll(() => plane.adding.listening, { timeout: 15_000 }).not.toBe(before);
+  const ask = async (name: string) => {
+    const text = wish(name), before = plane.adding.answers.length;
+    plane.adding.give!(text);
+    await expect.poll(() => plane.adding.answers.length, { timeout: 15_000 }).toBe(before + 1);
+    return { text, answer: plane.adding.answers.at(-1)!.answer };
+  };
+  await listens();
+  const before = plane.adding.listening, { text, answer } = await ask("Arun’s MacBook");
+  // It listens on for another one, with a new number.
+  await listens(before);
+  if (answer.state !== "invited") throw new Error(answer.state);
+  const invitation = JSON.parse(openForWish(answer.sealed, text.payload, seal.secretKey));
+  expect(relayVersions.committedCode(invitation.invitationId)).toBe("required");
+  expect(relayVersions.committedCode(JSON.parse(lines[0]!).invitation.invitationId)).toBe("offered");
+  const client = internalController(join(w.dir, "mac"), "mac", fixtureSealing(), w.target);
+  onTestFinished(() => client.shutdown());
+  const paired = await client.pairRelay({ invitation, source: "copied-text", label: "studio", controllerName: "Arun’s MacBook", confirmCode: async view => { codes.push(view.code); return true; }, confirmConnected: async () => true });
+  if (!paired.ok) throw new Error(paired.reason);
+  // The Mac's app does this once its person has said Yes.
+  await expect.poll(() => said.at(-1), { timeout: 15_000 }).toBe("Now press Yes on your Mac.");
+  plane.publish({ members: plane.facts.members.map(member => ({ ...member, devices: [paired.host.controllerKey] })) });
+  expect(await waiting).toBe(0);
+  expect(said.some(line => /^Pairing request from "Arun’s MacBook", \d\d:\d\d\.$/.test(line))).toBe(true);
+  const grants = await callHostAdmin(w.root, { op: "grants.list" });
+  expect(grants.ok && "grants" in grants && grants.grants.length).toBe(1);
+}, 90_000);
+
+withApp("invites from the only installed host and requires the selected access and the Mac code", async () => {
   const w = await setup();
   const run = w.run([...w.base, "--preview", LEASE, "--repository", "web=" + w.repo]);
   onTestFinished(async () => { await run.stop(); });
@@ -1139,13 +1248,13 @@ it.runIf(process.platform === "linux" && process.versions.node.startsWith("24.")
     expect(asked).toEqual([expect.stringMatching(/code/)]);
     return { client, paired: await pairing, messages, status };
   };
-  const legacy = vi.spyOn(relayVersions, "acceptsEmptyGrant").mockReturnValue(false);
+  const legacy = [vi.spyOn(relayVersions, "acceptsEmptyGrant").mockReturnValue(false), vi.spyOn(relayVersions, "committedCode").mockReturnValue(undefined)];
   try {
     const old = await pair("Older Mac");
     expect(old.status).toBe(1);
     expect(old.paired.ok).toBe(false);
     expect(old.messages).toContain("Update Zeros on that Mac.");
-  } finally { legacy.mockRestore(); }
+  } finally { for (const spy of legacy) spy.mockRestore(); }
   const { status, client, paired } = await pair("Mac");
   expect(status).toBe(0);
   if (!paired.ok) throw Error(paired.reason);

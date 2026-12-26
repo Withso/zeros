@@ -20,7 +20,7 @@ import {
   DesignAgentMcpServer,
 } from "./design-agent-mcp";
 import {
-  discoverDesignDirectories,
+  openableDesignDirectories,
   resolveDesignDirectoryPointerState,
 } from "./directory";
 import {
@@ -66,7 +66,7 @@ export async function resolveCodeDesignTarget(
     workspacePath: workspace.path,
   });
   if (!pointer.valid) return null;
-  const directories = await discoverDesignDirectories(workspace.path);
+  const directories = await openableDesignDirectories(workspace.path);
   const directory = pointer.configured
     ? pointer.directory
     : directories.length === 1

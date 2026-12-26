@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { RequestPermissionRequest, RequestPermissionResponse } from "@zeros/protocol/agent-events";
 import { mcpServerOrigin, mcpToolAskTitle } from "@zeros/protocol/mcp-tool-ask";
+import { GO_ON, GO_ON_NOT, type HandoverQuestion } from "../../../../shared/agent-handover";
 import type { AgentGatewayEvents } from "../types";
 import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../adapters/shared/constants";
 import type { McpToolApprovalRequest, McpToolDecision } from "./callers";
@@ -41,6 +42,27 @@ export function mcpToolApprovalRequest(request: McpToolApprovalRequest, permissi
   };
 }
 
+/** Work for another computer, in full, for the person alone: once, never by a saved rule, and never by an agent. */
+export function handoverAskRequest(executionId: string, { title, text, details, always }: HandoverQuestion, permissionId: string): RequestPermissionRequest {
+  return {
+    sessionId: executionId, executionId,
+    toolCall: { toolCallId: `handover-ask:${permissionId}`, title, kind: "other", status: "pending" },
+    options: [{ optionId: ALLOW_ONCE, name: "Allow once", kind: "allow_once" }, ...(always ? [{ optionId: ALLOW_ALWAYS, name: always, kind: "allow_always" as const }] : []),
+      { optionId: DENY, name: "Deny", kind: "reject_once" }],
+    ...(always && { offersAlways: true }), title, text, contextItems: details, allowLocalPolicies: false, requiresExplicitApproval: true, approveOnce: true,
+  };
+}
+
+/** Whether agents may go on without the person, asked in the chat where they last wrote. The same lock as for work elsewhere. */
+export function goOnAskRequest(executionId: string, title: string, permissionId: string): RequestPermissionRequest {
+  return {
+    sessionId: executionId, executionId,
+    toolCall: { toolCallId: `go-on-ask:${permissionId}`, title, kind: "other", status: "pending" },
+    options: [{ optionId: ALLOW_ONCE, name: GO_ON, kind: "allow_once" }, { optionId: DENY, name: GO_ON_NOT, kind: "reject_once" }],
+    title, allowLocalPolicies: false, requiresExplicitApproval: true, approveOnce: true, ownAnswers: true,
+  };
+}
+
 interface Pending {
   agentId: string;
   executionId: string;
@@ -58,22 +80,37 @@ export class McpToolApprovals {
   ) {}
 
   request(request: McpToolApprovalRequest): Promise<McpToolDecision> {
-    if (request.signal.aborted) return Promise.resolve("expired");
+    return this.open(request.caller, request.signal, permissionId => mcpToolApprovalRequest(request, permissionId));
+  }
+
+  async confirm(caller: { agentId: string; executionId: string }, question: HandoverQuestion, signal: AbortSignal): Promise<"once" | "always" | null> {
+    const answer = await this.open(caller, signal, permissionId => handoverAskRequest(caller.executionId, question, permissionId));
+    return answer === "allow_once" ? "once" : answer === "allow_always" && question.always ? "always" : null;
+  }
+
+  /** Null: it went without an answer. No agent waits for it and it comes up while the person is away, so it has no deadline. */
+  async goOn(caller: { agentId: string; executionId: string }, title: string, signal: AbortSignal): Promise<boolean | null> {
+    const answer = await this.open(caller, signal, permissionId => goOnAskRequest(caller.executionId, title, permissionId), null);
+    return answer === "expired" ? null : answer === "allow_once";
+  }
+
+  private open({ agentId, executionId }: { agentId: string; executionId: string }, signal: AbortSignal, card: (permissionId: string) => RequestPermissionRequest,
+    timeoutMs: number | null = this.timeoutMs): Promise<McpToolDecision> {
+    if (signal.aborted) return Promise.resolve("expired");
     const permissionId = randomUUID();
-    const { agentId, executionId } = request.caller;
     return new Promise<McpToolDecision>((resolve) => {
       const onAbort = () => settle("expired");
-      const timer = setTimeout(() => settle("expired"), this.timeoutMs);
+      const timer = timeoutMs === null ? undefined : setTimeout(() => settle("expired"), timeoutMs);
       const settle = (decision: McpToolDecision) => {
         if (!this.pending.delete(permissionId)) return;
         clearTimeout(timer);
-        request.signal.removeEventListener("abort", onAbort);
+        signal.removeEventListener("abort", onAbort);
         this.events.onPermissionSettled?.(agentId, permissionId, executionId);
         resolve(decision);
       };
       this.pending.set(permissionId, { agentId, executionId, settle });
-      request.signal.addEventListener("abort", onAbort, { once: true });
-      this.events.onPermissionRequest(agentId, permissionId, mcpToolApprovalRequest(request, permissionId));
+      signal.addEventListener("abort", onAbort, { once: true });
+      this.events.onPermissionRequest(agentId, permissionId, card(permissionId));
     });
   }
 

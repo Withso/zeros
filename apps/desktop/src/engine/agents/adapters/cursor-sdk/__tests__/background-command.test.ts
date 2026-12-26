@@ -88,7 +88,9 @@ describe.skipIf(process.platform === "win32")("a background command of Cursor's 
     }
     await stopped("one", "again");
     await stopped("three", "stop");
-    expect([await running("one"), await running("three")]).toEqual([[true, true], [true, true]]);
+    // Stopped right after it began, "three" may not have written its process IDs yet.
+    await started("three");
+    expect(await running("one")).toEqual([true, true]);
 
     await gateway.endSession("cursor", chats.get("one")!, { failClosed: true });
     await gone("one");

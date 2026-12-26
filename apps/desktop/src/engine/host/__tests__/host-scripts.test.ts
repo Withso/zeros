@@ -1,21 +1,23 @@
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, expect, vi } from "vitest";
-import { operation } from "../../transport/__tests__/remote-host-fixtures";
+import { afterEach, expect, it, vi } from "vitest";
+import { operation, tempDir } from "../../transport/__tests__/remote-host-fixtures";
 import { HostCredentialTripwire } from "../credential-sources";
 import { peopleOnOneHost } from "./people-fixtures";
-import { itDirectHost } from "./profile-fixtures";
+import { terminalProgram } from "./terminal-program";
 
+if (process.platform === "win32") terminalProgram();
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); });
 
-async function world() {
+async function world(personal = false) {
   const refresh = vi.spyOn(HostCredentialTripwire.prototype, "refresh").mockImplementation(() => {});
   cleanups.push(() => refresh.mockRestore());
-  const w = await peopleOnOneHost(["arun", "priya", "sam"], clean => cleanups.push(clean));
+  const w = await peopleOnOneHost(["arun", "priya", "sam"], clean => cleanups.push(clean), personal);
   const id = await w.workspace("arun");
-  await w.share("arun", id, "project");
+  if (!personal) await w.share("arun", id, "project");
   const start = (name: keyof typeof w.people, op = "workspace.startRun") => {
     const principal = w.principals[name];
     const sent = operation(principal, op, { kind: "workspace", hostId: w.hostId, workspaceId: id }, op === "workspace.startRun" ? { actionId: "run" } : {});
@@ -32,7 +34,7 @@ async function world() {
 }
 
 const wait = { timeout: 10_000, interval: 50 };
-itDirectHost("lists only host MCP labels and transports without starting a gateway or accepting a controller root", async () => {
+it("lists only host MCP labels and transports without starting a gateway or accepting a controller root", async () => {
   const w = await world();
   w.settings('[[mcp.servers]]\nname="reports"\ntransport="http"\nurl="https://example.invalid/private"\n');
   const list = (params = {}) => w.read("priya", "mcp.resolveComposed", w.id, params);
@@ -43,7 +45,7 @@ itDirectHost("lists only host MCP labels and transports without starting a gatew
   expect(await list()).toMatchObject({ ok: false, reason: "unknown-workspace" });
 }, 30_000);
 
-itDirectHost("asks for full terminal consent, keeps one run and receipt and lets the workspace owner stop it", async () => {
+it("asks for full terminal consent, keeps one run and receipt and lets the workspace owner stop it", async () => {
   const w = await world();
   w.settings('[scripts]\nrun="echo start >> calls; echo running; sleep 40"\n');
   expect(await w.start("priya").send()).toMatchObject({ ok: false, reason: "full-terminal-required" });
@@ -68,7 +70,7 @@ itDirectHost("asks for full terminal consent, keeps one run and receipt and lets
   expect(await w.read("arun", "workspace.runLog", w.id, { actionId: "run", operationId: randomUUID() })).toMatchObject({ ok: false });
 }, 45_000);
 
-itDirectHost("stops setup when the starter loses access and refuses its output to that device", async () => {
+it("stops setup when the starter loses access and refuses its output to that device", async () => {
   const w = await world();
   w.settings('[scripts]\nsetup="echo started > started; sleep 40; echo done > done"\n');
   await w.permit();
@@ -82,7 +84,7 @@ itDirectHost("stops setup when the starter loses access and refuses its output t
   expect(existsSync(join(w.cwd, "done"))).toBe(false);
 }, 45_000);
 
-itDirectHost("allows the starter's second device to stop setup without launch consent and never stops a replacement", async () => {
+it("allows the starter's second device to stop setup without launch consent and never stops a replacement", async () => {
   const w = await world();
   w.settings('[scripts]\nsetup="echo started > started; sleep 40"\n');
   await w.permit();
@@ -98,7 +100,7 @@ itDirectHost("allows the starter's second device to stop setup without launch co
   expect(await stop(setup.operationId)).toMatchObject({ result: { stopped: true } });
 }, 30_000);
 
-itDirectHost("on host restart a run ends and its original request replays without another launch", async () => {
+it("on host restart a run ends and its original request replays without another launch", async () => {
   const w = await world();
   w.settings('[scripts]\nrun="echo once >> count; sleep 40"\n');
   await w.permit();
@@ -119,7 +121,51 @@ itDirectHost("on host restart a run ends and its original request replays withou
   expect(readFileSync(join(w.cwd, "count"), "utf8")).toBe("once\n");
 }, 45_000);
 
-itDirectHost("returns only the sanitized log for this setup over the signed device transport", async () => {
+it("runs every line of a script, with its quotes, and says how it ended", async () => {
+  const w = await world(), state = async (operationId: string) => (await w.must<{ latest: { state: string }; output: { log: string } }>(w.read("arun", "workspace.setupInfo", w.id, { operationId })));
+  await w.permit();
+  for (const [script, ended, log] of [["echo 'one  two'\nNAME=three\necho \"$NAME  (4)\" && echo five; echo \"$ZEROS_WORKSPACE_ID\" | wc -l | tr -d ' '", "passed", "one  two\nthree  (4)\nfive\n1\n"], ["echo one\nexit 3\necho two", "failed", "one\n"], ["false\necho two", "passed", "two\n"]]) {
+    w.settings(`[scripts]\nsetup=${JSON.stringify(script)}\n`);
+    const run = w.start("arun", "workspace.rerunSetup");
+    expect(await run.send()).toMatchObject({ ok: true });
+    await vi.waitFor(async () => expect(await state(run.operationId)).toMatchObject({ latest: { state: ended }, output: { log } }), wait);
+  }
+}, 60_000);
+
+// Node puts a path in quotation marks only where it has a space, and Git's has none where somebody installed it for their account alone.
+it.runIf(process.platform === "win32")("starts Git's shell at a path without a space too", async () => {
+  const short = spawnSync("cmd.exe", ["/d", "/s", "/c", '"for %I in ("%ProgramFiles%") do @echo %~sI"'], { encoding: "utf8", windowsVerbatimArguments: true }).stdout.trim();
+  expect(short).toMatch(/^[A-Z]:\\[^ ]+$/i);
+  vi.stubEnv("ProgramFiles", short);
+  cleanups.push(() => vi.unstubAllEnvs());
+  const w = await world();
+  w.settings(`[scripts]\nsetup=${JSON.stringify("echo 'one  two'\nexit 3")}\n`);
+  await w.permit();
+  const setup = w.start("arun", "workspace.rerunSetup");
+  expect(await setup.send()).toMatchObject({ ok: true });
+  await vi.waitFor(async () => expect(await w.read("arun", "workspace.setupInfo", w.id, { operationId: setup.operationId }))
+    .toMatchObject({ result: { latest: { state: "failed" }, output: { log: "one  two\n" } } }), wait);
+}, 60_000);
+
+it("ends what a script left running behind it, once it is over and at Stop", async () => {
+  const w = await world(), beat = join(w.cwd, "beat"), size = () => existsSync(beat) ? readFileSync(beat).length : 0;
+  // Its own shell, not a part of the script's: on Windows nothing leads from the script to it any more.
+  const behind = "sh -c 'while :; do echo x >> beat; sleep 0.1; done' &";
+  w.settings(`[scripts]\nsetup="${behind} sleep 2"\nrun="${behind} wait"\n`);
+  await w.permit();
+  const over = async () => { const at = size(); await new Promise(resolve => setTimeout(resolve, 1_500)); expect([at > 0, size() - at]).toEqual([true, 0]); };
+  const setup = w.start("arun", "workspace.rerunSetup");
+  expect(await setup.send()).toMatchObject({ ok: true });
+  await vi.waitFor(async () => expect(await w.read("arun", "workspace.setupInfo", w.id, {})).toMatchObject({ result: { latest: { state: "passed" } } }), wait);
+  await over();
+  const run = w.start("arun"), before = size();
+  expect(await run.send()).toMatchObject({ ok: true });
+  await vi.waitFor(() => expect(size()).toBeGreaterThan(before), wait);
+  expect(await w.operate("arun", "workspace.stopRun", w.id, { actionId: "run", operationId: run.operationId })).toMatchObject({ result: { stopped: true } });
+  await over();
+}, 60_000);
+
+it("returns only the sanitized log for this setup over the signed device transport", async () => {
   const w = await world();
   w.settings('[scripts]\nsetup="echo password=withheld; echo done"\n');
   await w.permit();
@@ -136,7 +182,7 @@ itDirectHost("returns only the sanitized log for this setup over the signed devi
   expect(await info({ operationId: randomUUID() })).toMatchObject({ ok: false });
 }, 45_000);
 
-itDirectHost("refuses a missing action, withholds output from read-only devices and stops when consent is lost", async () => {
+it("refuses a missing action, withholds output from read-only devices and stops when consent is lost", async () => {
   const w = await world();
   w.settings('[scripts]\nrun="echo marker; sleep 40"\n');
   await w.permit();
@@ -152,7 +198,7 @@ itDirectHost("refuses a missing action, withholds output from read-only devices 
     .toMatchObject({ result: { actions: [{ latest: { state: "stopped" } }] } }), wait);
 }, 30_000);
 
-itDirectHost("never exposes more than the protocol limit of actions or hides Stop when the action is removed", async () => {
+it("never exposes more than the protocol limit of actions or hides Stop when the action is removed", async () => {
   const w = await world();
   w.settings('[scripts]\nrun="sleep 40"\n');
   await w.permit();
@@ -164,7 +210,7 @@ itDirectHost("never exposes more than the protocol limit of actions or hides Sto
   expect(info.actions).toContainEqual(expect.objectContaining({ actionId: "run", latest: expect.objectContaining({ mayStop: true }) }));
 }, 30_000);
 
-itDirectHost("needs both the directory's and this computer's yes for a full terminal, and ends what runs when either goes", async () => {
+it("needs both the directory's and this computer's yes for a full terminal, and ends what runs when either goes", async () => {
   const w = await world();
   w.settings('[scripts]\nrun="echo start >> calls; sleep 40"\n');
   const { admin } = w.services, { controllerId } = w.principals.priya;
@@ -190,3 +236,27 @@ itDirectHost("needs both the directory's and this computer's yes for a full term
   admin.revokeController(controllerId);
   expect(() => admin.setFullTerminal(controllerId, true)).toThrow("unknown or revoked");
 }, 45_000);
+
+for (const personal of [true, false]) it(`${personal ? "finds" : "never finds"} Zeros' git and gh in Run and setup on ${personal ? "a person's own" : "an organization's"} computer`, async () => {
+  const home = realpathSync(tempDir("zhs-"));
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("SHELL", "/bin/bash");
+  cleanups.push(() => vi.unstubAllEnvs());
+  // Whatever the person's own files do with the PATH.
+  writeFileSync(join(home, ".bash_profile"), "export PATH=/usr/bin:/bin\n");
+  const w = await world(personal), script = "command -v gh; git config --get include.path; echo over";
+  w.settings(`[scripts]\nrun="${script}"\nsetup="${script}"\n`);
+  if (personal) w.services.admin.setFullTerminal(w.principals.arun.controllerId, true);
+  else await w.permit();
+  const outputs = {
+    "workspace.startRun": async (operationId: string) => (await w.must<{ log: string }>(w.read("arun", "workspace.runLog", w.id, { actionId: "run", operationId }))).log,
+    "workspace.rerunSetup": async (operationId: string) => (await w.must<{ output: { log: string } }>(w.read("arun", "workspace.setupInfo", w.id, { operationId }))).output.log,
+  };
+  for (const [op, output] of Object.entries(outputs)) {
+    const run = w.start("arun", op);
+    expect(await run.send()).toMatchObject({ ok: true });
+    await vi.waitFor(async () => expect(await output(run.operationId)).toContain("over\n"), wait);
+    const ours = (await output(run.operationId)).split("\n").filter(line => line.includes(".local-zeros-git"));
+    expect(ours.map(line => line.replace(/^.*\/git-[^/]+\//, ""))).toEqual(personal && process.platform !== "win32" ? ["bin/gh", "github.gitconfig"] : []);
+  }
+}, 30_000);

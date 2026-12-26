@@ -1,7 +1,8 @@
 import * as React from "react";
-import { ArrowLeft, X } from "lucide-react";
+import { ArrowLeft } from "lucide-react";
 
 import { cn } from "@/renderer/shared/ui/cn";
+import { ControlIcon } from "@/renderer/shared/ui/control-icons";
 import { IconButton } from "./icon-button";
 import { PanelHeader, PanelHeaderActions } from "./panel-header";
 
@@ -169,7 +170,7 @@ export function SideDrawerHeader({ title, status, actions, onBack }: { title: Re
       <PanelHeaderActions>
         {actions}
         <IconButton label="Close" onClick={onClose}>
-          <X />
+          <ControlIcon name="close" />
         </IconButton>
       </PanelHeaderActions>
     </PanelHeader>

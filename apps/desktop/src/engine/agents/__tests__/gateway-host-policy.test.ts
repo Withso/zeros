@@ -118,14 +118,32 @@ describe("a remote host's session environment", () => {
     expect(host.starts.map(start => start.env.PATH)).toEqual(["/usr/bin:/bin", `${bin}:/usr/bin:/bin`]);
   });
 
+  it.skipIf(process.platform === "win32")("puts the host's own programs first, also on a PATH refreshed during the start", async () => {
+    const cwd = await workspace("ws");
+    await writeFile(shellPath, "/usr/bin:/bin\n");
+    await getLoginShellPath();
+    await writeFile(shellPath, `${bin}:/usr/bin:/bin\n`);
+    let front: string | null = path.join(root, "programs");
+    const host = fixture({ ...policy, pathFront: () => front }, true);
+    await host.gateway.newSession("host-policy-agent", { cwd, workspaceId: "ws", env: {} });
+    front = null;
+    await host.gateway.newSession("host-policy-agent", { cwd, workspaceId: "ws", env: {} });
+    expect(host.starts.map(start => start.env.PATH)).toEqual([`${root}/programs:/usr/bin:/bin`, `${root}/programs:${bin}:/usr/bin:/bin`, `${bin}:/usr/bin:/bin`]);
+  });
+
   it("hands each provider adapter the host's sandbox denies, and Local adapters none", async () => {
     vi.stubEnv("ZEROS_DATA_DIR", path.join(root, "data"));
     const context = async (gateway: AgentGateway) =>
       (await (gateway as unknown as { adapterFor(agentId: string): Promise<{ ctx: AgentAdapterContext }> }).adapterFor("codex")).ctx;
     const denied = [path.join(root, "profile"), path.join(root, "home", ".netrc")];
-    const host = await context(fixture({ ...policy, sandboxDenied: () => denied }).gateway);
-    expect(host.hostSandboxDenied?.()).toEqual(denied);
-    expect(await context(fixture().gateway)).not.toHaveProperty("hostSandboxDenied");
+    const shown = [path.join(root, "profile", "shells")];
+    const host = await context(fixture({ ...policy, sandboxDenied: () => denied, sandboxShown: () => shown, ownRules: id => id === "mine" }).gateway);
+    expect([host.onHost, host.hostSandboxDenied?.(), host.hostSandboxShown?.()]).toEqual([true, denied, shown]);
+    expect(["mine", "other"].map(id => host.hostOwnRules?.(id))).toEqual([true, false]);
+    const { sandboxDenied: _denied, ...open } = policy, other = await context(fixture(open).gateway);
+    expect([other.onHost, "hostSandboxDenied" in other]).toEqual([true, false]);
+    const local = await context(fixture().gateway);
+    for (const name of ["onHost", "hostSandboxDenied", "hostSandboxShown", "hostOwnRules"]) expect(local).not.toHaveProperty(name);
   });
 
   it("starts no MCP servers: it never asks for this computer's or an organization's", async () => {

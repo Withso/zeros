@@ -15,6 +15,7 @@
 import { BrowserWindow, dialog } from "electron";
 import {
   assertIsDirectory,
+  currentDataProblem,
   currentLocalToken,
   currentPort,
   currentRoot,
@@ -23,6 +24,7 @@ import {
   isPlausibleProject,
   isSystemDir,
   spawnEngine,
+  tryDataAgain,
 } from "../../sidecar";
 import { emitEvent } from "../events";
 import type { CommandHandler } from "../router";
@@ -36,6 +38,12 @@ export const getEnginePort: CommandHandler = async () => {
   // The window now opens in parallel with engine startup. Await the shared
   // single-flight spawn so the renderer never caches/guesses the base port.
   return currentPort() ?? (await ensureEngineRunning());
+};
+
+/** Why there is no engine: this Mac's data can't be opened. With `retry` one more is started first. */
+export const engineDataProblem: CommandHandler = async ({ retry }) => {
+  if (retry === true) await tryDataAgain().catch(() => {});
+  return currentDataProblem();
 };
 
 export const getEngineToken: CommandHandler = async () => {

@@ -1,18 +1,18 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { RemotePairingClient, type RemotePairingCommands, type RemotePairRequest } from "../../../platform/bridge/remote-host-pairing";
 import { toast } from "../../../shared/ui/primitives/elements";
 import { MachinesPanel, type OpenMachine } from "../machines-panel";
-import { requestMachineSettings } from "../settings-navigation";
+import { askedForMachineAgent, requestMachineSettings } from "../settings-navigation";
 
 const state = vi.hoisted(() => ({
   client: null as RemotePairingClient | null,
-  machines: [] as { name: string; hostId: string; pairing: string; connected: boolean; reconnects?: true; noAccess?: true; organizationId?: string | null }[],
-  disconnect: vi.fn(), connect: vi.fn(), devices: vi.fn(), listMachines: vi.fn(), generation: 0, ownHosts: [] as string[],
+  machines: [] as { name: string; hostId: string; pairing: string; connected: boolean; reconnects?: true; paused?: true; noAccess?: true; takenOff?: true; organizationId?: string | null; local?: true }[],
+  disconnect: vi.fn(), connect: vi.fn(), devices: vi.fn(), listMachines: vi.fn(), generation: 0,
 }));
 // Each test signs in anew, so none sees the list another one read.
 vi.mock("../../team/team-store", async original => ({ ...await original<object>(), getOrganizationStoreGeneration: () => state.generation }));
@@ -21,16 +21,16 @@ vi.mock("../../team/control-plane", async original => ({
 }));
 vi.mock("../../remote-hosts/remote-workspaces-sync", () => ({
   activeRemotePairing: () => state.client, subscribeActiveRemotePairing: () => () => {},
-  useRemoteMachines: () => state.machines, useOwnHosts: () => state.ownHosts, connectMachine: state.connect, disconnectMachine: state.disconnect,
+  useRemoteMachines: () => state.machines, connectMachine: state.connect, disconnectMachine: state.disconnect,
 }));
 vi.mock("../../../platform/runtime", async original => ({
   ...await original<typeof import("../../../platform/runtime")>(),
   nativeInvoke: state.devices, nativeListen: async () => () => {},
 }));
-vi.mock("../internal-features", async original => ({
-  ...await original<typeof import("../internal-features")>(), useInternalFeatureActive: () => true,
-}));
+vi.mock("../../remote-hosts/computers-gate", () => ({ computersActive: () => true, useComputersActive: () => true }));
 vi.mock("../machine-agents", () => ({ MachineAgents: ({ machine, computer, own }: { machine: { pairing: string }; computer: string; own: boolean }) => `Agents of ${computer}, own: ${own}, ${machine.pairing.slice(0, 1)}` }));
+const approvals = vi.hoisted(() => vi.fn((_shown: { machines: { name: string }[]; onPage?: boolean }) => null));
+vi.mock("../kept-approvals", () => ({ KeptApprovals: approvals }));
 vi.mock("../machine-people-page", () => ({ MachinePeoplePage: ({ machine }: { machine: { name: string } }) => `People of ${machine.name}` }));
 vi.mock("../quit-confirm", () => ({ useQuitConfirmPreference: () => ({}) }));
 
@@ -54,7 +54,7 @@ let root: ReturnType<typeof createRoot>;
 const button = (text: string) => [...document.querySelectorAll("button")].find(b => b.textContent === text)!;
 const click = async (text: string) => act(async () => button(text).click());
 const dialog = () => document.querySelector('[role="dialog"]');
-function mount(saved: object[] = []) {
+function mount(saved: object[] = [], props: Parameters<typeof MachinesPanel>[0] = {}) {
   const cancel = vi.fn(async () => ({ ok: true }));
   const abandon = vi.fn(async () => ({ ok: true }));
   const forget = vi.fn(async () => ({ ok: true }));
@@ -70,7 +70,7 @@ function mount(saved: object[] = []) {
   const parent = document.createElement("div");
   document.body.appendChild(parent);
   root = createRoot(parent);
-  act(() => root.render(createElement(MachinesPanel)));
+  act(() => root.render(createElement(MachinesPanel, props)));
   return commands;
 }
 async function paste(text: string) {
@@ -85,7 +85,6 @@ async function paste(text: string) {
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   state.machines = [];
-  state.ownHosts = [];
   state.generation += 1;
   state.listMachines.mockReset().mockResolvedValue([]);
   state.disconnect.mockReset();
@@ -99,24 +98,31 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("names in Alpha the one line that installs Zeros and sets the computer up", async () => {
-  vi.resetModules();
-  vi.stubEnv("VITE_ZEROS_CHANNEL", "alpha");
-  onTestFinished(() => { vi.unstubAllEnvs(); vi.resetModules(); });
-  const { AddMachine } = await import("../machine-pairing");
-  root = createRoot(document.body.appendChild(document.createElement("div")));
-  await act(async () => root.render(createElement(AddMachine, { onClose: () => {} } as never)));
-  const line = [...document.querySelectorAll("code")].at(-1)!.textContent!;
-  expect(line).toBe("curl -fsSL https://raw.githubusercontent.com/Withso/zeros/main/install.sh | sh && ~/.local-zeros-alpha/install/zeros setup");
-  // The folder and the address are the installer's own.
-  expect(readFileSync("install.sh", "utf8")).toContain(line.slice(0, line.indexOf(" && ")));
-  expect(readFileSync("install.sh", "utf8")).toContain("~/.local-zeros-alpha");
-});
+it.each([["alpha", "install.sh", "https://raw.githubusercontent.com/Withso/zeros/main", ".local-zeros-alpha"], ["stable", "apps/web/public/install.sh", "https://zeros.build", ".local-zeros"]])(
+  "names in %s the one line for each system that installs Zeros and sets the computer up", async (channel, script, from, folder) => {
+    vi.resetModules();
+    vi.stubEnv("VITE_ZEROS_CHANNEL", channel);
+    onTestFinished(() => { vi.unstubAllEnvs(); vi.resetModules(); });
+    const { AddMachine } = await import("../machine-pairing");
+    root = createRoot(document.body.appendChild(document.createElement("div")));
+    await act(async () => root.render(createElement(AddMachine, { onClose: () => {} } as never)));
+    const [unix, windows, ...more] = [...document.querySelectorAll("code")].map(line => line.textContent!);
+    expect(more).toEqual([]);
+    expect(unix).toBe(`curl -fsSL ${from}/install.sh | sh && ~/${folder}/install/zeros setup`);
+    expect(windows).toBe(`irm ${from}/install.ps1 | iex; if (!$LASTEXITCODE) { & "$env:USERPROFILE\\${folder}\\install\\zeros" setup }`);
+    // The folder and the address are the installer's own.
+    const powershell = script.replace(".sh", ".ps1");
+    for (const [file, first, place] of [[script, unix!.slice(0, unix!.indexOf(" && ")), `~/${folder}`], [powershell, windows!.slice(0, windows!.indexOf(";")), folder]] as const) {
+      expect(readFileSync(file, "utf8")).toContain(`${first}\n`);
+      expect(readFileSync(file, "utf8")).toContain(`The program lies in ${place}`);
+    }
+  });
 
 it.each([true, false])("sends one invitation, handles the code before the IPC reply, and cancels while waiting, named %s", async wrapped => {
   const { pair, answer, cancel } = mount();
   await click("Add machine");
   expect(dialog()?.textContent).toContain("zeros host invite");
+  expect(dialog()?.textContent).toContain("It works once, for ten minutes. Too late, or the window is closed? Run the command again to get a new one.");
   await paste(JSON.stringify(wrapped ? { ...named, name: "stu\u202edio-\nlinux" } : invitation));
   expect(pair).toHaveBeenCalledTimes(1);
   expect(answer).toHaveBeenCalledExactlyOnceWith(id, true);
@@ -167,10 +173,74 @@ it("offers to resume a sealed comparison on restart without asking for the invit
   expect(dialog()?.textContent).toContain(named.name);
   expect(pair).not.toHaveBeenCalled();
   await click("Continue");
-  expect(pair).toHaveBeenCalledExactlyOnceWith({ carrier: "relay", controllerName: "This Mac", resume: alias });
+  expect(pair).toHaveBeenCalledExactlyOnceWith({ carrier: "relay", resume: alias });
 });
 
-it.each(["refused", "relay-unavailable", "approval-unknown"])("removes the code and does not retry after %s", async reason => {
+it.each(["refused", "cancelled", "wrong-code"])("says in the dialog that the computer refused this Mac, until something new is typed: %s", async reason => {
+  const said = vi.spyOn(toast, "error");
+  const { pair } = mount();
+  await click("Add machine");
+  await paste(JSON.stringify(named));
+  await act(async () => send({ step: "failed", reason }));
+  const field = document.querySelector("textarea")!;
+  expect([field.placeholder, field.getAttribute("aria-invalid"), dialog()?.textContent?.includes("7K4")]).toEqual([`${named.name} refused this Mac. Run the command there again.`, "true", false]);
+  expect([said.mock.calls.length, pair.mock.calls.length]).toEqual([0, 1]);
+  await act(async () => { field.value = "x"; field.dispatchEvent(new Event("input", { bubbles: true })); });
+  expect(field.placeholder).toBe("Paste the invitation");
+});
+
+describe("what a computer that was just added may use on GitHub", () => {
+  /** Types the code over there. `answer` is what main says of the new computer's repositories. */
+  async function added(answer: () => Promise<string[]>) {
+    state.devices.mockImplementation(async (_command, args) => (args as { action?: string } | undefined)?.action === "added" ? answer() : []);
+    mount();
+    await click("Add machine");
+    await paste(JSON.stringify(named));
+    await act(async () => send({ step: "approved", host: { hostId: invitation.hostId } }));
+    return () => state.devices.mock.calls.flatMap(([command, args]) => command === "remote_hosts_github" ? [args] : []);
+  }
+
+  it("names each repository once its list is there, and that counts from then on", async () => {
+    let come!: (projects: string[]) => void;
+    const asked = await added(() => new Promise(resolve => { come = resolve; }));
+    expect(dialog()?.textContent).toContain("7K4\u00a0PQ2");
+    expect(dialog()?.textContent).toContain("Waiting for " + named.name + "…");
+    expect(asked()).toEqual([{ action: "added", hostId: invitation.hostId }]);
+    await act(async () => come(["me/web", "me/api"]));
+    expect(dialog()?.querySelector("h2")?.textContent).toBe(named.name + " is added");
+    expect([...dialog()!.querySelectorAll("li")].map(item => item.textContent)).toEqual(["Uses me/web on GitHub as you", "Uses me/api on GitHub as you"]);
+    expect(asked()).toEqual([{ action: "added", hostId: invitation.hostId }, { action: "shown", hostId: invitation.hostId }]);
+    await click("Done");
+    expect(dialog()).toBeNull();
+    expect(asked()).toHaveLength(2);
+  });
+
+  it("counts nothing once the dialog was closed before that", async () => {
+    let come!: (projects: string[]) => void;
+    const asked = await added(() => new Promise(resolve => { come = resolve; }));
+    await click("Cancel");
+    await act(async () => come(["me/web"]));
+    expect([dialog(), asked()]).toEqual([null, [{ action: "added", hostId: invitation.hostId }]]);
+  });
+
+  it.each([["without one", async () => []], ["without an answer", async () => { throw new Error("away"); }]])("closes as before %s", async (_name, answer) => {
+    const asked = await added(answer);
+    await settle();
+    expect([dialog(), asked()]).toEqual([null, [{ action: "added", hostId: invitation.hostId }]]);
+  });
+});
+
+it("calls a computer what it is called in Zeros, whatever its invitation says", async () => {
+  state.listMachines.mockResolvedValue([listed("pr-test", 0, { hostId: invitation.hostId })]);
+  const { pair } = mount();
+  await settle();
+  await click("Add machine");
+  await paste(JSON.stringify({ ...named, name: "d75db2ed-a74" }));
+  expect(pair).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ label: "pr-test" }));
+  expect(dialog()?.textContent).toContain("Type this code on pr-test");
+});
+
+it.each(["relay-unavailable", "approval-unknown"])("removes the code and does not retry after %s", async reason => {
   const refused = vi.spyOn(toast, "error");
   const { pair } = mount();
   await click("Add machine");
@@ -182,6 +252,8 @@ it.each(["refused", "relay-unavailable", "approval-unknown"])("removes the code 
   expect(pair).toHaveBeenCalledTimes(1);
 });
 
+/** An entry's name, without the line under it. */
+const entry = (item: HTMLElement) => item.querySelector("span > span")?.textContent ?? item.textContent;
 async function openMenu() {
   const trigger = document.querySelector<HTMLButtonElement>('[aria-label="More actions for studio-linux"]')!;
   await act(async () => { trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
@@ -192,7 +264,7 @@ it("forgets the exact offline pairing only after confirmation", async () => {
   const { forget } = mount();
   await openMenu();
   await act(async () => document.querySelectorAll<HTMLElement>('[role="menuitem"]').forEach(row => {
-    if (row.textContent === "Forget") row.click();
+    if (entry(row) === "Forget") row.click();
   }));
   expect(dialog()?.textContent).toContain("Forget studio-linux?");
   expect(dialog()?.textContent).toContain("This Mac loses access and deletes its saved chats. Workspaces stay on studio-linux.");
@@ -207,7 +279,8 @@ it.each([true, false])("places Disconnect above Forget for a reconnecting machin
   mount();
   await openMenu();
   const rows = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
-  expect(rows().slice(-2).map(item => item.textContent)).toEqual(["Disconnect", "Forget"]);
+  expect(rows().slice(-2).map(entry)).toEqual(["Disconnect", "Forget"]);
+  expect(rows().slice(-2).map(item => item.textContent)).toEqual(["DisconnectUntil you connect again", "ForgetRemoves it from this Mac only"]);
   await act(async () => rows().at(-2)!.click());
   await openMenu();
   await act(async () => rows().at(-2)!.click());
@@ -408,22 +481,151 @@ const choose = async (name: string, item: string) => {
   await act(async () => {
     document.querySelector(`[aria-label="More actions for ${name}"]`)!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   });
-  const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')], names = items.map(row => row.textContent);
-  await act(async () => items.find(row => row.textContent === item)!.click());
+  const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')], names = items.map(entry);
+  await act(async () => items.find(row => entry(row) === item)!.click());
   return names;
 };
 
 it("lists the person's own computers that this Mac doesn't have, after the ones it has, and never this Mac or a host on it", async () => {
-  state.machines = [machine];
-  state.ownHosts = [crypto.randomUUID()];
+  const onThisMac = { name: "this-mac-host", hostId: crypto.randomUUID(), pairing: "b".repeat(32), connected: true, local: true as const };
+  state.machines = [machine, onThisMac];
   main(known);
-  state.listMachines.mockResolvedValue([listed("this-mac", 0, { hostId: thisMac }), listed("this-mac-host", 0, { hostId: state.ownHosts[0] }), listed("old-mac", 3 * 24 * 60 * MINUTE), listed("tower", 9 * MINUTE),
+  state.listMachines.mockResolvedValue([listed("this-mac", 0, { hostId: thisMac }), listed("this-mac-host", 0, { hostId: onThisMac.hostId }), listed("old-mac", 3 * 24 * 60 * MINUTE), listed("tower", 9 * MINUTE),
     listed("den", 10 * MINUTE), listed("new-box", null), listed("office", 0, { kind: "organization", organizationId: crypto.randomUUID() }), listed("studio-linux", 0, { hostId })]);
   mount();
   await settle();
-  expect([...document.querySelectorAll("bdi")].map(row => row.textContent)).toEqual(["studio-linux", "old-mac", "tower", "den", "new-box"]);
+  expect([...document.querySelectorAll("bdi")].map(row => row.textContent)).toEqual(["studio-linux", "this-mac-host", "old-mac", "tower", "den", "new-box"]);
+  expect([...document.querySelectorAll('[aria-label^="Add "]')].map(add => add.getAttribute("aria-label"))).toEqual(["Add old-mac", "Add tower", "Add den", "Add new-box"]);
   expect(["studio-linux", "old-mac", "tower", "den", "new-box"].map(rowOf)).toEqual(["studio-linuxOffline", "old-macNot added on this Mac · Last seen 3 days ago",
     "towerNot added on this Mac · Online", "denNot added on this Mac · Last seen 10 minutes ago", "new-boxNot added on this Mac"]);
+});
+
+it.each([[true, "Online", ["Disconnect"]], [false, "Offline", ["Connect"]], ["paused", "Paused by Zeros", ["Connect"]]] as const)("shows a computer set up on this Mac among the others, with This Mac before its state, connected: %s", async (connected, said, first) => {
+  const onThisMac = { name: "studio", hostId: crypto.randomUUID(), pairing: "b".repeat(32), connected: connected === true, local: true as const, ...(connected === "paused" && { paused: true as const }) };
+  state.machines = [onThisMac];
+  main(known);
+  state.listMachines.mockResolvedValue([listed("studio", 0, { hostId: onThisMac.hostId })]);
+  mount();
+  await settle();
+  expect(rowOf("studio")).toBe(`studioThis Mac · ${said}`);
+  // The app keeps it connected by itself: a Disconnect would only be refused.
+  expect(await choose("studio", "Forget")).toEqual([...first.filter(item => item !== "Disconnect"), "Forget", "Remove from account"]);
+  expect(dialog()?.textContent).toContain("studio");
+});
+
+/** Presses Add beside studio, whose pairing then goes as the test says. */
+async function add(saved: object[] = []) {
+  const studio = listed("studio", 0, { hostId });
+  main(known);
+  state.listMachines.mockResolvedValue([studio]);
+  const world = mount(saved);
+  world.pair.mockImplementation(async () => ({ ok: true, pairingId: id }));
+  await settle();
+  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Add studio"]')!.click());
+  await settle();
+  const step = (progress: object) => act(async () => send(progress));
+  return { ...world, studio, step };
+}
+const title = () => dialog()?.querySelector("h2")?.textContent;
+
+it("adds the person's own computer from its row, without a line: the code comes by itself, then one question", async () => {
+  const w = await add();
+  expect(w.pair).toHaveBeenCalledExactlyOnceWith({ carrier: "relay", machineId: w.studio.machineId });
+  expect([title(), dialog()!.querySelector("textarea"), dialog()!.querySelector("code"), dialog()!.querySelector('[aria-busy="true"]') !== null]).toEqual(["Add studio", null, null, true]);
+  await w.step({ step: "run-setup" });
+  expect(dialog()!.querySelector("code")!.textContent).toBe("zeros setup");
+  expect(dialog()!.textContent).toContain("Waiting for studio…");
+  await w.step({ step: "connecting" });
+  await w.step({ step: "confirm-code", code });
+  expect([title(), dialog()!.textContent!.includes("7K4\u00a0PQ2"), w.answer.mock.calls]).toEqual(["Type this code on studio", true, [[id, true]]]);
+  await w.step({ step: "confirm-connected", expiresAt: code.expiresAt });
+  expect([title(), dialog()!.textContent!.includes("7K4")]).toEqual(["Does studio say “Connected”?", false]);
+  // Neither Enter nor the shortcut answers it.
+  expect(document.activeElement).not.toBe(button("Yes"));
+  for (const held of [{}, { metaKey: true }, { ctrlKey: true }])
+    await act(async () => { dialog()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ...held, bubbles: true })); });
+  expect(w.answer).toHaveBeenCalledOnce();
+  w.answer.mockImplementationOnce(async () => ({ ok: true }));
+  await click("Yes");
+  expect(w.answer.mock.calls).toEqual([[id, true], [id, true]]);
+  expect([button("Yes").disabled, button("No").disabled]).toEqual([true, true]);
+  await w.step({ step: "approved", host: { hostId } });
+  expect([dialog(), w.cancel.mock.calls.length]).toEqual([null, 0]);
+});
+
+it("leaves the answered question until it knows what programs there may use on GitHub", async () => {
+  const w = await add();
+  let lists!: (projects: string[]) => void;
+  const rest = state.devices.getMockImplementation()!;
+  state.devices.mockImplementation((command: string, args: { action?: string }) => command === "remote_hosts_github" && args.action === "added" ? new Promise(resolve => { lists = resolve; }) : rest(command, args));
+  await w.step({ step: "confirm-connected", expiresAt: code.expiresAt });
+  w.answer.mockImplementationOnce(async () => ({ ok: true }));
+  await click("Yes");
+  await w.step({ step: "approved", host: { hostId } });
+  expect([title(), button("Yes").disabled, button("No").disabled]).toEqual(["Does studio say “Connected”?", true, true]);
+  await act(async () => lists(["withso/web"]));
+  expect([title(), dialog()!.textContent!.includes("Uses withso/web on GitHub as you")]).toEqual(["studio is added", true]);
+});
+
+it("keeps nothing after a No, and starts anew only when asked", async () => {
+  const said = vi.spyOn(toast, "error"), w = await add();
+  await w.step({ step: "confirm-connected", expiresAt: code.expiresAt });
+  w.answer.mockImplementationOnce(async () => ({ ok: true }));
+  await click("No");
+  expect(w.answer).toHaveBeenCalledExactlyOnceWith(id, false);
+  await w.step({ step: "failed", reason: "not-seen" });
+  expect([title(), dialog()!.querySelector('[role="alert"]')?.textContent]).toEqual(["Add studio", "studio wasn’t added. Try again, or paste its line under Add machine."]);
+  expect([w.pair.mock.calls.length, said.mock.calls.length]).toEqual([1, 0]);
+  await click("Try again");
+  expect(w.pair).toHaveBeenCalledTimes(2);
+  expect(dialog()!.querySelector('[role="alert"]')).toBeNull();
+});
+
+it.each([
+  ["adding-another", "Another device is being added to studio. Try again in a few minutes."],
+  ["too-many-tries", "Too many tries. Wait ten minutes, or paste its line under Add machine."],
+  ["too-many-codes", "Too many tries. Wait ten minutes, or paste its line under Add machine."],
+  ["wrong-code", "studio refused this Mac. Run the command there and try again."],
+  ["expired", "studio wasn’t added within ten minutes. Try again."],
+  ["unavailable", "Couldn’t reach studio. Check that it’s online and try again."],
+])("says in the dialog why its own computer wasn't added: %s", async (reason, words) => {
+  const said = vi.spyOn(toast, "error"), w = await add();
+  await w.step({ step: "failed", reason });
+  expect([dialog()!.querySelector('[role="alert"]')?.textContent, said.mock.calls.length]).toEqual([words, 0]);
+});
+
+it("ends the wait for its own computer with the dialog, and goes on with one that the app's end cut off", async () => {
+  const w = await add();
+  await w.step({ step: "run-setup" });
+  await click("Cancel");
+  expect([w.cancel.mock.calls, dialog()]).toEqual([[[id]], null]);
+  act(() => root.unmount());
+  document.body.replaceChildren();
+  state.generation += 1;
+  const again = await add([pending, { ...pending, hostId: crypto.randomUUID(), alias: "zeros-" + crypto.randomUUID() }]);
+  expect([dialog()!.textContent!.includes("Continue adding studio?"), again.pair.mock.calls.length]).toEqual([true, 0]);
+  await click("Continue");
+  expect(again.pair).toHaveBeenCalledExactlyOnceWith({ carrier: "relay", resume: alias });
+});
+
+it("leaves a computer that waits from elsewhere out of the one that was pressed", async () => {
+  const w = await add([{ ...pending, hostId: crypto.randomUUID() }]);
+  expect(w.pair).toHaveBeenCalledExactlyOnceWith({ carrier: "relay", machineId: w.studio.machineId });
+});
+
+it.each([true, false])("offers Add again where Zeros took this Mac off, for the person's own computer: %s", async own => {
+  state.machines = [{ ...machine, takenOff: true, organizationId: null }];
+  main(known);
+  state.listMachines.mockResolvedValue(own ? [listed("studio-linux", 0, { hostId })] : []);
+  const { pair } = mount();
+  pair.mockImplementation(async () => ({ ok: true, pairingId: id }));
+  await settle();
+  const row = document.querySelector<HTMLButtonElement>('[aria-label="Add studio-linux"]');
+  expect(!!row).toBe(own);
+  if (!row) return;
+  await act(async () => row.click());
+  await settle();
+  expect(pair).toHaveBeenCalledExactlyOnceWith({ carrier: "relay", machineId: expect.any(String) });
 });
 
 it.each([true, false])("says that there is no access any more, connected or not: %s", async connected => {
@@ -431,6 +633,14 @@ it.each([true, false])("says that there is no access any more, connected or not:
   mount();
   await settle();
   expect(rowOf("studio-linux")).toBe("studio-linuxNo access");
+});
+
+it("offers no Connect for the person's own computer that this Mac was taken off, only Forget", async () => {
+  state.machines = [{ ...machine, connected: false, takenOff: true, organizationId: null }];
+  mount();
+  await settle();
+  expect(rowOf("studio-linux")).toBe("studio-linuxNot added on this Mac");
+  expect(await choose("studio-linux", "Forget")).toEqual(["Forget"]);
 });
 
 it.each([["hasn't said which computer it is", undefined, 0], ["can't be reached itself", null, 1]])("while this Mac %s, shows its other computers: %s", async (_, view, shown) => {
@@ -508,6 +718,33 @@ it.each([["says no", async () => false], ["fails", async () => { throw new Error
   expect([rowOf("studio-linux"), forget.mock.calls]).toEqual(["studio-linuxOffline", []]);
 });
 
+it("has the same three on the computer's own page, each with what it does", async () => {
+  state.machines = [{ ...machine, organizationId: null, connected: true, reconnects: true }];
+  state.disconnect.mockResolvedValue({ ok: true });
+  main(known);
+  state.listMachines.mockResolvedValue([listed("studio-linux", 0, { hostId })]);
+  mount([], { openMachine: { machine: null, hostId, name: "studio-linux" }, onOpenMachine: () => {} });
+  await settle();
+  const page = document.body.textContent!;
+  for (const line of ["DisconnectUntil you connect again", "ForgetRemoves it from this Mac only", "Remove from accountRemoves it from all your devices"]) expect(page).toContain(line);
+  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Disconnect: studio-linux"]')!.click());
+  expect(state.disconnect).toHaveBeenCalledTimes(1);
+  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Forget: studio-linux"]')!.click());
+  expect(dialog()?.textContent).toContain("Forget studio-linux?");
+  await click("Cancel");
+  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Remove from account: studio-linux"]')!.click());
+  expect(dialog()?.textContent).toContain("Remove studio-linux from your account?");
+});
+
+it("says at a computer that Zeros paused, instead of Offline", async () => {
+  state.machines = [{ ...machine, reconnects: true, paused: true }];
+  main(known);
+  state.listMachines.mockResolvedValue([listed("studio-linux", 0, { hostId })]);
+  mount();
+  await settle();
+  expect(rowOf("studio-linux")).toBe("studio-linuxPaused by Zeros");
+});
+
 it("offers to try again when Zeros' list can't be loaded, and keeps the ones it has", async () => {
   state.machines = [machine];
   main(known);
@@ -551,13 +788,17 @@ it("opens the page of the person's own computers and of those they administer, a
   state.listMachines.mockResolvedValue([listed("office", 0, { hostId: office.hostId, kind: "organization", organizationId: office.organizationId }), listed("colleague", 0, { hostId: colleague.hostId, kind: "organization", organizationId: office.organizationId, administer: false }), listed("elsewhere", 0)]);
   const { opened, draw } = mountWithPage();
   await settle();
+  // Whoever can't open a computer's page finds in the list what their agents there may do without asking.
+  const approvalsOf = () => { const [{ machines, onPage }] = approvals.mock.lastCall!; return [onPage ?? false, machines.map(row => row.name)]; };
+  expect(approvalsOf()).toEqual([false, ["colleague", "unknown"]]);
   for (const name of ["colleague", "unknown", "elsewhere"]) await openRow(name);
   expect(opened).toEqual([]);
   await openRow("studio-linux");
-  expect(document.body.textContent).toBe("Agents of studio-linux, own: true, a");
+  expect(document.body.textContent).toMatch(/^Agents of studio-linux, own: true, aAccessForget/);
+  expect(approvalsOf()).toEqual([true, ["studio-linux"]]);
   draw(null);
   await openRow("office");
-  expect(document.body.textContent).toBe("Agents of office, own: false, bPeople of office");
+  expect(document.body.textContent).toMatch(/^Agents of office, own: false, bPeople of officeAccessForget/);
 });
 
 it("opens the person's own computer that was off since the app started", async () => {
@@ -593,8 +834,10 @@ it("opens the computer another page asked for, once it is known to be this perso
   // Nobody is taken there later for a page they left.
   state.machines = [];
   draw(null);
-  act(() => requestMachineSettings(hostId));
+  act(() => requestMachineSettings(hostId, "codex"));
+  expect(askedForMachineAgent()).toEqual({ hostId, provider: "codex" });
   draw(null, false);
+  expect(askedForMachineAgent()).toBeNull();
   state.machines = [{ ...machine, organizationId: null }];
   draw(null);
   expect(opened).toHaveLength(1);

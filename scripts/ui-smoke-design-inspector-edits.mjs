@@ -302,6 +302,14 @@ async function waitForHeadingNudgeReady(page) {
 }
 
 async function runDesignCanvasFocusReturnSmoke({ page, check }) {
+  // The shell folds the sidebar with ⌘B. It listens from the start, so it
+  // hears every key before the canvas does.
+  await page.addInitScript(() => {
+    window.__sidebarFolds = 0;
+    window.addEventListener("keydown", (event) => {
+      if ((event.metaKey || event.ctrlKey) && event.key === "b" && !event.defaultPrevented) window.__sidebarFolds++;
+    });
+  });
   await page.goto(
     `${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?autoLayout`,
     { waitUntil: "networkidle" },
@@ -350,6 +358,28 @@ async function runDesignCanvasFocusReturnSmoke({ page, check }) {
   await page.keyboard.press("ArrowRight");
   await expect.poll(transactions).toBe(transactionBase + 3);
   check("a pointer-clicked Layers row hands arrows to canvas nudging", true);
+
+  const weight = () => page.frameLocator('[data-design-frame="home.html"] iframe[data-design-document-ready]').first()
+    .locator('[data-oid="home-heading"]').evaluate((node) => getComputedStyle(node).fontWeight);
+  await waitForHeadingNudgeReady(page);
+  const plain = await weight();
+  await page.keyboard.press("ControlOrMeta+b");
+  await expect.poll(weight).not.toBe(plain);
+  check("the bold key changes the selected text and leaves the sidebar alone", await page.evaluate(() => window.__sidebarFolds) === 0);
+  await page.locator('[data-design-frame="home.html"] [data-design-frame-label]').click();
+  await page.keyboard.press("ControlOrMeta+b");
+  check("without a text the same key is the sidebar's", await page.evaluate(() => window.__sidebarFolds) === 1);
+
+  // In the moment after the click the canvas doesn't know the layer yet.
+  const folded = await page.evaluate(async () => {
+    const { useDesignWorkspaceUiStore } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
+    const canvas = document.querySelector("[data-design-canvas-viewport]");
+    canvas.focus();
+    useDesignWorkspaceUiStore.getState().setSelection("ws_design_harness", "pricing.html", "pricing-heading");
+    canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "b", code: "KeyB", metaKey: true, bubbles: true, cancelable: true }));
+    return window.__sidebarFolds;
+  });
+  check("the key right after a click never folds the sidebar", folded === 1);
 }
 
 /** Design inspector fields ring on mouse focus too, as in Figma. */

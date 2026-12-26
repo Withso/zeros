@@ -144,10 +144,14 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
   const stopRequested = new Promise<void>(resolve => { requestStop = resolve; });
   const over = new AbortController();
   let removed = false;
-  const enrolled = new EnrolledHost({ signal: over.signal, say: line => process.stderr.write(`${line}\n`), removed() { removed = true; requestStop(); } });
+  const pairing = {
+    busy: () => ingress.authority.review() !== undefined,
+    invite: async () => ingress.authority.invite(await ingress.publish(), "pair", "required"),
+  };
+  const enrolled = new EnrolledHost({ signal: over.signal, pairing, say: line => process.stderr.write(`${line}\n`), removed() { removed = true; requestStop(); } });
   const service = await serveHost(hostServeSteps({
     root, expectRoot,
-    directory: enrolled.directory,
+    directory: enrolled.directory, handovers: enrolled.handovers,
     createPort: (repos, emit, signer) => {
       const { cloud, agent } = options;
       if (cloud && (agent || !signer || cloud.hostKey !== signer.publicKey || cloud.expiresAt <= Date.now() ||
@@ -214,6 +218,7 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
   const relay: RelayPairingAdmin = {
     invite: async mode => ingress.authority.invite(await ingress.publish(), mode),
     inviting: id => ingress.authority.inviting(id),
+    listen: () => enrolled.adding?.listen() ?? null,
     review: () => ingress.authority.review(),
     approve(pairingId, code, input) {
       const offer = ingress.authority.review();
@@ -230,7 +235,8 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
   const controllerSocket = service.services.transport.socketPath;
   const RELAY_SERVICES = Object.freeze({ ...HOST_SERVICES, controllerSocket: controllerSocket !== null, relay: true });
   const channel = new HostAdminChannel({
-    prepareUpdate: () => service.services.transport.prepareUpdate(() => service.services.adapter.idleForUpdate()),
+    prepareUpdate: byItself => service.services.transport.prepareUpdate(() => service.services.adapter.idleForUpdate() && !(byItself && ingress.authority.adding())),
+    leftRunning: () => service.services.adapter.leftRunning(),
     profileRoot: service.profile.layout.root, runtimeDir: service.profile.layout.runtimeDir, requestStop,
     // The host's own limit holds on both pairing routes. Only this computer's desktop app is attached without it.
     admin: { ...admin, relay, approvePairing: (pairingId, input) =>

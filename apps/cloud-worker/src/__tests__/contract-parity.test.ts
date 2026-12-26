@@ -36,7 +36,7 @@ it("keeps optional managed Git identity bounded and identical across the indepen
 });
 
 it("keeps the standalone control-plane constants identical to the worker contract", () => {
-  for (const name of ["CLOUD_V2_RELAY_PROTOCOL", "CLOUD_V2_WORKER_PORT", "CLOUD_V2_WORKER_BRIDGE_PATH", "CLOUD_V2_WORKER_BRIDGE_PROTOCOL", "CLOUD_V2_MAX_FRAME_BYTES", "CLOUD_V2_MAX_HISTORY_ROWS", "GITHUB_TOKEN_HOLD_FEATURE", "GITHUB_TOKEN_LONG_HOLD_FEATURE", "HISTORY_CADENCE_FEATURE", "HISTORY_GZIP_FEATURE", "CLOUD_V2_HISTORY_GZIP_MAX_RATIO", "MCP_TOOL_PERMISSIONS_WORKER_FEATURE", "MCP_ALWAYS_ALLOW_WORKER_FEATURE", "MCP_TOOL_ACCOUNT_WORKER_FEATURE"] as const)
+  for (const name of ["CLOUD_V2_RELAY_PROTOCOL", "CLOUD_V2_WORKER_PORT", "CLOUD_V2_WORKER_BRIDGE_PATH", "CLOUD_V2_WORKER_BRIDGE_PROTOCOL", "CLOUD_V2_MAX_FRAME_BYTES", "CLOUD_V2_MAX_HISTORY_ROWS", "GITHUB_TOKEN_HOLD_FEATURE", "GITHUB_TOKEN_LONG_HOLD_FEATURE", "HISTORY_CADENCE_FEATURE", "HISTORY_GZIP_FEATURE", "CLOUD_V2_HISTORY_GZIP_MAX_RATIO", "MCP_TOOL_PERMISSIONS_WORKER_FEATURE", "MCP_ALWAYS_ALLOW_WORKER_FEATURE", "MCP_TOOL_ACCOUNT_WORKER_FEATURE", "AGENT_HANDOVERS_WORKER_FEATURE"] as const)
     expect(control[name]).toBe(shared[name]);
 });
 
@@ -134,6 +134,16 @@ it("keeps a turn lease's mcpEditable bounded identically on both deployments (mc
     for (const mcpEditable of [["not-an-id"], Array.from({ length: 129 }, () => WORKSPACE_ID), WORKSPACE_ID, null])
       expect(contract.CloudV2TurnLeaseSchema.safeParse({ ...lease, mcpEditable }).success).toBe(false);
   }
+});
+
+it("offers the person's own computers only as 1, in the configuration and in a turn's lease (agent-handovers-v1)", () => {
+  const lease = { contextId: WORKSPACE_ID, userId: WORKSPACE_ID, generation: "1", expiresAt: 1, agents: { claude: { apiKey: "fixture-claude-api-key" } }, gitIdentity: null };
+  for (const contract of [shared, control]) for (const agentHandovers of [undefined, 1, 0, 2, true]) {
+    const offered = agentHandovers === undefined ? {} : { agentHandovers }, fits = agentHandovers === undefined || agentHandovers === 1;
+    expect(contract.CloudV2TurnLeaseSchema.safeParse({ ...lease, ...offered }).success).toBe(fits);
+    expect(contract.CloudV2ControlFrameSchema.safeParse({ ...config, ...offered }).success).toBe(fits);
+  }
+  expect(legacyWorkerFrame.safeParse({ ...config, agentHandovers: 1 }).success).toBe(false);
 });
 
 it("keeps the MCP account name bounded and display-only identically on both deployments", () => {

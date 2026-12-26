@@ -20,6 +20,7 @@ import {
   type EditorFactory,
 } from "@pierre/diffs/edit";
 import { CodeView, EditProvider, type CodeViewHandle } from "@pierre/diffs/react";
+import { cloudRepositoryFolder } from "@/renderer/platform/bridge/cloud-repository-routing";
 import { reviewContentRevision, type ReviewCodeSnapshot } from "@/renderer/features/code-review/review-anchors";
 import { reviewAnnotationVersion, type ReviewAnnotationPayload } from "@/renderer/features/code-review/review-annotations";
 import { reviewCodeViewVersion } from "@/renderer/features/code-review/review-code-view-items";
@@ -50,7 +51,6 @@ import {
   withEditableContext,
   type EditableDiffUnavailableReason,
 } from "./editable-diff-model";
-import { setFileEditorPreferences } from "./editor-preferences";
 import { FileDiff, FileMinus, FileXCorner } from "lucide-react";
 import { Button } from "@/renderer/shared/ui/primitives/button";
 import { EmptyState } from "@/renderer/shared/ui/layout/empty-state";
@@ -84,6 +84,7 @@ interface EditableDiffEditorProps {
   active: boolean;
   onChange: (value: string) => void;
   onSave: (value: string) => void;
+  onTurnOffDiffView: () => void;
   scrollMemoryKey: string;
   lineNumbers?: boolean;
   wordWrap?: boolean;
@@ -116,6 +117,7 @@ export function EditableDiffEditor(props: EditableDiffEditorProps) {
           query.path,
           savedContent,
           isNewFile,
+          cloudRepositoryFolder(query.workspaceId, query.path),
         ),
         error: null,
       };
@@ -123,7 +125,7 @@ export function EditableDiffEditor(props: EditableDiffEditorProps) {
       return { oldFile: null, error };
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- savedContent is fallback text only when a new complete comparison arrives
-  }, [snapshot.data, snapshot.updatedAt, query.path, isNewFile]);
+  }, [snapshot.data, snapshot.updatedAt, query.workspaceId, query.path, isNewFile]);
   const unavailable =
     baseline?.error instanceof EditableDiffUnavailable ? baseline.error : null;
   const retry = () => loadWorkspaceFileDiff(completeQuery, { force: true });
@@ -147,7 +149,7 @@ export function EditableDiffEditor(props: EditableDiffEditorProps) {
           <div className="flex items-center gap-2">
             <Button
               size="compact"
-              onClick={() => setFileEditorPreferences({ diffView: false })}
+              onClick={props.onTurnOffDiffView}
             >
               Turn off Diff view
             </Button>

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, constants, openSync } from "node:fs";
+import { closeSync, constants, lstatSync, mkdirSync, openSync } from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { openBoundedDirectorySync } from "./bounded-read-sync";
@@ -27,8 +27,27 @@ const NO_FOLLOW = process.platform === "darwin" ? 0x20000000 : constants.O_NOFOL
 const READ = constants.O_RDONLY | NO_FOLLOW | constants.O_NONBLOCK;
 const WRITE = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NO_FOLLOW;
 
+/** Windows can't hold a folder open. Each name on the way is refused if it is a link, as for files there. */
+function windowsDirectory(target: string): Directory {
+  if (!lstatSync(target).isDirectory()) throw Object.assign(new Error("Expected a folder."), { code: "ENOTDIR" });
+  return { fd: -1, path: target, close: () => {} };
+}
+
+function openDirectory(folder: string, create = false): Directory {
+  if (process.platform !== "win32") return openBoundedDirectorySync(folder, create);
+  const target = path.resolve(folder), { root } = path.parse(target);
+  let current = windowsDirectory(root);
+  for (const component of target.slice(root.length).split(path.sep).filter(Boolean)) {
+    const next = path.join(current.path, component);
+    if (create) { try { mkdirSync(next); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; } }
+    current = windowsDirectory(next);
+  }
+  return current;
+}
+
 function childDirectory(parent: Directory, name: string): Directory {
   const target = path.join(parent.path, name);
+  if (process.platform === "win32") return windowsDirectory(target);
   const fd = openSync(target, READ | constants.O_DIRECTORY);
   return { fd, path: process.platform === "linux" ? `/proc/self/fd/${fd}` : target, close: () => closeSync(fd) };
 }
@@ -266,6 +285,44 @@ async function archiveBytes(root: Directory, record: ArchiveRecord, limits: type
   return Math.min(bytes, limits.totalBytes + 1);
 }
 
+/** What isn't there yet moves over, one rename at a time: a run that ends in the middle can go on. */
+async function moveMissing(from: Directory, to: Directory): Promise<void> {
+  for (const name of await fs.readdir(from.path)) {
+    const there = await fs.lstat(path.join(to.path, name)).catch(error => { if (missing(error)) return null; throw error; });
+    if (!there) { await fs.rename(path.join(from.path, name), path.join(to.path, name)); continue; }
+    let inner: Directory | undefined, outer: Directory | undefined;
+    try { inner = childDirectory(from, name); outer = childDirectory(to, name); await moveMissing(inner, outer); }
+    catch (error) { if (!unsafe(error)) throw error; }
+    finally { inner?.close(); outer?.close(); }
+  }
+}
+
+/** Moves the copy back into a restored workspace. A file that is there already stays as it is. */
+export async function bringContextBack(input: Pick<ArchiveInput, "sourceRoot" | "channelRoot" | "identity">): Promise<void> {
+  const key = hash(input.identity);
+  let root: Directory | undefined, records: Directory | undefined, repo: Directory | undefined, saved: Directory | undefined;
+  let workspace: Directory | undefined, context: Directory | undefined, release: (() => Promise<void>) | undefined;
+  try {
+    try { root = openDirectory(path.join(input.channelRoot, "archived-contexts")); } catch (error) { if (missing(error)) return; throw error; }
+    release = await lock(root);
+    records = await directory(root, ".records");
+    await recoverPublications(root, records);
+    const record = (await readRecords(records)).find(item => item.key === key);
+    if (!record) return;
+    try { repo = childDirectory(root, record.repository); saved = childDirectory(repo, record.workspace); } catch (error) { if (!unsafe(error)) throw error; }
+    if (repo && saved) {
+      workspace = openDirectory(input.sourceRoot);
+      context = await directory(workspace, ".context");
+      await moveMissing(saved, context);
+      await removeTree(repo, record.workspace);
+    }
+    await fs.unlink(path.join(records.path, `${key}.json`));
+  } finally {
+    for (const held of [context, workspace, saved, repo, records]) held?.close();
+    try { await release?.(); } finally { root?.close(); }
+  }
+}
+
 /** The visible copy is disposable; Local's Git checkpoint remains the restore source. */
 export async function archiveContext(input: ArchiveInput, limits = ARCHIVED_CONTEXT_LIMITS): Promise<ArchivedContext | null> {
   const current = () => { if (input.isCurrent && !input.isCurrent()) throw new Error("Context archive owner changed."); };
@@ -273,13 +330,13 @@ export async function archiveContext(input: ArchiveInput, limits = ARCHIVED_CONT
   const relative = path.relative(path.join(path.resolve(input.sourceRoot), ".context"), path.resolve(input.channelRoot, "archived-contexts"));
   if (!relative || (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)))
     throw new Error("Context archive cannot be inside its source.");
-  const sourceRoot = openBoundedDirectorySync(input.sourceRoot);
+  const sourceRoot = openDirectory(input.sourceRoot);
   let source: Directory | undefined, root: Directory | undefined, records: Directory | undefined, repo: Directory | undefined;
   let release: (() => Promise<void>) | undefined;
   const key = hash(input.identity), temporary = `.pending-${randomUUID()}`, previous = `.previous-${key}`;
   try {
     try { source = childDirectory(sourceRoot, ".context"); } catch (error) { if (unsafe(error)) return null; throw error; }
-    root = openBoundedDirectorySync(path.join(input.channelRoot, "archived-contexts"), true);
+    root = openDirectory(path.join(input.channelRoot, "archived-contexts"), true);
     release = await lock(root); current();
     records = await directory(root, ".records");
     await recoverPublications(root, records); current();

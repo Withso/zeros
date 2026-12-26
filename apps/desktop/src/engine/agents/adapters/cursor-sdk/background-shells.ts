@@ -1,36 +1,17 @@
-import { execFile } from "node:child_process";
 import { readdir } from "node:fs/promises";
 import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
-import { promisify } from "node:util";
 import type { BackgroundTask } from "@zeros/protocol/agent-events";
 import type { BackgroundTaskOutput } from "@zeros/protocol/messages";
+import { endProcesses, readProcesses, type Processes } from "../shared/processes";
 import { openOwnedTranscript, ownedTranscriptPath } from "../shared/transcript-file";
 import { cursorProjectSlug } from "./subagent-transcript";
 
-export interface ProcessRow { parent: number; group: number; start: string }
-type Processes = ReadonlyMap<number, ProcessRow>;
 interface Shell { file: string; pid: number; start: string; task: BackgroundTask & { command: string } }
 
 const POLL_MS = 5_000, HEADER_BYTES = 128 * 1024, OUTPUT_BYTES = 64 * 1024, KEPT = 20;
-/** How long a command may take to end by itself, and how long to wait for the last of it. */
-const FORCE_MS = 2_000, GIVE_UP_MS = 7_000;
 /** One field a line, a text in quotes. Some are only there sometimes, such as the title that the model gave the command. */
 const HEADER = /^---\n((?:[a-z_]+: .*\n)+)---\n/;
 const FOOTER = /\n---\nexit_code: [\s\S]{0,200}$/;
-
-/** Each by itself: on a Mac everything behind the first "=" is that column's heading. */
-const COLUMNS = ["-A", ...["pid=", "ppid=", "pgid=", "stat=", "lstart="].flatMap(column => ["-o", column])];
-
-export async function readProcesses(): Promise<Processes> {
-  const { stdout } = await promisify(execFile)("/bin/ps", COLUMNS, { env: { LC_ALL: "C" }, timeout: 5_000, maxBuffer: 16 * 1024 * 1024 });
-  const rows = new Map<number, ProcessRow>();
-  for (const line of stdout.split("\n")) {
-    const [pid, parent, group, state, ...start] = line.trim().split(/\s+/);
-    if (state && !state.startsWith("Z")) rows.set(Number(pid), { parent: Number(parent), group: Number(group), start: start.join(" ") });
-  }
-  return rows;
-}
 
 function below(processes: Processes, pid: number, ancestor: number): boolean {
   const seen = new Set<number>();
@@ -175,25 +156,7 @@ export class CursorBackgroundShells {
     finally { await entry.handle.close().catch(() => {}); }
   }
 
-  private async end({ pid, start }: Shell): Promise<void> {
-    const mine = new Map([[pid, start]]), told = new Set<number>(), began = Date.now();
-    for (;;) {
-      const processes = await this.processes(), alive = (id: number) => mine.has(id) && processes.get(id)?.start === mine.get(id);
-      // What its programs start meanwhile is its own too, also in the group of one that ended: a number isn't given out again while its group lives.
-      const group = (id: number) => mine.has(id) && (alive(id) || !processes.has(id));
-      for (let grew = true; grew;) {
-        grew = false;
-        for (const [id, row] of processes)
-          if (!mine.has(id) && (alive(row.parent) || row.group !== id && group(row.group))) { mine.set(id, row.start); grew = true; }
-      }
-      const left = [...mine.keys()].filter(alive), waited = Date.now() - began;
-      if (!left.length) return;
-      if (waited > GIVE_UP_MS) throw new Error("The command could not be stopped.");
-      for (const id of left) if (waited > FORCE_MS || !told.has(id)) {
-        told.add(id);
-        try { process.kill(id, waited > FORCE_MS ? "SIGKILL" : "SIGTERM"); } catch { /* It ended. */ }
-      }
-      await delay(150);
-    }
+  private end({ pid, start }: Shell): Promise<void> {
+    return endProcesses(async () => ({ processes: await this.processes(), found: [] }), new Map([[pid, start]]));
   }
 }

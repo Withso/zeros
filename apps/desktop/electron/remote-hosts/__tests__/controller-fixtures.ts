@@ -14,7 +14,7 @@ import type { RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
 import { startHarness, settle, tempDir, type Harness } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import { HostReceiptLedger } from "../../../src/engine/host/receipt-ledger";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "../../../src/engine/transport/remote-frames";
-import { RemoteHostController, type OpenCarrier, type RemoteHostSession } from "../controller";
+import { RemoteHostController, type AdmittedChannel, type OpenCarrier, type RemoteHostSession } from "../controller";
 import { accountControllerProfile, controllerProfile, sealedPairingKeys, type ControllerProfile, type DeviceKeySealing, type PairingKeys } from "../controller-identity";
 import { PairedHostStore } from "../paired-hosts";
 import { UncertainSendStore } from "../uncertain-sends";
@@ -219,8 +219,20 @@ export interface TestController {
 }
 
 /** A controller with its own profile folder; each pairing gets its own sealed device key. */
+/** The way to a host on this computer. */
+function socketChannel(socketPath: string): AdmittedChannel {
+  const socket = net.createConnection(socketPath);
+  socket.on("error", () => {});
+  return {
+    ended: new Promise(resolve => socket.once("close", () => resolve({ kind: "ended", code: 0, signal: null }))),
+    listen(receive) { socket.on("data", receive); },
+    send(bytes) { socket.write(bytes); },
+    close() { socket.end(); },
+  };
+}
+
 export async function testController(
-  open: OpenCarrier, options: { dir?: string; account?: string; sealing?: DeviceKeySealing; timeoutMs?: number; now?: () => number } = {},
+  open: OpenCarrier, options: { dir?: string; account?: string; sealing?: DeviceKeySealing; timeoutMs?: number; now?: () => number; localSocket?: () => string } = {},
 ): Promise<TestController> {
   const dir = options.dir ?? tempDir("zrc-");
   const profile = options.account === undefined ? controllerProfile(dir) : accountControllerProfile(dir, options.account);
@@ -235,6 +247,7 @@ export async function testController(
     workspaceNames: () => createWorkspaceStorage(profile.root, sealing, options.now).names,
     clearHistory: hostId => createWorkspaceStorage(profile.root, sealing).forgetHost({ accountId: options.account ?? "", hostId }),
     profile, store, keys, notices, open, timeoutMs: options.timeoutMs ?? 5_000, ...(options.now ? { now: options.now } : {}),
+    ...(options.localSocket ? { openLocal: () => socketChannel(options.localSocket!()) } : {}),
   });
   await controller.restoreUncertain();
   return { dir, profile, store, sealing, keys, notices, controller };
@@ -250,10 +263,10 @@ export async function waitingOnly<T>(session: RemoteHostSession, timeoutMs: numb
 }
 
 /** Pairs, with the owner approving these repositories on the host once the controller confirmed the code. */
-export async function pairWithHarness(h: Harness, c: TestController, repositories: RemoteGrant["repositories"], expiresAt?: number) {
+export async function pairWithHarness(h: Harness, c: TestController, repositories: RemoteGrant["repositories"], expiresAt?: number, localProfile?: string, organizationMachine?: string) {
   let shown: string | null = null;
   const pairing = c.controller.pair({
-    ssh: SSH, sshPin: SSH_PIN, controllerName: "Studio Mac",
+    ...(localProfile ? { carrier: "local", profileId: localProfile } : { ssh: SSH, sshPin: SSH_PIN }), controllerName: "Studio Mac",
     confirmCode: async view => {
       shown = view.code;
       return true;
@@ -263,7 +276,7 @@ export async function pairWithHarness(h: Harness, c: TestController, repositorie
     const pending = h.pairings!.pending()[0];
     if (pending?.state === "confirmed") {
       if (pending.comparisonCode !== shown) throw new Error("The codes differ.");
-      const approved = h.pairings!.approve(pending.pairingId, { repositories, ...(expiresAt === undefined ? {} : { expiresAt }) });
+      const approved = h.pairings!.approve(pending.pairingId, { repositories, ...(expiresAt === undefined ? {} : { expiresAt }), ...(organizationMachine && { organizationMachine }) });
       if (!approved.ok) throw new Error(approved.reason);
       break;
     }

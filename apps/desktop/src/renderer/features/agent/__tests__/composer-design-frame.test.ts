@@ -5,6 +5,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useComposerDesignFrame } from "../composer-design-frame";
+import { composerSendButton, composerSubmitState } from "../composer-submit-action";
 import { resetDesignRuntimeStoreForTests, useDesignRuntimeStore } from "../../design-workspace/state/design-runtime-store";
 import {
   cloudEditorSelection, presentCloudSelection, presentDesignCanvas, visibleCanvasFrames, visibleDesignCanvas,
@@ -17,8 +18,13 @@ const mocks = vi.hoisted(() => ({
   project: { repoSlug: "project" },
   useWorkspaces: vi.fn(),
   peekWorkspaces: vi.fn(),
+  repositoryFolders: {} as Record<string, string>,
 }));
-vi.mock("../../../platform/bridge/direct-design", () => ({ cloudDesignTarget: () => ({ key: "boot", repositories: ["org/app"] }) }));
+vi.mock("../../../platform/bridge/direct-design", () => ({
+  cloudDesignTarget: () => ({ key: "boot", repositories: ["org/app", "org/web"] }),
+  cloudDesignAgentDirectory: (_cwd: string, repository: string, directory: string) =>
+    [mocks.repositoryFolders[repository], directory].filter(Boolean).join("/"),
+}));
 vi.mock("../file-attachment-transfer", () => ({ ensureFileAttachment: mocks.upload }));
 vi.mock("../../../state/use-projects", () => ({
   useProjectForFolder: (cwd: string | null) => (cwd ? mocks.project : null),
@@ -198,18 +204,22 @@ describe("composer selection at send", () => {
 
   it("keeps Queue-click intent distinct from Enter's saved behavior", () => {
     const source = readFileSync(new URL("../agent-chat.tsx", import.meta.url), "utf8");
-    const clickStart = source.indexOf("onSubmit={(e) => {");
-    const clickEnd = source.indexOf("<PromptInputBody", clickStart);
-    expect(source.slice(clickStart, clickEnd)).toContain("composerSubmit.followUpBehaviorOverride");
+    const box = readFileSync(new URL("../chat-box.tsx", import.meta.url), "utf8");
+    const clickStart = box.indexOf("onSubmit={(e) => {");
+    const clickEnd = box.indexOf("<PromptInputBody", clickStart);
+    expect(box.slice(clickStart, clickEnd)).toContain("composerSubmit.followUpBehaviorOverride");
 
     const enterStart = source.indexOf("submitRef.current =");
     const enterEnd = source.indexOf("// InlineEdit", enterStart);
     expect(source.slice(enterStart, enterEnd)).toContain("submitComposer(undefined, recordActivity)");
 
-    const buttonStart = source.indexOf("<PromptInputSubmit", clickStart);
-    expect(source.slice(buttonStart, source.indexOf("// submitted:", buttonStart))).toContain("aria-keyshortcuts={composerSendShortcut}");
-    const shortcut = source.slice(source.indexOf("const composerSendShortcut ="), source.indexOf("\n", source.indexOf("const composerSendShortcut =")));
-    expect(shortcut).toContain('composerSubmit.primary === "queue"');
+    const buttonStart = box.indexOf("<PromptInputSubmit", clickStart);
+    expect(box.slice(buttonStart, box.indexOf("/>", buttonStart))).toContain("aria-keyshortcuts={composerSendShortcut}");
+    expect(source).toContain("send={composerSendButton(composerSubmit, {");
+    const typed = { preparing: false, failed: false, held: false, empty: false, canSend: true, canSave: false };
+    const running = (followUpPolicy?: "steer") => composerSubmitState({ streaming: true, hasDraft: true, editingQueuedMessage: false, followUpPolicy });
+    expect(composerSendButton(running(), typed).shortcut).toBeUndefined();
+    expect(composerSendButton(running("steer"), typed).shortcut).toBe("Enter");
   });
 
   it("uses the same submitted context for queue and steer, without a manual pin", () => {
@@ -286,4 +296,23 @@ it("attaches the shared editor's frames and layers on a cloud checkout as source
     expect(text).toContain("price");
     expect(text).toContain("org/app");
   } finally { release(); }
+});
+
+it("names a selection's source from the project folder in a workspace of several repositories", async () => {
+  const cwd = "cloud://4e9321a6-0f77-4c61-8a47-adcba781f634/ab0a21ca-f72f-4ec8-9065-39577c029f44";
+  const attached = async (repository: string) => {
+    const release = presentCloudSelection({ cwd, owner: "boot", repository, directory: "Design", revision: "a".repeat(64),
+      items: [{ workspaceId: cwd, directoryId: "design_one", pageId: "page", frame: "home/card.html", frameId: "card", label: "Card" }] });
+    try {
+      const [reference] = await readContext({ cwd, active: true }).captureCloud()!();
+      return JSON.parse((await reference!.sourceFile!.text()).split("\n").at(-1)!);
+    } finally { release(); }
+  };
+  mocks.repositoryFolders = { "org/app": "app", "org/web": "web" };
+  try {
+    expect(await attached("org/web")).toMatchObject({
+      repository: "org/web", directory: "web/Design", targets: [{ source: "web/Design/home/card.html" }] });
+  } finally { mocks.repositoryFolders = {}; }
+  expect(await attached("org/app")).toMatchObject({
+    repository: "org/app", directory: "Design", targets: [{ source: "Design/home/card.html" }] });
 });

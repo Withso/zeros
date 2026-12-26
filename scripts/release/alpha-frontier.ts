@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { CHANNELS, PromotionError, ReleaseIdentity, ReleaseIdentityBase, SHA, requireCheck } from "./contracts";
+import { ProviderUnavailableError } from "./io";
 import { buildReleaseLedger, previousReleaseLedger, ReleaseLedger } from "./release-ledger";
 
 type Read = (route: string) => Promise<any>;
@@ -44,7 +45,10 @@ export async function alphaAncestor(base: string, head: string, read: Read): Pro
   // Changed files and patches appear only on the first compare page; page 2
   // keeps the status and merge base without exceeding the JSON size bound.
   try { value = await read(`/compare/${base}...${head}?per_page=1&page=2`); }
-  catch { throw new PromotionError("Alpha ancestry comparison is unavailable; no destination mutation is authorized"); }
+  catch (error) {
+    if (error instanceof ProviderUnavailableError) throw error;
+    throw new PromotionError("Alpha ancestry comparison is unavailable; no destination mutation is authorized");
+  }
   requireCheck(value && ["identical", "ahead", "behind", "diverged"].includes(value.status) &&
     value.base_commit?.sha === base && typeof value.merge_base_commit?.sha === "string" && SHA.test(value.merge_base_commit.sha),
   "Alpha ancestry comparison is invalid; no destination mutation is authorized");
@@ -88,6 +92,9 @@ export class AlphaPublicationPendingError extends PromotionError {
     super(`Alpha rolling tag and release ledger disagree (tag=${tag}, ledger=${ledger}); reconcile publication before admission`);
   }
 }
+
+/** Tag and ledger name two accepted sources, and neither is this candidate. */
+class AlphaDestinationsApartError extends AlphaAdmissionRejectedError {}
 
 function requireDestination(condition: unknown, reason: string): asserts condition {
   if (!condition) throw new AlphaAdmissionRejectedError(reason);
@@ -176,7 +183,24 @@ async function liveReleaseLedger(repository: string, token: string | undefined, 
   }
 }
 
-export async function assertAlphaDestinations(candidate: { repository: string; sourceSha: string }, env: NodeJS.ProcessEnv,
+// GitHub can answer with the earlier tag or ledger for a minute after another
+// release was published. Only the checkpoint inside the lock, before the first
+// mutation, reads the destinations again, and what stays apart still refuses.
+// The first admission has its own wait, and later callers refuse at once.
+const SETTLE_READS = 12, SETTLE_MS = 10_000;
+
+export async function assertAlphaDestinations(...input: Parameters<typeof alphaDestinationsNow>) {
+  const [, env, , , , sleep = defaultSleep] = input;
+  for (let left = env.GITHUB_JOB === "entry" ? SETTLE_READS : 0; ; left--) {
+    try { return await alphaDestinationsNow(...input); }
+    catch (error) {
+      if (!(error instanceof AlphaDestinationsApartError) || left === 0) throw error;
+      await sleep(SETTLE_MS);
+    }
+  }
+}
+
+async function alphaDestinationsNow(candidate: { repository: string; sourceSha: string }, env: NodeJS.ProcessEnv,
   read: Read, ancestor: ReturnType<typeof alphaAncestry>, fetcher: typeof fetch = fetch,
   sleep: (milliseconds: number) => Promise<void> = defaultSleep) {
   // Load the existing bounded, schema-aware Pages reader at use time. Its
@@ -210,7 +234,7 @@ export async function assertAlphaDestinations(candidate: { repository: string; s
   // must still be <= X and at least one must identify this admitted X.
   const aligned = tag === entry.sourceSha || env.GITHUB_JOB !== "ci" && (tag === candidate.sourceSha || entry.sourceSha === candidate.sourceSha);
   if (!aligned && env.GITHUB_JOB === "ci") throw new AlphaPublicationPendingError(tag, entry.sourceSha);
-  requireDestination(aligned,
-    "Alpha rolling tag and release ledger disagree; reconcile publication before admission");
+  if (!aligned) throw new AlphaDestinationsApartError(
+    `Alpha rolling tag and release ledger disagree (tag=${tag}, ledger=${entry.sourceSha}); reconcile publication before admission`);
   return parsed.data;
 }

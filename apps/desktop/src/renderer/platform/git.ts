@@ -1,5 +1,7 @@
 import type { ChangesHistory } from "@zeros/protocol/changes-history";
 import type { GitBlameResult } from "@zeros/protocol/git-review-actions";
+import type { RemotePullRequestAction } from "@zeros/protocol/remote-github";
+import { parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
 
 import { isNativeRuntime, nativeInvoke, nativeListen } from "./runtime";
 import type {
@@ -147,6 +149,7 @@ import {
   bridgeDesignRefreshStyles,
   bridgeDesignSnapshot,
   bridgeDesignPrepareFrames,
+  bridgeDesignConfirmFrames,
   bridgeDesignLintFrames,
   bridgeDesignPreview,
   bridgeDesignMoveFrames,
@@ -653,6 +656,14 @@ export async function designPrepareFrames(workspaceId: string, directoryId: stri
   const bridge = requireBridge("prepare design frames");
   const result = await bridgeDesignPrepareFrames(bridge, { workspaceId, directoryId, catalogRevision, files, ...(lintFiles ? { lintFiles } : {}) });
   if (getActiveBridge() !== bridge) throw new Error("Design preparation owner was retired.");
+  return result;
+}
+
+export async function designConfirmFrames(workspaceId: string, directoryId: string, catalogRevision: string,
+  frames: ReadonlyArray<{ file: string; key: string }>) {
+  const bridge = requireBridge("confirm design frames");
+  const result = await bridgeDesignConfirmFrames(bridge, { workspaceId, directoryId, catalogRevision, frames });
+  if (getActiveBridge() !== bridge) throw new Error("Design confirmation owner was retired.");
   return result;
 }
 
@@ -1901,6 +1912,8 @@ export async function ghRepositoryOwnerAvatar(
 export async function ghAuthSnapshot(options?: {
   refreshApp?: boolean;
   userId?: string;
+  /** Ask the control plane for the account connection now, not from what the app last held. */
+  recheckAccount?: boolean;
 }): Promise<GithubAuthSnapshot> {
   if (!isNativeRuntime()) {
     return {
@@ -1924,6 +1937,7 @@ export async function ghAuthSnapshot(options?: {
   return nativeInvoke<GithubAuthSnapshot>("gh_auth_snapshot", {
     ...(options?.userId ? { userId: options.userId } : {}),
     refreshApp: options?.refreshApp === true,
+    ...(options?.recheckAccount && { recheckAccount: true }),
   });
 }
 
@@ -2118,13 +2132,17 @@ export function preservePrMergeCapabilities(pr: PR, previous: PR | null | undefi
 /** `connectionGeneration`: the cloud GitHub connection the view was read under; a write applies only under it. */
 export type PrViewRevision = { headSha?: string; baseSha?: string; connectionGeneration?: string };
 const withoutRevision = <T extends { revision?: PrViewRevision }>({ revision: _revision, ...rest }: T) => rest;
+/** Through Zeros, for a workspace on another computer. Null for any other. */
+const requestComputerPr = (op: RemotePullRequestAction["op"], input: { workspaceId: string }): Promise<unknown> | null =>
+  parseRemoteWorkspaceKey(input.workspaceId)
+    ? import("../shell/pr/remote-pull-request").then(({ requestRemotePullRequest }) => requestRemotePullRequest(input.workspaceId, op, input)) : null;
 
 export async function ghPrMarkReady(args: {
   workspaceId: string;
   prNumber: number;
   revision?: PrViewRevision;
 }): Promise<PR> {
-  const cloud = requestCloudGithubPrFor(args.workspaceId, "gh.prMarkReady", args);
+  const cloud = requestCloudGithubPrFor(args.workspaceId, "gh.prMarkReady", args) ?? requestComputerPr("gh.prMarkReady", args);
   if (cloud) return cloud as Promise<PR>;
   return bridgeGhPrMarkReady(
     requireBridge("mark the pull request ready"),
@@ -2166,6 +2184,8 @@ export async function ghPrGet(args: {
     }
     return pr;
   }
+  const computer = requestComputerPr("gh.prGet", args);
+  if (computer) return computer as Promise<PR>;
   const bridge = requireBridge("read the pull request");
   const key = `${args.workspaceId}#${args.prNumber}`;
   const pending = inflightPrGets.get(key);
@@ -2241,7 +2261,7 @@ export async function ghPrMerge(args: {
 }): Promise<PrMergeResult> {
   // Every Merge (PR bar, Home, Review) follows Settings › Git & PR › Merging.
   const merge = deleteBranchAfterMerge.get() ? { ...args, deleteBranch: true } : args;
-  const cloud = requestCloudGithubPrFor(args.workspaceId, "gh.prMerge", merge);
+  const cloud = requestCloudGithubPrFor(args.workspaceId, "gh.prMerge", merge) ?? requestComputerPr("gh.prMerge", merge);
   if (cloud) return cloud as Promise<PrMergeResult>;
   // GitHub's own head fence: a push since the reviewed head refuses the merge instead of merging unseen commits.
   return bridgeGhPrMerge(requireBridge("merge the pull request"), {
@@ -2258,7 +2278,7 @@ export async function ghPrAutoMerge(args: {
   method?: "squash" | "merge" | "rebase";
   revision?: PrViewRevision;
 }): Promise<{ autoMerge: PR["autoMerge"] }> {
-  const cloud = requestCloudGithubPrFor(args.workspaceId, "gh.prAutoMerge", args);
+  const cloud = requestCloudGithubPrFor(args.workspaceId, "gh.prAutoMerge", args) ?? requestComputerPr("gh.prAutoMerge", args);
   if (cloud) return cloud as Promise<{ autoMerge: PR["autoMerge"] }>;
   return bridgeGhPrAutoMerge(requireBridge("change auto-merge"), {
     ...withoutRevision(args),
@@ -2378,6 +2398,8 @@ export async function ghPrChecks(args: {
   const cloud = readCloudPr(args.workspaceId, "checks", args.prNumber,
     () => requestCloudGithubPrFor(args.workspaceId, "gh.prChecks", args) as Promise<PrChecksResult> | null);
   if (cloud) return cloud as Promise<PrChecksResult>;
+  const computer = requestComputerPr("gh.prChecks", args);
+  if (computer) return computer as Promise<PrChecksResult>;
   const bridge = requireBridge("read pull-request checks");
   const key = `${args.workspaceId}#${args.prNumber}`;
   const pending = inflightPrChecks.get(key);

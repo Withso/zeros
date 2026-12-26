@@ -1,13 +1,17 @@
 import { z } from "zod";
 import type { AgentMessage } from "@zeros/protocol/agent-messages";
 import { answersRemoteSearch, RemoteMessageSearchParamsSchema, remoteTranscriptPrefix, type RemoteMessageSearchResult } from "@zeros/protocol/remote-agents";
+import { parseContextAttachmentPath } from "@zeros/protocol/attachment-policy";
 import { fileMediaType } from "@zeros/protocol/file-media";
+import { LOCAL_WORKSPACE_STATUSES } from "@zeros/protocol/local-orchestration";
 import { parseRemoteScopedId, remoteScopedId, remoteWorkspaceKey, type RemoteWorkspaceTarget } from "@zeros/protocol/remote-host";
-import { base64Bytes, MAX_TRANSFER_BYTES } from "../../../../shared/remote-checkout-contract";
+import { AttachmentIdSchema } from "../../../../shared/remote-attachment-contract";
+import { base64Bytes, type checkoutReadResults, MAX_TRANSFER_BYTES } from "../../../../shared/remote-checkout-contract";
 import { RemoteRefusedError, remoteTooLargeError, remoteUnavailableError, remoteUnsupportedError } from "./remote-unavailable";
 import type { RemoteWireRecord } from "./remote-router";
 import { olderStoredMessages, storesHistory, type RemoteChatWindow } from "./remote-stored-history";
 import { olderMessages } from "./remote-transcripts";
+import { blobBase64 } from "../../shared/lib/blob-base64";
 
 /** What the shared panels ask a workspace runtime, answered with what a host offers. A request only partly answerable is refused as a whole. */
 
@@ -22,6 +26,19 @@ export interface PanelHost {
   terminals(terminalIds: string[]): Promise<{ sessionId: string; exited?: true }[]>;
   /** The newest messages of a chat, as this window follows it. */
   latest(chatId: string): Promise<RemoteChatWindow>;
+  /** The same messages, each with the files it came with. */
+  withFiles(messages: AgentMessage[]): Promise<AgentMessage[]>;
+  /** A file that this window sent there itself, so it isn't read back over the line. */
+  sentFile(attachmentId: string): Blob | undefined;
+}
+
+type BranchTarget = z.infer<(typeof checkoutReadResults)["git.target"]>;
+/** What the workspace merges into, and its branch's own name on GitHub. Null on a computer that doesn't say; one from before own names has no `published`,
+ * and a somewhat newer one no `tracking`. */
+export async function branchTarget(host: PanelHost, asked: { tracking?: true } = {}): Promise<BranchTarget | null> {
+  if (!await host.supports("git.target", 1)) return null;
+  const [named, tracked] = await Promise.all([host.supports("git.target", 2), !!asked.tracking && host.supports("git.target", 3)]);
+  return host.read("git.target", { ...(named && { published: true }), ...(tracked && { tracking: true }) });
 }
 
 const PAGE = 200;
@@ -71,19 +88,25 @@ export function remotePanelRequest(message: RemoteWireRecord): ((host: PanelHost
 
 const PANEL_ANSWERS: { [O in PanelOperation]: (host: PanelHost, params: Params<O>) => Promise<unknown> } = {
   "workspace.get": async host => remoteWorkspaceRow(host.target, await host.read<RemoteRow>("workspace.get")),
-  "file.tree": async (host, { limit }) => ({ files: await trackedFiles(host, Math.min(limit ?? FILE_LIMIT, FILE_LIMIT)) }),
+  "file.tree": async (host, { limit }) => ({ files: await listedFiles(host, Math.min(limit ?? FILE_LIMIT, FILE_LIMIT)) }),
   // A host never names what the repository ignores.
   "file.ignored": async () => ({ entries: [] }),
   "file.read": (host, { path, includeVideo }) => readFile(host, path, includeVideo === true),
-  "git.status": (host, { paths }) => status(host, paths),
+  "git.status": async (host, { paths, includeTracking }) => {
+    // How far it and GitHub are apart is beside the files, and never keeps them back.
+    const [files, target] = await Promise.all([status(host, paths), includeTracking === false ? null : branchTarget(host, { tracking: true }).catch(() => null)]);
+    return { ...files, ahead: target?.tracking?.ahead ?? null, behind: target?.tracking?.behind ?? null };
+  },
   "git.changeCounts": host => host.read("git.changeCounts"),
   "git.changeLineCounts": host => host.read("git.changeLineCounts"),
-  "git.hasChanges": async host => ({ hasChanges: (await host.read<{ changed: boolean }>("git.hasChanges")).changed }),
+  // Anything its target doesn't have, as on this Mac: what isn't committed yet, and what is.
+  "git.hasChanges": async host => ({ hasChanges: (await host.read<{ changed: boolean }>("git.hasChanges")).changed || await hasOwnWork(host) }),
   // Not the workspace's own published branch either, which is there once somebody fetched: nothing merges into itself.
-  "git.remoteBranches": async host => ({
-    branches: (await host.read<{ names: string[] }>("git.remoteBranches")).names.filter(name => name.startsWith("origin/")).map(name => name.slice("origin/".length))
-      .filter(name => name !== "HEAD" && name !== `zeros/${host.target.workspaceId}`).map(name => ({ name })),
-  }),
+  "git.remoteBranches": async host => {
+    const [{ names }, target] = await Promise.all([host.read<{ names: string[] }>("git.remoteBranches"), branchTarget(host)]);
+    const hidden = ["HEAD", `zeros/${host.target.workspaceId}`, target?.published];
+    return { branches: names.filter(name => name.startsWith("origin/")).map(name => name.slice("origin/".length)).filter(name => !hidden.includes(name)).map(name => ({ name })) };
+  },
   "git.diff": (host, { filePath }) => diff(host, filePath),
   "messages.window": async (host, { chatId }) => {
     const { messages, opening } = await host.latest(chatIn(host, chatId));
@@ -91,21 +114,45 @@ const PANEL_ANSWERS: { [O in PanelOperation]: (host: PanelHost, params: Params<O
   },
   "messages.windowOlder": async (host, { chatId, limit = PAGE, beforeMsgId }) => {
     const chat = chatIn(host, chatId);
-    const older = await storesHistory(host) ? olderStoredMessages(host, chat, beforeMsgId, Math.min(limit, MESSAGE_LIMIT)) : olderMessages(host, chat, beforeMsgId);
-    return { messages: (await older).map(storedRow) };
+    if (await storesHistory(host)) return { messages: (await olderStoredMessages(host, chat, beforeMsgId, Math.min(limit, MESSAGE_LIMIT))).map(storedRow) };
+    const older = await olderMessages(host, chat, beforeMsgId);
+    return { messages: (await host.withFiles(older).catch(() => older)).map(storedRow) };
   },
   "messages.search": (host, params) => search(host, params),
 };
 
+/** Too many to count is more than none. */
+const hasOwnWork = (host: PanelHost) => host.read<{ all: number }>("git.changeCounts").then(({ all }) => all > 0, (error: unknown) => {
+  if (error instanceof RemoteRefusedError && error.reason === "failed") return true;
+  throw error;
+});
+
 type RemoteRow = { workspaceId: string; branch: string; title: string | null; status: string; repository: { repositoryId: string; name: string } };
 
 /** A row the shared panels read. Its folder is its key: nothing here is a path on this computer. */
-export function remoteWorkspaceRow(target: RemoteWorkspaceTarget, row: Pick<RemoteRow, "branch" | "title">) {
+export function remoteWorkspaceRow(target: RemoteWorkspaceTarget, row: Pick<RemoteRow, "branch" | "title"> & Partial<Pick<RemoteRow, "status">>) {
   const key = remoteWorkspaceKey(target);
   return {
     id: key, placement: "remote" as const, organizationId: null, title: row.title, repoSlug: key, repoRoot: key, path: key, branch: row.branch, baseBranch: "",
-    status: "in-progress" as const, createdAt: 0, archivedAt: null, stashRef: null, prNumber: null, prState: null, prUrl: null, agentId: null, lastActiveAt: null,
+    // A newer computer may name one that this app doesn't know.
+    status: LOCAL_WORKSPACE_STATUSES.find(status => status === row.status) ?? "in-progress", createdAt: 0, archivedAt: null, stashRef: null, prNumber: null, prState: null, prUrl: null, agentId: null, lastActiveAt: null,
   };
+}
+
+async function listedFiles(host: PanelHost, limit: number): Promise<string[]> {
+  const [tracked, untracked] = await Promise.all([trackedFiles(host, limit), untrackedFiles(host)]);
+  return [...new Set([...tracked, ...untracked])].slice(0, limit);
+}
+
+/** None where the host doesn't name them to this person. */
+async function untrackedFiles(host: PanelHost): Promise<string[]> {
+  if (!await host.supports("git.status", 3)) return [];
+  const current = await changedFiles(host, { includeUntracked: true }).catch((error: unknown) => {
+    // Too many, or never the same between two pages while an agent makes hundreds: the files Git tracks are still worth showing.
+    if ((error as { code?: unknown } | null)?.code === "REMOTE_TOO_LARGE" || (error instanceof RemoteRefusedError && error.reason === "failed")) return null;
+    throw error;
+  });
+  return current?.untracked ?? [];
 }
 
 async function trackedFiles(host: PanelHost, limit: number): Promise<string[]> {
@@ -123,24 +170,60 @@ async function trackedFiles(host: PanelHost, limit: number): Promise<string[]> {
   return [...files];
 }
 
-export async function readFile(host: PanelHost, path: string, includeVideo: boolean) {
+/** The most a picture or a video of a message may weigh to be shown here. */
+const MEDIA_LIMIT = 25_000_000;
+/** Three divides it, so the pieces' letters only have to be put behind each other. */
+const PIECE = 3 * 349_525;
+
+type FileContent = { base64: string } | { size: number } | null;
+
+// Lost access must reach the caller: only this answer says the file itself can't be read.
+const unlessUnreadable = <T>(reading: Promise<T>) => reading.catch((error: unknown) => {
+  if (error instanceof RemoteRefusedError && error.reason === "failed") return null;
+  throw error;
+});
+
+async function checkoutFile(host: PanelHost, path: string): Promise<FileContent> {
   type Content = { base64: string; size?: number };
-  // Lost access must reach the caller: only this answer says the file itself can't be read.
-  const content = (params: object) => host.read<Content>("checkout.read", { path, encoding: "base64", ...params }).catch((error: unknown) => {
-    if (error instanceof RemoteRefusedError && error.reason === "failed") return null;
-    throw error;
-  });
+  const content = (params: object) => unlessUnreadable(host.read<Content>("checkout.read", { path, encoding: "base64", ...params }));
   const whole = await content({ maxBytes: MAX_TRANSFER_BYTES });
-  if (!whole) {
-    const size = (await content({ offset: 0, maxBytes: 1 }))?.size;
-    return size !== undefined && size > MAX_TRANSFER_BYTES ? { kind: "too-large" as const, path, bytes: size }
-      : { kind: "error" as const, path, bytes: 0, error: "This file can't be read on the other computer." };
+  if (whole) return whole;
+  const size = (await content({ offset: 0, maxBytes: 1 }))?.size;
+  return size !== undefined && size > MAX_TRANSFER_BYTES ? { size } : null;
+}
+
+/** A file that came with a message, by its id. Git ignores it, and its computer reads out no other file that Git ignores. */
+async function messageFile(host: PanelHost, attachmentId: string, limit: number): Promise<FileContent> {
+  const own = host.sentFile(attachmentId);
+  if (own) {
+    if (own.size > limit) return { size: own.size };
+    // A picked file can be moved or changed on this device since. Its computer still has the one that was sent.
+    const base64 = await blobBase64(own).catch(() => null);
+    if (base64 !== null) return { base64 };
   }
-  const bytes = base64Bytes(whole.base64);
-  const media = fileMediaType(path);
-  if (media?.kind === "image" || (media?.kind === "video" && includeVideo))
-    return { kind: media.kind, path, bytes, dataUrl: `data:${media.mimeType};base64,${whole.base64}` };
-  const data = Uint8Array.from(atob(whole.base64), char => char.charCodeAt(0));
+  type Piece = { digest: string; size: number; base64: string };
+  const pieces: string[] = [];
+  let digest: string | undefined;
+  for (let offset = 0, size = 1; offset < size; offset += PIECE) {
+    const piece = await unlessUnreadable(host.read<Piece>("chats.attachment", { attachmentId, offset, maxBytes: PIECE }));
+    if (!piece || (digest !== undefined && piece.digest !== digest)) return null;
+    ({ digest, size } = piece);
+    if (size > limit) return { size };
+    pieces.push(piece.base64);
+  }
+  return { base64: pieces.join("") };
+}
+
+export async function readFile(host: PanelHost, path: string, includeVideo: boolean) {
+  const media = fileMediaType(path), shown = media?.kind === "image" || (media?.kind === "video" && includeVideo) ? media : null;
+  const { data: attachmentId } = AttachmentIdSchema.safeParse(parseContextAttachmentPath(path)?.folderId);
+  const file = await (attachmentId && await host.supports("chats.attachment", 1)
+    ? messageFile(host, attachmentId, shown ? MEDIA_LIMIT : MAX_TRANSFER_BYTES) : checkoutFile(host, path));
+  if (!file) return { kind: "error" as const, path, bytes: 0, error: "This file can't be read on the other computer." };
+  if (!("base64" in file)) return { kind: "too-large" as const, path, bytes: file.size };
+  const bytes = base64Bytes(file.base64);
+  if (shown) return { kind: shown.kind as "image" | "video", path, bytes, dataUrl: `data:${shown.mimeType};base64,${file.base64}` };
+  const data = Uint8Array.from(atob(file.base64), char => char.charCodeAt(0));
   if (media || data.subarray(0, 8192).includes(0)) return { kind: "binary" as const, path, bytes };
   return { kind: "text" as const, path, bytes, content: new TextDecoder("utf-8", { ignoreBOM: true }).decode(data) };
 }

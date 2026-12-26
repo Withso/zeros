@@ -5,7 +5,7 @@
 // create, move, resize, text edit and delete is one engine write and one
 // Undo step; gestures paint locally and write on release.
 
-import { File as FileIcon } from "lucide-react";
+import { File as FileIcon } from "./design-icons";
 import React, { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   DESIGN_CANVAS_ITEM_LIMITS,

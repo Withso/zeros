@@ -10,7 +10,7 @@ import type { CloudWorkspaceResources } from "@zeros/protocol/cloud-v2-relay";
 const state = vi.hoisted(() => ({
   documents: {} as Record<string, CloudWorkspaceDocument>, reads: [] as string[], activePage: "workspace",
   projects: {} as Record<string, Project>, cloudAccess: true, renderCloudDetails: false,
-  resources: null as CloudWorkspaceResources | null, resourceMode: "off",
+  resources: null as CloudWorkspaceResources | null, resourceMode: "off", renames: false,
 }));
 vi.mock("../../shared/ui/primitives/popover", async importOriginal => {
   const actual = await importOriginal<typeof import("../../shared/ui/primitives/popover")>();
@@ -50,6 +50,8 @@ vi.mock("../conversation/session-switcher", () => ({
   SessionSwitcher: ({ fallback }: { fallback: unknown }) => fallback,
   SessionActionsMenu: () => null,
 }));
+vi.mock("../../features/remote-hosts/remote-workspaces-sync", () => ({ useRemoteMachines: () => [] }));
+vi.mock("../pr/remote-checkout", () => ({ useRemoteCheckout: () => ({ renames: state.renames }) }));
 vi.mock("../../state/use-active-workspace", () => ({ useActiveWorkspace: () => ({ workspace: null, folder: null }) }));
 vi.mock("../../state/use-projects", () => ({ useProjectForFolder: (folder: string) => state.projects[folder] ?? null }));
 vi.mock("../../state/workspace-store", () => ({ selectActiveFolder: () => null, useWorkspaceStore: (select: (value: typeof state) => unknown) => select(state) }));
@@ -148,6 +150,14 @@ describe("workspace column header", () => {
     expect(row(html)).not.toContain("66666666");
     expect(html).toContain('aria-label="Summary"');
     expect(state.reads).toEqual([]);
+  });
+  it("opens a computer's workspace like one of this computer, with that computer instead of a folder", () => {
+    const folder = "remote://55555555-5555-4555-8555-555555555555/66666666-6666-4666-8666-666666666666";
+    const shown = identity(render({ folder, name: "Fix the login", owner: { id: folder, path: folder, repoSlug: folder, placement: "remote" } as Workspace }));
+    expect([shown.tag, shown.html.includes('data-workspace-placement="remote"')]).toEqual(["button", true]);
+    const card = provided(createElement(LocalWorkspaceDetailsCard, { name: "Fix the login", branch: "zeros/fix", folder, machine: "studio", onRename: async () => {} }));
+    for (const text of ["Fix the login", "zeros/fix", "studio", "Remote", 'aria-label="Rename workspace"']) expect(card).toContain(text);
+    for (const text of ["remote://", "Folder", "Local"]) expect(card).not.toContain(text);
   });
   // 2026-11-10 direction: where the workspace lives comes first, then its
   // name (`w-310`), as one ghost control that opens the workspace's details.

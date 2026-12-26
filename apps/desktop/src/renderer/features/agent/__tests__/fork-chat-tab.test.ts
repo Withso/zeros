@@ -41,6 +41,15 @@ beforeEach(() => {
   useSessionsStore.setState({ sessions: {}, pendingLocalTurns: {} });
 });
 
+it("makes no chat of this Mac in a workspace on another computer", () => {
+  const at = "44444444-4444-4444-8444-444444444444", host = "33333333-3333-4333-8333-333333333333";
+  const there = { ...chat, id: `remote:${host}:${at}:55555555-5555-4555-8555-555555555555`, folder: `remote://${host}/${at}` };
+  useSessionsStore.setState({ sessions: { [there.id]: { ...BLANK, agentId: "claude", status: "ready", messages: [prompt("p1"), answer("a1", "Done")] } } });
+  const dispatch = vi.fn();
+  forkChatFromLatestTurn(there, dispatch);
+  expect([canForkChat(there), dispatch.mock.calls]).toEqual([false, []]);
+});
+
 describe("latestForkableTurn", () => {
   const history = [prompt("p1"), read("r1"), answer("a1", "Found it"), prompt("p2"), read("r2"), answer("a2", "Fixed")];
 

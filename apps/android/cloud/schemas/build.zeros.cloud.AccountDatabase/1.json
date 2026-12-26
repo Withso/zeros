@@ -1,0 +1,64 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 1,
+    "identityHash": "69c2455cb56e0e29d8e45f2d77a6cc17",
+    "entities": [
+      {
+        "tableName": "saved_read",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`organization` TEXT NOT NULL, `placement` TEXT NOT NULL, `workspace` TEXT NOT NULL, `name` TEXT NOT NULL, `value` TEXT NOT NULL, `savedAt` INTEGER NOT NULL, PRIMARY KEY(`organization`, `placement`, `workspace`, `name`))",
+        "fields": [
+          {
+            "fieldPath": "organization",
+            "columnName": "organization",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "placement",
+            "columnName": "placement",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "workspace",
+            "columnName": "workspace",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "value",
+            "columnName": "value",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "savedAt",
+            "columnName": "savedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "organization",
+            "placement",
+            "workspace",
+            "name"
+          ]
+        }
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '69c2455cb56e0e29d8e45f2d77a6cc17')"
+    ]
+  }
+}

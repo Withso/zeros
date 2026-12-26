@@ -109,6 +109,8 @@ export interface QueuedMessagesCardProps {
   statusStartedAt?: number;
   active?: boolean;
   onReconnect?: () => void;
+  /** Where the reason can be changed. */
+  onSettings?: () => void;
   /** In place of the pause reason's own words. */
   pausedLabel?: string;
   onResume?: () => void;
@@ -147,6 +149,7 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
   statusStartedAt,
   active = true,
   onReconnect,
+  onSettings,
   pausedLabel,
   onResume,
   senderOf,
@@ -192,6 +195,7 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
           )}
         </button>
           {onReconnect && <Button variant="ghost" size="compact" onClick={onReconnect}>Reconnect</Button>}
+          {onSettings && <Button variant="ghost" size="compact" onClick={onSettings}>Open Settings</Button>}
           {onResume && <Button variant="ghost" size="compact" onClick={onResume}>Resume</Button>}
         </div>
         {statusMessage && <div role="status" className="text-fg3 px-3.5 pb-2 text-xs">
@@ -219,6 +223,8 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
                 const forwarded = isPrAutoAction(m.autoAction) ? m.segments?.map(segment =>
                   segment.type === "text" ? segment.text : segment.type === "mention" ? segment.label : ` ${segment.name} `
                 ).join("").replace(/\s+/g, " ").trim() : undefined;
+                // A file can go without a word.
+                const words = m.text || (m.attachments ?? []).map(file => file.name).join(", ");
                 return (
                   <div
                     key={m.id}
@@ -238,9 +244,9 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
                             : !drag.state && "hover:bg-bg2-hover",
                     )}
                   >
-                    <Tooltip label={forwarded ? `${m.text} · ${forwarded}` : m.text}>
+                    <Tooltip label={forwarded ? `${words} · ${forwarded}` : words}>
                       <span className="min-w-0 flex-1 select-text">
-                        <span className={cn("block truncate text-sm", dragging ? "text-fg3" : "text-fg1")}>{m.text}</span>
+                        <span className={cn("block truncate text-sm", dragging ? "text-fg3" : "text-fg1")}>{words}</span>
                         {forwarded && <span className={cn("block truncate text-xs", dragging ? "text-fg3" : "text-fg2")}>{forwarded}</span>}
                       </span>
                     </Tooltip>
@@ -259,7 +265,7 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
                       <span
                         data-queued-sender=""
                         className={cn(
-                          "text-fg3 col-start-1 row-start-1 text-xs",
+                          "text-fg3 pointer-events-none col-start-1 row-start-1 text-xs",
                           (isSelected || notSent) && !drag.state ? "opacity-0" : !drag.state && "group-focus-within/qrow:opacity-0 group-hover/qrow:opacity-0",
                         )}
                       >

@@ -117,7 +117,7 @@ describe("an instance whose component is gone", () => {
     expect(panels).not.toContain("peekSnapshot(workspaceId).data?.frames");
     // An instance row carries the component mark and a slot row its own; a
     // part or slot row is hidden like any layer, never renamed.
-    expect(panels).toContain('kind === "instance") return <Diamond className="text-violet-text" data-design-layer-instance=""');
+    expect(panels).toContain('kind === "instance") return <DesignComponentSign kind="instance" data-design-layer-instance=""');
     expect(panels).toContain('kind === "slot") return <SquareDashed data-design-layer-slot=""');
     expect(panels).not.toContain('{kind === "part" ? null : <IconButton');
     expect(panels).toContain('["part", "slot"].includes(designLayerRowKind(row.frame, row.layer.node.oid))) return;');
@@ -167,7 +167,7 @@ describe("deleting a main component frame", () => {
       const root = createRoot(host);
       await act(async () => {
         root.render(createElement(DesignFrameDeleteDialog, {
-          usage: { component: "chip", title: "Chip", instances: 3, frames: 2 }, onCancel: () => {}, onDelete,
+          usage: [{ component: "chip", title: "Chip", instances: 3, frames: 2 }], onCancel: () => {}, onDelete,
         }));
       });
       const dialog = document.body.querySelector('[role="dialog"]')!;
@@ -176,13 +176,20 @@ describe("deleting a main component frame", () => {
       const button = [...dialog.querySelectorAll("button")].find((candidate) => candidate.textContent === "Delete")!;
       await act(async () => button.click());
       expect(onDelete).toHaveBeenCalledOnce();
+      await act(async () => {
+        root.render(createElement(DesignFrameDeleteDialog, { onCancel: () => {}, onDelete, usage: [
+          { component: "chip", title: "Chip", instances: 3, frames: 2 }, { component: "card", title: "Card", instances: 1, frames: 1 },
+        ] }));
+      });
+      expect(dialog.textContent).toContain("Delete 2 components?");
+      expect(dialog.textContent).toContain("3 instances in 2 frames use zd-chip, 1 instance in 1 frame uses zd-card; they show nothing without them.");
       await act(async () => root.unmount());
     });
   });
 });
 
 describe("a frame whose source cannot be read", () => {
-  const canvasSource = readFileSync(resolve(process.cwd(), "apps/desktop/src/renderer/features/design-workspace/design-canvas.tsx"), "utf8");
+  const frameSource = readFileSync(resolve(process.cwd(), "apps/desktop/src/renderer/features/design-workspace/design-canvas-frame.tsx"), "utf8");
   const frame = (file: string): DesignCanvasFrameWire => ({ file, frameId: file.replace(".html", ""), pageId: "page", title: file, kind: "frame",
     x: 0, y: 0, width: 100, height: 100, z: 0, nodeCount: 1, modifiedAt: 0, sourceVersion: "a".repeat(24) });
   // A frame shown before (its pixels kept as `previous`) whose next preparation fails.
@@ -231,16 +238,16 @@ describe("a frame whose source cannot be read", () => {
   });
 
   it("is drawn on frames never shown and on frames that keep earlier pixels", () => {
-    expect(canvasSource).toContain("designFramePreparationProblem(snapshot, description)");
-    expect(canvasSource.match(/<DesignFrameLoadError/g)?.length).toBe(2);
-    expect(canvasSource).toContain("<DesignFrameProblemLabel");
-    expect(canvasSource).toContain("<DesignFrameProblemMark");
+    expect(source).toContain("problem={designFramePreparationProblem(snapshot, description)}");
+    expect(frameSource.match(/<DesignFrameLoadError/g)?.length).toBe(2);
+    expect(frameSource).toContain("<DesignFrameProblemLabel");
+    expect(frameSource).toContain("<DesignFrameProblemMark");
     expect(source).not.toMatch(/preparation\?\.errors \?\? \{\}\)\[0\]/);
   });
 });
 
 describe("a component whose options do not apply", () => {
-  const canvasSource = readFileSync(resolve(process.cwd(), "apps/desktop/src/renderer/features/design-workspace/design-canvas.tsx"), "utf8");
+  const frameSource = readFileSync(resolve(process.cwd(), "apps/desktop/src/renderer/features/design-workspace/design-canvas-frame.tsx"), "utf8");
   const main = (notApplied?: "last-good" | "defaults" | "nothing") => ({ component: { elements: [], reach: {}, ...(notApplied ? { notApplied } : {}) } });
   const hosting = (failed: boolean, notApplied?: "last-good" | "defaults" | "nothing"): { instances: DesignFrameInstances } => ({ instances: {
     ...instances({ a: { component: "card", attributes: {}, ...(failed ? { failed: true as const } : {}) }, b: { component: "card", attributes: {} } }),
@@ -279,8 +286,8 @@ describe("a component whose options do not apply", () => {
   });
 
   it("is drawn on the frame's label before anything is selected", () => {
-    expect(canvasSource).toContain("designFrameOptionsProblem(frame)");
-    expect(canvasSource).toContain('<DesignFrameProblemMark kind="options-not-applied" message={optionsProblem} />');
+    expect(frameSource).toContain("designFrameOptionsProblem(frame)");
+    expect(frameSource).toContain('<DesignFrameProblemMark kind="options-not-applied" message={optionsProblem} />');
     const optionsSource = readFileSync(resolve(process.cwd(), "apps/desktop/src/renderer/features/design-workspace/design-component-options.tsx"), "utf8");
     expect(optionsSource).toContain("DESIGN_OPTIONS_NOT_APPLIED_MESSAGES[notApplied]");
   });

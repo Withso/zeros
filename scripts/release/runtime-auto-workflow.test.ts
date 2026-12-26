@@ -53,6 +53,16 @@ describe("automatic runtime release graph", () => {
       }
     }
   });
+  it("asks before Production changes whether Alpha's runtime goes along", () => {
+    const { jobs } = workflow("release"), check = jobs["runtime-ahead"], steps = (job: any) => job.steps.filter((step: any) => !step.run?.includes("runtime-auto-cli"));
+    expect(check.needs).toBe("approve");
+    expect(check.steps.at(-1).run).toBe("pnpm exec tsx scripts/release/runtime-auto-cli.ts --check");
+    expect(steps(check)).toEqual(steps(jobs["runtime-resolve"]));
+    for (const key of ["env", "permissions", "environment"]) expect(check[key]).toEqual(jobs["runtime-resolve"][key]);
+    expect(check.env.ZEROS_RUNTIME_KEEP_FOR).toBe("${{ vars.ZEROS_RUNTIME_KEEP_FOR }}");
+    expect(jobs.hosted.needs).toContain("runtime-ahead");
+    expect(jobs.hosted.if).not.toMatch(/always|cancelled|failure/);
+  });
   it("waits for full runtime CI separately from Alpha's optional fast admission", () => {
     const runner = workflow("runtime-release-run");
     expect(runner).toBeDefined();

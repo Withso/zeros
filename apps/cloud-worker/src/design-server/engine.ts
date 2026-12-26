@@ -1,11 +1,12 @@
 import fs from "node:fs";
 import nodePath from "node:path";
+import { DESIGN_PREVIEW_JOB_TIMEOUT_MS } from "@zeros/protocol/design-capture";
 import type { DesignCatalogOwner, DesignCatalogRead } from "@zeros/protocol/design-catalog";
 import { DesignCatalogError, DesignCatalogReader, type DesignCatalogAdmission } from "@zeros/design-engine/catalog";
 import { inspectDesignCatalog, readDesignCatalogMetadata } from "@zeros/design-engine/catalog-storage";
 import { noteDesignSnapshotDirectory } from "@zeros/design-engine/change-poller";
 import { assertDesignCheckoutReadable, readDesignCheckoutStatus } from "@zeros/design-engine/checkout-status";
-import { discoverDesignDirectories, resolveDesignDirectoryPointerState, validateDesignDirectoryPointerTarget } from "@zeros/design-engine/directory";
+import { openableDesignDirectories, resolveDesignDirectoryPointerState, validateDesignDirectoryPointerTarget } from "@zeros/design-engine/directory";
 import { DEFAULT_DESIGN_DIRECTORY_NAME, withDesignDirectoryNameLease } from "@zeros/design-engine/directory-registry";
 import { designDirectoryNameFor, readDesignMutationSnapshot, readDesignNavigationSnapshot, readDesignWorkspaceSnapshot,
   type DesignWorkspaceSnapshot } from "@zeros/design-engine/document";
@@ -15,18 +16,21 @@ import { withWorkspaceGitMutation } from "@zeros/design-engine/host/git-mutation
 import { opSettingsPreviewWrite, opSettingsResolveWithOverride, opSettingsWrite } from "@zeros/design-engine/host/settings-ops";
 import { optStr, reqStr } from "@zeros/design-engine/host/workspace-params";
 import { initializeWorkspaceDesign } from "@zeros/design-engine/initialize";
-import { designDirectoryEntry, designDirectoryFromSettings, designDocumentMetadataPath } from "@zeros/design-engine/metadata";
+import { designDirectoryEntry, designDirectoryFromSettings, designDocumentMetadataPath, rememberDesignDirectories } from "@zeros/design-engine/metadata";
 import { designRendererNegotiatedAll, designReplyCarriesFrames, designReplyForOlderRenderer, takeDesignNegotiation } from "@zeros/design-engine/options-shows-compat";
 import { designPagesMigrationGeneration } from "@zeros/design-engine/pages-migration";
 import { DesignPreviewJobs } from "@zeros/design-engine/preview-jobs";
 import { readDesignProtocolResource, type DesignProtocolResource, type DesignProtocolResourceInput } from "@zeros/design-engine/protocol-resource";
 import { handleDesignWorkspaceRoute, isDesignWorkspaceRoute, type DesignReadWorkspace, type DesignWorkspaceRouteHost } from "@zeros/design-engine/routes";
 import { designSnapshotReadEpoch, fenceDesignSnapshotReads } from "@zeros/design-engine/snapshot-epoch";
-import { MAX_DESIGN_HISTORY_WORKSPACES, pruneWorkspaceDesignFrameHistory, pruneWorkspaceDesignHistory,
-  type WorkspaceDesignHistoryEntry, type WorkspaceDesignHistoryState } from "@zeros/design-engine/workspace-history";
+import { configureDesignFonts } from "@zeros/design-engine/style-fonts";
+import { MAX_DESIGN_HISTORY_WORKSPACES, pruneWorkspaceDesignFrameHistory, pruneWorkspaceDesignHistory, renameWorkspaceDesignHistory,
+  type DesignDirectoryRename, type WorkspaceDesignHistoryEntry, type WorkspaceDesignHistoryState } from "@zeros/design-engine/workspace-history";
 import type { Workspace } from "@zeros/design-engine/host/git";
 import { getWorkspaceById } from "@zeros/design-engine/host/git";
 import { DESIGN_DOCUMENT_MUTATIONS, GIT_MUTATIONS } from "./checkouts";
+import { designHost } from "./host-state";
+import { DesignPictures, type DesignPictureHost } from "./pictures";
 
 type Snapshot = DesignWorkspaceSnapshot & { protocolCapability: string | null };
 interface HandleOptions { designReplyShaped?: boolean; gitMutationAdmitted?: boolean; designDirectoryResolved?: boolean }
@@ -37,9 +41,24 @@ export const DESIGN_DIRECTORY_ACTIVATE_OP = "design.directory.activate";
 /** Desktop-only lifecycle: Settings owns registration, adoption and folder changes for a repository. */
 const SETTINGS_LIFECYCLE = new Set(["design.previewExistingDirectory", "design.adoptDirectory", "design.removeDirectory", "design.renameDirectory"]);
 
+/** One socket carries every reply in order, so an edit's answer waits behind the pictures already on their way: at
+ * 10 Mbit/s for less than a second. */
+const PICTURE_REPLY_BYTES = 1024 * 1024;
+
 export interface DesignEngineOptions {
   /** The per-connection capability the desktop's `zeros-design://` resources carry, or null for srcDoc frames. */
   protocolCapability?(workspaceId: string): string | null;
+  /** This VM's browser; without one the engine draws no pictures. */
+  pictures?: DesignPictureHost;
+  /** Whether pictures wait for this machine's memory. */
+  underPressure?(): boolean;
+  /** A Google font arrived after a canvas was answered with its fallback. */
+  fontsReady?(): void;
+}
+
+/** A picture job's deadline is written by the desktop's clock, and this machine's may be minutes apart: the job gets the same time by this one. */
+function onThisClock(params: Record<string, unknown>): Record<string, unknown> {
+  return typeof params.deadline === "number" ? { ...params, deadline: Date.now() + DESIGN_PREVIEW_JOB_TIMEOUT_MS } : params;
 }
 
 /**
@@ -59,8 +78,16 @@ export class DesignEngine {
   private readonly history = new Map<string, WorkspaceDesignHistoryState>();
   private readonly historyLayouts = new WeakMap<WorkspaceDesignHistoryState, { directory: string; generation: string | null }>();
   private readonly routeHost: DesignWorkspaceRouteHost;
+  private readonly pictures?: DesignPictures;
 
   constructor(private readonly options: DesignEngineOptions = {}) {
+    this.pictures = options.pictures && new DesignPictures(options.pictures, options.underPressure);
+    configureDesignFonts({
+      onReady: roots => {
+        for (const root of roots) fenceDesignSnapshotReads(root);
+        options.fontsReady?.();
+      },
+    });
     this.routeHost = {
       readDesignNavigation: (workspaceId, _remote, hostLocalResources, navigation) =>
         this.withDesignReadWorkspace(workspaceId, async ({ workspace, root, designDirectory }) => {
@@ -70,7 +97,9 @@ export class DesignEngine {
             return {
               ...read,
               owner: this.owner(workspace, read.directoryId),
+              // Named by its key, as every other snapshot: the canvas never shows an answer that names another checkout.
               snapshot: { ...read.snapshot, directoryId: read.directoryId, directory: designDirectory,
+                lint: { ...read.snapshot.lint, workspacePath: workspace.id },
                 protocolCapability: hostLocalResources ? this.capability(workspace) : null },
             };
           } catch (error) {
@@ -79,6 +108,7 @@ export class DesignEngine {
           }
         }),
       previewJobs: this.previewJobs,
+      thumbnailReplyBytes: PICTURE_REPLY_BYTES,
       readDesignCatalog: (input, _remote, admission) => this.readDesignCatalog(input, admission),
       resolveDesignWorkspace: workspaceId => this.resolveDesignWorkspace(workspaceId),
       resolveReadCwd: workspaceId => this.resolveReadCwd(workspaceId),
@@ -89,6 +119,13 @@ export class DesignEngine {
       readDesignSnapshot: (workspace, _remote, snapshot) => this.readDesignSnapshot(workspace, snapshot),
       readDesignSnapshotRequest: (workspaceId, _remote, hostLocalResources, includeComponentIdentity) =>
         this.readDesignSnapshotRequest(workspaceId, hostLocalResources, includeComponentIdentity),
+      withDesignDirectoryChange: async (workspaceId, run) => {
+        const workspace = this.resolveDesignWorkspaceRecord(workspaceId);
+        await assertDesignCheckoutReadable(workspace.path);
+        return withDesignWorkspaceMutation(workspace.path, () => run(workspace));
+      },
+      designAgentsAtWork: () => designHost().agentsAtWork?.() ?? false,
+      renameDesignHistory: (workspacePath, rename) => this.renameDesignHistory(workspacePath, rename),
     };
   }
 
@@ -113,8 +150,10 @@ export class DesignEngine {
       if (designDirectoryEntry(workspace.path, designDirectoryNameFor(workspace.path))?.id !== params.directoryId)
         throw new GitError({ code: "VALIDATION_FAILED", message: "The active Design directory changed. Refresh before editing." });
     }
-    if (isDesignWorkspaceRoute(op))
-      return handleDesignWorkspaceRoute(this.routeHost, op, params, { remote: false, hostLocalResources: true, catalogAdmission: admission, previewAdmission: admission });
+    if (isDesignWorkspaceRoute(op)) {
+      await this.pictures?.prepare(op);
+      return handleDesignWorkspaceRoute(this.routeHost, op, onThisClock(params), { remote: false, hostLocalResources: true, catalogAdmission: admission, previewAdmission: admission });
+    }
     if (op === "design.status") return readDesignCheckoutStatus(this.resolveDesignWorkspaceRecord(reqStr(params, "workspaceId")).path);
     if (op === DESIGN_DIRECTORY_ACTIVATE_OP) return this.activateDirectory(params);
     if (op === "design.initialize") {
@@ -160,7 +199,11 @@ export class DesignEngine {
     this.previewJobs.retire(connectionId);
   }
 
-  stop(): Promise<void> { return this.previewJobs.stop(); }
+  async stop(): Promise<void> {
+    configureDesignFonts({ onReady: null });
+    await this.previewJobs.stop();
+    await this.pictures?.stop();
+  }
 
   private owner(workspace: Workspace, directoryId: string): DesignCatalogOwner {
     return { workspaceId: workspace.id, directoryId, organizationId: workspace.organizationId ?? null, placement: "cloud" };
@@ -199,7 +242,7 @@ export class DesignEngine {
     const registered = designDirectoryNameFor(workspace.path);
     const live = (directory: string) => fs.existsSync(designDocumentMetadataPath(workspace.path, directory));
     const selected = pointer.configured && live(pointer.directory) ? pointer.directory : live(registered) ? registered : null;
-    const discovered = selected ? [] : await discoverDesignDirectories(workspace.path);
+    const discovered = selected ? [] : await openableDesignDirectories(workspace.path);
     const designDirectory = selected ?? (discovered.length === 1 ? discovered[0]! : null);
     if (!designDirectory) {
       throw new GitError({
@@ -212,13 +255,14 @@ export class DesignEngine {
     if (!fs.existsSync(nodePath.join(workspace.path, ...designDirectory.split("/"))))
       throw new GitError({ code: "VALIDATION_FAILED", message: "This workspace does not have a readable Design document.",
         remediation: "Restore or initialize the active Design document." });
+    rememberDesignDirectories(workspace.path);
     return withDesignDirectoryNameLease(workspace.path, designDirectory, () =>
       read({ workspace, root: workspace.path, writeBack: false, designDirectory }));
   }
 
   private async readDesignSnapshot(workspace: Workspace, options: {
     root?: string; writeBack?: boolean; designDirectory?: string; hostLocalResources?: boolean; fresh?: boolean;
-    affectedFrames?: string[]; knownPages?: Parameters<typeof readDesignMutationSnapshot>[2]; includeComponentIdentity?: boolean;
+    affectedFrames?: string[]; knownPages?: Parameters<typeof readDesignMutationSnapshot>[2]; insideMutation?: boolean; includeComponentIdentity?: boolean;
   } = {}): Promise<Snapshot> {
     const root = options.root ?? workspace.path;
     const writeBack = options.writeBack ?? false;
@@ -231,7 +275,7 @@ export class DesignEngine {
     if (current && !options.fresh && this.joins(current, epoch)) return current;
     const request = (async () => {
       const snapshot = options.affectedFrames && hostLocalResources
-        ? await readDesignMutationSnapshot(root, options.affectedFrames, options.knownPages, { includeComponentIdentity: options.includeComponentIdentity })
+        ? await readDesignMutationSnapshot(root, options.affectedFrames, options.knownPages, { insideMutation: options.insideMutation, includeComponentIdentity: options.includeComponentIdentity })
         : await readDesignWorkspaceSnapshot(root, { writeBack, includeComponentIdentity: options.includeComponentIdentity });
       noteDesignSnapshotDirectory(root, designDirectory);
       return {
@@ -331,6 +375,15 @@ export class DesignEngine {
     state.undo.push(entry);
     state.bytes += entry.bytes;
     pruneWorkspaceDesignHistory(state);
+  }
+
+  private renameDesignHistory(workspacePath: string, rename: DesignDirectoryRename): void {
+    const state = this.history.get(nodePath.resolve(workspacePath));
+    if (!state) return;
+    renameWorkspaceDesignHistory(state, rename);
+    const layout = this.historyLayouts.get(state);
+    if (layout?.directory === rename.from && layout.generation === rename.generation)
+      this.historyLayouts.set(state, { directory: rename.to, generation: designPagesMigrationGeneration(workspacePath, rename.to) });
   }
 
   private pruneDesignHistoryFrames(workspacePath: string, frames: readonly string[], folder?: string): void {

@@ -46,9 +46,9 @@ export const LocalLinkText = memo(function LocalLinkText({
   webLinks?: boolean;
   onOpenPreview?: (url: string) => boolean;
 }) {
-  const { enabled, cloud, scheme } = useLocalLinks();
+  const { enabled, cloud, computers, scheme } = useLocalLinks();
   const spans = useMemo(() => {
-    const local = enabled || cloud ? localLinkSpans(text, scheme, { enabled, cloud }) : [];
+    const local = enabled || cloud || computers ? localLinkSpans(text, scheme, { enabled, cloud, computers }) : [];
     if (!webLinks) return local;
     const ordered = [...local, ...webLinkSpans(text)].sort((a, b) => a.start - b.start);
     let end = 0;
@@ -57,7 +57,7 @@ export const LocalLinkText = memo(function LocalLinkText({
       end = span.end;
       return true;
     });
-  }, [enabled, cloud, scheme, text, webLinks]);
+  }, [enabled, cloud, computers, scheme, text, webLinks]);
   if (spans.length === 0) return <>{text}</>;
   return (
     <>
@@ -153,11 +153,11 @@ export const LocalLinkHtml = memo(function LocalLinkHtml({
   /** The container delegates `data-file-path` activation (chat replies). */
   openImages?: boolean;
 }) {
-  const { enabled, cloud: cloudLinks, scheme } = useLocalLinks();
+  const { enabled, cloud: cloudLinks, computers, scheme } = useLocalLinks();
   const cloud = isCloudWorkspace(workspaceCwd);
   const cloudConnected = useBridgeStatus(cloud ? workspaceCwd : null) === "connected";
   const content = useMemo(() => {
-    const scope = { enabled, cloud: cloudLinks };
+    const scope = { enabled, cloud: cloudLinks, computers };
     const hasLocalLinks = mayContainChipLinks(html, scheme, scope);
     const hasWorkspaceImages = html.includes("data-workspace-image=");
     const gateFileLinks = workspaceCwd !== undefined && !canOpenPathLocally(workspaceCwd) &&
@@ -225,7 +225,7 @@ export const LocalLinkHtml = memo(function LocalLinkHtml({
         node.childNodes.map((child, index) => render(child, index, verbatim || VERBATIM.has(node.tagName))));
     };
     return parseFragment(html).childNodes.map((node, index) => render(node, index));
-  }, [enabled, cloudLinks, scheme, html, workspaceCwd, workspaceActive, openImages, cloud, cloudConnected]);
+  }, [enabled, cloudLinks, computers, scheme, html, workspaceCwd, workspaceActive, openImages, cloud, cloudConnected]);
   return content === null ? (
     <div
       id={id}

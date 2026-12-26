@@ -1,5 +1,7 @@
 import { accountGitSetting, runGit } from "../git/git-exec";
 
+export interface GitAuthor { name: string; email: string }
+
 const WRITES_COMMIT = new Set(["git.commit", "git.merge", "git.continue", "git.cherryPick", "git.revert", "git.rebase"]);
 
 export const writesCommit = (operation: string) => WRITES_COMMIT.has(operation);
@@ -13,9 +15,14 @@ export async function hasGitAuthor(root: string): Promise<boolean> {
   } catch { return false; }
 }
 
-/** The name and email this account's own Git has for a checkout, when the host's Git has none. */
-export async function accountGitAuthor(root: string): Promise<{ name: string; email: string } | undefined> {
+/** The name and email this account's own Git has for a checkout, when the host's Git has none. `listed` comes last. */
+export async function accountGitAuthor(root: string, listed?: GitAuthor): Promise<GitAuthor | undefined> {
   if (await hasGitAuthor(root)) return;
   const [name, email] = await Promise.all([accountGitSetting(root, "user.name"), accountGitSetting(root, "user.email")]);
-  return name && email ? { name, email } : undefined;
+  return name && email ? { name, email } : listed;
+}
+
+/** `listed`, for a checkout where neither the host's Git nor the account's own names anybody. */
+export async function missingGitAuthor(root: string, listed: GitAuthor | undefined): Promise<GitAuthor | undefined> {
+  return listed && await accountGitAuthor(root, listed) === listed ? listed : undefined;
 }

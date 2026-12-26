@@ -56,6 +56,10 @@ import { pickStartedAt } from "../activity-hud";
 import { ActionsCtx } from "../sessions-context";
 import { turnRowCache, turnRowKey } from "@/renderer/state/read-caches";
 import type { TurnInfo } from "@/renderer/platform/turns";
+import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
+import { turnCheckpointsAvailable } from "../chat-feature-availability";
+
+const [HOST, PLACE, CHAT] = [1, 2, 3].map(n => `22222222-2222-4222-8222-${String(n).padStart(12, "0")}`) as [string, string, string];
 
 it("extends the footer through parent background replies, without child bookkeeping inflating it", () => {
   const record = { startedAt: 1000, endedAt: 124000 };
@@ -766,6 +770,16 @@ describe("turn footer first paint after a reopen", () => {
     const html = renderFooter();
     expect(html).toContain("STOPPED BY USER");
     expect(html).toContain("1s");
+  });
+
+  it("says how a turn on another computer ended from what stands in its chat, and never asks this Mac about it", () => {
+    const chatId = remoteScopedId({ hostId: HOST, workspaceId: PLACE }, CHAT);
+    const ended = (over: Partial<TurnInfo>) => renderFooter({ chatId, folder: remoteWorkspaceKey({ hostId: HOST, workspaceId: PLACE }), recordedSummary: row({ agentId: null, summary: null, startedAt: 1_000, endedAt: 66_000, ...over }) });
+    expect(ended({})).toContain("STOPPED BY USER");
+    expect(ended({})).toContain("1m 5s");
+    expect(ended({ status: "failed", stopReason: null })).toContain("AGENT STOPPED");
+    expect(ended({ status: "completed", stopReason: "end_turn" })).not.toMatch(/STOPPED/);
+    expect(turnCheckpointsAvailable(chatId)).toBe(false);
   });
 
   it("without a cached row there is nothing to paint — hence the cache", () => {

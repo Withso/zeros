@@ -569,6 +569,17 @@ export function clearChatMessages(chatId: string): number {
 
 /** Delete a message and every later one in the chat (click-to-edit). Keyed by
  *  ord so it's stable regardless of msg_id ordering. Returns rows removed. */
+/** From when on an operation takes back what is in a chat: the start of the turn that it names, or of that message. Null: it takes nothing back. */
+export function takenBackSince(op: string, { chatId, mode, turnId, fromMsgId }: Record<string, unknown>): number | null {
+  const from = op === "turns.reset" && mode !== "filesOnly" ? turnId : op === "messages.truncateFrom" ? fromMsgId : null;
+  if (typeof chatId !== "string") return null;
+  if (op === "messages.clear") return 0;
+  if (typeof from !== "string") return null;
+  const db = openZerosDb(), at = db.prepare("SELECT started_at AS since FROM turns WHERE chat_id = ? AND turn_id = ?").get(chatId, from)
+    ?? db.prepare("SELECT created_at AS since FROM chat_messages WHERE chat_id = ? AND msg_id = ?").get(chatId, from);
+  return (at as { since: number } | undefined)?.since ?? null;
+}
+
 export function truncateChatMessagesFrom(
   chatId: string,
   fromMsgId: string,

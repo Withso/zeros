@@ -1,5 +1,6 @@
 #if DEBUG
 import Foundation
+import Synchronization
 import ZerosCore
 
 actor FixtureTransport: ShellTransport {
@@ -13,17 +14,44 @@ actor FixtureTransport: ShellTransport {
     func identity(for account: ChatCacheKey.Account) throws -> CloudMeResponse {
         guard account == Self.account else { throw ShellError.mismatchedOwner }
         identityReads += 1
-        guard Self.accessRemoved, identityReads > 1, let url = Bundle.main.url(forResource: "FixtureIdentity", withExtension: "json"),
+        let removed = Self.accessRemoved && identityReads > 1, none = Self.noOrganization
+        guard removed || none || Self.viewOnly, let url = Bundle.main.url(forResource: "FixtureIdentity", withExtension: "json"),
               var me = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any],
               let organizations = me["organizations"] as? [[String: Any]] else { return try decode("FixtureIdentity") }
-        me["organizations"] = organizations.filter { $0["id"] as? String != organizationID }
+        me["organizations"] = organizations.filter { !none && (!removed || $0["id"] as? String != organizationID) }.map {
+            Self.viewOnly ? $0.merging(["seat": "free"]) { $1 } : $0
+        }
         return try decode(me)
     }
+
+    /// `-fixture-view-only`: you have no Pro seat, as on the Home board's View only.
+    static let viewOnly = ProcessInfo.processInfo.arguments.contains("-fixture-view-only")
+    /// `-fixture-unreachable`: Home's list never comes, as on the board's Couldn't load.
+    static let unreachable = ProcessInfo.processInfo.arguments.contains("-fixture-unreachable")
+    /// `-fixture-stale`: once Home shows, the next read of its list gets no answer, as on the board's Not up to date. The
+    /// one after that does.
+    private var staleReads = ProcessInfo.processInfo.arguments.contains("-fixture-stale") ? 1 : 0
+    private var firstList: Date?
+    /// `-fixture-slow-list`, `-fixture-slow-switch` and `-fixture-slow-refresh`: Home's first list, another
+    /// organization's list or every later list stays on its way until the app ends, as on the Home board's Loading for
+    /// the first time, Switching and Pull to refresh: loading.
+    private static let slow = Set(ProcessInfo.processInfo.arguments)
+
+    private func staysOnItsWay(_ owner: OrganizationKey) -> Bool {
+        if Self.slow.contains("-fixture-slow-list") { return true }
+        if Self.slow.contains("-fixture-slow-switch") { return owner.organizationID != organizationID }
+        return Self.slow.contains("-fixture-slow-refresh") && isLaterList
+    }
+
+    /// Home opens with more than one read: those of its first second belong to the first list.
+    private var isLaterList: Bool { firstList.map { Date().timeIntervalSince($0) > 1 } ?? false }
 
     /// `-fixture-access-removed`: the example organization's access ends as the app opens it. Its list answers 404
     /// as the server's does, and every read of the account after the first leaves it out.
     static let accessRemoved = ProcessInfo.processInfo.arguments.contains("-fixture-access-removed")
     private var identityReads = 0
+    /// `-fixture-no-organization`: a new account, before it has an organization.
+    static let noOrganization = ProcessInfo.processInfo.arguments.contains("-fixture-no-organization")
 
     private let personalID = "55555555-5555-4555-8555-555555555555"
     static let teamLinkID = "77777777-7777-4777-8777-777777777777"
@@ -31,6 +59,8 @@ actor FixtureTransport: ShellTransport {
     static let archivedID = "22222222-aaaa-4222-8222-222222222222"
     /// The one fixture workspace you can send to.
     static let writableID = "33333333-aaaa-4333-8333-333333333333"
+    /// With `-fixture-workspace-removed`: access to that workspace has ended.
+    static let gone = Mutex(false)
 
     private func rows(_ owner: OrganizationKey) throws -> [[String: Any]] {
         guard owner.account == Self.account else { throw ShellError.mismatchedOwner }
@@ -71,12 +101,12 @@ actor FixtureTransport: ShellTransport {
         archived["name"] = "Archived workspace"
         archived["createdAt"] = "2025-11-01T00:00:00.000Z"
         archived["archivedAt"] = sample.createdAt
-        return [template, shared, archived, revisited] + created + (Self.lists ? try Self.listRows(sample) : [])
+        return [template, shared, archived] + (Self.gone.withLock { $0 } ? [] : [revisited]) + created + (Self.lists ? try Self.listRows(sample) : [])
     }
 
-    /// `-fixture-lists`: the Working board's rows, two repositories, two agents at work and four that finished within
-    /// the day, dated from the real clock so their times read as on the board. With the repository board's states: one
-    /// waits for you, one has a pull request open, one sleeps, one failed and one is idle.
+    /// `-fixture-lists`: the Home board's rows in two repositories, dated from the real clock so their times read as on
+    /// the board. Two agents work, one waits for you, one workspace has a pull request open, one sleeps, one failed and
+    /// one is idle.
     static let lists = ProcessInfo.processInfo.arguments.contains("-fixture-lists")
     static let asleep = ProcessInfo.processInfo.arguments.contains("-fixture-asleep")
     /// `-fixture-slow-create`: a new workspace stays on its way until the app ends, as on the New workspace board's
@@ -113,12 +143,17 @@ actor FixtureTransport: ShellTransport {
             row["name"] = item.0
             row["repository"] = item.1
             row["branch"] = "zeros/" + item.2
-            // Claude context size has its pull request open, as on the repository board.
+            // Claude context size has its pull request open, as on the board.
             let pull: [String: Any] = ["repositoryId": item.1, "baseBranch": "main", "prNumber": 41, "prState": "ready",
                                        "prUrl": "https://example.invalid/pull/41"]
             row["github"] = item.2 == "context-size" ? pull : nil
             // Yours to run, so a working row can be swiped to Stop.
             row["readOnly"] = false
+            // A teammate's workspace that you follow, among your own.
+            let theirs = item.2 == "bedrock"
+            row["creatorUserId"] = theirs ? "11111111-aaaa-4111-8111-111111111111" : sample.creatorUserId
+            row["viewerRole"] = theirs ? "member" : "creator"
+            row["following"] = theirs
             row["state"] = item.4 ?? "running"
             let when = Date().addingTimeInterval(-item.3 * 60).formatted(.iso8601)
             row["createdAt"] = when
@@ -131,6 +166,18 @@ actor FixtureTransport: ShellTransport {
     private var created: [[String: Any]] = []
     private var createKeys: [String: String] = [:]
     private var createTries = 0
+
+    /// With `-fixture-lists` the first repository has a picture and the second one of the Mac picker's icons.
+    func repositoryIcons(_ owner: OrganizationKey) throws -> RepositoryIconList {
+        let picture = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFUlEQVR42mP4XxW5YfJTBiB26fwPADcvB+9mZ8Q6AAAAAElFTkSuQmCC"
+        let icons: [[String: Any]] = [
+            ["repository": "Example/project", "icon": ["kind": "upload", "dataUrl": picture]],
+            ["repository": "example/notes", "icon": ["kind": "lucide", "value": "rocket"]],
+        ]
+        return try decode(["icons": Self.lists ? icons : [], "canEdit": false])
+    }
+
+    func accountPicture(_ account: String) -> RepositoryPicture? { nil }
 
     func branches(_ owner: OrganizationKey, repository: String) throws -> [CloudSourceBranches.Branch] {
         guard owner.account == Self.account, owner.organizationID == organizationID else { throw ShellError.mismatchedOwner }
@@ -165,14 +212,34 @@ actor FixtureTransport: ShellTransport {
         return try decode(["workspace": row])
     }
 
+    /// `-fixture-changed-list`, with `-fixture-lists`: every list after the first has a new workspace and one less.
+    private static let changedList = ProcessInfo.processInfo.arguments.contains("-fixture-changed-list")
+
+    private static func changed(_ list: [[String: Any]]) -> [[String: Any]] {
+        list.map { row in
+            guard row["name"] as? String == "Docs cleanup" else { return row }
+            let now = Date().formatted(.iso8601)
+            return row.merging(["id": "70000000-0000-4000-8000-000000000008", "name": "New idea", "createdAt": now,
+                                "activeAt": now]) { $1 }
+        }
+    }
+
     private func writable(_ workspaceID: String) -> Bool {
         workspaceID == Self.writableID || created.contains { $0["id"] as? String == workspaceID }
     }
 
-    func workspaces(_ owner: OrganizationKey, query: CloudWorkspaceListQuery) throws -> CloudWorkspaceListResponse {
+    func workspaces(_ owner: OrganizationKey, query: CloudWorkspaceListQuery) async throws -> CloudWorkspaceListResponse {
         guard owner.organizationID == query.organizationId else { throw ShellError.mismatchedOwner }
         if Self.accessRemoved && owner.organizationID == organizationID { throw CloudRefusal(status: 404, code: "not_found") }
-        let list = try rows(owner)
+        if Self.unreachable { throw URLError(.timedOut) }
+        if staysOnItsWay(owner) { while true { try await Task.sleep(for: .seconds(3_600)) } }
+        if staleReads > 0, isLaterList {
+            staleReads -= 1
+            throw URLError(.timedOut)
+        }
+        if firstList == nil { firstList = Date() }
+        var list = try rows(owner)
+        if Self.changedList, isLaterList { list = Self.changed(list) }
         if owner.organizationID == personalID { return try decode(["workspaces": list]) }
         let matches = list.filter { row in
             (!query.mine || row["creatorUserId"] as? String == owner.account.accountID) &&

@@ -23,6 +23,8 @@ import type { LocalLinkLabel } from "./model";
 export interface CloudLinkLabel extends LocalLinkLabel {
   organizationName: string | null;
   private: boolean;
+  /** Of a chat, as this app names it. */
+  chatId?: string;
 }
 
 export interface CloudLinkSources {
@@ -76,7 +78,7 @@ export function cloudLinkLabel(link: LocalLink, sources: CloudLinkSources): Clou
       return UNAVAILABLE;
     }
     const chat = sources.chats.find((row) => row.id === id && !row.archived);
-    return { ...common, label: chat?.title || "Chat", agentId: chat?.agentId ?? null };
+    return { ...common, label: chat?.title || "Chat", agentId: chat?.agentId ?? null, chatId: id };
   }
   const key = cloudWorkspaceKey(target);
   const row = sources.rows.find((candidate) => candidate.path === key);

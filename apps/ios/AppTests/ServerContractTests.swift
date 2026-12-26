@@ -1,0 +1,213 @@
+import Foundation
+import os
+import Testing
+import ZerosCore
+@testable import Zeros
+
+/// What this app sends to the control plane, and what it can't read an answer without: `ServerContract.json`. The control
+/// plane's own tests send these requests and check its answers against their copy of it, `ios-next.json`, so a server
+/// change that breaks this app fails there. After a change here, run these tests with
+/// TEST_RUNNER_UPDATE_CLIENT_CONTRACT=1 and copy the file over theirs.
+@MainActor struct ServerContractTests {
+    private static let committed = URL(filePath: #filePath).deletingLastPathComponent()
+        .appending(path: "ServerContract.json")
+    private static let org = "22222222-2222-4222-8222-222222222222", workspace = "44444444-4444-4444-8444-444444444444"
+    private static let request = "77777777-7777-4777-8777-777777777777"
+    /// The replay fills these with its own; any other id in a request would be one no server knows.
+    private static let names = [org: "{organizationId}", workspace: "{workspaceId}", request: "{requestId}",
+                                "contract-chat": "{chatId}", "example/project": "{repository}", "contract-model": "{model}"]
+
+    @Test func theServerTestsKnowWhatThisAppSendsAndReads() async throws {
+        let contract = try await CloudJSONValue.object(["version": .integer(1), "client": .string("ios"), "entries": .array(entries())])
+        if ProcessInfo.processInfo.environment["UPDATE_CLIENT_CONTRACT"] == "1" {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            let text = try String(decoding: encoder.encode(contract), as: UTF8.self).replacingOccurrences(of: "\" : ", with: "\": ")
+            return try Data((text + "\n").utf8).write(to: Self.committed)
+        }
+        let known = try resource("ServerContract", CloudJSONValue.self)
+        #expect(known == contract, "Run these tests with TEST_RUNNER_UPDATE_CLIENT_CONTRACT=1 and copy ServerContract.json over ios-next.json")
+    }
+
+    private func entries() async throws -> [CloudJSONValue] {
+        let wire = Wire()
+        let (transport, account) = try await signedIn(wire)
+        let owner = OrganizationKey(account: account, organizationID: Self.org), key = owner.workspace(Self.workspace)
+        let chat = ChatCacheKey(workspace: key, chatID: "contract-chat")
+        let options = SendOptions(agent: .claude, model: "contract-model", effort: "medium", permissionMode: .bypass)
+        let photo = PromptAttachment(id: "1", name: "photo.png", content: .image(Data([0x89, 0x50, 0x4E, 0x47]), mimeType: "image/png"))
+        let prompt = CloudPromptRequest(chatId: chat.chatID, userMessageId: Self.request, agentId: options.agent, model: options.model,
+                                        effort: options.effort, permissionMode: options.permissionMode,
+                                        prompt: PromptAttachment.prompt(text: "Hello", attachments: [photo]), startedAt: 1,
+                                        bubble: PromptAttachment.bubble(text: "Hello", attachments: [photo]))
+        let body = try CloudPendingSend(prompt).body
+
+        func entry<Answer: Decodable>(_ id: String, _ answer: Answer.Type, _ call: () async throws -> Void) async throws -> CloudJSONValue {
+            let sample = try sample(id)
+            let missing = try unread(in: read(answer, sample))
+            #expect(missing.isEmpty, "\(id): give the sample a value for what the app also reads")
+            wire.answer(try JSONEncoder().encode(sample))
+            try await call()
+            let sent = try #require(wire.sent(), "\(id) sent nothing")
+            return try .object(["id": .string(id), "response": shape(of: sample) { (try? read(answer, $0)) != nil } ?? .object([:])]
+                .merging(described(sent)) { $1 })
+        }
+
+        return try await [
+            entry("me", CloudMeResponse.self) { _ = try await transport.identity(for: account) },
+            entry("workspaces.list", CloudWorkspaceListResponse.self) {
+                _ = try await transport.workspaces(owner, query: .init(organizationId: Self.org, limit: CloudWorkspaceListQuery.pageLimit))
+            },
+            entry("workspaces.archived", CloudWorkspaceListResponse.self) {
+                _ = try await transport.workspaces(owner, query: .init(organizationId: Self.org, archived: .only,
+                                                                       limit: CloudWorkspaceListQuery.pageLimit, mine: true))
+            },
+            entry("workspaces.get", CloudWorkspaceResponse.self) { _ = try await transport.detail(key) },
+            entry("workspaces.create", CloudWorkspaceCreateReply.self) {
+                _ = try await transport.createWorkspace(owner, .init(organizationId: Self.org, repository: "example/project",
+                                                                     baseBranch: "main"), key: Self.request)
+            },
+            entry("workspaces.agent-options", CloudAgentOptions.self) { _ = try await transport.agentOptions(key) },
+            entry("workspaces.connect", CloudBridgeTicket.self) { try await transport.openBridge(key).close() },
+            entry("repositories.list", RepositoryListing.self) { _ = try await transport.repositories(owner) },
+            entry("repositories.icons", RepositoryIconList.self) { _ = try await transport.repositoryIcons(owner) },
+            entry("repositories.branches", CloudSourceBranches.self) { _ = try await transport.branches(owner, repository: "example/project") },
+            entry("prompts.send", CloudPromptReply.self) { _ = await transport.send(chat, body: body) },
+            entry("prompts.list", CloudPromptListResponse.self) {
+                _ = try await transport.prompts(chat, query: .init(chatId: chat.chatID, includePayload: .omitted))
+            },
+            entry("prompts.stop", CloudPromptStopReply.self) {
+                _ = try await transport.stop(chat, .init(chatId: chat.chatID, throughEpoch: "0"))
+            },
+            entry("history.sessions", CloudHistoryReply<CloudChatListResult>.self) { _ = try await transport.sessions(key) },
+            entry("history.range", CloudHistoryReply<TranscriptRange>.self) {
+                _ = try await transport.range(chat, request: .range(chatId: chat.chatID, fromIndex: 0, toIndex: CloudHistoryRequest.rangeLimit))
+            },
+            entry("history.since", CloudHistoryReply<CloudMessageDeltaResult>.self) { _ = try await transport.since(chat, revision: 1) },
+        ]
+    }
+
+    // MARK: What it sends
+
+    private func described(_ request: URLRequest) throws -> [String: CloudJSONValue] {
+        func named(_ text: String) -> String { Self.names.reduce(text) { $0.replacingOccurrences(of: $1.key, with: $1.value) } }
+        let url = try #require(request.url)
+        var entry: [String: CloudJSONValue] = [
+            "method": .string(request.httpMethod ?? "GET"),
+            "path": .string(named(url.path + (url.query.map { "?" + $0 } ?? ""))),
+        ]
+        var headers = (request.allHTTPHeaderFields ?? [:]).filter { $0.key.lowercased().hasPrefix("x-zeros-") }.mapValues { CloudJSONValue.string($0) }
+        // The ticket's own key is a new one each time.
+        if request.value(forHTTPHeaderField: "Idempotency-Key") != nil { headers["Idempotency-Key"] = .string("{requestId}") }
+        entry["headers"] = .object(headers)
+        if let body = request.httpBody {
+            #expect(request.value(forHTTPHeaderField: "Content-Type") == "application/json")
+            let value = try JSONDecoder().decode(CloudJSONValue.self, from: body)
+            entry["body"] = value.mapStrings(named)
+        }
+        return entry
+    }
+
+    private func signedIn(_ wire: Wire) async throws -> (LiveTransport, ChatCacheKey.Account) {
+        let config = NativeAuthConfig(channel: .alpha, version: "0.1.0", clientID: wire.client)
+        let auth = AuthSession.scripted(config: config, send: { try wire.respond($0) }, signedOut: {})
+        wire.answer(try JSONEncoder().encode(sample("me")))
+        let state = try #require(URLComponents(url: await auth.begin(), resolvingAgainstBaseURL: false)?.queryItems?
+            .first { $0.name == "state" }?.value)
+        let me = try await auth.complete(#require(URL(string: config.scheme + "://auth/callback#code=contract&state=" + state)))
+        return (LiveTransport(config: config, auth: auth) { _ in }, .init(environment: config.environment, accountID: me.user.id))
+    }
+
+    // MARK: What it reads
+
+    private func sample(_ id: String) throws -> CloudJSONValue {
+        try #require(resource("ServerAnswers", [String: CloudJSONValue].self)[id], "ServerAnswers.json has no \(id)")
+    }
+
+    private func resource<Value: Decodable>(_ name: String, _ type: Value.Type) throws -> Value {
+        let url = try #require(Bundle(for: Wire.self).url(forResource: name, withExtension: "json"))
+        return try JSONDecoder().decode(type, from: Data(contentsOf: url))
+    }
+
+    private func read<Answer: Decodable>(_ type: Answer.Type, _ value: CloudJSONValue) throws -> Answer {
+        try JSONDecoder().decode(type, from: JSONEncoder().encode(value))
+    }
+
+    /// The optional values the app would read that this answer leaves out.
+    private func unread(in value: Any, at path: String = "") -> [String] {
+        let mirror = Mirror(reflecting: value)
+        if mirror.displayStyle == .optional {
+            return mirror.children.first.map { unread(in: $0.value, at: path) } ?? [path]
+        }
+        return mirror.children.flatMap { unread(in: $0.value, at: path + "." + ($0.label ?? "")) }
+    }
+
+    /// The JSON Schema of what `reads` accepts, found by changing one value of an answer at a time. Nil when it accepts
+    /// anything there.
+    private func shape(of value: CloudJSONValue, reads: (CloudJSONValue) -> Bool) -> CloudJSONValue? {
+        let others: [CloudJSONValue] = [.string("?"), .integer(7), .number(1.5), .bool(true), .array([.array([])]), .object(["?": .null])]
+        guard !(others + [.null]).allSatisfy(reads) else { return nil }
+        var schema: [String: CloudJSONValue]
+        switch value {
+        case .object(let fields):
+            var properties: [String: CloudJSONValue] = [:], required: [CloudJSONValue] = []
+            for (name, field) in fields.sorted(by: { $0.key < $1.key }) {
+                func with(_ new: CloudJSONValue?) -> CloudJSONValue {
+                    var changed = fields
+                    changed[name] = new
+                    return .object(changed)
+                }
+                let needed = !reads(with(nil))
+                if let part = shape(of: field, reads: { reads(with($0)) }) { properties[name] = part } else if !needed { continue }
+                if needed { required.append(.string(name)) }
+            }
+            schema = ["type": .string("object"), "properties": .object(properties), "required": .array(required)]
+        case .array(let items):
+            schema = ["type": .string("array")]
+            let parts = items.compactMap { item in shape(of: item) { reads(.array([$0])) } }
+            if let part = parts.first { schema["items"] = parts.allSatisfy { $0 == part } ? part : .object(["anyOf": .array(parts)]) }
+        case .string(let text): schema = reads(.string("?")) ? ["type": .string("string")] : ["const": .string(text)]
+        case .integer, .number: schema = ["type": .string(reads(.number(1.5)) ? "number" : "integer")]
+        case .bool: schema = ["type": .string("boolean")]
+        case .null: return nil
+        }
+        return reads(.null) ? .object(["anyOf": .array([.object(schema), .object(["type": .string("null")])])]) : .object(schema)
+    }
+}
+
+private extension CloudJSONValue {
+    func mapStrings(_ change: (String) -> String) -> CloudJSONValue {
+        switch self {
+        case .string(let text): .string(change(text))
+        case .array(let items): .array(items.map { $0.mapStrings(change) })
+        case .object(let fields): .object(fields.mapValues { $0.mapStrings(change) })
+        default: self
+        }
+    }
+}
+
+/// Answers sign-in as the provider does, and any other request with the answer set last.
+private final class Wire: Sendable {
+    let client = UUID().uuidString
+    private struct State { var answer = Data(), sent: URLRequest? }
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    func answer(_ data: Data) { state.withLock { $0 = State(answer: data) } }
+    func sent() -> URLRequest? { state.withLock { $0.sent } }
+
+    func respond(_ request: URLRequest) throws -> (Data, HTTPURLResponse) {
+        let url = try #require(request.url)
+        let ok = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+        guard url.path == "/user_management/authenticate" else {
+            return (state.withLock { $0.sent = request; return $0.answer }, ok)
+        }
+        let subject = UUID().uuidString
+        let claims = try JSONSerialization.data(withJSONObject: [
+            "sub": subject, "sid": UUID().uuidString, "client_id": client, "exp": Date().addingTimeInterval(3600).timeIntervalSince1970,
+        ] as [String: Any]).base64EncodedString().replacingOccurrences(of: "=", with: "")
+        return try (JSONSerialization.data(withJSONObject: [
+            "access_token": "a.\(claims).b", "refresh_token": UUID().uuidString,
+            "user": ["id": subject, "email": "ada@example.invalid", "email_verified": true] as [String: Any],
+        ] as [String: Any]), ok)
+    }
+}

@@ -15,7 +15,7 @@ import { createPortal } from "react-dom";
 import type { BrowserAppearance } from "@zeros/protocol/browser-tools";
 import { browserIframeResizeFreezeProps } from "./browser-iframe-resize-freeze";
 import { matchesShortcutLetter } from "../../../shared/lib/shortcut-letter";
-import { workspacePreviewAvailable } from "../../../platform/cloud-workspace-access";
+import { previewUnavailable, workspacePreviewAvailable } from "../../../platform/cloud-workspace-access";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
 import { useCloudWorkspaceAccountAccess } from "../../../features/team/cloud-workspace-account-access";
 import {
@@ -245,7 +245,7 @@ export function BrowserTab(props: BrowserTabProps) {
       isLoopbackUrl(normalizeBrowserUrl(props.tab.url ?? "") ?? "")) &&
     !workspacePreviewAvailable(props.scope ?? previewFolder ?? "")
   ) {
-    return <UnavailableBrowser />;
+    return <UnavailableBrowser folder={folder} />;
   }
   return props.tab.browserConversationId ? (
     <NativeAgentBrowserTab {...props} />
@@ -254,14 +254,12 @@ export function BrowserTab(props: BrowserTabProps) {
   );
 }
 
-/** A local page or preview in a cloud workspace: nothing to retry, so a
- * plain state, not an error. Public sites still open in cloud tabs. */
-const CLOUD_PREVIEW_UNAVAILABLE = "Previews aren’t available in cloud workspaces yet";
-
-function UnavailableBrowser() {
+/** A local page or preview of a workspace elsewhere: nothing to retry, so a
+ * plain state, not an error. Public sites still open in its tabs. */
+function UnavailableBrowser({ folder }: { folder: string }) {
   return (
     <div className="bg-bg1 flex min-h-0 flex-1 flex-col">
-      <EmptyState icon={CloudOff} title={CLOUD_PREVIEW_UNAVAILABLE}>
+      <EmptyState icon={CloudOff} title={previewUnavailable(folder)}>
         Local pages open in a Local workspace.
       </EmptyState>
     </div>
@@ -2394,7 +2392,7 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
           displayUrl={effectiveUrl}
           onNavigate={(url) => {
             if (!previewAvailable && isLoopbackUrl(url)) {
-              feedback.error(CLOUD_PREVIEW_UNAVAILABLE);
+              feedback.error(previewUnavailable(scope ?? "")!);
               return;
             }
             navigateAddress(url);

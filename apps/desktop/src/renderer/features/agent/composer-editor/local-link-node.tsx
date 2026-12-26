@@ -12,7 +12,7 @@ import { localLinkSpans, type LocalLinkScope } from "../local-links/model";
 function LocalLinkNodeView({ node, selected }: NodeViewProps) {
   return (
     <NodeViewWrapper as="span" contentEditable={false} data-local-link-node="">
-      <LocalLinkPill href={String(node.attrs.href ?? "")} selected={selected} />
+      <LocalLinkPill href={String(node.attrs.href ?? "")} selected={selected} waits={false} />
     </NodeViewWrapper>
   );
 }
@@ -86,4 +86,9 @@ export function localLinkPasteSlice(
       return schema.nodes.paragraph.create(null, children);
     });
   return new Slice(Fragment.from(paragraphs), 1, 1);
+}
+
+/** The pasted text as it is, a paragraph for each line. */
+export function textPasteSlice(text: string, schema: Schema): Slice {
+  return localLinkPasteSlice(text, schema, undefined, true) ?? new Slice(Fragment.from(schema.text(text)), 0, 0);
 }

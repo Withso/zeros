@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { McpToolApprovals } from "../tool-approvals";
 import type { McpToolApprovalRequest } from "../callers";
+import { assertAnswerAllowed, cardKind, projectCard } from "../../../local-orchestration/cards";
 
 function harness(timeoutMs = 60_000) {
   const requested: { agentId: string; permissionId: string; request: unknown }[] = [];
@@ -65,5 +66,60 @@ describe("McpToolApprovals", () => {
     const abort = new AbortController(); abort.abort();
     await expect(approvals.request(ask(abort.signal))).resolves.toBe("expired");
     expect(requested).toHaveLength(0);
+  });
+
+  it("asks about work for another computer once, in full, and takes only the person's own yes", async () => {
+    const { approvals, requested } = harness(), caller = { agentId: "claude", executionId: "exec-1" }, signal = new AbortController().signal;
+    const question = { computer: "Server", title: "Hand this work to Server?", text: "Run the tests\n".repeat(400), details: ["Claude", "website"] };
+    const yes = approvals.confirm(caller, question, signal);
+    expect(requested[0]!.request).toMatchObject({ sessionId: "exec-1", title: question.title, text: question.text, contextItems: question.details, requiresExplicitApproval: true, approveOnce: true, allowLocalPolicies: false,
+      options: [{ kind: "allow_once" }, { kind: "reject_once" }] });
+    approvals.respond(requested[0]!.permissionId, { outcome: { outcome: "selected", optionId: "allow_once" } });
+    expect(await yes).toBe("once");
+    // "Always" counts only on a card that offers it.
+    for (const outcome of [{ outcome: "selected", optionId: "deny" }, { outcome: "selected", optionId: "allow_always" }, { outcome: "cancelled" }] as const) {
+      const no = approvals.confirm(caller, question, signal); approvals.respond(requested.at(-1)!.permissionId, { outcome }); expect(await no).toBeNull();
+    }
+    const stopped = approvals.confirm(caller, question, signal); approvals.cancelExecution("exec-1"); expect(await stopped).toBeNull();
+    const kept = approvals.confirm(caller, { ...question, always: "Always allow in web" }, signal), offered = requested.at(-1)!;
+    expect(offered.request).toMatchObject({ offersAlways: true, requiresExplicitApproval: true, options: [{ kind: "allow_once" }, { kind: "allow_always", name: "Always allow in web" }, { kind: "reject_once" }] });
+    approvals.respond(offered.permissionId, { outcome: { outcome: "selected", optionId: "allow_always" } });
+    expect(await kept).toBe("always");
+    // An agent with full access gets only the no of it.
+    const record = { type: "permission", id: "p2", agentId: "claude", executionId: "exec-1", chatId: "c", permission: offered.request } as never;
+    expect(projectCard(record, "").options.map(({ id }) => id)).toEqual(["deny"]);
+    const card = { type: "permission", id: "p1", agentId: "claude", executionId: "exec-1", chatId: "c", permission: requested[0]!.request } as never;
+    expect(() => assertAnswerAllowed({ kind: cardKind(card), approving: true, callerLevel: "full", targetLevel: "plan", requiresExplicitApproval: true })).toThrow("needs the user's own approval");
+  });
+
+  it("asks whether agents may go on in two words of its own, once, and never by a saved rule", async () => {
+    const { approvals, requested } = harness(), caller = { agentId: "claude", executionId: "exec-1" }, signal = new AbortController();
+    const title = "Agents passed work on 24 times in 4 minutes without you. Continue?";
+    const yes = approvals.goOn(caller, title, signal.signal);
+    expect(requested[0]!.request).toMatchObject({ sessionId: "exec-1", title, requiresExplicitApproval: true, approveOnce: true, ownAnswers: true, allowLocalPolicies: false,
+      options: [{ name: "Continue", kind: "allow_once" }, { name: "Stop here", kind: "reject_once" }] });
+    approvals.respond(requested[0]!.permissionId, { outcome: { outcome: "selected", optionId: "allow_once" } });
+    expect(await yes).toBe(true);
+    for (const optionId of ["deny", "allow_always"]) {
+      const no = approvals.goOn(caller, title, signal.signal); approvals.respond(requested.at(-1)!.permissionId, { outcome: { outcome: "selected", optionId } }); expect(await no).toBe(false);
+    }
+    // The person wrote in that chat instead.
+    const written = approvals.goOn(caller, title, signal.signal); signal.abort(); expect(await written).toBeNull();
+  });
+
+  it("keeps that question for a person who is away, and takes its end without an answer for no answer", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const { approvals, requested } = harness(), caller = { agentId: "claude", executionId: "exec-1" }, settled = vi.fn();
+    const answer = approvals.goOn(caller, "Continue?", new AbortController().signal);
+    void answer.then(settled);
+    await vi.advanceTimersByTimeAsync(12 * 60 * 60_000);
+    expect([settled.mock.calls.length, approvals.pendingCount()]).toEqual([0, 1]);
+    approvals.cancelExecution("exec-1");
+    expect(await answer).toBeNull();
+    const morning = approvals.goOn(caller, "Continue?", new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(12 * 60 * 60_000);
+    approvals.respond(requested.at(-1)!.permissionId, { outcome: { outcome: "selected", optionId: "allow_once" } });
+    expect(await morning).toBe(true);
   });
 });

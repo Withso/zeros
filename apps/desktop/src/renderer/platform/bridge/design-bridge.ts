@@ -29,6 +29,8 @@ import { isDesignCanvasItemId, type DesignCanvasItem } from "@zeros/protocol/des
 /** What the canvas sends: an item's own fields; no id creates one. */
 export type DesignCanvasItemInput = DesignCanvasItem extends infer Item ? Item extends DesignCanvasItem
   ? Omit<Item, "id"> & { id?: string } : never : never;
+import { DESIGN_DIRECTORIES_CAPABILITY, designDirectoryChangeReplySchema, type DesignDirectoryChange, type DesignDirectoryChangeReply } from "@zeros/design-runtime/directories";
+import { DESIGN_FRAMES_CONFIRM_CAPABILITY, designFramesConfirmReplySchema, designFramesConfirmSchema, type DesignFramesConfirmation } from "@zeros/design-runtime/frame-confirm";
 import { DESIGN_COMPONENT_IDENTITY_CAPABILITY, DESIGN_COMPONENT_IDENTITY_PARAM, DESIGN_LAZY_PREPARATION_CAPABILITY, DESIGN_MUTATION_SNAPSHOTS_CAPABILITY, DESIGN_PAGE_SCOPED_MUTATIONS_CAPABILITY, designMutationCatalogSchema, designPageScopedCatalogSchema, designPreparedFrameSchema, designFramesPrepareSchema, parseDesignFramesPrepareReply, type DesignComponentIdentity, type DesignMutationCatalog, type DesignPageHashes, type DesignPageScopedCatalog } from "@zeros/protocol/design-catalog";
 import { DESIGN_SOURCE_SURFACES_CAPABILITY } from "@zeros/protocol/design-surface";
 import { DESIGN_COMPONENT_OPTIONS_CAPABILITY, DESIGN_FRAMES_LINT_CAPABILITY, DESIGN_FRAMES_PREPARE_LINT_CAPABILITY,
@@ -161,6 +163,25 @@ export async function bridgeDesignLintFrames(bridge: RuntimeClient, input: {
   } finally { off?.(); }
 }
 
+/** Which of the prepared frames the renderer holds the engine would prepare
+ * the same again; null when it cannot answer design.frames.confirm. */
+export async function bridgeDesignConfirmFrames(bridge: RuntimeClient, input: {
+  workspaceId: string; directoryId: string; catalogRevision: string; frames: ReadonlyArray<{ file: string; key: string }>;
+}): Promise<DesignFramesConfirmation | null> {
+  if (!bridge.supportsEngineCapability?.(DESIGN_FRAMES_CONFIRM_CAPABILITY, input.workspaceId)) return null;
+  const params = designFramesConfirmSchema.parse(input);
+  let retired = false;
+  const off = bridge.onStatusChange?.((status) => { if (status !== "connected") retired = true; });
+  try {
+    const reply = designFramesConfirmReplySchema.parse(await rawWorkspaceOp(bridge, "design.frames.confirm", params, 10_000));
+    if (retired) throw new Error("Design confirmation connection was retired.");
+    const asked = new Set(params.frames.map((frame) => frame.file));
+    if (reply.directoryId !== params.directoryId || reply.catalogRevision !== params.catalogRevision || reply.confirmed.some((file) => !asked.has(file)))
+      throw new Error("Invalid Design confirmation coverage or owner.");
+    return { confirmed: reply.confirmed, lintInputs: reply.lintInputs };
+  } finally { off?.(); }
+}
+
 export interface DesignLintViolationWire {
   ruleId: string;
   severity: "error" | "warning";
@@ -279,8 +300,11 @@ export interface DesignWorkspaceSnapshotWire {
     stalePages?: string[];
     /** The next preparation must fetch lint rows for externally changed frames. */
     relint?: string[];
-    /** Read lint separately when the write prepared a frame without it. */
+    /** Read lint separately when the write prepared a frame without it, or its
+     * rows may be older than what lint reads. */
     lintPending?: string[];
+    /** What lint read beside each frame's own sources at the last confirmation; every settled row was linted since. */
+    lintInputs?: string;
   };
   /** Absent only on older engines and pre-migration boot snapshots. */
   directoryId?: string;
@@ -761,11 +785,13 @@ async function runDesignPreviewJob<T>(
   parse: (result: unknown) => T,
 ): Promise<T> {
   const cancellable = bridge.supportsEngineCapability?.(DESIGN_PREVIEW_JOBS_CAPABILITY, workspaceId) === true;
+  // A cloud machine draws its own pictures and stops them when its socket closes: nothing of theirs is left on this device to confirm.
+  const elsewhere = isCloudWorkspace(workspaceId);
   const jobId = cancellable ? crypto.randomUUID() : undefined;
   const deadline = Date.now() + jobTimeoutMs;
   let terminal = false;
   let lostConnection = false;
-  const offStatus = bridge.onStatusChange?.((status) => {
+  const offStatus = elsewhere ? undefined : bridge.onStatusChange?.((status) => {
     if (status !== "connected") lostConnection = true;
   });
   let cancellation: Promise<void> | undefined;
@@ -799,7 +825,7 @@ async function runDesignPreviewJob<T>(
   }
   try { await cancellation; }
   catch {
-    if (!terminal) {
+    if (!terminal && !elsewhere) {
       designCaptureScheduler.quarantine();
       throw Object.assign(new DesignCaptureCleanupUnconfirmedError(), "error" in outcome ? { cause: outcome.error } : {});
     }
@@ -1051,13 +1077,13 @@ function designPageMutationReply(value: unknown, operation: string): DesignPageM
 
 export async function bridgeDesignCreatePage(bridge: RuntimeClient, workspaceId: string, title?: string): Promise<DesignPageMutationReplyWire> {
   return designPageMutationReply(await workspaceOp(bridge, "design.page.create", {
-    workspaceId, ...(title !== undefined ? { title } : {}), ...componentIdentityMutationSnapshot(bridge, workspaceId),
+    workspaceId, ...(title !== undefined ? { title } : {}), ...catalogMutationSnapshot(bridge, workspaceId),
   }), "design.page.create");
 }
 
 export async function bridgeDesignRenamePage(bridge: RuntimeClient, workspaceId: string, pageId: string, title: string): Promise<DesignPageMutationReplyWire> {
   return designPageMutationReply(await workspaceOp(bridge, "design.page.rename", {
-    workspaceId, pageId, title, ...componentIdentityMutationSnapshot(bridge, workspaceId),
+    workspaceId, pageId, title, ...catalogMutationSnapshot(bridge, workspaceId),
   }), "design.page.rename");
 }
 
@@ -1082,7 +1108,7 @@ function designCanvasItemReply(value: unknown, operation: string, pageId: string
 export async function bridgeDesignPutCanvasItem(bridge: RuntimeClient, workspaceId: string, pageId: string,
   item: DesignCanvasItemInput): Promise<DesignCanvasItemReplyWire> {
   return designCanvasItemReply(await workspaceOp(bridge, "design.canvas.item.put", {
-    workspaceId, pageId, item, ...componentIdentityMutationSnapshot(bridge, workspaceId),
+    workspaceId, pageId, item, ...catalogMutationSnapshot(bridge, workspaceId),
   }),
     "design.canvas.item.put", pageId);
 }
@@ -1090,7 +1116,7 @@ export async function bridgeDesignPutCanvasItem(bridge: RuntimeClient, workspace
 export async function bridgeDesignDeleteCanvasItem(bridge: RuntimeClient, workspaceId: string, pageId: string,
   itemId: string): Promise<DesignCanvasItemReplyWire> {
   return designCanvasItemReply(await workspaceOp(bridge, "design.canvas.item.delete", {
-    workspaceId, pageId, itemId, ...componentIdentityMutationSnapshot(bridge, workspaceId),
+    workspaceId, pageId, itemId, ...catalogMutationSnapshot(bridge, workspaceId),
   }),
     "design.canvas.item.delete", pageId);
 }
@@ -1138,7 +1164,7 @@ export async function bridgeDesignDeletePage(bridge: RuntimeClient, workspaceId:
   snapshot: DesignWorkspaceSnapshotWire;
 }> {
   const result = await workspaceOp(bridge, "design.page.delete", {
-    workspaceId, pageId, expectedFrameIds, ...componentIdentityMutationSnapshot(bridge, workspaceId),
+    workspaceId, pageId, expectedFrameIds, ...catalogMutationSnapshot(bridge, workspaceId),
   }) as {
     deleted?: { pageId: string }; snapshot?: DesignWorkspaceSnapshotWire;
   } | null;
@@ -1210,7 +1236,7 @@ export async function bridgeDesignRenameFrame(
     workspaceId,
     frame,
     title,
-    ...componentIdentityMutationSnapshot(bridge, workspaceId),
+    ...scopedMutationSnapshot(bridge, workspaceId),
   })) as {
     frame?: DesignFrameSummaryWire;
     snapshot?: DesignWorkspaceSnapshotWire;
@@ -1442,12 +1468,17 @@ function componentIdentityMutationSnapshot(bridge: RuntimeClient, workspaceId: s
   return { [DESIGN_COMPONENT_IDENTITY_PARAM]: true };
 }
 
+/** For a write to pages or to what stands beside their frames: the reply lists every page. */
+function catalogMutationSnapshot(bridge: RuntimeClient, workspaceId: string) {
+  return { ...(bridge.supportsEngineCapability?.(DESIGN_MUTATION_SNAPSHOTS_CAPABILITY, workspaceId) ? { snapshotMode: "scoped" } : {}),
+    ...componentIdentityMutationSnapshot(bridge, workspaceId) };
+}
+
 function scopedMutationSnapshot(bridge: RuntimeClient, workspaceId: string) {
-  const componentIdentity = componentIdentityMutationSnapshot(bridge, workspaceId);
-  if (!bridge.supportsEngineCapability?.(DESIGN_MUTATION_SNAPSHOTS_CAPABILITY, workspaceId)) return componentIdentity;
-  const knownPages = bridge.supportsEngineCapability(DESIGN_PAGE_SCOPED_MUTATIONS_CAPABILITY, workspaceId)
+  const catalog = catalogMutationSnapshot(bridge, workspaceId);
+  const knownPages = catalog.snapshotMode && bridge.supportsEngineCapability(DESIGN_PAGE_SCOPED_MUTATIONS_CAPABILITY, workspaceId)
     ? knownPagesReader?.(workspaceId) : undefined;
-  return { snapshotMode: "scoped", ...(knownPages ? { knownPages } : {}), ...componentIdentity };
+  return { ...catalog, ...(knownPages ? { knownPages } : {}) };
 }
 
 export async function bridgeDesignUpdateStyles(
@@ -1569,6 +1600,8 @@ export interface DesignDirectoryListingWire {
   directories: string[];
   /** The resolved `[design] directory` pointer ("Zeros Design" when unset). */
   pointer: string;
+  /** Folders that were hidden, which can be brought back; an older engine leaves them out. */
+  hidden?: string[];
   /** The folder the engine currently treats as active for this checkout. */
   active: string;
   /** On entry, exists:false requires initialization even for a reserved folder; legacy omission differs from a refused null preview. */
@@ -1582,4 +1615,19 @@ export async function bridgeDesignListDirectories(
   return (await workspaceOp(bridge, "design.listDirectories", {
     workspaceId,
   })) as DesignDirectoryListingWire;
+}
+
+/** Whether this checkout's engine can create, rename, hide and restore Design folders. */
+export function supportsDesignDirectoryChanges(bridge: RuntimeClient, workspaceId: string): boolean {
+  return bridge.supportsEngineCapability?.(DESIGN_DIRECTORIES_CAPABILITY, workspaceId) === true;
+}
+
+/** Edits that still wait for their save must go first: they name frames of the folder as it is now. */
+export async function bridgeDesignChangeDirectory(
+  bridge: RuntimeClient,
+  workspaceId: string,
+  change: DesignDirectoryChange,
+): Promise<DesignDirectoryChangeReply> {
+  // An older folder is brought to the paged layout first, frame by frame.
+  return designDirectoryChangeReplySchema.parse(await workspaceOp(bridge, "design.directory.change", { workspaceId, change }, 60_000));
 }

@@ -11,7 +11,6 @@ import {
   chmod,
   mkdir,
   mkdtemp,
-  rename,
   rm,
   stat,
 } from "node:fs/promises";
@@ -21,6 +20,7 @@ import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import { zerosDataDir } from "../../../db/paths";
 import { compareVersions } from "../../probes";
+import { renameReadOnlyFolder } from "../../rename-folder";
 import type {
   AcpProviderDescriptor,
   AcpRuntimeTarget,
@@ -204,7 +204,7 @@ async function install(
       }
     }
     try {
-      await rename(stage, root);
+      await renameReadOnlyFolder(stage, root);
       locked.length = 0;
     } catch (error) {
       // A separate engine may have published the same verified pin first.

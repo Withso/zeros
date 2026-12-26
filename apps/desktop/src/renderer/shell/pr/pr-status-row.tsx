@@ -20,7 +20,8 @@ import type { ReactNode } from "react";
 // Not rendered for Local main (the merge target — it never has a PR).
 // ──────────────────────────────────────────────────────────
 
-import { RemoteGitActions } from "./remote-git-actions";
+import { useRemoteCheckout, type RemoteCheckout } from "./remote-checkout";
+import { triggerGitRefresh } from "../use-git-refresh-key";
 import { isRemoteWorkspaceRow } from "../../state/remote-destination";
 import React, { useState } from "react";
 import { Upload } from "lucide-react";
@@ -28,7 +29,7 @@ import { Upload } from "lucide-react";
 import { useNativeRuntime } from "@/renderer/platform/runtime";
 import { type Workspace } from "@/renderer/platform/git";
 import { PrStatusIsland } from "./pr-status-island";
-import { CreatePrButton } from "./create-pr-button";
+import { CreatePrButton, UnavailableCreatePrButton } from "./create-pr-button";
 import { TargetBranchButton } from "./target-branch-select";
 import { useWorkspaceHasChanges } from "./use-workspace-has-changes";
 import { isGithubDotComRemote } from "./github-url";
@@ -44,6 +45,7 @@ import { useFirstPush } from "./use-first-push";
 import { GIT_SHORTCUTS, useGitShortcutRequests, type SurfaceGitShortcut } from "./git-shortcuts";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 
+const NOTHING_TO_PR = "Nothing to PR yet — this branch has no changes";
 const CREATE_PR_SHORTCUT: readonly SurfaceGitShortcut[] = ["create-pr"];
 
 const cloudUnavailableCopy: Record<CloudGithubUnavailableReason, string> = {
@@ -59,13 +61,17 @@ const cloudUnavailableCopy: Record<CloudGithubUnavailableReason, string> = {
   "unavailable": "Couldn't verify GitHub access. Try again shortly.",
 };
 
-export function PrStatusRow(props: Parameters<typeof StandardPrStatusRow>[0]) {
-  if (props.workspace && isRemoteWorkspaceRow(props.workspace)) return (
-    <PanelHeader size="window" className="gap-2">
-      <RemoteGitActions key={props.workspace.id} workspace={props.workspace} active={props.active} />
-    </PanelHeader>
-  );
-  return <StandardPrStatusRow {...props} />;
+type PrStatusRowProps = Omit<Parameters<typeof StandardPrStatusRow>[0], "computer">;
+
+export function PrStatusRow(props: PrStatusRowProps) {
+  return props.workspace && isRemoteWorkspaceRow(props.workspace) ? <ComputerPrStatusRow {...props} /> : <StandardPrStatusRow {...props} />;
+}
+
+/** The same row, with what another computer and GitHub say about the workspace there. */
+function ComputerPrStatusRow(props: PrStatusRowProps) {
+  const computer = useRemoteCheckout(props.workspace, props.active);
+  if (!computer) return <PanelHeader size="window" />;
+  return <StandardPrStatusRow {...props} workspace={computer.workspace} originUrl={computer.originUrl} computer={computer} />;
 }
 
 function StandardPrStatusRow({
@@ -73,6 +79,7 @@ function StandardPrStatusRow({
   originUrl,
   active,
   leading,
+  computer,
 }: {
   workspace: Workspace | null;
   originUrl: string | null;
@@ -80,8 +87,10 @@ function StandardPrStatusRow({
   active: boolean;
   /** Shown first in the row: a workspace of several repositories' switcher. */
   leading?: ReactNode;
+  /** The workspace is on another computer. */
+  computer?: RemoteCheckout;
 }) {
-  const nativeReady = useNativeRuntime().ready;
+  const engineReady = useNativeRuntime().ready, nativeReady = computer ? computer.connected : engineReady;
   const prWorkspace = workspace;
   // "Anything to PR?" gates the button's ENABLED state (not its visibility —
   // this row is the stable home for PR creation, so the button stays put).
@@ -91,11 +100,12 @@ function StandardPrStatusRow({
   const document = useCloudGithubPrDocument(prWorkspace?.id);
   const cloudReady = document?.status === "ready" || document?.status === "busy";
   const supported = document?.capabilities.githubPullRequests === 1;
-  const changesKnown = useWorkspaceHasChanges(prWorkspace, active && (!cloud || cloudReady));
+  const changesKnown = useWorkspaceHasChanges(prWorkspace, active && (computer ? computer.connected : !cloud || cloudReady));
   const hasChanges = changesKnown ?? false;
-  const { remoteUrl } = useRepositoryRemote(prWorkspace?.repoRoot, originUrl, active && !cloud);
+  const refusal = computer ? computer.refusals.create : cloud && !cloudReady ? "Start this workspace to publish its branch" : undefined;
+  const { remoteUrl } = useRepositoryRemote(prWorkspace?.repoRoot, originUrl, active && !cloud && !computer);
   const canPush = cloud ? cloudReady && supported : nativeReady;
-  const firstPush = useFirstPush(prWorkspace?.prNumber == null ? prWorkspace : null, active && canPush);
+  const firstPush = useFirstPush(prWorkspace?.prNumber == null && !computer ? prWorkspace : null, active && canPush);
   const [confirmation, setConfirmation] = useState<{ id: string; branch: string; count: number } | null>(null);
   const pending = active && canPush && confirmation?.id === prWorkspace?.id &&
     confirmation?.branch === firstPush.data?.branch ? confirmation : null;
@@ -135,7 +145,8 @@ function StandardPrStatusRow({
         key={prWorkspace.id}
         workspace={prWorkspace}
         active={active}
-        localDesktop={nativeReady}
+        localDesktop={nativeReady && !computer}
+        computer={computer}
       />
     );
     return leading ? <>{<PanelHeader size="window" className="gap-2">{leading}</PanelHeader>}{island}</> : island;
@@ -146,7 +157,8 @@ function StandardPrStatusRow({
         <>
           {leading}
           {/* Left: pick the base branch (remote-only). Right: Create PR. */}
-          <TargetBranchButton workspace={prWorkspace} disabled={cloud ? !cloudReady : !nativeReady} emptyBranch={firstPush.data?.branch} />
+          <TargetBranchButton workspace={prWorkspace} disabled={cloud ? !cloudReady : computer ? !computer.renames : !nativeReady} emptyBranch={firstPush.data?.branch}
+            onChanged={computer && (() => triggerGitRefresh(prWorkspace.id))} />
           <div className="flex-1" />
           {/* Project capability refresh discovers added/removed remotes. A
               missing remote must not advertise a GitHub-only action. */}
@@ -190,14 +202,17 @@ function StandardPrStatusRow({
                 </DialogContent>
               </Dialog>
             </>
-          ) : (cloud ? supported : nativeReady) && isGithubDotComRemote(cloud ? originUrl : remoteUrl) && (
+          ) : computer && !computer.settled ? (
+            !computer.connected && <UnavailableCreatePrButton reason={computer.refusals.create!} />
+          ) : (computer || (cloud ? supported : nativeReady)) && isGithubDotComRemote(cloud || computer ? originUrl : remoteUrl) && (
             <CreatePrButton
               workspace={prWorkspace}
-              originUrl={cloud ? originUrl : remoteUrl}
+              originUrl={cloud || computer ? originUrl : remoteUrl}
+              computerHead={computer?.head}
               active={active}
-              disabled={!hasChanges || cloud && !cloudReady}
-              takesShortcut={changesKnown !== undefined || (cloud && !cloudReady)}
-              disabledReason={cloud && !cloudReady ? "Start this workspace to publish its branch" : "Nothing to PR yet — this branch has no changes"}
+              disabled={!hasChanges || !!refusal}
+              takesShortcut={changesKnown !== undefined || !!refusal}
+              disabledReason={refusal ?? NOTHING_TO_PR}
             />
           )}
         </>

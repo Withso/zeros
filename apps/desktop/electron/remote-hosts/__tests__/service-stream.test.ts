@@ -6,7 +6,7 @@
 
 import { remoteGithubSigned } from "@zeros/protocol/remote-github";
 import { nodeRemoteCrypto } from "../../../src/engine/host/device-keys";
-import { pullRequestDigest } from "../../../src/engine/host/github-access";
+import { HostGithubAccess, pullRequestDigest } from "../../../src/engine/host/github-access";
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -24,6 +24,10 @@ import {
 import { RemoteHostBridge, type RemoteHostsMessage } from "../../../src/renderer/platform/bridge/remote-host-bridge";
 import { RemoteNotices, type RemoteNotice } from "../notices";
 import { SavedHistory } from "../saved-history";
+import { randomUUID } from "node:crypto";
+import type { HandoutDraft, HandoutFrame } from "../../../shared/agent-handout";
+import type { HandoverComputer, HandoverSent } from "../../../shared/agent-handover";
+import { HandoutCarrier } from "../handout-carrier";
 import type { Standing } from "../device-registration";
 import { RemoteHostsService, type RemoteHostsCaller, type RemoteHostsEvent, type RemoteHostsIdentity } from "../service";
 import { RemoteHostSession } from "../controller";
@@ -60,6 +64,12 @@ async function until(check: () => boolean, what: string, timeoutMs = 5_000) {
 
 async function connected(options: {
   timeoutMs?: number; expiresIn?: number; shared?: "enrolled" | "unenrolled"; registrations?: ConstructorParameters<typeof RemoteHostsService>[0]["registrations"];
+  handouts?: (service: () => RemoteHostsService, now: () => number) => HandoutCarrier;
+  github?: ConstructorParameters<typeof RemoteHostsService>[0]["github"];
+  handedOn?: ConstructorParameters<typeof RemoteHostsService>[0]["handedOn"];
+  cloudQuestions?: ConstructorParameters<typeof RemoteHostsService>[0]["cloudQuestions"];
+  /** The computer can reach GitHub for its people. */
+  publishing?: true;
 } = {}) {
   const dir = tempDir();
   const enrolled = options.shared === "enrolled";
@@ -67,6 +77,8 @@ async function connected(options: {
   type Machine = { offlineHistory?: "allowed" | "prohibited"; project?: number };
   let register: ((controllerKey: string | null, caps: typeof permissions, machine?: Machine) => Promise<void>) | undefined;
   const h = await startHarness(dir, { device: {}, sharedTurns: !!options.shared,
+    ...(options.publishing && { github: ({ db, signer }) => ({ github: new HostGithubAccess({ signer, deviceKey: () => undefined, ask: async () => { throw new Error("asked"); },
+      project: id => (db.prepare("SELECT project FROM host_repository_github WHERE repository_id=?").get(id) as { project: string } | undefined)?.project ?? null }) }) }),
     directory: !enrolled ? undefined : async deps => {
       const repo = tempDir();
       onTestFinished(() => rmSync(repo, { recursive: true, force: true }));
@@ -89,7 +101,8 @@ async function connected(options: {
   });
   harnesses.push(h);
   const sent: Frame[] = [];
-  const hold = { type: null as string | null, ids: new Set<string>(), held: false };
+  /** `lose`: what is held never comes, and what follows it does. */
+  const hold = { type: null as string | null, ids: new Set<string>(), held: false, lose: false };
   const script: CarrierScript = {
     outbound: frame => {
       sent.push(frame);
@@ -98,7 +111,7 @@ async function connected(options: {
     inbound: frame => {
       if (frame.type === "result" && hold.ids.has(String(frame.id))) {
         hold.held = true;
-        return "hold";
+        return hold.lose ? [] : "hold";
       }
       return "pass";
     },
@@ -115,7 +128,11 @@ async function connected(options: {
   const tell = () => { for (const id of h.controllers.activeControllerIds()) h.controllers.accessChanged(id); };
   await update(permissions);
   const emitted: RemoteHostsEvent[] = [], alerts: RemoteNotice[] = [], open = new Set<string>();
-  const service = new RemoteHostsService({
+  const service: RemoteHostsService = new RemoteHostsService({
+    ...(options.handedOn && { handedOn: options.handedOn }),
+    ...(options.cloudQuestions && { cloudQuestions: options.cloudQuestions }),
+    ...(options.handouts && { handouts: options.handouts(() => service, () => h.clock.now) }),
+    ...(options.github && { github: options.github }),
     notices: new RemoteNotices({
       show: notice => { alerts.push(notice); open.add(notice.chatId); },
       close: prefix => { for (const id of open) if (id.startsWith(prefix)) open.delete(id); },
@@ -149,7 +166,7 @@ describe("alerts for work on another computer", () => {
     h.port.permission(turnId);
     await until(() => alerts.length === 1, "the alert");
     const asked = delivered().flatMap(e => e.kind === "event" && e.event.kind === "permission" ? [e.event] : [])[0]!;
-    expect(alerts).toEqual([{ chatId: `remote:${HOST}:${workspaceId}:${chatId}`, workspaceName: "Untitled", kind: "approval", about: asked.requestId }]);
+    expect(alerts).toEqual([{ chatId: `remote:${HOST}:${workspaceId}:${chatId}`, workspaceName: "studio.local", kind: "approval", about: asked.requestId }]);
     const { requestId, resolverEpoch } = asked;
     expect(await service.answer(OWNER, HOST, { destination: { hostId: HOST, workspaceId }, requestId, resolverEpoch, turnId, kind: "permission" } as never, { decision: "allow" })).toMatchObject({ ok: true });
     expect(open.size).toBe(0);
@@ -170,6 +187,121 @@ describe("alerts for work on another computer", () => {
     await until(() => open.size === 0, "the alert to close");
     await settle(50);
     expect(alerts).toHaveLength(1);
+  });
+});
+
+it("says once in the app's log why it ended all connections, and nothing without any", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {}); onTestFinished(() => { warn.mockRestore(); });
+  const { service } = await connected(), said = () => warn.mock.calls.flat();
+  service.setEnabled(OWNER, false); service.setEnabled(OWNER, true); service.contentsEnded(OWNER.contents);
+  expect(said()).toEqual(["[remote-hosts] connection ended here computer=all reason=turned-off"]);
+});
+
+it("says which chat there ended a turn, and each time the line is up again, for work that chats here handed on", async () => {
+  const heard: unknown[] = [], computerBack = vi.fn(), cloudQuestions = { cards: () => [], elsewhere: () => [], goesOn: () => [], has: () => false, press: async () => "over" as const, seated: () => {}, listed: () => {}, computerBack };
+  const { service, h } = await connected({ cloudQuestions, handedOn: { ended: (...at) => { heard.push(["ended", ...at]); }, back: hostId => { heard.push(["back", hostId]); } } });
+  expect([heard, computerBack.mock.calls.length]).toEqual([[["back", HOST]], 1]);
+  const { workspaceId, chatId, turnId } = await startTurn(service);
+  await until(() => h.port.turns.has(turnId), "the provider start");
+  h.port.text(turnId, "Working"); await settle(20);
+  expect(heard).toHaveLength(1);
+  h.port.finish(turnId, "end_turn");
+  await until(() => heard.length === 2, "the end");
+  expect(heard[1]).toEqual(["ended", HOST, workspaceId, chatId]);
+  sessionOf(service).close();
+  await until(() => heard.length === 3, "the new connection");
+  expect([heard[2], computerBack.mock.calls.length]).toEqual([["back", HOST], 2]);
+});
+
+describe("work that an agent there wants to hand to another computer", () => {
+  const TOWER = uuid(55), ME = uuid(34);
+  const there: HandoverComputer = { computer: TOWER, name: "tower", online: true, takesWork: "asks", repositories: [], agents: [] };
+  async function world() {
+    const deliver = vi.fn(async (_handover: unknown, agreed: boolean): Promise<HandoverSent> => agreed ? { state: "started", workspaceId: uuid(56), chatId: uuid(57), computer: "tower" } : { state: "ask", computer: "tower", repository: "website" });
+    const tower = { hostId: TOWER, name: "tower", online: true, repositories: {}, labels: { web: "website" } };
+    const w = await connected({ shared: "enrolled", registrations: { start: () => {}, forget: () => {}, stop: () => {}, organizationOf: async () => undefined, owners: async () => new Map([[HOST, null], [TOWER, null]]) } as never,
+      handouts: (service, now) => new HandoutCarrier({
+        control: { deliver: deliver as never, computers: async () => [there], carriedCloud: () => null, mayGoOn: async () => true },
+        person: () => ({ accountId: ME }), offers: host => service().handoverHosts().asks(host), dates: host => service().handoverHosts().dates(host), owners: () => service().handoverHosts().owners(),
+        hosts: { list: () => { const own = service().handoverHosts().list(); return own.length ? [...own, tower] : []; }, read: (...input) => service().handoverHosts().read(...input) },
+        cards: { show: card => service().handoutCards.show(card), goOn: question => service().handoutCards.goOn(question), over: askId => service().handoutCards.over(askId) }, now,
+      }) });
+    const { workspaceId, chatId } = await startTurn(w.service), out = w.h.handouts!;
+    const draft = (): HandoutDraft => ({ handoverId: randomUUID(), beganIn: null, from: { workspaceId, chatId, title: "Benchmarks", depth: 0, mode: "ask" }, handOns: 1, personAt: 1,
+      to: { kind: "new-chat", at: { at: "computer", computerId: TOWER }, projectId: "web", workspace: { kind: "new", name: null, baseBranch: null }, provider: "claude", model: null, effort: null, name: null, mode: "ask" }, text: "Run the benchmarks" });
+    const cards = () => w.emitted.flatMap(event => event.kind === "handouts" ? [event.cards] : []).at(-1) ?? [];
+    await vi.waitFor(async () => expect(await out.places(ME)).toHaveLength(1), 5_000);
+    return { ...w, workspaceId, chatId, out, draft, deliver, cards };
+  }
+
+  it("is asked in its chat, alerts once, and goes out only with the yes of the window that main admitted", async () => {
+    const w = await world(), work = w.draft(), done = w.out.send(ME, work, () => true);
+    await until(() => w.cards().length === 1, "the card");
+    const { askId } = w.cards()[0]!;
+    expect(w.cards()).toMatchObject([{ hostId: HOST, computer: "tower", repository: "website", draft: { from: work.from, to: work.to, text: work.text } }]);
+    expect(w.alerts).toEqual([{ chatId: `remote:${HOST}:${w.workspaceId}:${w.chatId}`, workspaceName: "studio.local", kind: "approval", about: askId }]);
+    expect(await w.service.pressHandout(SECOND, askId, true)).toEqual({ ok: false, reason: "not-authorized" });
+    expect(w.deliver.mock.calls.map(([, agreed]) => agreed)).toEqual([false]);
+    // A page that asks for more than its card offers gets this one yes, and nothing is kept.
+    expect(await w.service.pressHandout(OWNER, askId, true, true)).toEqual({ ok: true, result: "taken" });
+    expect(await done).toEqual({ state: "started", workspaceId: uuid(56), chatId: uuid(57) });
+    expect(w.deliver.mock.calls.map(([, agreed]) => agreed)).toEqual([false, true]);
+    expect([w.cards(), w.open.size, await w.service.pressHandout(OWNER, askId, true)]).toEqual([[], 0, { ok: true, result: "over" }]);
+  });
+
+  it("asks in the chat there whether its agents may go on, alerts once also after a new connection, and takes back what that computer takes back", async () => {
+    const w = await world(), said = vi.fn(() => true), chat = { chatId: w.chatId, workspaceId: w.workspaceId, accountId: ME, times: 50 };
+    const asked = () => w.emitted.flatMap(event => event.kind === "handouts" ? [event.goOn] : []).at(-1) ?? [];
+    w.out.goOn([chat], said); await until(() => asked().length === 1, "the question");
+    const { askId } = asked()[0]!;
+    expect(asked()).toEqual([{ askId, hostId: HOST, workspaceId: w.workspaceId, chatId: w.chatId, times: 50 }]);
+    sessionOf(w.service).close(); await until(() => asked().length === 0, "the end of the line"); await until(() => asked().length === 1, "the new line");
+    expect(w.alerts).toEqual([{ chatId: `remote:${HOST}:${w.workspaceId}:${w.chatId}`, workspaceName: "studio.local", kind: "approval", about: askId }]);
+    expect(await w.service.pressHandout(OWNER, askId, true)).toEqual({ ok: true, result: "taken" });
+    expect([said.mock.calls, w.deliver.mock.calls, asked(), w.open.size]).toEqual([[[chat, true]], [], [], 0]);
+    w.out.goOn([], said); w.out.goOn([chat], said); await until(() => asked().length === 1, "the next question");
+    w.out.goOn([], said); await until(() => asked().length === 0, "its end"); expect([w.alerts.length, w.open.size]).toEqual([2, 0]);
+  });
+
+  it("tells a computer that can't be read now from one that doesn't know this", async () => {
+    const w = await world(), { asks, takes, carries } = w.service.handoverHosts(), read = vi.spyOn(w.service, "read");
+    expect([await asks(HOST), await takes(HOST), await carries(HOST)]).toEqual([{ follows: true, cloud: true, ends: true, goOn: true }, true, true]);
+    for (const reason of ["no-answer", "revalidating", "not-connected"]) {
+      read.mockResolvedValue({ ok: false, reason } as never);
+      expect([await asks(HOST), await takes(HOST), await carries(HOST)], reason).toEqual([undefined, null, null]);
+    }
+    read.mockResolvedValue({ ok: false, reason: "not-available" } as never);
+    expect([await asks(HOST), await takes(HOST), await carries(HOST)]).toEqual([null, false, false]);
+  });
+
+  it("shows after a pause exactly what still waits", async () => {
+    const w = await world(), stop = new AbortController();
+    // Another app of the same person, which goes on while this one asks for the person's role again.
+    const other = { accountId: ME, send: (frame: HandoutFrame) => { if ("ask" in frame && frame.ask.kind !== "card") queueMicrotask(() => w.out.answer(other, frame.ask.askId, frame.ask.kind === "places" ? { places: [there] } : { sent: { state: "ask" } })); } };
+    w.out.open(other); await w.out.places(ME);
+    const first = w.out.send(ME, w.draft(), () => true, stop.signal);
+    await until(() => w.cards().length === 1, "the first card");
+    const ends = w.service.suspend()!;
+    stop.abort(); expect(await first).toEqual({ state: "ended" });
+    await settle(20); expect(w.cards()).toHaveLength(1);
+    w.service.resume(ends);
+    await until(() => w.cards().length === 0, "the first card to go");
+    const paused = w.service.suspend()!, second = { ...w.draft(), text: "The second" }; void w.out.send(ME, second, () => true); await settle(50);
+    expect(w.cards()).toEqual([]);
+    w.service.resume(paused);
+    await until(() => w.cards()[0]?.draft.text === second.text, "the second card");
+    expect(w.cards()).toHaveLength(1);
+  });
+
+  it("goes with the connection, and is back with it while the agent still waits", async () => {
+    const w = await world(); void w.out.send(ME, w.draft(), () => true);
+    await until(() => w.cards().length === 1, "the card");
+    const { askId } = w.cards()[0]!;
+    await w.service.disconnect(OWNER, HOST); await until(() => w.cards().length === 0, "it to go");
+    expect(w.open.size).toBe(0);
+    await w.service.connect(OWNER, HOST); await until(() => w.cards()[0]?.askId === askId, "it to be back");
+    w.service.setEnabled(OWNER, false);
+    expect(await w.service.pressHandout(OWNER, askId, true)).toMatchObject({ ok: false });
   });
 });
 
@@ -219,7 +351,7 @@ describe("chats kept on this device", () => {
     return { ...world, chat, seen, open, read: () => service.savedHistory(OWNER, chat), save: (under = seen) => service.saveHistory(OWNER, chat, under, page, names) };
   }
   const listed = (workspaceId: string, name = "zeros/fix") =>
-    ({ workspaceId, name, repository: { repositoryId: "web", name: "website" }, github: "acme/web", projectId: uuid(80), updatedAt: 7 });
+    ({ workspaceId, name, repository: { repositoryId: "web", name: "website" }, github: "acme/web", projectId: uuid(80), status: "in-review", updatedAt: 7 });
   const names = {
     workspace: { title: "Fix it", branch: "zeros/fix", repository: { repositoryId: "web", name: "web" } },
     chat: { title: "First", agentId: "opencode", updatedAt: 7 }, github: "acme/web",
@@ -313,7 +445,7 @@ describe("chats kept on this device", () => {
     h.port.text(turnId, "an answer");
     h.port.finish(turnId, "end_turn");
     const view = new RemoteHostBridge({ active: () => true, commands: {
-      list: async () => service.hosts(OWNER), connect: unused, disconnect: unused, operate: unused, answer: unused, pending: unused, resync: unused, prompts: unused,
+      list: async () => service.hosts(OWNER), connect: unused, disconnect: unused, operate: unused, answer: unused, handout: unused, pending: unused, resync: unused, prompts: unused,
       uncertain: unused, checkStatus: unused, retry: unused, dismiss: unused,
       open: (...args) => service.openWorkspace(OWNER, ...args), operations: hostId => service.read(OWNER, hostId, REMOTE_OPERATION_CATALOG_READ, undefined, {}),
       read: (...args) => service.read(OWNER, ...args),
@@ -433,10 +565,23 @@ describe("chats kept on this device", () => {
     await until(() => !service.hosts(OWNER).hosts[0]!.connected, "the end of the connection");
     expect(await service.connect(OWNER, HOST)).toEqual({ ok: false, reason });
     expect(service.hosts(OWNER).hosts[0]).toMatchObject({ connected: false, reconnects: true, savesHistory: true });
+    expect(service.hosts(OWNER).hosts[0]!.paused).toBe(true);
     expect(await world.read()).toEqual({ ok: true, result: page });
     refusal.mockRestore();
     await until(() => service.hosts(OWNER).hosts[0]!.connected, "the next try");
+    expect(service.hosts(OWNER).hosts[0]).not.toHaveProperty("paused");
     expect(await world.read()).toEqual({ ok: true, result: page });
+  });
+
+  it("says no longer that Zeros paused a computer once the person leaves it, since nothing would ask again", async () => {
+    const { service, tell } = await kept();
+    const refusal = vi.spyOn(HostDirectory.prototype, "refusal").mockReturnValue("remote-access-paused");
+    onTestFinished(() => refusal.mockRestore());
+    tell();
+    await until(() => service.hosts(OWNER).hosts[0]!.paused === true, "the pause");
+    service.disconnect(OWNER, HOST);
+    expect(service.hosts(OWNER).hosts[0]).not.toHaveProperty("paused");
+    expect(service.hosts(OWNER).hosts[0]).not.toHaveProperty("reconnects");
   });
 
   it("drops nothing of a workspace named again under the access it already had", async () => {
@@ -539,7 +684,7 @@ describe("chats kept on this device", () => {
       const says = { answer };
       return { says, standing: vi.fn(async () => {
         if (!says.answer) throw new Error("offline");
-        return { gone: [], confirmed: [], projects: {}, ...says.answer };
+        return { gone: [], confirmed: [], projects: {}, names: {}, ...says.answer };
       }) };
     };
     const shown = async (service: RemoteHostsService) => (await service.savedWorkspaces(OWNER)).result as { hosts: { hostId: string; organizationId?: string | null; workspaces: { workspaceId: string }[] }[] };
@@ -738,7 +883,7 @@ describe("the window's stream of a host's content", () => {
     await until(() => delivered().some(e => e.kind === "event" && e.event.kind === "queue"), "the pause");
     const unused = async () => { throw new Error("Unexpected window command"); };
     const view = new RemoteHostBridge({ active: () => true, commands: {
-      list: async () => service.hosts(OWNER), connect: unused, disconnect: unused, operate: unused, answer: unused, pending: unused,
+      list: async () => service.hosts(OWNER), connect: unused, disconnect: unused, operate: unused, answer: unused, handout: unused, pending: unused,
       open: (...args) => service.openWorkspace(OWNER, ...args), operations: hostId => service.read(OWNER, hostId, REMOTE_OPERATION_CATALOG_READ, undefined, {}), read: (...args) => service.read(OWNER, ...args), resync: unused, prompts: unused, history: unused, uncertain: unused, checkStatus: unused, retry: unused, dismiss: unused,
     } });
     let content: RemoteHostContent | null = null;
@@ -897,6 +1042,28 @@ describe("the window's stream of a host's content", () => {
       expect(texts).toEqual(['"one "', '"two"']);
     });
 
+    it("tries again by itself when no answer comes to what this app speaks, and the chat works", async () => {
+      timers();
+      const { h, service, hold, delivered } = await during(connected({ timeoutMs: 20_000 }));
+      Object.assign(hold, { type: "read", lose: true });
+      sessionOf(service).close();
+      await during(until(() => hold.ids.size === 2, "both announcements"));
+      hold.type = null;
+      await seconds(19);
+      // Not half connected meanwhile.
+      expect(service.hosts(OWNER).hosts[0]).toMatchObject({ connected: false });
+      await seconds(1);
+      hold.ids.clear();
+      await seconds(3);
+      expect(service.hosts(OWNER).hosts[0]).toMatchObject({ connected: true });
+      // Only a connection that both sides agreed on has this list.
+      expect(await during(service.read(OWNER, HOST, REMOTE_OPERATION_CATALOG_READ, undefined, {}))).toMatchObject({ ok: true });
+      const { turnId } = await during(startTurn(service));
+      await during(until(() => h.port.turns.has(turnId), "the provider start"));
+      h.port.text(turnId, "written there");
+      await during(until(() => JSON.stringify(delivered()).includes("written there"), "its text"));
+    });
+
     it("stays online for five quiet minutes, asked only as often as needed", async () => {
       timers();
       const { service, sent } = await during(connected({ timeoutMs: 20_000 })), live = sessionOf(service);
@@ -972,7 +1139,7 @@ describe("the window's stream of a host's content", () => {
       const unused = async () => ({ ok: false, reason: "not-available" });
       const view = new RemoteHostBridge({ active: () => true, commands: {
         list: async () => service.hosts(OWNER), connect: unused, disconnect: unused, open: async () => ({ ok: false, reason: "not-available" }), operations: unused, read: unused,
-        operate: unused, answer: unused, pending: unused, resync, prompts: unused, history: unused, uncertain: unused, checkStatus: unused, retry: unused, dismiss: unused,
+        operate: unused, answer: unused, handout: unused, pending: unused, resync, prompts: unused, history: unused, uncertain: unused, checkStatus: unused, retry: unused, dismiss: unused,
       } as never });
       const show = () => { for (const event of emitted.splice(0)) {
         if (event.kind === "sync") told.push(event.mode);
@@ -1303,6 +1470,18 @@ describe("following up an uncertain send from the window", () => {
   });
 });
 
+it("looks at a computer's repositories again after an Allow at Push, which counts for programs there too, and not after a Cancel", async () => {
+  const github = { connected: vi.fn(async () => {}), used: vi.fn(async () => {}), first: vi.fn(async () => []), shown: vi.fn(async () => {}) };
+  const { service, h } = await connected({ shared: "enrolled", github }), { workspaceId } = await startTurn(service), project = "owner/web";
+  h.db.prepare("INSERT INTO host_repository_github VALUES ('web', ?, 0)").run(project);
+  await until(() => github.connected.mock.calls.length > 0, "the connection");
+  github.connected.mockClear();
+  for (const [allowed, looks] of [[false, 0], [true, 1], [true, 1]] as const) {
+    await service.operate(OWNER, HOST, "git.push", workspaceDestination(workspaceId), { project, expectedHead: "a".repeat(40), expectedRemote: null }, async () => allowed);
+    expect(github.connected).toHaveBeenCalledTimes(looks);
+  }
+});
+
 it("asks once for simultaneous window pushes, remembers only Allow and never delivers a declined transfer", async () => {
   const { service, h, sent, c } = await connected({ shared: "enrolled" });
   const { workspaceId } = await startTurn(service);
@@ -1319,7 +1498,7 @@ it("asks once for simultaneous window pushes, remembers only Allow and never del
   expect(ask).not.toHaveBeenCalled();
   const both = Promise.all([send(), send()]);
   await until(() => ask.mock.calls.length > 0, "the GitHub question");
-  expect(ask).toHaveBeenCalledWith(c.controller.paired()[0]!.label, c.controller.repositoryLabels(HOST).web ?? "web", project);
+  expect(ask).toHaveBeenCalledWith(c.controller.paired()[0]!.label, c.controller.repositoryLabels(HOST).web ?? "web", project, false);
   await settle(50);
   expect(ask).toHaveBeenCalledOnce();
   answer(false);
@@ -1328,15 +1507,54 @@ it("asks once for simultaneous window pushes, remembers only Allow and never del
   expect(transfers()).toHaveLength(0);
   expect(c.controller.uncertainSends(HOST)).toEqual([]);
   ask.mockResolvedValue(true);
-  await service.operate(OWNER, HOST, "git.fetch", dest, {}, ask);
+  await service.operate(OWNER, HOST, "git.fetch", dest, { branch: "fix-login" }, ask);
   await send();
   expect(ask).toHaveBeenCalledTimes(2);
-  expect(transfers()).toHaveLength(2);
+  expect(transfers().map(frame => frame.params)).toMatchObject([{ project, branch: "fix-login" }, push]);
   h.db.prepare("UPDATE host_repository_github SET project='other/web'").run();
   ask.mockResolvedValue(false);
   expect(await service.operate(OWNER, HOST, "git.fetch", dest, {}, ask)).toMatchObject({ reason: "github-declined" });
   expect(ask).toHaveBeenCalledTimes(3);
   expect(transfers()).toHaveLength(2);
+});
+
+it("sends a person's word for one fetch with a new workspace on an organization's computer, only where they said yes to GitHub before", async () => {
+  const { service, h, sent } = await connected({ shared: "enrolled", publishing: true }), { workspaceId } = await startTurn(service), project = "owner/web";
+  h.db.prepare("INSERT INTO host_repository_github VALUES ('web', ?, 0)").run(project);
+  const ask = vi.fn(async () => true), own = sessionOf(service).principal;
+  const create = async (params: object = {}) => {
+    const before = sent.length, reply = await service.operate(OWNER, HOST, "workspace.create", repoDestination("web"), params, ask);
+    return { reply, frames: sent.slice(before).filter(frame => frame.type === "operate") as { request: { operationId: string }; params: { github?: { project: string; intent: { payload: string; deviceKey: string; signature: string } } } }[] };
+  };
+  const plain = await create();
+  expect(plain).toMatchObject({ reply: { ok: true }, frames: [{ params: {} }] });
+  expect(plain.frames[0]!.params.github).toBeUndefined();
+  expect(ask).not.toHaveBeenCalled();
+  await service.operate(OWNER, HOST, "git.push", workspaceDestination(workspaceId), { project, expectedHead: "a".repeat(40), expectedRemote: null }, ask);
+  expect(ask).toHaveBeenCalledOnce();
+  const { reply, frames: [frame] } = await create({ baseBranch: "next" }), { github } = frame!.params;
+  expect([reply.ok, frame!.params, github!.project]).toEqual([true, { baseBranch: "next", github }, project]);
+  expect(nodeRemoteCrypto.verify(github!.intent.deviceKey, remoteGithubSigned("intent", github!.intent.payload), github!.intent.signature)).toBe(true);
+  expect(JSON.parse(github!.intent.payload)).toEqual({ format: 1, hostId: HOST, profileId: own.profileId, operationId: frame!.request.operationId, at: h.clock.now, project, use: "fetch" });
+  // A window can't bring one of its own.
+  expect(await create({ github })).toMatchObject({ reply: { ok: false, reason: "invalid-params" }, frames: [] });
+  // Under another name they didn't agree yet, and nothing asks them.
+  h.db.prepare("UPDATE host_repository_github SET project='other/web'").run();
+  expect((await create()).frames[0]!.params).toEqual({});
+  expect(ask).toHaveBeenCalledOnce();
+});
+
+it("creates on a computer that can't say what its repositories are called on GitHub, without a word", async () => {
+  const { service, sent } = await connected({ shared: "enrolled" });
+  expect(await sessionOf(service).read("hostGithub.projects", { kind: "host", hostId: HOST })).toEqual({ ok: false, reason: "not-available" });
+  await startTurn(service);
+  expect(sent.filter(frame => frame.type === "operate")[0]!.params).toEqual({});
+});
+
+it("waits as long for a new workspace from a picked branch as for a Pull, which nothing on that computer can stand in for", async () => {
+  const { service } = await connected({ shared: "enrolled", timeoutMs: 20_000 }), call = vi.spyOn(sessionOf(service) as unknown as { call(kind: string, body: object, timeout?: number): Promise<unknown> }, "call");
+  for (const params of [{ baseBranch: "next" }, { continues: { branch: "ada/fix", target: "main" } }]) await service.operate(OWNER, HOST, "workspace.create", repoDestination("web"), params);
+  expect(call.mock.calls.filter(([kind]) => kind === "operate").map(([, , timeout]) => timeout)).toEqual([60_000, 100_000]);
 });
 
 it("signs an agent's pull request exactly as its person saw it, once they agreed to the repository", async () => {
@@ -1368,18 +1586,30 @@ it("signs an agent's pull request exactly as its person saw it, once they agreed
       ...(use === "pull-request" && { pullRequest: pullRequestDigest(pullRequest) }) });
   }
   expect(JSON.parse(publish.push.payload).operationId).not.toBe(JSON.parse(publish.pullRequest.payload).operationId);
-  // It shows no branch, so it signs only this workspace's own.
-  h.adapter.onAgentEvent({ kind: "permission", turnId, providerRequestId: "call-2", title: "Open pull request: Fix the login",
-    publish: { request: { project, pullRequest: { ...pullRequest, head: "zeros/" + crypto.randomUUID() }, files }, facts } });
+  // A branch under its own name, which the card then says.
+  const named = { ...pullRequest, head: "fix-login" };
+  h.adapter.onAgentEvent({ kind: "permission", turnId, providerRequestId: "call-2", title: "Open pull request: Fix the login", publish: { request: { project, pullRequest: named, files }, facts } });
   const second = () => delivered().flatMap(e => e.kind === "event" && e.event.kind === "permission" ? [e.event] : [])[1];
   await until(() => !!second(), "the second card");
-  expect(await service.answer(OWNER, HOST, { destination: { hostId: HOST, workspaceId }, requestId: second()!.requestId, resolverEpoch, turnId, kind: "permission" } as never, { decision: "allow" }, ask))
-    .toMatchObject({ ok: false, reason: "publish-refused" });
-  expect(answers()).toHaveLength(1);
+  expect(second()!.publish!.pullRequest.head).toBe("fix-login");
+  await service.answer(OWNER, HOST, { destination: { hostId: HOST, workspaceId }, requestId: second()!.requestId, resolverEpoch, turnId, kind: "permission" } as never, { decision: "allow" }, ask);
+  expect(JSON.parse((answers()[1]!.request as { response: { publish: { pullRequest: { payload: string } } } }).response.publish.pullRequest.payload).pullRequest).toBe(pullRequestDigest(named));
   // Saying no needs no word about GitHub.
   await press({ decision: "deny" });
   expect((answers().at(-1)!.request as { response: object }).response).toEqual({ decision: "deny" });
   expect(ask).toHaveBeenCalledTimes(2);
+});
+
+it("counts a message as work in its repository, and nothing that the computer does by itself", async () => {
+  const github = { connected: vi.fn(async () => {}), used: vi.fn(async () => {}), first: vi.fn(async () => []), shown: vi.fn(async () => {}) };
+  const { service } = await connected({ shared: "enrolled", github }), { workspaceId, chatId } = await startTurn(service), chat = { hostId: HOST, workspaceId, chatId };
+  await until(() => github.connected.mock.calls.length > 0, "the connection");
+  expect(await service.openWorkspace(OWNER, HOST, workspaceId)).toMatchObject({ ok: true });
+  github.used.mockClear();
+  expect(await service.devicePrompts(OWNER, chat, { do: "list" })).toMatchObject({ ok: true });
+  expect(github.used).not.toHaveBeenCalled();
+  expect(await service.devicePrompts(OWNER, chat, { do: "save", operationId: uuid(93), text: "later" })).toMatchObject({ ok: true });
+  expect(github.used.mock.calls).toEqual([[HOST, "web"]]);
 });
 
 it("reports a connection ending during GitHub consent without blaming the person or sending a push", async () => {

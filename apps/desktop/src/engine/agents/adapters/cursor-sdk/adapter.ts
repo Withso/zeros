@@ -2099,7 +2099,7 @@ export class CursorSdkAdapter implements AgentAdapter {
       ) {
         throw new AgentFailureError({
           kind: "protocol-error", stage, agentId: AGENT_ID,
-          message: "The exact requested Cursor model is unavailable; model substitution is disabled.",
+          message: `The exact requested Cursor model "${exact}" is unavailable; model substitution is disabled.`,
         });
       }
       return exact;

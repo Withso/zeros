@@ -3,6 +3,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const held = vi.hoisted(() => ({ refused: vi.fn() }));
 vi.mock("../state/design-held-state", () => ({ noteDesignHeldReplyRefused: held.refused }));
+const live = vi.hoisted(() => ({ files: new Set<string>() }));
+vi.mock("../../../platform/bridge/design-frame-runtime", () => ({
+  designFrameRuntime: (_workspaceId: string, frame: string) => live.files.has(frame) ? {} : null,
+}));
 
 import {
   designRuntimeFrameState,
@@ -31,7 +35,24 @@ function details(): DesignRuntimeNodeDetails {
 }
 
 describe("design runtime store", () => {
-  beforeEach(() => resetDesignRuntimeStoreForTests());
+  beforeEach(() => { resetDesignRuntimeStoreForTests(); live.files.clear(); });
+
+  it("keeps the frames that are live when others are seen after them", () => {
+    const store = useDesignRuntimeStore.getState();
+    const see = (frame: string) => store.publishNodeDetails("workspace-a", "/design/a", frame, details(), SOURCE_VERSION);
+    const known = () => Object.keys(useDesignRuntimeStore.getState().byWorkspace["workspace-a"]!.frames);
+    live.files.add("home.html");
+    see("home.html");
+    see("left.html");
+    for (let index = 0; index < 30; index += 1) see(`frame-${index}.html`);
+    expect(known()).toHaveLength(24);
+    expect(known()).toContain("home.html");
+    expect(known()).not.toContain("left.html");
+    // Without its document it is one of the many again.
+    live.files.clear();
+    see("last.html");
+    expect(known()).not.toContain("home.html");
+  });
 
   it("never stores a reply read while a layer state is held as the layer's details", () => {
     const store = useDesignRuntimeStore.getState();

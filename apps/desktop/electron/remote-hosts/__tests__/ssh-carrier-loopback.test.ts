@@ -174,7 +174,7 @@ describe.skipIf(!availability.available)("the SSH carrier through a real loopbac
     const ask = vi.fn(async () => false);
     const refused = await first.operate("git.push", dest, { project, expectedHead: "a".repeat(40), expectedRemote: null }, ask);
     expect(refused).toMatchObject({ ok: false, reason: "github-declined", operationId: expect.any(String) });
-    expect(ask).toHaveBeenCalledWith(expect.any(String), expect.any(String), project);
+    expect(ask).toHaveBeenCalledWith(expect.any(String), expect.any(String), project, false);
     expect(plane.github).toHaveLength(0);
     const chatId = randomUUID();
     result(await first.operate("chats.upsert", dest, { chat: { chatId, agentId: "fixture" } }));
@@ -188,7 +188,7 @@ describe.skipIf(!availability.available)("the SSH carrier through a real loopbac
     const permission = guest.events.find(e => e.kind === "permission" && e.turnId === turnId);
     if (permission?.kind !== "permission") throw new Error("Missing the running turn's permission");
     plane.publish({ members: plane.facts.members.filter(m => m.accountId !== guest.accountId) });
-    await expect.poll(() => owner.events.some(e => e.kind === "done" && e.turnId === turnId && e.stopReason === "cancelled"),
+    await expect.poll(() => owner.events.some(e => e.kind === "done" && e.turnId === turnId && e.stopReason === "interrupted"),
       { timeout: 10_000 }).toBe(true);
     expect((await second.answer({ destination: { hostId, workspaceId }, kind: "permission", turnId,
       requestId: permission.requestId, resolverEpoch: permission.resolverEpoch }, { decision: "allow" })).ok).toBe(false);

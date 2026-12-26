@@ -4,7 +4,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
 import { RemoteDeviceNameSchema, type RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
 import { introduce, answerChallenge } from "@zeros/protocol/relay/admission";
-import type { RelayCertificate } from "@zeros/protocol/relay/credentials";
+import { committedCode, randomToken, type RelayCertificate } from "@zeros/protocol/relay/credentials";
 import { openInvitation } from "@zeros/protocol/relay/pairing";
 import type { Pass } from "@zeros/protocol/relay/passes";
 import { comparisonCode, verifyReply, respondToOffer } from "@zeros/protocol/relay/replies";
@@ -206,6 +206,15 @@ export class DevRelayInvitations {
     }
   }
 
+  private async connectedThere(input: RelayConfirmation, until: number, over: AbortSignal): Promise<boolean> {
+    const end = input.signal ? AbortSignal.any([over, input.signal]) : over;
+    let stop!: () => void;
+    const ended = new Promise<false>(resolve => { stop = () => resolve(false); });
+    end.addEventListener("abort", stop, { once: true });
+    try { return !end.aborted && await Promise.race([Promise.resolve(input.confirmConnected?.(until) ?? false), ended]); }
+    finally { end.removeEventListener("abort", stop); }
+  }
+
   private discard(alias: string) {
     this.options.store.removePending(alias);
     this.options.keys.forget(alias);
@@ -226,7 +235,8 @@ export class DevRelayInvitations {
     const reader = new PairReader();
     const link = await openDevRelay(opts, reader.receive);
     try {
-      const identity = { mode: "pair" as const, secret, invitationId, controllerName: input.controllerName };
+      const number = randomToken(32);
+      const identity = { mode: "pair" as const, secret, invitationId, controllerName: input.controllerName, number };
       check(opts.mayAct() && !link.closed);
       const intro = introduce(link.channel, signer, identity);
       relaySend(link, intro);
@@ -242,10 +252,11 @@ export class DevRelayInvitations {
       if (reply.type === "pair-offer") {
         check(invite.mode === "pair");
         check(!("controllerId" in record) && !link.closed);
-        const { pairingId, expiresAt } = reply;
+        const { pairingId, expiresAt, number: host } = reply;
         store.relayDeadline(pairingAlias, expiresAt);
         this.expire();
-        const code = comparisonCode(transcript, pairingId);
+        const code = comparisonCode(transcript, pairingId, host === undefined ? undefined : { controller: number, host });
+        const mayShow = committedCode(invitationId) !== "required" || store.countCode(hostId, Date.now());
         const view = Object.freeze({ code, hostId, hostKey, controllerKey, expiresAt,
           instruction: "Compare both device keys and type the code on the host." });
         const verdict = reader.wait(link, Math.min(305_000, expiresAt - Date.now() + 5000));
@@ -255,7 +266,7 @@ export class DevRelayInvitations {
         input.signal?.addEventListener("abort", cancel, { once: true });
         try {
           const choice = await Promise.race([ended, aborted, Promise.resolve().then(() =>
-            opts.mayAct() ? input.confirmCode(view) : false)]);
+            mayShow && opts.mayAct() ? input.confirmCode(view) : false)]);
           if (typeof choice === "boolean") {
             check(current() && !link.closed);
             const yes = choice && !input.signal?.aborted;
@@ -263,7 +274,7 @@ export class DevRelayInvitations {
               check(current() && !link.closed);
               // Explicit Cancel must still reach the host. Losing the owning window or account always ends the connection.
               cancelling = action === "cancel";
-              relaySend(link, respondToOffer(pin, signer, transcript, first, action, Date.now()).frame);
+              relaySend(link, respondToOffer(pin, signer, transcript, first, action, Date.now(), number).frame);
             };
             decide(yes ? "confirm" : "cancel");
             if (yes) {
@@ -274,7 +285,7 @@ export class DevRelayInvitations {
               // Let the signed cancel leave, but its acknowledgement is not required to forget the proof.
               this.discard(pairingAlias);
               await Promise.race([ended.catch(() => undefined), delay(500)]);
-              return failure("cancelled");
+              return failure(mayShow ? "cancelled" : "too-many-codes");
             }
           }
           reply = verifyReply(pin, transcript, (await ended).value, Date.now());
@@ -294,6 +305,14 @@ export class DevRelayInvitations {
         return failure(reply.reason);
       }
       check(reply.type === "pair-verdict" && !input.signal?.aborted);
+      if (!("controllerId" in record) && committedCode(invitationId) === "required") {
+        const yes = await this.connectedThere(input, store.getPending(pairingAlias)?.expiresAt ?? 0, signal);
+        check(current() && !input.signal?.aborted);
+        if (!yes) {
+          this.discard(pairingAlias);
+          return failure("not-seen");
+        }
+      }
       const { controllerId, session, reentry, grant } = reply;
       check(!("controllerId" in record) || record.controllerId === controllerId);
       check(session.exp <= (grant.expiresAt ?? Infinity));

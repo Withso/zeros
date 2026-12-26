@@ -1,10 +1,10 @@
 "use client"
 
 import * as React from "react"
-import { XIcon } from "lucide-react"
 import { Dialog as SheetPrimitive } from "radix-ui"
 
 import { cn } from "@/renderer/shared/ui/cn"
+import { ControlIcon } from "@/renderer/shared/ui/control-icons"
 import { popoverBoundaryProps } from "@/renderer/shared/ui/popover-boundary"
 import { useNativeSurfaceOverlayIntent } from "@/renderer/shared/ui/native-surface-overlay"
 
@@ -92,7 +92,7 @@ function SheetContent({
         {children}
         {showCloseButton && (
           <SheetPrimitive.Close className="absolute top-4 right-4 rounded-sm opacity-70 transition-opacity hover:opacity-100 focus-visible:ring-1 focus-visible:ring-accent focus-visible:outline-hidden disabled:pointer-events-none data-[state=open]:bg-bg2-hover">
-            <XIcon className="size-4" />
+            <ControlIcon name="close" className="size-4" />
             <span className="sr-only">Close</span>
           </SheetPrimitive.Close>
         )}

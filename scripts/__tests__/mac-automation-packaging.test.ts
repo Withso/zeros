@@ -42,6 +42,12 @@ describe("macOS automation packaging", () => {
     expect(builder).toMatch(/^    NSAppleEventsUsageDescription:\s*\S.*$/m);
   });
 
+  // The app takes a newer version in its Info.plist for an update another person on this Mac installed, and offers
+  // Restart. A shortened one there ("0.1.33" for "0.1.33-alpha.2631") always reads as newer: Restart would never end.
+  it("writes the full version into the packaged app's Info.plist", () => {
+    expect(builder).not.toMatch(/^\s*["']?(?:bundleShortVersion|CFBundleShortVersionString)\b/m);
+  });
+
   it("lets the hardened app use the camera and microphone a page was allowed", () => {
     const entitlementPaths = [
       ...builder.matchAll(/^ {2}entitlements(?:Inherit)?:\s*(.+)$/gm),

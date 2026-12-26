@@ -3,11 +3,13 @@ import { createHash } from "node:crypto";
 import { workspaceRootPath } from "./workspace-layout.js";
 import type pg from "pg";
 import { offerCloudChatEdits } from "./chat-edits.js";
-import { nextAgentHandOn } from "./agent-hand-ons.js";
+import { nextAgentHandOn, type AgentHandOn } from "./agent-hand-ons.js";
 import type { AuthedUser } from "../auth.js";
 import { HttpError } from "../authz.js";
+import { AGENT_HANDOVER_OVER_ACTION, AGENT_HANDOVER_OVER_LABEL } from "../remote-hosts/handover-contract.js";
 import { withSystemTx, type Tx } from "../db.js";
 import { securityStreamAuthority } from "../security-events.js";
+import { openingWords } from "./opening-words.js";
 import { hashCloudV2Token } from "./tokens.js";
 import { CloudLocalDevices } from "./local-commands/devices.js";
 import type { LocalDeviceBinding } from "./local-commands/contract.js";
@@ -33,7 +35,14 @@ export type CloudApiPrompt = {
   mode?: "steer" | undefined; sessionName?: string | undefined;
   createdBySessionId?: string | null | undefined;
   senderCredential?: { kind: "api_key" | "workspace_token"; credentialId: string; contextId?: string | undefined; workspaceId?: string | undefined } | undefined;
+  /** Work an agent on one of the person's computers handed over, already decided (agent-handovers.ts). Its number is the sender. */
+  handedOver?: HandedOver | undefined;
+  /** Zeros tells the chat that work it handed elsewhere is over (remote-hosts/handover-results.ts). It runs in the chat's own
+   * mode: nobody sent it, so it changes nothing that the person chose. */
+  over?: AgentHandOn | undefined;
 };
+/** `digest`: of the whole document, so that its number stands for exactly this work. `computerId`: where the agent that sent it works. */
+export type HandedOver = { id: string; digest: string; computerId: string; planOnly: boolean; handOn: AgentHandOn };
 
 const PENDING = "('queued','inboxed','dispatching','accepted')";
 export const CLOUD_V2_PROMPT_LIMITS = { pending: 128, bytes: 32 * 1024 * 1024, chats: 10_000, leaseMs: 30_000, readBytes: 14 * 1024 * 1024 };
@@ -143,25 +152,27 @@ export class CloudV2PromptOutbox {
   }
 
   enqueueApi(id: string, userId: string, input: CloudApiPrompt, tx?: Tx, authorize?: (tx: Tx) => Promise<void>, executionAdmission?: PromptExecutionAdmission) {
-    const { chatId, userMessageId, agentId, model, effort, message, mode } = input;
+    const { chatId, userMessageId, agentId, model, effort, message, mode, over } = input;
     const payload: CloudV2Prompt = { chatId, userMessageId, agentId, startedAt: input.startedAt ?? Date.now(),
       prompt: [{ type: "text", text: message }], ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }),
-      ...(mode === undefined ? {} : { mode }) };
+      ...(mode === undefined ? {} : { mode }), ...(input.handedOver?.planOnly ? { permissionMode: "plan" as const } : {}),
+      ...(over ? { bubble: { retryText: message, displayText: AGENT_HANDOVER_OVER_LABEL, autoAction: AGENT_HANDOVER_OVER_ACTION } } : {}) };
     // API retries carry text and an ID, not the producer's original timestamp.
     // This digest survives terminal payload compaction just like native receipts.
     // Preserve v0 receipts. New session creation also binds the selected provider and settings.
-    const identity = input.strictReplay
+    const identity = input.handedOver ? ["agent-handover-v1", input.handedOver.digest] : input.strictReplay
       ? ["cloud-api-session-v1", chatId, message, agentId, model, effort, input.sessionName, input.createdBySessionId]
       : ["cloud-api-v0", chatId, message];
     const requestHash = createHash("sha256").update(JSON.stringify(identity)).digest("hex");
-    return this.enqueue(id, userId, payload, undefined, { tx, requestHash, apiSession: true, sessionName: input.sessionName,
-      createdBySessionId: input.createdBySessionId, senderCredential: input.senderCredential, authorize, ...(executionAdmission ? { executionAdmission } : {}) });
+    // Only a chat on screen asks for a name, and this one may never be opened. A chat that exists keeps its own.
+    return this.enqueue(id, userId, payload, undefined, { tx, requestHash, apiSession: true, sessionName: input.sessionName ?? openingWords(message),
+      createdBySessionId: input.createdBySessionId, senderCredential: input.senderCredential, handedOver: input.handedOver, over, authorize, ...(executionAdmission ? { executionAdmission } : {}) });
   }
 
   async enqueue(id: string, userId: string, raw: CloudV2Prompt, authority?: AuthedUser,
     options?: { tx?: Tx | undefined; botParent?: true; botContinuation?: boolean; requestHash?: string; apiSession?: boolean; sessionName?: string | undefined;
       createdBySessionId?: string | null | undefined; device?: LocalDeviceBinding | undefined;
-      senderCredential?: CloudApiPrompt["senderCredential"]; executionAdmission?: PromptExecutionAdmission; authorize?: ((tx: Tx) => Promise<void>) | undefined }): Promise<{ receipt: CloudV2PromptReceipt; replay: boolean; createdBySessionId: string | null; steer: boolean }> {
+      senderCredential?: CloudApiPrompt["senderCredential"]; handedOver?: HandedOver | undefined; over?: CloudApiPrompt["over"]; executionAdmission?: PromptExecutionAdmission; authorize?: ((tx: Tx) => Promise<void>) | undefined }): Promise<{ receipt: CloudV2PromptReceipt; replay: boolean; createdBySessionId: string | null; steer: boolean }> {
     const parsed = CloudV2PromptSchema.safeParse(raw);
     if (!parsed.success) throw new HttpError(400, "invalid_request", "Invalid cloud prompt");
     const named = CloudV2SessionNameSchema.transform(value => value.trim()).optional().safeParse(options?.sessionName);
@@ -206,11 +217,12 @@ export class CloudV2PromptOutbox {
         return { receipt: previous.receipt, replay: true, createdBySessionId: previous.created_by_session_id, steer: previous.payload?.mode === "steer" };
       }
       if (workspace.state === "failed") throw new HttpError(409, "workspace_unavailable", "This cloud workspace is unavailable");
-      const chat = await this.ensureChat(tx, id, payload.chatId), fromAgent = options?.senderCredential?.kind === "workspace_token";
+      const chat = await this.ensureChat(tx, id, payload.chatId), token = options?.senderCredential?.kind === "workspace_token", fromAgent = token || !!options?.handedOver || !!options?.over;
       if (fromAgent && chat.stopped_by_person)
         throw new HttpError(409, "stopped_by_person", "The user stopped that chat. Agents cannot restart it until the user sends a message there.");
-      const handOn = fromAgent ? await nextAgentHandOn(tx, { userId, workspaceId: options.senderCredential!.workspaceId, contextId: options.senderCredential!.contextId,
-        chatId: options.createdBySessionId }, { workspaceId: id, chatId: payload.chatId }) : null;
+      const handOn = options?.handedOver?.handOn ?? options?.over ?? (token ? await nextAgentHandOn(tx, { userId, workspaceId: options!.senderCredential!.workspaceId, contextId: options!.senderCredential!.contextId,
+        chatId: options!.createdBySessionId }, { workspaceId: id, chatId: payload.chatId }) : null);
+      const chain = handOn?.chain && "chatId" in handOn.chain ? handOn.chain : null;
       // Bound retained bytes as well as pending bytes. Terminal prompt bodies
       // duplicate the transcript and may be compacted; their receipts may not.
       await tx.query(`UPDATE cloud_v2_prompt_outbox SET payload=NULL,payload_bytes=0
@@ -262,16 +274,17 @@ export class CloudV2PromptOutbox {
         WHERE c.workspace_id=$1 AND c.chat_id=$3),
       inserted AS (
         INSERT INTO cloud_v2_prompt_outbox(workspace_id,user_message_id,chat_id,creator_user_id,sequence,epoch,access_epoch,payload_hash,payload,payload_bytes,receipt,wake_after_stop,session_name,created_by_session_id,
-          sender_device_id,sender_registration_id,sender_binding_generation,sender_provider_session_id,sender_credential_kind,sender_credential_id,sender_context_id,execution_authority)
+          sender_device_id,sender_registration_id,sender_binding_generation,sender_provider_session_id,sender_credential_kind,sender_credential_id,sender_context_id,execution_authority,sender_computer_id)
         SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,
           CASE WHEN NOT EXISTS (SELECT 1 FROM cloud_v2_chats WHERE workspace_id=$1 AND chat_id=$3) THEN $14 ELSE NULL END, $15,
-          device_id,registration_id,generation,$18,$19,$20,$21,$23 FROM sender RETURNING workspace_id),
+          device_id,registration_id,generation,$18,$19,$20,$21,$23,$35 FROM sender RETURNING workspace_id),
       advanced AS (UPDATE cloud_v2_prompt_chats SET next_sequence=$5,stopped_by_person=stopped_by_person AND $26::boolean,
         -- Between two numbers the one with the later person counts: what an agent still sends for the round before must not
         -- undo what a person has just written. Of the same person's, a turn that a message joins keeps the higher one.
-        (agent_hand_ons,person_wrote_at,chain_workspace_id,chain_chat_id)=(SELECT CASE WHEN later THEN agent_hand_ons+1 WHEN keeps THEN agent_hand_ons ELSE coalesce($27::int,0) END,
+        (agent_hand_ons,person_wrote_at,chain_workspace_id,chain_chat_id,chain_computer)=(SELECT CASE WHEN later THEN agent_hand_ons+1 WHEN keeps THEN agent_hand_ons ELSE coalesce($27::int,0) END,
           CASE WHEN later OR keeps THEN person_wrote_at ELSE coalesce($28::timestamptz,clock_timestamp()) END,
-          CASE WHEN later OR keeps THEN chain_workspace_id ELSE $29::uuid END,CASE WHEN later OR keeps THEN chain_chat_id ELSE $30 END
+          CASE WHEN later OR keeps THEN chain_workspace_id ELSE $29::uuid END,CASE WHEN later OR keeps THEN chain_chat_id ELSE $30 END,
+          CASE WHEN later OR keeps THEN chain_computer ELSE $34 END
           FROM (SELECT $27::int IS NOT NULL AND coalesce(person_wrote_at>$28::timestamptz,false) AS later,
             $27::int IS NOT NULL AND coalesce(person_wrote_at=$28::timestamptz,false) AND agent_hand_ons>=$27 AND EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox o
               WHERE o.workspace_id=$1 AND o.chat_id=$3 AND o.state IN ${PENDING}) AS keeps) joined),
@@ -300,11 +313,12 @@ export class CloudV2PromptOutbox {
       [id, payload.userMessageId, payload.chatId, userId, sequence, chat.epoch, workspace.access_epoch, hash, encoded, bytes,
         JSON.stringify(receipt), workspace.state === "stopping", chatRow, named.data ?? null, options?.createdBySessionId ?? null,
         options?.device?.deviceId ?? null, options?.device?.registrationId ?? null,
-        authority?.authentication?.sessionId ?? null, options?.senderCredential?.kind ?? null, options?.senderCredential?.credentialId ?? null,
+        authority?.authentication?.sessionId ?? null, options?.handedOver ? "agent_handover" : options?.over ? "agent_result" : options?.senderCredential?.kind ?? null,
+        options?.handedOver?.id ?? (options?.over ? payload.userMessageId : options?.senderCredential?.credentialId) ?? null,
         options?.senderCredential?.contextId ?? null, workspace.execution_mode === "active", executionAdmission ? executionIntentAuthority(executionAdmission) : null,
         authority?.authentication?.clientKind === "ios" || authority?.authentication?.clientKind === "android", options?.botParent === true && options.botContinuation === true, fromAgent, handOn?.count ?? null, handOn?.personAt ?? null,
-        handOn?.chain?.workspaceId ?? null, handOn?.chain?.chatId ?? null, handOn?.depth ?? 0,
-        handOn?.from?.workspaceId ?? null, handOn?.from?.chatId ?? null]);
+        chain?.workspaceId ?? null, chain?.chatId ?? null, handOn?.depth ?? 0,
+        handOn?.from?.workspaceId ?? null, handOn?.from?.chatId ?? null, handOn?.chain && "computer" in handOn.chain ? handOn.chain.computer : null, options?.handedOver?.computerId ?? null]);
       if (executionAdmission) await this.execution!.assertPrompt(tx, executionAdmission, payload);
       await options?.authorize?.(tx);
       return { receipt, replay: false, createdBySessionId: options?.createdBySessionId ?? null, steer: payload.mode === "steer" };
@@ -380,9 +394,12 @@ export class CloudV2PromptOutbox {
   }
 
   /** `by`: an agent's own stop leaves the chat open to agents, and isn't shown as the person's. */
-  async stop(id: string, userId: string, chatId: string, throughEpoch: string, authority?: AuthedUser, by: "person" | "agent" = "person"): Promise<{ chatId: string; epoch: string }> {
+  async stop(id: string, userId: string, chatId: string, throughEpoch: string, authority?: AuthedUser, by: "person" | "agent" = "person",
+    /** Runs under the workspace's lock: no message can come between it and the stop. */
+    first?: (tx: Tx) => Promise<void>): Promise<{ chatId: string; epoch: string }> {
     return withSystemTx(this.pool, async tx => {
       await this.owned(tx, id, userId, true);
+      await first?.(tx);
       if (authority?.authentication && !await securityStreamAuthority(tx, authority))
         throw new HttpError(401, "session_revoked", "Authentication is no longer current");
       return this.stopChat(tx, id, chatId, throughEpoch, by === "person" ? "user" : null);
@@ -414,6 +431,8 @@ export class CloudV2PromptOutbox {
         terminal_at=CASE WHEN state IN ('queued','inboxed') THEN clock_timestamp() ELSE terminal_at END,
         cancel_cause=CASE WHEN cancel_requested THEN cancel_cause ELSE $3::text END,
         updated_at=clock_timestamp() WHERE workspace_id=$1 AND chat_id=$2 AND state IN ${PENDING}`, [id, chatId, cause]);
+      // Nor does the chat go on later by itself, when work that it handed elsewhere is over.
+      await tx.query("UPDATE agent_handovers SET returns=false WHERE workspace_id=$1 AND chat_id=$2 AND returns AND told_at IS NULL", [id, chatId]);
       await this.execution?.ended(tx, id, chatId);
       await notify(tx, id);
       return { chatId, epoch };
@@ -550,9 +569,16 @@ export class CloudV2PromptOutbox {
       if (input.state !== "accepted" && !(retiresBackground && row.worker_boot_id === bootId && input.state === "completed"))
         await this.execution?.ended(tx, workspace.id, row.chat_id, row.user_message_id);
       // A finished turn releases only the messages queued behind it in its chat (pull offers one turn per chat). With
-      // none, a wake would cost the worker an empty pull and a fresh long poll, for nothing.
-      if (input.state !== "accepted" && (await tx.query(`SELECT 1 FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 AND chat_id=$2
-        AND state IN ('queued','inboxed') AND user_message_id<>$3 LIMIT 1`, [workspace.id, row.chat_id, row.user_message_id])).rowCount) await notify(tx, workspace.id);
+      // none, a wake would cost the worker an empty pull and a fresh long poll, for nothing. Results of work that the chat
+      // handed elsewhere wait for that turn's end too (handover-results.ts).
+      if (input.state !== "accepted") {
+        const { queued, over } = (await tx.query<{ queued: boolean; over: boolean }>(`SELECT EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 AND chat_id=$2
+            AND state IN ('queued','inboxed') AND user_message_id<>$3) AS queued,
+          EXISTS (SELECT 1 FROM agent_handovers WHERE workspace_id=$1 AND chat_id=$2 AND returns AND told_at IS NULL AND ended_at IS NOT NULL) AS over`,
+        [workspace.id, row.chat_id, row.user_message_id])).rows[0]!;
+        if (queued) await notify(tx, workspace.id);
+        else if (over) await tx.query("SELECT pg_notify('zeros_agent_handover',$1)", [workspace.id]);
+      }
       return { state: input.state };
     }
   }

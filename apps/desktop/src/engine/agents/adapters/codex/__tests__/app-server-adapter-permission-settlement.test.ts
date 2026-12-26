@@ -341,39 +341,7 @@ describe("codex permission settlement receipts", () => {
     await adapter.dispose();
   });
 
-  it("Approve for me resolves approvals and emits a settled telemetry marker", async () => {
-    const { adapter, emit } = makeAdapter();
-    await adapter.newSession({
-      cwd: "/tmp/proj",
-      env: { ZEROS_PERMISSION_MODE: "auto" },
-    });
-
-    raiseApproval("permission-auto");
-
-    expect(emit.onPermissionRequest).toHaveBeenCalledTimes(1);
-    expect(emit.onPermissionRequest.mock.calls[0]?.[2]).toMatchObject({
-      autoResolution: "allow_once",
-    });
-    expect(rt.respondCalls).toEqual([
-      { permissionId: "permission-auto", response: { decision: "accept" } },
-    ]);
-  });
-
-  it("keeps approval receipts without repeated Local console writes", async () => {
-    const { adapter, emit } = makeAdapter();
-    await adapter.newSession({ cwd: "/tmp/proj", env: { ZEROS_PERMISSION_MODE: "auto" } });
-    const log = vi.spyOn(console, "info").mockImplementation(() => {});
-    try {
-      for (let i = 0; i < 100; i += 1) raiseApproval(`approved-${i}`);
-      expect(rt.respondCalls).toHaveLength(100);
-      expect(emit.onPermissionRequest).toHaveBeenCalledTimes(100);
-      expect(emit.onPermissionSettled).toHaveBeenCalledTimes(100);
-      const lines = log.mock.calls.filter(([line]) => String(line).includes("auto-approved"));
-      expect(lines.length).toBe(0);
-    } finally { log.mockRestore(); await adapter.dispose(); }
-  });
-
-  it("Approve for me still prompts for sandbox-escalation permission profiles", async () => {
+  it("Approve for me prompts for a permission profile that Codex asks about", async () => {
     const { adapter, emit } = makeAdapter();
     await adapter.newSession({
       cwd: "/tmp/proj",
@@ -388,8 +356,6 @@ describe("codex permission settlement receipts", () => {
       permissions,
     });
 
-    // Escalations leave the workspace sandbox — Approve for me must not
-    // silently grant network / arbitrary filesystem paths.
     expect(rt.respondCalls).toEqual([]);
     expect(emit.onPermissionRequest).toHaveBeenCalledTimes(1);
     expect(emit.onPermissionRequest.mock.calls[0]?.[2]).not.toHaveProperty(

@@ -663,7 +663,7 @@ function CloudProviderConnection({
         )}
         <p className="text-fg2 text-xs">
           Stored encrypted for your cloud sessions in this organization until you
-          disconnect.
+          remove it.
         </p>
         <div className="flex justify-end gap-2">
           {busy && authStatus && (

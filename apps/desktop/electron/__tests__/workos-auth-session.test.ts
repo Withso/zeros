@@ -414,6 +414,31 @@ describe("WorkOS desktop multi-account sessions", () => {
     } finally { off(); }
   });
 
+  it("lists a retired sign-in's account only while another sign-in of it is held, however the sign-in ended", async () => {
+    const left: Array<[string, boolean]> = [];
+    const off = onMainAuthSessionRetired(({ accountId }) => {
+      left.push([accountId, listSignedInAccountsForMain().some(entry => entry.accountId === accountId)]);
+    });
+    try {
+      // Replaced by a new sign-in of the same account.
+      await signIn(1); await signIn(1, { session: "session_1_next" });
+      // Signed out here.
+      await authClearSession({}, {} as never);
+      // Signed out elsewhere.
+      await signIn(2);
+      expect(clearWorkOSSessionAfterServerRevocation({ accountId: account(2), sessionId: "session_2" })).toBe(true);
+      // A sign-in that isn't renewed.
+      await signIn(3, { expiresAt: Date.now() - 1 });
+      mocks.refresh.mockResolvedValue({ status: "terminal", reason: "invalid_grant" });
+      await getValidSessionForMain();
+      // A parked account signed out, beside one that stays.
+      await signIn(4); await signIn(5);
+      await authClearSession({ accountId: account(4) }, {} as never);
+      expect(left).toEqual([[account(1), true], [account(1), false], [account(2), false], [account(3), false], [account(4), false]]);
+      expect(signedIn()).toEqual(["user-5@example.test (active)"]);
+    } finally { off(); }
+  });
+
   it("retires an evicted parked sign-in without retiring retained accounts", async () => {
     const retired = vi.fn(); const off = onMainAuthSessionRetired(retired);
     try {

@@ -1,4 +1,4 @@
-import { PermissionModeChanges } from "./permission-mode-change";
+import { modeRefusal, PermissionModeChanges } from "./permission-mode-change";
 import { awaitComposerMode } from "./composer-mode";
 import { changeSessionConfigOption, PendingSessionConfigSnapshots, sessionComposerOptions, sessionOptionsBlockSend } from "./session-config-options";
 import { providerFollowUpPolicy } from "./composer-submit-action";
@@ -12,6 +12,7 @@ import { withoutQueueSkillMetadata } from "./composer-editor/segments";
 import { localQueueJournal, localQueuedPrompt, restoredLocalQueue } from "./local-queue-journal";
 import { AGENT_UPDATE_BACKLOG_LIMIT, createAgentUpdateFlushScheduler } from "./agent-update-flush-scheduler";
 import { notifyAgentSendFailure } from "./agent-send-failure-toast";
+import { askForNotifications } from "../../platform/notify-ask";
 import { backgroundChatToast } from "../../platform/notify-user";
 import { hasPromptAttachmentReferences, refreshPromptAttachments } from "./refresh-prompt-attachments";
 import { reconcileHistoryMessages } from "./history-message-identity";
@@ -62,7 +63,7 @@ import { refreshAgentModelCatalog } from "./refresh-agent-model-catalog";
 import { watchCloudAgentsChanged } from "./cloud-agents-changed";
 import { invalidateCloudAgentRegistry } from "./workspace-agent-registry";
 import { TranscriptHydrationRetries } from "./transcript-hydration-retries";
-import { cloudScopedId, isCloudWorkspace, parseCloudScopedId, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
+import { cloudScopedId, cloudWorkspaceKey, isCloudWorkspace, parseCloudScopedId, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { claudeSessionWritesLostToast } from "./claude-session-writes-lost";
 import { canSwitchPristineChat } from "./pristine-chat";
 import { cloudReplyOwnership, remoteUnavailableError } from "../../platform/bridge/cloud-runtime-wire";
@@ -122,6 +123,7 @@ import {
   isRecoverable,
   type AgentFailure,
 } from "../../platform/bridge/failure";
+import { createRunningChatAdoption } from "./adopt-running-chats";
 import { permissionPolicyOption } from "./policies";
 import {
   agentModeForPermission,
@@ -914,6 +916,26 @@ export function AgentSessionsProvider({
     const unsubPromptReceipts = typeof receipts.onCloudPromptReceipts === "function"
       ? receipts.onCloudPromptReceipts(event => cloudPrompts.promptReceipts(event)) : () => {};
 
+    const adoption = createRunningChatAdoption({
+      attached: (chatId, executionId) => {
+        const slot = useSessionsStore.getState().sessions[chatId];
+        return (slot?.executionId ?? slot?.sessionId) === executionId || ensureInFlightRef.current.has(chatId) || sendingChatsRef.current.has(chatId);
+      },
+      chat: (chatId) => {
+        const chat = useWorkspaceStore.getState().chats.find((c) => c.id === chatId);
+        return chat && !isCloudWorkspace(chat.folder) && !parseCloudScopedId(chatId) ? chat : null;
+      },
+      adopt: async (chat) => {
+        const agentId = chat.agentId!;
+        // Nobody has opened it: what is saved of it is read then, with its beginning, and until then its words stay out of memory.
+        if (!useSessionsStore.getState().sessions[chat.id]) useSessionsStore.getState().setSession(chat.id, { ...BLANK, transcriptState: "cold" });
+        return await loadIntoChatRef.current?.(chat.id, agentId, (chat.providerBinding?.providerId === agentId ? chat.providerBinding : null) ??
+          (chat.sessionId ? legacyProviderBinding(agentId, chat.sessionId) : null),
+        { agentName: chat.agentName ?? agentId, cwd: chat.folder, env: envForChat(chat, useSessionsStore.getState().sessions[chat.id]?.initialize), adoptOnly: true }) ?? false;
+      },
+    });
+    const unsubChats = useWorkspaceStore.subscribe((next, previous) => { if (next.chats !== previous.chats) adoption.chatsChanged(); });
+
     const unsubUpdate = bridge.on("AGENT_SESSION_UPDATE", (raw) => {
       cloudPrompts.observe(raw);
       const msg = raw as AgentSessionUpdateMessage;
@@ -972,6 +994,8 @@ export function AgentSessionsProvider({
         ];
       const sourceExecution =
         msg.notification.executionId ?? msg.notification.sessionId;
+      if (msg.chatId && msg.agentId && msg.notification.update.sessionUpdate === "turn_state")
+        adoption.turn(msg.chatId, msg.agentId, sourceExecution, msg.notification.update.state);
       const writesLost = claudeSessionWritesLostToast(
         msg.notification.update as { sessionUpdate?: string; code?: string; at?: number },
         sourceExecution,
@@ -1257,6 +1281,7 @@ export function AgentSessionsProvider({
       // bridge swap on engine respawn) doesn't drop final permission
       // prompts or exit events that the next listener can't observe.
       scheduler.flushNow();
+      unsubChats();
       unsubUpdate();
       unsubCreated();
       unsubLoaded();
@@ -2597,6 +2622,7 @@ export function AgentSessionsProvider({
       // First, before queue admission, the optimistic bubble, credential
       // preparation or any bridge dispatch. Throwing keeps the composer draft.
       if (refuseRemoteSession(chatId, ...slotIdentities(getStore().sessions[chatId]))) throw remoteUnavailableError();
+      askForNotifications();
       const dispatch = takeQueuedPromptDispatch(flushBubbleRef.current, chatId);
       const flushBubbleId = dispatch?.bubbleId;
       const localBackgroundOverride = dispatch?.localBackgroundOverride === true;
@@ -4372,11 +4398,12 @@ export function AgentSessionsProvider({
         }
         if (signal.aborted || !current()) return false;
         let fresh = getStore().sessions[chatId];
-        if (!fresh?.agentId) throw new CloudSendWaitError("Choose an agent to send these messages.");
+        // The first slot of a new chat names no agent; until the chat is opened with its machine ready, only the chat does.
+        const agentId = fresh?.agentId ?? useWorkspaceStore.getState().chats.find(chat => chat.id === chatId)?.agentId;
+        if (!fresh || !agentId) throw new CloudSendWaitError("Choose an agent to send these messages.");
         if (fresh.transcriptState !== "resident")
           throw new CloudSendWaitError("Couldn't load chat history. Retry to send your message.", "history_unavailable");
         phase = "admission";
-        const agentId = fresh.agentId;
         // A healthy-looking slot can belong to the connection that just
         // dropped. Re-adopt through normal ensureSession (never force-close a
         // provider turn) before dispatching the still-unsent message.
@@ -5011,6 +5038,11 @@ export function AgentSessionsProvider({
         const slot = getStore().sessions[chatId];
         return request.owns(slot?.executionId ?? slot?.sessionId) && slot?.currentModeId === modeId;
       };
+      const refused = (reply?: AgentErrorMessage) => {
+        if (!stillOwnsMode()) return;
+        getStore().patchSession(chatId, { currentModeId: previousModeId });
+        toast.error(modeRefusal(isCloudWorkspace(current.cwd), reply));
+      };
       getStore().patchSession(chatId, { currentModeId: modeId });
       // No timeline row for a mode switch: the toggle already shows the mode. The
       // engine round trip confirms or reverts the flip above.
@@ -5027,17 +5059,9 @@ export function AgentSessionsProvider({
           },
           10_000,
         );
-        if (resp.type === "AGENT_ERROR" && stillOwnsMode()) {
-          getStore().patchSession(chatId, {
-            currentModeId: previousModeId,
-            error: resp.message,
-          });
-        }
-      } catch (err) {
-        if (stillOwnsMode()) getStore().patchSession(chatId, {
-          currentModeId: previousModeId,
-          error: err instanceof Error ? err.message : String(err),
-        });
+        if (resp.type === "AGENT_ERROR") refused(resp);
+      } catch {
+        refused();
       } finally {
         request.finish();
       }
@@ -5986,6 +6010,10 @@ export function AgentSessionsProvider({
         if (!remote) void getStore().hydrateChatPolicies(chatId);
 
         const slot = getStore().sessions[chatId];
+        // A cloud chat names its workspace from its first slot on. The message outbox publishes only into a slot of the
+        // message's own workspace, and the live session, which used to name it, waits until the machine is ready.
+        const cloudChat = parseCloudScopedId(chatId);
+        const cloudFolder = cloudChat && !slot?.cwd ? { cwd: cloudWorkspaceKey(cloudChat) } : {};
         const cache = transcriptCacheFor(chatId, slot?.cwd);
         const cacheEpoch = cache?.epoch;
         // Already populated — but it may be STALE: newer messages can land on
@@ -6012,7 +6040,7 @@ export function AgentSessionsProvider({
         }
         if (!localChat && !slot?.hasTranscript && !slot?.messages.some(message => message.kind !== "text" || !message.queued) &&
             consumeFreshCloudChat(chatId, slot?.cwd ?? useWorkspaceStore.getState().chats.find(chat => chat.id === chatId)?.folder)) {
-          getStore().setSession(chatId, { ...BLANK, ...slot, transcriptState: "resident", hasTranscript: false });
+          getStore().setSession(chatId, { ...BLANK, ...slot, ...cloudFolder, transcriptState: "resident", hasTranscript: false });
           pendingHydratesRef.current.delete(chatId);
           return;
         }
@@ -6027,6 +6055,7 @@ export function AgentSessionsProvider({
         // never flash provenance/attach affordances for an evicted conversation.
         if (slot) {
           getStore().patchSession(chatId, {
+            ...cloudFolder,
             transcriptState: "loading",
             transcriptRetryAt: undefined,
             transcriptReadError: !localChat && rereads.shouldSurfaceFailure(chatId) ? slot.transcriptReadError : null,
@@ -6035,6 +6064,7 @@ export function AgentSessionsProvider({
         } else {
           getStore().setSession(chatId, {
             ...BLANK,
+            ...cloudFolder,
             transcriptState: "loading",
             transcriptReadError: null,
           });
@@ -6685,14 +6715,16 @@ export function AgentSessionsProvider({
           if (cancelled) closeLateExecution(agentId, executionId);
           return true;
         }
+        // A Local turn can end, or the next one begin, while the mode was on its way.
+        const promptActive = cloud ? resp.promptActive === true : boundSlot?.activeTurnStartedAt != null;
         getStore().patchSession(chatId, {
-          status: loadedSessionStatus(resp.promptActive === true),
+          status: loadedSessionStatus(promptActive),
         });
         refreshModelCatalog(chatId);
         // Recovery drain (same reasoning as ensureSession): a send parked while
         // this chat was reconnecting flushes now that loadSession restored it to
         // ready. Self-gated + lock-guarded inside drainNextQueued.
-        if (resp.promptActive !== true) {
+        if (!promptActive) {
           drainNextQueued(chatId);
           if (
             takePrebindDirty(

@@ -42,7 +42,7 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_LOCAL === "1")("attaches desktops to a
       const identity = { account, session: randomUUID() };
       const authorizer = new RemoteHostsEntitlements({
         api: () => "https://example.invalid",
-        lookup: async () => ({ accountId: account, staffRole: "developer" }),
+        lookup: async () => ({ accountId: account, remoteMachines: true }),
       });
       const app = new RemoteHostsService({
         controller: id => controller.ownsAccount(id) ? controller : null,
@@ -264,7 +264,7 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_LOCAL === "1")("opens a headless insta
   const sealing = fixtureSealing();
   const owner = randomUUID();
   vi.stubEnv("HOME", folder);
-  const open = (name: string, account = owner, lookup = async () => ({ accountId: account, staffRole: "developer" as string | null })) => {
+  const open = (name: string, account = owner, lookup = async () => ({ accountId: account, remoteMachines: true })) => {
     const home = join(staging, name);
     const controller = directController(home, account, sealing);
     const identity = { account, session: randomUUID() };

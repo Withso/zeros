@@ -58,6 +58,31 @@ describe("CSS provenance and mutation", () => {
     expect(result.files["index.html"]).toMatch(/style="[^"]*border-radius:\s*12px/);
   });
 
+  it.each([
+    ["font-family", '"', "&quot;Open Sans&quot;, sans-serif", '"Inter Tight", sans-serif', "&quot;Inter Tight&quot;, sans-serif"],
+    ["font-family", "'", "&#39;Open Sans&#39;, serif", "'Inter Tight', serif", "&#39;Inter Tight&#39;, serif"],
+    ["font-family", '"', "&#x22;A&#59; B&#x22;", '"C; D", serif', "&quot;C; D&quot;, serif"],
+    ["grid-template-areas", '"', "&quot;a b&quot; &quot;c d&quot;", '"a a" "c d"', "&quot;a a&quot; &quot;c d&quot;"],
+  ])("replaces and removes a quoted inline %s in a %s attribute without leaving a part of it", (property, quote, before, value, written) => {
+    const html = (styles: string) => `<main data-oid="card" style=${quote}padding:8px; ${styles}color:red${quote}></main>`;
+    const state = (source: string) => createDesignWebDocumentState({ documentId: "quotes", entryFile: "index.html", files: { "index.html": source } });
+    const set = (source: string, next: string | null) => mutateDesignNodeStyles(state(source), { nodeId: "card", styles: { [property]: next } }).files["index.html"]!;
+    const source = html(`${property}: ${before}; `);
+    expect(readDesignStyleProvenance(state(source), { nodeId: "card", property }).candidates.map((declaration) => declaration.value))
+      .toEqual([before.replace(/&(?:quot|#x22);/g, '"').replace(/&#39;/g, "'").replace("&#59;", ";")]);
+
+    const changed = set(source, value);
+    expect(changed).toBe(html(`${property}: ${written}; `));
+    expect(set(changed, null).replace(/;\s+/g, ";")).toBe(html("").replace(/;\s+/g, ";"));
+  });
+
+  it("adds a style after a quoted one that ends the attribute", () => {
+    const html = '<main data-oid="card" style="font-family: &quot;Open Sans&quot;"></main>';
+    const state = createDesignWebDocumentState({ documentId: "quotes", entryFile: "index.html", files: { "index.html": html } });
+    const result = mutateDesignNodeStyles(state, { nodeId: "card", styles: { color: "red" } });
+    expect(result.files["index.html"]).toBe('<main data-oid="card" style="font-family: &quot;Open Sans&quot;; color:red;"></main>');
+  });
+
   it("clears an inline corner without changing CSS owned by another frame", () => {
     const html = '<main data-oid="card" style="border-bottom-right-radius:16px"></main>';
     const other = '<link rel="stylesheet" href="cards.css"><main data-oid="card"></main>';

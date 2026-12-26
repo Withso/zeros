@@ -46,6 +46,8 @@ const Config = z.strictObject({
   launcher: z.string().min(1).max(4096),
 });
 type Config = z.infer<typeof Config>;
+/** Ten seconds in all. */
+const IDLE_TRIES = 20, IDLE_PAUSE_MS = 500;
 
 export interface ServiceCliDeps {
   inventory?: ServiceInventoryDeps;
@@ -62,6 +64,7 @@ export interface ServiceCliDeps {
   tempRoots?: readonly string[];
   stopHost?: (root: string) => Promise<boolean>;
   wait?: (ms: number) => Promise<void>;
+  admin?: typeof callHostAdmin;
   /** Whether a process still runs; a stopped supervisor must have exited, not only released its lock. */
   alive?: (pid: number) => boolean;
   run?: RunDeps;
@@ -80,7 +83,7 @@ export function hostServiceChildArgs(root: string, config: Config): string[] {
 
 function parse(args: readonly string[]) {
   const [verb, ...rest] = args;
-  let root: string | undefined, relay: string | undefined, terminal = false, detached = false, ifIdle = false, keepKey = false;
+  let root: string | undefined, relay: string | undefined, terminal = false, detached = false, ifIdle = false, byItself = false, keepKey = false;
   for (let i = 0; i < rest.length; i++) {
     const flag = rest[i];
     if (flag === "--profile" && root === undefined && rest[i + 1]) root = rest[++i];
@@ -89,12 +92,13 @@ function parse(args: readonly string[]) {
     // An uninstall: whoever installs again goes on with the same computer.
     else if (flag === "--keep-key" && verb === "disable" && !keepKey) keepKey = true;
     else if (flag === "--if-idle" && verb === "stop" && !ifIdle) ifIdle = true;
+    else if (flag === "--by-itself" && ifIdle && !byItself) byItself = true;
     else if (flag === "--detached" && verb === "run" && !detached) detached = true;
     else return null;
   }
   if (!root || !path.isAbsolute(root)) return null;
   if (!["enable", "disable", "start", "stop", "status", "run"].includes(verb ?? "")) return null;
-  return { verb: verb as "enable" | "disable" | "start" | "stop" | "status" | "run", root, relay, terminal, detached, ifIdle, keepKey };
+  return { verb: verb as "enable" | "disable" | "start" | "stop" | "status" | "run", root, relay, terminal, detached, ifIdle, byItself, keepKey };
 }
 
 /** A path that a cleaned temporary folder or a replaced version could make disappear. */
@@ -230,7 +234,8 @@ export async function manageHostService(args: readonly string[], deps: ServiceCl
         const owner = serviceSupervisor(root);
         // A failed startup can leave neither an admin channel nor a
         // supervisor. Only a missing lock and an absent host prove this.
-        const status = await callHostAdmin(root, { op: "status" }).catch(error => {
+        const admin = deps.admin ?? callHostAdmin, wait = deps.wait ?? (ms => new Promise<void>(resolve => { setTimeout(resolve, ms); }));
+        const status = await admin(root, { op: "status" }).catch(error => {
           if (error instanceof HostNotRunningError) return null;
           throw error;
         });
@@ -239,7 +244,14 @@ export async function manageHostService(args: readonly string[], deps: ServiceCl
           return 0;
         }
         if (owner && status?.ok && "status" in status && owner.token === serviceSupervisor(root)?.token) {
-          const stopped = await callHostAdmin(root, { op: "stop-if-idle", bootId: status.status.bootId });
+          // By itself it also has the host look through everything that runs there.
+          const ask = () => admin(root, { op: "stop-if-idle", bootId: status.status.bootId, ...(command.byItself && { byItself: true }) }, command.byItself ? 30_000 : undefined);
+          let stopped = await ask();
+          // What an app asks in that very moment counts as work too. An update that nobody pressed for comes back later by itself.
+          for (let tries = command.byItself ? 0 : IDLE_TRIES; tries > 0 && !stopped.ok; tries--) {
+            await wait(IDLE_PAUSE_MS);
+            stopped = await ask();
+          }
           if (stopped.ok && "stopping" in stopped) {
             await waitForSupervisorExit(root, SERVICE_LOCK_KIND, owner, { what: "host service", wait: deps.wait, alive: deps.alive });
             if (!serviceSupervisor(root)) {
