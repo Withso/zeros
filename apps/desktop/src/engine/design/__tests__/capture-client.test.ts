@@ -71,6 +71,34 @@ it("lets a background preview yield the busy slot at once", async () => {
   expect(hosted).toBe(1);
 });
 
+it("gives the slot to the capture that waits longest", async () => {
+  const { state, first } = await holdSlot();
+  const done: string[] = [];
+  const wait = (name: string) => renderer().render({ state, viewport }).then(() => done.push(name));
+  const captures = [wait("early")];
+  // Refused at 0, 100 and 300 ms, so it would ask again only at 700.
+  await new Promise(resolve => setTimeout(resolve, 400));
+  release();
+  await first;
+  for (const name of ["later", "last"]) captures.push(wait(name));
+  await Promise.all(captures);
+  expect(done).toEqual(["early", "later", "last"]);
+});
+
+it("holds nobody up for a capture that was cancelled while its host is silent", async () => {
+  const state = await readDesignWebDocumentState(root, frame), controller = new AbortController();
+  const silent = vi.fn(() => new Promise<Response>(() => {}));
+  void createDesignCaptureRenderer(root, { url: service!.url, token: service!.token }, silent as typeof fetch)!
+    .render({ state, viewport, signal: controller.signal }).catch(() => {});
+  await expect.poll(() => silent.mock.calls.length).toBe(1);
+  release();
+  const next = renderer().render({ state, viewport });
+  await new Promise(resolve => setTimeout(resolve, 50));
+  expect(hosted).toBe(0);
+  controller.abort();
+  await expect(next).resolves.toMatchObject({ width: 1, height: 1 });
+});
+
 it("stops waiting for the slot when the capture is cancelled", async () => {
   const { state, first } = await holdSlot();
   const controller = new AbortController();
