@@ -528,6 +528,24 @@ export async function runComposerEditorSmoke({ page, check }) {
       text: undone.displayText,
     }),
   );
+  // The app takes ⌘B on the window for its sidebar. The box has no bold text.
+  const boldKey = await page.evaluate(() => {
+    const { editor } = window.__composerHarness;
+    editor.chain().focus("end").insertContent("plain words").selectAll().run();
+    window.__boldKeyFree = [];
+    window.addEventListener("keydown", (event) => {
+      if (event.code === "KeyB") window.__boldKeyFree.push(!event.defaultPrevented);
+    });
+    return { html: editor.getHTML(), selection: editor.state.selection.toJSON() };
+  });
+  await page.keyboard.press("ControlOrMeta+b");
+  const afterBoldKey = await page.evaluate(() => {
+    const { editor } = window.__composerHarness;
+    return { free: window.__boldKeyFree, bold: !!editor.view.dom.querySelector("b, strong"), html: editor.getHTML(), selection: editor.state.selection.toJSON() };
+  });
+  expect(afterBoldKey).toEqual({ free: [true], bold: false, ...boldKey });
+  check("⌘B passes through the message box, with its text and selection unchanged", true);
+  await page.evaluate(() => window.__composerHarness.editor.commands.undo());
   await runFilePillNavigationSmoke({ page, check, base });
   await runComposerSuggestionsSmoke({ page, check, harnessBase: `${base.origin}/apps/desktop/src/renderer/harnesses` });
   await runAttachmentGroupsSmoke({ page, check });
