@@ -119,6 +119,21 @@ export async function runDesignPagesHistorySmoke({ page, check }) {
     await picker.click();
     await page.getByRole("menuitem", { name: "New page", exact: true }).click();
     await assertEmptyPage("Page 2");
+    const tool = (name) => page.getByRole("button", { name: `${name} tool`, exact: true });
+    await expect(viewport).toBeFocused();
+    await page.keyboard.press("f");
+    await expect(tool("Frame")).toHaveAttribute("aria-pressed", "true");
+    await page.keyboard.press("Escape");
+    await picker.click();
+    await page.keyboard.press("Escape");
+    await expect(picker).toBeFocused();
+    await picker.click();
+    await page.getByRole("menuitemradio", { name: "Page 2", exact: true }).click();
+    await expect(viewport).toBeFocused();
+    await page.keyboard.press("r");
+    await expect(tool("Rectangle")).toHaveAttribute("aria-pressed", "true");
+    await page.keyboard.press("Escape");
+    check("after a page is made or picked the canvas has its keys, after Escape the menu has them", true);
     const secondPage = (await confirmed()).activePageId;
 
     const beforeUndoCreate = await holdHistory("undo");
