@@ -32,7 +32,8 @@ struct SessionScreen: View {
                 ToolbarItem(placement: .principal) { SessionTitleMenu(model: model) }
                 ToolbarItem(placement: .topBarTrailing) { SessionMoreMenu(model: model) }
             }
-            .sheet(item: $model.sheet) { $0.content() }
+            .sheet(item: $model.sheet) { $0.content().sessionOver(model, inSheet: true) }
+            .sessionOver(model, inSheet: false)
             .navigationDestination(item: $model.pushed) { $0.content() }
             // Live questions, while a turn runs. Going to the background closes the connection, and coming back opens it
             // again, when the workspace sends what it still waits on.
