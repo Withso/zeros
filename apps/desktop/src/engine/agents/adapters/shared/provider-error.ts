@@ -29,6 +29,8 @@ export interface ProviderError {
   /** Cursor SDK 1.5 RateLimitError details, when the provider sent them. */
   retryAfterMs?: number;
   rateLimit?: { limit?: number; remaining?: number; reset?: number };
+  /** When the person's own usage limit resets (epoch ms), when Claude or Codex said. */
+  limitResetsAt?: number;
   /** Codex refused the turn because a server is overloaded, not for the person's limit. */
   overloaded?: true;
   /** The company's own server answered that it is down or overloaded. A request
@@ -459,6 +461,7 @@ export function providerErrorFailure(
     agentId: provider,
     ...(advice ? { advice } : {}),
     ...(retryAt ? { retryAt } : {}),
+    ...(category === "rate-limited" && error.limitResetsAt ? { limitResetsAt: error.limitResetsAt } : {}),
     ...(runtimeCause ? { runtimeCause } : {}),
     ...(ended ? { exit: { code: ended[1] ? Number(ended[1]) : null, signal: ended[2] ?? null, stderrTail: "" } } : {}),
   }, message);

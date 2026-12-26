@@ -190,6 +190,37 @@ it.each(["rpc", "event"])("names Codex and calls a busy OpenAI server unavailabl
   expect(JSON.stringify(notice)).not.toContain(privateDetail);
 });
 
+it.each(["codex", "claude"] as const)("keeps when %s's usage limit resets in the saved chat", async agentId => {
+  const at = Math.floor(Date.now() / 1000) + 3600, sdk = harness();
+  const driver = agentId === "claude" ? new ClaudeDriver({ query: sdk.query, executable: "/fixture/claude", environment: {} })
+    : new CodexDriver({ command: process.execPath,
+      args: [fileURLToPath(new URL("../drivers/codex/__tests__/fixtures/app-server.mjs", import.meta.url))], environment: {} });
+  const f = await setup(undefined, undefined, () => driver);
+  const opened = await f.open(agentId);
+  if (opened.type !== "AGENT_SESSION_CREATED") throw new Error("Expected session");
+  const error = { message: privateDetail, codexErrorInfo: "usageLimitExceeded" };
+  const sent = f.request("AGENT_PROMPT", { agentId, sessionId: opened.session.sessionId, userMessageId: "limited",
+    prompt: [{ type: "text", text: `fixture:${JSON.stringify([
+      { method: "account/rateLimits/updated", params: { rateLimits: { limitId: "codex", primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: at }, secondary: null } } },
+      { method: "error", params: { error, willRetry: false } }])}` }], bubble: { displayText: "Synthetic limit" } });
+  if (agentId === "claude") {
+    await vi.waitFor(() => expect(sdk.queries.length).toBeGreaterThan(0));
+    const query = sdk.queries[0]!, { uuid } = await query.read();
+    query.push({ type: "rate_limit_event", rate_limit_info: { status: "rejected", rateLimitType: "five_hour", resetsAt: at } });
+    query.push({ type: "assistant", uuid: "limit", error: "rate_limit", message: { id: "limit", role: "assistant", model: "<synthetic>", content: [{ type: "text", text: privateDetail }] } });
+    query.push(result(uuid, { is_error: true, result: privateDetail }));
+  }
+  // The time stands beside `cloud`: an older app refuses an unknown field inside it.
+  const cloud = { source: "provider", provider: agentId, reason: "rate-limited" }, failure = { cloud, limitResetsAt: at * 1000 };
+  expect(await sent).toMatchObject({ type: "AGENT_PROMPT_FAILED", failure: { kind: "rate-limited", ...failure } });
+  await f.worker.dispose();
+  const store = await SessionStore.open(join(f.state, "sessions"), WORKSPACE_KEY);
+  const notice = store.snapshot("chat")!.messages.find(message => message.kind === "error_notice" && message.turnFailure);
+  expect(notice).toMatchObject({ ...failure, turnFailure: { turnId: "limited", kind: "rate-limited" } });
+  expect(notice?.kind === "error_notice" && notice.cloud).toEqual(cloud);
+  expect(JSON.stringify(notice)).not.toContain(privateDetail);
+});
+
 it.each(["rpc", "event"])("shows the person what Codex itself said (%s), without a credential in it, and logs only closed words", async mode => {
   const driver = new CodexDriver({ command: process.execPath,
     args: [fileURLToPath(new URL("../drivers/codex/__tests__/fixtures/app-server.mjs", import.meta.url))], environment: {} });

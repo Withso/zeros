@@ -399,6 +399,7 @@ export interface AgentErrorNoticeMessage {
   rawMessage?: string;
   turnFailure?: { turnId: string; kind: string };
   retryAt?: number;
+  limitResetsAt?: number;
   failureKind?: string;
   /** Diagnostics only; see ErrorNoticeUpdate.failureReason. */
   failureReason?: string;
@@ -1020,6 +1021,7 @@ function foldUpdate(messages: AgentMessage[], notification: SessionNotification)
         ...(typeof n.rawMessage === "string" ? { rawMessage: n.rawMessage } : {}),
         ...(n.turnFailure ? { turnFailure: n.turnFailure } : {}),
         ...(Number.isSafeInteger(n.retryAt) && n.retryAt! > 0 ? { retryAt: n.retryAt } : {}),
+        ...(Number.isSafeInteger(n.limitResetsAt) && n.limitResetsAt! > 0 ? { limitResetsAt: n.limitResetsAt } : {}),
         ...(n.failureKind ? { failureKind: n.failureKind } : {}),
         ...(typeof n.failureReason === "string" && FAILURE_REASON.test(n.failureReason) ? { failureReason: n.failureReason } : {}),
         ...(n.cloud ? { cloud: n.cloud } : {}),

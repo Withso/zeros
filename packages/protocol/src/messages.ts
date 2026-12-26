@@ -1161,6 +1161,8 @@ export interface BridgeAgentFailure {
   advice?: string;
   /** Epoch ms when a provider rate limit resets, when the provider said. */
   retryAt?: number;
+  /** Epoch ms when the person's own usage limit resets, when the provider said. */
+  limitResetsAt?: number;
   exit?: {
     code: number | null;
     signal: string | null;

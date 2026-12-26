@@ -47,6 +47,7 @@ import type {
   WorkflowProgress,
 } from "@zeros/protocol/agent-events";
 import { claudeContextWindow } from "@zeros/protocol/model-context";
+import { claudeLimitResetsAt } from "@zeros/protocol/usage-limit-reset";
 
 import { ClaudeTranscriptState } from "./transcript-state";
 import { ClaudeEventFeedback, isClaudeParentProgress } from "./event-feedback";
@@ -1075,6 +1076,7 @@ export class ClaudeStreamTranslator {
     const event = this.withAgentOwner(rawEvent);
     // Side-channel feedback is not model output or proof of successful work.
     // It must not reset the API retry burst or wake the parent for child traffic.
+    if (event.type === "rate_limit_event") this.limitResetsAt = claudeLimitResetsAt(event.rate_limit_info);
     if (this.feedback.feed(event)) return false;
     const parentProgress = isClaudeParentProgress(event);
     if (
@@ -1325,11 +1327,15 @@ export class ClaudeStreamTranslator {
     return this.terminalErrorMsg;
   }
 
-  get terminalFailure(): { message: string; code?: string } | null {
-    return this.terminalErrorMsg
-      ? { message: this.terminalErrorMsg, code: this.terminalErrorCode }
-      : null;
+  get terminalFailure(): { message: string; code?: string; limitResetsAt?: number } | null {
+    if (!this.terminalErrorMsg) return null;
+    // Claude reports a limit once, not again on each turn it refuses. It uses
+    // the same code when its own server is short of room.
+    const limited = this.terminalErrorCode === "rate_limit" && !/not your usage limit/i.test(this.terminalErrorMsg) &&
+      this.limitResetsAt !== undefined && this.limitResetsAt > Date.now();
+    return { message: this.terminalErrorMsg, code: this.terminalErrorCode, ...(limited ? { limitResetsAt: this.limitResetsAt } : {}) };
   }
+  private limitResetsAt: number | undefined;
 
   /** A native failure remains actionable if the transport ends before result.
    * Success, replacement and retraction already clear this candidate. Synthetic

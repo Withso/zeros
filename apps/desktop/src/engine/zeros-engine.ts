@@ -5956,6 +5956,7 @@ export class ZerosEngine {
                     kind: failure?.kind ?? "protocol-error",
                   },
                   ...(failure?.retryAt ? { retryAt: failure.retryAt } : {}),
+                  ...(failure?.limitResetsAt ? { limitResetsAt: failure.limitResetsAt } : {}),
                   ...(providerBinary ? { providerBinary } : {}),
                 },
               };

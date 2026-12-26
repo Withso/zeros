@@ -66,6 +66,8 @@ export interface CodexEventMapperOptions {
   emit: Emit;
   onLog?: (message: string) => void;
   onAsyncQuestion?: (request: QuestionRequest) => void;
+  /** When the usage limit behind this failure code resets. */
+  limitResetsAt?: (code: string | undefined) => number | undefined;
   /** Optional media resolver; the default reads a bounded, verified native file. */
   resolveImage?: (savedPath: string) => Promise<ContentBlock | undefined>;
   /** Called for any notification we don't have a mapping for — useful
@@ -85,6 +87,7 @@ export class CodexEventMapper {
   private readonly onLog: (message: string) => void;
   private readonly onUnknown?: (method: string, params: unknown) => void;
   private readonly onAsyncQuestion?: CodexEventMapperOptions["onAsyncQuestion"];
+  private readonly limitResetsAt?: CodexEventMapperOptions["limitResetsAt"];
   private readonly asyncQuestionItems = new Set<string>();
   private readonly resolveArtwork?: CodexEventMapperOptions["resolveArtwork"];
   private readonly artworkRequests = new Map<string, symbol>();
@@ -273,6 +276,7 @@ export class CodexEventMapper {
   constructor(opts: CodexEventMapperOptions) {
     this.usageAccounting = new CodexTurnUsage(opts.resumed);
     this.onAsyncQuestion = opts.onAsyncQuestion;
+    this.limitResetsAt = opts.limitResetsAt;
     this.sessionId = opts.sessionId;
     this.emit = (event) => {
       const update = event.update;
@@ -1758,6 +1762,7 @@ export class CodexEventMapper {
 
   private emitTerminalNotice({ category, code, message }: ProviderError): void {
     if (codexTerminalAdvice(code)) this.terminalCodeReported = true;
+    const limitResetsAt = this.limitResetsAt?.(code);
     this.onLog(message);
     this.emit({
       sessionId: this.sessionId,
@@ -1767,6 +1772,7 @@ export class CodexEventMapper {
         severity: "error",
         failureKind: category,
         ...(codexNoticeCode(code) ? { code } : {}),
+        ...(limitResetsAt ? { limitResetsAt } : {}),
         message: category === "model-unavailable"
           ? codexModelUnavailableMessage(sanitizeProviderDisplayText(message))
           : `Codex: ${sanitizeProviderDisplayText(message) || "The turn failed."}`,

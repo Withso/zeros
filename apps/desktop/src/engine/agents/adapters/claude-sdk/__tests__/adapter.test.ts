@@ -8208,6 +8208,35 @@ describe("ClaudeSdkAdapter.steer", () => {
     } finally { await adapter.dispose(); }
   });
 
+  it("keeps when the usage limit that was hit resets, also on a later turn that it refuses", async () => {
+    const at = Math.floor(Date.now() / 1000) + 3600;
+    const limited = (text: string, uuid: string) => [
+      { type: "assistant", uuid, error: "rate_limit", message: { id: uuid, role: "assistant", model: "<synthetic>", content: [{ type: "text", text }] } },
+      { type: "result", subtype: "success", is_error: true, result: text },
+    ];
+    const limit = (status: string, extra = {}) => ({ type: "rate_limit_event",
+      rate_limit_info: { status, rateLimitType: "five_hour", resetsAt: at, overageStatus: "rejected", ...extra } });
+    const { queryFn } = makeScriptedQuery([
+      [initMsg("sdk-limit"), limit("rejected"), ...limited("You've hit your session limit · resets 4:30pm", "a1")],
+      limited("You've hit your session limit · resets 4:30pm", "a2"),
+      limited("Server is temporarily limiting requests (not your usage limit)", "a3"),
+      [limit("allowed"), ...limited("You've hit your session limit", "a4")],
+      [limit("rejected", { resetsAt: undefined }), ...limited("You've hit your session limit", "a5")],
+    ]);
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp" });
+      const failure = async () => (await adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("hi")] as never })
+        .catch((error: unknown) => error) as AgentFailureError).failure;
+      for (const expected of [at * 1000, at * 1000, undefined, undefined, undefined]) {
+        const result = await failure();
+        expect(result).toMatchObject({ kind: "rate-limited" });
+        expect(result.limitResetsAt).toBe(expected);
+        expect(result.retryAt).toBeUndefined();
+      }
+    } finally { await adapter.dispose(); }
+  });
+
   it("classifies provider throttling without immediately replaying the turn", async () => {
     const { queryFn, inputsSeen } = makeScriptedQuery([
       [
