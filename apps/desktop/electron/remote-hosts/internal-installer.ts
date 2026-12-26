@@ -955,7 +955,7 @@ function runInstalled(root: string, args: string[], manualStop = false, held = l
     if (action === "uninstall") unlock = updateLock(root);
     const { versions, latest, dir } = installedVersions(root, action === "uninstall");
     owned();
-    if (action === "build-version" && args.length === 1) return console.log(called(root, latest).replace(/^i/, "I"));
+    if ((action === "build-version" || action === "--version") && args.length === 1) return console.log(called(root, latest).replace(/^i/, "I"));
     if (manualStop) {
       try { recordServiceStop(root, args); } catch {
         console.error("Could not record the manual stop. Continuing with the owner command. Check the interrupted update before restarting.");

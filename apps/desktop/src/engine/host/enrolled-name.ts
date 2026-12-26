@@ -6,8 +6,11 @@ import { builtPlace } from "../../cli-place";
 import { MachineAdministration } from "./enrollment";
 import type { HostUnlockStoreDeps } from "./unlock-store";
 
+/** On Windows only opening the saved sign-in takes some seconds: PowerShell does it. */
+const WAIT_MS = process.platform === "win32" ? 20_000 : 5_000;
+
 /** The name a computer has in Zeros, where it may have been changed since. Undefined without a saved sign-in here, or when Zeros doesn't answer in time. */
-export async function enrolledName(machineId: string | undefined, { home = homedir(), store = {}, place = builtPlace?.place, account = runCliAccount, waitMs = 5_000 }: {
+export async function enrolledName(machineId: string | undefined, { home = homedir(), store = {}, place = builtPlace?.place, account = runCliAccount, waitMs = WAIT_MS }: {
   home?: string; store?: HostUnlockStoreDeps; place?: string; account?: typeof runCliAccount; waitMs?: number;
 } = {}): Promise<string | undefined> {
   if (!machineId || !place) return;
