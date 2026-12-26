@@ -28,18 +28,21 @@ struct SessionTimeline: View {
         .onChange(of: store.sender.pathOnline) { _, online in
             if online, state != .gone { retry() }
         }
+        .onChange(of: store.transcript.loading) { _, loading in
+            // A deleted chat answers like one that can't be read. The workspace's list knows which it is.
+            guard !loading, store.transcript.missed, store.transcript.value == nil, store.sender.pathOnline else { return }
+            let workspaces = model.workspaces, workspace = model.workspace
+            Task { await workspaces.loadSessions(in: workspace) }
+        }
         .task(id: model.key) { await model.chat.follow(model) }
     }
 
     private var isReading: Bool { store.transcript.loading || model.workspaces.sessions(in: model.workspace)?.loading == true }
 
     private func retry() {
-        let store = store, workspaces = model.workspaces, workspace = model.workspace
+        let store = store
         Task {
-            guard store.metadata != nil else { return await store.lookUpSummary() }
-            await store.open()
-            // A deleted chat answers like one that can't be read. The workspace's list knows which it is.
-            if store.transcript.missed, store.transcript.value == nil { await workspaces.loadSessions(in: workspace) }
+            if store.metadata == nil { await store.lookUpSummary() } else { await store.open() }
         }
     }
 }

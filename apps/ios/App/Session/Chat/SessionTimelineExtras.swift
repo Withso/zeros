@@ -1,5 +1,4 @@
-import Foundation
-import Observation
+import SwiftUI
 import ZerosCore
 
 /// What the chat shows besides its page, read away from the screen: the lines about a Stop, and what you sent along with a
@@ -32,5 +31,19 @@ final class SessionTimelineExtras {
         let lines = await SessionStopLines.lines(model.chat.page?.items ?? [], model.store.transcript.value?.read.snapshot,
                                                  stops: reason.stops, elsewhere: reason.elsewhere)
         if !Task.isCancelled, lines != stopped { stopped = lines }
+    }
+}
+
+/// Keeps `SessionTimelineExtras` up to date while the chat is on the screen.
+struct SessionTimelineReads: ViewModifier {
+    let model: SessionModel
+    let extras: SessionTimelineExtras
+    /// The messages on their way.
+    let outgoing: [String]
+
+    func body(content: Content) -> some View {
+        content
+            .task(id: outgoing) { await extras.readFiles(model, of: outgoing) }
+            .task(id: SessionTimelineExtras.reason(model)) { await extras.readStops(model) }
     }
 }

@@ -1,9 +1,14 @@
 import SwiftUI
 import ZerosCore
 
+private nonisolated struct SessionChatWidth: EnvironmentKey { static let defaultValue: CGFloat = 0 }
+
 extension EnvironmentValues {
     /// How wide the chat is, for what Apple lifts out of it.
-    @Entry var sessionChatWidth: CGFloat = 0
+    var sessionChatWidth: CGFloat {
+        get { self[SessionChatWidth.self] }
+        set { self[SessionChatWidth.self] = newValue }
+    }
 }
 
 /// What the agent said, and under a finished answer its two buttons.
@@ -12,6 +17,7 @@ struct SessionWordsView: View {
     /// What the answer took.
     let turn: SessionTurn?
     let model: SessionModel
+    let isInChat: Bool
     @Environment(\.sessionChatWidth) private var width
 
     var body: some View {
@@ -20,7 +26,7 @@ struct SessionWordsView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(.rect)
                 .contextMenu {
-                    SessionWordsMenu(words: words, turn: turn, model: model)
+                    SessionWordsMenu(words: words, turn: turn, model: model, isInChat: isInChat)
                 } preview: {
                     preview
                 }
@@ -35,7 +41,7 @@ struct SessionWordsView: View {
         SessionMarkdown(blocks: Array(words.blocks.prefix(2)), model: model)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(14)
-            .frame(width: max(0, width - 24))
+            .frame(width: width > 24 ? width - 24 : nil)
             .frame(maxHeight: 360, alignment: .top)
             .clipped()
             .background(ZerosColor.surface)
@@ -52,7 +58,7 @@ private struct SessionAnswerFooter: View {
         HStack(spacing: 0) {
             Button { copy() } label: {
                 Image(showsTick ? "lucide-check" : "lucide-copy")
-                    .contentTransition(.symbolEffect(.replace))
+                    .contentTransition(.opacity)
                     .frame(width: 44, height: 44).contentShape(.rect)
             }
             .accessibilityLabel(showsTick ? Text("Copied") : Text("Copy answer"))
@@ -88,6 +94,7 @@ struct SessionWordsMenu: View {
     let words: SessionWords
     let turn: SessionTurn?
     let model: SessionModel
+    let isInChat: Bool
 
     var body: some View {
         Section {
@@ -97,7 +104,7 @@ struct SessionWordsMenu: View {
         }
         if words.isAnswer {
             Section {
-                if model.canWrite {
+                if isInChat, model.canWrite {
                     Button { model.openSideChat(from: words.id) } label: {
                         Label("Side chat from here", image: "lucide-message-square")
                     }

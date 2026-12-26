@@ -29,6 +29,11 @@ struct SessionTimelineScroll: View {
     /// has one: later ones bring what the chat shows by itself.
     private enum News { case hidden, loading, over }
 
+    private struct Grown: Equatable {
+        let count: Int
+        let isWorking: Bool
+    }
+
     init(model: SessionModel) {
         self.model = model
         let items = model.chat.page?.items ?? []
@@ -48,10 +53,27 @@ struct SessionTimelineScroll: View {
     }
 
     var body: some View {
-        let page = page
-        let outgoing = SessionOutgoing.messages(model)
+        let outgoing = SessionOutgoing.messages(model), page = page
         let rows = SessionTimelineRow.all(page.items, turns: page.turns, outgoing: outgoing, files: extras.files,
                                           stopped: extras.stopped)
+        let ids = outgoing.map(\.id)
+        measured(chat(page, rows), rows)
+            .onAppear(perform: appear)
+            .onDisappear(perform: leave)
+            .onChange(of: store.transcript.loading) { _, loading in if !loading { read() } }
+            .onChange(of: rows.last) { old, new in changed(from: old, to: new) }
+            .onChange(of: Grown(count: rows.count, isWorking: page.live != nil)) { _, grown in self.grown(grown) }
+            .onChange(of: ids) { old, new in
+                // Your own new message brings the chat to its end. One that leaves the list, because the chat has it,
+                // doesn't.
+                if new.contains(where: { !old.contains($0) }) { jumpToLatest() }
+            }
+            .modifier(SessionTimelineReads(model: model, extras: extras, outgoing: ids))
+            .overlay(alignment: .bottom) { jumpButton }
+            .accessibilityIdentifier("session-timeline")
+    }
+
+    private func chat(_ page: SessionPage, _ rows: [SessionTimelineRow]) -> some View {
         ScrollView {
             stack {
                 top(page)
@@ -73,45 +95,38 @@ struct SessionTimelineScroll: View {
         .defaultScrollAnchor(.topLeading, for: .alignment)
         .scrollPosition($position, anchor: .top)
         .scrollDismissesKeyboard(.immediately)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-        .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { visible in
-            let shown = Set(visible)
-            // A screen that is being taken away can report nothing in sight, which is no place.
-            if let first = rows.first(where: { shown.contains($0.id) }) { track.top = first.id }
-        }
-        .onScrollGeometryChange(for: SessionTimelineEnd?.self) { SessionTimelineEnd($0) } action: { old, new in
-            if let new { moved(from: old, to: new) }
-        }
-        .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top < 800 } action: { _, near in
-            track.nearTop = near
-            loadEarlier()
-        }
-        .onScrollPhaseChange { _, phase in scrolled(phase) }
-        .onAppear(perform: appear)
-        .onDisappear(perform: leave)
-        .onChange(of: store.transcript.loading) { _, loading in if !loading { read() } }
-        .onChange(of: rows.last) { old, new in changed(from: old, to: new) }
-        .onChange(of: rows.count) { _, count in grown(to: count) }
-        .onChange(of: page.live == nil) { grown(to: rows.count) }
-        .onChange(of: outgoing.map(\.id)) { old, new in
-            // Your own new message brings the chat to its end. One that leaves the list, because the chat has it, doesn't.
-            if new.contains(where: { !old.contains($0) }) { jumpToLatest() }
-        }
-        .onChange(of: typeSize) { resized() }
-        .onChange(of: editing) { _, id in if let id { go(to: id) } }
-        .onChange(of: model.jumpTarget, initial: true) { seek() }
-        .onChange(of: page.items.first?.id) { seek() }
-        .task(id: outgoing.map(\.id)) { await extras.readFiles(model, of: outgoing.map(\.id)) }
-        .task(id: SessionTimelineExtras.reason(model)) { await extras.readStops(model) }
-        .task(id: store.transcript.loading && !store.requestedOlder) { await waitForNews() }
-        .overlay(alignment: .bottom) {
-            let shown = placed && !model.atEnd
-            ZStack {
-                if shown { SessionJumpButton(isNews: unseen, jump: jumpToLatest).transition(.opacity) }
+    }
+
+    /// What the chat learns from where it is scrolled to, and what moves it.
+    private func measured(_ chat: some View, _ rows: [SessionTimelineRow]) -> some View {
+        chat
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+            .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { visible in
+                let shown = Set(visible)
+                // A screen that is being taken away can report nothing in sight, which is no place.
+                if let first = rows.first(where: { shown.contains($0.id) }) { track.top = first.id }
             }
-            .animation(.easeOut(duration: 0.2), value: shown)
+            .onScrollGeometryChange(for: SessionTimelineEnd?.self) { SessionTimelineEnd($0) } action: { old, new in
+                if let new { moved(from: old, to: new) }
+            }
+            .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top < 800 } action: { _, near in
+                track.nearTop = near
+                loadEarlier()
+            }
+            .onScrollPhaseChange { _, phase in scrolled(phase) }
+            .onChange(of: typeSize) { resized() }
+            .onChange(of: editing) { _, id in if let id { go(to: id) } }
+            .onChange(of: model.jumpTarget, initial: true) { seek() }
+            .onChange(of: page.items.first?.id) { seek() }
+            .task(id: store.transcript.loading && !store.requestedOlder) { await waitForNews() }
+    }
+
+    private var jumpButton: some View {
+        let shown = placed && !model.atEnd
+        return ZStack {
+            if shown { SessionJumpButton(isNews: unseen, jump: jumpToLatest).transition(.opacity) }
         }
-        .accessibilityIdentifier("session-timeline")
+        .animation(.easeOut(duration: 0.2), value: shown)
     }
 
     @ViewBuilder private func stack<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
@@ -245,8 +260,8 @@ struct SessionTimelineScroll: View {
     }
 
     /// A chat that grew long goes on as a lazy one, at a moment when that moves nothing under your eyes.
-    private func grown(to count: Int) {
-        guard !isLazy, count > 40, !track.isScrolling, count > 120 || (page.live == nil && model.atEnd) else { return }
+    private func grown(_ chat: Grown) {
+        guard !isLazy, chat.count > 40, !track.isScrolling, chat.count > 120 || (!chat.isWorking && model.atEnd) else { return }
         isLazy = true
         settle(at: model.atEnd ? nil : track.top)
     }

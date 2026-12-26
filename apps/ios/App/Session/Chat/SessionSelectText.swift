@@ -42,11 +42,9 @@ private struct SessionSelectableText: UIViewRepresentable {
         guard context.coordinator.text != text || context.coordinator.size != typeSize else { return }
         context.coordinator.text = text
         context.coordinator.size = typeSize
-        let pieces = Self.pieces(text)
-        view.textStorage.beginEditing()
-        view.textStorage.setAttributedString(NSAttributedString(string: ""))
-        for piece in pieces { view.textStorage.append(piece) }
-        view.textStorage.endEditing()
+        let whole = NSMutableAttributedString(string: "")
+        for piece in Self.pieces(text) { whole.append(piece) }
+        view.attributedText = whole
     }
 
     /// Each line with its end, ready to stand after another.

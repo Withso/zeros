@@ -6,6 +6,8 @@ import ZerosCore
 struct SessionItemView: View, Equatable {
     let row: SessionTimelineRow
     let model: SessionModel
+    /// On a helper's own page there is nothing to go on from: the chat doesn't know its words.
+    var isInChat = true
 
     nonisolated static func == (left: Self, right: Self) -> Bool { left.row == right.row }
 
@@ -23,11 +25,13 @@ struct SessionItemView: View, Equatable {
     @ViewBuilder private var item: some View {
         switch row.item {
         case .message(let message): SessionMessageView(message: message, isOnItsWay: row.isOnItsWay, model: model)
-        case .words(let words): SessionWordsView(words: words, turn: row.turn, model: model)
+        case .words(let words): SessionWordsView(words: words, turn: row.turn, model: model, isInChat: isInChat)
         case .work(let work): SessionWorkLine(work: work, model: model)
         case .helpers(let helpers): SessionHelpersCard(helpers: helpers, model: model)
         case .line(let line): SessionThinLine(line: line)
-        case .answered(let row): SessionAnsweredQuestions(items: SessionAnsweredQuestion.all(in: row.fields))
+        case .answered(let row):
+            let questions = SessionAnsweredQuestion.all(in: row.fields)
+            if !questions.isEmpty { SessionAnsweredQuestions(items: questions) }
         case .plan(let row): plan(row)
         case .note(_, let text): SessionQuietLine(text: text)
         case .unknown:
@@ -38,5 +42,12 @@ struct SessionItemView: View, Equatable {
     private func plan(_ row: SessionRow) -> some View {
         SessionPlanRecord(plan: SessionPlan(markdown: row.fields["rawInput"]?.objectValue?["plan"]?.text ?? ""),
                           approved: row.fields["status"]?.text == "completed")
+    }
+}
+
+extension SessionItemView {
+    /// The same on a helper's page.
+    init(item: SessionItem, page: SessionPage, model: SessionModel) {
+        self.init(row: SessionTimelineRow(item: item), model: model, isInChat: false)
     }
 }

@@ -17,6 +17,8 @@ nonisolated struct SessionSample: Sendable {
     enum Read: Sendable { case messages, earlier, news, send, stop, agents }
 
     var messages: [Message] = []
+    /// What comes after the chat was read once: the next read brings it, such as the one on coming back to the app.
+    var later: [Message] = []
     var title = "Working rows"
     /// Changes the chat's summary, such as its model or when it began.
     var chat: [String: CloudJSONValue] = [:]
@@ -39,6 +41,8 @@ nonisolated struct SessionSample: Sendable {
     var failing: Set<Read> = []
     /// The chat was deleted somewhere else after this iPhone listed it.
     var isDeleted = false
+    /// The teammates' names over the messages that aren't yours, by the message's id.
+    var senders: [String: String] = [:]
     /// Words that already stand in the message field.
     var draft = ""
 
@@ -116,7 +120,7 @@ nonisolated extension SessionSample {
     /// The messages as the server lists them: each with its place, an id and a time after the one before.
     var rows: [[String: CloudJSONValue]] {
         let start = Self.time(ago: 3_600)
-        return messages.enumerated().map { index, message in
+        return (messages + later).enumerated().map { index, message in
             ["index": .integer(Int64(index)), "msgId": .string(message.id.isEmpty ? "message-\(index)" : message.id),
              "kind": .string(message.kind), "payload": .string(message.payload),
              "createdAt": .integer(Int64(message.createdAt == 0 ? start + index * 2_000 : message.createdAt))]
@@ -196,7 +200,7 @@ actor SessionSampleTransport: ShellTransport {
     func range(_ key: ChatCacheKey, request: CloudHistoryRequest) async throws -> CloudHistoryReply<TranscriptRange> {
         guard key.chatID == SessionSample.chatID else { return try await base.range(key, request: request) }
         guard case let .range(_, from, to) = request else { throw ShellError.missingFixture }
-        let rows = sample.rows
+        let rows = Array(sample.rows.prefix(sample.messages.count))
         try await hold(to < rows.count ? .earlier : .messages)
         let bounds = min(from, rows.count)..<min(to, rows.count)
         var result: [String: CloudJSONValue] = [
@@ -210,8 +214,11 @@ actor SessionSampleTransport: ShellTransport {
     func since(_ key: ChatCacheKey, revision: Int) async throws -> CloudHistoryReply<CloudMessageDeltaResult> {
         guard key.chatID == SessionSample.chatID else { return try await base.since(key, revision: revision) }
         try await hold(.news)
-        return try answer(["result": ["resync": .bool(revision != 1), "revision": 1, "fromRevision": .integer(Int64(revision)),
-                                      "messageCount": .integer(Int64(sample.messages.count)), "rows": []]])
+        let latest = sample.later.isEmpty ? 1 : 2, rows = sample.rows
+        let news = revision < latest ? rows.dropFirst(sample.messages.count).map(CloudJSONValue.object) : []
+        return try answer(["result": ["resync": .bool(revision < 1 || revision > latest), "revision": .integer(Int64(latest)),
+                                      "fromRevision": .integer(Int64(revision)), "messageCount": .integer(Int64(rows.count)),
+                                      "rows": .array(news)]])
     }
 
     func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) async throws -> CloudPromptListResponse {
@@ -250,6 +257,15 @@ actor SessionSampleTransport: ShellTransport {
     func agentOptions(_ key: ChatCacheKey.Workspace) async throws -> CloudAgentOptions? {
         try await hold(.agents)
         return try await base.agentOptions(key)
+    }
+
+    /// In a sample a person's id is the name.
+    func senders(_ key: ChatCacheKey, of messages: [String]) async throws -> [String: String] {
+        sample.senders.filter { messages.contains($0.key) }
+    }
+
+    func memberNames(_ owner: OrganizationKey) async throws -> [String: String] {
+        Dictionary(sample.senders.values.map { ($0, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
     func openBridge(_ key: ChatCacheKey.Workspace) async throws -> any BridgeSocket {
