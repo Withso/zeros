@@ -267,7 +267,7 @@ final class ComposerTextInput: UITextView {
         hint.frame = CGRect(x: ComposerTextView.margin, y: 0, width: bounds.width - 2 * ComposerTextView.margin,
                             height: words)
         layOutSelectedPill()
-        let isOver = words > tallest + 0.5
+        let isOver = words > tallest - 0.5
         if isOver != self.isOver {
             self.isOver = isOver
             // SwiftUI may be in the middle of its layout.

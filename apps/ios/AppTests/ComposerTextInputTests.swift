@@ -196,6 +196,8 @@ struct ComposerTextInputTests {
         let page = try Page(ComposerText("look at \(mark) first", pills: [long]))
         let pill = try #require(page.input.frame(ofPillAt: 8))
         #expect(pill.minX >= 15.5 && pill.maxX <= 354.5)
+        #expect(page.input.style.shortened("ComposerAttachmentUploadAndRetryTests.swift", to: 230).hasSuffix("…Tests.swift"))
+        #expect(page.input.style.shortened("Tests.swift", to: 230) == "Tests.swift")
         #expect(pill.height == page.input.style.line)
     }
 

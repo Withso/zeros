@@ -11,7 +11,7 @@ final class SessionField {
     var showsPhotos = false
     /// The field reaches from the title to the keyboard.
     var isFull = false
-    /// There are more words than the field shows.
+    /// The words fill the field as high as it gets by itself.
     var overflows = false
     /// What you hold over the chat.
     var hover: ComposerHover?

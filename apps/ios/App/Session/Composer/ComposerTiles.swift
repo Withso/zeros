@@ -35,7 +35,7 @@ struct ComposerTiles: View {
             explains = true
         }
         .frame(height: size.height)
-        .popover(isPresented: $explains, attachmentAnchor: .rect(.rect(explained)), arrowEdge: .top) {
+        .popover(isPresented: $explains, attachmentAnchor: .rect(.rect(explained)), arrowEdge: .bottom) {
             Text("Archives, installers and programs can’t be sent.")
                 .font(.subheadline).foregroundStyle(ZerosColor.ink)
                 .fixedSize(horizontal: false, vertical: true)

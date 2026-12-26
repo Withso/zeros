@@ -84,7 +84,7 @@ final class ComposerWordsTests: XCTestCase {
 
     @MainActor func testTheLargestText() {
         let app = launch("words-4", "-UIPreferredContentSizeCategoryName",
-                         "UICTContentSizeCategoryAccessibilityExtraExtraExtraLarge")
+                         "UICTContentSizeCategoryAccessibilityXXXL")
         shoot("14-largest-text")
         XCTAssertLessThanOrEqual(field(app).frame.height, app.frame.height / 2 - 73)
         XCTAssertGreaterThan(field(app).frame.height, 100)
