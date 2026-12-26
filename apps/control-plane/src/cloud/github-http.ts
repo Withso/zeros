@@ -176,6 +176,13 @@ export function withGithubReadScope<T>(work: () => Promise<T>): Promise<T> {
 export class CloudGithubHttp {
   constructor(private readonly options: CloudGithubHttpOptions) {}
 
+  /** GitHub offers fine-grained tokens no Checks permission, so it refuses them check runs in private repositories
+   * whatever the person allows. Any other connection's refusal can be fixed on GitHub and stays an error. */
+  refusedToFineGrainedToken(error: unknown): boolean {
+    return error instanceof HttpError && error.code === "github_cloud_access_denied" &&
+      this.options.token.startsWith("github_pat_");
+  }
+
   async request(
     path: string,
     input: {

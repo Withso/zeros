@@ -2352,6 +2352,14 @@ export interface PrDeployment {
   url: string | null;
 }
 
+/** A check list read without GitHub's Checks API: GitHub Actions jobs and commit statuses only. */
+export interface PrChecksPartial {
+  /** Permissions the token is missing; each would add checks to the list. */
+  refused: Array<"actions" | "statuses">;
+  /** Required checks missing from the list: not reported yet, or not readable with this token. */
+  unseen: string[];
+}
+
 export interface PrChecksResult {
   checks: PrCheck[];
   deployments: PrDeployment[];
@@ -2359,8 +2367,10 @@ export interface PrChecksResult {
   passed: number;
   failed: number;
   pending: number;
-  /** Required checks that have not reported for the head commit yet. */
+  /** Required checks that have not reported for the head commit yet. Absent from a partial list, which cannot tell. */
   expected?: Array<{ name: string }>;
+  /** Present when the token cannot read every check. */
+  partial?: PrChecksPartial;
 }
 
 export interface PrCommitAuthor {

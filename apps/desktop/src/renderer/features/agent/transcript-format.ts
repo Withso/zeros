@@ -308,6 +308,8 @@ function stripInternalNoise(s: string): string {
  *  blocks first, then rawOutput. Terminal blocks carry no inline text, so
  *  they fall through to rawOutput exactly as the card does. */
 function toolOutputText(tool: AgentToolMessage): string {
+  // The summary an agent wrote while compacting repeats the chat above it.
+  if (tool.toolKind === "compaction" && tool.status === "completed" && !tool.rawOutput) return "";
   const parts: string[] = [];
   for (const c of (tool.content ?? []) as ToolCallContent[]) {
     if (c.type === "content") {

@@ -4076,7 +4076,7 @@ export const DesignInspector = React.memo(function DesignInspector({
     : componentHeader?.identity ?? (optionsTarget?.kind === "main" ? componentIdentity : missingComponent ? `zd-${missingComponent}` : null)
       ?? selectionTitle ?? selectionName;
   const cardHead = (
-    <PanelHeader size="panel" divider={false} data-design-inspector-header="" data-design-selection-type={selectionName}>
+    <PanelHeader size="panel" divider={false} data-design-card-head="" data-design-inspector-header="" data-design-selection-type={selectionName}>
       {componentSign ? <DesignComponentSign kind={componentSign} className="size-3.5" /> : null}
       <PanelHeaderTitle data-design-inspector-title=""
         className={componentHeader || optionsTarget?.kind === "main" ? "text-violet-text" : undefined}>{cardTitle}</PanelHeaderTitle>
