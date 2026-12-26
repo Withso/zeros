@@ -6,24 +6,32 @@ struct SessionAttachments: View {
     let attachments: [SessionAttachment]
     let model: SessionModel
     @Namespace private var space
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        let photos = SessionPhotos(attachments)
+        let photos = SessionPhotos(attachments), isLarge = typeSize.isAccessibilitySize
         VStack(alignment: .trailing, spacing: 5) {
-            if !photos.pictures.isEmpty {
-                VStack(alignment: .trailing, spacing: 6) {
-                    ForEach(photos.rows, id: \.self) { row in
-                        HStack(spacing: 6) { ForEach(row, id: \.self) { tile($0, photos) } }
-                    }
-                }
+            if photos.moves {
+                // The part that is cut at the screen's edge shows that there is more.
+                ScrollView(.horizontal) { row(photos) }
+                    .scrollIndicators(.hidden)
+                    .scrollClipDisabled()
+                    .accessibilityIdentifier("session-photos")
+            } else if !photos.pictures.isEmpty {
+                row(photos)
             }
             ForEach(photos.files) { file in
                 SessionFileCard(name: file.name, note: file.bytes.map { Text(verbatim: SessionFilePlaces.size($0)) }) {
                     if let path = file.path { model.open(file: path, attachment: file.id) }
                 }
                 .disabled(file.path == nil)
+                .frame(maxWidth: isLarge ? .infinity : SessionChatMetrics.bubbleWidth, alignment: .trailing)
             }
         }
+    }
+
+    private func row(_ photos: SessionPhotos) -> some View {
+        HStack(spacing: 6) { ForEach(photos.pictures.indices, id: \.self) { tile($0, photos) } }
     }
 
     private func tile(_ index: Int, _ photos: SessionPhotos) -> some View {
@@ -38,7 +46,7 @@ struct SessionAttachments: View {
 /// What you sent, as photos to look at and files to open.
 nonisolated struct SessionPhotos: Equatable, Sendable {
     /// As many as fit beside each other in the width of a message.
-    static let perRow = 3
+    static let beside = 3
 
     var pictures: [SessionPicture] = []
     /// For each picture, the small one that came with the message.
@@ -57,10 +65,8 @@ nonisolated struct SessionPhotos: Equatable, Sendable {
         }
     }
 
-    /// The places of the pictures, row by row.
-    var rows: [[Int]] {
-        stride(from: 0, to: pictures.count, by: Self.perRow).map { Array($0..<min($0 + Self.perRow, pictures.count)) }
-    }
+    /// More of them stand in a row that moves sideways.
+    var moves: Bool { pictures.count > Self.beside }
 }
 
 private struct SessionPhotoTile: View {
