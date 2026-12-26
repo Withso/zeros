@@ -19,7 +19,12 @@ struct SessionSheet<Content: View>: View {
                     }
                 }
         }
+        // The board's 326 of a sheet's 786 points: as high on the glass as on a whole screen.
+        .environment(\.quietLinePlace, 326 / 786)
         .presentationDetents(detents)
+        // At every height the solid ground Apple gives a full sheet, #1c1c1e. Half high its glass lets the chat shine
+        // through the grey words.
+        .presentationBackground(Color(red: 28 / 255, green: 28 / 255, blue: 30 / 255))
         .presentationDragIndicator(.visible)
     }
 }

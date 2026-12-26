@@ -382,6 +382,7 @@ struct QuietScreen<Control: View>: View {
     /// The button, or a menu that looks like one.
     @ViewBuilder let control: () -> Control
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.quietLinePlace) private var place
 
     var body: some View {
         GeometryReader { space in
@@ -395,9 +396,21 @@ struct QuietScreen<Control: View>: View {
             }
             .padding(.horizontal, 32)
             .frame(maxWidth: .infinity)
-            // The board's 386 of 844 points, measured from the top of the screen; higher where large text needs the room.
-            .padding(.top, max(0, whole * (typeSize.isAccessibilitySize ? 0.22 : 386 / 844) - space.safeAreaInsets.top))
+            // Measured from the top of the screen or sheet; higher where large text needs the room.
+            .padding(.top, max(0, whole * (typeSize.isAccessibilitySize ? 0.22 : place) - space.safeAreaInsets.top))
         }
+    }
+}
+
+private struct QuietLinePlaceKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 386 / 844
+}
+
+extension EnvironmentValues {
+    /// Where a quiet screen's line stands, as a part of the height: 386 of the board's 844 points on a screen.
+    var quietLinePlace: CGFloat {
+        get { self[QuietLinePlaceKey.self] }
+        set { self[QuietLinePlaceKey.self] = newValue }
     }
 }
 
