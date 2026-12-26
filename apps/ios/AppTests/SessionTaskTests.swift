@@ -311,9 +311,9 @@ struct SessionTaskOutputTests {
 /// The few colours of what a task prints.
 struct SessionTaskTextTests {
     @Test func ticksAreGreenAndPathsGrey() {
-        let text = SessionTaskText("packages/core\n\u{1b}[32m✓\u{1b}[39m 388 passed\n  ✗ queue\n… settings\nread a/b now\n\n")
+        let text = SessionTaskText("Sources/Core\n\u{1b}[32m✓\u{1b}[39m 388 passed\n  ✗ queue\n… settings\nread a/b now\n\n")
         #expect(text.lines == [
-            [.init(text: "packages/core", tone: .quiet)],
+            [.init(text: "Sources/Core", tone: .quiet)],
             [.init(text: "✓", tone: .good), .init(text: " 388 passed", tone: .plain)],
             [.init(text: "  ✗", tone: .bad), .init(text: " queue", tone: .plain)],
             [.init(text: "… settings", tone: .quiet)],

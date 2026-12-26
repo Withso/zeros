@@ -102,6 +102,15 @@ final class SessionTimelineTests: SessionCase {
         XCTAssertEqual(text(app, label).frame.minY, place, accuracy: 1, "What you read moved by itself")
     }
 
+    @MainActor func testTheMarkMovesAtTheTopWhileEarlierMessagesLoad() {
+        let app = launch("earlier-9")
+        wait(text(app, "Row 250 now"), "The chat didn’t open at its end")
+        let loader = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Loading earlier messages'")).firstMatch
+        for _ in 0..<60 where !(loader.exists && loader.isHittable) { app.swipeDown(velocity: .fast) }
+        XCTAssertTrue(loader.isHittable, "Nothing says that earlier messages are on their way")
+        shoot(app, "session-09-earlier", settled: loader)
+    }
+
     @MainActor func testEarlierMessagesThatDontComeSaySo() {
         let app = launch("earlier-failed-10")
         wait(element(app, "session-timeline"), "The chat didn’t show")

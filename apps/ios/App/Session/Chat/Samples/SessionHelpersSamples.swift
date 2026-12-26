@@ -101,7 +101,7 @@ extension SessionSample {
 
     private nonisolated static let agents = [
         Background(id: "agent-mac", type: "local_agent", name: "Mac", ago: 124,
-                   looks: ("Read", "read", ["file_path": "apps/desktop/src/run-stream.tsx"])),
+                   looks: ("Read", "read", ["file_path": "Mac/src/run-stream.tsx"])),
         Background(id: "agent-iphone", type: "local_agent", name: "iPhone", ago: 124,
                    looks: ("Read", "read", ["file_path": "App/Design/PuzzleGlyph.swift"])),
         Background(id: "agent-android", type: "local_agent", name: "Android", ago: 123,
@@ -154,13 +154,13 @@ extension SessionSample {
 
     private nonisolated static let output: [String: CloudJSONValue] = [
         "AGENT_BACKGROUND_TASK_OUTPUT task-tests": ["taskId": "task-tests", "totalBytes": 260, "truncated": false, "output": """
-            packages/protocol
+            Sources/Protocol
             \u{1b}[32m✓\u{1b}[39m 214 passed
-            packages/core
+            Sources/Core
             \u{1b}[32m✓\u{1b}[39m 388 passed
-            apps/control-plane
+            Server/Relay
             \u{1b}[32m✓\u{1b}[39m 1,002 passed
-            apps/desktop
+            Mac/Desktop
             \u{1b}[32m✓\u{1b}[39m composer        61
             \u{1b}[32m✓\u{1b}[39m transcript     118
             \u{1b}[32m✓\u{1b}[39m queue           44

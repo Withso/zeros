@@ -43,7 +43,7 @@ nonisolated struct SessionTaskText: Equatable, Sendable {
         return [Piece(text: String(line), tone: quiet ? .quiet : .plain)]
     }
 
-    /// Nothing but a path, such as `packages/protocol`: the head of what follows.
+    /// Nothing but a path, such as `Sources/Protocol`: the head of what follows.
     private static func isPath(_ words: Substring) -> Bool {
         let word = words.trimmingCharacters(in: .whitespaces)
         guard word.contains("/"), word.count <= 200, !word.contains("://") else { return false }

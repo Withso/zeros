@@ -28,7 +28,7 @@ import ZerosCore
 
     @Test func itsWordsAndFilesComeBackIntoTheField() async throws {
         let model = try await open([:])
-        model.composer.restore("half a thought")
+        model.restore("half a thought")
         model.change(message)
         #expect(model.changesSent && model.fieldFocused && model.composer.text.sent == "look at these")
         #expect(model.composer.items.map(\.name) == ["one.png"], "Only the workspace’s files can go again")
