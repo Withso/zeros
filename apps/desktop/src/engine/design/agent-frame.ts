@@ -24,9 +24,13 @@ export interface DesignAgentFolderContent {
   mains: ReadonlyMap<string, string>;
 }
 
+/** A refusal that names the Design folder and why its canvas cannot be read. */
+export const readableDesignAgentCanvas = <T>(address: string, reading: Promise<T>): Promise<T> =>
+  reading.catch(error => { throw new DesignAgentToolError("unavailable", address, error instanceof Error ? error.message : String(error)); });
+
 export const inDesignAgentFolder = <T>({ checkout: { root }, directory, address }: DesignAgentFolder, read: (folder: DesignAgentFolderContent) => Promise<T>) =>
   withDesignDirectoryNameLease(root, directory, async () => {
-    const context = await readSharedCanvasContext(root);
+    const context = await readableDesignAgentCanvas(address, readSharedCanvasContext(root));
     const { canvas } = context;
     const paged = context.layout?.canvasVersion === 2;
     const files = [...designComponentRegistry(canvas).files];

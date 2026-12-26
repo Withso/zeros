@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import path from "node:path";
 import { DESIGN_TOOL_ERRORS, formatDesignAddress, parseDesignAddress, type DesignAddress, type DesignToolErrorCode } from "@zeros/design-runtime/agent-tools";
 import { liveDesignDirectories } from "./directory-listing";
@@ -55,9 +56,10 @@ export async function designAgentFolders({ checkouts }: DesignAgentPlace): Promi
   return folders.flat();
 }
 
-/** The address an agent wrote, in the one form answers use. */
-export function readDesignAgentAddress(value: string, place: DesignAgentPlace): DesignAddress {
-  const address = parseDesignAddress(value, place.workingFolder);
+/** The address an agent wrote, in the one form answers use. A whole path can
+ * also name the real folder of one that goes through a link. */
+export function readDesignAgentAddress(value: string, { workingFolder }: DesignAgentPlace): DesignAddress {
+  const address = parseDesignAddress(value, workingFolder) ?? parseDesignAddress(value, realpathSync(workingFolder));
   if (!address) throw new DesignAgentToolError("invalid", value);
   return address;
 }
