@@ -35,7 +35,7 @@ import { BotRetryLine } from "./bot-retry-line";
 import { discardPendingSend, sendToBot, settlePendingSend, takePendingSend, usePendingSend } from "./bot-send";
 import { BotThread } from "./bot-thread";
 import { openBotResult, useCurrentGate } from "./bot-open";
-import { lifecycleErrorText, runBotAction } from "./bot-general";
+import { LifecycleConfirm, lifecycleErrorText, runBotAction } from "./bot-general";
 import { mergeDrafts, QueueEdit, type QueueEditDeps } from "./bot-queue-edit";
 import {
   blockerTitle,
@@ -75,6 +75,7 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
   const [editing, setEditing] = useState<{ id: string; stash: string } | null>(null);
   const [selectedRow, setSelectedRow] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [archiving, setArchiving] = useState(false);
   const [opening, setOpening] = useState<ReadonlySet<string>>(() => new Set());
   const [file, setFile] = useState<{ name: string; markdown: string } | null>(null);
 
@@ -114,7 +115,7 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
   const refresh = useCallback(() => refreshBot(scope, id), [id, scope]);
   const gate = useCurrentGate(active, scope.userId, scope.organizationId, id);
   // Leaving the page closes what this Bot opened over it.
-  useEffect(() => { if (!active) setFile(null); }, [active]);
+  useEffect(() => { if (!active) { setFile(null); setArchiving(false); } }, [active]);
 
   const runAction = useCallback(async (action: BotAction) => {
     setBusy(action);
@@ -280,9 +281,10 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
     onCancelEdit: () => void endEdit(false),
     onDelete: removeItem,
   };
-  // Under Resume and Recover, a message a blocker kept stays listed with the queue.
+  // A message a blocker kept heads the queue in every card. While another row
+  // is edited it stays put: taking it back would mix it into that row's text.
   const keptRows: PendingRow[] = blocked
-    ? [{ id: "held", text: blocked.text, editable: blocked.blocker?.kind !== "unconfirmed" }, ...queueRows]
+    ? [{ id: "held", text: blocked.text, editable: !editing && blocked.blocker?.kind !== "unconfirmed" }, ...queueRows]
     : queueRows;
   const keptRowHandlers = {
     ...rowHandlers,
@@ -302,20 +304,14 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
         kind="blocker"
         title={blockerTitle(blocked.blocker)}
         lead={blockerLead(blocked.blocker)}
-        rows={[{ id: "held", text: blocked.text, editable: blocked.blocker.kind !== "unconfirmed" }, ...queueRows]}
+        rows={keptRows}
         action={blockerAction(blocked.blocker, {
           retry: () => void send(blocked.text, "new-key"),
           check: () => void send(blocked.text, "same-key"),
           reconnect: onReconnect,
           review: onOpenGeneral,
         })}
-        {...rowHandlers}
-        onEdit={(rowId) => {
-          if (rowId !== "held") return startEdit(rowId);
-          const text = takePendingSend(key);
-          if (text !== null) { setDraft(text); inputRef.current?.focus(); }
-        }}
-        onDelete={(rowId) => (rowId === "held" ? discardPendingSend(key) : removeItem(rowId))}
+        {...keptRowHandlers}
       />
     );
   } else if (kind === "recovery" && recovery) {
@@ -339,6 +335,10 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
           disabledReason: editingReason ?? scopeReason,
           onClick: () => void runAction("recover"),
         }}
+        // A new machine loses the old checkout: archiving keeps everything else as it is.
+        secondary={recovery === "replace"
+          ? { label: "Archive", icon: "archive", disabledReason: editingReason, onClick: () => setArchiving(true) }
+          : null}
         {...keptRowHandlers}
       />
     );
@@ -442,6 +442,13 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
         )}
       </div>
       <FileDialog file={active ? file : null} onClose={() => setFile(null)} />
+      <LifecycleConfirm
+        kind={archiving ? "archive" : null}
+        name={name}
+        busy={busy === "archive"}
+        onCancel={() => setArchiving(false)}
+        onConfirm={() => void runAction("archive").finally(() => setArchiving(false))}
+      />
     </div>
   );
 }
@@ -449,8 +456,10 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
 function blockerAction(
   blocker: SendBlocker,
   handlers: { retry: () => void; check: () => void; reconnect: () => void; review: () => void },
-): PendingAction {
+): PendingAction | null {
   switch (blocker.kind) {
+    // Sending is switched off in the service: a retry can only be refused again.
+    case "unavailable": return null;
     case "unconfirmed": return { label: "Check again", icon: "check", onClick: handlers.check };
     case "offline": return { label: "Retry", icon: "retry", onClick: handlers.check };
     case "reconnect": return { label: "Reconnect", icon: "reconnect", onClick: handlers.reconnect };
