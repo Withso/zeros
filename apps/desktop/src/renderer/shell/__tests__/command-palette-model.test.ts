@@ -602,6 +602,42 @@ describe("palette match ranking", () => {
     expect(selectPaletteEntries(files, "files", "button")).toEqual(files);
   });
 
+  const remotePath = "remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+  it.each([
+    ["this Mac", titled("w1", "card-payments", 900)],
+    ["the cloud", titled("w1", "card-payments", 900, { placement: "cloud", path: "cloud://org-a/w1", repoRoot: "cloud://org-a/w1" })],
+    ["another computer", titled("w1", "card-payments", 900, { placement: "remote" as Workspace["placement"], path: remotePath, repoRoot: remotePath })],
+  ])("finds chats on %s by whole words only, workspaces by scattered letters too", (_where, row) => {
+    const chats = chatPaletteEntries(
+      [
+        { ...chat("open", row.path, 900), title: "Check that product photos load quickly", agentName: "Claude" },
+        { ...chat("closed", row.path, 800), title: "Clean up the sort order per category", archived: true },
+      ],
+      [row],
+      [row],
+      1_000,
+    );
+    const entries = [...workspacePaletteEntries([row], [], "active"), ...chats];
+    const ids = (category: "all" | "chats", query: string) =>
+      selectPaletteEntries(entries, category, query).map((entry) => entry.target.type === "chat" ? entry.target.chatId : entry.category);
+    expect(ids("all", "cpay")).toEqual(["workspaces"]);
+    expect(ids("chats", "cpay")).toEqual([]);
+    expect(ids("chats", "photo quick")).toEqual(["open"]);
+    expect(ids("chats", "photo cpay")).toEqual([]);
+    expect(ids("chats", "sort")).toEqual(["closed"]);
+    // By its workspace, its branch and its agent.
+    expect(ids("chats", "card-pay")).toEqual(["open", "closed"]);
+    expect(ids("chats", "zeros/w1")).toEqual(["open", "closed"]);
+    expect(ids("chats", "claude")).toEqual(["open"]);
+    expect(ids("chats", "clde")).toEqual([]);
+  });
+
+  it("finds a chat title with or without its apostrophe", () => {
+    const parent = workspace("parent");
+    const chats = chatPaletteEntries([{ ...chat("c1", parent.path), title: "Let’s talk" }], [parent], [parent], 1_000);
+    for (const query of ["lets talk", "let's talk", "let’s"]) expect(labels(selectPaletteEntries(chats, "chats", query))).toEqual(["Let’s talk"]);
+  });
+
   it("ranks a detail or keyword match after any name match", () => {
     const rows = [
       titled("w1", "Planner", 900, { branch: "main" }),
