@@ -73,7 +73,9 @@ function bearerExpiry(token: string): number | null {
 
 const ROLLOVER_REFUSED_MS = 30 * 60_000;
 const rolloverRefused = new Map<string, number>();
-export function resetClientRolloverHeadersForTests(): void { rolloverRefused.clear(); }
+/** Control planes that answered a request carrying the headers, so a later network failure is not their refusal. */
+const featuresAccepted = new Set<string>();
+export function resetClientRolloverHeadersForTests(): void { rolloverRefused.clear(); featuresAccepted.clear(); }
 
 export async function cloudAccountRequest<T>(
   path: string,
@@ -140,12 +142,23 @@ export async function cloudAccountRequest<T>(
     if (epoch !== getOrganizationStoreGeneration()) throw new Error("Your account changed while loading cloud workspaces");
   });
   let response: Response;
-  try { response = await send(offered); }
-  catch (error) {
+  try {
+    response = await send(offered);
+    if (offered) {
+      featuresAccepted.add(CONTROL_PLANE_URL);
+      // A request beside this one can have lost its own and remembered that as a refusal.
+      rolloverRefused.delete(CONTROL_PLANE_URL);
+    }
+  } catch (error) {
     // A preflight refusal is indistinguishable from other fetch network failures.
     if (!offered || !isFetchNetworkError(error) || options?.signal?.aborted) throw error;
-    response = await send(false);
-    rolloverRefused.set(CONTROL_PLANE_URL, Date.now() + ROLLOVER_REFUSED_MS);
+    const accepted = featuresAccepted.has(CONTROL_PLANE_URL);
+    const again = accepted ? await send(true).catch((retry: unknown) => {
+      if (!isFetchNetworkError(retry) || options?.signal?.aborted) throw retry;
+      return null;
+    }) : null;
+    response = again ?? await send(false);
+    if (!accepted) rolloverRefused.set(CONTROL_PLANE_URL, Date.now() + ROLLOVER_REFUSED_MS);
   }
   // Only prompt recovery needs the larger budget for bounded attachment pages.
   const body = await readCloudJson(response, options?.promptRecovery && /^\/v1\/cloud-v2\/workspaces\/[^/]+\/prompts\?/.test(path)

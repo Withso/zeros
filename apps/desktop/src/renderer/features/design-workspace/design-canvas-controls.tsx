@@ -1,5 +1,6 @@
 import React, { useEffect } from "react";
 import { Frame, Square, Type, ChevronDown, Hand, MousePointer2, StylePanel } from "./design-icons";
+import { matchesShortcutPeriod } from "../../shared/lib/shortcut-letter";
 import { cn } from "../../shared/ui/cn";
 import {
   Button, DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup,
@@ -216,7 +217,7 @@ export function DesignPanelToggle({ active, panelVisible, workspaceId, findings,
  * does so with everything around the canvas. */
 function isDesignSurfaceChord(event: KeyboardEvent, key: string): boolean {
   return (
-    event.key === key &&
+    (key === "." ? matchesShortcutPeriod(event) : event.key === key) &&
     (event.metaKey || event.ctrlKey) &&
     !event.altKey &&
     !event.shiftKey &&
@@ -244,6 +245,7 @@ export function useDesignSurfaceChord(
         focused &&
         focused !== document.body &&
         !sectionRef.current?.contains(focused) &&
+        !(key === "." && focused.closest("[data-design-popover]")) &&
         focused.closest<HTMLElement>("[data-design-directory-workspace]")?.dataset.designDirectoryWorkspace !== workspaceId
       ) {
         return;
@@ -251,7 +253,11 @@ export function useDesignSurfaceChord(
       event.preventDefault();
       run();
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    // On document, so that it always claims the chord before the shell's window
+    // listeners, which use ⌘. for the sides of the window. Text fields on the
+    // canvas stop their keys, and an unclaimed ⌘. goes to the View menu: capture.
+    const capture = key === ".";
+    document.addEventListener("keydown", onKeyDown, capture);
+    return () => document.removeEventListener("keydown", onKeyDown, capture);
   }, [key, run, surfaceActive, workspaceId, sectionRef]);
 }

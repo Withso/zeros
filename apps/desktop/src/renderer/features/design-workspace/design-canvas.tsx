@@ -480,6 +480,7 @@ const DESIGN_RADIUS_NESW_CURSOR = designResizeCursor(135);
 const DESIGN_HAND_KEEPS_CLICK = [
   "[data-design-canvas-tools-rail]",
   "[data-design-canvas-ask]",
+  "[data-design-selection-tools]",
   "[data-design-agent-activity]",
   "[data-design-canvas-item-kind=\"live\"] button",
   "[role=\"menu\"]",
@@ -1348,7 +1349,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     designViewportShowsAnyRect(view, viewportSize, [playbackFrame])
       ? playbackSession
       : null;
-  const selectionToolsQuiet = onlyCanvas || activeTool !== "select" || !!inlineTextEdit || !!renamingFrame || !!currentPlayback;
+  const selectionToolsQuiet = onlyCanvas || activeTool !== "select" && activeTool !== "hand" || !!inlineTextEdit || !!renamingFrame || !!currentPlayback;
   const currentPlaybackRef = useRef(currentPlayback);
   currentPlaybackRef.current = currentPlayback;
   const framePlaybackToggleRef = useRef<(file: string) => void>(() => {});
@@ -10955,7 +10956,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           <DesignSelectionTools workspaceId={workspaceId} world={worldRef} frames={frameViews}
             frameElement={frameElementOf}
             targets={selectionToolsQuiet ? NO_SELECTED_TARGETS : paintedSelectedTargets} quiet={selectionToolsQuiet}
-            moving={selectionOverlaySuppressed || changingOrder} measuring={measurePressed} agentWorking={Object.keys(workspaceDrafts).length > 0}
+            panning={spacePanning} moving={selectionOverlaySuppressed || changingOrder} measuring={measurePressed} agentWorking={Object.keys(workspaceDrafts).length > 0}
             askUnavailable={askRequested ? undefined : liveAskAgent.disabledReason ?? undefined} askOpen={askRequested} onAsk={toggleAsk}
             mainAction={mainAction} mainName={selectedMainName} onOpenMain={openSelectedMain} />
         ) : null}

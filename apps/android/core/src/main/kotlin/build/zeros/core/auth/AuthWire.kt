@@ -142,7 +142,7 @@ internal class AuthWire(
                 put("X-Zeros-Client", config.clientHeader)
                 if (access != null) put("Authorization", "Bearer ${access.value}")
             }
-        return HttpRequest(request.method, request.url, headers, request.body)
+        return HttpRequest(request.method, request.url, headers, request.body, request.patience)
     }
 
     fun exception(response: HttpResponse): HttpException = response.exception(clock.instant())

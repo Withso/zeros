@@ -148,6 +148,7 @@ import { openNextChatNeedingYou } from "./next-chat-needs-you";
 import { requestFeedbackDialog } from "./feedback-controller";
 import { prefetchWorkspaceSurface } from "./prefetch-workspace-surface";
 import { getPrIslandKind, usePrIslandKindsVersion } from "./pr/pr-island-state-store";
+import { toggleBothSides } from "./both-sides";
 import { toggleSidebar, useSidebarOnPage } from "./sidebar-peek";
 import { sidebarWorkspaceActivity } from "./sidebar-workspace-activity";
 import { canRequestRun, requestRun } from "./terminal/run-shortcut-request";
@@ -653,6 +654,8 @@ function CommandPaletteSession({
         return toggleSidebar();
       case "toggle-workbench":
         return toggleWorkbench();
+      case "toggle-both-sides":
+        return toggleBothSides();
       case "toggle-all-steps":
         return toggleActiveChatSteps();
       default: {

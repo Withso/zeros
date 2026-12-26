@@ -117,5 +117,14 @@ export async function runReviewChecksSmoke({ page, harnessBase }) {
   await plain.hover();
   await expect(plain.locator(".lucide-circle-x")).toBeVisible();
   await expect(plain.locator("button[aria-expanded]")).toHaveCount(0);
+
+  // A GitHub token that can't read every check: the rows it can read, what is missing, and a way to see the rest.
+  await page.goto(`${harnessBase}/harness-review-checks.html?partial`);
+  const partial = page.locator("[data-review-checks-partial]");
+  await expect(partial).toContainText("Some checks may be missing.");
+  await expect(partial).toContainText("Required but not shown: ci-ok.");
+  await expect(partial.getByRole("link", { name: "Open on GitHub" }))
+    .toHaveAttribute("href", "https://github.com/example/fixture/pull/7/checks");
+  if (screenshots) await page.locator("main").screenshot({ path: join(screenshots, "review-checks-partial.png") });
   expect(errors).toEqual([]);
 }

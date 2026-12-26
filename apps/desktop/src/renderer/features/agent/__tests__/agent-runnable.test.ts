@@ -28,10 +28,10 @@ describe("isRunnableAgent", () => {
     expect(isSelectableAgent(unavailable)).toBe(false);
   });
 
-  it("allows an existing Bedrock chat to retry while AWS credentials need attention", () => {
-    const bedrock = agent("claude", { installed: true, authenticated: false, bedrockRegion: "eu-west-1" });
-    expect(isRunnableAgent(bedrock)).toBe(true);
-    expect(isSelectableAgent(bedrock)).toBe(false);
+  it.each([{ bedrockRegion: "eu-west-1" }, { vertexRegion: "global" }])("allows an existing chat to retry while the company cloud's credentials need attention: %o", route => {
+    const claude = agent("claude", { installed: true, authenticated: false, ...route });
+    expect(isRunnableAgent(claude)).toBe(true);
+    expect(isSelectableAgent(claude)).toBe(false);
   });
   it("does not infer API authentication from an installed runtime", () => {
     setProviderPrefs("claude", { authMethod: "apiKey" });
