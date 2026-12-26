@@ -149,6 +149,7 @@
     "./cloud-v2-reads": "./src/cloud-v2-reads.ts",
     "./cloud-design": "./src/cloud-design.ts",
     "./cloud-design-engine": "./src/cloud-design-engine.ts",
+    "./transcript-parts": "./src/transcript-parts.ts",
     "./workspace-client": "./src/workspace-client.ts",
     "./workspace-operations": "./src/workspace-operations.ts",
     "./workspace-tools": "./src/workspace-tools.ts",

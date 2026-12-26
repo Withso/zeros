@@ -38,6 +38,7 @@ import {
   bridgeMessageWindow,
   bridgeMessageWindowSnapshot,
   bridgeMessageWindowOlder,
+  bridgePreviousMessageId,
   bridgeMessagePrompts,
   bridgeMessageClear,
   bridgeMessageTruncateFrom,
@@ -197,6 +198,11 @@ export async function windowMessagesSnapshot(
   const leadingPrompt = leadingPromptFromWire(turnOpening, messages, source);
   return { ...rest, messages, ...(rest.complete !== undefined ? { complete: rest.complete && messages.length === page.messages.length } : {}),
     ...(leadingPrompt ? { leadingPrompt } : {}) };
+}
+
+export async function probeOlderMessages(chatId: string, beforeMsgId: string) {
+  const id = await bridgePreviousMessageId(requireBridge("check for older messages"), chatId, beforeMsgId);
+  return id ? [{ id }] : [];
 }
 
 /** Fetch the next page of older messages relative to the oldest
