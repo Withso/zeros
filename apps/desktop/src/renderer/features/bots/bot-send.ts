@@ -24,7 +24,7 @@ export interface PendingSend {
 const storageKey = "zeros.bots.pending.v1";
 const maxCards = 32;
 const savedCard = z.object({
-  bot: z.string().max(256), key: z.uuid(), text: z.string().max(32_768), at: z.number(),
+  bot: z.string().max(256), key: z.uuid(), text: z.string(), at: z.number(),
   kind: z.enum(["offline", "unconfirmed", "unavailable", "reconnect", "project", "failed"]),
   agent: z.string().max(64).nullable().optional(),
 });
@@ -32,8 +32,12 @@ const savedCard = z.object({
 function restoreCards() {
   const cards = new Map<string, PendingSend>();
   try {
-    const saved = z.array(savedCard).max(maxCards).parse(JSON.parse(sessionStorage.getItem(storageKey) ?? "[]"));
-    for (const { bot, key, text, at, kind, agent } of saved) {
+    const saved: unknown = JSON.parse(sessionStorage.getItem(storageKey) ?? "[]");
+    if (!Array.isArray(saved)) return cards;
+    for (const entry of saved.slice(-maxCards)) {
+      const parsed = savedCard.safeParse(entry);
+      if (!parsed.success) continue;
+      const { bot, key, text, at, kind, agent } = parsed.data;
       const blocker: SendBlocker = kind === "reconnect" ? { kind, agent: agent ?? null }
         : kind === "unavailable" ? { kind, message: "Delivery isn’t available" }
         : kind === "failed" ? { kind, message: "Couldn’t send" } : { kind };
@@ -50,9 +54,11 @@ const pending = restoreCards();
 // Only this window needs the unsent text across reload. Never save server error details.
 function saveCards() {
   try {
-    const cards = [...pending].flatMap(([bot, { key, text, at, blocker }]) => blocker
-      ? [{ bot, key, text, at, kind: blocker.kind, ...(blocker.kind === "reconnect" ? { agent: blocker.agent } : {}) }]
-      : []).slice(-maxCards);
+    const cards = [...pending].flatMap(([bot, { key, text, at, state, blocker }]) => {
+      const reason = state === "sending" ? { kind: "unconfirmed" as const } : blocker;
+      if (!reason) return [];
+      return [{ bot, key, text, at, kind: reason.kind, ...(reason.kind === "reconnect" ? { agent: reason.agent } : {}) }];
+    }).slice(-maxCards);
     if (cards.length) sessionStorage.setItem(storageKey, JSON.stringify(cards));
     else sessionStorage.removeItem(storageKey);
   } catch {
@@ -98,7 +104,7 @@ export async function sendToBot(
   const held = pending.get(botKey);
   const key = options.retry === "same-key" && held ? held.key : crypto.randomUUID();
   const body = options.retry && held ? held.text : text;
-  const sending: PendingSend = { key, text: body, state: "sending", blocker: options.retry ? { kind: "unconfirmed" } : null, at: held?.at ?? Date.now() };
+  const sending: PendingSend = { key, text: body, state: "sending", blocker: null, at: held?.at ?? Date.now() };
   set(botKey, sending);
   const finish = (value: PendingSend | null) => {
     if (pending.get(botKey) === sending) set(botKey, value);

@@ -47,3 +47,25 @@ it("never restores a late error after the owner lost access", async () => {
   await sending;
   expect((await reload()).pendingSend(key)).toBeNull();
 });
+
+it("checks a first send still in flight at reload with the original key", async () => {
+  const first = await reload();
+  send.mockReturnValueOnce(new Promise(() => {}));
+  void first.sendToBot("org", "bot", key, "First request");
+  const next = await reload();
+  expect(next.pendingSend(key)).toMatchObject({ state: "blocked", text: "First request", blocker: { kind: "unconfirmed" } });
+  expect(send).toHaveBeenCalledTimes(1);
+  send.mockResolvedValueOnce({ receipt: { id: "saved" } });
+  await next.sendToBot("org", "bot", key, "", { retry: "same-key" });
+  expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
+});
+
+it("skips broken cards without losing a long refused message", async () => {
+  const first = await reload();
+  const text = "x".repeat(32_769);
+  send.mockRejectedValueOnce(new TypeError("offline"));
+  await first.sendToBot("org", "bot", key, text);
+  const saved = "zeros.bots.pending.v1";
+  sessionStorage.setItem(saved, JSON.stringify([{}, ...JSON.parse(sessionStorage.getItem(saved)!)]));
+  expect((await reload()).pendingSend(key)?.text).toBe(text);
+});
