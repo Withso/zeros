@@ -7,6 +7,7 @@ import { navigationShortcutBlocked } from "@/renderer/shared/lib/navigation-shor
 import { FindBar, findStepShortcut, isFindShortcut, NO_FIND_RESULT } from "@/renderer/shared/ui/find-bar";
 import { layoutScrollHeight } from "@/renderer/shared/ui/motion/soft-motion";
 import { useWorkspaceStore } from "@/renderer/state/store";
+import { chatOwnsKey } from "../chat-key-owner";
 import { beginChatScrollNavigation } from "../chat-scroll-navigation";
 import type { LiveAgentTextSource } from "../local-live-text";
 import { hasShortcutPriorityClaim } from "../shortcut-priority";
@@ -55,26 +56,29 @@ export function ChatFindBar(props: ChatFindBarProps) {
       event.preventDefault();
       event.stopPropagation();
       if (step) return find.current?.step(step);
-      if (!open) returnFocus.current = document.activeElement;
+      if (!open) {
+        returnFocus.current = document.activeElement;
+        cardArrived.current = false;
+      }
       setRequest((count) => count + 1);
     };
     window.addEventListener("keydown", handler, true);
     return () => window.removeEventListener("keydown", handler, true);
   }, [active, scroller, composerSlotRef, open]);
 
-  // The composer gives up the cursor when such a card arrives, so closing find
-  // does not put it back there.
+  // Such a card takes the cursor from the composer when it arrives, so closing
+  // find does not give it back while the card waits.
+  const cardArrived = useRef(false);
   useEffect(() => {
-    if (cardHoldsKeyboard && returnFocus.current instanceof HTMLElement && returnFocus.current.isContentEditable) {
-      returnFocus.current = null;
-    }
+    cardArrived.current = cardHoldsKeyboard;
   }, [cardHoldsKeyboard]);
 
   const close = useCallback(() => {
     setRequest(0);
     const back = returnFocus.current;
     returnFocus.current = null;
-    if (back instanceof HTMLElement && back.isConnected) back.focus({ preventScroll: true });
+    if (!(back instanceof HTMLElement) || !back.isConnected || (back.isContentEditable && cardArrived.current)) return;
+    back.focus({ preventScroll: true });
   }, []);
 
   return open ? <OpenBar {...props} scroller={scroller} find={find} focusRequest={request} onClose={close} /> : null;
@@ -83,9 +87,7 @@ export function ChatFindBar(props: ChatFindBarProps) {
 /** ⌘F goes to what holds the cursor. A file or a terminal finds in itself. */
 function ownsKey(target: Element, scroller: HTMLElement, composerSlot: HTMLElement | null): boolean {
   if (target.closest(".cm-editor, .xterm, [data-find-bar]")) return false;
-  const pane = scroller.closest("[data-pane-root]") ?? scroller.closest(".zeros-agent-surface");
-  return target === document.body || target === document.documentElement || !!pane?.contains(target) ||
-    !!composerSlot?.contains(target) || !!target.closest("[data-sidebar-column]");
+  return chatOwnsKey(target, scroller, composerSlot) || !!target.closest("[data-sidebar-column]");
 }
 
 function OpenBar({

@@ -35,10 +35,10 @@ export const NO_FIND_RESULT: FindResult = { position: 0, total: 0 };
 const formatCount = (count: number) => count.toLocaleString("en-US");
 
 /** "4 of 6", "6+" while more may follow, "1,000+", "No matches", and "No
- * matches yet" where the next step searches on. */
+ * matches so far" where the next step searches on. */
 export function findCountLabel(query: string, { position, total, more, searching }: FindResult): string {
   if (!query.trim()) return "";
-  if (total === 0) return searching ? "" : more ? "No matches yet" : "No matches";
+  if (total === 0) return searching ? "" : more ? "No matches so far" : "No matches";
   const capped = total > FIND_COUNT_LIMIT;
   const count = `${formatCount(Math.min(total, FIND_COUNT_LIMIT))}${capped || more ? "+" : ""}`;
   return position > 0 && position <= FIND_COUNT_LIMIT ? `${formatCount(position)} of ${count}` : count;
@@ -77,6 +77,8 @@ export interface FindBarProps {
 export function FindBar({ label, onQueryChange, result, onStep, onClose, focusRequest, className }: FindBarProps) {
   const input = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
+  /** What the result is about: not yet what an input method is still writing. */
+  const [searched, setSearched] = useState("");
   const ime = useImeEnterGuard();
   useLayoutEffect(() => {
     input.current?.focus({ preventScroll: true });
@@ -96,7 +98,7 @@ export function FindBar({ label, onQueryChange, result, onStep, onClose, focusRe
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const native = event.nativeEvent;
-    if (native.isComposing || (event.target === input.current && ime.shouldIgnoreKeyDown(event))) return;
+    if ((event.target === input.current && ime.shouldIgnoreKeyDown(event)) || native.isComposing) return;
     const plain = !event.metaKey && !event.ctrlKey && !event.altKey;
     const step = findStepShortcut(native) ??
       (plain && event.key === "Enter" && event.target === input.current ? (event.shiftKey ? -1 : 1) : null);
@@ -119,10 +121,14 @@ export function FindBar({ label, onQueryChange, result, onStep, onClose, focusRe
     input.current?.focus({ preventScroll: true });
   };
 
-  const count = findCountLabel(query, result);
+  const search = (text: string) => {
+    setSearched(text);
+    onQueryChange(text);
+  };
+  const count = findCountLabel(searched, result);
   // Read out when the answer changes, not each time a growing chat adds to it.
   const [spoken, setSpoken] = useState({ about: "", words: "" });
-  const about = slow ? "searching" : [result.position, result.total > 0, query].join();
+  const about = slow ? "searching" : [result.position, result.total > 0 || count, searched].join();
   if ((slow || !searching) && about !== spoken.about) setSpoken({ about, words: slow ? "Searching" : count });
   const empty = result.total === 0 && !result.more;
   return (
@@ -146,12 +152,12 @@ export function FindBar({ label, onQueryChange, result, onStep, onClose, focusRe
         maxLength={FIND_QUERY_LIMIT}
         onChange={(event) => {
           setQuery(event.currentTarget.value);
-          if (!ime.isComposing()) onQueryChange(event.currentTarget.value);
+          if (!ime.isComposing()) search(event.currentTarget.value);
         }}
         onCompositionStart={ime.onCompositionStart}
         onCompositionEnd={(event) => {
           ime.onCompositionEnd();
-          onQueryChange(event.currentTarget.value);
+          search(event.currentTarget.value);
         }}
         onKeyUp={ime.onKeyUp}
         autoComplete="off"

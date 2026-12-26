@@ -105,12 +105,12 @@ describe("a chat's older messages, for find", () => {
     }
   });
 
-  it("drops a page that arrives after the chat changed", async () => {
+  it("drops a page that arrives after the chat changed, and reads it again", async () => {
     const { state, find } = chat(100);
-    const search = find(65);
+    const search = find(85);
     state.source = 2;
-    expect((await search).outcome).toBe("failed");
-    expect(state.published).toEqual([]);
+    expect((await search).outcome).toBe("found");
+    expect(state.reads).toEqual(["m90", "m90"]);
   });
 
   it("waits for a page that scrolling asked for, and stops waiting when no one wants it", async () => {

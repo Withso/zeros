@@ -24,6 +24,7 @@ import { notifyAgentSendFailure } from "./agent-send-failure-toast";
 // from useAgentSession.
 
 import { beginChatScrollNavigation, CHAT_SCROLL_NAVIGATION_EVENT, scrollChatToBoundary } from "./chat-scroll-navigation";
+import { chatOwnsKey } from "./chat-key-owner";
 import { ChatFindBar } from "./find/chat-find-bar";
 import { createFindFolds, FindFoldsContext } from "./find/find-folds";
 import { useFindHistory } from "./find/use-find-history";
@@ -2911,7 +2912,8 @@ function AgentChatBody({
     session.transcriptPresentation?.cloudCache?.revision,
   ]);
   // Probe SQLite once with a one-row read so a brand-new chat never loads.
-  const [hasOlder, setHasOlder] = useState(false);
+  // Null while that can't be told: find in chat must not call it the start.
+  const [hasOlder, setHasOlder] = useState<boolean | null>(false);
   // Far enough out that the next page usually arrives before the edge, close
   // enough that a chat parked mid-transcript never pages in unrequested history.
   const NEAR_TOP_PX = 600;
@@ -2959,13 +2961,14 @@ function AgentChatBody({
       }
       try {
         const cached = slot.transcriptState === "loading" && isCloudWorkspace(slot.cwd) ? slot.transcriptPresentation?.cloudCache : undefined;
-        const rows = cached ? (await ipcCachedWindowOlderMessages(chatId, 1, oldest.id, cached))?.messages ?? []
+        const rows = cached ? (await ipcCachedWindowOlderMessages(chatId, 1, oldest.id, cached))?.messages ?? null
           : await ipcWindowOlderMessages(chatId, 1, oldest.id);
         if (cancelled) return;
         const current = useSessionsStore.getState().sessions[chatId];
         if (!canApplyHistoryPage(slot, current)) return;
-        if (rows.length === 0) {
-          setHasOlder(false);
+        if (!rows?.length) {
+          // This Mac's copy of a cloud chat can end before the chat does.
+          setHasOlder(cached ? null : false);
           return;
         }
         // Deduplicate against memory: in-memory order can differ from SQLite's arrival
@@ -2975,13 +2978,13 @@ function AgentChatBody({
         const hasGenuineOlder = rows.some((r) => !present.has(r.id));
         setHasOlder(hasGenuineOlder);
       } catch {
-        // SQLite/IPC unavailable (browser harness) — leave hasOlder
-        // at false; loadOlder is a no-op there anyway.
+        // SQLite/IPC unavailable (browser harness) or offline. loadOlder
+        // stays a no-op, as with false.
         if (
           !cancelled &&
           canApplyHistoryPage(slot, useSessionsStore.getState().sessions[chatId])
         ) {
-          setHasOlder(false);
+          setHasOlder(null);
         }
       }
     };
@@ -3241,7 +3244,7 @@ function AgentChatBody({
     stableCheckpointsRef.current = next;
     return next;
   }, [turns]);
-  const promptIndex = useChatPromptIndex(chatId ?? null, surfaceActive && hasOlder, checkpoints[0]?.id);
+  const promptIndex = useChatPromptIndex(chatId ?? null, surfaceActive && !!hasOlder, checkpoints[0]?.id);
   const railCheckpoints = useMemo(() => mergePromptIndex(promptIndex, checkpoints), [promptIndex, checkpoints]);
   // The rail's own list-change effect runs first (child effects precede this
   // one), so the jump's pin is not cleared by the prepend it follows.
@@ -3337,12 +3340,7 @@ function AgentChatBody({
     const handler = (e: KeyboardEvent) => {
       if (!isToggleStepsShortcut(e) || hasShortcutPriorityClaim() || navigationShortcutBlocked(e)) return;
       if (useWorkspaceStore.getState().activePage !== "workspace") return;
-      const owner = scrollRef.current?.closest("[data-pane-root]") ?? scrollRef.current?.closest(".zeros-agent-surface");
-      const target = e.target;
-      const unfocused = target === document.body || target === document.documentElement;
-      // Ask agent portals this chat's composer onto the Design canvas.
-      const inSlot = target instanceof Node && Boolean(canvasComposerSlotRef.current?.contains(target));
-      if (!owner || !(target instanceof Node) || (!unfocused && !inSlot && !owner.contains(target))) return;
+      if (!chatOwnsKey(e.target, scrollRef.current, canvasComposerSlotRef.current)) return;
       if (!steps.toggle()) return;
       e.preventDefault();
       e.stopPropagation();
@@ -5347,7 +5345,7 @@ function AgentChatBody({
           jumpRef={checkpointJumpRef}
         />
         <ChatFindBar
-          key={chatId}
+          key={`find:${chatId}`}
           active={transcriptActive}
           scroller={scrollEl}
           composerSlotRef={canvasComposerSlotRef}
@@ -5359,7 +5357,7 @@ function AgentChatBody({
           editBaselines={editBaselines}
           live={isStreaming}
           liveTextSource={liveTextSource}
-          hasOlder={hasOlder}
+          hasOlder={hasOlder !== false}
           history={findHistory}
           onOpenChange={setFindOpen}
         />

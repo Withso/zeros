@@ -15,7 +15,7 @@ describe("findCountLabel", () => {
     ["login", { position: 4, total: 6, more: true }, "4 of 6+"],
     ["login", { position: 0, total: 6 }, "6"],
     ["login", { position: 0, total: 0 }, "No matches"],
-    ["login", { position: 0, total: 0, more: true }, "No matches yet"],
+    ["login", { position: 0, total: 0, more: true }, "No matches so far"],
     ["login", { position: 0, total: 0, searching: true }, ""],
     ["the", { position: 1_000, total: 4_310 }, "1,000 of 1,000+"],
     ["the", { position: 1_204, total: 4_310 }, "1,000+"],
@@ -145,6 +145,10 @@ describe("FindBar", () => {
     expect(spoken()).toBe("5 of 9");
     render({ result: { position: 5, total: 9, searching: true } });
     expect(spoken()).toBe("5 of 9");
+    render({ result: { position: 0, total: 0, more: true } });
+    expect(spoken()).toBe("No matches so far");
+    render({ result: { position: 0, total: 0 } });
+    expect(spoken()).toBe("No matches");
   });
 
   it("keeps the cursor in the field when the bar is clicked", () => {
@@ -163,11 +167,15 @@ describe("FindBar", () => {
   it("searches for what an input method wrote once it is done, and its Enter is no step", () => {
     props.onQueryChange.mockClear();
     act(() => { input().dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })); });
+    render({ result: { position: 0, total: 0 } });
     type("に");
     expect(props.onQueryChange).not.toHaveBeenCalled();
+    expect(count()).toBe("No matches");
     press({ key: "Enter", isComposing: true });
     act(() => { input().dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })); });
     expect(props.onQueryChange).toHaveBeenCalledExactlyOnceWith("に");
+    // Chromium sends the Enter that picked the word once more.
+    press({ key: "Enter" });
     expect(props.onStep).not.toHaveBeenCalled();
   });
 });

@@ -158,8 +158,6 @@ export class ChatFind {
     this.seek(position ? position + direction : this.nearest(), direction);
   }
 
-  // ── Matches ────────────────────────────────────────────
-
   private search(): void {
     const query = parseFindQuery(this.typed);
     const last = this.query?.text;
@@ -296,8 +294,6 @@ export class ChatFind {
     return last ? Math.max(1, this.before(last.id) + last.source.count(this.query!)) : this.total;
   }
 
-  // ── The page ───────────────────────────────────────────
-
   private turns(): HTMLElement[] {
     return [...this.host.scroller.querySelectorAll<HTMLElement>("[data-turn-key]")];
   }
@@ -394,8 +390,6 @@ export class ChatFind {
     const { top, bottom } = this.host.scroller.getBoundingClientRect();
     return { top: top + this.host.covered(), bottom: bottom - EDGE_PX };
   }
-
-  // ── Moving ─────────────────────────────────────────────
 
   private async go(hit: Hit | null, direction: 1 | -1): Promise<void> {
     const move = ++this.move;
@@ -531,21 +525,19 @@ export class ChatFind {
     this.shifted.clear();
   }
 
-  // ── Older messages ─────────────────────────────────────
-
   /** The loaded part has run out: read back to the next match and go there. */
   private async readOlder(): Promise<void> {
     const query = this.query!;
     const move = ++this.move;
     const isCurrent = () => this.move === move && !this.disposed;
-    const first = this.firstLoaded();
+    const oldest = this.transcript?.messages[0]?.id;
     this.loading = true;
     this.olderIsNew = false;
     this.publish();
     let outcome: FindHistoryOutcome;
     let hit: Hit | null = null;
     do {
-      const oldest = this.transcript?.messages[0]?.id;
+      const start = this.transcript?.messages[0]?.id;
       outcome = await this.history.through({
         holds: (messages) => this.reader.holds(messages, query),
         isWanted: isCurrent,
@@ -554,21 +546,33 @@ export class ChatFind {
         },
       });
       const deadline = performance.now() + APPEAR_MS;
-      const appeared = () => this.transcript?.messages[0]?.id !== oldest;
+      const appeared = () => this.transcript?.messages[0]?.id !== start;
       while (outcome === "found" && isCurrent() && !appeared() && performance.now() < deadline) await nextFrame();
       if (!isCurrent()) return;
       if (outcome === "found" && !appeared()) outcome = "failed";
       this.read();
-      hit = this.hitAt(this.before(first));
+      hit = this.lastBefore(oldest);
       // Without one, the match was in a message the chat does not show. Read on.
     } while (outcome === "found" && !hit);
     this.loading = false;
     this.olderRead = outcome === "none";
-    // It read its share. The next step goes on from there.
-    if (outcome === "paused" && this.current) return this.publish();
-    hit ??= this.hitAt(this.total);
+    // It could not look any further yet. The next step goes on from there.
+    if (!hit && outcome !== "none" && this.current) return this.publish();
+    hit ??= this.hitAt(this.edge() || this.total);
     this.publish();
     if (hit) await this.go(hit, -1);
+  }
+
+  /** The last match in a message before this one. Agents that ran side by side
+   * each show their own steps together, so it can stand below newer ones. */
+  private lastBefore(messageId: string | undefined): Hit | null {
+    const older = new Set<string>();
+    for (const { id } of this.transcript?.messages ?? []) {
+      if (id === messageId) break;
+      older.add(id);
+    }
+    const row = this.rows.filter(({ path, source }) => older.has(path.at(-1)!) && source.count(this.query!) > 0).at(-1);
+    return row ? { id: row.id, index: row.source.count(this.query!) - 1 } : null;
   }
 
   /** Older messages came in above: what is on screen stays where it is. */
@@ -578,8 +582,6 @@ export class ChatFind {
     const top = held && historyPageScrollTarget(scroller, held, true);
     if (top !== null && top !== scroller.scrollTop) scroller.scrollTop = top;
   }
-
-  // ── Timers ─────────────────────────────────────────────
 
   /** Runs once after `ms`. A repeat keeps the first deadline, except typing. */
   private after(name: "typing" | "move" | "growth" | "repaint", ms: number, run: () => void): void {

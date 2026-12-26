@@ -35,6 +35,9 @@ export function useFindHistory({ chatId, surfaceActiveRef, requestRef, epochRef,
       read: async (before) => {
         const slot = session();
         if (!chatId || !slot) return null;
+        // A full chat drops its oldest message for each new one, and what find
+        // read would no longer follow on. It stays whole until the bar closes.
+        if (!slot.historyExpanded) useSessionsStore.getState().patchSession(chatId, { historyExpanded: true });
         try {
           const { older, cachedPage } = await readPage(chatId, slot, before, PAGE_SIZE);
           // An empty page of this Mac's copy says nothing about the chat.

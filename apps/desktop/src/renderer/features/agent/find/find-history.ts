@@ -90,8 +90,10 @@ export class FindHistory<P = unknown> {
     const { source } = this;
     const cursor = this.cursor();
     const page = cursor && await this.host.read(cursor);
-    if (!page || !this.align() || this.source !== source) return false;
-    if (cursor !== this.cursor()) return true; // Another search read it first.
+    if (!this.align()) return false;
+    // The chat reads from somewhere else now, or another search was first. Look again.
+    if (this.source !== source || cursor !== this.cursor()) return true;
+    if (!page) return false;
     if (page.messages.length) this.pages.unshift(page);
     else if (page.cached) return false;
     else this.ended = true;
