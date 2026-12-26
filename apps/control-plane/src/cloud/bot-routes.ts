@@ -4,7 +4,7 @@ import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { HttpError } from "../authz.js";
 import { rateLimit } from "../ratelimit.js";
-import { CloudBotCreateSchema, cloudBotRequestKey, CloudBotUpdateSchema, type CloudBot, type CloudBots } from "./bots.js";
+import { BotModelChangeSchema, CloudBotCreateSchema, cloudBotRequestKey, CloudBotUpdateSchema, type CloudBot, type CloudBots } from "./bots.js";
 import { BotMessageSchema, type CloudBotConversations } from "./bot-conversations.js";
 import { requireBotModel, type BotAgent } from "./bot-options.js";
 import type { SourceQuery, SourceRepository, readBotSource } from "./bot-source.js";
@@ -105,6 +105,11 @@ export function createBotRoutes(deps: BotRouteDeps): Hono {
   });
   const conversations = deps.conversations;
   if (conversations) {
+    app.patch(`${root}/:id/model`, write, limit, async c => {
+      const change = parse(BotModelChangeSchema, await c.req.json().catch(() => null));
+      const bot = await conversations.changeModel(parse(uuid, c.req.param("org")), c.get("user"), parse(uuid, c.req.param("id")), change);
+      return c.json({ bot: profile(bot) });
+    });
     const messages = `${root}/:id/messages`;
     app.post(messages, write, limit, async c => {
       const key = parse(cloudBotRequestKey, c.req.header("Idempotency-Key"));

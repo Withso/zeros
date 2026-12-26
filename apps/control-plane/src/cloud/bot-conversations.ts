@@ -7,7 +7,7 @@ import { HttpError } from "../authz.js";
 import { withSystemTx, type Tx } from "../db.js";
 import { append, checkQueueSize, checkUser, conflict, pending, queuedOwner, receipt, replay, retire, type BotEdit, type Receipt } from "./bot-queue.js";
 import { binding, busy, inactive, missingParent, parentMachine, parentState, revisionConflict, type Binding, type BotState } from "./bot-parent-state.js";
-import { botActivitySql, approvedScope, authorizeCloudBotOwner, type CloudBot } from "./bots.js";
+import { botActivitySql, approvedScope, authorizeCloudBotOwner, saveBotModel, type BotModelChange, type CloudBot } from "./bots.js";
 import { requireBotModel } from "./bot-options.js";
 import { BotResultsSchema, resolveResult, resultProjects, resultSummary, savedResult, verifyResults, type DeliveredResult } from "./bot-results.js";
 import { mapBounded } from "./source-authority.js";
@@ -73,6 +73,35 @@ export class CloudBotConversations {
     return this.profiles.store.update(org, user.id, id, patch, async tx => {
       await checkUser(tx, user);
       if (selection.project) await approvedScope(tx, org, user.id, selection.project.id, selection.project);
+    });
+  }
+
+  async changeModel(org: string, user: AuthedUser, id: string, change: BotModelChange) {
+    const selection = await this.select(org, user.id, id);
+    const { bot } = selection;
+    if (bot.revision !== change.expectedRevision) throw revisionConflict();
+    if (bot.agent !== change.agent)
+      throw new HttpError(422, "bot_model_unavailable", "Choose a model for the current agent.");
+    requireBotModel(await this.profiles.options(org, user.id), change);
+    return withSystemTx(this.pool, async tx => {
+      const state = await this.authorize(tx, selection, true);
+      await checkUser(tx, user);
+      if (state.revision !== change.expectedRevision) throw revisionConflict();
+      const { parent } = await parentState(tx, bot, state);
+      if (state.lifecycle !== "active" || !["idle", "sleeping"].includes(bot.activity) ||
+          (parent && (parent.archived || !["running", "stopped"].includes(parent.state))) ||
+          (await pending(tx, id)).length || (parent && (await tx.query(`SELECT 1 FROM cloud_v2_prompt_outbox
+            WHERE workspace_id=$1 AND state IN ('queued','inboxed','dispatching','accepted') LIMIT 1`, [parent.workspace])).rowCount))
+        throw new HttpError(409, "bot_busy", "Wait for the Bot to finish and clear its queue.");
+      const updated = await saveBotModel(tx, bot, change);
+      // Fast is pinned in the worker's boot configuration. The next explicit
+      // send wakes this same machine with the new binding and native session.
+      if (parent && bot.fast !== change.fast) {
+        if (parent.state === "running") await this.store.manage(parent.workspace, "stop", tx => checkUser(tx, user), undefined, tx);
+        await tx.query(`UPDATE cloud_v2_workspaces SET bot_parent=jsonb_set(bot_parent,'{fast}',to_jsonb($2::boolean))
+          WHERE id=$1`, [parent.workspace, change.fast]);
+      }
+      return updated;
     });
   }
 

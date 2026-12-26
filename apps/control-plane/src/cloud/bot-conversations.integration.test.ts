@@ -214,6 +214,59 @@ database("private Bot conversations", () => {
     return { ...boot, answer, finish, batch };
   }
 
+  const modelChange = (expectedRevision: number, patch = {}, user = f.creator) => f.call(root() + "/model", "PATCH", {
+    expectedRevision, agent: "cursor", model: "default", effort: null, fast: false, ...patch,
+  }, user);
+
+  it("validates the owner, revision and selected model without starting the Bot", async () => {
+    const initial = await profile();
+    expect((await modelChange(1, {}, f.admin)).status).toBe(404);
+    expect((await modelChange(1, { instructions: "changed" })).status).toBe(400);
+    expect((await modelChange(1, { agent: "claude" })).status).toBe(422);
+    expect((await modelChange(1, { effort: "invented" })).status).toBe(422);
+    expect((await modelChange(1, { model: "unavailable" })).status).toBe(422);
+    const saved = await modelChange(1);
+    expect(saved.status).toBe(200);
+    expect((await saved.json()).bot).toMatchObject({ id: initial.id, fast: false, revision: 2, instructions: initial.instructions });
+    expect((await modelChange(1, { fast: true })).status).toBe(409);
+    expect(await parent()).toEqual([]);
+    expect((await control("pause")).status).toBe(200);
+    expect((await modelChange(3)).status).toBe(409);
+  });
+
+  it("rejects changes mid-turn or with a queue and stops only for a new Fast binding", async () => {
+    const { id, finish } = await running();
+    expect((await modelChange((await profile()).revision)).status).toBe(409);
+    const queued = (await (await send("Next", randomUUID())).json()).queued;
+    expect((await control("stop")).status).toBe(200);
+    expect((await finish("cancelled")).status).toBe(200);
+    expect((await modelChange((await profile()).revision)).status).toBe(409);
+    expect((await queue(queued, "remove")).status).toBe(200);
+    expect((await modelChange((await profile()).revision)).status).toBe(200);
+    expect(await parent()).toMatchObject([{ id, state: "stopping", bot_parent: { fast: false } }]);
+    await f.cp.store.transition(id, ["stopping"], "stopped", { revoke: true });
+    expect((await profile()).fast).toBe(false);
+    expect((await parent())[0].state).toBe("stopped");
+    expect((await send("Next", randomUUID())).status).toBe(202);
+    expect(await parent()).toMatchObject([{ id, state: "starting" }]);
+  });
+
+  it("uses the new model and effort on the next request in the same private chat", async () => {
+    const { id, answer, finish, worker } = await running();
+    expect((await answer()).status).toBe(200);
+    expect((await finish()).status).toBe(200);
+    const before = await history();
+    await pool.query(`UPDATE cloud_agent_organization_connections SET models=ARRAY['default','grok-4.7']
+      WHERE org_id=$1 AND owner_user_id=$2 AND provider='cursor'`, [f.organizationId, f.creator.id]);
+    const saved = await modelChange((await profile()).revision, { model: "grok-4.7", effort: "high", fast: true });
+    expect(saved.status).toBe(200);
+    expect((await history()).messages).toEqual(before.messages);
+    expect((await send("Next", randomUUID())).status).toBe(202);
+    const [{ payload }] = (await (await worker("prompts/pull", { waitMs: 0 })).json()).prompts;
+    expect(payload).toMatchObject({ agentId: "cursor", model: "grok-4.7", effort: "high", chatId: (await parent())[0].bot_parent.chatId });
+    expect(await parent()).toMatchObject([{ id, state: "running" }]);
+  });
+
   it("serializes editable requests and advances exactly once after a delivered completion without a desktop", async () => {
     const { answer, finish, worker } = await running();
     const request = randomUUID();
