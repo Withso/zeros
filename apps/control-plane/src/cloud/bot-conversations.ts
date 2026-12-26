@@ -80,6 +80,7 @@ export class CloudBotConversations {
     const selection = await this.select(org, user.id, id);
     const { bot } = selection;
     if (bot.revision !== change.expectedRevision) throw revisionConflict();
+    if (bot.lifecycle !== "active") throw inactive();
     if (bot.agent !== change.agent)
       throw new HttpError(422, "bot_model_unavailable", "Choose a model for the current agent.");
     requireBotModel(await this.profiles.options(org, user.id), change);
@@ -92,7 +93,8 @@ export class CloudBotConversations {
       const moving = parent && !unavailable && (parent.archived || !["running", "stopped"].includes(parent.state));
       const open = parent && (await tx.query(`SELECT 1 FROM cloud_v2_prompt_outbox
         WHERE workspace_id=$1 AND state IN ('queued','inboxed','dispatching','accepted') LIMIT 1`, [parent.workspace])).rowCount;
-      if (state.lifecycle !== "active" || moving || open || (await pending(tx, id)).length)
+      if (state.lifecycle !== "active") throw inactive();
+      if (moving || open || (await pending(tx, id)).length)
         throw new HttpError(409, "bot_busy", "Wait for the Bot to finish and clear its queue.");
       const updated = await saveBotModel(tx, bot, change);
       // Fast is pinned in the worker's boot configuration. The next explicit

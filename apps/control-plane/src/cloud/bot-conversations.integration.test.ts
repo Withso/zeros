@@ -232,7 +232,9 @@ database("private Bot conversations", () => {
     expect((await modelChange(1, { fast: true })).status).toBe(409);
     expect(await parent()).toEqual([]);
     expect((await control("pause")).status).toBe(200);
-    expect((await modelChange(3)).status).toBe(409);
+    expect((await (await modelChange(3)).json()).error.code).toBe("bot_inactive");
+    expect((await control("archive")).status).toBe(200);
+    expect((await (await modelChange(4)).json()).error.code).toBe("bot_inactive");
   });
 
   it("rejects changes mid-turn or with a queue and stops only for a new Fast binding", async () => {
