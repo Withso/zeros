@@ -1243,7 +1243,6 @@ const REMOTE_READABLE = new Set<string>([
   // Transcripts
   "messages.window",
   "messages.windowOlder",
-  "messages.rowPart",
   "messages.prompts",
   "messages.search",
   // Files. `file.ignored` is deliberately NOT here — see its handler.
