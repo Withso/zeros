@@ -24,6 +24,7 @@ import { DESIGN_MIXED_VALUE, designMixedSelect } from "./design-style-mixed";
 import { designTokenFieldTypes } from "./design-token-catalog";
 import { DesignTokenCatalogContext, useDesignFrameTokenCatalog } from "./design-token-context";
 import { DESIGN_FONT_WEIGHTS, FontFamilyField } from "./design-typography-editor";
+import { DesignWordsLinkRow } from "./design-words-link";
 import { designTokenOf, type DesignWordChange, type DesignWordProperty } from "./design-word-styles";
 import { useDesignWordsStore, type DesignWordsCardKeys, type DesignWordsEdit } from "./state/design-words";
 import { useDesignWorkspaceUiStore } from "./state/design-workspace-ui";
@@ -260,6 +261,7 @@ function ShownWordsCard({ workspaceId, active, zoomActionsRef, frameBounds, edit
                         tokenName={color.token} tokenMissing={color.token !== undefined && !catalog.byName.has(color.token)}
                         onPreview={tryOut("color")} onCancelPreview={() => field.leaveAsIs()} onCommit={write("color")} />
                     </DesignCardRow>
+                    <DesignWordsLinkRow edit={edit} words={words} resolve={(token) => catalog.byName.get(token)?.resolved} />
                   </div>
                 </WordOverlays>
               </div>

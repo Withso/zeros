@@ -5,6 +5,7 @@
 import {
   DESIGN_MARKED_TEXT_MAX_LENGTH, designRunsText, joinDesignTextRuns, replaceDesignTextRuns, sameDesignTextRuns, type DesignTextRun,
 } from "./design-marked-text";
+import { designLinkEndsAt, designWordLink, leaveDesignLink, linkDesignWords, type DesignLinkLook, type DesignWordLink } from "./design-word-links";
 import {
   designWordLook, designWordToggle, styleDesignWords, type DesignMarkStyles, type DesignStyledText, type DesignWordBase, type DesignWordChange,
   type DesignWordLook, type DesignWordProperty,
@@ -12,6 +13,8 @@ import {
 
 const MARK = "data-design-mark";
 const SAME_STEP_MS = 1_000;
+/** What comes after a link and isn't part of it. */
+const AFTER_LINK = /^[\s.,;:!?)\]}"”»…]/;
 /** Marked words stay so while the keyboard is in their card. */
 const MARKED_WORDS = "zeros-design-words";
 
@@ -101,6 +104,7 @@ interface State extends DesignStyledText { range: DesignTextRange }
 export interface DesignMarkedWords {
   words: string;
   look: Readonly<Record<DesignWordProperty, DesignWordLook>>;
+  link: DesignWordLink;
 }
 
 interface DesignMarkedTextFieldInput {
@@ -199,19 +203,26 @@ export class DesignMarkedTextField {
   insert(words: string): void {
     const { start, end } = rangeOf(this.element) ?? this.current.range;
     const text = words.slice(0, Math.max(0, DESIGN_MARKED_TEXT_MAX_LENGTH - designRunsText(this.current.runs).length + end - start));
+    if (text && this.insertStyled(text)) {
+      this.step = null;
+      return;
+    }
     const runs = replaceDesignTextRuns(this.current.runs, start, end, text);
     if (sameDesignTextRuns(runs, this.current.runs)) return;
     this.take({ ...this.current, runs, range: { start: start + text.length, end: start + text.length } }, { ...this.current, range: { start, end } });
   }
 
-  /** The first letters after a look was chosen for them. False when none was. */
+  /** Letters that don't get the marks of the one before them: the first after
+   * a look was chosen, and those after a link. False when they do. */
   insertStyled(text: string): boolean {
     this.moved();
-    const next = this.next, { start, end } = this.current.range;
-    if (!next || next.at !== start || start !== end) return false;
+    const { start, end } = this.current.range, chosen = this.next?.at === start ? this.next.changes : [];
+    // What stands in place of words after a link is no part of it either.
+    const leaves = (start !== end || AFTER_LINK.test(text)) && designLinkEndsAt(this.current, start);
+    if (!leaves && (start !== end || !chosen.length)) return false;
     const before = this.current, at = { start, end: start + text.length };
     const typed = { ...before, runs: replaceDesignTextRuns(before.runs, start, end, text) };
-    this.take({ ...this.withLooks(typed, at, next.changes), range: { start: at.end, end: at.end } }, before);
+    this.take({ ...this.withLooks(leaves ? leaveDesignLink(typed, at) : typed, at, chosen), range: { start: at.end, end: at.end } }, before);
     // The letters that follow belong to the same step.
     this.step = { kind: "insertText", at: performance.now() };
     return true;
@@ -244,6 +255,13 @@ export class DesignMarkedTextField {
       this.input.onContent();
     } else if (styled === this.current || designSameContent(styled, this.current)) this.leaveAsIs();
     else this.take({ ...styled, range: this.current.range }, this.current);
+  }
+
+  /** Lets the marked words lead to an address, or nowhere when it is empty. */
+  link(address: string, look: DesignLinkLook): void {
+    this.leaveAsIs();
+    const linked = linkDesignWords(this.current, this.current.range, address, look);
+    if (linked !== this.current) this.take({ ...linked, range: this.current.range }, this.current);
   }
 
   /** Ends a try without taking it. */
@@ -330,7 +348,9 @@ export class DesignMarkedTextField {
 
   private tell(): void {
     const { start, end } = this.current.range, words = designRunsText(this.current.runs).slice(start, end);
-    const marked = this.marking || !words.trim() ? null : { words, look: this.look({ start, end }) };
+    const marked = this.marking || !words.trim() ? null : {
+      words, look: this.look({ start, end }), link: designWordLink(this.current, { start, end }),
+    };
     if (!marked && !this.marked) return;
     this.marked = marked;
     for (const listener of [...this.listeners]) listener();

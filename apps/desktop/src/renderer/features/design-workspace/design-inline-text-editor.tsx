@@ -232,7 +232,8 @@ export const DesignInlineTextEditor = React.memo(
     useLayoutEffect(() => {
       const editor = editorRef.current, field = markedFieldRef.current;
       if (!editor || !field || !workspaceId || edit.kind !== "existing" || edit.status !== "editing") return;
-      const words: DesignWordsEdit = { field, workspaceId, frame: edit.frame, leave: () => commit(editor), card: null };
+      const { frame, sourceVersion, nodeId } = edit;
+      const words: DesignWordsEdit = { field, workspaceId, frame, sourceVersion, nodeId, leave: () => commit(editor), card: null };
       useDesignWordsStore.setState({ edit: words });
       const stopKeys = listenDesignWordsKeys(words);
       return () => {

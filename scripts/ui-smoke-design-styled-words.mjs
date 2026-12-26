@@ -14,7 +14,7 @@ export async function runDesignStyledWordsSmoke({ page, check }) {
   const shown = page.locator('[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"]');
   const layer = (id) => shown.contentFrame().locator(`[data-oid="${id}"]`);
   const field = page.locator("[data-design-inline-text-editor]");
-  const html = () => layer("home-copy").evaluate((text) => text.innerHTML.trim());
+  const html = () => layer("home-copy").evaluate((text) => text.innerHTML.replace(/ data-oid="o-[\w-]+"/g, "").trim());
   const writes = () => page.evaluate(() => window.__zerosHarnessDesignTransactions ?? 0);
   const shot = async (name) => {
     if (process.env.DESIGN_WORDS_SHOTS) await page.screenshot({ path: `${process.env.DESIGN_WORDS_SHOTS}/${name}.png` });

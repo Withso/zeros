@@ -60,7 +60,7 @@ import path from "node:path";
 
 import { migrateDesignFoundationManifest } from "@zeros/design-core";
 import { designPreparedFrameKey } from "@zeros/design-runtime/frame-confirm";
-import { designTokenThemeName } from "@zeros/design-web";
+import { designTokenThemeName, isDesignTextLink } from "@zeros/design-web";
 import type { ParserError } from "parse5";
 import { parse, type DefaultTreeAdapterTypes } from "parse5";
 import postcss from "postcss";
@@ -2075,7 +2075,8 @@ async function lintFrame(
       if (
         ["href", "src", "action", "poster"].includes(attribute.name) &&
         attribute.value.trim() &&
-        !attribute.value.trim().startsWith("#")
+        !attribute.value.trim().startsWith("#") &&
+        !isDesignTextLink(element, attribute)
       ) {
         const external =
           attribute.value.startsWith("/") ||
@@ -2794,7 +2795,7 @@ export const DESIGN_GUIDES = Object.freeze({
   frame: `One registered HTML file in a page folder is one frame. Link ../tokens.css and keep the body as the design. Frame titles, kinds, geometry, page membership and Foundation metadata live in the active Design directory's meta/canvas.json. Native agents write <page.folder>/<name>.html and add its stable frame ID to the frames map and that page's frames array; API agents supply pageId when creating or duplicating a frame in a directory with several pages. Preserve directory, page and frame IDs. Legacy root canvas.json and flat HTML remain readable. Give every rendered element inside body a stable unique data-oid, but leave html, head, body, meta, link, title, style, script, and template as non-selectable document plumbing.`,
   layout: `Use normal HTML flow and flexbox for structural layout. Prefer flex containers, gap, padding, alignment, and intrinsic sizing over absolute positioning inside a frame.`,
   tokens: `Use var(--token) from tokens.css whenever a matching color, spacing, radius, or type token exists. Add typed @property declarations before introducing a new token.`,
-  workflow: `Read the active Design directory's rules.md, meta/canvas.json page catalog and relevant sources. Follow the active page named in context unless the user says otherwise; always supply an explicit pageId to frame API writes when several pages exist. Inspect the live element selection and frames and make targeted HTML/CSS edits in that directory. Call lint_design, re-read the affected frame using its full page-folder path, use screenshot_frame to visually verify it, then call lint_design again so exact-generation browser contrast, overflow, and spacing checks are included. Resolve errors and review non-blocking advisories. JavaScript and external URLs are not part of design documents.`,
+  workflow: `Read the active Design directory's rules.md, meta/canvas.json page catalog and relevant sources. Follow the active page named in context unless the user says otherwise; always supply an explicit pageId to frame API writes when several pages exist. Inspect the live element selection and frames and make targeted HTML/CSS edits in that directory. Call lint_design, re-read the affected frame using its full page-folder path, use screenshot_frame to visually verify it, then call lint_design again so exact-generation browser contrast, overflow, and spacing checks are included. Resolve errors and review non-blocking advisories. JavaScript and external URLs are not part of design documents; only the href of a text link may hold a web, mailto or tel address.`,
   components: `Make a reusable component a main frame: an ordinary page frame whose meta/canvas.json record adds "component": "name". Declare options in <head> inside <template data-zd-options>, one <zd-option name="label" type="text" default="Save"></zd-option> per line, and use them as {{ label }} in text and attributes. Mark a frame data-zd-slot="body" to let instances place their own layers there (slot="body"); what the main's frame holds is the default. Anything an instance should change is a control: declare it and read it in the main as {{ name }}, data-zd-if, an attribute hole tested in CSS, or var(--zd-name) in the main's CSS. Keep the main's data-oid values stable, and keep a layer's own style off properties a control sets. Give the main one root layer: an instance is that root's box, so size or place an instance with its own style="…", not with CSS on zd-name; that style holds only its place and size. Never write zd-style-<part> or a visual style on an instance; older ones still render and design validate warns about them. Place an instance with <zd-name data-oid="stable-instance" label="Buy">. Existing components/name.html files stay readable; do not add new ones (component.create writes that older form and remains for existing callers), and Move main to canvas converts one into a main. Keep scripts, event handlers and external URLs out of components.`,
 });
 

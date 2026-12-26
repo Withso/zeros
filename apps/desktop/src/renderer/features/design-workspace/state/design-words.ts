@@ -9,6 +9,8 @@ export interface DesignWordsEdit {
   field: DesignMarkedTextField;
   workspaceId: string;
   frame: string;
+  sourceVersion: string;
+  nodeId: string;
   /** Ends typing and saves, as leaving the text does. */
   leave(): void;
   /** Set while the card is shown. */
