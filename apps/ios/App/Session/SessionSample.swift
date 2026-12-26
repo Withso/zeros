@@ -37,6 +37,8 @@ nonisolated struct SessionSample: Sendable {
     var sends: [CloudSendOutcome] = []
     var slow: Set<Read> = []
     var failing: Set<Read> = []
+    /// The chat was deleted somewhere else after this iPhone listed it.
+    var isDeleted = false
     /// Words that already stand in the message field.
     var draft = ""
 
@@ -130,6 +132,7 @@ actor SessionSampleTransport: ShellTransport {
     private var sent: [CloudPromptReceipt] = []
     private var sends = 0
     private var epoch = 0
+    private var listed = false
 
     init(_ sample: SessionSample, base: FixtureTransport) {
         self.sample = sample
@@ -183,8 +186,11 @@ actor SessionSampleTransport: ShellTransport {
             "agentName": "Claude Code", "model": "claude-opus-5-5", "createdAt": .integer(Int64(SessionSample.time(ago: 3_600))),
             "historyCache": ["revision": 1, "messageCount": .integer(Int64(sample.messages.count))],
         ]
-        let chats = [summary.merging(sample.chat) { $1 }] + sample.otherChats
-        return try answer(["result": ["chats": .array(chats.map { .object($0) }), "chatDeletions": []]])
+        let gone = sample.isDeleted && listed
+        listed = true
+        let chats = (gone ? [] : [summary.merging(sample.chat) { $1 }]) + sample.otherChats
+        return try answer(["result": ["chats": .array(chats.map { .object($0) }),
+                                      "chatDeletions": gone ? [.string(SessionSample.chatID)] : []]])
     }
 
     func range(_ key: ChatCacheKey, request: CloudHistoryRequest) async throws -> CloudHistoryReply<TranscriptRange> {
