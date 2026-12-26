@@ -1,0 +1,495 @@
+package build.zeros.core.above
+
+import build.zeros.core.AgentId
+import build.zeros.core.CloudClient
+import build.zeros.core.CloudFailure
+import build.zeros.core.ServerValue
+import build.zeros.core.Workspace
+import build.zeros.core.WorkspaceAccess
+import build.zeros.core.asks.Answer
+import build.zeros.core.asks.AskNotice
+import build.zeros.core.asks.AskSession
+import build.zeros.core.asks.AsksState
+import build.zeros.core.asks.Delivery
+import build.zeros.core.asks.FollowUp
+import build.zeros.core.chat.Chat
+import build.zeros.core.chat.ChatAddress
+import build.zeros.core.home.isAtRest
+import build.zeros.core.home.machineFailed
+import build.zeros.core.known
+import build.zeros.core.link.WorkspaceConnection
+import build.zeros.core.live.LiveState
+import build.zeros.core.send.ChatSender
+import build.zeros.core.send.MessageContent
+import build.zeros.core.send.SendOptions
+import build.zeros.core.send.SendResult
+import build.zeros.core.send.SendState
+import build.zeros.core.trouble.Trouble
+import build.zeros.core.trouble.Trouble.Action
+import build.zeros.core.trouble.TurnRecord
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.plus
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.time.Clock
+import java.util.UUID
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
+
+/** What a [ChatDesk] hears about its session from the rest of the app. */
+internal class DeskSigns(
+    /** Null while the server doesn't say, which is never the same as idle. */
+    val live: StateFlow<LiveState?>,
+    val workspace: StateFlow<Workspace?>,
+    /** False as long as [workspace] is only what an earlier start of the app saved. */
+    val isListed: StateFlow<Boolean>,
+    val isOnline: StateFlow<Boolean>,
+    val isCloudOff: StateFlow<Boolean>,
+    /** Reads [workspace] again. */
+    val askWorkspace: () -> Unit,
+)
+
+/**
+ * The place where a person deals with one session: what its agent asks, what waits to be sent, what went wrong, and
+ * what helps. An answer that was given goes on without a screen.
+ *
+ * Everything here runs on the one thread of the account.
+ */
+public class ChatDesk internal constructor(
+    public val chat: ChatAddress,
+    private val viewerId: String,
+    /** For all that a person does with messages. */
+    public val sender: ChatSender,
+    private val openChat: () -> Chat,
+    private val link: WorkspaceConnection,
+    private val client: CloudClient,
+    private val signs: DeskSigns,
+    private val putAway: KeptPutAway,
+    accountScope: CoroutineScope,
+    private val clock: Clock,
+    private val newId: () -> String = { UUID.randomUUID().toString() },
+) {
+    private val scope = accountScope + SupervisorJob(accountScope.coroutineContext.job)
+    private val mutableState = MutableStateFlow(DeskState())
+    public val state: StateFlow<DeskState> = mutableState.asStateFlow()
+
+    private val mutableEvents = Channel<DeskEvent>(Channel.UNLIMITED)
+    public val events: Flow<DeskEvent> = mutableEvents.receiveAsFlow()
+
+    private class Current(
+        val visit: Visit,
+        val scope: CoroutineScope,
+    )
+
+    private var current: Current? = null
+    private var leaving: Job? = null
+    private val visit: Visit? get() = current?.visit
+
+    /** What the composer would send with now. */
+    private var composer: () -> SendOptions? = { null }
+
+    /** What the last turn that was seen runs with. */
+    private var latest: SendOptions? = null
+
+    /** By its wire name, the one whose questions the link has to bring. */
+    private val agent = MutableStateFlow<String?>(null)
+
+    /** Who asked, for an answer that goes on when the ask is gone. */
+    private val askers = HashMap<String, AgentId>()
+
+    /** The last messages of this phone, with the files that the session doesn't show. */
+    private val contents = LinkedHashMap<String, MessageContent>()
+    private var doing: Action? = null
+
+    private val followUps =
+        FollowUpSends(
+            chatId = chat.chatId,
+            sender = sender,
+            putAway = putAway,
+            options = ::options,
+            undelivered = { visit?.asks?.undelivered(it) },
+            returned = { mutableEvents.trySend(DeskEvent.Returned(it, hadFiles = false)) },
+        )
+
+    /** The messages that the session has, for the queue. */
+    private var shown = emptySet<String>()
+    private var isQueueRead = false
+
+    init {
+        scope.launch {
+            with(signs) { merge(live, workspace, isListed, isOnline, isCloudOff, putAway.state) }.collect { look() }
+        }
+        scope.launch {
+            sender.state.collect { state ->
+                visit?.note(state)
+                remember(state)
+                look()
+            }
+        }
+        scope.launch {
+            putAway.restored()
+            sender.state.first { it.isReady }
+            sender.state.collect {
+                followUps.follow(it, shown)
+                if (isQueueRead) return@collect
+                // Before that, a decision whose note is still to be sent could have left the queue unseen.
+                isQueueRead = true
+                sender.shows(shown)
+            }
+        }
+    }
+
+    // On screen
+
+    /**
+     * Keeps all of this up to date until it is cancelled. The app calls it while the session is on screen, beside
+     * [Chat.stayCurrent]. [options] is what the composer would send with now, for a message that is sent from here. It
+     * is called on the thread of the account.
+     */
+    public suspend fun attend(options: () -> SendOptions? = { null }): Nothing =
+        withContext(scope.coroutineContext.minusKey(Job)) {
+            val visit = visit()
+            leaving?.cancel()
+            composer = options
+            visit.screens++
+            try {
+                coroutineScope {
+                    val chat = openChat()
+                    launch { visit.follow(chat) }
+                    launch { visit.listen() }
+                    launch { visit.askForEnds(chat) }
+                    launch { keepLink() }
+                    awaitCancellation()
+                }
+            } finally {
+                visit.screens--
+                if (composer === options) composer = { null }
+                if (visit.screens == 0) leave()
+            }
+        }
+
+    private suspend fun visit(): Visit {
+        visit?.let { return it }
+        val hidden =
+            putAway
+                .restored()
+                .of(chat.chatId)
+                .plans
+                .toSet()
+        // Another screen can have been faster.
+        visit?.let { return it }
+        val scope = scope + SupervisorJob(scope.coroutineContext.job)
+        val asks = AskSession(chat.chatId, link, scope, clock, hidden, newId)
+        val visit =
+            Visit(
+                asks = asks,
+                viewerId = viewerId,
+                sender = sender,
+                signs = signs,
+                clock = clock,
+                dismissed = {
+                    putAway.state.value
+                        ?.keys(chat.chatId, it)
+                        .orEmpty()
+                },
+                onShown = ::shows,
+                onNews = ::look,
+            )
+        current = Current(visit, scope)
+        scope.launch {
+            asks.state.collect { state ->
+                putAway.change { if (state.hiddenPlans.isEmpty()) it else it.withPlans(chat.chatId, state.hiddenPlans) }
+                look()
+            }
+        }
+        scope.launch {
+            sender.state.first { it.isReady }
+            asks.followUps.collect { this@ChatDesk.scope.launch { send(it) } }
+        }
+        return visit
+    }
+
+    /** What nobody saw for a while would only flash when the session is opened again. */
+    private fun leave() {
+        leaving =
+            scope.launch {
+                delay(Visit.AWAY)
+                current?.scope?.cancel()
+                current = null
+                look()
+            }
+    }
+
+    private fun shows(messageIds: Set<String>) {
+        shown = messageIds
+        if (isQueueRead) sender.shows(messageIds)
+    }
+
+    /** The server lets nobody in who only reads. */
+    private suspend fun keepLink() {
+        val isAllowed =
+            signs.workspace.map { workspace ->
+                val access = workspace?.takeIf { it.archivedAt == null }?.access(viewerId)
+                (access as? WorkspaceAccess.Available)?.canExecute == true
+            }
+        combine(isAllowed, agent, ::Pair).distinctUntilChanged().collectLatest { (isAllowed, agent) ->
+            if (!isAllowed) return@collectLatest
+            if (agent == null) link.stayOpen() else link.stayOpen(chat.chatId, agent)
+        }
+    }
+
+    // What the person does
+
+    /** Does nothing while the ask has an answer on its way. */
+    public fun answer(
+        askId: String,
+        answer: Answer,
+    ) {
+        scope.launch {
+            val asks = visit?.asks ?: return@launch
+            // Also one from an earlier start of the app.
+            val waiting = shownAsks().waiting.find { it.ask.id == askId } ?: return@launch
+            if (waiting.delivery is Delivery.Answering) return@launch
+            waiting.ask.agent
+                ?.known
+                ?.let { askers[askId] = it }
+            asks.answer(askId, answer)
+        }
+    }
+
+    /** Sends the answer that didn't arrive once more. */
+    public fun retry(askId: String) {
+        scope.launch {
+            val asks = visit?.asks ?: return@launch
+            val isKnown =
+                asks.state.value.waiting
+                    .any { it.ask.id == askId && it.delivery is Delivery.NotDelivered }
+            val stuck =
+                sender.state.value.decisions
+                    .find { it.decision.askId == askId && it.isStuck }
+            if (isKnown || stuck == null) asks.retry(askId) else followUps.retry(stuck)
+        }
+    }
+
+    public fun dismiss(notice: AskNotice) {
+        scope.launch { visit?.asks?.dismiss(notice.id) }
+    }
+
+    /** Ends the turn that runs. */
+    public fun stop() {
+        scope.launch { sender.stop(visit?.turn?.takeUnless { it.hasEnded }?.id) }
+    }
+
+    /**
+     * Does what helps against [trouble], which has to be the one on screen. What core can't do comes back in [events],
+     * and so does what didn't work.
+     */
+    public fun act(
+        trouble: Trouble,
+        action: Action,
+    ) {
+        scope.launch {
+            // A second tap was for the same thing.
+            if (state.value.trouble != trouble || doing != null || !trouble.offers(action)) return@launch
+            when (action) {
+                Action.ChooseModel, Action.SignIn, Action.Show, Action.NewChat -> {
+                    mutableEvents.send(DeskEvent.Asked(trouble, action))
+                }
+
+                Action.Dismiss -> {
+                    if (trouble is Trouble.Dismissible) {
+                        putAway.change { it.with(trouble, chat.chatId, visit?.turn?.id) }
+                    }
+                }
+
+                else -> {
+                    doing = action
+                    look()
+                    val isDone = help(trouble, action)
+                    doing = null
+                    look()
+                    if (!isDone) mutableEvents.send(DeskEvent.NotDone(trouble, action))
+                }
+            }
+        }
+    }
+
+    private fun Trouble.offers(action: Action) =
+        action in actions || (action == Action.TryAgain && Action.ChooseModel in actions)
+
+    private suspend fun help(
+        trouble: Trouble,
+        action: Action,
+    ): Boolean {
+        val messageId = trouble.messageId
+        return when (action) {
+            Action.TryAgain -> messageId != null && sendAgain(messageId)
+            Action.Continue -> send(MessageContent(CONTINUE))
+            Action.Start -> start(isRecovery = false) && (messageId == null || sendAgain(messageId, isAsked = false))
+            Action.Recover -> start(isRecovery = true) && (messageId == null || sendAgain(messageId, isAsked = false))
+            Action.Compact -> messageId != null && makeRoom(messageId)
+            else -> false
+        }
+    }
+
+    /** As a new message. True as well when the message field has to help. */
+    private suspend fun sendAgain(
+        messageId: String,
+        isAsked: Boolean = true,
+        message: SentBefore? = visit?.message(messageId)?.let(::SentBefore),
+    ): Boolean {
+        val content = contents[messageId] ?: message?.content
+        val text = message?.text
+        return when {
+            content != null -> {
+                send(content.copy(draft = content.draft.takeIf { Decision.of(content) == null }))
+            }
+
+            text != null -> {
+                mutableEvents.send(DeskEvent.Returned(text, hadFiles = true))
+                true
+            }
+
+            else -> {
+                !isAsked
+            }
+        }
+    }
+
+    private suspend fun send(content: MessageContent): Boolean {
+        val options = options(agent = null, joinsTurn = false) ?: return false
+        return sender.send(content, options) is SendResult.Saved
+    }
+
+    /** True once the workspace is on its way. */
+    private suspend fun start(isRecovery: Boolean): Boolean {
+        try {
+            client.start(chat.workspace, isRecovery)
+        } catch (failure: CloudFailure) {
+            // The server did it, and said so in words that only a newer app understands.
+            if (failure.reason != CloudFailure.Reason.Unreadable) return false
+        }
+        signs.askWorkspace()
+        return withTimeoutOrNull(PATIENCE) {
+            signs.workspace.first { it != null && !it.isAtRest && !it.machineFailed }
+        } != null
+    }
+
+    private suspend fun makeRoom(messageId: String): Boolean {
+        val agent = visit?.turn?.agent ?: return false
+        val message = visit?.message(messageId)?.let(::SentBefore)
+        val chat = openChat()
+        if (!compact(chat, link, agent.wireName, newId())) return false
+        val latest =
+            chat.state.value.transcript
+                ?.let(TurnRecord::latest)
+        // Someone went on meanwhile.
+        if (latest?.id != messageId) return true
+        return sendAgain(messageId, message = message)
+    }
+
+    // What is sent from here
+
+    private suspend fun send(followUp: FollowUp) {
+        val agent = askers[followUp.askId]
+        when (followUp) {
+            is FollowUp.Message -> followUps.send(followUp, agent)
+            is FollowUp.PlanReview -> followUps.send(followUp)
+            is FollowUp.NewChat -> mutableEvents.send(DeskEvent.NewChat(followUp, options(agent, joinsTurn = false)))
+        }
+    }
+
+    /**
+     * What a message runs with that nobody writes in the composer. One that joins a turn has to fit it, or else it
+     * waits until that is over.
+     */
+    private fun options(
+        agent: AgentId?,
+        joinsTurn: Boolean,
+    ): SendOptions? {
+        val waiting =
+            sender.state.value.rows
+                .map { it.message }
+                .lastOrNull { Decision.of(it.content) == null }
+        val options = if (joinsTurn) latest ?: composer() else composer() ?: waiting?.options ?: latest
+        return if (agent == null || options?.agent == agent) options else SendOptions(agent)
+    }
+
+    private fun remember(sending: SendState) {
+        val messages =
+            sending.rows.map { it.message.id to it.message.content } + sending.outgoing.map { it.id to it.content }
+        for ((id, content) in messages) {
+            contents -= id
+            contents[id] = content
+        }
+        while (contents.size > MOST_CONTENTS) contents -= contents.keys.first()
+    }
+
+    // The state
+
+    private fun look() {
+        if (!scope.coroutineContext.job.isActive) return
+        val sending = sender.state.value
+        val judged = visit?.judge(sending) ?: Judgement()
+        latest = visit?.options ?: latest
+        agent.value = visit?.turn?.agent?.wireName
+            ?: options(null, joinsTurn = false)?.let { ServerValue.Known(it.agent).wireName }
+        val asks = shownAsks()
+        val asked = asks.waiting.mapTo(HashSet()) { it.ask.id }
+        val isCloudOff = signs.isCloudOff.value
+        mutableState.value =
+            DeskState(
+                asks = asks,
+                send = sending.copy(rows = sending.rows.filterNot { Decision.of(it.message.content)?.askId in asked }),
+                trouble = if (isCloudOff) Trouble.CloudIsOff else judged.trouble,
+                reconnecting = judged.reconnecting,
+                stopped = judged.stopped,
+                isCloudOff = isCloudOff,
+                doing = doing,
+            )
+    }
+
+    /** The queue knows best how far an answer is that went as a message. */
+    private fun shownAsks(): AsksState {
+        val asks = visit?.asks?.state?.value ?: return AsksState()
+        val queued =
+            sender.state.value.decisions
+                .associateBy { it.decision.askId }
+        return asks.copy(
+            waiting = asks.waiting.map { it.copy(delivery = queued[it.ask.id]?.delivery ?: it.delivery) },
+        )
+    }
+
+    /** The access to its workspace ended. */
+    internal fun end() {
+        scope.cancel()
+        mutableState.value = DeskState()
+    }
+
+    private companion object {
+        /** What the Mac sends. */
+        const val CONTINUE = "Continue"
+        const val MOST_CONTENTS = 8
+        val PATIENCE: Duration = 2.minutes
+    }
+}
