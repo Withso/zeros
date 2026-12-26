@@ -329,7 +329,7 @@ extension GRDBChatCache: SendJournal {
         let writer = try open(chat.workspace)
         let bytes = try JSONEncoder().encode(queue)
         try writer.write { db in
-            if queue.isEmpty {
+            if queue.holdsNothing {
                 try SendQueueRecord.lookup(chat).deleteAll(db)
             } else {
                 try SendQueueRecord(organizationID: chat.workspace.organizationID, workspaceID: chat.workspace.workspaceID,
@@ -340,7 +340,10 @@ extension GRDBChatCache: SendJournal {
 
     public func chatsWithSends(_ account: ChatCacheKey.Account) throws -> [ChatCacheKey] {
         let writer = try database(for: account)
-        return try writer.read { db in try SendQueueRecord.fetchAll(db) }.map {
+        // One kept only for how its last turn ended has nothing to go on with.
+        return try writer.read { db in try SendQueueRecord.fetchAll(db) }.filter {
+            (try? JSONDecoder().decode(ChatSendQueue.self, from: $0.queue))?.isEmpty != true
+        }.map {
             ChatCacheKey(workspace: .init(account: account, organizationID: $0.organizationID, workspaceID: $0.workspaceID),
                          chatID: $0.chatID)
         }

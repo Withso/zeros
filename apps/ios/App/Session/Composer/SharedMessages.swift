@@ -61,19 +61,10 @@ final class SharedMessages {
             Task { await self.leave(message, model, in: key) }
         }
         model.send { [weak self] content in
-            try await Self.put(content, options, in: store.sender, as: message)
+            try await store.sender.send(content, options: options, waits: true, id: message.id.lowercased())
             await self?.finish(message)
         }
         return true
-    }
-
-    /// A chat takes one message at a time: one that comes while another is being saved goes right after it.
-    private static func put(_ content: SendContent, _ options: SendOptions, in sender: ChatSender, as message: SharedMessage) async throws {
-        while true {
-            do { return try await sender.send(content, options: options, id: message.id.lowercased()) } catch SendError.inProgress {
-                try await Task.sleep(for: .milliseconds(100))
-            }
-        }
     }
 
     private func finish(_ message: SharedMessage) async {

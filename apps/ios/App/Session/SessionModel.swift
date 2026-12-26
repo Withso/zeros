@@ -33,7 +33,7 @@ final class SessionModel {
     @ObservationIgnored let showStatus: () -> Void
 
     /// The message field has the keyboard.
-    var fieldFocused = false
+    var fieldFocused = false { didSet { if fieldFocused { showsCards = false } } }
     let field = SessionField()
     var dictating: Bool { field.voice.active }
     private(set) var editing: SessionEditing?
@@ -47,6 +47,11 @@ final class SessionModel {
     var sheet: SessionDestination?
     var pushed: SessionDestination?
 
+    /// A small card asked for its whole self: your words stay in the field, and the cards are whole until you write on.
+    private var showsCards = false
+    /// The cards above the field, and what their buttons do.
+    @ObservationIgnored private(set) lazy var desk = SessionDesk(self)
+
     private(set) var said: SessionNotice?
     @ObservationIgnored private var saying: Task<Void, Never>?
 
@@ -56,6 +61,8 @@ final class SessionModel {
         self.scope = scope
         self.showStatus = showStatus
         self.select = select
+        // You left the chat while you changed a waiting message: the queue still waits for you, and so do your words.
+        editing = store.sender.editing.map { SessionEditing(message: .queued(id: $0)) }
     }
 
     var key: ChatCacheKey { store.key }
@@ -85,13 +92,15 @@ final class SessionModel {
     var isWorking: Bool { store.sender.atWork }
 
     /// The cards above the field fold while this is true.
-    var isWriting: Bool { fieldFocused || !composer.isEmpty }
+    var isWriting: Bool { fieldFocused || !showsCards && !composer.isEmpty }
 
     /// The agent to listen to for live questions, while a turn runs or the chat ends in one.
-    var listensTo: String? {
-        guard canWrite, let agent = store.savedAgent else { return nil }
-        let running = store.sender.shownLive == .working || store.sender.shownLive == .waiting
-        return running || page?.asksQuestion == true ? agent : nil
+    var listensTo: String? { desk.listening }
+
+    /// Shows the cards whole while words stay in the field.
+    func showCards() {
+        fieldFocused = false
+        showsCards = true
     }
 
     // MARK: The message field

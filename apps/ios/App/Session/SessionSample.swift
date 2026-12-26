@@ -40,6 +40,8 @@ nonisolated struct SessionSample: Sendable {
     /// Answers to requests over the live connection, by the request's name, or by name and path such as
     /// `file.read App/Row.swift`.
     var answers: [String: CloudJSONValue] = [:]
+    /// Messages you send as the chat opens. They wait while its agent works.
+    var queued: [String] = []
     /// What each send in turn ends in; one past the last is accepted.
     var sends: [CloudSendOutcome] = []
     var slow: Set<Read> = []

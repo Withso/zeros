@@ -366,6 +366,13 @@ final class ComposerModel {
         }
     }
 
+    /// The message without its words; nil without anything you brought.
+    var filesOnly: SendContent? {
+        let message = ComposerMessage(ComposerText(), items: items)
+        guard !message.attachments.isEmpty else { return nil }
+        return SendContent(text: "", prompt: message.prompt, bubble: message.bubble, names: message.attachments.map(\.name))
+    }
+
     /// It was answered, or the app did what it asks.
     func clear() {
         note = nil

@@ -203,6 +203,7 @@ struct SessionApprovalSmall: View {
     var workspace: String?
     /// Puts the keyboard away and shows the whole card.
     let answer: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let face = SessionApprovalFace(approval, workspace: workspace)
@@ -211,7 +212,8 @@ struct SessionApprovalSmall: View {
                 .fixedSize(horizontal: false, vertical: true)
             if let line = face.line {
                 Text(verbatim: line).boardFont(13, design: .monospaced, relativeTo: .footnote)
-                    .foregroundStyle(ZerosColor.secondary).lineLimit(1)
+                    .foregroundStyle(ZerosColor.secondary).lineLimit(typeSize.sessionLines(1))
+                    .fixedSize(horizontal: false, vertical: true)
             }
         } button: {
             SessionCardButton(title: Text("Answer"), fits: true, small: true, id: "ask-answer", action: answer)

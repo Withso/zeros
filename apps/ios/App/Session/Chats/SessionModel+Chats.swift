@@ -50,7 +50,7 @@ extension SessionModel {
 
     /// An empty new chat is on screen already.
     var isBlank: Bool {
-        !isListed && !store.created && store.draft.isEmpty && store.attachments.isEmpty && store.sender.queue.entries.isEmpty
+        !isListed && !store.created && composer.isEmpty && store.sender.queue.entries.isEmpty
     }
 
     func newChat() {

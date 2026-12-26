@@ -42,7 +42,7 @@ extension SessionModel {
 
     private func showFile(_ path: String) {
         fieldFocused = false
-        present("file-" + path) { SessionFileSheet(path: path, requests: self.requests) }
+        present("file-" + path) { SessionPillFileSheet(path: path, requests: self.requests) }
     }
 
     // MARK: Another chat
@@ -155,7 +155,7 @@ struct SessionChatsToAdd: View {
 }
 
 /// A file of the workspace, to read.
-private struct SessionFileSheet: View {
+private struct SessionPillFileSheet: View {
     let path: String
     let requests: any WorkspaceRequests
     @State private var text: String?
