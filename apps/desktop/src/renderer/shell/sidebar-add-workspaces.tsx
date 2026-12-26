@@ -38,7 +38,9 @@ export function SidebarAddWorkspaces({ anchor, open, onOpenChange, ...props }: A
 }) {
   const title = useId();
   return (
-    <Popover open={open} onOpenChange={onOpenChange}>
+    // Modal, as the menu it comes from: the rows under it stay still, without
+    // their cards.
+    <Popover modal open={open} onOpenChange={onOpenChange}>
       <PopoverAnchor virtualRef={anchor} />
       <PopoverContent
         side="right"
@@ -48,6 +50,8 @@ export function SidebarAddWorkspaces({ anchor, open, onOpenChange, ...props }: A
         className="flex flex-col overflow-hidden"
         aria-labelledby={title}
         data-sidebar-add-workspaces={props.section.id}
+        // ⌘K opens over it and takes the focus.
+        onFocusOutside={() => onOpenChange(false)}
         onCloseAutoFocus={event => {
           // It has no trigger of its own: back to the header, unless the mouse
           // closed it or something else took the focus, like ⌘K.
@@ -96,14 +100,14 @@ function AddWorkspacesList({ owner, section, rows: readRows, title, onDone }: Ad
       <Command shouldFilter={false} label="Workspaces" className="h-auto min-h-0 flex-1 rounded-none">
         <CommandInput value={query} onValueChange={setQuery} placeholder="Search workspaces…" />
         {/* A click on a row leaves the search field ready to type. */}
-        <CommandList className="min-h-0" aria-multiselectable onMouseDown={event => event.preventDefault()}>
-          <CommandEmpty>{rows.length ? "No workspaces match" : "Every workspace is already here"}</CommandEmpty>
+        <CommandList className="min-h-0" label="Workspaces" aria-multiselectable onMouseDown={event => event.preventDefault()}>
+          <CommandEmpty>{rows.length ? "No workspaces match" : "No workspaces to add"}</CommandEmpty>
           <CommandGroup className={cn(shown.length === 0 && "hidden")}>
             {shown.map(row => {
               const { workspace, project, repository, place } = row;
               const checked = chosen.has(workspace.id), name = workspaceLabel(workspace);
               return (
-                <CommandItem key={workspace.id} value={workspace.id} aria-checked={checked} onSelect={() => toggle(workspace.id)} aria-label={`${name}, ${repository}, in ${place}`} title={`${name} · ${repository}`} className="group/choice">
+                <CommandItem key={workspace.id} value={workspace.id} aria-checked={checked} onSelect={() => toggle(workspace.id)} aria-label={`${name}, ${repository}, in ${place}`} title={`${name} · ${repository} · ${place}`} className="group/choice">
                   <CheckboxMark checked={checked} />
                   <RepositoryIcon project={project} name={repository} className={cn(REPOSITORY_ICON_CHIP_CLS, "shrink-0")} />
                   <span className="min-w-0 flex-1 truncate">{name}</span>

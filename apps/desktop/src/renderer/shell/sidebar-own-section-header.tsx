@@ -20,8 +20,9 @@ import { IconButton } from "../shared/ui/primitives/icon-button";
 import { Input } from "../shared/ui/primitives/input";
 import { SidebarAddWorkspaces } from "./sidebar-add-workspaces";
 import type { AddWorkspaceRow } from "./sidebar-add-workspaces-model";
+import { setSidebarCollapsed } from "./sidebar-collapsed";
 import { SidebarGroupHeader } from "./sidebar-group-header";
-import { dockSidebarPeek } from "./sidebar-peek";
+import { dockSidebarPeek, holdSidebarPeek } from "./sidebar-peek";
 import { SIDEBAR_ROW_ACTION_CLS } from "./sidebar-repository-header";
 
 const NAME_TOAST = "sidebar-section-name";
@@ -101,18 +102,22 @@ export function SidebarOwnSectionHeader({ owner, section, count, controls, actio
   const [renaming, setRenaming] = useState(false);
   const [adding, setAdding] = useState(false);
   const header = useRef<HTMLDivElement>(null);
-  const { onScreen } = useShownSections();
+  const { onPage, onScreen } = useShownSections();
   // Settings and the pages without a list leave nothing for it to stand beside.
   useEffect(() => { if (!onScreen) setAdding(false); }, [onScreen]);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [contextOpen, setContextOpen] = useState(false);
+  // A sidebar that only peeks out would slide away from under them.
+  const covered = menuOpen || contextOpen || renaming || adding;
+  useEffect(() => covered ? holdSidebarPeek() : undefined, [covered]);
   const menuClosedAt = useRef(0);
   // Rename and Add workspaces… wait for the menu to close and give up focus; Delete leaves nothing to return it to.
   const afterClose = useRef<(() => void) | null>(null);
   const rename = () => { afterClose.current = () => setRenaming(true); };
   const addWorkspaces = () => {
     afterClose.current = () => {
-      // A sidebar that only peeks out would slide away from under the list.
-      dockSidebarPeek();
+      // The list stands beside the sidebar for longer than a peek; Home and Customize have only that.
+      if (onPage && !dockSidebarPeek()) setSidebarCollapsed(false, { instant: true });
       setAdding(true);
     };
   };
@@ -137,7 +142,12 @@ export function SidebarOwnSectionHeader({ owner, section, count, controls, actio
     action();
   };
   return (
-    <ContextMenu onOpenChange={open => { if (!open && getLastInputModality() === "pointer") menuClosedAt.current = Date.now(); }}>
+    <ContextMenu
+      onOpenChange={open => {
+        setContextOpen(open);
+        if (!open && getLastInputModality() === "pointer") menuClosedAt.current = Date.now();
+      }}
+    >
       <ContextMenuTrigger asChild disabled={renaming}>
         <div ref={header} className={cn("min-w-0", className)}>
           <SidebarGroupHeader

@@ -27,6 +27,8 @@ const mocks = vi.hoisted(() => ({
   success: vi.fn(),
   subscribe: vi.fn(),
   section: vi.fn(),
+  restoreSection: vi.fn(),
+  forget: vi.fn(),
 }));
 
 vi.mock("../../../shared/ui/primitives/elements", () => ({ toast: { error: mocks.toast, success: mocks.success } }));
@@ -56,8 +58,9 @@ vi.mock("../../../state/workspace-store", () => ({
     dispatch: mocks.dispatch,
   }) },
 }));
+vi.mock("../../../state/sidebar-sections", () => ({ forgetSectionWorkspaces: mocks.forget }));
 vi.mock("../create-placement", () => ({ rememberCreatePlacement: vi.fn() }));
-vi.mock("../create-section", () => ({ requestCreateSection: mocks.section }));
+vi.mock("../create-section", () => ({ chooseCreateSection: mocks.section, restoreCreateSection: mocks.restoreSection }));
 
 const original = { text: "Original prompt", attachments: [] };
 const originalRecord = { revision: 1, draft: original };
@@ -145,6 +148,23 @@ it("opens Create again with the section it was given", async () => {
   await Promise.resolve();
   expect(mocks.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "OPEN_CREATE_PAGE" }));
   expect(mocks.section).toHaveBeenCalledExactlyOnceWith("own-week");
+
+  expect(mocks.restoreSection).not.toHaveBeenCalled();
+  // Without a prompt the page opens the same way, and the workspace leaves its section.
+  mocks.section.mockClear();
+  mocks.forget.mockClear();
+  outcome.watchCloudCreateOutcome({ target, repository: "example/repository", sectionId: "own-week" });
+  await Promise.resolve();
+  expect(mocks.section).toHaveBeenCalledExactlyOnceWith("own-week");
+  expect(mocks.forget).toHaveBeenCalledExactlyOnceWith([folder]);
+});
+
+it("gives the section back with the prompt to a Create that is on screen already", async () => {
+  mocks.page.mockReturnValue("create");
+  outcome.watchCloudCreateOutcome({ target, repository: "example/repository", chatId, payload, sectionId: "own-week" });
+  await Promise.resolve();
+  expect(mocks.restoreSection).toHaveBeenCalledExactlyOnceWith("own-week");
+  expect(mocks.section).not.toHaveBeenCalled();
 });
 
 it("saves the original project's draft and removes only its failed workspace while a different project is showing", async () => {

@@ -48,6 +48,7 @@ import {
   type SidebarHistoryNavigator,
   type SidebarHistoryScope,
 } from "./sidebar-navigation-history";
+import { chooseCreateSection } from "./dispatcher/create-section";
 import { registerShellTabsActions, type ReopenTabs } from "./shell-tabs-actions";
 import type { WorkspaceNavigationTarget } from "./prefetch-workspace-surface";
 import { SHELL_TABS_STORAGE_PREFIX } from "./shell-tabs-storage";
@@ -358,6 +359,7 @@ export function closeActiveShellTab(): void {
 /** + and ⌘N: a new tab on the Create page, in the current layout. */
 export function openNewShellTab(projectId: string | null = null): void {
   if (!navigator) return;
+  chooseCreateSection(null);
   pendingNewTab = true;
   navigator.dispatch({ type: "OPEN_CREATE_PAGE", projectId });
   // Already on Create: the store published nothing to follow.

@@ -60,6 +60,10 @@ export async function runSidebarAddWorkspacesSmoke({ page, check, harnessBase })
   ]);
   const add = list.getByRole("button", { name: /^Add / });
   await expect(add).toBeDisabled();
+  // The rows beside it stay quiet: no card opens over the list.
+  await page.mouse.move(150, 120, { steps: 4 });
+  await page.waitForTimeout(500);
+  await expect(page.locator("[data-workspace-preview]")).toHaveCount(0);
   await page.keyboard.press("Meta+Enter");
   await expect(list).toBeVisible();
   await page.keyboard.type("zeros bos");
@@ -126,7 +130,40 @@ export async function runSidebarAddWorkspacesSmoke({ page, check, harnessBase })
   await expect.poll(() => under("Waiting")).toEqual(["ws-atlanta", "ws-paris-mumbai-city-docs"]);
   check("Add workspaces works by mouse, says when a filter hides one, and changes nothing when it is left", true);
 
+  // With the sidebar only peeking out the list docks it, also after a long look
+  // at the menu; Home has no place for it, so there it peeks until the list closes.
+  const sidebar = page.locator("[data-app-sidebar]");
+  const peekAndAdd = async () => {
+    await page.locator("[data-rail-workspaces]").hover();
+    await expect(page.locator('[data-sidebar-peek="open"]')).toBeVisible();
+    await more("Waiting");
+    await page.waitForTimeout(700);
+    await item("Add workspaces…").click();
+    await expect(search).toBeFocused();
+    await page.mouse.move(900, 700);
+    await page.waitForTimeout(700);
+    await expect(list).toBeVisible();
+    const [box, header] = await Promise.all([list.boundingBox(), section("Waiting").boundingBox()]);
+    expect(box.x).toBeGreaterThan(header.x + header.width);
+  };
+  await page.keyboard.press("Meta+b");
+  await expect(sidebar).toHaveAttribute("aria-hidden", "true");
+  await peekAndAdd();
+  await expect(page.locator("[data-sidebar-peek]")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(sidebar).not.toHaveAttribute("aria-hidden", "true");
+  await page.evaluate(() => window.appSidebarNavigate("dashboard"));
+  await expect(sidebar).toHaveAttribute("aria-hidden", "true");
+  await peekAndAdd();
+  await expect(page.locator('[data-sidebar-peek="open"]')).toBeVisible();
+  await page.mouse.click(900, 700);
+  await expect(list).toHaveCount(0);
+  await expect(page.locator("[data-sidebar-peek]")).toHaveCount(0);
+  check("Add workspaces keeps the sidebar beside it, docked where the page has a list and peeking on Home", true);
+
+  await page.evaluate(() => window.appSidebarNavigate("create"));
   const picker = page.locator("[data-create-section-trigger]");
+  await expect(picker).toHaveAccessibleName("Section: None");
   const send = page.getByRole("button", { name: "Create", exact: true });
   const pending = page.locator("[data-app-sidebar]").getByText("Creating…");
   const finish = (failure) => page.evaluate((message) => window.appSidebarFinishCreate(message), failure);
@@ -147,13 +184,21 @@ export async function runSidebarAddWorkspacesSmoke({ page, check, harnessBase })
   await expect(pending).toHaveCount(0);
   expect(await under("Waiting")).toContain("ws-created-1");
 
-  // A repository's + inside a section, and the same + outside the sections.
+  // A repository's + inside a section, the same + outside the sections, and ⌘N.
   const headerPlus = (sectionId, repository) => page.locator(`[data-sidebar-section="${sectionId}"]`)
     .locator("xpath=following::*[@data-sidebar-repository]").filter({ hasText: repository }).first();
   await headerPlus("own-week", "To-do app").hover();
   await headerPlus("own-week", "To-do app").getByRole("button", { name: /Create workspace/ }).click();
   await expect(picker).toHaveAccessibleName("Section: This week");
   await expect(page.locator("[data-dispatcher-context]")).toContainText("To-do app");
+  await headerPlus("mine", "0kit").hover();
+  await headerPlus("mine", "0kit").getByRole("button", { name: /Create workspace/ }).click();
+  await expect(picker).toHaveAccessibleName("Section: None");
+  await section("This week").hover();
+  await section("This week").getByRole("button", { name: "Create workspace in This week" }).click();
+  await expect(picker).toHaveAccessibleName("Section: This week");
+  await page.getByRole("button", { name: "New tab", exact: true }).click();
+  await expect(picker).toHaveAccessibleName("Section: None");
   await picker.click();
   await page.getByRole("menuitemradio", { name: "Waiting" }).click();
   await expect(picker).toHaveAccessibleName("Section: Waiting");

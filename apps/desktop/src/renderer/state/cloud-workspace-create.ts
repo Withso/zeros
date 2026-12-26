@@ -15,7 +15,7 @@ export function createCloudWorkspaceWithPending(
   input: Parameters<typeof createCloudWorkspaceDocument>[0],
   kind: "code" | "design",
   /** The section chosen in Create. `place` runs with the workspace's key before
-   *  its row is listed, so the row never shows anywhere else first. */
+   *  this reply lists its row. */
   section?: { id: OwnSectionId; place: (workspaceKey: string) => void },
 ) {
   const account = getOrganizationStoreGeneration(), catalog = cloudCatalogGeneration();

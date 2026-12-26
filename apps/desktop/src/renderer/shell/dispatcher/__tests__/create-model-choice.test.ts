@@ -517,3 +517,30 @@ it("waits for no agents where there is no cloud to have them", async () => {
   await show(null);
   expect(s.picker.agents).toEqual([]);
 });
+
+it("puts a new Local workspace in its section, and gives the section back with the prompt when it can't be made", async () => {
+  const [sections, choice, pending] = await Promise.all([import("../../../state/sidebar-sections"), import("../create-section"), import("../../../state/pending-workspaces")]);
+  const made = sections.createOwnSection("local", "This week");
+  if (!made.ok) throw new Error(made.reason);
+  const week = made.value.id;
+  const placed = () => sections.ownSections("local")[0]!.workspaceIds;
+  const label = () => container.querySelector("[data-create-section-trigger]")?.getAttribute("aria-label");
+  let refuse!: (error: Error) => void;
+  s.createLocal.mockImplementationOnce(() => new Promise((_, reject) => { refuse = reject; }));
+  choice.chooseCreateSection(week);
+  await show();
+  expect(label()).toBe("Section: This week");
+  await create();
+  expect(placed()).toEqual(["ws"]);
+  expect(pending.usePendingWorkspacesStore.getState().creates).toMatchObject([{ sectionId: week }]);
+  // The next one starts at None.
+  leave();
+  await show();
+  expect(label()).toBe("Section: None");
+  await act(async () => refuse(new Error("Refused")));
+  await settle();
+  expect([placed(), pending.usePendingWorkspacesStore.getState().creates]).toEqual([[], []]);
+  leave();
+  await show();
+  expect(label()).toBe("Section: This week");
+});

@@ -1,19 +1,20 @@
 // Create's "Section": the own sidebar section the new workspace goes to.
 // Metadata only until Create is pressed. Shown once the person has a section.
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, LayoutList } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "../../shared/ui";
+import { cn } from "../../shared/ui/cn";
 import { Tooltip } from "../../shared/ui/primitives";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuEmpty, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSearch, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "../../shared/ui/primitives/dropdown-menu";
 import type { OwnSectionId } from "../../state/sidebar-sections";
 import { CREATE_PICKER_SEARCH_MIN, nameMatches, useCreatePickerQuery } from "./create-picker-search";
-import type { CreateSectionChoice } from "./create-section";
+import { chooseCreateSection, type CreateSectionChoice } from "./create-section";
 
 const NONE = "none";
 
-export function CreateSectionPicker({ choice: { sections, value, choose }, active, disabled }: {
+export function CreateSectionPicker({ choice: { sections, value }, active, disabled }: {
   choice: CreateSectionChoice;
   active: boolean;
   disabled: boolean;
@@ -32,9 +33,11 @@ export function CreateSectionPicker({ choice: { sections, value, choose }, activ
       <Tooltip label={label} disabled={open}>
         <DropdownMenuTrigger asChild>
           <Button type="button" variant="ghost" disabled={disabled} aria-label={label} data-create-section-trigger=""
-            className="text-fg2 h-7 min-w-0 gap-1.5 px-2 text-sm font-normal hover:bg-transparent">
-            <span className="text-fg3 shrink-0">Section</span>
-            <span className="max-w-[140px] truncate">{name}</span>
+            className="text-fg2 h-7 min-w-9 shrink-[99999] gap-1.5 px-2 text-sm font-normal hover:bg-transparent">
+            {/* It gives way before the project and the branches: to its name alone, then to an icon. */}
+            <LayoutList className={cn("hidden size-3.5 shrink-0", value ? "@max-[400px]/create-context:block" : "@max-[560px]/create-context:block")} />
+            <span className="text-fg3 shrink-0 @max-[560px]/create-context:hidden">Section</span>
+            <span className={cn("max-w-[140px] truncate", value ? "@max-[400px]/create-context:hidden" : "@max-[560px]/create-context:hidden")}>{name}</span>
             <ChevronDown className="text-fg2 size-3 shrink-0" />
           </Button>
         </DropdownMenuTrigger>
@@ -45,7 +48,7 @@ export function CreateSectionPicker({ choice: { sections, value, choose }, activ
         className="max-w-[280px] min-w-[200px]"
         header={searchable ? <DropdownMenuSearch value={query} onValueChange={setQuery} placeholder="Search sections" aria-label="Search sections" /> : undefined}
       >
-        <DropdownMenuRadioGroup value={value?.id ?? NONE} onValueChange={id => choose(id === NONE ? null : id as OwnSectionId)} aria-label="Section">
+        <DropdownMenuRadioGroup value={value?.id ?? NONE} onValueChange={id => chooseCreateSection(id === NONE ? null : id as OwnSectionId)} aria-label="Section">
           {!query.trim() && (
             <>
               <DropdownMenuRadioItem indicator="selected" value={NONE}>None</DropdownMenuRadioItem>

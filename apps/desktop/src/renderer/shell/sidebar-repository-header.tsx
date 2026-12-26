@@ -58,7 +58,6 @@ import {
 } from "../shared/ui/primitives/dropdown-menu";
 import { useAddProject } from "./add-project-provider";
 import { warmCreateSourceProject } from "./dispatcher/create-from-source";
-import { requestCreateSection } from "./dispatcher/create-section";
 import { requestCreateFromSource } from "./dispatcher/create-source-request";
 import { RepositoryIconDialog } from "./repository-icon-dialog";
 
@@ -133,10 +132,7 @@ export function SidebarRepositoryHeader({
     prefetchWorkspacesFor(project.repoSlug);
     prefetchSettingsForRepo(project.repoRoot);
   };
-  const openCreate = () => {
-    requestCreateSection(sectionId);
-    openDispatcher(project.id);
-  };
+  const openCreate = () => openDispatcher(project.id, sectionId);
   const openRepositoryPage = () =>
     dispatch({ type: "OPEN_REPO_PAGE", projectId: project.id });
   const openConfiguration = () =>

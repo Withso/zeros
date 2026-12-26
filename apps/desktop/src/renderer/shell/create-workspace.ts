@@ -27,6 +27,7 @@
 // direct-create flow because Design has no agent prompt.
 // ──────────────────────────────────────────────────────────
 
+import { chooseCreateSection } from "./dispatcher/create-section";
 import { prepareProjectFolder } from "./project-folder-setup";
 import { dbDeleteChat } from "../features/agent/agent-history-client";
 import { discardQueuedContextGraphWrites } from "../features/agent/composer-editor/context-graph-staging";
@@ -82,6 +83,7 @@ export async function createWorkspaceForProject(args: {
   // Local projects create on this Mac under every owner once Local work shows everywhere.
   const createsHere = localWorkShowsEverywhere() && !isCloudWorkspace(project.repoRoot);
   if (organization && !organization.isPersonal && !createsHere) {
+    chooseCreateSection(null);
     dispatch({ type: "OPEN_CREATE_PAGE", projectId: project.id });
     return true;
   }

@@ -132,7 +132,7 @@ import { cloudOrganizationFor } from "../../features/team/cloud-owner";
 import { AuthContext } from "../../features/auth/auth-context";
 import { CloudWorkspacePausedNotice, useOrganizationCloudPaused } from "../../features/team/cloud-workspace-pause";
 import { CreatePage } from "./create-page";
-import { useCreateSection, type CreateSectionChoice } from "./create-section";
+import { restoreCreateSection, settleCreateSection, useCreateSection } from "./create-section";
 import { CreateSectionPicker } from "./create-section-picker";
 import { CreateStartBanners } from "./create-start-banners";
 import { useNativeRuntime } from "../../platform/runtime";
@@ -176,8 +176,6 @@ function resolveInitialProjectId(
 export function DispatcherPage(props: DispatcherPageProps) {
   const paused = useOrganizationCloudPaused();
   const { active, initialProjectId } = props;
-  // Here, so that a look at another computer keeps the choice.
-  const section = useCreateSection(active);
   const machines = useRemoteMachines(), account = useMyUserId(), { projects } = useOrganizationProjects();
   // The organization chosen now decides which computers show.
   useActiveOrganization();
@@ -216,7 +214,7 @@ export function DispatcherPage(props: DispatcherPageProps) {
       picker={<RunOnMenu machines={machines} value={machine} disabled={!active} onMachine={next => choose(next.pairing)}
         onPlacement={placement => { rememberCreatePlacement(placement); choose(null); }} />} />
   );
-  return <ActiveDispatcherPage {...props} section={section} onRunOnMachine={(next, written) => {
+  return <ActiveDispatcherPage {...props} onRunOnMachine={(next, written) => {
     // A copy. What was written stays where it was.
     const scope = { account: account ?? "", hostId: next.hostId, repositoryId: null };
     if (written && !createDrafts.get(scope)) createDrafts.set(scope, copyForComputer(written));
@@ -235,12 +233,12 @@ export function githubManageSection(leveled: boolean, connections: { solo: boole
 function ActiveDispatcherPage({
   active,
   initialProjectId,
-  section,
   onRunOnMachine,
   onOpenProject,
   onOpenGithubProject,
   onQuickStart,
-}: DispatcherPageProps & { section: CreateSectionChoice; onRunOnMachine(machine: RemoteMachine, written: CreateComposerDraft | undefined): void }) {
+}: DispatcherPageProps & { onRunOnMachine(machine: RemoteMachine, written: CreateComposerDraft | undefined): void }) {
+  const section = useCreateSection();
   const { projects: ownerProjects } = useOrganizationProjects();
   // unified-workspaces lists cloud repositories under an organization too; the
   // This Mac side shows local projects only.
@@ -511,10 +509,13 @@ function ActiveDispatcherPage({
     setComputerCreateNotice(null);
     setBusy(true);
     const submittedNavigation = useWorkspaceStore.getState().navigationVersion;
-    const place = section.place;
+    const { place } = section;
     try {
       const document = await createCloudWorkspaceWithPending({ ...request, idempotencyKey, onNotice: text => toast.info(text) }, createMode,
         place ? { id: place.sectionId, place: key => placeNewWorkspace(place, key) } : undefined);
+      // Unless the person came back to Create since, for the next one.
+      const { activePage, navigationVersion } = useWorkspaceStore.getState();
+      if (activePage !== "create" || navigationVersion === submittedNavigation) settleCreateSection(place);
       if (creationGeneration !== getOrganizationStoreGeneration()) return;
       const target = { organizationId: document.organizationId, workspaceId: document.id };
       const folder = cloudWorkspaceKey(target);
@@ -700,7 +701,7 @@ function ActiveDispatcherPage({
     // `busy` only guards a double-submit in the same frame — it is cleared
     // synchronously after navigation, never held across the awaits.
     setBusy(true);
-    const baseBranch = base?.branch, place = section.place;
+    const baseBranch = base?.branch, { place } = section;
     let prepared: Awaited<ReturnType<typeof workspacePrepareCreate>>;
     try {
       if (nativeRuntime.ready || nativeRuntime.expectedElectron) {
@@ -727,6 +728,7 @@ function ActiveDispatcherPage({
       return;
     }
     if (place) placeNewWorkspace(place, prepared.workspaceId);
+    settleCreateSection(place);
     const pendingToken = beginPendingCreate({
       repoRoot: project.repoRoot,
       repoSlug: project.repoSlug,
@@ -759,7 +761,7 @@ function ActiveDispatcherPage({
       }
     };
 
-    const rollbackOptimisticChat = () => {
+    const rollbackOptimisticChat = (reason?: "interrupted" | "rolled-back") => {
       discardQueuedContextGraphWrites(prepared.path);
       clearWorkspaceSettling(prepared.path);
       if (chatId) {
@@ -771,7 +773,10 @@ function ActiveDispatcherPage({
         // lifecycle recovery carries the same id as a crash-safe backstop.
         void dbDeleteChat(chatId).catch(() => {});
       }
-      forgetSectionWorkspaces([prepared.workspaceId]);
+      // An interrupted create can still finish after a restart, in its section.
+      if (reason !== "interrupted") forgetSectionWorkspaces([prepared.workspaceId]);
+      // The prompt is still in Create, and so is its section.
+      if (place && useWorkspaceStore.getState().activePage !== "create") restoreCreateSection(place.sectionId);
       finishPendingCreate(pendingToken);
     };
     const settleArchivedOptimisticChat = () => {
@@ -826,7 +831,7 @@ function ActiveDispatcherPage({
               settleArchivedOptimisticChat();
               return;
             }
-            rollbackOptimisticChat();
+            rollbackOptimisticChat(reason);
             toast.error("Workspace became unavailable after creation", {
               description:
                 reason === "interrupted"
@@ -854,7 +859,7 @@ function ActiveDispatcherPage({
               settleArchivedOptimisticChat();
               return;
             }
-            rollbackOptimisticChat();
+            rollbackOptimisticChat(reason);
             toast.error("Couldn't finish creating workspace", {
               description:
                 reason === "interrupted"

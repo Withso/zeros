@@ -2,42 +2,39 @@
 // Create's Section: which own sidebar section the new workspace goes to
 // ──────────────────────────────────────────────────────────
 //
-// The + on a section, or on a repository inside one, names the section and
-// then opens Create. This module carries only that one-shot request, as
-// create-source-request.ts does for "Create from…". The page consumes it and
-// keeps the choice while it is open; "None" is where every other way starts.
+// The + on a section, or on a repository inside one, names the section before
+// it opens Create; every other way to a new Create asks for None. The choice
+// then stays with the unsent prompt: a look at Settings or at another
+// computer, or going back to Create, finds it as it was.
 
-import { useLayoutEffect, useState, useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import { useShownSections } from "../../state/sidebar-section-actions";
 import { useOwnSections, type OwnSection, type OwnSectionId, type SectionPlace } from "../../state/sidebar-sections";
 
-interface CreateSectionRequest {
-  /** Null asks for None: a repository's own + outside the person's sections. */
-  sectionId: OwnSectionId | null;
-  /** Monotonic identity, so the same section can be asked for again. */
-  id: number;
-}
-
-let current: CreateSectionRequest | null = null;
-let nextId = 0;
+let chosen: OwnSectionId | null = null;
 const listeners = new Set<() => void>();
-const emit = () => { for (const listener of listeners) listener(); };
 const subscribe = (listener: () => void) => {
   listeners.add(listener);
   return () => void listeners.delete(listener);
 };
+const readChosen = () => chosen;
 
-/** Choose a section in Create. Publish it immediately before opening the page. */
-export function requestCreateSection(sectionId: OwnSectionId | null): void {
-  current = { sectionId, id: ++nextId };
-  emit();
+/** Null chooses None. */
+export function chooseCreateSection(id: OwnSectionId | null): void {
+  if (chosen === id) return;
+  chosen = id;
+  for (const listener of listeners) listener();
 }
 
-/** Settle one request. A newer one is left untouched. */
-function consume(id: number): void {
-  if (current?.id !== id) return;
-  current = null;
-  emit();
+/** Its workspace is made, so the next one starts at None. */
+export function settleCreateSection(place: SectionPlace | null): void {
+  if (place && chosen === place.sectionId) chooseCreateSection(null);
+}
+
+/** The workspace couldn't be made and its prompt is back in Create. A section
+ * chosen since stays. */
+export function restoreCreateSection(id: OwnSectionId | null): void {
+  if (chosen === null) chooseCreateSection(id);
 }
 
 export interface CreateSectionChoice {
@@ -47,28 +44,14 @@ export interface CreateSectionChoice {
   value: OwnSection | null;
   /** The same as a place, to keep from the moment Create is pressed. */
   place: SectionPlace | null;
-  choose: (id: OwnSectionId | null) => void;
 }
 
-/** The choice belongs to the open Create page, whichever computer it shows. */
-export function useCreateSection(active: boolean): CreateSectionChoice {
-  const request = useSyncExternalStore(subscribe, () => current, () => null);
+export function useCreateSection(): CreateSectionChoice {
+  const id = useSyncExternalStore(subscribe, readChosen, readChosen);
   const { owner } = useShownSections();
   const sections = useOwnSections(owner);
-  const [chosen, choose] = useState<OwnSectionId | null>(null);
-  // Before paint, so the picker never shows the old choice first.
-  useLayoutEffect(() => {
-    if (!active || !request) return;
-    consume(request.id);
-    choose(request.sectionId);
-  }, [active, request]);
-  const value = sections.find(section => section.id === chosen) ?? null;
-  return { sections, value, place: value && { owner, sectionId: value.id }, choose };
-}
-
-/** Test-only reset for the module singleton. */
-export function resetCreateSectionForTests(): void {
-  current = null;
-  nextId = 0;
-  listeners.clear();
+  return useMemo(() => {
+    const value = sections.find(section => section.id === id) ?? null;
+    return { sections, value, place: value && { owner, sectionId: value.id } };
+  }, [id, owner, sections]);
 }

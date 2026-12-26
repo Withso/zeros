@@ -218,7 +218,6 @@ import { useWorkspaceRunActivitySync } from "./terminal/run-activity-store";
 import { setRunFailureNotifier } from "./terminal/run-failure-store";
 import { toastRunFailure } from "./run-failure-toast";
 import { useWorkspaceNavigationHotkeys } from "./use-workspace-navigation-hotkeys";
-import { requestCreateSection } from "./dispatcher/create-section";
 import { requestCreateFromSource } from "./dispatcher/create-source-request";
 import { connectNextChatNeedingYou } from "./next-chat-needs-you";
 import { warmWorkspaceFiles } from "./workspace-files-cache";
@@ -1493,10 +1492,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
                       owner={filterOwner}
                       section={personSection}
                       addable={() => workspacesToAdd(personSection.id)}
-                      onCreate={() => {
-                        requestCreateSection(personSection.id);
-                        handleCreateWorkspace();
-                      }}
+                      onCreate={() => openDispatcher(contextProject?.id, personSection.id)}
                       onDelete={() => {
                         // Its rows, also the ones a filter hides, and the children listed under them.
                         const listed = new Set(items.map(item => item.kind === "workspace" ? item.workspace.id : null));
