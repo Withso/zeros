@@ -21,18 +21,19 @@ vi.mock("../cloud-github-pr-capability", () => ({
 vi.mock("../../state/cloud-workspace-catalog", () => ({ refreshCloudWorkspace: vi.fn(async () => {}), cloudWorkspaceDocument: () => undefined }));
 vi.mock("../../shell/pr/pr-cache-forget", () => ({ forgetPrCachesForWorkspace: vi.fn(), registerPrWorkspaceCacheForget: vi.fn() }));
 vi.mock("../../features/code-review/review-cache-forget", () => ({ forgetReviewCachesForFolders: vi.fn() }));
-vi.mock("../bridge/active-bridge", () => ({
-  getActiveBridge: () => ({
-    request: f.bridge,
-    requestConnected: (message: unknown) => f.bridge(message),
-  }),
-}));
+vi.mock("../bridge/active-bridge", () => {
+  const bridge = { executionIdentity: { kind: "local", sidecar: "active" }, request: f.bridge, requestConnected: (message: unknown) => f.bridge(message) };
+  return { getActiveBridge: () => bridge };
+});
+import * as files from "../files";
 import * as git from "../git";
 import * as review from "../github-review";
 import { clearCloudGithubPr } from "../cloud-github-pr";
 import { publishCloudRepositoryLayouts } from "../bridge/cloud-repository-routing";
 import { combinedPullRequest, pullRequestTarget } from "../../state/workspace-repositories";
 import { planDiscard } from "../../shell/workbench/tabs/discard-file";
+import { buildUntrackedFiles } from "../../shell/workbench/tabs/changes-untracked-files";
+import { loadChangesDiffData } from "../../shell/workbench/tabs/changes-diff-data";
 
 const root = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
 const web = `${root}/web`;
@@ -113,6 +114,15 @@ const byRoot: Record<string, Call> = {
 const noWorkspace = new Set(["ghAuthSnapshot", "ghAgentCredentialsUseOwn", "ghMethodSelect", "ghPatConnect", "ghPatRestore", "ghAppConnect", "ghAppCancel",
   "ghMethodDisconnect", "ghSettingsReset", "ghListOwners", "ghCheckRepoName", "ghBranchList", "ghRepoList", "gitErrorDescription"]);
 
+/** A file of one repository, by its path in that repository: read, shown, streamed and written there. */
+const fileCalls: Record<string, Call> = {
+  readWorkspaceFile: id => files.readWorkspaceFile(id, "home/detail.html"),
+  readWorkspaceBlobImage: id => files.readWorkspaceBlobImage(id, "home/logo.png", sha("d")),
+  readWorkspaceImageThumbnail: id => files.readWorkspaceImageThumbnail(id, "home/logo.png"),
+  createWorkspaceMediaReader: id => files.createWorkspaceMediaReader(id)({ path: "home/intro.mp4", offset: 0, length: 9, version: "1:9" } as never),
+  writeWorkspaceFile: id => files.writeWorkspaceFile(id, "home/detail.html", "new"),
+};
+
 function sent() {
   return [
     ...f.cloud.mock.calls.map(([path, , init]) => ({ via: "cloud",
@@ -158,6 +168,34 @@ describe("the routing choke point for a workspace of several repositories", () =
       expect(name === "ghRepositoryOwnerAvatar" ? outcome : String(outcome)).toEqual(name === "ghRepositoryOwnerAvatar" ? null : expect.stringMatching(/several repositories/));
     }
     expect(sent()).toEqual([]);
+  });
+
+  it("classifies every exported file function", () => {
+    expect(Object.keys(files).filter(name => typeof (files as Record<string, unknown>)[name] === "function").sort()).toEqual(Object.keys(fileCalls).sort());
+  });
+
+  it.each(Object.keys(fileCalls))("%s in the second repository asks that repository for its own path", async name => {
+    await fileCalls[name]!(web).catch(() => {});
+    expect(sent()).toEqual([{ via: "bridge", workspaceId: root, repository: "withso/web" }]);
+    expect(f.bridge.mock.calls[0]![0].params.path).toMatch(/^home\//);
+  });
+
+  it("shows new files with their content in Changes of the second repository", async () => {
+    f.bridge.mockImplementation(async (message: { params: { repository?: string; path?: string } }) => ({ type: "WORKSPACE_RESPONSE",
+      result: message.params.repository === "withso/web" && message.params.path === "home/detail.html"
+        ? { kind: "text", path: message.params.path, bytes: 8, content: "<p>new\n" } : { kind: "error", path: message.params.path, bytes: 0, error: "missing" } }));
+    const [file] = await buildUntrackedFiles(web, ["home/detail.html"]);
+    expect(file).toMatchObject({ additions: 1, lineCountsKnown: true });
+    const shown = await loadChangesDiffData("k", { workspaceId: web, path: file!.path, diffScope: "all", baseBranch: "main" }, file!, web);
+    expect(shown.copyText).toBe("<p>new\n");
+  });
+
+  it("lists one repository's files for its key, and every repository's for the project folder", async () => {
+    await git.listWorkspaceFiles(web).catch(() => {});
+    expect(sent().map(request => request.repository)).toEqual(["withso/web"]);
+    f.bridge.mockClear();
+    await git.listWorkspaceFiles(root).catch(() => {});
+    expect(sent().map(request => request.repository)).toEqual(["withso/api", "withso/web"]);
   });
 
   it("refuses a pull request number on the bare workspace key: it may be another repository's", async () => {
