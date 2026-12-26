@@ -210,6 +210,8 @@ final class ChatRegistry {
     let connection: HomeConnection
     var online: Bool { connection.online }
     private var valid = true
+    /// The live connection of each workspace, for requests and for its news.
+    let bridges: WorkspaceBridges
 
     init(owner: OrganizationKey, cache: any AppCache, transport: any ShellTransport,
          metadata: @escaping (ChatCacheKey) -> CloudChatSummary?,
@@ -224,6 +226,7 @@ final class ChatRegistry {
         self.findSummary = findSummary ?? { _ in }
         self.cache = cache
         self.capacity = max(1, capacity)
+        bridges = WorkspaceBridges { try await transport.openBridge($0) }
     }
 
     func store(for key: ChatCacheKey) -> ChatStore? {
@@ -341,6 +344,7 @@ final class ChatRegistry {
         places = places.filter { !matches($0.key) }
         lastShown = lastShown.filter { $0.key.workspaceID.lowercased() != id }
         drafts.forget(id)
+        bridges.close { $0.account == workspace.account && $0.workspaceID.lowercased() == id }
     }
 
     func invalidate() {
@@ -351,5 +355,6 @@ final class ChatRegistry {
         live.removeAll()
         places.removeAll()
         lastShown.removeAll()
+        bridges.close()
     }
 }
