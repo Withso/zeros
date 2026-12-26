@@ -18,7 +18,18 @@ export interface ProviderPrefs {
   bedrock?: boolean;
   awsRegion?: string;
   awsProfile?: string;
+  vertex?: boolean;
+  vertexProject?: string;
+  vertexRegion?: string;
 }
+
+const CONNECTION_PREFS = [
+  "authMethod", "gatewayBaseUrl", "binaryPath",
+  "bedrock", "awsRegion", "awsProfile",
+  "vertex", "vertexProject", "vertexRegion",
+] as const satisfies readonly (keyof ProviderPrefs)[];
+const connectionChanged = (previous: ProviderPrefs, next: ProviderPrefs) =>
+  CONNECTION_PREFS.some((key) => previous[key] !== next[key]);
 
 // Preserve this persisted preference prefix; API key values live in the keychain.
 const KEY_PREFIX = "provider-prefs:";
@@ -44,6 +55,9 @@ function providerTable(prefs: ProviderPrefs, agentId: string) {
       bedrock: prefs.bedrock ?? null,
       aws_region: prefs.awsRegion?.trim() || null,
       aws_profile: prefs.awsProfile?.trim() || null,
+      vertex: prefs.vertex ?? null,
+      vertex_project: prefs.vertexProject?.trim() || null,
+      vertex_region: prefs.vertexRegion?.trim() || null,
     } : {}),
   };
 }
@@ -93,18 +107,14 @@ export function hydrateProviderPreferences(value: unknown): void {
       ...(id === "claude" && typeof cfg?.bedrock === "boolean" ? { bedrock: cfg.bedrock } : {}),
       ...(id === "claude" && typeof cfg?.aws_region === "string" ? { awsRegion: cfg.aws_region } : {}),
       ...(id === "claude" && typeof cfg?.aws_profile === "string" ? { awsProfile: cfg.aws_profile } : {}),
+      ...(id === "claude" && typeof cfg?.vertex === "boolean" ? { vertex: cfg.vertex } : {}),
+      ...(id === "claude" && typeof cfg?.vertex_project === "string" ? { vertexProject: cfg.vertex_project } : {}),
+      ...(id === "claude" && typeof cfg?.vertex_region === "string" ? { vertexRegion: cfg.vertex_region } : {}),
       ...(typeof cfg?.base_url === "string"
         ? { gatewayBaseUrl: cfg.base_url }
         : {}),
     };
-    const previous = getProviderPrefs(id);
-    if (
-      previous.authMethod !== prefs.authMethod ||
-      previous.gatewayBaseUrl !== prefs.gatewayBaseUrl ||
-      previous.binaryPath !== prefs.binaryPath ||
-      previous.bedrock !== prefs.bedrock || previous.awsRegion !== prefs.awsRegion || previous.awsProfile !== prefs.awsProfile
-    )
-      authChanged = true;
+    if (connectionChanged(getProviderPrefs(id), prefs)) authChanged = true;
     hydrated.set(id, prefs);
     setSetting(KEY_PREFIX + id, prefs);
   }
@@ -141,13 +151,7 @@ export function setProviderPrefs(agentId: string, prefs: ProviderPrefs): void {
       ...prefs,
       cursorSubscription: prefs.authMethod === "cli" ? true : undefined,
     };
-  if (
-    previous.authMethod !== prefs.authMethod ||
-    previous.gatewayBaseUrl !== prefs.gatewayBaseUrl ||
-    previous.binaryPath !== prefs.binaryPath ||
-    previous.bedrock !== prefs.bedrock || previous.awsRegion !== prefs.awsRegion || previous.awsProfile !== prefs.awsProfile
-  )
-    providerAuthChanged();
+  if (connectionChanged(previous, prefs)) providerAuthChanged();
   hydrated.set(agentId, prefs);
   setSetting(KEY_PREFIX + agentId, prefs);
   queueAgentPreferenceChanges(
