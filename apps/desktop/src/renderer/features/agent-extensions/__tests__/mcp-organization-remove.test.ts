@@ -49,6 +49,8 @@ const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
 const press = (target: Element, key: string) => act(async () => { target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })); });
 const inDialog = (name: string) => [...dialog()!.querySelectorAll("button")].find(node => node.textContent === name)!;
 const menuButton = (name = "figma") => document.querySelector<HTMLElement>(`[aria-label="More actions for ${name}"]`)!;
+// Radix hands focus back in a timer after the dialog unmounts.
+const focusReturns = () => vi.waitFor(() => expect(document.activeElement).toBe(menuButton()));
 const askToRemove = async (name?: string) => {
   menuButton(name).focus();
   await press(menuButton(name), "Enter");
@@ -80,7 +82,7 @@ describe("removing a server on the organization page", () => {
     else await act(async () => inDialog("Cancel").click());
     expect(dialog()).toBeNull();
     expect(deletes()).toHaveLength(0);
-    expect(document.activeElement).toBe(menuButton());
+    await focusReturns();
     expect(fixture.success).not.toHaveBeenCalled();
   });
 
@@ -109,7 +111,7 @@ describe("removing a server on the organization page", () => {
     expect(fixture.error).toHaveBeenCalledExactlyOnceWith("This MCP server changed. Reload it and try again.");
     expect(fixture.success).not.toHaveBeenCalled();
     expect(dialog()).toBeNull();
-    expect(document.activeElement).toBe(menuButton());
+    await focusReturns();
   });
 
   it("drops the question when the page is hidden", async () => {
