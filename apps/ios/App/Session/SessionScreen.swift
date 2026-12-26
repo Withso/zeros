@@ -40,6 +40,7 @@ struct SessionScreen: View {
                 guard scenePhase != .background, let agent = model.listensTo else { return }
                 await store.asks.run(store.key, agentId: agent)
             }
+            .sessionFollowsTasks(model)
             .task(id: store.key) {
                 let workspaces = model.workspaces, workspace = model.workspace
                 async let options: Void = workspaces.loadAgentOptions(workspace)

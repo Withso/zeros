@@ -33,6 +33,8 @@ struct SessionHelperPage: View {
             next = SessionDestination(id: SessionModel.page(ofHelper: other)) { AnyView(SessionHelperPage(id: other, model: model)) }
         })
         .navigationDestination(item: $next) { $0.content() }
+        // The chat under this page has disappeared, and its own listening with it.
+        .sessionFollowsTasks(model)
     }
 
     @ViewBuilder private func items(_ helper: SessionHelper) -> some View {
