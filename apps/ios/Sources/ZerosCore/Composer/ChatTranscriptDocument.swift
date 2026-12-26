@@ -1,7 +1,8 @@
 import Foundation
 
 /// "Another chat" as something you bring: one text file with every message you wrote and the answer each turn ended
-/// with, without the work in between. It is the Mac's concise transcript (transcript-format.ts), word for word.
+/// with, without the work in between. It is the Mac's concise transcript (transcript-format.ts), word for word, but
+/// for the rules that only rows need which older desktop versions saved.
 public struct ChatTranscriptDocument: Sendable, Equatable {
     /// Markdown, in the way the Mac writes it.
     public let text: String
