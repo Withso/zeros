@@ -567,8 +567,15 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         let id = status.receipt.userMessageId
         guard let turn = unsettled.first(where: { $0.id == id }), case .known(let state) = status.state, state.isTerminal else { return }
         let was = Tracked(id, in: self)
-        let neverRan = status.startFailed ? Self.startFailed : state == .failed && !status.begun ? Self.notDelivered : nil
-        let stopped = state == .cancelled && neverRan == nil && (status.cancelCause == nil || status.cancelCause == .person)
+        // The server says "didn't start" for each turn of a workspace that failed, also for one the agent was at work on.
+        let neverRan: String? = if turn.began == true {
+            nil
+        } else if status.startFailed {
+            Self.startFailed
+        } else {
+            state == .failed && !status.begun ? Self.notDelivered : nil
+        }
+        let stopped = state == .cancelled && !status.startFailed && (status.cancelCause == nil || status.cancelCause == .person)
         forget(id)
         if let neverRan, let body = turn.body {
             // It never ran, and the chat may not even show it: it is a waiting message again, before the rest of the
@@ -601,7 +608,7 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         let kind: TurnEnd.Kind? = switch state {
         case .failed: .failed
         case .interrupted: .interrupted
-        case .cancelled: neverRan != nil ? .failed : status.cancelCause == .workspaceSilent ? .workspaceSilent : .workspaceAsleep
+        case .cancelled: status.startFailed ? .failed : status.cancelCause == .workspaceSilent ? .workspaceSilent : .workspaceAsleep
         default: nil
         }
         // A message sent since is the way on: nothing is said about the turn before it.
