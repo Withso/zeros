@@ -4,6 +4,11 @@ import { eagerUntrackedPaths } from "./large-change-set";
 import type { FileChangeStatus } from "@/renderer/platform/git";
 import type { ChangedFile } from "./changes-parse";
 
+/** SVG comes back as an image by default. Count the same source the card displays. */
+export function untrackedFileReadQuery(cwd: string, path: string) {
+  return { cwd, path, source: /\.svg$/i.test(path) };
+}
+
 function countLines(content: string): number {
   if (content.length === 0) return 0;
   const body = content.endsWith("\n") ? content.slice(0, -1) : content;
@@ -41,7 +46,7 @@ export async function buildUntrackedFiles(
         // If a filesystem event lands during this read, the generation-guarded
         // cache keeps its result from replacing the current file snapshot.
         const result = await loadWorkspaceFileRead(
-          { cwd: folder, path, contentRevision: 0 },
+          untrackedFileReadQuery(folder, path),
           { force: true },
         ).catch(() => null);
         // A path removed between status and this read is not a clickable row;
