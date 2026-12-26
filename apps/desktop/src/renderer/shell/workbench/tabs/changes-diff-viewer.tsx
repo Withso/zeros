@@ -67,12 +67,14 @@ import { inWorkspaceFolder } from "@/renderer/state/workspace-repositories";
 import { useOpenFileInWorkbench, useOpenLinkedFileInWorkbench } from "../use-open-file";
 import { MarkdownPreview } from "./markdown-preview";
 import { ChangesImageCompare } from "./changes-image-compare";
-import { newSideIsWorktree, type ChangesImages } from "./changes-image-diff";
+import { newSideIsWorktree, svgPicture, type ChangesImages } from "./changes-image-diff";
 import {
-  canPreviewChangedMarkdown,
-  changedMarkdownPreviewShown,
-  setChangedMarkdownPreview,
-} from "./changes-markdown-preview";
+  canPreviewChange,
+  changePreviewShown,
+  isNewChange,
+  isSvgChange,
+  setChangePreview,
+} from "./changes-preview";
 import type { ChangedFile } from "./changes-parse";
 import { CHANGE_EDIT_INTENT, canEditChangedFile } from "./changes-open-intent";
 import { shouldSkipInitialLocalConflictNavigation } from "./changes-selection";
@@ -196,15 +198,15 @@ interface Props {
 }
 
 /** Review threads, plus a conflicted card's accept rows and notice, or a
- *  Markdown card's rendered page. */
+ *  card's rendered page or pictures. */
 type ChangesAnnotationPayload = ReviewAnnotationPayload & {
   conflict?: ConflictAnnotation;
   markdown?: { path: string; text: string };
   images?: { path: string; images: ChangesImages };
 };
 
-/** A Markdown card in Preview is an empty file whose one file-level
- *  annotation is the rendered page: Pierre measures it like a review thread,
+/** A Markdown or SVG card in Preview is an empty file whose one file-level
+ *  annotation is the rendered page or picture: Pierre measures it like a review thread,
  *  so the stream's geometry stays its own. One item per page text. */
 const markdownPreviewItems = new Map<
   string,
@@ -229,7 +231,14 @@ function markdownPreviewItem(
     entry = {
       text,
       file: placeholderFileContents(path, "", `markdown-preview:${hashString(text)}`),
-      annotations: [{ lineNumber: 0, metadata: { id: "markdown-preview", threads: [], markdown: { path, text } } }],
+      annotations: [{
+        lineNumber: 0,
+        metadata: {
+          id: "markdown-preview",
+          threads: [],
+          ...(isSvgChange(path) ? { images: { path, images: { after: svgPicture(text) } } } : { markdown: { path, text } }),
+        },
+      }],
       versions: [diffViewVersion(version, "open"), diffViewVersion(version, "collapsed")],
     };
     markdownPreviewItems.delete(key);
@@ -526,13 +535,13 @@ export function ChangesDiffViewer({
   );
   const [previewChoice, setPreviewChoice] = useState(0);
   const previewShown = useCallback(
-    (file: ChangedFile) => changedMarkdownPreviewShown(ownerKey, file),
+    (file: ChangedFile) => changePreviewShown(ownerKey, file),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the session choice store is external; its version re-derives this
     [ownerKey, previewChoice],
   );
   const togglePreview = useCallback(
     (file: ChangedFile) => {
-      setChangedMarkdownPreview(ownerKey, file.path, !changedMarkdownPreviewShown(ownerKey, file));
+      setChangePreview(ownerKey, file.path, !changePreviewShown(ownerKey, file));
       setPreviewChoice((version) => version + 1);
     },
     [ownerKey],
@@ -1416,6 +1425,7 @@ export function ChangesDiffViewer({
           <ChangesImageCompare
             path={images.path}
             images={images.images}
+            added={!!file && isNewChange(file)}
             onOpen={current ? () => openFile.current(images.path) : undefined}
           />
         );
@@ -1678,7 +1688,7 @@ export function ChangesDiffViewer({
           onWarmEdit={warmFile}
           preview={
             // A file whose new version can't be read keeps only its diff.
-            canPreviewChangedMarkdown(file) && previewText(file) !== null
+            canPreviewChange(file) && previewText(file) !== null
               ? {
                   shown: previewShown(file),
                   needsText: previewShown(file) && previewText(file) === undefined,
@@ -1924,7 +1934,7 @@ function ChangesDiffHeader({
     shown: number;
     onStep: (direction: 1 | -1) => void;
   } | null;
-  /** A Markdown card's Preview/Diff switch. `needsText` asks the card to
+  /** A Markdown or SVG card's Preview/Diff switch. `needsText` asks the card to
    *  read its new version, which arrives through `onText`. */
   preview?: {
     shown: boolean;

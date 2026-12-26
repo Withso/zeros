@@ -1,5 +1,6 @@
-// Browser fixture: the real Changes stream with a new Markdown file (opens in
-// Preview), a modified one (opens on its diff) and a source file.
+// Browser fixture: the real Changes stream with a new Markdown file and a new
+// SVG (open in Preview), a modified one of each (open on their diff) and a
+// source file.
 import "../../../../../styles/zeros-tokens.css";
 import "../../../../../styles/semantic-tokens.css";
 import "../../../../../styles/globals.css";
@@ -22,14 +23,18 @@ const rootPath = params.has("cloud")
   ? "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222"
   : "/local/md";
 const workspace = { id: rootPath, path: rootPath, repoRoot: rootPath, repoSlug: "md", baseBranch: "main" } as Workspace;
+const badge = (fill: string) => `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80">\n  <rect width="120" height="80" rx="16" fill="${fill}"/>\n</svg>\n`;
 class FixtureBridge extends WorkspaceRuntimeClient {
   constructor() { super({ open: async () => { throw new Error("wake"); }, workspaces: () => [{ ...workspace }] }); }
   override get status() { return "connected" as const; }
   override statusForWorkspace() { return "connected" as const; }
   override onWorkspaceStatusChange(_f: string, cb: () => void) { cb(); return () => {}; }
   override async request<T extends BridgeMessage = BridgeMessage>(message: Partial<BridgeMessage> & { type: string }): Promise<T> {
-    const request = message as { op?: string };
-    const result = request.op === "codeReview.list" ? { workspaceId: rootPath, threads: [], partial: false } : {};
+    const request = message as { op?: string; params?: { path?: string } };
+    const svg = request.params?.path === "assets/broken.svg" ? "<svg" : badge("seagreen");
+    const result = request.op === "codeReview.list" ? { workspaceId: rootPath, threads: [], partial: false }
+      // The engine reads an SVG as an image.
+      : request.op === "file.read" ? { kind: "image", path: request.params?.path, bytes: svg.length, dataUrl: `data:image/svg+xml;base64,${btoa(svg)}` } : {};
     return { type: "WORKSPACE_RESPONSE", result } as unknown as T;
   }
 }
@@ -47,9 +52,13 @@ const files: ChangedFile[] = [
   { path: "apps/web/src/lib/currency.ts", status: "modified", additions: 1, deletions: 1, binary: false, patch: git("apps/web/src/lib/currency.ts", before, after) },
   { path: "docs/guides/payments.md", status: "added", additions: 16, deletions: 0, binary: false, isNewFile: true, patch: git("docs/guides/payments.md", "", doc) },
   { path: "README.md", status: "modified", additions: 1, deletions: 1, binary: false, patch: git("README.md", oldReadme, newReadme) },
+  { path: "assets/badge.svg", status: "untracked", additions: 3, deletions: 0, binary: false, isNewFile: true, hash: "badge", patch: "" },
+  { path: "assets/broken.svg", status: "untracked", additions: 1, deletions: 0, binary: false, isNewFile: true, hash: "broken", patch: "" },
+  { path: "assets/mark.svg", status: "modified", additions: 1, deletions: 1, binary: false, patch: git("assets/mark.svg", badge("tomato"), badge("royalblue")) },
 ];
 const queryForFile = (file: ChangedFile): WorkspaceFileDiffQuery => ({ workspaceId: rootPath, path: file.path, diffScope: "uncommitted" });
 primeWorkspaceFileDiff({ ...queryForFile(files[2]), fullContext: true }, git("README.md", oldReadme, newReadme, 1000));
+primeWorkspaceFileDiff({ ...queryForFile(files[5]), fullContext: true }, git("assets/mark.svg", badge("tomato"), badge("royalblue"), 1000));
 createRoot(document.getElementById("root")!).render(
   <TooltipProvider>
     <DiffWorkerPoolProvider>

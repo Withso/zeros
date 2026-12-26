@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Button } from "@/renderer/shared/ui/primitives";
 import { cn } from "@/renderer/shared/ui/cn";
 import type { ChangesImageSide, ChangesImages } from "./changes-image-diff";
@@ -13,16 +14,19 @@ function size(bytes: number): string {
 export function ChangesImageCompare({
   path,
   images,
+  added = true,
   onOpen,
 }: {
   path: string;
   images: ChangesImages;
+  /** False when a new picture alone is one version of a changed file. */
+  added?: boolean;
   onOpen?: () => void;
 }) {
   const both = !!images.before && !!images.after;
   const sides: Array<{ label: string; side: ChangesImageSide; open?: () => void }> = [];
   if (images.before) sides.push({ label: both ? "Before" : "Deleted", side: images.before });
-  if (images.after) sides.push({ label: both ? "After" : "Added", side: images.after, open: onOpen });
+  if (images.after) sides.push({ label: both || !added ? "After" : "Added", side: images.after, open: onOpen });
   const name = path.split("/").pop() ?? path;
   return (
     <div data-testid="changes-image-diff" className={cn("bg-bg1 grid gap-3 p-3 font-sans", both && "grid-cols-2")}>
@@ -39,12 +43,7 @@ export function ChangesImageCompare({
           </figcaption>
           <div className="bg-bg2 flex min-h-24 flex-1 items-center justify-center rounded-md p-3">
             {"src" in side ? (
-              <img
-                src={side.src}
-                alt={`${label}: ${name}`}
-                draggable={false}
-                className="max-h-80 max-w-full object-contain"
-              />
+              <Picture key={side.src} src={side.src} alt={`${label}: ${name}`} />
             ) : (
               <p className="text-fg3 text-xs">{side.unavailable}</p>
             )}
@@ -52,5 +51,19 @@ export function ChangesImageCompare({
         </figure>
       ))}
     </div>
+  );
+}
+
+function Picture({ src, alt }: { src: string; alt: string }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) return <p className="text-fg3 text-xs">This image couldn't be shown.</p>;
+  return (
+    <img
+      src={src}
+      alt={alt}
+      draggable={false}
+      onError={() => setFailed(true)}
+      className="max-h-80 max-w-full object-contain"
+    />
   );
 }

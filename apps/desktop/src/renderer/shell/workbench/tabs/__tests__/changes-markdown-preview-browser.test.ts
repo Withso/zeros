@@ -84,3 +84,31 @@ it.each(["local", "cloud"])("renders new Markdown in Changes and switches a card
   expect(errors).toEqual([]);
   await page.close();
 }, 90_000);
+
+it.each(["local", "cloud"])("shows a new SVG as its picture and a modified one as its diff, each with the other a click away (%s)", async placement => {
+  const page = await browser.newPage({ viewport: { width: 1100, height: 2200 } });
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.stack ?? error.message));
+  page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+  await page.route("https://**", route => route.abort());
+  await page.goto(`${origin}/apps/desktop/src/renderer/harnesses/harness-changes-markdown-preview.html${placement === "cloud" ? "?cloud" : ""}`);
+  const cardsShown = page.locator("[data-testid='changes-image-diff']");
+  await expect.poll(() => cardsShown.count(), { timeout: 30_000 }).toBe(2);
+  const picture = (label: string) => page.getByRole("img", { name: label, exact: true })
+    .evaluate((image: HTMLImageElement) => image.decode().then(() => [image.naturalWidth, image.naturalHeight]));
+  expect(await picture("Added: badge.svg")).toEqual([120, 80]);
+  // A picture that can't be drawn says so; its source is in the diff.
+  await expect.poll(() => cardsShown.nth(1).textContent(), { timeout: 10_000 }).toContain("This image couldn't be shown.");
+  expect(await page.getByText("Binary file changed").count()).toBe(0);
+
+  await page.getByRole("button", { name: "Show diff of assets/badge.svg" }).click();
+  await expect.poll(() => page.getByText("seagreen").count(), { timeout: 10_000 }).toBeGreaterThan(0);
+  await page.getByRole("button", { name: "Show preview of assets/badge.svg" }).click();
+  expect(await picture("Added: badge.svg")).toEqual([120, 80]);
+
+  await page.getByRole("button", { name: "Show preview of assets/mark.svg" }).click();
+  await expect.poll(() => cardsShown.count(), { timeout: 10_000 }).toBe(3);
+  expect(await picture("After: mark.svg")).toEqual([120, 80]);
+  expect(errors).toEqual([]);
+  await page.close();
+}, 90_000);
