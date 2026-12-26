@@ -109,8 +109,10 @@ import {
   peekWorkspacesFor,
   useLiveWorkspaces,
   useSyncProjectsToEngine,
+  useFolderProject,
   useWorkspacesFor,
 } from "../state/use-projects";
+import { getCloudWorkspaceRows } from "../state/cloud-workspace-catalog";
 import { workspaceIsReadOnly } from "../state/workspace-history";
 import {
   findProjectForFolder,
@@ -381,10 +383,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
   usePrefetchSettings(projectRepoRoots);
   useNativeRuntimeNotice();
 
-  const activeProject = useMemo(
-    () => findProjectForFolder(activeFolder, projects),
-    [activeFolder, projects],
-  );
+  const activeProject = useFolderProject(activeFolder, projects);
 
   // Older builds persisted Active and repository-only presentations. Paint the
   // folded value immediately and persist it once, so the stored filter always
@@ -762,6 +761,9 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
     // yet must not be bounced to main — its placeholder create is still in
     // flight, so the announced path is legitimate even though it isn't listed.
     if (allPendingCreates.some((c) => c.path === activeFolder)) return;
+    // A Cloud workspace the catalog still has isn't deleted. It can have moved to another project, whose list
+    // doesn't hold it yet.
+    if (findWorkspaceForFolder(activeFolder, filterRowsForOrganization(getCloudWorkspaceRows(), activeOrganization))) return;
     const destination = resolveRepoWorkspaceDestination({
       project: activeProject,
       rememberedFolder: activeFolder,
@@ -777,6 +779,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
   }, [
     activeFolder,
     activeFolderProvisioning,
+    activeOrganization,
     activeResolution.loading,
     activeResolution.workspace,
     activePage,
