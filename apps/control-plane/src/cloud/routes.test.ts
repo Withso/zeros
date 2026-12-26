@@ -926,6 +926,17 @@ describe("cloud v2 Keep (retention S3)", () => {
     expect(store.personActivity).toHaveBeenCalledTimes(3);
   });
 
+  it("tells the pull request service whether this app can tell a partial check list from a whole one", async () => {
+    const { app, github } = setup();
+    const body = { op: "gh.prChecks", params: { prNumber: 7 } };
+    const send = (headers?: Record<string, string>) =>
+      app.request(`/v1/cloud-v2/workspaces/${id}/github`, { method: "POST", body: JSON.stringify(body), ...(headers ? { headers } : {}) });
+    await send({ "X-Zeros-Client-Features": "client-token-rollover-v1, partial-checks-v1" });
+    expect(github.service.execute).toHaveBeenLastCalledWith(id, member, body, { partialChecks: true });
+    await send();
+    expect(github.service.execute).toHaveBeenLastCalledWith(id, member, body, { partialChecks: false });
+  });
+
   it("counts a person's own write as activity, after its access check", async () => {
     const { app, store } = setup();
     await app.request(`/v1/cloud-v2/workspaces/${id}/lost-work/dismiss`, { method: "POST" });
