@@ -74,14 +74,14 @@ public data class Workspace(
     val canExecute: Boolean?,
     val canManage: Boolean?,
     val capabilities: WorkspaceCapabilities,
+    /** What a restart couldn't bring back. Null for everyone but the creator. */
+    val lostWork: LostWork? = null,
     /** Who made it. Its creator can have become someone else since. */
     val createdByUserId: String? = null,
     /** 1 where sessions can be named, closed and reopened. */
     val chatEdits: Int? = null,
     /** It failed, and starting it can still bring it back. */
     val recoverable: Boolean? = null,
-    /** What a restart couldn't bring back. Null for everyone but the creator. */
-    val lostWork: LostWork? = null,
 ) {
     /** Null for a placement this version doesn't know: such a workspace is listed, but never opened or sent to. */
     public val address: WorkspaceAddress?
