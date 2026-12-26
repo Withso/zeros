@@ -58,7 +58,7 @@ function page(nodes = [thread()], after: string | null = null, head = sha) {
     },
   };
 }
-function setup() {
+function setup(refusedToToken: (error: unknown) => boolean = () => false) {
   const graphql = vi.fn().mockResolvedValue(page());
   const listForRef = vi
     .fn()
@@ -112,6 +112,7 @@ function setup() {
   const service = createGithubInlineReviewService({
     repository,
     withAuth: async (read) => read(client),
+    refusedToToken,
   });
   return {
     service,
@@ -167,6 +168,17 @@ describe("GitHub inline review aggregate", () => {
     expect(result.threads).toHaveLength(1);
     expect(result.annotations).toMatchObject([{ id: "2:0", message: "Keep this finding" }]);
     expect(result.annotationError).toContain("could not be loaded");
+  });
+
+  it.each([
+    [true, "This GitHub token can't read check annotations. Open GitHub to see them."],
+    [false, "Some check annotations could not be loaded. Refresh to try again."],
+  ])("offers a retry only when one can help (refused to the token: %s)", async (refused, message) => {
+    const { service, listForRef } = setup(() => refused);
+    listForRef.mockRejectedValue(new Error("Forbidden"));
+    const result = await service.get(target);
+    expect(result.threads).toHaveLength(1);
+    expect(result.annotationError).toBe(message);
   });
 
   it.each([true, false])("retains local GitHub viewer resolve permissions (%s)", async canResolve => {

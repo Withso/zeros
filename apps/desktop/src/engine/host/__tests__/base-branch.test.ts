@@ -6,6 +6,19 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { setHostGitEnvironment } from "../../git/host-git-environment";
 import { gitServer } from "./git-http-fixture";
 
+// Only the desktop bus is simulated. Keep Git and execFile's promisified form intact.
+const bus = vi.hoisted(() => vi.fn<(args: string[], env: NodeJS.ProcessEnv) => string>());
+vi.mock("node:child_process", async load => {
+  const real = await load<typeof import("node:child_process")>();
+  return { ...real, execFile: new Proxy(real.execFile, {
+    apply(target, self, params) {
+      const [file, args, options, done] = params;
+      if (file !== "/usr/bin/busctl") return Reflect.apply(target, self, params);
+      try { done(null, bus(args, options.env)); } catch (error) { done(error, ""); }
+    },
+  }) };
+});
+
 const served = vi.hoisted(() => ({ port: 0 }));
 vi.mock("../publish-branch", async load => {
   const real = await load<typeof import("../publish-branch")>();
@@ -169,4 +182,60 @@ it.skipIf(process.platform === "win32")("goes through the person's own SSH, whic
   expect(said).toContain("git-upload-pack 'team/web.git'");
   writeFileSync(join(f.at, "new"), "");
   await expect(f.fetch()).rejects.toMatchObject({ reason: "git-stopped", step: "connect", detail: "unknown host" });
+}, 30_000);
+
+it.runIf(process.platform === "linux").each([
+  ["locked", [true]],
+  ["one locked", [false, true]],
+  ["unlocked", [false, false]],
+  ["no owner", []],
+  ["missing busctl", []],
+  ["timeout", []],
+  ["empty collection list", []],
+  ["malformed", [false]],
+] as const)("uses only available noninteractive Git helpers (%s)", async (state, locks) => {
+  const f = await signedIn(), address = "unix:path=/fixture/session";
+  vi.stubEnv("DBUS_SESSION_BUS_ADDRESS", address);
+  vi.stubEnv("XDG_RUNTIME_DIR", "/fixture/runtime");
+  vi.stubEnv("SSH_AUTH_SOCK", "/fixture/ssh");
+  const paths = locks.map((_, i) => "/org/freedesktop/secrets/collection/test" + i);
+  bus.mockReset().mockImplementation(args => {
+    if (state === "missing busctl") throw Object.assign(new Error(), { code: "ENOENT" });
+    if (state === "timeout") throw Object.assign(new Error(), { code: "ETIMEDOUT" });
+    if (state === "no owner") throw new Error("NameHasNoOwner");
+    if (args.includes("GetNameOwner")) return '{"type":"s","data":[":1.2"]}';
+    if (args.at(-1) === "Collections") return JSON.stringify({ type: "ao", data: paths });
+    if (state === "malformed") return '{"type":"b","data":"false"}';
+    return JSON.stringify({ type: "b", data: locks[paths.indexOf(args.at(-3)!)] });
+  });
+  onTestFinished(() => { bus.mockReset(); });
+  const answer = 'printf "username=ada\\npassword=their secret\\n"';
+  const keyring = f.program("keyring", `[ "$1" = get ] || exit 0
+printf '%s\\n' "$DBUS_SESSION_BUS_ADDRESS" "$XDG_RUNTIME_DIR" "$SSH_AUTH_SOCK" > "$0.env"
+[ "$DBUS_SESSION_BUS_ADDRESS" = '${address}' ] && ${answer}`);
+  f.settings(`[credential]\n\thelper = "!'${keyring}'"\n`);
+  if (state === "unlocked") {
+    await f.fetch();
+    expect(f.known("main")).toBe(f.today.main);
+  } else {
+    // A helper waiting on the usual ten-second connection timeout would time out instead.
+    await expect(f.fetch(undefined, Date.now() + 5_000)).rejects.toMatchObject({ reason: "github-denied", step: "connect" });
+  }
+  expect(readFileSync(keyring + ".env", "utf8").trim().split("\n")).toEqual([
+    state === "unlocked" ? address : "unix:path=/nonexistent/zeros", "/fixture/runtime", "/fixture/ssh",
+  ]);
+  expect(bus.mock.calls[0]?.[0]).toContain("GetNameOwner");
+  for (const [args, env] of bus.mock.calls) {
+    expect(args).toEqual(expect.arrayContaining(["--user", "--auto-start=no"]));
+    expect(env).toEqual({ DBUS_SESSION_BUS_ADDRESS: address, XDG_RUNTIME_DIR: "/fixture/runtime" });
+  }
+  if (state === "unlocked" || state === "one locked") {
+    expect(bus.mock.calls.slice(2).map(([args]) => args.slice(-4))).toEqual(
+      paths.map(path => [":1.2", path, "org.freedesktop.Secret.Collection", "Locked"]),
+    );
+  }
+  const plain = f.program("plain", `[ "$1" = get ] && ${answer}`);
+  f.settings(`[credential]\n\thelper = "!'${plain}'"\n`);
+  await f.fetch("next");
+  expect(f.known("next")).toBe(f.today.next);
 }, 30_000);

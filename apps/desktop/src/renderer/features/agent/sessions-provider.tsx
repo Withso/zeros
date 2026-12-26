@@ -3994,7 +3994,7 @@ export function AgentSessionsProvider({
             if (windowed.length) getStore().patchSession(chatId, { messages: mergeWindowedTail(fresh.messages, windowed) });
           }
           if (!cloudSend && resp.stopReason !== "cancelled" && current.agentId === "claude" &&
-              getAgentsSnapshot()?.some(agent => agent.id === "claude" && agent.bedrockRegion && agent.authenticated === false)) {
+              getAgentsSnapshot()?.some(agent => agent.id === "claude" && (agent.bedrockRegion || agent.vertexRegion) && agent.authenticated === false)) {
             void refreshAgents(listAgents).catch(() => {});
           }
 

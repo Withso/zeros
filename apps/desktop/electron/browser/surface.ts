@@ -441,15 +441,15 @@ export function browserInputStopsAgent(input: {
   );
 }
 
-/** ⌘B with the focus in a page. The page has it first, as in any browser, and the menu gets what the page leaves.
- * While an agent works on the page, its keys are locked: then the sidebar has it at once. */
-export function browserSidebarKeyDisposition(input: {
+/** ⌘B, ⌥⌘B or ⌘. with the focus in a page. The page has it first, as in any browser, and the menu gets what the page
+ * leaves. While an agent works on the page, its keys are locked: then Zeros' sides have it at once. */
+export function browserSideKeyDisposition(input: {
   actor: "agent" | "user";
   agentDispatched: boolean;
-  sidebarKey: "press" | "held" | null;
+  held: boolean;
 }): "pass" | "ignore" | "toggle" {
-  if (!input.sidebarKey || input.agentDispatched) return "pass";
-  if (input.sidebarKey === "held") return "ignore";
+  if (input.agentDispatched) return "pass";
+  if (input.held) return "ignore";
   return input.actor === "agent" ? "toggle" : "pass";
 }
 

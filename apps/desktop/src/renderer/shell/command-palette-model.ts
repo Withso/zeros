@@ -539,6 +539,15 @@ const ACTIONS = [
     shortcut: "⌥⌘B",
     when: "workspace",
   },
+  {
+    id: "toggle-both-sides",
+    label: "Toggle sidebar and right panel",
+    group: "View",
+    icon: "workbench",
+    shortcut: "⌘.",
+    when: "workspace",
+    keywords: ["both", "sides", "hide", "focus", "zen", "full width"],
+  },
 ] as const satisfies readonly {
   id: string;
   label: string;
