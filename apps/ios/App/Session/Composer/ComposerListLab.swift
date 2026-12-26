@@ -103,8 +103,8 @@ private actor LabDesk {
     }
 
     private static let tree = #"""
-    {"files":["apps/desktop/src/renderer/shared/puzzle/",
-    "apps/desktop/src/renderer/shared/ui/puzzle-motion.ts","apps/ios/Tests/puzzle-vectors.json",
+    {"files":["Mac/desktop/src/renderer/shared/puzzle/",
+    "Mac/desktop/src/renderer/shared/ui/puzzle-motion.ts","apps/ios/Tests/puzzle-vectors.json",
     "apps/ios/App/Design/PuzzleGlyph.swift","apps/ios/App/Design/ActivityLead.swift","README.md"]}
     """#
     private static let skills = #"""

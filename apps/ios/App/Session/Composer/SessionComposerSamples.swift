@@ -11,7 +11,7 @@ extension SessionSample {
         guard let number = composerNumber(name) else { return nil }
         var sample = SessionSample(messages: finished)
         sample.answers = [
-            "file.tree": ["files": ["apps/desktop/src/renderer/shared/puzzle/", "apps/desktop/src/renderer/shared/ui/puzzle-motion.ts",
+            "file.tree": ["files": ["Mac/desktop/src/renderer/shared/puzzle/", "Mac/desktop/src/renderer/shared/ui/puzzle-motion.ts",
                                     "apps/ios/Tests/puzzle-vectors.json", "apps/ios/App/Design/PuzzleGlyph.swift",
                                     "apps/ios/App/Design/ActivityLead.swift", "README.md"]],
             "skills.list": ["skills": [
@@ -54,6 +54,8 @@ extension SessionSample {
          "historyCache": ["revision": 1, "messageCount": .integer(Int64(finished.count))]]
     }
 
+    @MainActor private static var filled: Set<ChatCacheKey> = []
+
     /// Puts into the field what the drawing holds.
     @MainActor static func fill(_ model: SessionModel) async {
         let arguments = ProcessInfo.processInfo.arguments
@@ -61,7 +63,8 @@ extension SessionSample {
         // What an earlier test copied would offer itself above the field.
         await ComposerPasteOffer.forget()
         ComposerPasteOffer.shared.look()
-        guard let number = composerNumber(arguments[flag + 1]) else { return }
+        // The field comes a second time once the chat is read, and Send tapped twice stops the message.
+        guard let number = composerNumber(arguments[flag + 1]), filled.insert(model.key).inserted else { return }
         let composer = model.composer
         switch number {
         case 2, 6: model.fieldFocused = true

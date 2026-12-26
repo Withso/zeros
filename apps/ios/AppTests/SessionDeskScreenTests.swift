@@ -138,6 +138,14 @@ import ZerosCore
         await screen.close()
     }
 
+    @Test func aFieldAsHighAsTheChatStaysBetweenTheTitleAndTheKeyboard() {
+        let field = SessionField()
+        for (bottom, safeBottom) in [(CGFloat(840), CGFloat(34)), (538, 336)] {
+            field.room = .init(top: 116, bottom: bottom, safeBottom: safeBottom)
+            #expect(field.room.top + SessionField.edge + field.tall + field.gap(safeBottom) == bottom)
+        }
+    }
+
     // MARK: What the buttons do
 
     @Test(.timeLimit(.minutes(1))) func aPlanGoesToANewChatAndTheScreenFollows() async throws {

@@ -129,6 +129,17 @@ final class SessionComposerTests: SessionCase {
         // Right under the title: 4 to the field, and 14 to its words.
         XCTAssertEqual(text(app).frame.minY, app.navigationBars.firstMatch.frame.maxY + 18, accuracy: 3)
         XCTAssertEqual(composer(app).frame.maxY, small.maxY, accuracy: 1)
+        // It stays there while you write, also with the list of "@" above it.
+        let full = composer(app).frame
+        app.typeText(" and ")
+        XCTAssertEqual(composer(app).frame, full)
+        app.typeText("@act")
+        XCTAssertTrue(app.descendants(matching: .any)["composer-list"].firstMatch.waitForExistence(timeout: 10))
+        waitFor("the list and the field share the room") { composer(app).frame.minY > full.minY + 40 }
+        shoot(app, "composer-05-whole-height-with-a-list", settled: composer(app))
+        XCTAssertEqual(composer(app).frame.maxY, full.maxY, accuracy: 1)
+        for _ in 0..<9 { app.typeText(XCUIKeyboardKey.delete.rawValue) }
+        waitFor("the field has the whole room again") { abs(composer(app).frame.minY - full.minY) < 1 }
         size.tap()
         waitFor("and six lines again") { abs(composer(app).frame.height - small.height) < 1 }
     }

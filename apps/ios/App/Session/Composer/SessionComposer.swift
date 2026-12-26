@@ -22,6 +22,8 @@ struct SessionComposer: View {
             main
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { field.frame = $0 }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if !field.isFull { field.small = $0 } }
+        .modifier(Growing(full: field.isFull ? 1 : 0, small: field.small, tall: field.tall))
         .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: model.fieldIsOpen)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.35), value: composer.items.isEmpty)
         .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: field.isFull)
@@ -53,6 +55,22 @@ struct SessionComposer: View {
         .sheet(isPresented: $showsFiles) { ComposerFiles { composer.add($0) }.ignoresSafeArea() }
         .sheet(isPresented: $showsChats) { SessionChatsToAdd(model: model) }
         .composerViewer($field.viewing, items: composer.items, url: composer.url) { composer.drew($0, $1) }
+    }
+
+    /// SwiftUI moves where a view is but jumps to its new height, so the buttons would leave the screen and come back.
+    private struct Growing: ViewModifier, Animatable {
+        var full: CGFloat
+        let small: CGFloat
+        let tall: CGFloat
+
+        var animatableData: CGFloat {
+            get { full }
+            set { full = newValue }
+        }
+
+        func body(content: Content) -> some View {
+            content.frame(height: full > 0 ? small + (tall - small) * min(full, 1) : nil, alignment: .bottom)
+        }
     }
 
     // MARK: Above the field
@@ -151,7 +169,6 @@ struct SessionComposer: View {
                 .padding(.top, composer.items.isEmpty ? 14 : 0)
             buttons.padding(.top, SessionField.barGap).padding([.horizontal, .bottom], SessionField.barEdge)
         }
-        .frame(height: field.isFull ? max(200, field.frame.maxY - field.top - 4) : nil)
         .overlay(alignment: .topTrailing) {
             if showsArrow {
                 ComposerRoundButton(image: field.isFull ? "lucide-minimize-2" : "lucide-maximize-2",
