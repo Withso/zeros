@@ -112,3 +112,50 @@ it.each(["local", "cloud"])("shows a new SVG as its picture and a modified one a
   expect(errors).toEqual([]);
   await page.close();
 }, 90_000);
+
+it.each(["local", "cloud"])("keeps a shown picture, and the cards below it, while a refresh reads the file again (%s)", async placement => {
+  const page = await browser.newPage({ viewport: { width: 1100, height: 2200 } });
+  await page.route("https://**", route => route.abort());
+  await page.goto(`${origin}/apps/desktop/src/renderer/harnesses/harness-changes-markdown-preview.html${placement === "cloud" ? "?cloud" : ""}`);
+  const source = () => page.locator("[data-testid='changes-image-diff'] img").first()
+    .evaluate((image: HTMLImageElement) => atob(image.src.split(",")[1]));
+  const fixture = (call: string) => page.evaluate(`window.changesFixture.${call}`);
+  const settled = async () => {
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    return (await cards(page)).headers;
+  };
+  await expect.poll(() => page.getByText("This image couldn't be shown.").count(), { timeout: 30_000 }).toBe(1);
+  const before = await settled();
+
+  // Unchanged: nothing moves while the read is open, or after it.
+  await fixture("refresh()");
+  await expect.poll(() => fixture("waiting()"), { timeout: 10_000 }).toBeGreaterThan(0);
+  expect(await settled()).toEqual(before);
+  expect(await source()).toContain("seagreen");
+  await fixture("release()");
+  await expect.poll(() => fixture("waiting()")).toBe(0);
+  expect(await settled()).toEqual(before);
+
+  // A read that fails says nothing about the file, so its picture stays.
+  await fixture("refresh({ failing: true })");
+  await expect.poll(() => fixture("waiting()"), { timeout: 10_000 }).toBeGreaterThan(0);
+  await fixture("release()");
+  await expect.poll(() => page.getByRole("button", { name: "Retry assets/badge.svg" }).count(), { timeout: 10_000 }).toBe(1);
+  expect(await source()).toContain("seagreen");
+  expect((await settled()).map(header => header.top)).toEqual(before.map(header => header.top));
+
+  // A changed file shows its last picture until the new one is there.
+  await fixture("refresh({ fill: 'orchid' })");
+  await expect.poll(() => fixture("waiting()"), { timeout: 10_000 }).toBeGreaterThan(0);
+  expect(await settled()).toEqual(before);
+  await fixture("release()");
+  await expect.poll(source, { timeout: 10_000 }).toContain("orchid");
+  expect(await settled()).toEqual(before);
+
+  // One that changed and can't be read must not show the old picture as new.
+  await fixture("refresh({ fill: 'tomato', failing: true })");
+  await expect.poll(() => fixture("waiting()"), { timeout: 10_000 }).toBeGreaterThan(0);
+  await fixture("release()");
+  await expect.poll(() => page.getByRole("img", { name: "Added: badge.svg", exact: true }).count(), { timeout: 10_000 }).toBe(0);
+  await page.close();
+}, 90_000);

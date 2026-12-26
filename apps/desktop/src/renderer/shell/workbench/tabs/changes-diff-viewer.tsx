@@ -484,6 +484,10 @@ function initial(file: ChangedFile) {
   return data;
 }
 
+function previewVersion(file: ChangedFile): string {
+  return `${file.hash ?? hashString(file.patch)}:${file.status}`;
+}
+
 type InlineReviewOptions = ReturnType<typeof useInlineReview>["options"];
 
 /** Pierre rebuilds every rendered item when its options change. A retained
@@ -547,35 +551,37 @@ export function ChangesDiffViewer({
     [ownerKey],
   );
   const [previewTexts, setPreviewTexts] = useState(
-    () => new Map<string, { signature: string; text: string | null }>(),
+    () => new Map<string, { version: string; refreshKey: number; text: string | null }>(),
   );
   const publishPreviewText = useCallback(
-    (file: ChangedFile, signature: string, text: string | null) =>
+    (file: ChangedFile, read: { text: string | null } | "failed") =>
       setPreviewTexts((old) => {
-        if (old.get(file.path)?.signature === signature && old.get(file.path)?.text === text) return old;
+        const version = previewVersion(file);
+        const stored = old.get(file.path);
+        // Like its diff, an unchanged file stays when a new read of it fails.
+        const text = read !== "failed" ? read.text : stored?.version === version ? stored.text : null;
+        if (stored?.version === version && stored.refreshKey === refreshKey && stored.text === text) return old;
         const next = new Map(old);
         next.delete(file.path);
-        next.set(file.path, { signature, text });
+        next.set(file.path, { version, refreshKey, text });
         while (next.size > 64) next.delete(next.keys().next().value!);
         return next;
       }),
-    [],
-  );
-  const previewSignature = useCallback(
-    (file: ChangedFile) => `${file.hash ?? hashString(file.patch)}:${file.status}:${refreshKey}`,
     [refreshKey],
   );
   /** The new version's text: a new file's from its list patch, else what
    *  the card's full read returned. Undefined until it is known; null when
-   *  there is none to show. */
-  const previewText = useCallback(
-    (file: ChangedFile): string | null | undefined => {
+   *  there is none to show. A shown page or picture stays while its file is
+   *  read again, or every refresh would move the cards below it. */
+  const previewState = useCallback(
+    (file: ChangedFile): { text: string | null | undefined; current: boolean } => {
       const immediate = initial(file).copyText;
-      if (immediate !== undefined && file.patch) return immediate;
+      if (immediate !== undefined && file.patch) return { text: immediate, current: true };
       const stored = previewTexts.get(file.path);
-      return stored?.signature === previewSignature(file) ? stored.text : undefined;
+      const current = stored?.version === previewVersion(file) && stored.refreshKey === refreshKey;
+      return { text: current ? stored.text : stored?.text ?? undefined, current };
     },
-    [previewTexts, previewSignature],
+    [previewTexts, refreshKey],
   );
   const shown = files;
   const shownPaths = useMemo(() => shown.map((file) => file.path), [shown]);
@@ -1019,7 +1025,7 @@ export function ChangesDiffViewer({
   const items = useMemo<CodeViewItem<ChangesAnnotationPayload>[]>(
     () =>
       shown.map((file) => {
-        const pageText = previewShown(file) ? previewText(file) : null;
+        const pageText = previewShown(file) ? previewState(file).text : null;
         if (typeof pageText === "string")
           return retainReviewCodeViewItem(
             retainedReviewItems,
@@ -1137,7 +1143,7 @@ export function ChangesDiffViewer({
       data,
       collapsed,
       previewShown,
-      previewText,
+      previewState,
       queryForFile,
       refreshKey,
       annotationsForDiff,
@@ -1666,6 +1672,7 @@ export function ChangesDiffViewer({
       if (!file) return null;
       const entry = data.get(file.path);
       const conflicts = actionableConflicts(conflictItems.get(file.path)?.card.parsed);
+      const page = previewState(file);
       return (
         <ChangesDiffHeader
           file={file}
@@ -1688,12 +1695,12 @@ export function ChangesDiffViewer({
           onWarmEdit={warmFile}
           preview={
             // A file whose new version can't be read keeps only its diff.
-            canPreviewChange(file) && previewText(file) !== null
+            canPreviewChange(file) && page.text !== null
               ? {
                   shown: previewShown(file),
-                  needsText: previewShown(file) && previewText(file) === undefined,
+                  needsText: previewShown(file) && !page.current,
                   onToggle: () => togglePreview(file),
-                  onText: (text) => publishPreviewText(file, previewSignature(file), text),
+                  onRead: (read) => publishPreviewText(file, read),
                 }
               : undefined
           }
@@ -1731,10 +1738,9 @@ export function ChangesDiffViewer({
       editFile,
       warmFile,
       previewShown,
-      previewText,
+      previewState,
       togglePreview,
       publishPreviewText,
-      previewSignature,
       review.fileCommentsAvailable,
       commentOnFile,
     ],
@@ -1940,7 +1946,7 @@ function ChangesDiffHeader({
     shown: boolean;
     needsText: boolean;
     onToggle: () => void;
-    onText: (text: string | null) => void;
+    onRead: (read: { text: string | null } | "failed") => void;
   };
 }) {
   // A card without a list patch draws its own -U3 patch first; full context
@@ -2041,8 +2047,8 @@ function ChangesDiffHeader({
     if (!active || collapsed || !needsPreviewText) return;
     let cancelled = false;
     void loadCopyText().then(
-      (text) => { if (!cancelled) previewRef.current?.onText(text ?? null); },
-      () => { if (!cancelled) previewRef.current?.onText(null); },
+      (text) => { if (!cancelled) previewRef.current?.onRead({ text: text ?? null }); },
+      () => { if (!cancelled) previewRef.current?.onRead("failed"); },
     );
     return () => {
       cancelled = true;
