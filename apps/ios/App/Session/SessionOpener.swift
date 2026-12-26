@@ -63,7 +63,7 @@ struct SessionOpener: View {
             } else if next == .first, !workspaces.canStartSession(in: key) {
                 QuietScreen(line: "No chats yet")
             } else {
-                ZerosColor.canvas
+                SessionSkeleton()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
