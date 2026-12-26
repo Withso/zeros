@@ -26,7 +26,12 @@ beforeAll(() => {
   writeFileSync(join(home.dir, "zeros-engine"), ENGINE);
   chmodSync(join(home.dir, "zeros-engine"), 0o700);
 });
-afterAll(() => { vi.unstubAllEnvs(); Reflect.deleteProperty(process, "resourcesPath"); rmSync(home.dir, { recursive: true, force: true }); });
+afterAll(async () => {
+  vi.unstubAllEnvs();
+  Reflect.deleteProperty(process, "resourcesPath");
+  // The engine's log can still arrive. Node 22's own retries never look at the folder again, so each try here starts over.
+  await vi.waitFor(() => rmSync(home.dir, { recursive: true, force: true }), { timeout: 5_000 });
+});
 
 it.skipIf(process.platform === "win32")("starts no engine again by itself while the data can't be opened, and calls that no crash", { timeout: 30_000 }, async () => {
   const { currentDataProblem, ensureEngineRunning, shutdown, tryDataAgain } = await import("../sidecar");

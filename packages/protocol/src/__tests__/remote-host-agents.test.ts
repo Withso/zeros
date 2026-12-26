@@ -49,6 +49,12 @@ describe('agents on the computer itself', () => {
     expect(OperationCatalogSchema.safeParse({ operations: names.map(operation => ({ operation, revision: 1, state: 'available' })) }).success).toBe(true);
   });
 
+  it('takes a command that is one line, with nothing in it that nobody sees', () => {
+    const takes = (command: string) => HostAgentsListSchema.safeParse({ agents: [], checkedAt: 1, command }).success;
+    for (const command of ['zeros', '~/.local-zeros-alpha/install/zeros', "'/home/it is/zeros'", "& 'C:\\Users\\Łukasz O''Brien 測試\\zeros'"]) expect(takes(command), command).toBe(true);
+    for (const command of ['', 'zeros\n', 'a\rzeros', '\u202ezeros', 'z\u200beros', 'z'.repeat(4_097)]) expect(takes(command), JSON.stringify(command)).toBe(false);
+  });
+
   it('says that another device signs in, and carries nothing of it', () => {
     const row = { provider: 'codex', installed: null, runtime: null, signIn: 'signed-out', allowed: true, unavailable: ['signed-out'], offered: true, ways: ['link', 'terminal'] };
     const list = (signingIn?: object) => HostAgentsListSchema.safeParse({ agents: [{ ...row, ...(signingIn && { signingIn }) }], checkedAt: 1 }).success;

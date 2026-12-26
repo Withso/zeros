@@ -167,6 +167,7 @@ its contents, and review comments are checked by review, not by CI.
 | [R103](../../RULES.md#7-tests-and-change-discipline) Keep comments for non-obvious reasons; protect functional directives, generated files and licenses. <!-- rule:RULES.md:04a4ad7dbde20d5d --> | `zstack-comments.test.ts`, `zstack/comments.mjs` | The debt ratchet and opt-in verify command check size, protected comments and unchanged code; whether a comment carries a necessary reason remains judgment. |
 | [R84](../../RULES.md#8-local-and-cloud-workspaces) Preserve Local Personal, organization-local and cloud behavior; use the zeros-workspaces skill. <!-- rule:RULES.md:a062673c2f8b1555 --> | `test:workspace-lifecycle`, `workspace-cache-transitions.test.ts`, `cloud-workspace-key.test.ts`, `project-capabilities.test.ts`, `control-plane:typecheck`, `worker/contract-parity.test.ts` | Covered lifecycle, owner switches, typed cloud keys, capabilities and wire boundaries; each changed feature needs placement review. |
 | [R106](../../RULES.md#9-pull-requests) A squash merge copies PR text into public `main`; the `pr rules` check enforces format and safe text. <!-- rule:RULES.md:d71d5178e5c2f625 --> | `pr rules`, `pr-rules.test.ts` | Title, description and commit messages on every PR event; comments are not checked by CI. |
+| [R116](../../RULES.md#9-pull-requests) In the days before a release `main` takes only repairs, labelled `release-repair`. <!-- rule:RULES.md:962081d59535a442 --> | `pr rules`, `quiet-days.test.ts` | The dates and the label are checked; whether a change is a repair is judgment. |
 | [R107](../../RULES.md#9-pull-requests) Title `type(scope): summary` with a listed type and optional listed scope, lowercase imperative summary, at most 72 characters. <!-- rule:RULES.md:6bfb8b2f76f408cb --> | `pr rules`, `pr-rules.test.ts` | Format is checked; whether the summary describes the change truthfully is judgment. |
 | [R108](../../RULES.md#9-pull-requests) Description headings Why, What changes, Tests, Rollout and both workspace impacts; Screenshots and Notes optional; at most 3,000 characters and no other headings. <!-- rule:RULES.md:97ef459bb87b40b1 --> | `pr rules`, `pr-rules.test.ts` | Required headings, no other headings and visible length; order and contents are judgment. |
 | [R109](../../RULES.md#9-pull-requests) Screenshots only when required, attached on GitHub, with no private data. <!-- rule:RULES.md:ea15d6bf5633d09a --> | `pr rules` | Signed image links are rejected; need and image contents are judgment. |
@@ -189,6 +190,7 @@ a workflow job. CI lanes run only under the repository's existing scope policy.
 | `CI secret scan` | CI lane | `.github/workflows/ci.yml#secret-scan` |
 | `pr rules` | CI lane | `.github/workflows/pr-rules.yml#pr-rules` |
 | `pr-rules.test.ts` | test | `scripts/__tests__/pr-rules.test.ts` |
+| `quiet-days.test.ts` | test | `scripts/__tests__/quiet-days.test.ts` |
 | `agent:check` | script | `package.json#agent:check` |
 | `dev-environment-setup.test.ts` | test | `scripts/__tests__/dev-environment-setup.test.ts` |
 | `dev-acceptance.test.ts` | test | `scripts/__tests__/dev-acceptance.test.ts` |

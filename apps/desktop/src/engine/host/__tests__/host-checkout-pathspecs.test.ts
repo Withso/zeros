@@ -21,7 +21,8 @@ const commandLength = (args: readonly string[]) => args.reduce((sum, arg) => sum
 function repository(paths: string[]) {
   const folder = realpathSync.native(mkdtempSync(join(tmpdir(), "ps-")));
   onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
-  const git = (...args: string[]) => execFileSync("git", args, { cwd: folder, stdio: "ignore" });
+  // Git for Windows skips such paths without it. The engine's own Git below has it by itself.
+  const git = (...args: string[]) => execFileSync("git", ["-c", "core.longpaths=true", ...args], { cwd: folder, stdio: "ignore" });
   git("init", "-q", "-b", "main");
   for (const file of paths) {
     mkdirSync(join(folder, dirname(file)), { recursive: true });

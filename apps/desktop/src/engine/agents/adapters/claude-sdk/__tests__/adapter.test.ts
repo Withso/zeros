@@ -2439,6 +2439,24 @@ describe("ClaudeSdkAdapter", () => {
     }
   });
 
+  it("lets no hook that only listens refuse a prompt or a tool because this computer stood still", async () => {
+    const query = makePushableQuery();
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn: query.queryFn as never });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp" });
+      const turn = adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("go")] as never });
+      await flushMicrotasks();
+      query.push(initMsg("one"), resultOk("one"));
+      await turn;
+      const hooks = query.captured[0].hooks as Record<string, Array<{ matcher?: string; timeout?: number }>>;
+      for (const event of ["PreToolUse", "Stop", "UserPromptSubmit"]) {
+        const listening = hooks[event].filter(({ matcher }) => !matcher);
+        expect(listening, event).not.toHaveLength(0);
+        for (const { timeout } of listening) expect(timeout, event).toBeGreaterThanOrEqual(600);
+      }
+    } finally { await adapter.dispose(); }
+  });
+
   it("ignores retired query events and wakeup callbacks while a replacement owns live tasks", async () => {
     const old = makePushableQuery({ ignoreAbort: true });
     const current = makePushableQuery();

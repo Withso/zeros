@@ -1,4 +1,4 @@
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { AGENT_PROVIDERS } from "@zeros/protocol/agent-providers";
 import { chatSpeed, type ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 import type { RemoteAgentModel, RemoteAgentRow, RemoteAgentsList } from "@zeros/protocol/remote-agents";
@@ -17,7 +17,7 @@ import { coerceModeIdForModel, permissionMenuItems } from "../agent/model-catalo
 /** What the shared model menu and permission button are given for a chat on another computer. */
 
 const NOTHING = () => {};
-const NOT_INSTALLED = "Not installed there", NOT_SIGNED_IN = "Not signed in there";
+const NOT_INSTALLED = "Not installed there", NOT_SIGNED_IN = "Not signed in there", NOT_CHECKED = "Couldn’t be checked there";
 
 /** The agents of a computer. Undefined: not known, or not asked for. */
 export function useRemoteAgents(hostId: string | null): RemoteAgentsList | undefined {
@@ -26,6 +26,18 @@ export function useRemoteAgents(hostId: string | null): RemoteAgentsList | undef
     useCallback(listener => hostId && lists ? lists.subscribe(hostId, listener) : NOTHING, [hostId, lists]),
     () => hostId ? lists?.view(hostId) : undefined, () => undefined,
   );
+}
+
+/** What it said last can be over, as a full disk or a missing sign-in. So it's asked whenever somebody comes to `shown`, or back to the window. */
+export function useAgentsAskedAgain(hostId: string, shown: boolean): void {
+  const lists = activeRemoteHostBridge()?.agentLists;
+  useEffect(() => {
+    if (!shown || !lists) return;
+    const ask = () => void lists.refresh(hostId);
+    ask();
+    window.addEventListener("focus", ask);
+    return () => window.removeEventListener("focus", ask);
+  }, [hostId, lists, shown]);
 }
 
 /** Its program isn't there, and that computer brings it for the first message. */
@@ -37,6 +49,7 @@ export function agentReason(row: RemoteAgentRow): string | undefined {
   if (!allowed || unavailable.includes("not-allowed")) return "Not allowed there";
   if (agentComes(row)) return undefined;
   if (coming || unavailable.includes("unsupported-platform")) return "Not available there";
+  if (unavailable.includes("unverified")) return NOT_CHECKED;
   if (unavailable.includes("not-installed") || !runtime) return NOT_INSTALLED;
   if (signIn !== "signed-in" && signIn !== "configured") return NOT_SIGNED_IN;
   return runtime.supported && !unavailable.length ? undefined : "Not available there";
@@ -48,14 +61,20 @@ export function waitsForAgent(row: RemoteAgentRow, host: string): string | undef
   if (failed === "cancelled") return `${name}’s installation on ${host} was cancelled.`;
   if (failed === "not-started" || failed === "failed") return `${name} couldn’t be installed on ${host}.`;
   if (row.coming) return `Starts when ${name} is ready on ${host}.${failed === "no-space" ? " There isn’t enough space there now." : failed ? " The download failed and is tried again." : ""}`;
-  return agentReason(row) === NOT_SIGNED_IN ? `Starts when ${name} is signed in on ${host}.` : undefined;
+  const reason = agentReason(row);
+  return reason === NOT_CHECKED ? `Couldn’t check ${name} on ${host}.` : reason === NOT_SIGNED_IN ? `Starts when ${name} is signed in on ${host}.` : undefined;
 }
 
+/** Those it couldn't look at: a full disk is enough for that. Nobody has to sign them in again. */
+export const uncheckedAgents = (agents: readonly RemoteAgentRow[]): RemoteAgentRow[] => agents.filter(row => agentReason(row) === NOT_CHECKED);
+
 /** Whether somebody has to do something about it there. Otherwise it starts by itself. */
-export const agentNeedsHelp = (row: RemoteAgentRow): boolean => row.coming ? !!row.coming.failed : agentReason(row) === NOT_SIGNED_IN;
+export const agentNeedsHelp = (row: RemoteAgentRow): boolean => row.coming ? !!row.coming.failed : [NOT_SIGNED_IN, NOT_CHECKED].includes(agentReason(row)!);
 
 /** None of them can start there: what would change it, and who can do that. `manages`: this person may install one there and sign it in. */
 export function noAgentReady(agents: readonly RemoteAgentRow[], name: string, manages: boolean): string {
+  const [unchecked, ...others] = uncheckedAgents(agents);
+  if (unchecked) return `Couldn’t check ${others.length ? "the agents" : AGENT_PROVIDERS[unchecked.provider].name} on ${name}.`;
   const reasons = agents.map(agentReason), signIn = reasons.includes(NOT_SIGNED_IN);
   if (!signIn && !reasons.includes(NOT_INSTALLED)) return `No agent can start on ${name} now.`;
   return manages ? `${signIn ? "Sign in" : "Install"} an agent on ${name} first.` : `No agent is ready on ${name}. Ask its administrator.`;

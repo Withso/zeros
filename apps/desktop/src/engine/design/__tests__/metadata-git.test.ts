@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runGit } from "../../git/git-exec";
 import { commitDesignMetadata, readDesignDirectoryRegistry } from "../metadata";
 import {
-  designRegistryAtGitRef,
+  designRegistrationsAtGitRef,
   scopeDesignRegistryCommit,
   stageDesignRegistry,
   designMetadataIndexPaths,
@@ -64,14 +64,10 @@ describe("Design manifest Git ownership", () => {
 
   it("stages and unstages one folder while preserving another folder's staging", async () => {
     await stage("A");
-    expect(
-      Object.values((await designRegistryAtGitRef(root, ":"))!.directories),
-    ).toEqual([{ path: "A" }]);
+    expect(await designRegistrationsAtGitRef(root, ":")).toMatchObject([{ path: "A" }]);
     await stage("B");
     await unstage("A");
-    expect(
-      Object.values((await designRegistryAtGitRef(root, ":"))!.directories),
-    ).toEqual([{ path: "B" }]);
+    expect(await designRegistrationsAtGitRef(root, ":")).toMatchObject([{ path: "B" }]);
     expect(
       Object.values(readDesignDirectoryRegistry(root)!.directories),
     ).toEqual([{ path: "A" }, { path: "B" }]);
@@ -92,7 +88,8 @@ describe("Design manifest Git ownership", () => {
       await runGit(root, ["commit", "-m", "old registry"]);
       commitDesignMetadata(root, "A", '{"version":3,"frames":{"a.html":{"x":0,"y":0,"w":800,"h":600,"z":0}}}');
       await stage("A");
-      expect(await designRegistryAtGitRef(root, ":")).toEqual(original);
+      const registered = await designRegistrationsAtGitRef(root, ":");
+      expect(Object.fromEntries(registered.map(({ id, path }) => [id, { path }]))).toEqual(original.directories);
       const stagedRegistry = (await runGit(root, ["show", `:${legacyFile}`]))
         .stdout;
       expect(stagedRegistry).toContain('path = "B"');
@@ -134,9 +131,8 @@ describe("Design manifest Git ownership", () => {
     commitDesignMetadata(root, "A", '{"version":3,"frames":{}}');
     await runGit(root, ["add", "A"]);
     await runGit(root, ["mv", "A", "Moved"]);
-    expect(
-      (await designRegistryAtGitRef(root, ":"))?.directories[id].path,
-    ).toBe("Moved");
+    expect(await designRegistrationsAtGitRef(root, ":")).toContainEqual({ id, path: "Moved" });
+    expect(await designRegistrationsAtGitRef(root, ":")).not.toContainEqual({ id, path: "A" });
     expect(await discoverDesignDirectories(root)).toEqual(["A", "B", "Moved"]);
   });
 
@@ -144,9 +140,7 @@ describe("Design manifest Git ownership", () => {
     await writeFile(path.join(root, "B/design.toml"), 'name = "unrelated"\n');
     await runGit(root, ["add", "A", "B"]);
     await runGit(root, ["commit", "-m", "design and ordinary TOML"]);
-    expect(
-      Object.values((await designRegistryAtGitRef(root, "HEAD"))!.directories),
-    ).toEqual([{ path: "A" }]);
+    expect(await designRegistrationsAtGitRef(root, "HEAD")).toMatchObject([{ path: "A" }]);
     await writeFile(
       path.join(root, "A/design.toml"),
       (await readFile(path.join(root, "A/design.toml"), "utf8")).replace(
@@ -154,11 +148,9 @@ describe("Design manifest Git ownership", () => {
         "version = 9",
       ),
     );
-    expect(
-      Object.values((await designRegistryAtGitRef(root, "HEAD"))!.directories),
-    ).toEqual([{ path: "A" }]);
+    expect(await designRegistrationsAtGitRef(root, "HEAD")).toMatchObject([{ path: "A" }]);
     await runGit(root, ["add", "A/design.toml"]);
-    await expect(designRegistryAtGitRef(root, ":")).rejects.toThrow();
+    await expect(designRegistrationsAtGitRef(root, ":")).rejects.toThrow();
   });
 
   it("migrates an older branch using the inherited legacy ID", async () => {

@@ -18,6 +18,7 @@ import { AgentIcon } from "../agent/agent-icon";
 import { NOT_CONNECTED, offlineLine } from "../remote-hosts/remote-chat-words";
 import type { RemoteMachine } from "../remote-hosts/remote-workspaces-sync";
 import { getOrganizationStoreGeneration } from "../team/team-store";
+import { CopyableCode } from "./copyable-code";
 import { MachineAgentSignIn, type SignInEnd } from "./machine-agent-sign-in";
 import { agentsRefusalText, installOutcomeText, machineAgentView, signInOutcomeText } from "./machine-agents-model";
 import { askedForMachineAgent, askForMachineAgent, subscribeAskedMachine } from "./settings-navigation";
@@ -132,10 +133,10 @@ export function MachineAgents({ machine, computer, own, surfaceActive }: { machi
   return (
     <Agents>
       {list.agents.filter(row => row.offered).map(row => {
-        const { name } = AGENT_PROVIDERS[row.provider], { line, offers, brings, off, newer } = machineAgentView(row, own), reason = connected ? off : NOT_CONNECTED;
+        const { name } = AGENT_PROVIDERS[row.provider], { line, offers, brings, off, newer, command } = machineAgentView(row, own, list.command), reason = connected ? off : NOT_CONNECTED;
         const button = (label: string, press: () => void) => <Action label={label} name={name} off={reason} disabled={busy !== null} onPress={press} />;
         return (
-          <SettingsRow key={row.provider} rowRef={row.provider === askedHere ? askedRow : undefined} label={name} hint={line} leading={<span className="flex shrink-0" aria-hidden><AgentIcon agentId={row.provider} iconUrl={null} size={16} /></span>}>
+          <SettingsRow key={row.provider} rowRef={row.provider === askedHere ? askedRow : undefined} label={name} hint={line} wraps={!!command} leading={<span className="flex shrink-0" aria-hidden><AgentIcon agentId={row.provider} iconUrl={null} size={16} /></span>}>
             {offers === "sign-in" ? button("Sign in", () => brings ? void install(row, true) : setSigningIn(row))
               : offers === "cancel" ? button("Cancel", () => void cancel(row))
               : offers === "install" ? button("Install", () => void install(row))
@@ -143,6 +144,7 @@ export function MachineAgents({ machine, computer, own, surfaceActive }: { machi
               : offers === "update" ? button("Update", () => void install(row))
               : offers === "cancel-install" ? button("Cancel", () => void cancelInstall(row))
               : offers === "retry" ? button("Retry", () => { setBusy(row.provider); void reload(true).then(() => setBusy(null)); })
+              : command ? <CopyableCode value={command} label="Copy command" />
               : offers && (
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>

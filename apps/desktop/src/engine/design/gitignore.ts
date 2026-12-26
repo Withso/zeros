@@ -1,4 +1,5 @@
-import { existsSync, lstatSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { createPrivateDirectory } from "./host/private-directory";
 import path from "node:path";
 import { runGitProbeSync } from "./host/git-exec";
@@ -7,8 +8,12 @@ import { readDesignStorageFile } from "./metadata-storage";
 const START = "# Zeros Design metadata (managed by Zeros)";
 const END = "# End Zeros Design metadata";
 
-/** Replace the previous shared-metadata exception with private local storage.
- * Design manifests now travel inside their source folders. */
+/** In a block of an older version, which kept Design metadata from `.zeros/` in Git. */
+const SHARED_METADATA_EXCEPTION = /^!\/\.zeros\/\r?$/m;
+
+/** The ignore rules with a block that keeps these Design folders in Git,
+ * whatever the other rules say. It replaces the previous shared-metadata
+ * exception: Design manifests now travel inside their source folders. */
 export function designGitignoreSource(
   source: string | null,
   directories: string[] = [],
@@ -68,15 +73,24 @@ export function designGitignoreSource(
 /** A rule outside the managed block still hides Design files from Git. */
 export class DesignFilesIgnoredError extends Error {}
 
-const visibilityChecks = new Map<string, string>();
+const visibilityChecks = new Map<string, { signature: string; outside: string[] }>();
+
+/** The rules Git reads besides `.gitignore` files: this repository's own and the account's. */
+function outsideIgnoreFiles(workspace: string): string[] {
+  const repository = runGitProbeSync(workspace, "rev_parse", ["rev-parse", "--git-path", "info/exclude"]).trim();
+  const account = runGitProbeSync(workspace, "check_ignore", ["config", "--path", "--get", "core.excludesFile"], { expectedExitCodes: [1] }).trim();
+  return [repository, account || path.join(process.env.XDG_CONFIG_HOME || path.join(homedir(), ".config"), "git", "ignore")]
+    .map((file) => path.resolve(workspace, file));
+}
 
 /** Root rules override global/local excludes, but a nested .gitignore has
- * higher priority. Check with Git itself and invalidate when an ancestor rule
+ * higher priority. Check with Git itself and invalidate when one of its rules
  * changes; warm document saves do not spawn a Git process. */
 export function assertDesignFilesNotIgnored(
   workspace: string,
   files: string[],
-  plannedRootSource?: string,
+  /** The root's `.gitignore` as it will be, or null for none. */
+  plannedRootSource?: string | null,
   /** `files` are named as after this rename, which has not happened yet. */
   renamed?: { from: string; to: string },
 ): void {
@@ -96,7 +110,7 @@ export function assertDesignFilesNotIgnored(
   if (plannedRootSource !== undefined && (renamed || plannedRootSource !== readDesignStorageFile(workspace, ".gitignore"))) {
     const temporary = createPrivateDirectory("zeros-design-ignore-");
     try {
-      writeFileSync(path.join(temporary, ".gitignore"), plannedRootSource);
+      if (plannedRootSource !== null) writeFileSync(path.join(temporary, ".gitignore"), plannedRootSource);
       for (const file of ignores) {
         if (file === ".gitignore") continue;
         const source = readDesignStorageFile(workspace,
@@ -113,25 +127,55 @@ export function assertDesignFilesNotIgnored(
       rmSync(temporary, { recursive: true, force: true });
     }
   }
-  const signature = [...ignores]
-    .map((file) => {
-      try {
-        const stat = lstatSync(path.join(workspace, file));
-        return `${file}:${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT")
-          return `${file}:missing`;
-        throw error;
-      }
-    })
-    .join("\0");
+  const version = (file: string, outside = false) => {
+    try {
+      // Git follows a link to its rules outside a checkout, never one that a checkout holds.
+      const stat = outside ? statSync(file) : lstatSync(file);
+      return `${file}:${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+    } catch (error) {
+      // And it goes on without the rules outside that it can't open.
+      if (outside || (error as NodeJS.ErrnoException).code === "ENOENT") return `${file}:missing`;
+      throw error;
+    }
+  };
+  const signatureWith = (outside: string[]) => [
+    ...[...ignores].map((file) => version(path.join(workspace, file))),
+    ...outside.map((file) => version(file, true)),
+  ].join("\0");
   const key = `${workspace}\0${files.join("\0")}`;
-  if (visibilityChecks.get(key) === signature) return;
+  const remembered = visibilityChecks.get(key);
+  if (remembered && remembered.signature === signatureWith(remembered.outside)) return;
+  const outside = outsideIgnoreFiles(workspace);
+  const signature = signatureWith(outside);
   checkIgnored(workspace, files);
   visibilityChecks.delete(key);
-  visibilityChecks.set(key, signature);
+  visibilityChecks.set(key, { signature, outside });
   if (visibilityChecks.size > 512)
     visibilityChecks.delete(visibilityChecks.keys().next().value!);
+}
+
+/** What the root's `.gitignore` has to say so that Git takes these Design files.
+ * It stays as it is while Git takes them already: it belongs to the repository,
+ * and what Zeros keeps in `.zeros/` has private exclusions of its own. Throws
+ * {@link DesignFilesIgnoredError} when a nested rule hides one all the same. */
+export function plannedDesignGitignore(
+  workspace: string,
+  directories: string[],
+  files: string[],
+  renamed?: { from: string; to: string },
+): { before: string | null; after: string | null } {
+  const before = readDesignStorageFile(workspace, ".gitignore");
+  const managed = designGitignoreSource(before, directories);
+  const block = before?.slice(before.indexOf(START), before.indexOf(END)) ?? "";
+  if (!SHARED_METADATA_EXCEPTION.test(block))
+    try {
+      assertDesignFilesNotIgnored(workspace, files, before, renamed);
+      return { before, after: before };
+    } catch (error) {
+      if (!(error instanceof DesignFilesIgnoredError)) throw error;
+    }
+  assertDesignFilesNotIgnored(workspace, files, managed, renamed);
+  return { before, after: managed };
 }
 
 function checkIgnored(workspace: string, files: string[], prefix: string[] = []): void {

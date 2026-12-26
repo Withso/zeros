@@ -42,6 +42,7 @@ import {
 import { randomUUID } from "node:crypto";
 import type { RepoTaskBoundaryFactory } from "../agents/containment/types";
 import { workspaceLinkEnv, workspaceScriptIdentity, type ScriptWorkspaceIdentity } from "../env/workspace-identity";
+import { gitShell } from "../host/system-git";
 
 export interface SetupHookOptions {
   workspaceId: string;
@@ -256,12 +257,10 @@ export async function runInlineScript(
     ...workspaceScriptIdentity(args.worktreePath, args.workspace),
     ...workspaceLinkEnv(args.worktreePath),
   });
-  // POSIX shell on macOS/Linux; cmd.exe on Windows (where `/bin/sh` is absent,
-  // which would otherwise make setup fatally fail / archive silently no-op).
-  const [shell, flag] =
-    process.platform === "win32" ? ["cmd.exe", "/c"] : ["/bin/sh", "-c"];
+  // Windows has no shell of its own that reads such a script.
+  const shell = process.platform === "win32" ? gitShell() : "/bin/sh";
   try {
-    await runContainedInlineScript(args, shell, flag, command, env, { timeoutMs: args.timeoutMs });
+    await runContainedInlineScript(args, shell, "-c", command, env, { timeoutMs: args.timeoutMs });
   } catch (err) {
     if (err instanceof RepoTaskContainmentTeardownError) {
       throw new GitError({

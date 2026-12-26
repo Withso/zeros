@@ -165,6 +165,8 @@ describe("host.db upgrades from every schema version", () => {
     const now = whole(db), queue = "table host_prompt_queue", rule = "CHECK(length(CAST(prompt AS BLOB))";
     expect(was.whole.get(queue)).toContain(`${rule}BETWEEN 1 AND 100000)`);
     was.whole.set(queue, was.whole.get(queue)!.replace(`${rule}BETWEEN 1 AND 100000)`, `${rule}<= 100000)`)).set("trigger host_prompt_states_received", received);
+    const states = "table host_prompt_states", took = ",joined_turn TEXT CHECK(joined_turn IS NULL OR state = 'dropped')";
+    now.set(states, now.get(states)!.replace(took, ""));
     for (const name of [...now.keys()].filter(name => / host_(?:prompt_)?attachments/.test(name))) now.delete(name);
     // A later step widens this list.
     was.whole.set("table host_relay_generations", now.get("table host_relay_generations")!);
@@ -183,8 +185,8 @@ describe("host.db upgrades from every schema version", () => {
     openHostStateDb(target, { bootId: randomUUID() }).close();
     const db = openSqlite(target, { readonly: true });
     handles.push(db);
-    expect(latestHostSchemaVersion()).toBe(40);
-    for (const older of [18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]) expect(classifyDatabaseSchema(db, older)).toMatchObject({ kind: "unrecognized", reason: "newer", version: 40 });
+    expect(latestHostSchemaVersion()).toBe(41);
+    for (const older of [18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40]) expect(classifyDatabaseSchema(db, older)).toMatchObject({ kind: "unrecognized", reason: "newer", version: 41 });
   });
 
   it("keeps an enrolled schema 23 host as it was, with connections not paused", () => {
@@ -543,7 +545,7 @@ describe("host Relay key generations", () => {
   });
 
   it("goes on counting where it was, for each environment, after the list of them grew", () => {
-    const target = file(), before = latestHostSchemaVersion() - 1;
+    const target = file(), before = hostMigrations().find(migration => migration.name === "relay certificate generations in Production")!.version - 1;
     hostDbAt(target, before);
     const old = openSqlite(target);
     for (const [environment, generation] of [["dev", 1], ["staging", 5], ["alpha", 9]] as const)

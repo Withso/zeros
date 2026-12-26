@@ -30,6 +30,20 @@ it("has at the next start what a computer answered last, and only for that pairi
   expect(new RemoteMenus(storage).choice("pairing-a", "chat-1")).toBeUndefined();
 });
 
+it("remembers which computers take files, and forgets it when one no longer does", () => {
+  const storage = disk(), menus = new RemoteMenus(storage);
+  expect(menus.files("a")).toBe(false);
+  menus.keepFiles("a", true);
+  menus.keepAgents("a", list());
+  expect([new RemoteMenus(storage).files("a"), new RemoteMenus(storage).files("b")]).toEqual([true, false]);
+  storage.setItem.mockClear();
+  menus.keepFiles("a", true);
+  menus.keepFiles("b", false);
+  expect(storage.setItem).not.toHaveBeenCalled();
+  menus.keepFiles("a", false);
+  expect(new RemoteMenus(storage).files("a")).toBe(false);
+});
+
 it("takes no effort from a list that an earlier app saved: its computer named them, and may take none", () => {
   const rows = list().agents, efforts = { ...list(), agents: rows.map(row => ({ ...row, models: [{ id: "opus", name: "Opus", efforts: ["low", "high"] }] })) };
   const before = new RemoteMenus(disk(JSON.stringify({ a: { agents: efforts, choices: [["chat", plan]] } })));
@@ -119,4 +133,28 @@ it("gives a chat its menus while its computer connects, and keeps none once the 
     expect(storage.at.text).toBe("{}");
     expect(seen(start())).toEqual([undefined, undefined]);
   }
+});
+
+it("knows from a computer's own list whether it takes files, also at the next start before it is connected", async () => {
+  const storage = disk(), hostId = "11111111-1111-4111-8111-111111111111", offers = { list: ["agents.list", "chats.attach"], ok: true };
+  const host = (connected: boolean): RemoteHostView => ({ hostId, name: "Studio", hostKeyFingerprint: "", sshKeyFingerprint: null, lastSeen: null, repositoryLabels: {}, connected,
+    state: null, grant: { repositories: { web: ["read", "run-agent"] } }, pairing: "pairing", reconnects: true });
+  const start = (connected: boolean) => {
+    const bridge = new RemoteHostBridge({ active: () => true, menus: new RemoteMenus(storage), commands: {
+      operations: async () => offers.ok ? { ok: true, result: { operations: offers.list.map(operation => ({ operation, revision: 1, state: "available" })) } } : { ok: false, reason: "not-connected" },
+      pending: async () => ({ ok: false }),
+    } as unknown as RemoteHostCommands });
+    bridge.apply({ kind: "hosts", enabled: true, hosts: [host(connected)] });
+    return bridge;
+  };
+  expect(start(false).takesFiles(hostId)).toBe(false);
+  const bridge = start(true);
+  expect(await bridge.readTakesFiles(hostId)).toBe(true);
+  expect([bridge.takesFiles(hostId), start(false).takesFiles(hostId), bridge.takesFiles("another")]).toEqual([true, true, false]);
+  // Without an answer nothing is known anew.
+  offers.ok = false;
+  expect(await bridge.readTakesFiles(hostId)).toBe(true);
+  Object.assign(offers, { ok: true, list: ["agents.list"] });
+  expect(await bridge.readTakesFiles(hostId)).toBe(false);
+  expect([bridge.takesFiles(hostId), start(false).takesFiles(hostId)]).toEqual([false, false]);
 });

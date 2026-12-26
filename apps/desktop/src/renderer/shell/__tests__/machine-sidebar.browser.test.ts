@@ -108,17 +108,23 @@ async function app({ paired = true, allowed = true, project = true }: Options = 
     let sequence = 0;
     const order = () => ({ bootId: ids[5], sequence });
     const send = (body: object) => { for (const listener of listeners) listener({ hostId: HOST, stream: ids[4], seq: sequence++, ...body }); };
-    /** What an agent does in the first workspace there. */
     const works = (event: object) => {
       if (!sequence) send({ kind: "sync", mode: "resynced", requests: [],
         snapshot: { order: order(), workspaces: [], requests: [], transcripts: [], transcriptsTruncated: false, workspacesTruncated: false } });
       send({ kind: "event", order: order(), event: { workspaceId: ids[1], chatId: ids[9], turnId: ids[3], ...event } });
     };
+    const startWorkspace = () => {
+      const row = workspace(0, "web", "oslo");
+      rows.push(row);
+      const sender = { accountId: ME, controllerId: ids[6], operationId: ids[7], name: "Me" };
+      works({ kind: "message", workspaceId: row.workspaceId, sender, operationId: sender.operationId, text: "List files", state: "running" });
+      works({ kind: "permission", workspaceId: row.workspaceId, requestId: ids[2], resolverEpoch: 1, expiresAt: Date.now() + 600_000, title: "Bash: ls" });
+    };
     const falls = (silent: boolean, paused?: boolean) => {
       Object.assign(hosts[0]!, { connected: !silent, reconnects: true, paused });
       for (const listener of listeners) listener({ kind: "hosts", enabled: true, hosts: structuredClone(hosts) });
     };
-    Object.assign(window, { calls, expire, works, falls, __ZEROS_NATIVE__: {
+    Object.assign(window, { calls, expire, works, startWorkspace, falls, __ZEROS_NATIVE__: {
       on: (name: string, listener: (event: unknown) => void) => { if (name === "remote-hosts") listeners.add(listener); return () => listeners.delete(listener); },
       invoke: async (op: string, params: Record<string, unknown> = {}) => { calls.push({ op, params }); if (answers[op]) return structuredClone(answers[op](params)); throw new Error(`${op} is unavailable`); },
     } });
@@ -151,12 +157,24 @@ it("lists a paired computer's workspaces under their repositories, and leaves ev
     const before = await lines(without), after = await lines(page);
     expect(before.slice(0, 2)).toEqual(["My workspaces", "2"]);
     expect(before.join(" ")).toMatch(/atlanta.*denver/);
-    // Its project's own rows come first; one no project here stands for has the computer's name for its repository.
+    // Its last use isn't known yet, so it ends its project's rows; one no project here stands for has the computer's name for its repository.
     const added = ["boston", "studio-linux", "tools", "1", "lisbon", "studio-linux"];
     expect(after.slice(-added.length)).toEqual(added);
     const counts = (rows: string[]) => rows.map(row => /^\d+$/.test(row) ? "n" : row);
     expect(counts(after.slice(0, -added.length))).toEqual(counts(before));
   } finally { await Promise.all([page.close(), without.close()]); }
+}, 60_000);
+
+it("places a new workspace on another computer first while its first message awaits approval", async () => {
+  const page = await app();
+  try {
+    await list(page).getByText("boston", { exact: true }).waitFor();
+    await page.evaluate(() => (window as unknown as { startWorkspace(): void }).startWorkspace());
+    const row = list(page).locator("[data-active]").filter({ hasText: "oslo" });
+    await row.getByText("Needs approval").waitFor({ timeout: 10_000 });
+    if (process.env.ZEROS_UI_SMOKE_SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.ZEROS_UI_SMOKE_SCREENSHOT_DIR, "new-workspace.png") });
+    expect((await lines(page)).filter(line => ["atlanta", "denver", "boston", "oslo"].includes(line))).toEqual(["oslo", "atlanta", "denver", "boston"]);
+  } finally { await page.close(); }
 }, 60_000);
 
 it("opens one in the ordinary panels", async () => {

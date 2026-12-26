@@ -6,6 +6,7 @@ import { remoteTranscriptPrefix, type RemoteAgentUpdate, type RemoteToolContentS
 import { remoteScopedId } from "@zeros/protocol/remote-host";
 import type { RemoteSender } from "@zeros/protocol/remote-authority";
 import type { RemoteRewound, RemoteRewoundRange } from "@zeros/protocol/remote-rewinds";
+import { messageSender, withFiles, type RemoteMessageFiles } from "./remote-message-files";
 import type { PanelHost } from "./remote-panel-requests";
 import { RemoteTranscriptEntrySchema, type RemoteTranscriptEntry } from "./remote-host-stream";
 import { RemoteRefusedError } from "./remote-unavailable";
@@ -43,6 +44,9 @@ interface Chat {
   /** Events `messages` doesn't hold: they began, or may have begun, with a prompt only the history has. */
   waiting: TurnEvent[];
   unread: boolean;
+  /** The messages whose files aren't known yet, by the operation that sent them. */
+  bare: string[];
+  dressing?: Promise<void>;
   /** Its next event can be older than this moment, and only the history says when it was. */
   replayed?: true;
   reading?: Promise<void>;
@@ -62,6 +66,7 @@ export class RemoteTranscripts {
     /** The window has the host's stream, so it would hear of anything it missed. */
     follows: (hostId: string) => boolean;
     now: () => number;
+    files: Pick<RemoteMessageFiles, "of">;
   }) {}
 
   async latest(host: PanelHost, chatId: string): Promise<AgentMessage[]> {
@@ -70,7 +75,7 @@ export class RemoteTranscripts {
     const key = remoteScopedId(target, chatId);
     const known = this.chats.get(key);
     const current = known?.prefix === prefix && (!known.unread || !!known.reading || known.messages.length <= MAX_MESSAGES);
-    const held: Chat = current ? known! : { prefix, messages: [], last: 0, at: 0, turn: null, waiting: [], unread: true };
+    const held: Chat = current ? known! : { prefix, messages: [], last: 0, at: 0, turn: null, waiting: [], unread: true, bare: [] };
     this.chats.delete(key);
     // Set again last, so the chat asked for longest ago is the first let go.
     if (current || this.deps.follows(target.hostId)) this.chats.set(key, held);
@@ -81,7 +86,16 @@ export class RemoteTranscripts {
       held.reading ??= this.catchUp(host, chatId, held, drop).catch(error => { drop(); throw error; }).finally(() => { held.reading = undefined; });
       await held.reading;
     }
+    if (held.bare.length) await (held.dressing ??= this.dress(host, held).finally(() => { held.dressing = undefined; }));
     return held.messages;
+  }
+
+  /** Without an answer they are shown without their files, and asked for again. */
+  private async dress(host: PanelHost, chat: Chat): Promise<void> {
+    const files = await this.deps.files.of(host, chat.bare).catch(() => null);
+    if (!files) return;
+    chat.bare = chat.bare.filter(id => !files.has(id));
+    chat.messages = chat.messages.map(message => withFiles(message, files.get(messageSender(message) ?? "")));
   }
 
   /** What it last read of a chat, without asking. */
@@ -143,6 +157,7 @@ export class RemoteTranscripts {
     // This computer's clock dates what arrives live, so the host's may be behind it.
     chat.at = Math.max(chat.at, entry.recordedAt);
     chat.messages = foldEntry(chat.messages, { ...entry, recordedAt: chat.at }, chat.prefix);
+    if (entry.kind === "user" && entry.sender) chat.bare.push(entry.sender.operationId);
     chat.last = entry.seq;
     chat.turn = entry.kind === "done" ? null : entry.turnId;
   }

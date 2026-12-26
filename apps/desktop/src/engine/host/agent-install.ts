@@ -11,6 +11,7 @@ import { acquireExclusiveLock, LockBusyError, ownerAlive } from "../../../../../
 import { agentReleases, claudeLibraries, githubCliReleases, installedCursorRipgrep, type AgentDownload, type AgentRelease, type InstallableAgent, type InstalledPart } from "./agent-releases";
 import { hostAgentSettingsFile } from "./agent-settings";
 import { renameReadOnlyFolder } from "../agents/rename-folder";
+import { renamePatiently } from "./move-folder";
 import { filesDigest, type HostAgentFiles } from "./installed-files";
 import { trustedExecutable, trustedPath } from "./trusted-executable";
 import { prepareWindowsManagedFolder, windowsTar } from "./windows-managed-runtime";
@@ -28,6 +29,8 @@ const SILENT_MS = 60_000;
 const SPARE_BYTES = 64 * 1024 * 1024;
 const SCRATCH = ".install-";
 const run = promisify(execFile);
+/** The disk is full, or what this account may use of it. */
+const noRoom = (error: unknown) => ["ENOSPC", "EDQUOT"].includes((error as NodeJS.ErrnoException).code ?? "");
 
 export interface InstallOptions {
   home: string;
@@ -103,7 +106,7 @@ export async function installAgent(provider: InstalledPart, options: InstallOpti
   } catch (error) {
     if (signal?.aborted) throw new AgentInstallError("cancelled");
     if (error instanceof AgentInstallError) throw error;
-    throw new AgentInstallError((error as NodeJS.ErrnoException).code === "ENOSPC" ? "no-space" : "failed");
+    throw new AgentInstallError(noRoom(error) ? "no-space" : "failed");
   } finally {
     options.progress?.(null);
     unlock?.();
@@ -139,9 +142,9 @@ async function place(provider: InstalledPart, release: AgentRelease, root: strin
   const parent = dirname(root);
   // Only the holder of the lock works here, so any other scratch folder was left by a run that was killed.
   for (const name of await readdir(parent)) if (name.startsWith(SCRATCH)) await discard(join(parent, name));
-  const { bavail, bsize } = options.freeBytes ? { bavail: await options.freeBytes(parent), bsize: 1 } : await statfs(parent);
+  const free = async () => options.freeBytes ? options.freeBytes(parent) : statfs(parent).then(({ bavail, bsize }) => bavail * bsize);
   const downloads = [release, ...release.also ?? []], bytes = downloads.reduce((sum, one) => sum + one.bytes, 0);
-  if (bavail * bsize < bytes + release.unpackedBytes + SPARE_BYTES) throw new AgentInstallError("no-space");
+  if (await free() < bytes + release.unpackedBytes + SPARE_BYTES) throw new AgentInstallError("no-space");
   // Renamed as a whole at the end. A folder made read-only can still be renamed inside the same parent.
   const stage = await mkdtemp(join(parent, SCRATCH)), executable = join(stage, ...release.executable.split("/"));
   try {
@@ -163,9 +166,14 @@ async function place(provider: InstalledPart, release: AgentRelease, root: strin
     await options.settled?.();
     options.signal?.throwIfAborted();
     const damaged = await lstat(root).then(() => join(parent, SCRATCH + randomUUID()), () => null);
-    if (damaged) await renameReadOnlyFolder(root, damaged);
-    await renameReadOnlyFolder(stage, root);
+    const move = async (from: string, to: string) => windows ? renamePatiently(from, to) : renameReadOnlyFolder(from, to);
+    if (damaged) await move(root, damaged);
+    await move(stage, root);
     if (damaged) await discard(damaged);
+  } catch (error) {
+    // Neither `tar` nor a program that can't write says that somebody else filled the disk meanwhile.
+    if ((!(error instanceof AgentInstallError) || error.failure === "not-started") && await free() < SPARE_BYTES) throw new AgentInstallError("no-space");
+    throw error;
   } finally { await discard(stage); }
 }
 
@@ -191,7 +199,7 @@ async function fetchTo(file: string, release: AgentDownload, hosts: readonly str
     }, createWriteStream(file, { flags: "wx", mode: 0o600 }), { signal: either });
     if (bytes !== release.bytes || hash.digest("hex") !== digest) throw new AgentInstallError("download-failed");
   } catch (error) {
-    if (signal?.aborted || error instanceof AgentInstallError || (error as NodeJS.ErrnoException).code === "ENOSPC") throw error;
+    if (signal?.aborted || error instanceof AgentInstallError || noRoom(error)) throw error;
     throw new AgentInstallError("download-failed");
   } finally { clearTimeout(timer); }
 }

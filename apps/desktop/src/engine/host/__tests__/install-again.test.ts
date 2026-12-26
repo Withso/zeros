@@ -1,31 +1,32 @@
 import { spawnSync } from "node:child_process";
-import { createPublicKey, generateKeyPairSync } from "node:crypto";
+import { createHash, createPublicKey, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build } from "esbuild";
 import { beforeAll, expect, it, onTestFinished } from "vitest";
-import { signRelease, signStandalone } from "../../../../../../scripts/internal-release/sign.mjs";
+import { issuerList, signRelease, signStandalone } from "../../../../../../scripts/internal-release/sign.mjs";
 import { acquireHostProfileLock } from "../profile-lock";
 import { hostProfileLayout } from "../profile";
 import { SERVICE_EXIT } from "../service-exit";
 
-const { privateKey } = generateKeyPairSync("ed25519"), unix = it.runIf(process.platform !== "win32" && process.versions.node.startsWith("24."));
+const { privateKey } = generateKeyPairSync("ed25519"), { privateKey: spare } = generateKeyPairSync("ed25519"), unix = it.runIf(process.platform !== "win32" && process.versions.node.startsWith("24."));
 let manager: Uint8Array;
 beforeAll(async () => {
-  const issuer = createPublicKey(privateKey).export({ type: "spki", format: "der" }).toString("base64");
+  const issuer = issuerList([privateKey, spare].map(key => createPublicKey(key)));
   manager = (await build({ entryPoints: ["apps/desktop/electron/remote-hosts/internal-installer.ts"], bundle: true, write: false, platform: "node", target: "node24", format: "cjs",
     define: { __ZEROS_INTERNAL_ISSUER__: JSON.stringify(issuer), __ZEROS_INTERNAL_STANDALONE__: "true", __ZEROS_CLI_PLACE__: '{"place":"alpha","title":"Zeros Alpha","packages":"https://github.com/o/r/releases/download/zeros-alpha/"}', "import.meta.url": "entryUrl" },
     banner: { js: 'const entryUrl = require("node:url").pathToFileURL(__filename).href;' } })).outputFiles[0]!.contents;
 });
 
+interface Package { form?: 1 | 2; /** Files that this program has never heard of, which can be started. */ more?: string[]; without?: string[]; protocol?: number; keys?: KeyObject[]; change?: (folder: string, keys: KeyObject[]) => void }
 /** What install.sh leaves for `install-user`: a whole, signed package. Its Node is the one that runs this test. */
 function computer() {
   const home = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), "install-again-"))), root = join(home, ".local-zeros-alpha", "install");
   onTestFinished(() => fs.rmSync(home, { recursive: true, force: true }));
   const run = (...command: [string, ...string[]]) => { const done = spawnSync(process.execPath, command, { cwd: home, encoding: "utf8", timeout: 30_000, env: { HOME: home, PATH: "/usr/bin:/bin" } }); return { status: done.status, said: (done.stdout + done.stderr).trim() }; };
-  const install = (version: number) => {
-    const from = join(home, `.install-zeros.${version}`), files = ["host.cjs", "pty.node", "sqlite.node", "zeros.cjs"], kept = ["node", "NODE-LICENSE", "zeros"];
+  const install = (version: number, { form = 1, more = [], without = [], protocol = 22, keys = [privateKey], change = () => {} }: Package = {}) => {
+    const from = join(home, `.install-zeros.${version}`), files = ["host.cjs", "pty.node", "sqlite.node", "zeros.cjs", ...more].filter(name => !without.includes(name)).sort(), kept = ["node", "NODE-LICENSE", "zeros"];
     fs.rmSync(from, { recursive: true, force: true });
     fs.mkdirSync(from, { mode: 0o700 });
     for (const name of files) fs.writeFileSync(join(from, name), `// ${name} of ${version}`);
@@ -34,8 +35,9 @@ function computer() {
     fs.appendFileSync(join(from, "zeros.cjs"), `\nif (process.argv[3] === "enrollment") console.log(JSON.stringify({ enrollment: require("node:fs").existsSync(process.argv[5] + "/added") ? { machineId: "m" } : null }));`);
     for (const name of kept) fs.writeFileSync(join(from, name), name === "node" ? `#!/bin/sh\nexec "${process.execPath}" "$@"\n` : name, { mode: 0o700 });
     fs.writeFileSync(join(from, "manager.cjs"), manager, { mode: 0o700 });
-    const { platform, arch } = process, release = signRelease(from, { platform, arch, version, files, name: `0.4.1-alpha.${version}`, compatibility: { node: 24, protocol: 22, remote: [3], schema: 56, hostSchema: 18 } }, privateKey);
-    signStandalone(from, { platform, arch, release, files: kept }, privateKey);
+    const { platform, arch } = process, release = signRelease(from, { platform, arch, version, files, start: more, form, name: `0.4.1-alpha.${version}`, compatibility: { node: 24, protocol, remote: [3], schema: 56, hostSchema: 18 } }, ...keys);
+    signStandalone(from, { platform, arch, release, files: kept, form }, ...keys);
+    change(from, keys);
     return run(join(from, "manager.cjs"), "install-user");
   };
   return { root, install, version: () => run(join(root, "zeros.cjs"), "build-version").said, uninstall: () => run(join(root, "zeros.cjs"), "uninstall") };
@@ -108,4 +110,105 @@ unix("takes its own empty folders along, and can be installed again beside whate
     fs.rmSync(join(base, kept), { recursive: true });
     fs.rmdirSync(base);
   }
+}, 90_000);
+
+const builds = (root: string) => fs.readdirSync(root).filter(name => name.startsWith("build-")).sort();
+const permissions = (file: string) => (fs.statSync(file).mode & 0o777).toString(8);
+/** The same record with something that a later version of Zeros could add, signed anew. */
+const later = (name: string, more: object, fields: object = {}) => (folder: string, keys: KeyObject[]) => {
+  const file = join(folder, name), [tag, contents] = JSON.parse((JSON.parse(fs.readFileSync(file, "utf8")) as { payload: string }).payload) as [string, object];
+  const payload = JSON.stringify([tag, { ...contents, ...more }]);
+  fs.writeFileSync(file, JSON.stringify({ payload, signatures: [{ key: "of a later kind", signature: "x".repeat(300), algorithm: "new" }, ...keys.map(key => ({ key: createHash("sha256").update(createPublicKey(key).export({ type: "spki", format: "der" })).digest("hex").slice(0, 16), signature: sign(null, Buffer.from(payload), key).toString("base64url") }))], ...fields }));
+};
+
+unix("takes the newer form with files, fields and signatures that it has never heard of", () => {
+  const { root, install, version, uninstall } = computer();
+  const unknown = (folder: string, keys: KeyObject[]) => { later("release.json", { channel: { from: "later" } }, { also: 1 })(folder, keys); later("bootstrap.json", { exchanged: true })(folder, keys); };
+  expect(install(7, { form: 2, more: ["speech-2.node", "zeros-helper"], change: unknown })).toEqual({ status: 0, said: expect.stringMatching(/^Installed Zeros Alpha 0\.4\.1-alpha\.7\. /) });
+  expect(version()).toBe("Zeros Alpha 0.4.1-alpha.7");
+  expect(["speech-2.node", "zeros-helper", "host.cjs"].map(name => permissions(join(root, "build-7", name)))).toEqual(["700", "700", "600"]);
+  expect(fs.readdirSync(join(root, "build-7")).filter(name => name.endsWith(".json"))).toEqual(["release.json"]);
+  expect(install(8, { form: 2, change: unknown }).said).toMatch(/Updated Zeros Alpha 0\.4\.1-alpha\.8\. /);
+  expect(uninstall().status).toBe(0);
+  expect(fs.existsSync(join(root, ".."))).toBe(false);
+}, 90_000);
+
+unix("takes a version without a file that all have today, and one made after the app's own protocol changed", () => {
+  const { install, version } = computer();
+  install(7, { form: 2 });
+  expect(install(8, { form: 2, without: ["sqlite.node", "pty.node", "host.cjs"] }).said).toMatch(/Updated /);
+  expect(install(9, { protocol: 23 }).said).toMatch(/Updated /);
+  expect(install(10, { form: 2, protocol: 24 }).said).toMatch(/Updated /);
+  expect(install(11, { form: 2, without: ["zeros.cjs"] }).status).toBe(1);
+  expect(version()).toBe("Zeros Alpha 0.4.1-alpha.10");
+}, 90_000);
+
+unix("goes from the older form to the newer one and lets nothing between them pass", () => {
+  const { root, install, version } = computer();
+  install(7);
+  expect(install(8, { form: 2 }).said).toMatch(/Updated Zeros Alpha 0\.4\.1-alpha\.8\. /);
+  expect([version(), builds(root)]).toEqual(["Zeros Alpha 0.4.1-alpha.8", ["build-7", "build-8"]]);
+  // What says everything has nothing beside it.
+  fs.writeFileSync(join(root, "build-8", "update.json"), "{}", { mode: 0o600 });
+  expect(version()).not.toMatch(/^Zeros Alpha/);
+  fs.rmSync(join(root, "build-8", "update.json"));
+  expect(version()).toBe("Zeros Alpha 0.4.1-alpha.8");
+  const newer = join(root, "build-8", "release.json"), swap = (file: string, how: (record: Record<string, unknown>) => object) => {
+    const kept = fs.readFileSync(file, "utf8");
+    fs.writeFileSync(file, JSON.stringify(how(JSON.parse(kept) as Record<string, unknown>)));
+    const said = version();
+    fs.writeFileSync(file, kept);
+    return said;
+  };
+  const refused = expect.not.stringMatching(/^Zeros Alpha/);
+  expect(swap(newer, ({ payload, signatures }) => ({ payload, signature: (signatures as { signature: string }[])[0]!.signature }))).toEqual(refused);
+  expect(swap(newer, ({ payload, signatures }) => ({ payload: (payload as string).replace("0.4.1", "0.4.9"), signatures }))).toEqual(refused);
+  expect(swap(newer, ({ payload }) => ({ payload, signatures: [] }))).toEqual(refused);
+  // A record of one form in the envelope of the other, though its signature is right.
+  expect(install(9, { change: (folder, [key]) => {
+    const file = join(folder, "release.json"), { payload, signature } = JSON.parse(fs.readFileSync(file, "utf8")) as { payload: string; signature: string };
+    fs.writeFileSync(file, JSON.stringify({ payload, signatures: [{ key: createHash("sha256").update(createPublicKey(key!).export({ type: "spki", format: "der" })).digest("hex").slice(0, 16), signature }] }));
+  } }).status).toBe(1);
+  expect(version()).toBe("Zeros Alpha 0.4.1-alpha.8");
+}, 90_000);
+
+unix("takes what either of its keys has signed, and nothing else", () => {
+  const { install, version } = computer(), { privateKey: unknown } = generateKeyPairSync("ed25519");
+  expect(install(7, { form: 2 }).status).toBe(0);
+  expect(install(8, { form: 2, keys: [spare] }).said).toMatch(/^Installed .*\nUpdated /);
+  expect(install(9, { form: 2, keys: [unknown, privateKey] }).said).toMatch(/Updated /);
+  expect(install(10, { form: 1, keys: [spare] }).said).toMatch(/Updated /);
+  expect(install(11, { form: 2, keys: [unknown] }).status).toBe(1);
+  // The name of a key that it knows doesn't help.
+  expect(install(12, { form: 2, keys: [unknown], change: folder => { for (const name of ["release.json", "bootstrap.json"]) {
+    const record = JSON.parse(fs.readFileSync(join(folder, name), "utf8")) as { signatures: { key: string }[] };
+    record.signatures[0]!.key = createHash("sha256").update(createPublicKey(spare).export({ type: "spki", format: "der" })).digest("hex").slice(0, 16);
+    fs.writeFileSync(join(folder, name), JSON.stringify(record));
+  } } }).status).toBe(1);
+  expect(version()).toBe("Zeros Alpha 0.4.1-alpha.10");
+}, 90_000);
+
+unix("lets what a later version puts beside it be, and takes it along at the end", () => {
+  const { root, install, version, uninstall } = computer();
+  install(7, { form: 2 });
+  fs.mkdirSync(join(root, ".zeros-exchange", "deep"), { recursive: true });
+  fs.writeFileSync(join(root, ".zeros-exchange", "deep", "node"), "x");
+  fs.writeFileSync(join(root, ".zeros-next"), "x");
+  expect(version()).toBe("Zeros Alpha 0.4.1-alpha.7");
+  expect(install(8, { form: 2 }).said).toMatch(/Updated /);
+  fs.writeFileSync(join(root, "zeros-next"), "x");
+  expect(version()).not.toMatch(/^Zeros Alpha/);
+  fs.rmSync(join(root, "zeros-next"));
+  expect(fs.existsSync(join(root, ".zeros-exchange", "deep", "node"))).toBe(true);
+  expect(uninstall().status).toBe(0);
+  expect(fs.existsSync(join(root, ".."))).toBe(false);
+}, 90_000);
+
+unix("takes no file name that leads elsewhere, that a system keeps for itself, or that is there twice", () => {
+  const { install } = computer(), named = (name: string) => (folder: string, keys: KeyObject[]) => {
+    const { files } = (JSON.parse((JSON.parse(fs.readFileSync(join(folder, "release.json"), "utf8")) as { payload: string }).payload) as [string, { files: { name: string }[] }])[1];
+    later("release.json", { files: [...files, { ...files[0], name }] })(folder, keys);
+  };
+  for (const name of ["../x", "a/b", ".hidden", "con", "LPT1.txt", "HOST.cjs", "release.json", "Update.json", "ends.", "x".repeat(65), ""])
+    expect([name, install(7, { form: 2, change: named(name) }).status]).toEqual([name, 1]);
 }, 90_000);

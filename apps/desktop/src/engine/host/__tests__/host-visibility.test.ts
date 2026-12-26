@@ -3,12 +3,11 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { promisify } from "node:util";
 import type Database from "better-sqlite3";
-import { afterEach, describe, expect, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { remoteHostOperationPermission } from "@zeros/protocol/remote-host";
 import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS } from "../operation-params";
 import { requests } from "./host-requests";
 import { git, peopleOnOneHost } from "./people-fixtures";
-import { itDirectHost } from "./profile-fixtures";
 
 const work = vi.hoisted(() => ({ on: false, seen: [] as string[] }));
 vi.mock("node:child_process", async original => {
@@ -69,7 +68,7 @@ async function world() {
 }
 
 describe("a workspace someone can't see", () => {
-  itDirectHost("answers every read and operation as one that never existed, and does no work in it", async () => {
+  it("answers every read and operation as one that never existed, and does no work in it", async () => {
     const w = await world();
     expect(Object.keys(w.ask.reads).sort()).toEqual(Object.keys(HOST_READ_PARAMS).filter(name => name !== "workspace.list" && name !== "agents.list" && !remoteHostOperationPermission(name)).sort());
     expect(Object.keys(w.ask.operations).sort()).toEqual(Object.keys(HOST_OPERATION_PARAMS).filter(name => !["workspace.create", "workspace.createFromBranch", "agent.handoverApart"].includes(name) && !remoteHostOperationPermission(name)).sort());
@@ -93,7 +92,7 @@ describe("a workspace someone can't see", () => {
     expect(w.db.prepare("SELECT count(*) FROM remote_receipts WHERE controller_id = ?").pluck().get(w.principals.priya.controllerId)).toBe(1);
   }, 120_000);
 
-  itDirectHost("is no part of what the rest of the host says", async () => {
+  it("is no part of what the rest of the host says", async () => {
     const w = await world();
     const mine = await w.must<{ workspaces: Array<{ workspaceId: string }> }>(w.read("priya", "workspace.list"));
     expect(mine.workspaces.map(row => row.workspaceId)).toEqual([w.hers]);
@@ -101,7 +100,7 @@ describe("a workspace someone can't see", () => {
     expect(none).toEqual({ workspaces: [] });
   }, 60_000);
 
-  itDirectHost("gives nothing to its ids asked for in someone's own", async () => {
+  it("gives nothing to its ids asked for in someone's own", async () => {
     const w = await world(), mine = requests({ head: w.head, chatId: w.chatId, terminalId: randomUUID() });
     const none = requests({ head: "0123456789".repeat(4), chatId: randomUUID(), terminalId: randomUUID() });
     for (const name of ["chats.agent", "chats.queue", "chats.titleSeeds", "messages.window", "git.show", "git.blame"] as const) {
@@ -118,7 +117,7 @@ describe("a workspace someone can't see", () => {
 });
 
 describe("a workspace someone can see", () => {
-  itDirectHost("answers its owner and a teammate alike, and nobody once they are off the list", async () => {
+  it("answers its owner and a teammate alike, and nobody once they are off the list", async () => {
     const w = await world();
     await w.share("arun", w.his, "shared", ["priya"]);
     const asked = Object.entries(w.ask.reads).filter(([name]) => name !== "PTY_LIST" && name !== "agents.signIn");

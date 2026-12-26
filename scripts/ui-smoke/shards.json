@@ -63,7 +63,8 @@
     "customize-redesign",
     "codex-transcript",
     "codex-runtime-ui",
-    "design-pages"
+    "design-pages",
+    "design-folders"
   ],
   [
     "design-playback",
@@ -91,6 +92,7 @@
     "folder-workspace",
     "composer-send-failures",
     "cloud-create-first-turn",
+    "cloud-first-message",
     "parked-first-turn",
     "parked-first-turn-send",
     "question-card-scroll",
@@ -138,6 +140,7 @@
     "chat-redraws",
     "context-gauge",
     "remote-chat-dock",
+    "remote-create",
     "remote-going-back",
     "remote-return",
     "simulator-tab",

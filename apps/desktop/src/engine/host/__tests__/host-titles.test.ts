@@ -1,12 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import Database from "better-sqlite3";
-import { afterEach, describe, expect, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RemoteAccessFrame } from "@zeros/protocol/remote-authority";
 import { openZerosDb } from "../../db";
 import { worktreeSeedPath } from "../../db/paths";
 import { peopleOnOneHost } from "./people-fixtures";
-import { itDirectHost } from "./profile-fixtures";
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); });
@@ -33,7 +32,7 @@ async function world() {
 }
 
 describe("a name given on a computer", () => {
-  itDirectHost("reaches everybody who may see the workspace, and nobody else", async () => {
+  it("reaches everybody who may see the workspace, and nobody else", async () => {
     const w = await world();
     expect(await w.priya.title()).toBeNull();
     await w.name("arun", w.own, "Secret plan");
@@ -52,7 +51,7 @@ describe("a name given on a computer", () => {
     expect(await w.priya.title()).toBe("Sign-in");
   }, 60_000);
 
-  itDirectHost("is there for an app that saw the workspace before it had one", async () => {
+  it("is there for an app that saw the workspace before it had one", async () => {
     const w = await world(), later = await w.workspace("arun");
     await w.share("arun", later, "shared", ["priya"]);
     const before = w.priya.told().length;
@@ -64,7 +63,7 @@ describe("a name given on a computer", () => {
 });
 
 describe("a workspace renamed from an app", () => {
-  itDirectHost("takes the name from everybody who may edit there, and every app hears it", async () => {
+  it("takes the name from everybody who may edit there, and every app hears it", async () => {
     const w = await world(), rename = (who: Who, title: string, id = w.shared) => w.operate(who, "workspace.rename", id, { title });
     expect(await rename("arun", "Login")).toEqual({ ok: true, result: { workspaceId: w.shared, title: "Login" } });
     for (const app of [w.arun, w.priya]) await vi.waitFor(() => expect(app.told()).toEqual([w.shared]), { timeout: 3_000 });
@@ -90,7 +89,7 @@ describe("a workspace renamed from an app", () => {
 });
 
 describe("the status of a workspace set from an app", () => {
-  itDirectHost("is taken from everybody who may edit there, and every app hears it, whoever changes it", async () => {
+  it("is taken from everybody who may edit there, and every app hears it, whoever changes it", async () => {
     const w = await world(), set = (who: Who, status: string, id = w.shared) => w.operate(who, "workspace.setStatus", id, { status });
     const status = async (id = w.shared) => (await w.must<{ workspaces: { workspaceId: string; status: string }[] }>(w.read("arun", "workspace.list"))).workspaces.find(row => row.workspaceId === id)?.status;
     expect(await set("priya", "in-review")).toEqual({ ok: true, result: { workspaceId: w.shared, status: "in-review" } });
@@ -116,7 +115,7 @@ describe("the status of a workspace set from an app", () => {
 });
 
 describe("a chat renamed from an app", () => {
-  itDirectHost("keeps everything but its name, and never makes a chat", async () => {
+  it("keeps everything but its name, and never makes a chat", async () => {
     const w = await world(), chatId = await w.name("arun", w.shared, "First");
     const chats = async () => (await w.must<{ chats: { chatId: string; title: string | null; agentId: string }[] }>(w.read("priya", "chats.list", w.shared))).chats;
     const [before] = await chats(), rename = (who: Who, id: string, title: string, at = w.shared) => w.operate(who, "chats.rename", at, { chatId: id, title });
@@ -137,7 +136,7 @@ describe("a chat renamed from an app", () => {
     expect(await rename("arun", chatId, "Closed")).toMatchObject({ ok: false, error: { code: "chat-not-in-workspace" } });
   }, 60_000);
 
-  itDirectHost("names a workspace that has no name yet", async () => {
+  it("names a workspace that has no name yet", async () => {
     const w = await world(), chatId = randomUUID();
     await w.must(w.operate("arun", "chats.upsert", w.shared, { chat: { chatId } }));
     expect(await w.arun.title()).toBeNull();

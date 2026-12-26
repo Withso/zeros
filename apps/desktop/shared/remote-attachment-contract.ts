@@ -21,6 +21,7 @@ export const ATTACHMENT_LIMITS = Object.freeze({
 });
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase());
+export const AttachmentIdSchema = uuid;
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
 const size = z.int().min(0).max(ATTACHMENT_LIMITS.fileBytes);
 const distinct = (ids: string[]) => new Set(ids).size === ids.length;

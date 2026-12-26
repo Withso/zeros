@@ -25,7 +25,7 @@ function harness(cwd = folder, selection: unknown = null, cloudSelection?: () =>
   useSessionsStore.getState().setSession(chatId, { ...BLANK, cwd, messages });
   const send = vi.fn(async () => {}), truncate = vi.fn(async () => {}), toast = { error: vi.fn(), warning: vi.fn() };
   const encodeAttachments = vi.fn(async () => ({ blocks: [], bubbleAttachments: [], bubbleAttachmentById: new Map(), skipped: [] }));
-  const resend = vi.fn(async () => {});
+  const resend = vi.fn(async () => true);
   let current = true;
   const dispose = vi.fn();
   const context = { chatId, chatThread: { folder: cwd }, transcriptReadOnly: elsewhere, rewindable: elsewhere ? new Set(["old"]) : null, resendRemoteMessage: resend, useSessionsStore, isCloudWorkspace,
@@ -90,12 +90,19 @@ it("binds a Cloud resubmission to the selected VM context before truncation", as
 
 it("sends an edit in a chat on another computer to that computer alone, and keeps the chat until it took it", async () => {
   const h = harness("/another/computer", null, undefined, true);
-  for (const [text, attachments] of [["  ", []], ["edited", [{ id: "file" }]]] as const) expect(await h.edit(text, [...attachments])).toBe(false);
+  expect(await h.edit("  ")).toBe(false);
   expect(h.resend).not.toHaveBeenCalled();
   h.resend.mockRejectedValueOnce(new Error("gone"));
   await expect(h.edit()).rejects.toThrow("gone");
+  // One of its files can't go.
+  h.resend.mockResolvedValueOnce(false);
+  expect(await h.edit()).toBe(false);
   expect(h.rows()).toEqual(h.messages);
+  // A file can go without a word.
+  const files = [{ id: "file" }];
+  await h.edit("  ", files);
+  expect(h.resend).toHaveBeenLastCalledWith("local-chat", "old", "", files);
   await h.edit(" edited ");
-  expect(h.resend).toHaveBeenLastCalledWith("local-chat", "old", "edited");
+  expect(h.resend).toHaveBeenLastCalledWith("local-chat", "old", "edited", []);
   expect([h.rows(), h.truncate.mock.calls.length, h.send.mock.calls.length]).toEqual([[], 0, 0]);
 });

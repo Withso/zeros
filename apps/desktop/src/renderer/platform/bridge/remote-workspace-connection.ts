@@ -22,7 +22,7 @@ export class RemoteWorkspaceConnection {
   private open: WorkspaceOperations | undefined;
   private closed = false;
   /** Why the host refused the request being sent. The client reports only the kind of refusal. */
-  private refusal: { reason?: string } | undefined;
+  private refusal: Pick<CallResult, "reason" | "error"> | undefined;
   private sent: Promise<CallResult> | undefined;
 
   constructor(
@@ -46,13 +46,13 @@ export class RemoteWorkspaceConnection {
   async read(operation: string, params: Record<string, unknown>): Promise<CallResult> {
     const opened = await this.connect();
     if ("reason" in opened) return { ok: false, reason: opened.reason };
-    const refusal: { reason?: string } = {};
+    const refusal: Pick<CallResult, "reason" | "error"> = {};
     this.refusal = refusal;
     const answer = opened.client.read(operation, params);
     this.refusal = undefined;
     const result = await answer;
     if (result.ok) return { ok: true, result: result.value };
-    return { ok: false, reason: refusal.reason ?? (result.code === "stale-connection" ? "host-changed" : result.code) };
+    return { ok: false, reason: result.code === "stale-connection" ? "host-changed" : result.code, ...refusal };
   }
 
   /** What main answers, also once access changed meanwhile: it happened, and main follows a send whose end nobody saw. */
@@ -135,11 +135,11 @@ export class RemoteWorkspaceConnection {
       if (sent.operationId === undefined || sent.started === false || NOT_STARTED.has(reason)) return error(reason);
       return reason === "failed" && sent.error ? ended("failed", { error: sent.error }) : ended("unknown");
     }
-    const answer = this.current() ? await this.commands.read(hostId, input.operation, destination, input.params)
+    const answer: CallResult = this.current() ? await this.commands.read(hostId, input.operation, destination, input.params)
       : { ok: false, reason: "feature-off" };
     if (answer.ok) return reply({ method: "read", operation: input.operation, value: answer.result });
     const reason = answer.reason ?? "refused";
-    if (refusal) refusal.reason = reason;
+    if (refusal) Object.assign(refusal, { reason, ...(answer.error && { error: answer.error }) });
     return error(reason);
   }
 }

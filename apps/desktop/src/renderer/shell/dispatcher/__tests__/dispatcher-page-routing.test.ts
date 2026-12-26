@@ -14,7 +14,8 @@ describe("Create Workspace page routing", () => {
     );
 
     expect(dispatcher).toContain("export function DispatcherPage");
-    expect(dispatcher).toContain("<main");
+    expect(dispatcher).toContain("<CreatePage");
+    expect(source("apps/desktop/src/renderer/shell/dispatcher/create-page.tsx")).toContain("<main");
     expect(dispatcher).not.toContain("<Dialog");
     expect(dispatcher).not.toContain("DialogContent");
   });
@@ -23,10 +24,14 @@ describe("Create Workspace page routing", () => {
     const dispatcher = source(
       "apps/desktop/src/renderer/shell/dispatcher/dispatcher-modal.tsx",
     );
-    const context = dispatcher.indexOf('data-dispatcher-context=""');
+    const page = source("apps/desktop/src/renderer/shell/dispatcher/create-page.tsx");
+    const row = page.indexOf('data-dispatcher-context=""');
+    const context = dispatcher.indexOf("context={");
     const card = dispatcher.indexOf("<section");
     const composer = dispatcher.search(/<DispatcherComposer(?:\s|>)/);
 
+    expect(row).toBeGreaterThanOrEqual(0);
+    expect(page.lastIndexOf("{children}")).toBeGreaterThan(row);
     expect(context).toBeGreaterThanOrEqual(0);
     expect(dispatcher).not.toContain("<WorkspaceModeToggleView");
     expect(card).toBeGreaterThan(context);

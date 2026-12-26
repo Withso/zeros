@@ -1,7 +1,6 @@
 import * as path from "node:path";
-import { afterEach, describe, expect, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { git, peopleOnOneHost } from "./people-fixtures";
-import { itDirectHost } from "./profile-fixtures";
 
 const opened = vi.hoisted(() => [] as string[]);
 vi.mock("node:fs", async original => {
@@ -17,7 +16,7 @@ const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); });
 
 describe("what a request costs in a repository with long logs", () => {
-  itDirectHost("reads none of them for files, status, tags or stashes, and only what changed for a second list of branches", async () => {
+  it("reads none of them for files, status, tags or stashes, and only what changed for a second list of branches", async () => {
     const w = await peopleOnOneHost(["arun", "priya"], clean => cleanups.push(clean));
     const his = await w.workspace("arun"), hers = await w.workspace("priya"), at = w.checkout(his), own = git(at, "branch", "--show-current");
     git(at, "switch", "-q", "-c", "his-one");

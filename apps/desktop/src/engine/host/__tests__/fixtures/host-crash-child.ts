@@ -3,6 +3,7 @@
 // a workspace create, an archive or a restore. Each point is a TEMP trigger on
 // the connection the engine itself writes through, so the process dies between
 // two durable writes with everything before them committed and nothing after them.
+import "../../../transport/__tests__/pipe-on-windows";
 import { hostServeSteps, serveHost } from "../../serve";
 
 const [root, point] = process.argv.slice(2);

@@ -3,6 +3,7 @@
 // repository they name (or whose folder they give), and the project folder
 // names each repository's own instruction files.
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdtemp, mkdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,8 +11,11 @@ import { promisify } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
 import type { BridgeMessage } from "@zeros/protocol/messages";
 import { CloudWorker } from "../worker";
-import { CLIENT_A, FakeRelay, browserFrame, config } from "./worker-fixtures";
+import { CLIENT_A, FakeRelay, WORKSPACE_KEY, browserFrame, config } from "./worker-fixtures";
+import type { DesignEngineHost } from "../inbound-bridge";
+import { configureDesignFonts, resetDesignFontsForTests } from "@zeros/design-engine/style-fonts";
 import { workerChildEnvironment } from "../drivers/shared/agent-environment";
+import { SessionStore } from "../sessions/session-store";
 import { WorkspaceScope } from "../workspace/scope";
 import { gitCredential } from "../credentials/broker";
 import { fetchPlannedSubmodules } from "../workspace/submodules";
@@ -27,7 +31,7 @@ const exec = promisify(execFile);
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
-async function fixture(options: { setup?: boolean; unborn?: boolean; environment?: boolean; acting?: boolean; terminal?: boolean; woken?: boolean } = {}) {
+async function fixture(options: { setup?: boolean; unborn?: boolean; environment?: boolean; acting?: boolean; terminal?: boolean; woken?: boolean; chat?: string; design?: (host: DesignEngineHost) => void } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "worker-repositories-"));
   cleanups.push(() => rm(directory, { recursive: true, force: true }));
   const root = join(directory, "zeros-app"), state = join(directory, "state");
@@ -37,6 +41,12 @@ async function fixture(options: { setup?: boolean; unborn?: boolean; environment
     await mkdir(join(state, "repositories", "1"), { recursive: true });
     await writeFile(join(state, "repositories", "1", "workspace.json"), JSON.stringify({ workspaceId: config.workspace.id, root: join(root, "web"),
       baseBranch: "main", configuredBase: "main", createdAt: 1 }));
+  }
+  // A chat that an app put into the first repository's folder, before it knew of several.
+  if (options.chat) {
+    const store = await SessionStore.open(join(state, "sessions"), WORKSPACE_KEY);
+    await store.upsert({ id: options.chat, folder: join(root, "api"), agentId: "claude", createdAt: 1, updatedAt: 2 });
+    await store.flush();
   }
   for (const name of ["api", "web"]) {
     const checkout = join(root, name);
@@ -68,6 +78,7 @@ async function fixture(options: { setup?: boolean; unborn?: boolean; environment
   const workspace = { ...config.workspace, repository: "withso/api", checkoutPath: join(root, "api"), branch: "zeros/app", baseBranch: "main",
     root, repositories: [repository("api"), repository("web")] };
   const relay = Object.assign(new FakeRelay(), {
+    ...(options.design ? { setDesignEngine: options.design } : {}),
     reportSetup: vi.fn(async (_status: unknown) => {}), reportRepositorySetup: vi.fn(async (_repository: string, _status: unknown) => {}),
     ...(!options.unborn ? { reportRepositoryEnvironment: vi.fn(async (_repository: string, _report: unknown) => {}) } : {}) });
   const prepareCheckout = vi.fn(async (repo: typeof config.workspace) => {
@@ -101,6 +112,25 @@ it.skipIf(process.platform !== "linux")("scopes terminal variables to the canoni
     await expect.poll(() => f.relay.bridge("PTY_DATA").some(({ frame }) => frame.type === "PTY_DATA" && frame.sessionId === repository &&
       frame.data.includes(`checked-${repository}`)), { timeout: 8000 }).toBe(true);
   }
+}, 20_000);
+
+it("tells the app's canvases when a Google font of one repository's Design folder arrives", async () => {
+  const setDesignEngine = vi.fn<(host: DesignEngineHost) => void>();
+  const f = await fixture({ design: setDesignEngine });
+  configureDesignFonts({ fetch: (async (url: URL) => new Response(url.hostname === "fonts.googleapis.com"
+    ? "@font-face { font-family: 'Inter'; src: url(https://fonts.gstatic.com/s/inter/v1/latin.woff2) format('woff2'); }" : "font")) as typeof fetch });
+  try {
+    const call = (op: string, params: Record<string, unknown> = {}) => setDesignEngine.mock.calls[0]![0].handle(
+      { type: "DESIGN_ENGINE_REQUEST", id: randomUUID(), op, params: { workspaceId: `${WORKSPACE_KEY}/web`, ...params } },
+      () => true, new AbortController().signal, { id: "connection", authority: "desktop" });
+    const { snapshot } = await call("design.initialize") as { snapshot: { directory: string } };
+    const created = await call("design.frame.create", { title: "Hero" }) as { snapshot: { frames: { file: string }[] } };
+    const canvas = join(f.root, "web", snapshot.directory, "meta/canvas.json");
+    await writeFile(canvas, JSON.stringify({ ...JSON.parse(await readFile(canvas, "utf8")), fonts: [{ family: "Inter", provider: "google" }] }));
+    await call("design.frame", { frame: created.snapshot.frames[0]!.file });
+    await expect.poll(() => f.relay.bridge("DB_CHANGED").map(({ frame }) => frame).filter(frame => frame.type === "DB_CHANGED" && frame.kinds.includes("designStyles")))
+      .toEqual([expect.objectContaining({ kinds: ["designStyles"], workspaceIds: [config.workspace.id] })]);
+  } finally { resetDesignFontsForTests(); }
 }, 20_000);
 
 it("prepares every repository's checkout and sends each Git request to the repository it names or whose folder it gives", async () => {
@@ -176,6 +206,22 @@ it("names each repository's own instruction files in the project folder, and nev
   const { writeWorkspaceInstructions } = await import("../workspace/instructions");
   await writeWorkspaceInstructions(new WorkspaceScope(f.workspace));
   expect(await readFile(join(f.root, "AGENTS.md"), "utf8")).toBe("mine\n");
+});
+
+it("keeps every chat with the whole workspace, also one that an app puts into the first repository's folder", async () => {
+  const f = await fixture({ chat: "saved" });
+  const folders = async () => (await f.request("chats.list") as unknown as { result: { chats: Array<{ id: string; folder: string }> } }).result.chats
+    .map(({ id, folder }) => [id, folder]).sort();
+  expect(await folders()).toEqual([["saved", f.root]]);
+  const chat = { id: "sent", agentId: "claude", createdAt: 1, updatedAt: 2 };
+  expect(await f.request("chats.upsert", { chat: { ...chat, folder: join(f.root, "api") } })).toMatchObject({ type: "WORKSPACE_RESPONSE" });
+  expect(await folders()).toEqual([["saved", f.root], ["sent", f.root]]);
+  // A folder of another workspace stays refused.
+  expect(await f.request("chats.upsert", { chat: { ...chat, folder: "/home/user/other" } })).toMatchObject({ type: "WORKSPACE_ERROR" });
+  // An app that still takes the first repository for the root can go on with the chat.
+  expect(await f.request("chats.setComposerMode", { chatId: "sent", folder: join(f.root, "api"), mode: "code", expectedRevision: 0 }))
+    .toMatchObject({ type: "WORKSPACE_RESPONSE", result: { mode: "code" } });
+  expect(await f.request("chats.summariesForFolder", { folder: join(f.root, "api") })).toMatchObject({ type: "WORKSPACE_RESPONSE" });
 });
 
 it("keeps each repository's scope to its own checkout and the root's to the project folder", async () => {

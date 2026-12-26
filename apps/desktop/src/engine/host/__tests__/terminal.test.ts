@@ -77,7 +77,7 @@ it.skipIf(!binary || process.platform !== "linux")("runs a real interactive Linu
   const { terminalId } = await pool.open(owner, root, { cols: 80, rows: 24 }, () => active);
   const write = (data: string) => pool.control(owner, { operation: "PTY_WRITE", params: { terminalId, data } });
   const output = () => pool.list(owner, { terminalId }).output;
-  await expect.poll(output).toContain("bash-");
+  await expect.poll(output).toMatch(/^This terminal is limited to this workspace, without Git and the network\.\r\n[^\n]*bash-/);
   write(`test ! -r '${folder}/outside' && test ! -s .git && test -z "$SSH_AUTH_SOCK" && test ! -e /proc/1 && echo $((5*11)) > hello\r`);
   await expect.poll(() => { try { return readFileSync(join(root, "hello"), "utf8"); } catch { return ""; } }).toBe("55\n");
   pool.control(owner, { operation: "PTY_RESIZE", params: { terminalId, cols: 115, rows: 36 } });

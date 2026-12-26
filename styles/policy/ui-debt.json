@@ -56,9 +56,6 @@
         "mr-[-0.35rem]": 1,
         "mr-[-0.45rem]": 1
       },
-      "apps/desktop/src/renderer/shell/dispatcher/dispatcher-composer.tsx": {
-        "z-[5]": 1
-      },
       "apps/desktop/src/renderer/shell/workbench/tab-strip.tsx": {
         "rounded-[2px]": 1
       },

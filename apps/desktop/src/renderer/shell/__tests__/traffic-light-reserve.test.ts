@@ -1,56 +1,80 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from "vitest";
-import { installTrafficLightReserve, titleBarHeightPx, trafficLightReservePx } from "../traffic-light-reserve";
+import { afterEach, expect, it, vi } from "vitest";
+import { installTrafficLightReserve } from "../traffic-light-reserve";
 import { TRAFFIC_LIGHT_RESERVE_CLS } from "../sidebar-toggle";
 
-// macOS draws the window buttons in screen points; the reserve is CSS pixels.
-// Zoomed out, 80 CSS px is narrower than the buttons and the toggle overlapped
-// the green one (4/11/16 pt at one/two/three ⌘− steps on macOS).
-describe("traffic-light reserve", () => {
-  afterEach(() => {
-    document.documentElement.style.removeProperty("--traffic-light-reserve");
-    document.documentElement.style.removeProperty("--title-bar-height");
-  });
+const style = document.documentElement.style;
+const sizes = () => [
+  style.getPropertyValue("--title-bar-height"),
+  style.getPropertyValue("--traffic-light-reserve"),
+];
 
-  it("keeps 80 screen points when zoomed out", () => {
-    expect(trafficLightReservePx(1000, 1000)).toBe(80);
-    expect(trafficLightReservePx(1000, 1200)).toBe(96); // zoom 0.833
-    expect(trafficLightReservePx(1000, 1440)).toBe(115); // zoom 0.694
-  });
+function resize(outer: number, inner: number) {
+  vi.stubGlobal("outerWidth", outer);
+  vi.stubGlobal("innerWidth", inner);
+  window.dispatchEvent(new Event("resize"));
+}
 
-  it("never shrinks below 80 CSS px when zoomed in or measured oddly", () => {
-    expect(trafficLightReservePx(1200, 1000)).toBe(80);
-    expect(trafficLightReservePx(0, 1000)).toBe(80);
-    expect(trafficLightReservePx(1000, 0)).toBe(80);
+function install(factor: number) {
+  const getZoomFactor = vi.fn(() => factor);
+  const listeners = new Set<(zoom: number) => void>();
+  vi.stubGlobal("__ZEROS_NATIVE__", {
+    getZoomFactor,
+    on(name: string, listener: (zoom: number) => void) {
+      expect(name).toBe("app-zoom-changed");
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
   });
+  const dispose = installTrafficLightReserve();
+  return { dispose, getZoomFactor, zoom: (next: number) => listeners.forEach(listener => listener(next)) };
+}
 
-  // The lights sit at a fixed y in points. A 38 CSS px band put the toggle
-  // ~4pt below them at 120% and ~3pt above them at 83%.
-  it("keeps the title bar 38 screen points tall at every zoom", () => {
-    expect(titleBarHeightPx(1000, 1000)).toBe(38);
-    expect(titleBarHeightPx(1200, 1000)).toBe(32); // zoom 1.2
-    expect(titleBarHeightPx(1000, 1200)).toBe(46); // zoom 0.833
-    expect(titleBarHeightPx(1000, 1440)).toBe(55); // zoom 0.694
-  });
+afterEach(() => {
+  style.removeProperty("--traffic-light-reserve");
+  style.removeProperty("--title-bar-height");
+  vi.unstubAllGlobals();
+});
 
-  it("keeps the title bar tall enough for its 28px buttons when zoomed far in", () => {
-    expect(titleBarHeightPx(1440, 1000)).toBe(28); // zoom 1.44
-    expect(titleBarHeightPx(3000, 1000)).toBe(28);
-    expect(titleBarHeightPx(0, 1000)).toBe(38);
-    expect(titleBarHeightPx(1000, 0)).toBe(38);
-  });
-
-  it("publishes the reserve and title bar height on zoom", () => {
-    Object.defineProperty(window, "outerWidth", { configurable: true, value: 1000 });
-    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1200 });
-    const dispose = installTrafficLightReserve(window);
-    expect(document.documentElement.style.getPropertyValue("--traffic-light-reserve")).toBe("96px");
-    expect(document.documentElement.style.getPropertyValue("--title-bar-height")).toBe("46px");
-    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1000 });
-    window.dispatchEvent(new Event("resize"));
-    expect(document.documentElement.style.getPropertyValue("--traffic-light-reserve")).toBe("80px");
-    expect(document.documentElement.style.getPropertyValue("--title-bar-height")).toBe("38px");
+it("keeps the header level when the inner and outer widths change on different frames", () => {
+  const { dispose, getZoomFactor } = install(1);
+  try {
+    for (const [outer, inner] of [[1300, 1300], [1728, 1300], [1300, 1728]]) {
+      resize(outer, inner);
+      expect.soft(sizes(), `${outer} / ${inner}`).toEqual(["38px", "80px"]);
+    }
+    expect(getZoomFactor).toHaveBeenCalledTimes(1);
+  } finally {
     dispose();
-    expect(TRAFFIC_LIGHT_RESERVE_CLS).toContain("--traffic-light-reserve");
-  });
+  }
+});
+
+it.each([
+  [0.8, "48px", "100px"],
+  [1, "38px", "80px"],
+  [1.5, "28px", "80px"],
+] as const)("publishes the starting sizes synchronously at zoom %s", (factor, height, reserve) => {
+  const { dispose } = install(factor);
+  expect(sizes()).toEqual([height, reserve]);
+  dispose();
+});
+
+it("follows zoom changes until disposed and keeps them through resizes", () => {
+  const { dispose, zoom } = install(1);
+  zoom(1.1);
+  expect(sizes()).toEqual(["35px", "80px"]);
+  zoom(0.9);
+  resize(1300, 850);
+  expect(sizes()).toEqual(["42px", "89px"]);
+  dispose();
+  zoom(1);
+  expect(sizes()).toEqual(["42px", "89px"]);
+});
+
+it("uses normal zoom without the native bridge", () => {
+  resize(1728, 1300);
+  const dispose = installTrafficLightReserve();
+  expect(sizes()).toEqual(["38px", "80px"]);
+  expect(TRAFFIC_LIGHT_RESERVE_CLS).toContain("--traffic-light-reserve");
+  dispose();
 });

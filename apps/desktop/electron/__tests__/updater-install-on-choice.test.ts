@@ -1,3 +1,6 @@
+import { chmodSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -169,5 +172,45 @@ describe("while the chosen install runs (Squirrel ingests for about 9 s on a rea
     mocks.handlers.get("error")!(new Error("Squirrel could not read the update"));
     expect(updater.getUpdaterStatus()).toMatchObject({ kind: "error" });
     expect(mocks.updater.checkForUpdates).toHaveBeenCalledOnce();
+  });
+
+  describe.skipIf(process.getuid?.() === 0)("on a Mac whose applications folder this account may not write", () => {
+    const executable = process.execPath;
+    let root: string;
+    const appIn = (mode: number) => {
+      root = mkdtempSync(join(tmpdir(), "zeros-apps-"));
+      mkdirSync(join(root, "Applications", "Zeros.app", "Contents", "MacOS"), { recursive: true });
+      chmodSync(join(root, "Applications"), mode);
+      process.execPath = join(root, "Applications", "Zeros.app", "Contents", "MacOS", "Zeros");
+    };
+    afterEach(() => {
+      process.execPath = executable;
+      chmodSync(join(root, "Applications"), 0o700);
+      rmSync(root, { recursive: true, force: true });
+    });
+
+    it("says that an administrator has to do it, still offers it, and tells the window to restart no more by itself", async () => {
+      appIn(0o555);
+      const { updater } = await installingUpdater();
+      mocks.handlers.get("error")!(new Error("The authorization was cancelled"));
+      expect(updater.getUpdaterStatus()).toMatchObject({ kind: "error", message: "An administrator of this Mac has to update Zeros." });
+      mocks.handlers.get("update-downloaded")!({ version: "1.2.4" });
+      expect(updater.getUpdaterStatus()).toMatchObject({ kind: "ready", version: "1.2.4", onlyByHand: true });
+      // Somebody who knows an administrator's password can still press it.
+      expect(updater.installStagedUpdate()).toBe(true);
+      await vi.waitFor(() => expect(mocks.updater.quitAndInstall).toHaveBeenCalledTimes(2));
+    });
+
+    it.each([
+      ["this account may write there", 0o755, new Error("Squirrel could not read the update"), /Try again in a moment/],
+      ["the disk is full", 0o555, Object.assign(new Error("write"), { code: "ENOSPC" }), /free disk space/],
+    ])("keeps its sentence when %s", async (_words, mode, error, message) => {
+      appIn(mode);
+      const { updater } = await installingUpdater();
+      mocks.handlers.get("error")!(error);
+      expect(updater.getUpdaterStatus()).toMatchObject({ kind: "error", message: expect.stringMatching(message) });
+      mocks.handlers.get("update-downloaded")!({ version: "1.2.4" });
+      expect(updater.getUpdaterStatus()).not.toHaveProperty("onlyByHand");
+    });
   });
 });

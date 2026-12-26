@@ -3,7 +3,7 @@ import { HIDDEN_DESIGN_MANIFEST_FILE, parseDesignManifest } from "../design/mani
 import { decodeCanvasFile } from "../design/canvas-file";
 import { resolveDesignManifestLayout, type DesignDirectoryLayout } from "../design/layout";
 import { stickyRecognizedDesignDirectories } from "../design/recognition-store";
-import { designRegistryAtGitRef } from "../design/metadata-git";
+import { designRegistrationsAtGitRef } from "../design/metadata-git";
 import { runGit } from "./git-exec";
 import { GitError } from "./errors";
 
@@ -63,13 +63,8 @@ export async function assertDesignCommitMetadata(
       if (entries.has(`${root}/.zeros-canvas.json`)) continue;
       // Until it is restored, a hidden folder is committed like any other.
       if (entries.has(`${root}/meta/${HIDDEN_DESIGN_MANIFEST_FILE}`)) continue;
-      const registry = await designRegistryAtGitRef(cwd, ":", env);
-      if (
-        Object.values(registry?.directories ?? {}).some(
-          (entry) => entry.path === root,
-        )
-      )
-        continue;
+      const registered = await designRegistrationsAtGitRef(cwd, ":", env);
+      if (registered.some((entry) => entry.path === root)) continue;
       throw new GitError({
         code: "VALIDATION_FAILED",
         message: `Stage the Design registration (${root}/meta/design.toml or the legacy ${root}/design.toml) and ${root}/rules.md with this Design folder before committing.`,

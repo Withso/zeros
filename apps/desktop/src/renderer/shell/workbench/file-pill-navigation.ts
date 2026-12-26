@@ -7,7 +7,9 @@ import {
 } from "@/renderer/platform/bridge/cloud-workspace-key";
 import { relativeWorkspaceFilePath } from "@/renderer/platform/workspace-file-path";
 import { useWorkspaceStore } from "@/renderer/state/store";
-import { workbenchScopeForFolder } from "@/renderer/state/workspace-store";
+import { selectCurrentRepository, workbenchScopeForFolder } from "@/renderer/state/workspace-store";
+import { inWorkspaceFolder, repositoryFile } from "@/renderer/state/workspace-repositories";
+import type { Workspace, WorkspaceRepository } from "@/renderer/platform/git";
 import { peekLiveWorkspaceUnion } from "@/renderer/state/use-projects";
 import { findWorkspaceForFolder } from "@/renderer/state/workspace-resolution";
 import { isLocalMainWorkspace } from "@/renderer/state/local-main-workspace";
@@ -49,21 +51,32 @@ export function filePillPath(
     : relativeWorkspaceFilePath(cwd, path);
 }
 
-function changesQuery(
-  cwd: string,
-  path: string,
-): { workspaceId: string; path: string; baseBranch: string } {
+interface ChangesQuery {
+  workspaceId: string;
+  path: string;
+  baseBranch: string;
+  /** The repository Changes has to show for it, in a workspace of several. */
+  show?: { workspace: Workspace; repository: WorkspaceRepository };
+}
+
+/** Changes shows one repository of a workspace of several at a time. */
+export function showRepository(workspace: Workspace, repository: WorkspaceRepository): void {
+  useWorkspaceStore.getState().dispatch({ type: "SET_CURRENT_REPOSITORY", workspaceId: workspace.id, repository: repository.repository });
+}
+
+function changesQuery(cwd: string, path: string): ChangesQuery {
   // The live union spans repositories; a separately registered nested owner
   // wins over its parent.
   const workspace = findWorkspaceForFolder(cwd, peekLiveWorkspaceUnion());
   const baseBranch = workspace?.baseBranch ?? "main";
   const cloud = parseCloudWorkspaceKey(cwd);
-  if (cloud)
-    return {
-      workspaceId: cloudWorkspaceKey(cloud),
-      path: cloud.relativePath ? `${cloud.relativePath}/${path}` : path,
-      baseBranch,
-    };
+  if (cloud) {
+    const inWorkspace = cloud.relativePath ? `${cloud.relativePath}/${path}` : path;
+    const own = repositoryFile(workspace, inWorkspace);
+    if (own && workspace) return { workspaceId: own.repository.target, path: own.path, baseBranch: own.repository.baseBranch,
+      show: { workspace, repository: own.repository } };
+    return { workspaceId: cloudWorkspaceKey(cloud), path: inWorkspace, baseBranch };
+  }
   const root =
     workspace && isLocalMainWorkspace(workspace)
       ? workspace.repoRoot
@@ -166,12 +179,14 @@ export function buildFilePillOpenAction(
 }
 
 export function openFilePill(
-  cwd: string | null | undefined,
+  folder: string | null | undefined,
   rawPath: string,
   destination: FilePillDestination = "file",
 ): void {
-  const path = filePillPath(cwd, rawPath);
-  if (!cwd || !path) return;
+  const named = filePillPath(folder, rawPath);
+  if (!folder || !named) return;
+  // The side tabs are the workspace's, also for a file that one of its repositories names.
+  const { folder: cwd, path } = inWorkspaceFolder(folder, named);
   const scope = workbenchScopeForFolder(cwd);
   const state = useWorkspaceStore.getState();
   const current = state.workbenchByScope[scope] ?? defaultScopeFor(scope);
@@ -187,6 +202,7 @@ export function openFilePill(
     changes.filePath !== candidate.path
       ? null
       : candidate;
+  if (query?.show) showRepository(query.show.workspace, query.show.repository);
   if (query) setChangesScope(query.workspaceId, { kind: "all" });
   state.dispatch(
     buildFilePillOpenAction(
@@ -199,21 +215,37 @@ export function openFilePill(
   );
 }
 
+/** The repository a pull request comment belongs to, in a workspace of several: the one whose Review shows it, the one
+ *  its pull request names, or the one on screen. */
+function commentRepository(cwd: string, named: string | null | undefined): ChangesQuery["show"] {
+  const workspace = findWorkspaceForFolder(cwd, peekLiveWorkspaceUnion());
+  const list = workspace?.repositories ?? [];
+  if (!workspace || list.length < 2) return undefined;
+  const repository = list.find((entry) => entry.target === cwd) ??
+    list.find((entry) => entry.repository.toLowerCase() === named?.toLowerCase()) ??
+    selectCurrentRepository(useWorkspaceStore.getState(), workspace);
+  return { workspace, repository };
+}
+
 /** Open Changes at a repository-relative path (a pull request comment's),
- *  whatever folder the chat sits in. Returns the Changes owner, or null when
- *  Changes keeps a draft for another file and nothing was opened. */
+ *  whatever folder the chat sits in. `named`: the pull request's `owner/repo`.
+ *  Returns the Changes owner, or null when Changes keeps a draft for another
+ *  file and nothing was opened. */
 export function openChangesAtRepositoryPath(
   cwd: string | null | undefined,
   repoPath: string,
+  named?: string | null,
 ): string | null {
   if (!cwd || !repoPath) return null;
-  const scope = workbenchScopeForFolder(cwd);
+  const show = commentRepository(cwd, named);
+  const scope = workbenchScopeForFolder(inWorkspaceFolder(cwd, repoPath).folder);
   const state = useWorkspaceStore.getState();
   const current = state.workbenchByScope[scope] ?? defaultScopeFor(scope);
-  const { workspaceId } = changesQuery(cwd, "");
+  const workspaceId = show?.repository.target ?? changesQuery(cwd, "").workspaceId;
   const changes = current.tabs.find((tab) => tab.type === "changes");
   if (changes && isWorkbenchEditorDirty(changes.id) && changes.filePath !== repoPath)
     return null;
+  if (show) showRepository(show.workspace, show.repository);
   setChangesScope(workspaceId, { kind: "all" });
   state.dispatch(
     buildFilePillOpenAction(current.tabs, repoPath, scope, "changes", current.activeId),

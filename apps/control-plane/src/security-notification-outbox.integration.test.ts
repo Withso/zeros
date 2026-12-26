@@ -191,6 +191,28 @@ d("security notification outbox", () => {
     );
   });
 
+  it("keeps no address of a deleted account once its last message is sent or given up", async () => {
+    const forget = (id: string) => pool.query("UPDATE security_notification_outbox SET user_id = NULL WHERE id = $1", [id]);
+    const addresses = async () => (await pool.query<{ id: string }>("SELECT id FROM security_notification_outbox ORDER BY id")).rows.map(row => row.id);
+    let answer: () => { providerMessageId: string } = () => { throw new SecurityNotificationDeliveryError("mail_unavailable", true); };
+    const processor = new SecurityNotificationProcessor(pool, async () => answer(), { workerId: "security:forget", logger: { error: vi.fn() } });
+    const last = await enqueue();
+    await forget(last);
+    await processor.tick();
+    // Still to be sent, so still needed.
+    expect(await addresses()).toEqual([last]);
+    answer = () => ({ providerMessageId: "resend-last-id" });
+    await pool.query("UPDATE security_notification_outbox SET next_attempt_at = now()");
+    await processor.tick();
+    expect(await addresses()).toEqual([]);
+
+    const refused = await enqueue(), living = await enqueue();
+    await forget(refused);
+    answer = () => { throw new SecurityNotificationDeliveryError("mail_rejected", false); };
+    await processor.tick(10);
+    expect(await addresses()).toEqual([living]);
+  });
+
   it("never claims a legacy-provider row even if it is requeued", async () => {
     const inserted = await pool.query<{ id: string }>(
       `INSERT INTO security_notification_outbox (

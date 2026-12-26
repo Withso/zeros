@@ -19,6 +19,10 @@ const bridge = {
   },
 };
 vi.mock("../../../platform/bridge/active-bridge", async (original) => ({ ...await original<object>(), getActiveBridge: () => bridge }));
+const auth = vi.hoisted(() => ({ user: undefined as { sub: string } | null | undefined, listeners: new Set<(user: { sub: string } | null) => void>() }));
+vi.mock("../../auth/auth-store", async (original) => ({ ...await original<object>(), getStoredAuthUser: () => auth.user,
+  onStoredIdentityChange: (listener: (user: { sub: string } | null) => void) => { auth.listeners.add(listener); return () => auth.listeners.delete(listener); } }));
+const signIn = (user: { sub: string } | null) => { auth.user = user; for (const listener of auth.listeners) listener(user); };
 vi.mock("../../../platform/git", async (original) => ({ ...await original<object>(), designPreview: async (...args: unknown[]) => {
   const { bridgeDesignPreview } = await import("../../../platform/bridge/design-bridge");
   return (bridgeDesignPreview as (...args: unknown[]) => unknown)(bridge, ...args);
@@ -38,8 +42,7 @@ const SCOPE = `cloud:${createHash("sha256").update("person").digest("hex").slice
 /** A canvas of the shared editor asking for its page's pictures, nearest first. */
 async function canvas(count: number, near: number, owner = { scope: SCOPE, workspaceId: CLOUD, directoryId: "design_directory" }) {
   vi.resetModules();
-  const { designFramePreviews, setDesignFramePreviewAccount } = await import("../state/use-design-frame-previews");
-  setDesignFramePreviewAccount("person");
+  const { designFramePreviews } = await import("../state/use-design-frame-previews");
   const demand: DesignPreviewDemand = { owner, theme: null, items: Array.from({ length: count }, (_, index) =>
     ({ file: `f${index}.html`, sourceVersion: version(index), level: "thumbnail" as const, live: false, ...(index < near ? {} : { near: false }) })) };
   designFramePreviews.setDemand({}, demand);
@@ -55,6 +58,8 @@ beforeEach(() => {
   engine.listeners.clear();
   engine.requests = [];
   engine.answer = drawn;
+  auth.listeners.clear();
+  auth.user = { sub: "person" };
 });
 afterEach(() => { vi.useRealTimers(); });
 
@@ -120,4 +125,24 @@ it("still pictures a Local page in groups", async () => {
   const page = await canvas(150, 4, { scope: "local", workspaceId: "local-workspace", directoryId: "design_directory" });
   await vi.waitFor(() => expect(page.pictured()).toBe(150));
   expect(asked("design.preview")).toEqual([]);
+});
+
+it("pictures a cloud page once its person is signed in, keeps it when their name changes, and drops it when they leave", async () => {
+  auth.user = undefined;
+  vi.resetModules();
+  const { designFramePreviews } = await import("../state/use-design-frame-previews");
+  const owner = { scope: SCOPE, workspaceId: CLOUD, directoryId: "design_directory" };
+  const target = { owner, theme: null, file: "f0.html", sourceVersion: version(0), level: "thumbnail" as const };
+  const show = () => designFramePreviews.setDemand({}, { owner, theme: null, items: [{ file: target.file, sourceVersion: target.sourceVersion, level: target.level, live: false }] });
+  show();
+  designFramePreviews.resume();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(engine.requests).toEqual([]);
+
+  signIn({ sub: "person" });
+  await vi.waitFor(() => { show(); designFramePreviews.resume(); expect(designFramePreviews.picture(target)).toBeTruthy(); });
+  signIn({ sub: "person", name: "Another name" } as { sub: string });
+  expect(designFramePreviews.picture(target)).toBeTruthy();
+  signIn(null);
+  expect(designFramePreviews.picture(target)).toBeFalsy();
 });

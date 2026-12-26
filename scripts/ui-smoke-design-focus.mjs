@@ -103,7 +103,7 @@ export async function runDesignPageFocusSmoke({ page, check, moveFocus = true })
   await title.fill(savedTitle);
   await page.evaluate(() => { window.__zerosHarnessPages.holdRename = true; });
   await title.press("Enter");
-  await expect(title).toBeDisabled();
+  await expect(title).not.toBeEditable();
   const canvas = page.locator("[data-design-canvas-viewport]");
   if (moveFocus) {
     await canvas.focus();

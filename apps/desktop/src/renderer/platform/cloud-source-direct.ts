@@ -17,7 +17,7 @@ export const CLOUD_SOURCE_UNAVAILABLE =
   "Connect the GitHub App on this Mac with the same GitHub account as Cloud to list branches and pull requests.";
 const TRY_AGAIN = "Branches and pull requests couldn't be loaded. Try again.";
 const RECONNECT = "Cloud's GitHub connection expired. Reconnect it in Settings → GitHub.";
-const RATE_LIMITED = "GitHub's rate limit was reached. Try again in a few minutes.";
+export const RATE_LIMITED = "GitHub's rate limit was reached. Try again in a few minutes.";
 const REPOSITORY_UNAVAILABLE = "Cloud's GitHub connection can't read this repository. Check repository access in Settings → GitHub.";
 // The route's codes are a fixed set; its message text is never shown.
 const ROUTE_COPY: Record<string, string> = {
@@ -37,16 +37,18 @@ const isSlug = (value: string) => {
   return parts.length === 2 && parts.every(item => part.test(item) && item !== "." && item !== "..");
 };
 const branch = z.string().min(1).max(255);
-const BranchesSchema = z.object({ branches: z.array(z.object({ name: branch, isDefault: z.boolean() }).strip()).max(100) });
-const PrsSchema = z.object({ pullRequests: z.array(z.object({
+/** The two lists as Zeros gives them: Cloud's, and those of a repository on a person's own computer. */
+export const BranchesSchema = z.object({ branches: z.array(z.object({ name: branch, isDefault: z.boolean() }).strip()).max(100) });
+export const PrsSchema = z.object({ pullRequests: z.array(z.object({
   number: z.number().int().positive(), title: z.string().max(1_000), isDraft: z.boolean(), headBranch: branch, baseBranch: branch,
   url: z.string().max(300).regex(/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/[1-9][0-9]{0,9}$/),
   headRepository: z.string().refine(isSlug).nullable(),
 }).strip().refine(pr => pr.url.endsWith(`/pull/${pr.number}`))).max(50) });
 
-function routeError(error: unknown): Error {
-  const code = (error as { code?: unknown } | null)?.code;
-  return new Error(typeof code === "string" && Object.hasOwn(ROUTE_COPY, code) ? ROUTE_COPY[code] : TRY_AGAIN);
+export const sourceErrorCode = (error: unknown) => (error as { code?: unknown } | null)?.code;
+export function sourceError(error: unknown, copy: Readonly<Record<string, string>> = ROUTE_COPY): Error {
+  const code = sourceErrorCode(error);
+  return new Error(typeof code === "string" && Object.hasOwn(copy, code) ? copy[code] : TRY_AGAIN);
 }
 
 async function throughZeros<T>(organizationId: string, repository: string, kind: "branches" | "prs"): Promise<T> {
@@ -57,7 +59,7 @@ async function throughZeros<T>(organizationId: string, repository: string, kind:
       ? (await cloudAccountRequest(`${base}/branches`, BranchesSchema)).branches
       : (await cloudAccountRequest(`${base}/pulls?state=open`, PrsSchema)).pullRequests) as T;
   } catch (error) {
-    throw routeError(error);
+    throw sourceError(error);
   }
 }
 

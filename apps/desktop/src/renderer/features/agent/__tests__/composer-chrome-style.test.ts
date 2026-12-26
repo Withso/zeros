@@ -145,7 +145,7 @@ describe("composer chrome", () => {
       'export const COMPOSER_SURFACE_RADIUS = "rounded-2xl"',
     );
     expect(code("../chat-box.tsx")).toContain("COMPOSER_SURFACE_RADIUS");
-    expect(code("../../../shell/dispatcher/dispatcher-composer.tsx")).toContain("COMPOSER_SURFACE_RADIUS");
+    expect(code("../../../shell/dispatcher/create-box.tsx")).toContain("COMPOSER_SURFACE_RADIUS");
     expect(code("../composer-pills.tsx")).toContain('rx="17.5"');
     expect(code("../composer-shell.tsx")).toContain(
       'export const PROMPT_SURFACE_RADIUS = "rounded-xl"',
@@ -162,7 +162,7 @@ describe("composer chrome", () => {
     );
     expect(code("../turn-container.tsx")).not.toContain(": COMPOSER_SURFACE_CLS,");
     expect(code("../chat-box.tsx")).toContain("COMPOSER_SURFACE_CLS,");
-    expect(code("../../../shell/dispatcher/dispatcher-composer.tsx")).toContain("COMPOSER_SURFACE_CLS,");
+    expect(code("../../../shell/dispatcher/create-box.tsx")).toContain("COMPOSER_SURFACE_CLS,");
     // Focusing or typing changes nothing.
     for (const file of ["../agent-chat.tsx", "../chat-box.tsx"]) expect(code(file)).not.toContain("focus-within:border-border2");
   });

@@ -1,4 +1,4 @@
-import { cloudCatalogGeneration, cloudProjectForFolder, isCloudWorkspaceCatalogOnlyRow, subscribeCloudWorkspaceRefresh } from "./cloud-workspace-catalog";
+import { cloudCatalogGeneration, cloudProjectForFolder, isCloudWorkspaceCatalogOnlyRow, subscribeCloudWorkspaceRefresh, subscribeCloudWorkspaces } from "./cloud-workspace-catalog";
 import { WorkspaceRuntimeClient } from "../platform/bridge/workspace-runtime-client";
 import { useBridgeStatus } from "../platform/bridge/use-bridge";
 import { useReadRecovery, useReadRecoveryRetry } from "./use-read-recovery";
@@ -157,9 +157,21 @@ export function useProjectForFolder(
   folder: string | null | undefined,
 ): Project | null {
   const { projects } = useProjects();
+  return useFolderProject(folder, projects);
+}
+
+/** The project of `folder` among `projects`. A Cloud workspace can change its
+ *  project while that list stays the same: Create puts it under its first
+ *  repository, and the complete document into a project that is already there. */
+export function useFolderProject(
+  folder: string | null | undefined,
+  projects: readonly Project[],
+): Project | null {
+  const readCloudProject = () => folder && isCloudWorkspace(folder) ? cloudProjectForFolder(folder) : null;
+  const cloudProject = useSyncExternalStore(subscribeCloudWorkspaces, readCloudProject, readCloudProject);
   return useMemo(
-    () => findProjectForFolder(folder ?? null, projects),
-    [folder, projects],
+    () => cloudProject ?? findProjectForFolder(folder ?? null, projects),
+    [cloudProject, folder, projects],
   );
 }
 

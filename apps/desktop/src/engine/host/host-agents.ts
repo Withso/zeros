@@ -1,7 +1,8 @@
-import type { HostAgentChange, HostAgentRead, HOST_AGENT_CHANGES, HOST_AGENT_READS, HostAgentRow, HostAgentsList } from "@zeros/protocol/remote-host-agents";
+import { HostZerosCommandSchema, type HostAgentChange, type HostAgentRead, type HOST_AGENT_CHANGES, type HOST_AGENT_READS, type HostAgentRow, type HostAgentsList } from "@zeros/protocol/remote-host-agents";
 import { RemoteAgentLinkProviderSchema, type RemoteAgentProvider } from "@zeros/protocol/remote-agents";
 import type { RemotePrincipal } from "@zeros/protocol/remote-host";
 import type { z } from "zod";
+import { commandHere, installedLauncher } from "../../cli-name";
 import { knowsOpenCode } from "./agent-releases";
 import type { HostAgentInventory } from "./agent-inventory";
 import { setAgentAllowed } from "./agent-settings";
@@ -23,7 +24,7 @@ export class HostAgents {
   /** One rule is saved after the other: each is read, changed and written whole. */
   private saving: Promise<unknown> = Promise.resolve();
 
-  constructor(private readonly inventory: HostAgentInventory, private readonly signIns: HostSignIns, private readonly installs: HostInstalls) {}
+  constructor(private readonly inventory: HostAgentInventory, private readonly signIns: HostSignIns, private readonly installs: HostInstalls, private readonly launcher = installedLauncher()) {}
 
   async read(session: RemotePrincipal, { operation, params }: HostAgentQuery) {
     const scope = scopeOf(session);
@@ -54,9 +55,11 @@ export class HostAgents {
     }
   }
 
-  private async list(scope: HostTerminalScope, { refresh, installs }: { refresh?: boolean; installs?: true }): Promise<HostAgentsList> {
+  private async list(scope: HostTerminalScope, { refresh, installs, command }: { refresh?: boolean; installs?: true; command?: true }): Promise<HostAgentsList> {
     const { agents, checkedAt } = await this.inventory.list({ refresh });
-    return { checkedAt, agents: await Promise.all(agents.map(async row => {
+    // With the PATH of this account's shell. The host's own has only the system's folders.
+    const here = command && this.launcher ? HostZerosCommandSchema.safeParse(commandHere(this.launcher, { home: this.inventory.home, path: this.inventory.searchedPath })).data : undefined;
+    return { checkedAt, ...(here && { command: here }), agents: await Promise.all(agents.map(async row => {
       const allowed = this.inventory.ownerAllows(row.provider);
       return { ...row, allowed, unavailable: allowed ? row.unavailable.filter(reason => reason !== "not-allowed") : row.unavailable,
         offered: isHostSessionProvider(row.provider), ways: this.ways(row.provider), ...this.signingIn(scope, row.provider), ...(installs && await this.installs.shown(row)) };

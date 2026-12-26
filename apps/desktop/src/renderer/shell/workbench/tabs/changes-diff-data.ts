@@ -16,6 +16,7 @@ import {
 } from "../../workspace-file-data-cache";
 import type { ChangedFile } from "./changes-parse";
 import { isChangesImage, loadChangesImages, type ChangesImages } from "./changes-image-diff";
+import { untrackedFileReadQuery } from "./changes-untracked-files";
 import { hashString } from "./use-viewed-files";
 
 export interface ChangesDiffData {
@@ -382,7 +383,7 @@ export function loadChangesDiffData(
         }
         if (file.status === "untracked" || file.isNewFile) {
           const result = await loadWorkspaceFileRead(
-            { cwd, path: file.path },
+            untrackedFileReadQuery(cwd, file.path),
             { maxAgeMs: 15_000 },
           );
           if (result.kind === "text") {

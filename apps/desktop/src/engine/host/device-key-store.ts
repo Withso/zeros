@@ -51,7 +51,7 @@ const TEMP_PREFIX = `${FIXTURE_KEY_NAME}.partial-`;
 export const HOST_FIXTURE_PROFILE_MARKER = "fixture-profile";
 
 const ownedPrivateFile = (stat: { isFile(): boolean; nlink: number; mode: number; uid: number }, uid: number | undefined) =>
-  stat.isFile() && stat.nlink === 1 && (stat.mode & 0o077) === 0 && (uid === undefined || stat.uid === uid);
+  stat.isFile() && stat.nlink === 1 && (process.platform === "win32" || (stat.mode & 0o077) === 0) && (uid === undefined || stat.uid === uid);
 
 /** Test harness only: marks a profile's state directory as a disposable fixture profile. */
 export function markHostFixtureProfile(stateRoot: string): void {
@@ -234,6 +234,7 @@ export class FixtureFileKeyStore implements HostKeyStore {
 }
 
 function syncDirectory(dir: string): void {
+  if (process.platform === "win32") return;
   const fd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY);
   try {
     fsyncSync(fd);

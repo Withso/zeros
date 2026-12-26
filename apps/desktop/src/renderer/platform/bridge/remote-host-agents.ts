@@ -27,7 +27,7 @@ export class RemoteHostAgents {
     const operations = listed.ok ? OperationCatalogSchema.parse(listed.result).operations : [];
     const listing = operations.find(({ operation }) => operation === "hostAgents.list");
     if (listing?.state !== "available") return listing?.reason === "not-on-this-placement" ? "there" : "update";
-    return this.host.read(hostId, "hostAgents.list", { ...(refresh && { refresh }), ...(listing.revision >= 2 && { installs: true as const }) });
+    return this.host.read(hostId, "hostAgents.list", { ...(refresh && { refresh }), ...(listing.revision >= 2 && { installs: true as const }), ...(listing.revision >= 3 && { command: true as const }) });
   }
 
   async allow(hostId: string, provider: HostAgentsList["agents"][number]["provider"], allowed: boolean): Promise<void> {

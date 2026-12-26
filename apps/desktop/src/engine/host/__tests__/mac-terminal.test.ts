@@ -34,6 +34,7 @@ it.skipIf(!native)("isolates an interactive Mac terminal and preserves job contr
   const { terminalId } = await pool.open(owner, root, { cols: 80, rows: 24 }, () => true);
   const write = (data: string) => pool.control(owner, { operation: "PTY_WRITE", params: { terminalId, data } });
   const read = () => pool.list(owner, { terminalId }).output;
+  await expect.poll(read, { timeout: 5000 }).toMatch(/^This terminal is limited to this workspace, without Git and the network\.\r\n/);
   write("echo $((19*17)) > answer; cat answer\r");
   await expect.poll(read, { timeout: 5000 }).toContain("323");
   expect(readFileSync(join(root, "answer"), "utf8")).toBe("323\n");

@@ -703,8 +703,8 @@ it("uses a separate Design socket and pins the workspace and allowed operations"
 it("passes a held Design dial only on the Design tab's explicit Retry, never for reads", async () => {
   const f = fixture({ design: true, capabilities: ["direct-design-v1"] });
   f.grant.mockRejectedValueOnce(refusal(503)).mockRejectedValueOnce(refusal(409, "cloud_workspace_not_running"));
-  await expect(f.reads.dial({ workspaceId: W, revision: "1" })).resolves.toEqual({ open: false });
-  await expect(f.reads.dial({ workspaceId: W, revision: "1" })).resolves.toEqual({ open: false });
+  await expect(f.reads.dial({ workspaceId: W, revision: "1" })).resolves.toEqual({ open: false, again: 500 });
+  await expect(f.reads.dial({ workspaceId: W, revision: "1" })).resolves.toEqual({ open: false, again: 500 });
   expect(f.grant).toHaveBeenCalledTimes(1);
   await expect(f.reads.dial({ workspaceId: W, revision: "1", retry: true })).resolves.toEqual({ open: false });
   await expect(f.reads.dial({ workspaceId: W, revision: "1" })).resolves.toEqual({ open: false });
@@ -718,6 +718,67 @@ it("passes a held Design dial only on the Design tab's explicit Retry, never for
   await expect(reads.reads.dial({ workspaceId: W, revision: "1", retry: true })).resolves.toEqual({ open: false });
   expect(reads.grant).toHaveBeenCalledTimes(1);
   reads.reads.dispose();
+});
+
+describe("a Design socket whose line broke", () => {
+  const design = () => { const f = fixture({ design: true, capabilities: ["direct-design-v1"] }); return { ...f, dial: () => f.reads.dial({ workspaceId: W, revision: "1" }) as Promise<{ open: boolean; again?: number }> }; };
+
+  it("is dialled again soon and says when, while a read goes over the relay for a minute", async () => {
+    const f = design(), minted = f.grant.getMockImplementation()!;
+    (await opened(f)).drop();
+    expect(await f.dial()).toEqual({ open: false, again: 500 });
+    f.grant.mockRejectedValue(new TypeError("fetch failed"));
+    const waits: unknown[] = [];
+    for (let away = 0; away < 6; away++) { await vi.advanceTimersByTimeAsync(4_000); waits.push((await f.dial()).again); }
+    expect(waits).toEqual([1_000, 2_000, 4_000, 4_000, 4_000, 4_000]);
+    f.grant.mockImplementation(minted);
+    await vi.advanceTimersByTimeAsync(4_000);
+    await opened(f);
+    f.reads.dispose();
+    const reads = fixture();
+    (await opened(reads)).drop();
+    expect(await reads.reads.dial({ workspaceId: W, revision: "1" })).toEqual({ open: false });
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(await reads.reads.dial({ workspaceId: W, revision: "1" })).toEqual({ open: false });
+    reads.reads.dispose();
+  });
+
+  it("never asks for more grants than a device gets in a minute, also when the VM breaks each socket off", async () => {
+    const f = design();
+    for (let at = 0; at < 600; at++) {
+      if ((await f.dial()).open) f.sockets.at(-1)!.drop();
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    expect(f.grant.mock.calls.length).toBeGreaterThan(6);
+    expect(f.grant.mock.calls.length).toBeLessThan(12);
+    f.reads.dispose();
+  });
+
+  it("starts anew with the shortest wait once the VM has answered", async () => {
+    const f = design();
+    for (const again of [500, 1_000, 2_000]) {
+      (await opened(f)).drop();
+      expect((await f.dial()).again).toBe(again);
+      await vi.advanceTimersByTimeAsync(again);
+    }
+    const socket = await opened(f), params = { workspaceId: W, repository: "user/repo", directory: "Design", directoryId: "design_main", frameId: "home" };
+    const asked = f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame: { type: "WORKSPACE_REQUEST", id: W2, op: "design.source.read", params }, keep: true });
+    socket.message({ type: "WORKSPACE_RESPONSE", requestId: W2, result: {} });
+    await asked;
+    socket.drop();
+    expect((await f.dial()).again).toBe(500);
+    f.reads.dispose();
+  });
+
+  it.each([[401, "session_revoked"], [404, "not_found"], [409, "worker_update_required"], [429, "rate_limited"]])("waits as before after a %i %s, and says nothing of another try", async (status, code) => {
+    const f = design();
+    f.grant.mockRejectedValue(refusal(status, code));
+    expect(await f.dial()).toEqual({ open: false });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await f.dial()).toEqual({ open: false });
+    expect(f.grant).toHaveBeenCalledTimes(1);
+    f.reads.dispose();
+  });
 });
 
 it("requires the Design capability and never renews an idle Design socket", async () => {

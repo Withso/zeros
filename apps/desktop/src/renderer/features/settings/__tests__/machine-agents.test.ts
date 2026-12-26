@@ -26,8 +26,8 @@ const agent = (provider: HostAgentRow["provider"], change: Partial<HostAgentRow>
 });
 const out: Partial<HostAgentRow> = { signIn: "signed-out", unavailable: ["signed-out"] };
 const none: Partial<HostAgentRow> = { installed: null, runtime: null, signIn: "unavailable", unavailable: ["not-installed"], installable: "2.1.353" };
-let rows: HostAgentRow[];
-const list = () => ({ checkedAt: 1, agents: structuredClone(rows) });
+let rows: HostAgentRow[], zeros: string | undefined;
+const list = () => ({ checkedAt: 1, agents: structuredClone(rows), ...(zeros && { command: zeros }) });
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -36,6 +36,7 @@ beforeEach(() => {
   page.generation++;
   page.terminal = null;
   rows = [agent("claude"), agent("codex", out), agent("cursor", { offered: false }), agent("opencode")];
+  zeros = "~/.local-zeros-alpha/install/zeros";
   hostAgents.list.mockImplementation(async () => list());
   hostAgents.cancel.mockResolvedValue(undefined);
   page.signIn.mockReturnValue({ sessionId: "s", cwd: "c" });
@@ -74,7 +75,8 @@ it("lists the agents Zeros runs there, in Local's order, with what each offers",
 it.each<[string, Partial<HostAgentRow>, object]>([
   ["ready", {}, { line: "Signed in · 2.1.353", offers: "menu" }],
   ["signed out", out, { line: "Not signed in · 2.1.353", offers: "sign-in" }],
-  ["signed out where no sign-in runs", { ...out, ways: [] }, { line: "Not signed in · 2.1.353", offers: "sign-in", off: "Sign in on that computer." }],
+  ["signed out where no sign-in runs", { ...out, ways: [] }, { line: "Sign in on that computer", offers: null, command: "zeros agents login claude" }],
+  ["not for Windows yet", { installed: null, runtime: null, signIn: "unavailable", unavailable: ["unsupported-platform"], ways: [] }, { line: "Zeros can’t run Claude on Windows yet", offers: null }],
   ["signing in here", { ...out, signingIn: { by: "this-device", signInId: "x" } }, { line: "Signing in…", offers: "cancel" }],
   ["signing in elsewhere", { ...out, signingIn: { by: "another-device" } }, { line: "Signing in from another device", offers: "sign-in", off: "Another device is signing in. Try again when it’s done." }],
   ["not installed", { installed: null, runtime: null, signIn: "unavailable", unavailable: ["not-installed"] }, { line: "Not installed", offers: null }],
@@ -99,14 +101,29 @@ it.each<[string, Partial<HostAgentRow>, object]>([
   ["being updated", { runtime: { source: "managed", version: "2.1.353", supported: true }, installable: "2.1.357", newer: "2.1.357", installing: { percent: 7 } }, { line: "Updating… 7%", offers: "cancel-install" }],
   ["turned off while it is installed", { allowed: false, installable: "2.1.353", installing: { percent: 7 } }, { line: "Not allowed here", offers: "allow" }],
 ])("names an agent that is %s", (_, change, expected) => {
-  expect(machineAgentView(agent("claude", change), true)).toEqual({ off: undefined, ...expected });
+  expect(machineAgentView(agent("claude", change), true, "zeros")).toEqual({ off: undefined, ...expected });
 });
 
 it("lets nobody sign in from here on an organization's computer", async () => {
-  await show({}, false);
-  expect(named("Sign in: Codex")?.dataset.reason).toBe("Sign in on that computer.");
-  await click(named("Sign in: Codex"));
+  rows = [agent("claude"), agent("codex", out), agent("cursor", out)];
+  const { parent } = await show({}, false);
+  // As that computer starts it.
+  const command = "~/.local-zeros-alpha/install/zeros agents login codex";
+  expect(parent.textContent).toContain(`CodexSign in on that computer${command}`);
+  expect(named("Sign in: Codex")).toBeNull();
+  await click(named("Copy command"));
+  expect(vi.mocked(navigator.clipboard.writeText).mock.calls).toEqual([[command]]);
+  // No command there signs in to Cursor.
+  expect(named("Sign in: Cursor")?.dataset.reason).toBe("Sign in on that computer.");
+  await click(named("Sign in: Cursor"));
   expect(dialog()).toBeNull();
+});
+
+it("names no command where the computer didn't say how it is started there", async () => {
+  zeros = undefined;
+  const { parent } = await show({}, false);
+  expect(parent.textContent).toContain("CodexSign in on that computer");
+  expect([parent.textContent?.includes("agents login"), named("Copy command"), named("Sign in: Codex")]).toEqual([false, null, null]);
 });
 
 it("keeps what it last knew while the computer is offline, and changes nothing", async () => {
@@ -435,10 +452,10 @@ it("says why it isn't there, and tries again with the sign-in after it", async (
 it("only installs on an organization's computer, where nobody signs in from here", async () => {
   rows[0] = agent("claude", missing);
   hostAgents.install.mockImplementation(async () => { rows[0] = agent("claude", { ...out, installable: "2.1.353", lastInstall: { outcome: "installed", at: 9 } }); });
-  await show({}, false);
+  const { parent } = await show({}, false);
   await click(named("Install: Claude"));
   expect([dialog(), page.said.mock.calls]).toEqual([null, [["success", "Installed Claude on Studio."]]]);
-  expect(named("Sign in: Claude")?.dataset.reason).toBe("Sign in on that computer.");
+  expect(parent.textContent).toContain("Sign in on that computer~/.local-zeros-alpha/install/zeros agents login claude");
 });
 
 it("says how the second of two installations ended, though a list from before its press arrived in between", async () => {

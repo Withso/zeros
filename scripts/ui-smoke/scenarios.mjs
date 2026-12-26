@@ -114,6 +114,7 @@ export const scenarioRegistry = [
   fresh("chat-redraws", "chat-redraws", "runChatRedrawsSmoke", 2000, 1000),
   fresh("context-gauge", "context-gauge", "runContextGaugeSmoke"),
   fresh("remote-chat-dock", "remote-chat-dock", "runRemoteChatDockSmoke", 900, 640),
+  fresh("remote-create", "remote-create", "runRemoteCreateSmoke", 900, 640),
   fresh("remote-going-back", "remote-going-back", "runRemoteGoingBackSmoke", 900, 800),
   fresh("remote-return", "remote-return", "runRemoteReturnSmoke", 1440, 900),
   fresh("review-checks", "review-checks", "runReviewChecksSmoke", 900, 600),
@@ -122,6 +123,7 @@ export const scenarioRegistry = [
   fresh("shared-default-model", "shared-default-model", "runSharedDefaultModelSmoke", 1280, 950),
   fresh("composer-send-failures", "composer-send-failures", "runComposerSendFailuresSmoke", 1100, 760),
   fresh("cloud-create-first-turn", "cloud-create-first-turn", "runCloudCreateFirstTurnSmoke", 1100, 760),
+  fresh("cloud-first-message", "cloud-create-first-turn", "runCloudFirstMessageSmoke", 760, 640),
   fresh("parked-first-turn", "parked-first-turn", "runParkedFirstTurnSmoke", 1100, 760),
   fresh("parked-first-turn-send", "parked-first-turn", "runParkedFirstTurnSendSmoke", 1100, 760),
   fresh("question-card-scroll", "question-card", "runQuestionCardScrollSmoke", 860, 900),
@@ -331,6 +333,7 @@ export const scenarioRegistry = [
     "runDesignStyleRefinementsSmoke",
   ),
   shared("design-pages", "design-pages", "runDesignPagesSmoke"),
+  shared("design-folders", "design-folders", "runDesignFoldersSmoke"),
   shared(
     "design-workspace-canvas",
     "design-workspace",

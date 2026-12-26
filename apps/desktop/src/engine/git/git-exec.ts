@@ -1564,6 +1564,8 @@ async function engineGitPolicyArgs(
     ["core.fsmonitor", "false"],
     ["core.gitProxy", "none"],
     ["core.hooksPath", nullDevice],
+    // Else Git for Windows leaves out what lies deeper than 260 characters, the workspace's own folder included.
+    ...(process.platform === "win32" ? [["core.longpaths", "true"] as [string, string]] : []),
     ["core.pager", "cat"],
     [
       "core.sshCommand",

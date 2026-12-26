@@ -2174,7 +2174,8 @@
    deadlock hidden documents. Warm outgoing documents stay painted during
    replacement, and an actual load failure remains actionable. A surface
    fill needs no camera-scaled stroke, so a 1,000-frame page adds no
-   per-frame work while panning or zooming. */
+   per-frame work while panning or zooming. A frame can load anew while
+   somebody types in it: that field stays, a hidden one loses the focus. */
 .zd-design-frame:not(:has(
   [data-design-source-buffer="displayed"][data-design-source-ready],
   iframe[data-design-document-buffer="displayed"][data-design-document-ready],
@@ -2189,7 +2190,7 @@
   iframe[data-design-document-buffer="displayed"][data-design-document-ready],
   [data-design-frame-pixels-ready],
   [data-design-frame-load-error]
-)) > * {
+)) > :not([data-design-inline-text-editor]) {
   visibility: hidden;
 }
 /* A frame that could not be shown. Its problem surface is sized in screen

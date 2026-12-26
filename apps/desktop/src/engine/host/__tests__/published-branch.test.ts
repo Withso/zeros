@@ -12,7 +12,6 @@ import { publishBinding } from "../publish-branch";
 import { continuedBranch, publishedBranch } from "../published-branch";
 import { checkout } from "./host-checkout-fixture";
 import { git, peopleOnOneHost } from "./people-fixtures";
-import { itDirectHost } from "./profile-fixtures";
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); });
@@ -135,7 +134,7 @@ it.skipIf(process.platform !== "linux")("sends nothing under another name than t
 });
 
 for (const [where, personal] of [["a person's own", true], ["an organization's", false]] as const)
-  itDirectHost(`says on ${where} computer which name a branch has on GitHub`, async () => {
+  it(`says on ${where} computer which name a branch has on GitHub`, async () => {
     const w = await peopleOnOneHost(["arun"], clean => cleanups.push(clean), personal), id = await w.workspace("arun");
     // Another computer of theirs calls its first one `w-1` as well, and both meet on GitHub.
     expect(git(w.checkout(id), "branch", "--show-current")).toMatch(personal ? /^zeros\/w-1-[0-9a-f]{6}$/ : /^zeros\/w-1$/);
@@ -148,8 +147,8 @@ for (const [where, personal] of [["a person's own", true], ["an organization's",
     expect(await w.must(w.read("arun", "git.target", id, {}))).toEqual({ base: "main" });
   }, 60_000);
 
-itDirectHost("says how far a workspace and GitHub are apart, as Git there knows it", async () => {
-  const home = realpathSync(mkdtempSync("/tmp/zhg-"));
+it("says how far a workspace and GitHub are apart, as Git there knows it", async () => {
+  const home = realpathSync.native(mkdtempSync(join(tmpdir(), "zhg-")));
   vi.stubEnv("HOME", home);
   cleanups.push(() => { vi.unstubAllEnvs(); rmSync(home, { recursive: true, force: true }); });
   const w = await peopleOnOneHost(["arun"], clean => cleanups.push(clean), true), id = await w.workspace("arun"), at = w.checkout(id);
@@ -166,7 +165,8 @@ itDirectHost("says how far a workspace and GitHub are apart, as Git there knows 
   git(at, "update-ref", "refs/remotes/origin/" + git(at, "branch", "--show-current"), "HEAD");
   git(at, "reset", "-q", "--hard", "HEAD~1");
   expect(await target()).toMatchObject({ tracking: { ahead: 0, behind: 1 }, agentsPush: false });
-  // From here on `git push` in a chat there works with GitHub.
+  if (process.platform === "win32") return;
+  // From here on `git push` in a chat there works with GitHub. On Windows a chat there has its own login only.
   const arun = w.principals.arun, payload = JSON.stringify({ format: 1, hostId: arun.hostId, profileId: arun.profileId, project: "withso/web", at: Date.now() });
   const standing = { payload, deviceKey: w.people.arun.key.publicKey, signature: w.people.arun.key.sign(remoteGithubSigned("standing", payload)) };
   w.plane.githubUse(() => ({ state: "token", token: "ghu_a_test", expiresInMs: 500_000 }));
