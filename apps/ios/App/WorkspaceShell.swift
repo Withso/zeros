@@ -169,6 +169,9 @@ extension WorkspaceShell {
         scope.apply(.live([workspace.workspaceID: [chat.chatID: sample.live]]), visibleChat: nil)
         if !sample.draft.isEmpty { scope.chats.store(for: chat)?.draft = sample.draft }
         path.append(.chat(chat))
+        for text in sample.queued {
+            try? await scope.chats.store(for: chat)?.sender.send(text, options: SendOptions(continuing: scope.workspaces.session(chat)))
+        }
         if sample.reconnecting { scope.chats.connection.stream(away: true) }
         if !sample.online {
             // Once the chat was read, as when the network goes while you look at it.

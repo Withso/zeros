@@ -194,7 +194,7 @@ nonisolated struct SessionSampleAsk: Sendable {
     static let chat = #"{"optionId":"chat","name":"Allow for this chat","kind":"allow_always"}"#
     static let project = #"{"optionId":"project","name":"Allow for this project","kind":"allow_always_project"}"#
 
-    fileprivate var frame: String {
+    var frame: String {
         let name = isQuestion ? "question" : "permission"
         return #"""
         {"type":"AGENT_\#(name.uppercased())_REQUEST","agentId":"claude","chatId":"chat","\#(name)Id":"\#(id)",
