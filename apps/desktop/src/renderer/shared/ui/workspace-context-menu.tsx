@@ -3,9 +3,9 @@ import { isLocalMainWorkspace } from "../../state/local-main-workspace";
 import { BellOff, BellRing, Check, CircleStop, GitBranchPlus, Link, Pencil, Pin, PinOff, RotateCw, Settings, ShieldCheck, SquarePlus, UserRoundCog, Users } from "lucide-react";
 import { ArchiveIcon } from "./archive-icon";
 import { openReassignDialog } from "../../platform/reassign-dialog-signal";
-import { useCloudFolderSharedDocument } from "../../state/cloud-workspace-creators";
+import { useCloudFolderSharedDocument, useWorkspacePinned } from "../../state/cloud-workspace-creators";
 import { setCloudWorkspaceKept, useCloudKeepDocument } from "../../state/cloud-retention";
-import { setCloudWorkspaceSharingFlag } from "../../state/team-sharing-actions";
+import { setCloudWorkspaceSharingFlag, setWorkspacePinned } from "../../state/team-sharing-actions";
 import { parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { NOT_CONNECTED, setRemoteWorkspaceStatus, useRemoteChange } from "../../state/use-remote-change";
 import { copyLocalLink, useCanCopyLocalLink } from "../../state/local-link-actions";
@@ -112,16 +112,20 @@ export function WorkspaceContextMenu({
   const remote = workspace.placement === "remote";
   const remoteStatus = useRemoteChange(workspace.path, "workspace.setStatus"), remoteArchive = useRemoteChange(workspace.path, "workspace.archive");
   const archiveInert = archiveDisabled || archiving;
-  // Team sharing: a reader cannot set status or restart; only managers archive; anyone follows (but its Creator) and pins.
+  // Team sharing: a reader cannot set status or restart; only managers archive; anyone follows (but its Creator).
   const shared = useCloudFolderSharedDocument(workspace.path);
   // Retention: Keep, only on a cloud workspace that is not archived, from a server that runs retention.
   const keepDocument = useCloudKeepDocument(workspace.path);
   const sharedTarget = shared ? parseCloudWorkspaceKey(workspace.path) : null;
   const reader = shared?.sharing?.readOnly === true;
   const canArchive = remote ? remoteArchive !== null : !shared || shared.capabilities.canManage;
-  const toggleShared = (field: "following" | "pinned", value: boolean, failure: string) => {
-    if (sharedTarget) void setCloudWorkspaceSharingFlag(sharedTarget, field, value).catch(() => toast.error(failure, { description: "Try again." }));
+  const pinned = useWorkspacePinned(workspace);
+  const toggleFollowing = (value: boolean, failure: string) => {
+    if (sharedTarget) void setCloudWorkspaceSharingFlag(sharedTarget, "following", value).catch(() => toast.error(failure, { description: "Try again." }));
   };
+  const togglePinned = (value: boolean) =>
+    void setWorkspacePinned(workspace, value)
+      .catch(() => toast.error(value ? "Couldn't pin workspace" : "Couldn't unpin workspace", { description: "Try again." }));
   const setStatus = (status: WorkspaceStatus) => {
     if (status === workspace.status) return;
     void (remote
@@ -270,28 +274,27 @@ export function WorkspaceContextMenu({
           </ContextMenuItem>
         )}
 
-        {shared?.sharing && (
-          <>
-            {shared.sharing.viewerRole !== "creator" && (
-              <ContextMenuItem onSelect={() => toggleShared("following", !shared.sharing!.following,
-                shared.sharing!.following ? "Couldn't unfollow workspace" : "Couldn't follow workspace")}>
-                {shared.sharing.following ? <BellOff /> : <BellRing />}
-                <span>{shared.sharing.following ? "Unfollow" : "Follow"}</span>
-              </ContextMenuItem>
-            )}
-            <ContextMenuItem onSelect={() => toggleShared("pinned", !shared.sharing!.pinned,
-              shared.sharing!.pinned ? "Couldn't unpin workspace" : "Couldn't pin workspace")}>
-              {shared.sharing.pinned ? <PinOff /> : <Pin />}
-              <span>{shared.sharing.pinned ? "Unpin" : "Pin"}</span>
-            </ContextMenuItem>
-            {/* 3B: the Creator or an admin, on an activated workspace with team ownership. */}
-            {shared.sharing.ownership?.canReassign && sharedTarget && (
-              <ContextMenuItem onSelect={() => openReassignDialog(sharedTarget)}>
-                <UserRoundCog />
-                <span>Reassign…</span>
-              </ContextMenuItem>
-            )}
-          </>
+        {shared?.sharing && shared.sharing.viewerRole !== "creator" && (
+          <ContextMenuItem onSelect={() => toggleFollowing(!shared.sharing!.following,
+            shared.sharing!.following ? "Couldn't unfollow workspace" : "Couldn't follow workspace")}>
+            {shared.sharing.following ? <BellOff /> : <BellRing />}
+            <span>{shared.sharing.following ? "Unfollow" : "Follow"}</span>
+          </ContextMenuItem>
+        )}
+
+        {pinned !== null && (
+          <ContextMenuItem onSelect={() => togglePinned(!pinned)}>
+            {pinned ? <PinOff /> : <Pin />}
+            <span>{pinned ? "Unpin" : "Pin"}</span>
+          </ContextMenuItem>
+        )}
+
+        {/* 3B: the Creator or an admin, on an activated workspace with team ownership. */}
+        {shared?.sharing?.ownership?.canReassign && sharedTarget && (
+          <ContextMenuItem onSelect={() => openReassignDialog(sharedTarget)}>
+            <UserRoundCog />
+            <span>Reassign…</span>
+          </ContextMenuItem>
         )}
 
         {keepDocument && (

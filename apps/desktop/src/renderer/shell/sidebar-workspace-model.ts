@@ -33,6 +33,7 @@ import type { SidebarWorkspaceSort } from "../state/sidebar-list-preferences";
 import { selectLiveVisible } from "../state/live-workspace-selectors";
 import { findProjectForFolder } from "../state/workspace-resolution";
 import { projectDisplayName } from "../state/project-identity";
+import { repositoryCollapseKey } from "./sidebar-collapsed-repositories";
 import {
   workspaceTabGroups,
   type WorkspaceListFilter,
@@ -205,17 +206,19 @@ export function rowsShownForPlacements<T extends { placement?: Workspace["placem
 }
 
 /** Move each agent-created workspace under the workspace whose chat created
- * it. Children stay hidden until their parent is in `expanded`. */
+ * it. Children stay hidden until their parent is in `expanded`; one in
+ * `topLevel` keeps its own row. */
 export function nestChildWorkspaces(
   items: readonly SidebarWorkspaceItem[],
   expanded: ReadonlySet<string>,
+  topLevel?: ReadonlySet<string>,
 ): SidebarWorkspaceItem[] {
   const ids = new Set(items.flatMap(item => item.kind === "workspace" ? [item.workspace.id] : []));
   const childrenOf = new Map<string, SidebarWorkspaceItem[]>();
   const top: SidebarWorkspaceItem[] = [];
   for (const item of items) {
     const parent = item.kind === "workspace" ? item.workspace.parentWorkspaceId : null;
-    if (item.kind === "workspace" && parent && parent !== item.workspace.id && ids.has(parent)) {
+    if (item.kind === "workspace" && parent && parent !== item.workspace.id && ids.has(parent) && !topLevel?.has(item.workspace.id)) {
       const rows = childrenOf.get(parent);
       if (rows) rows.push(item);
       else childrenOf.set(parent, [item]);
@@ -244,6 +247,8 @@ const NO_EXPANDED: ReadonlySet<string> = new Set();
 export function buildSidebarWorkspaceEntries(args: {
   /** Workspaces whose child workspaces are shown; others start collapsed. */
   expandedWorkspaceIds?: ReadonlySet<string>;
+  /** Child workspaces listed on their own, never under their parent. */
+  topLevelWorkspaceIds?: ReadonlySet<string>;
   filter: SidebarWorkspaceListFilter;
   sort?: SidebarWorkspaceSort;
   repositoryIds?: readonly string[];
@@ -319,7 +324,7 @@ function buildEntries(args: Parameters<typeof buildSidebarWorkspaceEntries>[0]):
   const { sort = "updated", activity, projectGroupOf, extraGroup, subGroup } = args;
   // Status is a View-menu grouping now; without its extraGroup it reads as None.
   const filter = extraGroup || args.filter === "status" ? "ungrouped" : args.filter;
-  const nest = (items: SidebarWorkspaceItem[]) => nestChildWorkspaces(items, args.expandedWorkspaceIds ?? NO_EXPANDED);
+  const nest = (items: SidebarWorkspaceItem[]) => nestChildWorkspaces(items, args.expandedWorkspaceIds ?? NO_EXPANDED, args.topLevelWorkspaceIds);
   // Sub-groups split before nesting, so a child nests under its parent only
   // when both land in the same sub-group.
   const finish = (items: SidebarWorkspaceItem[]): { items: SidebarWorkspaceItem[]; subgroups?: SidebarSubgroup[] } => {
@@ -575,7 +580,7 @@ export function sidebarDrawnItems(
         return groupRows(entry.key, entry.items, entry.subgroups, !!entry.concealed || collapsedGroups.includes(entry.key));
       if (entry.kind === "repository")
         return groupRows(`${section.id ? `${section.id}:` : ""}repository:${entry.project.id}`, entry.items, entry.subgroups,
-          !!entry.concealed || collapsedRepositories.has(entry.project.id));
+          !!entry.concealed || collapsedRepositories.has(repositoryCollapseKey(section.id, entry.project.id)));
       return [];
     });
   });
@@ -606,34 +611,79 @@ export function sidebarScrollTopToReveal(args: {
   return scrollTop;
 }
 
-/** Team sharing's sidebar sections for an organization that shares. */
-export type SidebarSharingSection = "pinned" | "mine" | "following";
+/** The sidebar's sections, in painted order. */
+const SECTION_IDS = ["pinned", "mine", "following"] as const;
+export type SidebarSectionId = (typeof SECTION_IDS)[number];
 export interface SidebarSection {
-  id: SidebarSharingSection;
+  /** Null for My workspaces outside Team sharing, whose groups keep the keys
+   *  (and so the collapse) they have while nothing is pinned. */
+  id: SidebarSectionId | null;
   label: string;
   entries: SidebarWorkspaceEntry[];
 }
-const SECTION_LABELS: Record<SidebarSharingSection, string> = { pinned: "Pinned", mine: "My workspaces", following: "Following" };
+const SECTION_LABELS: Record<SidebarSectionId, string> = { pinned: "Pinned", mine: "My workspaces", following: "Following" };
 
-/** Pinned, then the viewer's own, then followed teammates' workspaces; a
- * workspace sits in one section (Pinned wins), and a teammate's workspace that
- * is neither pinned nor followed stays on Home. Pending creates are the
- * viewer's own. Only My workspaces keeps empty repositories and plain folders;
- * Pinned and Following show only when they have rows. Keys are prefixed per
- * section so React and the DOM see each entry once. */
-export function buildSidebarSharingSections(args: Parameters<typeof buildSidebarWorkspaceEntries>[0] & {
-  sectionOf: (workspace: Workspace) => SidebarSharingSection | null;
-}): SidebarSection[] {
-  const { sectionOf, ...base } = args;
-  const bySection: Record<SidebarSharingSection, Workspace[]> = { pinned: [], mine: [], following: [] };
-  for (const workspace of base.workspaces) {
-    const section = sectionOf(workspace);
-    if (section) bySection[section].push(workspace);
+/** Unpinned child workspaces this grouping lists under a pinned parent: they
+ * go to Pinned with it instead of surfacing as rows of their own. */
+function childrenOfPinned(
+  pinned: ReadonlySet<string>,
+  { workspaces, projects, filter, projectGroupOf, extraGroup, subGroup }: Parameters<typeof buildSidebarWorkspaceEntries>[0],
+): Set<string> {
+  const byId = new Map(workspaces.map(workspace => [workspace.id, workspace]));
+  const groupOf = (workspace: Workspace) => {
+    const project = findProjectForFolder(workspace.repoRoot, projects);
+    if (!project) return null;
+    const item = workspaceItem(project, workspace);
+    const group = extraGroup ? extraGroup(item).key : filter === "grouped" ? (projectGroupOf?.(project.id)?.[0] ?? project).id : null;
+    return JSON.stringify([group, subGroup?.(item).key ?? null]);
+  };
+  const found = new Set<string>();
+  for (const workspace of workspaces) {
+    const line = new Set<string>();
+    let row: Workspace | undefined = workspace;
+    while (row && !pinned.has(row.id) && !line.has(row.id)) {
+      line.add(row.id);
+      const parent: Workspace | undefined = row.parentWorkspaceId ? byId.get(row.parentWorkspaceId) : undefined;
+      row = parent && groupOf(parent) === groupOf(row) ? parent : undefined;
+    }
+    if (row && pinned.has(row.id)) for (const id of line) found.add(id);
   }
-  return (["pinned", "mine", "following"] as const).flatMap(id => {
-    let entries = buildSidebarWorkspaceEntries({ ...base, workspaces: bySection[id], pending: id === "mine" ? base.pending : [], machines: id === "mine" ? base.machines : [] });
-    if (id !== "mine") entries = entries.filter(entry => entry.kind !== "folder" && (entry.kind === "row" || entry.items.length > 0));
-    if (id !== "mine" && entries.length === 0) return [];
-    return [{ id, label: SECTION_LABELS[id], entries: entries.map(entry => ({ ...entry, key: `${id}:${entry.key}` })) }];
+  return found;
+}
+
+/** Pinned first, whatever the list is grouped by, then the viewer's own, then
+ * (Team sharing) followed teammates' workspaces; a workspace sits in one
+ * section (Pinned wins), and a teammate's workspace that is neither pinned nor
+ * followed stays on Home. Pending creates are the viewer's own. Only My
+ * workspaces keeps empty repositories and plain folders; Pinned and Following
+ * show only when they have rows. A pin outranks a group hidden from the Group
+ * menu, and a pinned child keeps its own row even under a pinned parent. Keys
+ * are prefixed per section so React and the DOM see each entry once. */
+export function buildSidebarSections(args: Parameters<typeof buildSidebarWorkspaceEntries>[0] & {
+  sectionOf: (workspace: Workspace) => SidebarSectionId | null;
+  /** The owner shares: My workspaces is one section of several, not the whole list. */
+  sharing: boolean;
+}): SidebarSection[] {
+  const { sectionOf, sharing, ...base } = args;
+  const sectionById = new Map(base.workspaces.map(workspace => {
+    const section = sectionOf(workspace);
+    return [workspace.id, sharing || section === "pinned" ? section : "mine"];
+  }));
+  const pinned = new Set([...sectionById].flatMap(([id, section]) => section === "pinned" ? [id] : []));
+  // Only listed rows: a teammate's workspace nobody here follows stays on Home even under a pinned parent.
+  const listed = base.workspaces.filter(workspace => sectionById.get(workspace.id));
+  if (pinned.size) for (const id of childrenOfPinned(pinned, { ...base, workspaces: listed })) sectionById.set(id, "pinned");
+  return SECTION_IDS.flatMap((id): SidebarSection[] => {
+    const workspaces = base.workspaces.filter(workspace => sectionById.get(workspace.id) === id);
+    if (id === "mine") {
+      const entries = buildSidebarWorkspaceEntries({ ...base, workspaces });
+      return [sharing ? { id, label: SECTION_LABELS[id], entries: withSection(id, entries) } : { id: null, label: SECTION_LABELS[id], entries }];
+    }
+    const entries = buildSidebarWorkspaceEntries({ ...base, workspaces, pending: [], machines: [],
+      ...(id === "pinned" ? { topLevelWorkspaceIds: pinned, hiddenGroups: [] } : {}) })
+      .filter(entry => entry.kind !== "folder" && (entry.kind === "row" || entry.items.length > 0));
+    return entries.length ? [{ id, label: SECTION_LABELS[id], entries: withSection(id, entries) }] : [];
   });
 }
+
+const withSection = (id: SidebarSectionId, entries: SidebarWorkspaceEntry[]) => entries.map(entry => ({ ...entry, key: `${id}:${entry.key}` }));
