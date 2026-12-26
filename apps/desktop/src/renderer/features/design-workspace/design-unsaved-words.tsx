@@ -1,4 +1,5 @@
-import { useLayoutEffect, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useState, type RefObject } from "react";
+import { ZerosSpinner } from "../../shared/ui/loading/zeros-spinner";
 import { Button, Toolbar } from "../../shared/ui/primitives";
 import { DESIGN_CANVAS_INVERSE_ZOOM, designCanvasScreenPixels } from "./design-canvas-camera";
 import { TriangleAlert } from "./design-icons";
@@ -26,6 +27,15 @@ export function DesignUnsavedWords({ field, left, top, turn, saving, onSave }: {
     observer.observe(element);
     return () => observer.disconnect();
   }, [field]);
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (!saving) return;
+    const timer = setTimeout(() => setSlow(true), 300);
+    return () => {
+      clearTimeout(timer);
+      setSlow(false);
+    };
+  }, [saving]);
   // Upright under what the field covers, also when that is turned.
   const angle = ((turn?.rotation ?? 0) * Math.PI) / 180, pivot = { x: turn?.pivotX ?? 0, y: turn?.pivotY ?? 0 };
   const corners = [0, size.width].flatMap((x) => [0, size.height].map((y) => ({
@@ -51,10 +61,11 @@ export function DesignUnsavedWords({ field, left, top, turn, saving, onSave }: {
       onKeyDown={(event) => event.stopPropagation()}
     >
       <span role="status" className="text-red-text inline-flex items-center gap-1 pl-1.5">
-        <TriangleAlert aria-hidden="true" />
+        {/* In the button it would make the sign wider. */}
+        {slow ? <ZerosSpinner size={14} label="Saving" /> : <TriangleAlert aria-hidden="true" />}
         Not saved
       </span>
-      <Button type="button" variant="ghost" size="inline" loading={saving} onClick={onSave}>
+      <Button type="button" variant="ghost" size="inline" disabled={saving} aria-busy={saving || undefined} onClick={onSave}>
         Try again
       </Button>
     </Toolbar>

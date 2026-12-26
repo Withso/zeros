@@ -2791,8 +2791,11 @@ async function main() {
         const nodeId = String(message.params.textNodeId ?? "canvas-text");
         const text = String(message.params.text ?? "");
         const title = String(message.params.title ?? "Text");
+        const pageId = String(message.params.pageId ?? currentWorkspaceSnapshot.pages?.[0]?.id ?? "");
         const frame = {
           file,
+          frameId: `loose_${looseTextFrameCounter}`,
+          ...(pageId ? { pageId } : {}),
           title,
           kind: "text" as const,
           width: Number(message.params.w ?? 1),
@@ -2805,9 +2808,12 @@ async function main() {
           sourceVersion,
         };
         const source = `<!doctype html><html><head><meta name="zeros-frame" content="width=${frame.width},height=${frame.height},kind=text,title=${encode(title)}"><style>*{box-sizing:border-box}html,body{width:100%;height:100%;min-height:0;margin:0;background:transparent;overflow:visible}body{font:16px/1.5 ui-sans-serif,system-ui,sans-serif;color:black}body>[data-oid]{${message.params.textFixedSize === true ? "width:100%;min-height:100%;" : "width:max-content;max-width:none;"}margin:0;white-space:pre-wrap;overflow-wrap:anywhere}</style><title>${encode(title)}</title></head><body><div data-oid="${encode(nodeId)}">${encode(text)}</div></body></html>`;
+        performanceSources.set(file, source);
         currentWorkspaceSnapshot = {
           ...currentWorkspaceSnapshot,
           frames: [...currentWorkspaceSnapshot.frames, frame],
+          pages: currentWorkspaceSnapshot.pages?.map((page) => page.id === frame.pageId
+            ? { ...page, frameFiles: [...page.frameFiles, file], frameIds: [...page.frameIds ?? [], frame.frameId] } : page),
         };
         designFrameDocumentCache.setData(
           designFrameDocumentKey(workspaceId, file, sourceVersion),
