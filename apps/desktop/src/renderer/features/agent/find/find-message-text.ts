@@ -16,6 +16,7 @@ import { readQuestionStamp } from "../sessions-store";
 import { asObject, readClaudeTask, text as firstText } from "../renderers/claude-task-list";
 import { BackgroundTaskRecord } from "../renderers/background-task-record";
 import { splitCommandOutput } from "../renderers/command-output";
+import { CompactionRecordCard, compactionHtml, readCompaction } from "../renderers/compaction-card";
 import { metaForEvent, isImagePath, type EventMeta } from "../renderers/event-meta";
 import { EventRowRenderer, readSafetyReview, shownAsMcpToast } from "../renderers/event-row-renderer";
 import { ModelSwitchRecordCard } from "../renderers/model-switch-card";
@@ -242,6 +243,19 @@ function questionBody(tool: AgentToolMessage): FindSource {
   return new FindSource(joinFindText(words), () => joinFindText(words.map((word) => word && htmlText(renderMarkdown(word)))));
 }
 
+function compactionPart(tool: AgentToolMessage): FindPart {
+  const { label, facts, note, summary } = readCompaction(tool);
+  const words = [...facts.map(({ name, value }) => `${name}: ${value}`), note, summary?.label];
+  const blocks = summary?.blocks ?? [];
+  return {
+    key: tool.id,
+    head: plain(label),
+    body: words.some(Boolean)
+      ? new FindSource(joinFindText([...words, ...blocks]), () => joinFindText([...words, ...blocks.map((block) => htmlText(compactionHtml(block)))]))
+      : toolDetail(tool),
+  };
+}
+
 /** The rows a message draws. `baseline`: see computeEditBaselines. A sub-agent
  * only answers for itself; its own messages are rows of their own. */
 export function messageFindParts(message: AgentMessage, baseline?: string): FindPart[] {
@@ -260,6 +274,7 @@ export function messageFindParts(message: AgentMessage, baseline?: string): Find
     if (is(SubagentCard)) return subagentParts(message);
     if (is(EditCard)) return editParts(message, baseline);
     if (is(TaskToolRecord)) return [taskParts(message)];
+    if (is(CompactionRecordCard)) return [compactionPart(message)];
     if (is(QuestionRecordCard)) return [{ key: message.id, head: plain("User input"), body: questionBody(message) }];
     if (is(ExitPlanModeCard)) return [{ key: message.id, head: plain(planRowLabel(message)), body: markdown(readPlan(message.rawInput) ?? "") }];
     if (is(BackgroundTaskRecord)) {
