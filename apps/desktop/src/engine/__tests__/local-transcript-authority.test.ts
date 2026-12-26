@@ -323,7 +323,7 @@ describe("Local transcript pages across the desktop frame limit", () => {
     const page = await windowMessagesSnapshot("chat", 1);
     expect(page.messages.map(row => row.id)).toEqual(["answer"]);
     expect(page.leadingPrompt?.id).toBe("prompt");
-    expect(page.leadingPrompt?.text === question).toBe(true);
+    expect(page.leadingPrompt?.kind === "text" && page.leadingPrompt.text === question).toBe(true);
     expect(calls).toContain("messages.rowPart");
   });
 
