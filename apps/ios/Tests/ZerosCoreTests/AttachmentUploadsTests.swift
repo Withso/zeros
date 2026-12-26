@@ -4,8 +4,7 @@ import Testing
 
 private let mebibyte = 1024 * 1024
 
-/// A workspace that takes files by the cloud worker's rules (apps/cloud-worker/src/workspace/attachments.ts), in the
-/// same order and with the same words.
+/// A workspace that takes files by the rules of the program that runs in it, in the same order and with the same words.
 private actor FakeWorkspace {
     enum Step: Hashable { case resolve, start, piece(Int), abort }
     struct Call: Hashable {
