@@ -199,3 +199,25 @@ it("offers Retry for a picture whose source can't be read although its diff can"
   expect(await retry.count()).toBe(0);
   await page.close();
 }, 90_000);
+
+it("keeps every card when several are folded right after a refresh", async () => {
+  const page = await browser.newPage({ viewport: { width: 1100, height: 2200 } });
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.route("https://**", route => route.abort());
+  await page.goto(`${origin}/apps/desktop/src/renderer/harnesses/harness-changes-markdown-preview.html`);
+  await expect.poll(() => page.getByText("This image couldn't be shown.").count(), { timeout: 30_000 }).toBe(1);
+  const paths = (await cards(page)).headers.map(header => header.path);
+  // The refresh leaves an update that changes nothing waiting while the folds are drawn.
+  for (let round = 0; round < 4; round += 1)
+    await page.evaluate(async () => {
+      const { changesFixture } = window as unknown as { changesFixture: { refresh: () => void; release: () => void } };
+      changesFixture.refresh();
+      for (const button of Array.from(document.querySelectorAll<HTMLButtonElement>("[data-testid='changes-diff-header'] button[aria-expanded]")).slice(0, 3)) button.click();
+      changesFixture.release();
+      await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    });
+  expect(errors).toEqual([]);
+  expect((await cards(page)).headers.map(header => header.path)).toEqual(paths);
+  await page.close();
+}, 90_000);

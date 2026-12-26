@@ -484,15 +484,20 @@ function initial(file: ChangedFile) {
   return data;
 }
 
-/** React runs an updater again in every render that leaves an earlier, less
- *  urgent update waiting. A new Map each time is new data to every card, and
- *  drawing the cards asks for the next render, up to React's update limit. */
-function replayable<T>(update: (old: T) => T): (old: T) => T {
-  let last: { old: T; next: T } | undefined;
-  return (old) => {
-    if (last?.old !== old) last = { old, next: update(old) };
-    return last.next;
-  };
+/** State whose updates give the same object when React runs them again, as it
+ *  does in every render that leaves an earlier, less urgent update waiting. A
+ *  new Map each time is new data to every card, and drawing the cards asks for
+ *  the next render, up to React's update limit. */
+function useReplayableState<T>(initial: () => T) {
+  const [value, setValue] = useState(initial);
+  const update = useCallback((next: (old: T) => T) => {
+    let last: { old: T; next: T } | undefined;
+    setValue((old) => {
+      if (last?.old !== old) last = { old, next: next(old) };
+      return last.next;
+    });
+  }, []);
+  return [value, update] as const;
 }
 
 function previewVersion(file: ChangedFile): string {
@@ -561,12 +566,12 @@ export function ChangesDiffViewer({
     },
     [ownerKey],
   );
-  const [previewTexts, setPreviewTexts] = useState(
+  const [previewTexts, setPreviewTexts] = useReplayableState(
     () => new Map<string, { version: string; refreshKey: number; text: string | null }>(),
   );
   const publishPreviewText = useCallback(
     (file: ChangedFile, read: { text: string | null } | "failed") =>
-      setPreviewTexts(replayable((old) => {
+      setPreviewTexts((old) => {
         const version = previewVersion(file);
         const stored = old.get(file.path);
         // Like its diff, an unchanged file stays when a new read of it fails.
@@ -577,8 +582,8 @@ export function ChangesDiffViewer({
         next.set(file.path, { version, refreshKey, text });
         while (next.size > 64) next.delete(next.keys().next().value!);
         return next;
-      })),
-    [refreshKey],
+      }),
+    [refreshKey, setPreviewTexts],
   );
   /** The new version's text: a new file's from its list patch, else what
    *  the card's full read returned. Undefined until it is known; null when
@@ -611,7 +616,7 @@ export function ChangesDiffViewer({
     [ownerKey],
   );
   // The navigator's block per conflicted card; a card has no caret.
-  const [conflictAt, setConflictAt] = useState<ReadonlyMap<string, number>>(
+  const [conflictAt, setConflictAt] = useReplayableState<ReadonlyMap<string, number>>(
     () => new Map(),
   );
   const [accepting, setAccepting] = useState<string | null>(null);
@@ -624,7 +629,7 @@ export function ChangesDiffViewer({
     pixels: getRememberedConflictScrollRange(scrollKey),
   }));
   const [conflictViewportLines, setConflictViewportLines] = useState(1);
-  const [coldConflictReservations, setColdConflictReservations] = useState(() => ({
+  const [coldConflictReservations, setColdConflictReservations] = useReplayableState(() => ({
     ownerKey,
     lines: new Map<string, number>(),
   }));
@@ -632,16 +637,16 @@ export function ChangesDiffViewer({
     coldConflictReservations.ownerKey === ownerKey
       ? coldConflictReservations.lines
       : emptyConflictViewportReservations;
-  const [folds, setFolds] = useState({
+  const [folds, setFolds] = useReplayableState(() => ({
     all: false,
     exceptions: new Set<string>(),
-  });
+  }));
   const collapsed = useCallback(
     (path: string) => folds.all !== folds.exceptions.has(path),
     [folds],
   );
-  const [data, setData] = useState(
-    new Map<
+  const [data, setData] = useReplayableState(
+    () => new Map<
       string,
       { signature: string; key: string; value: ChangesDiffData; weight: number }
     >(),
@@ -804,7 +809,7 @@ export function ChangesDiffViewer({
         else exceptions.add(path);
         return { all: old.all, exceptions };
       }),
-    [],
+    [setFolds],
   );
   const byPath = useMemo(
     () => new Map(files.map((file) => [file.path, file])),
@@ -996,10 +1001,10 @@ export function ChangesDiffViewer({
         ? old
         : { ...old, exceptions };
     });
-  }, [byPath]);
+  }, [byPath, setFolds]);
   const publish = useCallback(
     (file: ChangedFile, key: string, value: ChangesDiffData) => {
-      setData(replayable((old) => {
+      setData((old) => {
         if (
           old.get(file.path)?.key === key &&
           old.get(file.path)?.value === value
@@ -1029,9 +1034,9 @@ export function ChangesDiffViewer({
           next.delete(oldest);
         }
         return next;
-      }));
+      });
     },
-    [],
+    [setData],
   );
   const items = useMemo<CodeViewItem<ChangesAnnotationPayload>[]>(
     () =>
@@ -1367,6 +1372,7 @@ export function ChangesDiffViewer({
       return changed ? { ownerKey, lines } : previous;
     });
   }, [
+    setColdConflictReservations,
     active,
     activeConflictReservations,
     byPath,
@@ -1403,7 +1409,7 @@ export function ChangesDiffViewer({
         align: "center",
       });
     },
-    [conflictItems, conflictAt, releaseTrailingScrollRange],
+    [conflictItems, conflictAt, releaseTrailingScrollRange, setConflictAt],
   );
   const acceptConflict = useCallback(
     (path: string, shown: string, index: number, choice: ConflictChoice) => {
@@ -1573,6 +1579,7 @@ export function ChangesDiffViewer({
     releaseTrailingScrollRange(true);
     view.current?.scrollTo({ type: "item", id: selected, align: "start" });
   }, [
+    setFolds,
     active,
     selected,
     selectionRequest,
@@ -1632,6 +1639,7 @@ export function ChangesDiffViewer({
       scroller.dataset.reviewRevealed = `${target.path}:${target.line}`;
     });
   }, [
+    setFolds,
     reveal,
     scroller,
     items,
@@ -1802,7 +1810,7 @@ export function ChangesDiffViewer({
                   allCollapsed ? "Expand all diffs" : "Collapse all diffs"
                 }
                 onClick={() =>
-                  setFolds({ all: !allCollapsed, exceptions: new Set() })
+                  setFolds(() => ({ all: !allCollapsed, exceptions: new Set() }))
                 }
               >
                 {allCollapsed ? (
