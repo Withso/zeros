@@ -69,6 +69,9 @@ nonisolated struct SessionLive: Equatable, Sendable {
     let since: Int?
     /// The group at work, which a tap opens. Nil when there is nothing to open.
     var work: SessionWork?
+    /// Nothing works, something is waited for: background tasks, or the agent that comes back. The loader stands there
+    /// in place of the agent's mark.
+    var waits = false
 }
 
 /// A photo or file you sent with a message.
@@ -203,10 +206,16 @@ nonisolated struct SessionPageInputs: Equatable, Sendable {
     var working = false
     /// The message this phone sent last, while its turn isn't known to have ended.
     var delivered: String?
+    /// When it was sent, in milliseconds since 1970.
+    var deliveredAt: Int?
     /// In-between messages stand in the chat; off, they are rows of their group.
     var showsNotes = true
     /// The workspace's background tasks.
     var tasks: [SessionTask] = []
+    /// The agent has answered and only waits for them, as the workspace says it.
+    var waitsForTasks = false
+    /// The agent waits for your answer or your permission, which is asked for above the field.
+    var waitsForYou = false
 }
 
 /// A command or helper that goes on while you talk with the agent, as the workspace lists it.
