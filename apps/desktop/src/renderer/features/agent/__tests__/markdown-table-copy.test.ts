@@ -2,11 +2,14 @@
 import { act, createElement as h, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ReviewCommentPreviewDialog } from "@/renderer/features/code-review/review-comment-preview";
 import { ReviewMarkdown } from "@/renderer/features/code-review/review-suggestion";
+import type { ReviewCommentReference } from "@/renderer/features/code-review/review-comment-reference";
 import { MarkdownPreview } from "@/renderer/shell/workbench/tabs/markdown-preview";
 import { ReviewDescriptionMarkdown } from "@/renderer/shell/workbench/tabs/review-description-markdown";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 import { readChatSelection } from "../chat-selection";
+import { LocalLinksContext } from "../local-links/context";
 import { LocalLinkHtml } from "../local-links/text";
 import { renderMarkdown } from "../markdown";
 import { QuestionMarkdown } from "../question-markdown";
@@ -78,6 +81,11 @@ describe("copying a table from a reply", () => {
     expect([await copy(0), await copy(1)]).toEqual([TABLE, TABLE]);
   });
 
+  it.each([["a tab", "\t"], ["more spaces than its item", "     "]])("drops the whole indent of a list's table set in by %s", async (_name, indent) => {
+    await reply(`- Item\n\n${TABLE.replace(/^/gm, indent)}\n`);
+    expect(await copy()).toBe(TABLE);
+  });
+
   it("keeps the links and images around a table working", async () => {
     await reply(`See [the file](src/app.ts) and ![shot](shots/home.png).\n\n<details open><summary>More</summary>\n\n${TABLE}\n\n</details>`);
     expect(host.querySelector('[data-file-path="src/app.ts"]')?.getAttribute("role")).toBe("link");
@@ -128,6 +136,16 @@ describe("copying a table elsewhere", () => {
   ])("copies the source in %s", async (_name, surface) => {
     await show(surface());
     expect(await copy()).toBe(TABLE);
+  });
+
+  it("keeps workspace links in someone's comment as text when it opens from a chat", async () => {
+    const reference = { body: `See zeros://chat/abc\n\n${TABLE}`, author: { name: "Ada" }, createdAt: 1 } as unknown as ReviewCommentReference;
+    await show(h(LocalLinksContext.Provider, { value: { enabled: true, scheme: "zeros", index: null, navigate: () => {} } },
+      h(ReviewCommentPreviewDialog, { reference, open: true, onOpenChange: () => {} })));
+    const dialog = document.querySelector("[data-review-comment-preview]")!;
+    expect(dialog.textContent).toContain("See zeros://chat/abc");
+    expect(dialog.querySelector("[data-local-link-pill]")).toBeNull();
+    expect(dialog.querySelectorAll('[aria-label="Table actions"] button')).toHaveLength(1);
   });
 
   it("keeps a pull request's inline video playable beside a table", async () => {

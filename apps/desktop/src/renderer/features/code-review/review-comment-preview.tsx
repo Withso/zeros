@@ -84,7 +84,7 @@ export function ReviewCommentPreviewDialog({
             <p className="text-fg3 m-0 mb-2 font-mono text-xs">{where}</p>
           ) : null}
           <div className="zeros-agent-md zeros-agent-md--panel min-w-0 break-words [&_.zeros-md-prose>:first-child]:mt-0 [&_.zeros-md-prose>:last-child]:mb-0 [&_pre]:max-w-full [&_pre]:overflow-x-auto">
-            <LocalLinkHtml className="zeros-md-prose text-sm" html={html} />
+            <LocalLinkHtml className="zeros-md-prose text-sm" html={html} links={false} />
           </div>
         </DialogBody>
       </DialogContent>

@@ -54,7 +54,7 @@ class ProseRenderer extends Renderer {
     marked.walkTokens([token], (inner) => {
       if ((inner.type === "link" || inner.type === "image") && inner.raw.endsWith("]")) complete = false;
     });
-    const source = token.raw.trim().replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+    const source = token.raw.trim().replace(/\n[ \t]+/g, "\n").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
     return complete ? html.replace("<table>", () => `<table title="${TABLE_SOURCE}${source}">`) : html;
   }
 }
