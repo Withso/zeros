@@ -33,6 +33,25 @@ final class LiveAskConnection {
     /// When this phone first saw each ask, by ask id, for "Waiting for you · 1m". The workspace doesn't say when it
     /// asked; like the drafts, these outlive the socket and the screen, so reopening the chat doesn't restart the time.
     @ObservationIgnored private var seen: [String: Date] = [:]
+    /// What you picked and wrote on each card of the Session screen, kept like `drafts`.
+    private var kept: [String: LiveAskDraft] = [:]
+    /// The last answer to each ask, for "Try again": the same one goes out, never another.
+    @ObservationIgnored private var last: [String: BridgeClientFrame] = [:]
+    /// "Allow for this chat", as on the Mac kept by the phone: the workspace itself remembers nothing. It lasts while the
+    /// chat stays open in the app.
+    @ObservationIgnored private var allowances: Set<LiveAllowance> = []
+    /// Asks an earlier "Allow for this chat" answers: no card for them unless that answer doesn't arrive.
+    private var quiet: Set<String> = []
+    /// The next message for an answer the agent didn't wait on, until the workspace takes the answer.
+    @ObservationIgnored private var followUps: [String: String] = [:]
+    /// Answers out when the socket closed.
+    @ObservationIgnored private var interrupted: Set<String> = []
+    /// Requests about the session itself, by frame id: how each ended.
+    @ObservationIgnored private var requests: [String: CheckedContinuation<Bool, Never>] = [:]
+    /// An ask left the screen by itself or by an answer.
+    @ObservationIgnored var ended: @MainActor (LiveAskSession.Ending) -> Void = { _ in }
+    /// An answer the agent didn't wait on also goes out as the next message.
+    @ObservationIgnored var says: @MainActor (String) -> Void = { _ in }
     @ObservationIgnored private let transport: any ShellTransport
     @ObservationIgnored private let now: () -> Date
     /// The phone's own clock, for "Waiting for you · 1m", which the screen counts on against the time it shows. `now`
@@ -52,6 +71,60 @@ final class LiveAskConnection {
     var asks: [LiveAsk] { session?.asks ?? [] }
 
     func state(of ask: LiveAsk) -> LiveAskSession.AnswerState? { session?.answers[ask.id] }
+
+    /// The cards to show: not one an earlier choice is answering now, nor one that ended before your answer.
+    var waiting: [LiveAsk] {
+        asks.filter { ask in
+            switch state(of: ask) {
+            case .expired: false
+            case .sending, nil: !quiet.contains(ask.id)
+            case .unconfirmed, .refused: true
+            }
+        }
+    }
+
+    func kept(for question: LiveQuestion) -> LiveAskDraft { kept[LiveAsk.question(question).id] ?? LiveAskDraft(question) }
+
+    func keep(_ draft: LiveAskDraft, for question: LiveQuestion) { kept[LiveAsk.question(question).id] = draft }
+
+    /// Answers this approval and every later call of the same tool in this chat, without a card.
+    func allowForChat(_ approval: LiveApproval) {
+        guard let rule = LiveAllowance(approval), let option = rule.option(for: approval) else { return }
+        allowances.insert(rule)
+        answer(.approve(approval, optionId: option.id))
+    }
+
+    /// Sends the last answer to this ask once more: the workspace takes a repeat of the same answer as the first.
+    func answerAgain(_ ask: LiveAsk) {
+        if let frame = last[ask.id] { answer(frame) }
+    }
+
+    func canAnswerAgain(_ ask: LiveAsk) -> Bool { last[ask.id] != nil }
+
+    /// The open session can take a request about itself.
+    var canCompact: Bool { session?.executionId != nil }
+
+    /// Asks the agent to shorten what it keeps of this chat. False when the workspace refused it or can't be reached.
+    /// The workspace answers only a refusal, so no word within a few seconds is a yes.
+    func compact() async -> Bool {
+        guard let socket, let session, let execution = session.executionId else { return false }
+        let id = nextID()
+        let text = BridgeClientFrame.compact(agentId: session.agentId, executionId: execution).encoded(id: id, at: now())
+        return await withCheckedContinuation { answer in
+            requests[id] = answer
+            Task {
+                do {
+                    try await socket.send(text)
+                    try? await Task.sleep(for: Self.refusalTime)
+                    requests.removeValue(forKey: id)?.resume(returning: true)
+                } catch {
+                    requests.removeValue(forKey: id)?.resume(returning: false)
+                }
+            }
+        }
+    }
+
+    nonisolated static let refusalTime: Duration = .seconds(5)
 
     func draft(for askID: String) -> QuestionDraft? { drafts[askID] }
 
@@ -79,7 +152,7 @@ final class LiveAskConnection {
                 opened = socket
                 guard !Task.isCancelled, owner == run else { break }
                 self.socket = socket
-                session = LiveAskSession(chatId: key.chatID, agentId: agentId)
+                session = LiveAskSession(chatId: key.chatID, agentId: agentId, interrupted: interrupted)
                 // A socket's receive doesn't end on cancel by itself: closing it does.
                 try await withTaskCancellationHandler {
                     try await pump(socket, run: run) { delay = .seconds(1) }
@@ -122,21 +195,78 @@ final class LiveAskConnection {
             guard let frame = try? BridgeServerFrame.parse(data) else { continue }
             if frame == .rejected { throw BridgeRefused() }
             if case .ready = frame { connected() }
-            if case let .settled(chat, askID) = frame, chat == nil || chat == session?.chatId {
+            if case let .settled(chat, askID, _) = frame, chat == nil || chat == session?.chatId {
                 drafts[askID] = nil
                 seen[askID] = nil
+                kept[askID] = nil
+                last[askID] = nil
+                quiet.remove(askID)
             }
-            for reply in session?.receive(frame) ?? [] {
-                try await socket.send(reply.encoded(id: nextID(), at: now()))
+            if case let .failed(id?, _, _) = frame { requests.removeValue(forKey: id)?.resume(returning: false) }
+            let replies = session?.receive(frame) ?? []
+            tellEndings()
+            for reply in replies { try await socket.send(reply.encoded(id: nextID(), at: now())) }
+            if case .loaded = frame { settleFollowUps(run: run) }
+            if case .ask(.approval(let approval)) = frame { allowQuietly(approval) }
+        }
+    }
+
+    private func tellEndings() {
+        for ending in session?.takeEndings() ?? [] {
+            if let text = followUps.removeValue(forKey: ending.ask.id), ending.how == .answeredHere { says(text) }
+            ended(ending)
+        }
+        // Taken, and its end is still to come: the message goes now.
+        guard let session else { return }
+        for (askID, text) in followUps where session.isTaken(askID) {
+            followUps[askID] = nil
+            says(text)
+        }
+    }
+
+    /// An answer that was out when the socket closed, to a question that didn't come back: the workspace took it, or
+    /// stopped asking. Either way the agent should still read it.
+    private func settleFollowUps(run: Int) {
+        let away = followUps.keys.filter(interrupted.contains)
+        interrupted = []
+        guard !away.isEmpty else { return }
+        Task {
+            // The workspace sends again what it still waits on right after it opened the session.
+            try? await Task.sleep(for: .seconds(2))
+            guard owner == run, session?.ready == true else { return }
+            for askID in away where !asks.contains(where: { $0.id == askID }) {
+                if let text = followUps.removeValue(forKey: askID) { says(text) }
             }
         }
+    }
+
+    private func allowQuietly(_ approval: LiveApproval) {
+        let ask = LiveAsk.approval(approval)
+        guard session?.asks.contains(where: { $0.id == ask.id }) == true,
+              let option = allowances.lazy.compactMap({ $0.option(for: approval) }).first else { return }
+        quiet.insert(ask.id)
+        post(.approve(approval, optionId: option.id))
     }
 
     /// Sends one answer. Nothing leaves while an earlier answer to the same ask is on its way. The deadline starts
     /// when the answer is sent off, not when the write ends.
     func answer(_ frame: BridgeClientFrame) {
+        // Your own answer: the card shows it on its way, whatever an earlier choice said.
+        if let askID = frame.askID { quiet.remove(askID) }
+        post(frame)
+    }
+
+    private func post(_ frame: BridgeClientFrame) {
         let requestId = nextID()
         guard let socket, let outgoing = session?.send(frame, requestId: requestId) else { return }
+        if let askID = frame.askID {
+            last[askID] = frame
+            if case let .answer(question, answers) = frame, !question.blocking {
+                followUps[askID] = question.followUp(answers)
+            } else {
+                followUps[askID] = nil
+            }
+        }
         let text = outgoing.encoded(id: requestId, at: now())
         writing.insert(requestId)
         Task {
@@ -156,6 +286,7 @@ final class LiveAskConnection {
             if writing.remove(requestId) != nil { socket.close() }
             // No word in time: the card can be answered again.
             session?.timedOut(requestId)
+            tellEndings()
         }
     }
 
@@ -167,6 +298,14 @@ final class LiveAskConnection {
         session = nil
         writing = []
         drafts = [:]
+        kept = [:]
+        last = [:]
+        allowances = []
+        quiet = []
+        followUps = [:]
+        interrupted = []
+        for request in requests.values { request.resume(returning: false) }
+        requests = [:]
     }
 
     /// Closes a socket; clears the shared state only when it is the current run's own.
@@ -174,6 +313,7 @@ final class LiveAskConnection {
         closing?.close()
         guard owner == run, let closing, closing === socket else { return }
         socket = nil
+        interrupted.formUnion(session?.outstanding ?? [])
         session?.reset()
     }
 

@@ -135,6 +135,8 @@ public struct AuthHTTPError: Error {
     public let status: Int
     public let code: String?
     let clientDisabled: Bool
+    /// The agent's login that is missing is the workspace creator's, not yours.
+    public let waitsForCreator: Bool
     public let retryAfter: TimeInterval?
     let upgrade: AuthFailure?
     public var isTransient: Bool { status == 408 || status == 429 || (500..<600).contains(status) }
@@ -147,6 +149,7 @@ public struct AuthHTTPError: Error {
         upgrade = status == 426 ? .upgradeRequired(detail?["minimumVersion"] as? String) : nil
         clientDisabled = status == 401 && code == "unauthorized"
             && (detail?["message"] as? String)?.contains("[AUTH_CLIENT_ID_REJECTED]") == true
+        waitsForCreator = detail?["loginRequiredFrom"] as? String == "creator"
         let raw = response.value(forHTTPHeaderField: "Retry-After")
         if let raw, let seconds = TimeInterval(raw), seconds >= 0, seconds.isFinite {
             retryAfter = seconds
