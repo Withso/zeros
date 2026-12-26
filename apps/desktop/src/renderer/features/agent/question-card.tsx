@@ -608,12 +608,12 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
       // never submit from a global Enter/Escape outside the question itself.
       if (!request.blocking && !rootRef.current?.contains(el)) return;
       const inCardInput = el === inputRef.current;
-      const aimedElsewhere =
-        !inCardInput &&
-        el instanceof HTMLElement &&
-        el !== document.body &&
-        el !== document.documentElement &&
-        !rootRef.current?.contains(el);
+      // Its target too: a menu that closed on this key is already gone, and focus with it.
+      const aimedElsewhere = [el, e.target].some((at) =>
+        at instanceof HTMLElement &&
+        at !== document.body &&
+        at !== document.documentElement &&
+        !rootRef.current?.contains(at));
       if (aimedElsewhere || arming.tooEarly(e) || e.repeat) return;
       if (ime.shouldIgnoreKeyDown(e)) return;
       if (e.key === "Escape") {
@@ -623,6 +623,8 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
         return;
       }
       if (e.key === "Enter" && !e.shiftKey) {
+        // Enter presses the button that has focus, such as Skip. On an option it submits.
+        if (el instanceof HTMLButtonElement && !optionsRef.current?.contains(el)) return;
         e.preventDefault();
         submit();
         return;

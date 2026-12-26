@@ -78,8 +78,21 @@ async function runQuestionCardStopSmoke({ page, check }) {
   await page.keyboard.press("Escape");
   expect(await ends(page)).toEqual(["stop composer-chat-1"]);
 
+  // The card listens again after every render of the chat, so an open menu can close before the card hears the key.
   await ask(page, "local", {});
-  await button("Skip and let the agent decide").click();
+  await page.locator('button[aria-label^="Add attachment"]:visible').click();
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page.evaluate(async () => {
+    const { useSessionsStore } = await import("/apps/desktop/src/renderer/features/agent/sessions-store.ts");
+    const { patchSession, sessions } = useSessionsStore.getState();
+    patchSession("composer-chat-1", { messages: [...sessions["composer-chat-1"].messages] });
+  });
+  await page.waitForTimeout(300);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  expect(await ends(page)).toEqual([]);
+
+  await button("Skip and let the agent decide").press("Enter");
   await expect(card).toHaveCount(0);
   expect(await ends(page)).toEqual(["dismissed"]);
 

@@ -37,6 +37,12 @@ const escape = async (target: Element = document.body) => {
   await act(async () => { target.dispatchEvent(event); });
   return event.defaultPrevented;
 };
+/** Enter on what has the keyboard. The browser presses a button with it, unless the card took it. */
+const enter = async (element: HTMLElement) => {
+  element.focus();
+  const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+  await act(async () => { if (element.dispatchEvent(event)) element.click(); });
+};
 const press = (element: Element) => act(async () => { element.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true })); });
 
 beforeEach(() => {
@@ -79,6 +85,24 @@ describe("an agent's question", () => {
     await act(async () => skip.click());
     expect(onRespond).toHaveBeenCalledExactlyOnceWith({ outcome: { outcome: "dismissed" } });
     expect(onStop).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["Stop agent", 1, []],
+    ["Skip and let the agent decide", 0, [[{ outcome: { outcome: "dismissed" } }]]],
+  ])("presses %s with Enter from the keyboard, and sends no answer that was picked before", async (name, stops, responses) => {
+    await show(question());
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-question-option]")!.click());
+    await enter(named(name)!);
+    expect(onStop).toHaveBeenCalledTimes(stops);
+    expect(onRespond.mock.calls).toEqual(responses);
+  });
+
+  it("submits the picked answer with Enter on an option", async () => {
+    await show(question());
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-question-option]")!.click());
+    await enter(host.querySelector<HTMLButtonElement>("[data-question-option]")!);
+    expect(onRespond).toHaveBeenCalledExactlyOnceWith({ outcome: { outcome: "answered", answers: [{ questionId: "a", selectedOptionIds: ["one"], freeText: undefined }] } });
   });
 
   it("says that Skip leaves out every question of a card with several, from any of them", async () => {
@@ -149,6 +173,21 @@ describe("Esc that something else needs", () => {
     expect(await escape()).toBe(false);
     expect(onStop).not.toHaveBeenCalled();
     open.remove();
+    await escape();
+    expect(onStop).toHaveBeenCalledOnce();
+  });
+
+  it("closes a menu that is gone before the card hears the key, and nothing more", async () => {
+    const menu = overlay('<div role="menu" data-state="open" tabindex="-1"></div>') as HTMLElement;
+    // As the app's menus do: they listen in this same phase, and React takes them out before the next listener.
+    const closing = () => menu.remove();
+    window.addEventListener("keydown", closing, true);
+    await show(question());
+    menu.focus();
+    expect(await escape(menu)).toBe(false);
+    window.removeEventListener("keydown", closing, true);
+    expect(menu.isConnected).toBe(false);
+    expect(onStop).not.toHaveBeenCalled();
     await escape();
     expect(onStop).toHaveBeenCalledOnce();
   });
