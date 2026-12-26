@@ -41,6 +41,8 @@ private struct SessionStopStyle: ButtonStyle {
 
 /// The answer to a Stop didn't come back. Check only asks the server; it doesn't stop again.
 struct SessionStopCard: View {
+    static var title: String { String(localized: "Not sure if it stopped") }
+
     let checking: Bool
     let check: () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -51,7 +53,7 @@ struct SessionStopCard: View {
             let layout = typeSize.isAccessibilitySize
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
             layout {
-                Text("Not sure if it stopped").boardFont(16, weight: .medium, relativeTo: .callout)
+                Text(verbatim: Self.title).boardFont(16, weight: .medium, relativeTo: .callout)
                     .foregroundStyle(ZerosColor.deletionText)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)

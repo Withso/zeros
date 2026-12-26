@@ -201,13 +201,15 @@ struct SessionCardActions<Content: View>: View {
 
 /// What went wrong with an answer, in the words of a card's red line.
 enum SessionAnswerProblem {
-    static func text(_ state: LiveAskSession.AnswerState?) -> Text? {
+    static func words(_ state: LiveAskSession.AnswerState?) -> String? {
         switch state {
-        case .unconfirmed: Text("Your answer didn’t arrive.")
-        case .refused(let message): Text(verbatim: String(message.prefix(300)))
+        case .unconfirmed: String(localized: "Your answer didn’t arrive.")
+        case .refused(let message): String(message.prefix(300))
         case .sending, .expired, nil: nil
         }
     }
+
+    static func text(_ state: LiveAskSession.AnswerState?) -> Text? { words(state).map { Text(verbatim: $0) } }
 }
 
 extension View {
@@ -264,11 +266,11 @@ struct SessionSmallCard<Words: View, Action: View>: View {
     var body: some View {
         let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
             : AnyLayout(HStackLayout(spacing: 10))
-        let words = VStack(alignment: .leading, spacing: 2) { self.words }.frame(maxWidth: .infinity, alignment: .leading)
+        let lines = VStack(alignment: .leading, spacing: 2) { words }.frame(maxWidth: .infinity, alignment: .leading)
         SessionCard(radius: SessionCardMetrics.smallRadius,
                     padding: EdgeInsets(top: 11, leading: 16, bottom: 11, trailing: 11)) {
             layout {
-                if typeSize.isAccessibilitySize { SessionLargeWords { words } } else { words }
+                if typeSize.isAccessibilitySize { SessionLargeWords { lines } } else { lines }
                 button
             }
         }
