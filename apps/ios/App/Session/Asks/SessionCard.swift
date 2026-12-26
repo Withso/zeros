@@ -201,13 +201,15 @@ struct SessionCardActions<Content: View>: View {
 
 /// What went wrong with an answer, in the words of a card's red line.
 enum SessionAnswerProblem {
-    static func text(_ state: LiveAskSession.AnswerState?) -> Text? {
+    static func words(_ state: LiveAskSession.AnswerState?) -> String? {
         switch state {
-        case .unconfirmed: Text("Your answer didn’t arrive.")
-        case .refused(let message): Text(verbatim: String(message.prefix(300)))
+        case .unconfirmed: String(localized: "Your answer didn’t arrive.")
+        case .refused(let message): String(message.prefix(300))
         case .sending, .expired, nil: nil
         }
     }
+
+    static func text(_ state: LiveAskSession.AnswerState?) -> Text? { words(state).map { Text(verbatim: $0) } }
 }
 
 extension View {
