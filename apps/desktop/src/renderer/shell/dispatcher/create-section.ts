@@ -35,9 +35,9 @@ const setWaiting = (prompt: string, id: OwnSectionId | null) => {
   else waiting.set(prompt, id);
 };
 
-/** The prompt on screen goes away. If it is unsent, its section waits with it. */
+/** The prompt on screen goes away. If it is unsent, its section waits with it. What was just asked for isn't its own. */
 function keepShown(): void {
-  if (shown !== null) setWaiting(shown, createComposerDrafts.get(shown) ? sectionFor(shown) : null);
+  if (shown !== null && !opening) setWaiting(shown, createComposerDrafts.get(shown) ? sectionFor(shown) : null);
 }
 
 function show(prompt: string): void {
@@ -68,10 +68,12 @@ export function chooseCreateSection(id: OwnSectionId | null): void {
   publish();
 }
 
-/** The words of one prompt moved to another draft key, and their section goes along. */
-export function carryCreateSection(from: string, to: string): void {
-  setWaiting(to, sectionFor(from));
-}
+// Words that move to another project, or to the cloud, take their section along.
+createComposerDrafts.onMove((from, to) => {
+  const id = from === shown ? sectionFor(from) : waiting.get(from) ?? null;
+  waiting.delete(from);
+  if (id !== null) waiting.set(to, id);
+});
 
 /** The prompt's workspace is made. `ended`: Create isn't on screen for the next one yet. */
 export function settleCreateSection(prompt: string | null, ended = true): void {
@@ -80,9 +82,9 @@ export function settleCreateSection(prompt: string | null, ended = true): void {
   publish();
 }
 
-/** The workspace couldn't be made, and its prompt waits in Create again. */
+/** The workspace couldn't be made, and its prompt waits in Create again. A section chosen for it since stays. */
 export function restoreCreateSection(prompt: string | null, id: OwnSectionId | null): void {
-  if (prompt === null || id === null) return;
+  if (prompt === null || id === null || waiting.has(prompt)) return;
   waiting.set(prompt, id);
   publish();
 }

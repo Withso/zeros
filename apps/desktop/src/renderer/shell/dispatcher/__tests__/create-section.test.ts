@@ -8,7 +8,7 @@ import { createComposerDraftKey, createComposerDrafts } from "../../../state/cre
 import { setShownSections } from "../../../state/sidebar-section-actions";
 import { createOwnSection, resetOwnSectionsForTests, type OwnSectionId } from "../../../state/sidebar-sections";
 import {
-  carryCreateSection, chooseCreateSection, openCreateSection, resetCreateSectionForTests, restoreCreateSection, settleCreateSection, useCreateSection,
+  chooseCreateSection, openCreateSection, resetCreateSectionForTests, restoreCreateSection, settleCreateSection, useCreateSection,
 } from "../create-section";
 
 vi.hoisted(() => Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }));
@@ -138,14 +138,28 @@ describe("Create's section", () => {
     write(web);
     leave();
     open(web);
-    act(() => {
-      expect(createComposerDrafts.carry(web, cloud)).toBe(true);
-      carryCreateSection(web, cloud);
-    });
+    act(() => { expect(createComposerDrafts.carry(web, cloud)).toBe(true); });
     page(cloud);
     expect(section).toBe("This week");
     page(web);
     expect(section).toBeNull();
+  });
+
+  it("moves with words that go to another project, also when they join a prompt there", () => {
+    const before = createComposerDraftKey({ owner: "local", placement: "local", project: null });
+    open(before, week);
+    write(before);
+    act(() => void createComposerDrafts.adoptPending(web));
+    page(web);
+    expect(section).toBe("This week");
+    write(api);
+    act(() => { expect(createComposerDrafts.moveInto(web, api)).toBe(true); });
+    page(api);
+    expect(section).toBe("This week");
+    // Words without a section leave the other prompt's as it is.
+    write(web);
+    act(() => { expect(createComposerDrafts.moveInto(web, api)).toBe(true); });
+    expect(section).toBe("This week");
   });
 
   it("ends with the workspace, and comes back with a prompt whose workspace can't be made", () => {
@@ -164,6 +178,13 @@ describe("Create's section", () => {
     expect(section).toBeNull();
     page(web);
     expect(section).toBe("This week");
+    // One that was chosen while the workspace was being made stays.
+    act(() => settleCreateSection(web));
+    act(() => chooseCreateSection(later));
+    leave();
+    restoreCreateSection(web, week);
+    open(web);
+    expect(section).toBe("Later");
   });
 
   it("leaves the next prompt alone when an earlier one's workspace is ready late", () => {

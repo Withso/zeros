@@ -651,6 +651,20 @@ describe("Create in the cloud hands the prompt to the new workspace's chat", () 
     expect(container.querySelector("[data-create-section-trigger]")?.getAttribute("aria-label")).toBe("Section: None");
   });
 
+  it("leaves the section of the next workspace alone when the cloud answers late", async () => {
+    const week = make("This week"), waiting = make("Waiting");
+    openCreateSection(week.id);
+    const confirm = submit();
+    act(() => root?.render(null));
+    act(() => {
+      openCreateSection(waiting.id);
+      useWorkspaceStore.setState(state => ({ activePage: "create", navigationVersion: (state.navigationVersion ?? 0) + 1 }));
+    });
+    render();
+    await confirm();
+    expect(container.querySelector("[data-create-section-trigger]")?.getAttribute("aria-label")).toBe("Section: Waiting");
+  });
+
   it("never pulls another organization into the chat and keeps the prompt in Create", async () => {
     const confirm = submit();
     s.organization = { id: "44444444-4444-4444-8444-444444444444", name: "Other", isPersonal: false, workspaceCapabilities: { local: false, cloud: true } };

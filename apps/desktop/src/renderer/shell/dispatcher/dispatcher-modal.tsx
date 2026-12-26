@@ -132,7 +132,7 @@ import { cloudOrganizationFor } from "../../features/team/cloud-owner";
 import { AuthContext } from "../../features/auth/auth-context";
 import { CloudWorkspacePausedNotice, useOrganizationCloudPaused } from "../../features/team/cloud-workspace-pause";
 import { CreatePage } from "./create-page";
-import { carryCreateSection, restoreCreateSection, settleCreateSection, useCreateSection } from "./create-section";
+import { restoreCreateSection, settleCreateSection, useCreateSection } from "./create-section";
 import { CreateSectionPicker } from "./create-section-picker";
 import { CreateStartBanners } from "./create-start-banners";
 import { useNativeRuntime } from "../../platform/runtime";
@@ -430,14 +430,15 @@ function ActiveDispatcherPage({
   };
   const draftOwner = draftOwnerFor(placement);
   const draftKey = draftKeyFor(placement);
-  // One render before the repository that Create was opened for is selected.
-  const retargeting = placement === "local" && initialProjectId !== selectedProjectId && projects.some(project => project.id === initialProjectId);
+  // One render before Create shows the repository, or the other computer, that it was opened for.
+  const routedHost = initialProjectId ? parseRemoteWorkspaceKey(initialProjectId)?.hostId : undefined;
+  const retargeting = routedHost ? machines.some(machine => machine.hostId === routedHost)
+    : placement === "local" && initialProjectId !== selectedProjectId && projects.some(project => project.id === initialProjectId);
   const section = useCreateSection(retargeting ? null : draftKey);
   const choosePlacement = (next: CreatePlacement) => {
     if (next === placement || busy) return;
     const destination = draftKeyFor(next);
     const carried = !!draftKey && !!destination && createComposerDrafts.carry(draftKey, destination), to = carried && next === "cloud" ? parseCreateComposerDraftKey(destination) : null;
-    if (carried) carryCreateSection(draftKey, destination);
     if (to) removed.brought(to, createComposerDrafts.selectedProject(to.owner, "cloud"));
     rememberCreatePlacement(next);
     // The route's project hint named the side the user just left.

@@ -346,6 +346,7 @@ export function closeShellTabById(id: string): void {
     closing = null;
     if (!result.show) return;
     applyLayout(result.show);
+    if (result.show.destination === NEW_TAB_DESTINATION) openCreateSection();
     const opened = open(result.show.destination);
     pendingOpenId = opened === "waiting" ? result.show.id : null;
     if (opened === "missing" && result.show.destination !== NEW_TAB_DESTINATION) closing = result.show.id;

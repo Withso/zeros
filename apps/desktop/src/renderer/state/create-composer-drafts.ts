@@ -130,6 +130,7 @@ export class CreateComposerDraftStore {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private dirty = false;
   private listeners = new Set<(key: string) => void>();
+  private moveListeners = new Set<(from: string, to: string) => void>();
   private errorListeners = new Set<() => void>();
   private ownerCounts = new Map<string, number>();
   private presenceListeners = new Map<string, Set<() => void>>();
@@ -200,6 +201,7 @@ export class CreateComposerDraftStore {
     if (!pending || !pendingKey) return undefined;
     this.records.delete(pendingKey);
     this.records.set(key, pending);
+    this.moved(pendingKey, key);
     this.changed(pendingKey);
     this.changed(key);
     return pending.record;
@@ -218,6 +220,7 @@ export class CreateComposerDraftStore {
       this.changePresence(fromScope.owner, -1);
       this.changePresence(toScope.owner, 1);
     }
+    this.moved(from, to);
     this.changed(from);
     this.changed(to);
     return true;
@@ -233,9 +236,16 @@ export class CreateComposerDraftStore {
     try {
       this.set(to, { ...joinComposerDrafts(own, words)!, ...(directories.length ? { additionalDirectories: directories } : {}), ...(choice ? { choice } : {}) });
     } catch { return false; }
+    this.moved(from, to);
     this.delete(from);
     return true;
   }
+  /** The words at `from` are at `to` now, also after a text that was there. */
+  onMove(listener: (from: string, to: string) => void): () => void {
+    this.moveListeners.add(listener);
+    return () => { this.moveListeners.delete(listener); };
+  }
+  private moved(from: string, to: string): void { for (const listener of this.moveListeners) listener(from, to); }
   subscribe(listener: (key: string) => void): () => void {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
