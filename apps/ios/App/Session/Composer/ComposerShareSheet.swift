@@ -18,6 +18,8 @@ struct ComposerShareSheet: View {
         let found = share.found(search)
         NavigationStack {
             List(found) { chat in row(chat) }
+                .contentMargins(.top, 10, for: .scrollContent)
+                .modifier(Ground())
                 .overlay { if found.isEmpty, !share.chats.isEmpty { ContentUnavailableView.search(text: search) } }
                 .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always),
                             prompt: "Search chats")
@@ -27,13 +29,25 @@ struct ComposerShareSheet: View {
         }
     }
 
+    /// iOS 26 makes a half-high sheet of glass, and draws no glass on it: the field and the button would have no ground.
+    private struct Ground: ViewModifier {
+        func body(content: Content) -> some View {
+            if #available(iOS 27, *) {
+                content
+            } else {
+                content.scrollContentBackground(.hidden)
+                    .background { Color(uiColor: .systemGroupedBackground).ignoresSafeArea() }
+            }
+        }
+    }
+
     // MARK: Chats
 
     private func row(_ chat: SharedChat) -> some View {
         let isChosen = share.chosen == chat.id
         return Button { share.chosen = chat.id } label: {
             HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: chat.title).font(.body).foregroundStyle(ZerosColor.ink)
                     Text(verbatim: Self.detail(chat)).boardFont(14).foregroundStyle(ZerosColor.quiet)
                 }
@@ -41,9 +55,13 @@ struct ComposerShareSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 mark(isChosen)
             }
+            .padding(.vertical, 8)
+            .frame(minHeight: 58)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+        .alignmentGuide(.listRowSeparatorTrailing) { $0.width + 16 }
         .accessibilityAddTraits(isChosen ? .isSelected : [])
         .accessibilityIdentifier("share-chat")
     }
@@ -89,7 +107,8 @@ struct ComposerShareSheet: View {
             }
         }
         .padding(12)
-        .composerCard()
+        .background(Color(uiColor: .secondarySystemGroupedBackground),
+                    in: .rect(cornerRadius: ComposerSize.cardCorner, style: .continuous))
         .padding(.horizontal, 16).padding(.bottom, 8)
     }
 
