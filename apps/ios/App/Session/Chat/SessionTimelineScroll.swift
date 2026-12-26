@@ -24,6 +24,7 @@ struct SessionTimelineScroll: View {
     @State private var extras = SessionTimelineExtras()
     @State private var news = News.hidden
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// The loader at the end of a chat whose saved copy shows while the news are read. Only the first read after opening
     /// has one: later ones bring what the chat shows by itself.
@@ -155,8 +156,10 @@ struct SessionTimelineScroll: View {
     // MARK: Where the chat opens
 
     private func appear() {
-        model.atEnd = openedAt == nil
-        if let place = openedAt, !placed {
+        model.atEnd = openedAt == nil && !placed
+        if model.jumpTarget != nil {
+            placed = true
+        } else if let place = openedAt, !placed {
             placed = true
             settle(at: place)
         } else if !store.transcript.loading {
@@ -272,7 +275,7 @@ struct SessionTimelineScroll: View {
         track.place = nil
         track.moved = true
         track.toLatest = true
-        withAnimation(.snappy) { position.scrollTo(edge: .bottom) }
+        withAnimation(reduceMotion ? nil : .snappy) { position.scrollTo(edge: .bottom) }
         track.settling = Task {
             // A long way down goes over rows whose heights were only guessed, and can stop short.
             try? await Task.sleep(for: .milliseconds(600))
@@ -285,7 +288,9 @@ struct SessionTimelineScroll: View {
         if !targetsOn { targetsOn = true }
         track.settling?.cancel()
         track.toLatest = false
-        withAnimation(.snappy) { position.scrollTo(id: id, anchor: .top) }
+        // The chat stands where you asked for, so opening it doesn't take it to its end any more.
+        placed = true
+        withAnimation(reduceMotion ? nil : .snappy) { position.scrollTo(id: id, anchor: .top) }
         track.settling = Task {
             for pause in [450, 200] {
                 try? await Task.sleep(for: .milliseconds(pause))

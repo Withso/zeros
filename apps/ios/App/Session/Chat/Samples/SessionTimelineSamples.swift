@@ -156,7 +156,7 @@ extension SessionSample {
     ]
 
     private nonisolated static let switched: [Message] = [
-        .raw("mode_switch", ["from": "bypass", "to": "plan", "reason": "user"]), .user("plan the pull to refresh first"),
+        .user("plan the pull to refresh first"), .raw("mode_switch", ["from": "bypass", "to": "plan", "reason": "user"]),
     ] + explored("Pull.swift", "Refresh.swift", "RunStream.swift", "Home.swift") + [
         .agent("The loader needs 20 points and its own space of 56. The list has to rest while it runs."),
         .raw("mode_switch", ["from": "plan", "to": "bypass", "reason": "user"]),

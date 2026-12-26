@@ -7,7 +7,7 @@ final class SessionTimelineTests: SessionCase {
     }
 
     @MainActor private func text(_ app: XCUIApplication, _ words: String) -> XCUIElement {
-        app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", words)).firstMatch
+        app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", words)).firstMatch
     }
 
     @MainActor private func wait(_ element: XCUIElement, _ message: String, line: UInt = #line) {
@@ -25,7 +25,7 @@ final class SessionTimelineTests: SessionCase {
         let app = launch("saved-3")
         wait(element(app, "answer"), "The chat didn’t show")
         app.navigationBars.buttons.firstMatch.tap()
-        let row = app.buttons.containing(NSPredicate(format: "label CONTAINS 'Working rows'")).firstMatch
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Working rows'")).firstMatch
         wait(row, "The workspace doesn’t list the chat")
         row.tap()
         wait(element(app, "news-loader"), "Nothing says that the news are read")
@@ -141,7 +141,7 @@ final class SessionTimelineTests: SessionCase {
         app.swipeDown()
         wait(app.buttons["jump-latest"], "The chat didn’t leave its end")
         app.navigationBars.buttons.firstMatch.tap()
-        let row = app.buttons.containing(NSPredicate(format: "label CONTAINS 'Working rows'")).firstMatch
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Working rows'")).firstMatch
         wait(row, "The workspace doesn’t list the chat")
         row.tap()
         wait(app.buttons["jump-latest"], "The chat opened at its end, not where you left it")
@@ -183,7 +183,7 @@ final class SessionTimelineTests: SessionCase {
         hold(message)
         wait(app.buttons["Edit and send again"], "A sent message can’t be changed")
         for name in ["Copy", "Select text", "Share…"] { XCTAssertTrue(app.buttons[name].exists, "\(name) is missing") }
-        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH 'Sent '")).firstMatch.exists)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Sent '")).firstMatch.exists)
         shoot(app, "session-25-message-menu")
     }
 

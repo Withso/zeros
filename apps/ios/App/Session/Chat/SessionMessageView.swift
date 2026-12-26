@@ -68,7 +68,8 @@ struct SessionMessageMenu: View {
                 Text(verbatim: SessionWhen().sent(Date(timeIntervalSince1970: Double(sentAt) / 1000)))
             }
         }
-        if message.canEdit, model.canWrite {
+        // A teammate's words are theirs.
+        if message.canEdit, model.canWrite, model.chat.senders[message.id] == nil {
             Section {
                 Button { model.edit(.sent(id: message.id), text: message.text) } label: {
                     Label("Edit and send again", image: "lucide-pencil")

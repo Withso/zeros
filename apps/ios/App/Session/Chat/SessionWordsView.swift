@@ -59,12 +59,15 @@ private struct SessionAnswerFooter: View {
             Button { copy() } label: {
                 Image(showsTick ? "lucide-check" : "lucide-copy")
                     .contentTransition(.opacity)
-                    .frame(width: 44, height: 44).contentShape(.rect)
+                    .padding(.leading, 17).padding(.trailing, 11)
+                    .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
             }
             .accessibilityLabel(showsTick ? Text("Copied") : Text("Copy answer"))
             .accessibilityIdentifier("copy-answer")
             ShareLink(item: SessionPlainText(words.blocks).text) {
-                Image("lucide-share").frame(width: 44, height: 44).contentShape(.rect)
+                Image("lucide-share")
+                    .padding(.leading, 11).padding(.trailing, 17)
+                    .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
             }
             .accessibilityLabel("Share answer")
             .accessibilityIdentifier("share-answer")
@@ -73,7 +76,7 @@ private struct SessionAnswerFooter: View {
         .font(.callout)
         .foregroundStyle(ZerosColor.quiet)
         // Full-size targets around small pictures, which stand at the text's edge and don't push the lines apart.
-        .padding(.leading, -14).padding(.vertical, -8)
+        .padding(.leading, -17).padding(.vertical, -8)
         .task(id: copied) {
             guard copied > 0 else { return }
             withAnimation { showsTick = true }
