@@ -101,7 +101,7 @@ import { claimShortcutPriority } from "./shortcut-priority";
 import { resolveModelPickerShortcut } from "../../shared/lib/navigation-shortcuts";
 import { useSelectedOpenCodeModels } from "./opencode-model-selection";
 import { AgentIcon } from "./agent-icon";
-import { useAgentsSnapshot } from "./agents-cache";
+import { hasConfirmedAgents, useAgentsSnapshot } from "./agents-cache";
 import { isSelectableAgent } from "./agent-runnable";
 import { cloudFailureMessage } from "@zeros/protocol/cloud-v2-relay";
 import { modelContextOptions, type ContextSizeOption } from "@zeros/protocol/model-context";
@@ -200,11 +200,19 @@ function groupTitle(agent: BridgeRegistryAgent, family: string): string {
   return familyTitle(family) || agentTitle(agent, family);
 }
 
+/** Four rows still on their way. */
+const MODEL_BARS = [96, 120, 80, 108].map((width) => (
+  <div key={width} className={cn("flex items-center px-3", MODEL_ROW_HEIGHT)}>
+    <SkeletonLine className="h-3" style={{ width }} />
+  </div>
+));
+
 export function AgentModelMenu({
   agents: agentsProp,
   offered,
   onManageOffered,
   agentsPending = false,
+  agentsFailed = false,
   organizationLocal = false,
   initialize = null,
   value,
@@ -232,6 +240,8 @@ export function AgentModelMenu({
   onManageOffered?: () => void;
   /** The workspace's registry has not answered yet (a cloud workspace still waking). */
   agentsPending?: boolean;
+  /** `agents` could not be read and nothing is known. This Mac's own registry says so itself. */
+  agentsFailed?: boolean;
   organizationLocal?: boolean;
   /** Live capability snapshot for the active chat's agent. Other agent groups
    *  have no active session here and intentionally use the curated fallback. */
@@ -274,6 +284,7 @@ export function AgentModelMenu({
   const snapshot = useAgentsSnapshot();
   const { isEnabled } = useEnabledAgents();
   const registry: BridgeRegistryAgent[] | null = offered ? NO_AGENTS : agentsProp !== undefined ? agentsProp : snapshot;
+  const failed = !offered && (agentsFailed || !!registry && registry === snapshot && registry.length === 0 && !hasConfirmedAgents());
   const hasOpenCode = registry?.some(agent => agent.id === "opencode") ?? false;
   const selectedOpenCodeModels = useSelectedOpenCodeModels(hasOpenCode);
   const selectedModelsByAgent = useMemo(() => hasOpenCode
@@ -512,10 +523,13 @@ export function AgentModelMenu({
 
   // The favorites show before the agents answer. Effort and Fast can't be set until then, but keep their place, so
   // the models don't move when they come. While nothing is chosen on Create, the default model decides.
-  const awaited = registry === null && dock.entries.length > 0 ? value?.agentId ? value : getFavoriteSelection() : null;
+  // On the very first start nothing names a model yet; most have both.
+  const waiting = registry === null && !failed;
+  const awaited = waiting && (dock.entries.length > 0 || !agentsPending) ? value?.agentId ? value : getFavoriteSelection() : null;
   const awaitedModel = awaited && (awaited.model ?? effectiveFavoriteModel(awaited.agentId));
   const awaitedOptions = awaited
-    ? +agentSupportsEffort(awaited.agentId, awaitedModel, initialize) + +agentSupportsFast(awaited.agentId, awaitedModel, initialize) : 0;
+    ? +agentSupportsEffort(awaited.agentId, awaitedModel, initialize) + +agentSupportsFast(awaited.agentId, awaitedModel, initialize)
+    : waiting && !agentsPending && dock.entries.length === 0 ? 2 : 0;
 
   /** What this app remembers a model's effort and speed under. */
   const rememberedAs = (agentId: string, model: string) => offered ? catalogModelId(agentId, model) : model;
@@ -572,6 +586,12 @@ export function AgentModelMenu({
     setPage((current) => (current + step + count) % count);
     setHlMode("idle");
   };
+
+  /** In place of the list, or of "none", while the agents have not answered. */
+  const unanswered = failed ? <div role="status" className="text-fg2 px-3 py-2 text-xs">Couldn’t load agents.</div>
+    : registry !== null ? null
+    : agentsPending ? <div role="status" className="text-fg2 px-3 py-2 text-xs">Agents appear when the workspace is ready.</div>
+    : <div aria-busy="true" className="flex flex-col py-1">{MODEL_BARS}</div>;
 
   const hasFooter = !offered || !!onManageOffered || !showsAll;
   const openSettings = (section: string) => {
@@ -790,7 +810,7 @@ export function AgentModelMenu({
                 if (hlMode === "kb") setHlMode("pointer");
               }}
             >
-              {searching && <CommandEmpty>No models match “{search.trim()}”</CommandEmpty>}
+              {searching && (unanswered ?? <CommandEmpty>No models match “{search.trim()}”</CommandEmpty>)}
               {searching || showsAll ? rows.map((row, index) => {
                 const isActive = currentFamily === row.family && activeModel === row.model.value;
                 const key = `${row.agent.id}:${row.model.value}`;
@@ -829,11 +849,7 @@ export function AgentModelMenu({
                     role={pageLoading ? undefined : "status"}
                     className="flex flex-col"
                   >
-                    {[96, 120, 80, 108].map((width) => (
-                      <div key={width} className={cn("flex items-center px-3", MODEL_ROW_HEIGHT)}>
-                        <SkeletonLine className="h-3" style={{ width }} />
-                      </div>
-                    ))}
+                    {MODEL_BARS}
                   </div>
                 ) : pageRows.map((row) => {
                   const isActive = currentFamily === row.family && activeModel === row.model.value;
@@ -907,11 +923,7 @@ export function AgentModelMenu({
                 </>
               )}
             </CommandList>
-          ) : agentsPending ? (
-            <div role="status" className="text-fg2 px-3 py-2 text-xs">
-              Agents appear when the workspace is ready.
-            </div>
-          ) : (
+          ) : unanswered ?? (
             <div className="text-fg2 px-3 py-2 text-xs">
               No connected agents.
             </div>
