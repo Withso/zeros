@@ -71,7 +71,6 @@ import {
   useWorkspaceStore,
   useWorkspaceDispatch,
   recordWorkspaceActivity,
-  useActiveChatId,
   useChatById,
   useBrowserPickerSelection,
   usePendingChatSubmission,
@@ -490,7 +489,10 @@ function AgentChatBody({
   const interactive = surfaceActive && !readOnly;
   // Hoisted so the draft seeding below can read state on first render.
   const dispatch = useWorkspaceDispatch();
-  const activeChatId = useActiveChatId();
+  // A retained chat only needs to know when it gains or loses selection.
+  const activeChatId = useWorkspaceStore((state) =>
+    !chatId || state.activeChatId === chatId ? state.activeChatId : null,
+  );
   const transcriptActive = surfaceActive && activeChatId === chatId;
   // Ask agent on the Design canvas hosts this composer over the canvas.
   useCanvasComposerHost(chatId, interactive);
