@@ -67,6 +67,7 @@ export async function runDesignCopySmoke({ page: parent, check }) {
     await page.route(origin, route => route.fulfill({ contentType: "text/html", body: "<!doctype html><title>Copy smoke origin</title>" }), { times: 1 });
     await page.goto(origin);
     await runDesignCopyChecks({ page, check });
+    await runDesignCopyOrderChecks({ page, check });
     await runDesignGroupClipboardChecks(page, check);
     expect(errors).toEqual([]);
   } finally { await page.close(); }
@@ -575,4 +576,69 @@ async function runDesignGroupClipboardChecks(page, check) {
   await release(page);
   await expect(frame.locator("[data-zeros-selection-wrapper]")).toHaveCount(2);
   check("Keyboard Copy uses the system text clipboard when native Copy is unavailable", true);
+}
+
+/** A copy lies right above its original, as with Duplicate, and nothing
+ * measures while it is in the hand. */
+async function runDesignCopyOrderChecks({ page, check }) {
+  const order = (frame, parent) => frame.locator(`[data-oid="${parent}"] > [data-oid]`)
+    .evaluateAll(nodes => nodes.map(node => node.getAttribute("data-oid").replace(/^copy-.*/, "copy")));
+  const drag = async (frame, node, by, during, { grip = { x: 0.5, y: 0.5 } } = {}) => {
+    const box = await designFrameElementBox(page.locator(displayed), frame.locator(`[data-oid="${node}"]`));
+    const from = { x: box.x + box.width * grip.x, y: box.y + box.height * grip.y };
+    await page.mouse.move(from.x, from.y);
+    await page.keyboard.down("Alt");
+    await during?.("held");
+    await page.mouse.down();
+    await page.mouse.move(from.x + by.x, from.y + by.y, { steps: 10 });
+    await expect(frame.locator('[data-oid^="copy-"]').first()).toBeAttached();
+    await during?.("dragged");
+    await page.mouse.up();
+    await page.keyboard.up("Alt");
+    await settled(page);
+    await expect.poll(() => selection(page)).toMatch(/^copy-/);
+  };
+  const undo = async frame => {
+    await page.locator("[data-design-canvas-viewport]").focus();
+    await page.keyboard.press("Control+z");
+    await expect(frame.locator('[data-oid^="copy-"]')).toHaveCount(0);
+    await settled(page);
+  };
+
+  const lines = page.locator("[data-design-measure-overlay]");
+  let frame = await load(page, "home-copy", "autoLayout&layoutGestures");
+  await drag(frame, "home-copy", { x: 24, y: 10 }, async (when) => {
+    if (when === "held") await expect(lines).toHaveCount(1);
+    else await expect(lines).toHaveCount(0);
+  });
+  check("the distance lines go away while Option drags a copy", true);
+  expect(await order(frame, "home-hero")).toEqual(["home-heading", "home-copy", "copy", "home-action"]);
+  await undo(frame);
+  expect(await order(frame, "home-hero")).toEqual(["home-heading", "home-copy", "home-action"]);
+  check("a copy of a free layer lies right above its original", true);
+
+  frame = await load(page, "home-action", "autoLayout&layoutGestures");
+  await drag(frame, "home-action", { x: 6, y: 24 });
+  expect(await order(frame, "home-hero")).toEqual(["home-heading", "home-copy", "home-action", "copy"]);
+  await undo(frame);
+  check("a copy of the topmost layer stays on top", true);
+
+  // Outside its parent it lies above everything else there.
+  frame = await load(page, "home-heading", "autoLayout&layoutGestures");
+  await drag(frame, "home-heading", { x: 300, y: 160 });
+  expect(await order(frame, "home-hero")).toEqual(["home-heading", "home-copy", "home-action"]);
+  expect(await frame.locator('[data-oid^="copy-"]').evaluate(node => node.nextElementSibling)).toBeNull();
+  await undo(frame);
+  check("a copy dropped into another parent lies on top there", true);
+
+  // Two containers, one of free layers and one with auto layout: a copy a few
+  // pixels away still covers its original, and must not end up inside it.
+  for (const fixture of ["autoLayout&layoutGestures", "layoutGestures"]) {
+    frame = await load(page, "home-hero", fixture);
+    await drag(frame, "home-hero", { x: 8, y: 6 }, undefined, { grip: { x: 0.9, y: 0.8 } });
+    expect(await order(frame, "home-hero")).toEqual(["home-heading", "home-copy", "home-action"]);
+    expect(await order(frame, "home-main")).toEqual(["home-hero", "copy"]);
+    await undo(frame);
+  }
+  check("a copy close to its original stays beside it", true);
 }

@@ -1040,9 +1040,12 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   // swallowed. The ref keeps pointer movement off React's render path.
   const measurePressedRef = useRef(false);
   const syncMeasureModifier = useCallback((pressed: boolean) => {
-    if (measurePressedRef.current === pressed) return;
-    measurePressedRef.current = pressed;
-    setMeasurePressed(pressed);
+    // Option also copies, and resizes from the center: a held gesture moves
+    // what these distances were measured from.
+    const next = pressed && gestureCancelRef.current === null;
+    if (measurePressedRef.current === next) return;
+    measurePressedRef.current = next;
+    setMeasurePressed(next);
   }, []);
   // ⌘/Ctrl reveals the hovered layer's structure: its parent and children
   // dotted. A held gesture owns the pointer, so it never shows mid-drag.
