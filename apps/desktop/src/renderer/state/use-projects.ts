@@ -9,6 +9,7 @@ import { isRemoteDestinationValue } from "./remote-destination";
 import { openRemoteWorkspaceKeys } from "./remote-workspace-catalog";
 import { forgetViewedWorkspaces } from "../shell/workbench/tabs/use-viewed-files";
 import { forgetLastRunActions } from "../shell/terminal/last-run-action";
+import { forgetPinnedWorkspaces } from "./pinned-workspaces";
 // React bindings for the persisted projects registry and per-project workspace
 // lists. Projects use a small publish bus over localStorage, since they are
 // small and change rarely; workspace lists are one keyed renderer-wide cache, so
@@ -690,6 +691,7 @@ export function commitWorkspaceDeleted(workspace: Workspace): void {
   unstable_batchedUpdates(() => {
     forgetViewedWorkspaces([workspace.id]);
     forgetLastRunActions([workspace.id]);
+    forgetPinnedWorkspaces([workspace.id]);
     const prior = workspaceCache.peekSnapshot(workspace.repoSlug).data;
     if (prior !== undefined) {
       ingestWorkspaceRows(

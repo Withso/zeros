@@ -63,7 +63,7 @@ import { ProfileMenu, type ProfileSession } from "./profile-menu";
 import { RAIL_ITEM_CLS, SHELL_RAIL_PX, ShellRail, type RailPage } from "./shell-rail";
 import { getActiveOrganizationIdSnapshot, getTeamStoreState, useActiveOrganizationContext } from "../features/team/team-store";
 import { useMyUserId, useSharingOrganization } from "../platform/team-sharing-state";
-import { useSharingOwners, useSharingSections } from "../state/cloud-workspace-creators";
+import { useSharingOwners, useSidebarSections } from "../state/cloud-workspace-creators";
 import { pullRequestTarget } from "../state/workspace-repositories";
 import { sidebarGroupingId, sidebarProjectionArgs } from "./sidebar-projection";
 import { useSidebarStatusAnnouncement } from "./sidebar-status-announcer";
@@ -145,6 +145,7 @@ import {
 import { useShellSlots } from "./shell-frame";
 import { connectShellTabs, openNewShellTab, showLastWorkspaceTab } from "./shell-tabs-store";
 import {
+  repositoryCollapseKey,
   setRepositoryCollapsed,
   useCollapsedRepositories,
 } from "./sidebar-collapsed-repositories";
@@ -154,8 +155,7 @@ import {
   SidebarRepositoryHeader,
 } from "./sidebar-repository-header";
 import {
-  buildSidebarSharingSections,
-  buildSidebarWorkspaceEntries,
+  buildSidebarSections,
   sidebarSelectedProjectIds,
   rowsShownForPlacements,
   type SidebarWorkspaceEntry,
@@ -457,7 +457,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
     activeOrganization && !isDeviceOrganizationEntry(activeOrganization) ? activeOrganization.id : null;
   const sharing = useSharingOrganization(sharingOrganizationId);
   const me = useMyUserId();
-  const sectionOf = useSharingSections(me);
+  const sectionOf = useSidebarSections(me);
   const sharingOwnerOf = useSharingOwners(me);
   const liveVisibleWorkspaces = useLiveVisible(accessibleWorkspaces);
   const realWorkspaces = useMemo(
@@ -668,7 +668,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
     return { grouping: groupingId, items: [...orderSidebarGroups(live, item => item.key, order), ...pinned], hidden: hiddenKeys };
   }, [activeAtByWorkspaceId, groupingId, hiddenPlacements, islandOf, ownerOf, placesMachines, projects, realWorkspaces, remoteRows, repositoryIds, sharing, signalOfWorkspace, unifiedPlacements, view]);
   const buildSections = useCallback((expanded: ReadonlySet<string>) => {
-    const args = {
+    return buildSidebarSections({
       expandedWorkspaceIds: expanded,
       filter: listFilter,
       sort: preferences.sort,
@@ -680,10 +680,9 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
       machines: placesMachines ? remoteRows : [],
       ...(unifiedPlacements ? { projectGroupOf: projectGroupLookup(projects) } : {}),
       ...viewArgs,
-    };
-    return sharing
-      ? buildSidebarSharingSections({ ...args, sectionOf })
-      : [{ id: null, label: "", entries: buildSidebarWorkspaceEntries(args) }];
+      sectionOf,
+      sharing,
+    });
   }, [dedupedPendingCreates, listFilter, preferences.sort, repositoryIds, hiddenPlacements, activeAtByWorkspaceId, placesMachines, projects, realWorkspaces, remoteRows, sharing, sectionOf, unifiedPlacements, view, signalOfWorkspace, ownerOf, islandOf, viewArgs]);
   const sections = useMemo(() => buildSections(expandedWorkspaceIds), [buildSections, expandedWorkspaceIds]);
   const remoteArchived = useMemo(() => remote?.archived?.length ? machineRows({ ...remote, rows: remote.archived }, machines, userId, ownerOrganizationId, projects) : NO_MACHINE_WORKSPACES,
@@ -902,15 +901,6 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
     (filter: SidebarWorkspaceListFilter) =>
       dispatch({ type: "SET_WORKSPACE_LIST_FILTER", filter }),
     [dispatch],
-  );
-
-  const handleToggleRepository = useCallback(
-    (project: Project) =>
-      setRepositoryCollapsed(
-        project.id,
-        !collapsedRepositories.has(project.id),
-      ),
-    [collapsedRepositories],
   );
 
   const openMachineWorkspace = useCallback((key: string) => {
@@ -1180,7 +1170,8 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
       );
     }
     const groupId = `sidebar-${section ? `${section}-` : ""}repository-${entry.project.id}`;
-    const collapsed = entry.concealed || collapsedRepositories.has(entry.project.id);
+    const collapseKey = repositoryCollapseKey(section, entry.project.id);
+    const collapsed = entry.concealed || collapsedRepositories.has(collapseKey);
     const paired = !entry.concealed && (!section || section === "mine")
       ? unplacedRows.filter(row => row.projectId === entry.project.id) : [];
     return (
@@ -1196,7 +1187,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
           }
           opening={openingRoot === entry.project.repoRoot}
           groupId={groupId}
-          onToggle={handleToggleRepository}
+          onToggle={() => setRepositoryCollapsed(collapseKey, !collapsedRepositories.has(collapseKey))}
         />
         <div
           id={groupId}
