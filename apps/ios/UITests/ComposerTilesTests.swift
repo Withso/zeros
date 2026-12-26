@@ -151,6 +151,8 @@ final class ComposerTilesTests: XCTestCase {
         tapLeft(first)
         waitFor("the viewer covers the tiles") { !first.isShown }
         XCTAssertEqual(events(app), ["open shot"])
+        // The picture and the pen come a moment later. A swipe before that counts as a tap for Apple, and hides the ×.
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
         shoot("41-opened")
         let tree = XCTAttachment(string: app.debugDescription)
         tree.name = "composer-41-tree"
@@ -158,13 +160,15 @@ final class ComposerTilesTests: XCTestCase {
         add(tree)
         app.swipeLeft()
         shoot("41-the-next-one")
-        app.navigationBars.buttons.firstMatch.tap()
+        let close = app.navigationBars.buttons.firstMatch
+        if !close.waitForExistence(timeout: 2) || !close.isHittable { app.tap() }
+        close.tap()
         waitFor("the × closes it") { first.isShown }
         shoot("41-closed")
         tapLeft(tile(app, "Photo 1"))
         waitFor("it opens a second time") { !first.isShown }
         XCTAssertEqual(events(app), ["open shot", "open photo1"])
-        RunLoop.current.run(until: Date().addingTimeInterval(1))
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).press(
             forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
         waitFor("swiping down closes it") { first.isShown }

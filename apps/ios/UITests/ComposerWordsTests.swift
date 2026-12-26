@@ -132,7 +132,10 @@ final class ComposerWordsTests: XCTestCase {
         guard press(.upArrow, in: app, until: { heard(app).hasSuffix("key up") }) else {
             throw XCTSkip("This simulator has no real keyboard")
         }
-        for (key, name) in [(XCUIKeyboardKey.downArrow, "down"), (.tab, "choose"), (.escape, "close")] {
+        var keys = [(XCUIKeyboardKey.downArrow, "down"), (.tab, "choose")]
+        // The simulator of iOS 27 keeps Escape for itself: neither a key command nor a press reaches the app.
+        if #unavailable(iOS 27) { keys.append((.escape, "close")) }
+        for (key, name) in keys {
             XCTAssertTrue(press(key, in: app) { heard(app).hasSuffix("key " + name) }, name)
         }
         app.buttons["lab-list"].tap()
