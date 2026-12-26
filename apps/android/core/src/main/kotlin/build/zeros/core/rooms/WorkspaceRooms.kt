@@ -107,6 +107,7 @@ public class WorkspaceRooms internal constructor(
         val room: ClosedRoom,
         val wasCurrent: Boolean,
         val nextId: String?,
+        val isNextNew: Boolean,
         val draft: RoomDraft?,
     )
 
@@ -142,6 +143,19 @@ public class WorkspaceRooms internal constructor(
         }
     }
 
+    /**
+     * The person comes from elsewhere in the app, and [appear] follows. As at the first time, a session that needs them
+     * or that finished comes before the one they saw last.
+     */
+    public fun arrive() {
+        scope.launch {
+            if (currentId == null) return@launch
+            val state = state.value
+            val urgent = urgent(state.open.orEmpty()) ?: return@launch
+            if (state.current?.state != urgent.state) present(urgent.id)
+        }
+    }
+
     public fun leave() {
         scope.launch {
             isShown = false
@@ -152,10 +166,21 @@ public class WorkspaceRooms internal constructor(
         }
     }
 
-    /** Puts a session on screen. */
+    /** Puts a session on screen. One that no list has yet is asked for, and one that doesn't exist is left again. */
     public fun show(id: String) {
-        scope.launch { present(id) }
+        scope.launch {
+            present(id)
+            if (chats != null) askForMissing()
+        }
     }
+
+    private fun askForMissing() {
+        val id = currentId?.takeIf { isMissing(it) } ?: return
+        unheard += id
+        reading.soon()
+    }
+
+    private fun isMissing(id: String): Boolean = chats?.containsKey(id) == false && id !in sent && id !in drafts
 
     /** Puts a new, empty session on screen. The server hears of it with its first message. */
     public fun start(): String {
@@ -258,11 +283,14 @@ public class WorkspaceRooms internal constructor(
             take(list, request, asked)
         } catch (failed: CloudFailure) {
             failure = failed
-            if (failed.reason == CloudFailure.Reason.Refused && failed.status in ENDED) forgetAll()
+            if (hasEnded) forgetAll()
             return failed.reason != CloudFailure.Reason.Unreachable
         }
         return true
     }
+
+    private val hasEnded: Boolean
+        get() = failure?.let { it.reason == CloudFailure.Reason.Refused && it.status in ENDED } == true
 
     private fun take(
         list: ChatList,
@@ -285,7 +313,9 @@ public class WorkspaceRooms internal constructor(
         lines.announce(list.chats.mapNotNull { chat -> chat.size?.let { chat.id to it } }.toMap())
         for (id in deleted) unread.forget(address.workspaceId, id)
         seen -= gone
-        if (currentId in gone) currentId = null
+        if (justClosed?.room?.id in gone) justClosed = null
+        if (currentId in gone || currentId?.let { it in asked && isMissing(it) } == true) currentId = null
+        askForMissing()
         saveSoon()
     }
 
@@ -295,7 +325,7 @@ public class WorkspaceRooms internal constructor(
         readAt = null
         isFresh = false
         saving?.cancel()
-        saves.save(owner, NAME, null)
+        saves.save(owner, RoomCopy.NAME, null)
     }
 
     // The lines.
@@ -381,8 +411,10 @@ public class WorkspaceRooms internal constructor(
         val title = name.map { if (it.isISOControl()) ' ' else it }.joinToString("").trim()
         if (title.length !in 1..MAX_TITLE) return
         scope.launch {
-            if (!rights.canEdit || title == state.value.room(id)?.title) return@launch
-            val draft = drafts[id]
+            val room = state.value.room(id)
+            if (!rights.canEdit || title == room?.title) return@launch
+            // The server can have a session before this phone hears that it took the first message.
+            val draft = drafts[id]?.takeIf { room?.isNew == true }
             if (draft == null) {
                 change(RoomEdit.Rename, id, edits.rename(id, title))
             } else {
@@ -449,7 +481,9 @@ public class WorkspaceRooms internal constructor(
     ) {
         val id = closing.room.id
         if (justClosed === closing) justClosed = null
-        if (closing.wasCurrent && currentId == closing.nextId) present(id)
+        // Who writes in the new one already stays there.
+        val isWaiting = !closing.isNextNew || drafts[closing.nextId]?.hasWords == false
+        if (closing.wasCurrent && currentId == closing.nextId && isWaiting) present(id)
         // The server knows of a turn that this phone hasn't heard of.
         if (failed.code == RoomEdits.BUSY && !wasStopped) question = id else refuse(RoomEdit.Close, id, failed)
         publish()
@@ -460,12 +494,20 @@ public class WorkspaceRooms internal constructor(
         draft: RoomDraft? = null,
     ): Closing {
         val wasCurrent = room.id == currentId
-        val next = if (wasCurrent) nextTo(room.id) ?: newDraft() else null
-        return Closing(ClosedRoom(room.id, room.title.takeUnless { wasCurrent }), wasCurrent, next, draft)
+        val next = if (wasCurrent) nextTo(room.id) else null
+        val new = if (wasCurrent && next == null && rights.canStart) newDraft() else null
+        val closed = ClosedRoom(room.id, room.title.takeUnless { wasCurrent })
+        return Closing(closed, wasCurrent, next ?: new, isNextNew = new != null, draft)
     }
 
     private fun showAfter(closing: Closing) {
-        if (closing.nextId != null) present(closing.nextId) else publish()
+        if (closing.nextId != null) {
+            present(closing.nextId)
+        } else {
+            // A closed one can still be read. One that was only on this phone is gone.
+            if (closing.wasCurrent && closing.draft != null) currentId = null
+            publish()
+        }
         saveSoon()
     }
 
@@ -625,11 +667,7 @@ public class WorkspaceRooms internal constructor(
     private fun choose() {
         val rooms = rooms() ?: return
         val open = rooms.filter { !it.isClosed }
-        val room =
-            open.firstOrNull { it.state == RoomState.NeedsYou }
-                ?: open.firstOrNull { it.state == RoomState.Done }
-                ?: open.firstOrNull { it.id == lastId }
-                ?: open.firstOrNull()
+        val room = urgent(open) ?: open.firstOrNull { it.id == lastId } ?: open.firstOrNull()
         val id =
             when {
                 room != null -> room.id
@@ -644,23 +682,32 @@ public class WorkspaceRooms internal constructor(
         if (isShown) unread.show(address.workspaceId, id)
     }
 
-    /** An agent at work is active now, and its line would change all the time. */
+    private fun urgent(open: List<Room>): Room? =
+        open.firstOrNull { it.state == RoomState.NeedsYou } ?: open.firstOrNull { it.state == RoomState.Done }
+
+    /** An agent at work is active now, and its line would change all the time. One that waits stands still. */
     private fun toFill(rooms: List<Room>): List<String> {
-        val (closed, open) = rooms.filter { !it.isAtWork && !it.isNew }.partition { it.isClosed }
+        val still = rooms.filter { it.state != RoomState.Working && !it.isNew }
+        val (closed, open) = still.partition { it.isClosed }
         return (open + closed).take(MOST_FILLED).map { it.id }
     }
 
     // The copy for the next start.
 
     private suspend fun restore() {
-        val read = saved.read(account, owner, NAME) ?: return
+        val read = saved.read(account, owner, RoomCopy.NAME) ?: return
         val copy = decoded(read.value) ?: return
-        if (chats == null) {
+        if (chats == null && copy.chats != null) {
             chats = copy.chats.associateBy { it.id }
             readAt = read.savedAt
         }
         lines.restore(copy.lines)
-        lines.announce(copy.chats.mapNotNull { chat -> chat.size?.let { chat.id to it } }.toMap())
+        lines.announce(
+            copy.chats
+                .orEmpty()
+                .mapNotNull { chat -> chat.size?.let { chat.id to it } }
+                .toMap(),
+        )
         drafts += copy.drafts
         lastId = copy.currentId
     }
@@ -676,18 +723,20 @@ public class WorkspaceRooms internal constructor(
     }
 
     private fun save() {
-        val listed = chats ?: return
-        val newest = rooms().orEmpty().mapNotNull { listed[it.id] ?: sent[it.id] }.take(MAX_SAVED)
+        val written = drafts.filterValues { it.hasWords }
+        // Words that were written before the first list came must not get lost.
+        if (chats == null && (written.isEmpty() || hasEnded)) return
+        val newest = rooms().orEmpty().mapNotNull { chats?.get(it.id) ?: sent[it.id] }.take(MAX_SAVED)
         val shown =
             newest.map { it.copy(title = titleOf(it).orEmpty(), archived = edits.isClosed(it.id) ?: it.archived) }
         val copy =
             RoomCopy(
-                chats = shown,
+                chats = shown.takeIf { chats != null },
                 lines = lines.saved(shown.map { it.id }),
-                drafts = drafts.filterValues { it.hasWords },
-                currentId = currentId?.takeIf { id -> shown.any { it.id == id } },
+                drafts = written,
+                currentId = currentId?.takeIf { id -> id in written || shown.any { it.id == id } },
             )
-        val change = SavedReadChange(owner, NAME, WireJson.encodeToString(copy))
+        val change = SavedReadChange(owner, RoomCopy.NAME, WireJson.encodeToString(copy))
         // One line that was read alone doesn't make the list newer.
         saves.save(listOf(change), readAt ?: clock.instant())
     }
@@ -703,7 +752,6 @@ public class WorkspaceRooms internal constructor(
         /** Of a name, in UTF-16 units. */
         public const val MAX_TITLE: Int = 120
 
-        private const val NAME = "rooms"
         private const val MAX_SAVED = 200
         private const val MOST_FILLED = 40
         private val ENDED = setOf(403, 404)

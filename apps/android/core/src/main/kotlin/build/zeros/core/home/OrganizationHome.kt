@@ -134,7 +134,10 @@ public class OrganizationHome internal constructor(
                 .mapNotNull { lists -> lists.active.takeUnless { it.isSaved }?.workspaces }
                 .map { active -> active.mapTo(mutableSetOf()) { it.id.lowercase() } }
                 .distinctUntilChanged()
-                .collect(chats::keepOnly)
+                .collect {
+                    chats.keepOnly(it)
+                    rooms.keepOnly(it)
+                }
         }
     }
 

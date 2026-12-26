@@ -350,6 +350,27 @@ class WorkspaceRoomsTest {
         }
 
     @Test
+    fun `who comes back from elsewhere sees the one that needs them, and who only looked away stays`() =
+        phone { phone ->
+            phone.start()
+            phone.does { show("note") }
+            phone.does { leave() }
+            phone.hear("easing" to LiveState.Waiting)
+            phone.does { appear() }
+            assertEquals("note", phone.current)
+
+            phone.does { leave() }
+            phone.does { arrive() }
+            phone.does { appear() }
+            assertEquals("easing", phone.current)
+
+            phone.hear("easing" to LiveState.Waiting, "rows" to LiveState.Waiting)
+            phone.does { leave() }
+            phone.does { arrive() }
+            assertEquals("easing", phone.current)
+        }
+
+    @Test
     fun `a workspace without open sessions opens on a new one, or on a closed one where nobody may write`() =
         phone({ add("film", "First try", isClosed = true) }) { phone ->
             phone.start()
@@ -377,6 +398,48 @@ class WorkspaceRoomsTest {
             phone.server.delete("rows")
             phone.does { heard(LiveNotice.Everything) }
             phone.wait(1.seconds)
+            assertEquals("snapshots", phone.current)
+        }
+
+    @Test
+    fun `one that no list has yet is asked for`() =
+        phone { phone ->
+            phone.start()
+            phone.server.add("later", "From the Mac")
+            phone.server.news()
+            phone.does { show("later") }
+            phone.wait(1.seconds)
+            assertEquals("From the Mac", phone.state.current?.title)
+        }
+
+    @Test
+    fun `one that doesn't exist gives way to another`() =
+        phone { phone ->
+            phone.start()
+            phone.does { show("nothing") }
+            phone.wait(1.seconds)
+            assertEquals("rows", phone.current)
+            phone.server.news()
+            phone.wait(1.minutes)
+            assertEquals(emptyList(), phone.server.news())
+
+            phone.start(isShown = false)
+            phone.does { show("nothing") }
+            phone.does { appear() }
+            phone.wait(2.seconds)
+            assertEquals("rows", phone.current)
+        }
+
+    @Test
+    fun `what was deleted elsewhere can't be brought back`() =
+        phone { phone ->
+            phone.start()
+            phone.does { close("rows") }
+            phone.server.delete("rows")
+            phone.does { heard(LiveNotice.Everything) }
+            phone.wait(1.seconds)
+            assertNull(phone.state.justClosed)
+            phone.does { undo() }
             assertEquals("snapshots", phone.current)
         }
 

@@ -1,0 +1,23 @@
+{
+  "title": "What people send\nover two lines",
+  "exportedAt": 1790000400000,
+  "messages": [
+    {"msgId":"t1","kind":"text","createdAt":1790000020000,"payload":{"id":"t1","kind":"text","createdAt":1790000020000,"role":"user","text":"See the screenshot","attachments":[{"name":"screen one.png","mimeType":"image/png","kind":"image","size":120400},{"name":"log.txt","mimeType":"text/plain","kind":"text"}],"segments":[{"type":"text","text":"See the screenshot"},{"type":"mention","label":"dates.ts","path":"src/dates.ts","kind":"file"}]}},
+    {"msgId":"t2","kind":"text","createdAt":1790000040000,"payload":{"id":"t2","kind":"text","createdAt":1790000040000,"role":"agent","text":"I see a white page."}},
+    {"msgId":"t3","kind":"text","createdAt":1790000060000,"payload":{"id":"t3","kind":"text","createdAt":1790000060000,"role":"user","text":"Review this","retryText":"Review the changes of this branch and list what is wrong.\n\nBe brief."}},
+    {"msgId":"t4","kind":"text","createdAt":1790000080000,"payload":{"id":"t4","kind":"text","createdAt":1790000080000,"role":"agent","text":"Two things are wrong."}},
+    {"msgId":"t5","kind":"text","createdAt":1790000100000,"payload":{"id":"t5","kind":"text","createdAt":1790000100000,"role":"user","text":"   \n","attachments":[{"name":"only.pdf","mimeType":"application/pdf","kind":"file"}]}},
+    {"msgId":"t6","kind":"text","createdAt":1790000120000,"payload":{"id":"t6","kind":"text","createdAt":1790000120000,"role":"agent","text":"It has three pages."}},
+    {"msgId":"t7","kind":"text","createdAt":1790000140000,"payload":{"id":"t7","kind":"text","createdAt":1790000140000,"role":"user","text":"Fix failing checks","autoAction":"fix-checks"}},
+    {"msgId":"t8","kind":"text","createdAt":1790000160000,"payload":{"id":"t8","kind":"text","createdAt":1790000160000,"role":"agent","text":"Looking at the checks.","turnId":"t7","phase":"commentary"}},
+    {"msgId":"t9","kind":"text","createdAt":1790000180000,"payload":{"id":"t9","kind":"text","createdAt":1790000180000,"role":"user","text":"Only the unit tests, please","steeredTurnId":"t7"}},
+    {"msgId":"t10","kind":"tool","createdAt":1790000200000,"payload":{"id":"t10","kind":"tool","createdAt":1790000200000,"toolCallId":"call-10","title":"npm test","toolKind":"execute","status":"completed","rawInput":{"command":"npm test"},"content":[{"type":"content","content":{"type":"text","text":"ok"}}],"turnId":"t7"}},
+    {"msgId":"t11","kind":"text","createdAt":1790000220000,"payload":{"id":"t11","kind":"text","createdAt":1790000220000,"role":"agent","text":"The unit tests pass again.","turnId":"t7","phase":"final_answer"}},
+    {"msgId":"t12","kind":"text","createdAt":1790000240000,"payload":{"id":"t12","kind":"text","createdAt":1790000240000,"role":"user","text":"[Zeros] Work you handed on is over:\n- workspace-7: completed\nThe new page is ready.","autoAction":"handover-result"}},
+    {"msgId":"t13","kind":"text","createdAt":1790000260000,"payload":{"id":"t13","kind":"text","createdAt":1790000260000,"role":"agent","text":"Then I'll go on."}},
+    {"msgId":"t14","kind":"text","createdAt":1790000280000,"payload":{"id":"t14","kind":"text","createdAt":1790000280000,"role":"user","text":"The helper is done","autoAction":"handover-result","retryText":"[Zeros] Work you handed on is over:\n- workspace-8: failed\nIt ran out of time."}},
+    {"msgId":"t15","kind":"text","createdAt":1790000300000,"payload":{"id":"t15","kind":"text","createdAt":1790000300000,"role":"user","text":"[Zeros] Work you handed on is over:\n- two words: completed","autoAction":"handover-result"}},
+    {"msgId":"t16","kind":"text","createdAt":1790000320000,"payload":{"id":"t16","kind":"text","createdAt":1790000320000,"role":"user","text":""}},
+    {"msgId":"t17","kind":"text","createdAt":1790000340000,"payload":{"id":"t17","kind":"text","createdAt":1790000340000,"role":"user","text":"And this one has no answer yet","turnSummary":{"status":"completed","files":[{"path":"a.ts","status":"M","additions":1,"deletions":0}],"usage":{"inputTokens":10}}}}
+  ]
+}

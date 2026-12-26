@@ -79,6 +79,8 @@ public data class Workspace(
     val chatEdits: Int? = null,
     /** It failed, and starting it can still bring it back. */
     val recoverable: Boolean? = null,
+    /** Only this person sees it, though it belongs to an organization. Null where it isn't private. */
+    val privateOwnerUserId: String? = null,
 ) {
     /** Null for a placement this version doesn't know: such a workspace is listed, but never opened or sent to. */
     public val address: WorkspaceAddress?
@@ -130,6 +132,9 @@ public data class WorkspacePullRequest(
 public data class WorkspaceRepository(
     val repository: String,
     val github: WorkspacePullRequest?,
+    /** The one that is checked out, and the one it goes back into. */
+    val branch: String? = null,
+    val baseBranch: String? = null,
 )
 
 @Serializable

@@ -1,0 +1,27 @@
+{
+  "title": "Changes of agents and models",
+  "exportedAt": 1790000480000,
+  "messages": [
+    {"msgId":"t1","kind":"text","createdAt":1790000020000,"payload":{"id":"t1","kind":"text","createdAt":1790000020000,"role":"user","text":"Begin"}},
+    {"msgId":"t2","kind":"text","createdAt":1790000040000,"payload":{"id":"t2","kind":"text","createdAt":1790000040000,"role":"agent","text":"","turnId":"t1","modelFallback":{"provider":"claude","fromModel":"claude-fable-5-2","toModel":"claude-opus-5-6-20260901","scope":"session","reason":"refusal"}}},
+    {"msgId":"t3","kind":"text","createdAt":1790000060000,"payload":{"id":"t3","kind":"text","createdAt":1790000060000,"role":"agent","text":"","turnId":"t1","modelFallback":{"provider":"codex","fromModel":"gpt-6.2-sol","toModel":"gpt-6-codex","scope":"local","reason":"cybersecurity"}}},
+    {"msgId":"t4","kind":"text","createdAt":1790000080000,"payload":{"id":"t4","kind":"text","createdAt":1790000080000,"role":"agent","text":"","turnId":"t1","modelFallback":{"provider":"claude","fromModel":"claude-fable-5","toModel":"claude-sonnet-5","scope":"local","reason":"overloaded"}}},
+    {"msgId":"t5","kind":"text","createdAt":1790000100000,"payload":{"id":"t5","kind":"text","createdAt":1790000100000,"role":"agent","text":"","turnId":"t1","modelFallback":{"provider":"cursor","fromModel":"model-of-tomorrow","toModel":"auto","reason":"unavailable"}}},
+    {"msgId":"t6","kind":"text","createdAt":1790000120000,"payload":{"id":"t6","kind":"text","createdAt":1790000120000,"role":"agent","text":"","turnId":"t1","modelFallback":{"provider":"codex","toModel":"gpt-6","reason":"settings","fromSettings":{"effort":"xhigh","fast":true},"toSettings":{"effort":"ultracode"}}}},
+    {"msgId":"t7","kind":"tool","createdAt":1790000140000,"payload":{"id":"t7","kind":"tool","createdAt":1790000140000,"toolCallId":"call-7","title":"Model switch","toolKind":"model_switch","status":"completed","rawInput":{"fromModel":"claude-opus-5-6","toModel":"claude-opus-5-5","reason":"refusal"},"turnId":"t1"}},
+    {"msgId":"t8","kind":"tool","createdAt":1790000160000,"payload":{"id":"t8","kind":"tool","createdAt":1790000160000,"toolCallId":"call-8","title":"Model switch","toolKind":"model_switch","status":"completed","rawInput":{"toModel":"gpt-6","reason":"highRiskCyberActivity"},"turnId":"t1"}},
+    {"msgId":"t9","kind":"text","createdAt":1790000180000,"payload":{"id":"t9","kind":"text","createdAt":1790000180000,"role":"agent","text":"I am still here.","turnId":"t1"}},
+    {"msgId":"t10","kind":"tool","createdAt":1790000200000,"payload":{"id":"t10","kind":"tool","createdAt":1790000200000,"toolCallId":"call-10","title":"Switched to Codex","toolKind":"harness_switch","status":"completed","rawInput":{"from":"claude","to":"codex"},"turnId":"t1"}},
+    {"msgId":"t11","kind":"text","createdAt":1790000220000,"payload":{"id":"t11","kind":"text","createdAt":1790000220000,"role":"user","text":"Go on with the other agent"}},
+    {"msgId":"t12","kind":"text","createdAt":1790000240000,"payload":{"id":"t12","kind":"text","createdAt":1790000240000,"role":"agent","text":"Of course.","turnId":"t11"}},
+    {"msgId":"t13","kind":"tool","createdAt":1790000260000,"payload":{"id":"t13","kind":"tool","createdAt":1790000260000,"toolCallId":"call-13","title":"Summarized the session","toolKind":"compaction","status":"completed","rawInput":{"trigger":"manual"},"turnId":"t11"}},
+    {"msgId":"t14","kind":"text","createdAt":1790000280000,"payload":{"id":"t14","kind":"text","createdAt":1790000280000,"role":"user","text":"What now?"}},
+    {"msgId":"t15","kind":"text","createdAt":1790000300000,"payload":{"id":"t15","kind":"text","createdAt":1790000300000,"role":"agent","text":"x","turnId":"t14","wakeupNotice":{"source":"loop_wakeup","reason":"check the build","scheduledFor":1790003580000}}},
+    {"msgId":"t16","kind":"text","createdAt":1790000320000,"payload":{"id":"t16","kind":"text","createdAt":1790000320000,"role":"agent","text":"The build is green.","turnId":"t14"}},
+    {"msgId":"t17","kind":"text","createdAt":1790000340000,"payload":{"id":"t17","kind":"text","createdAt":1790000340000,"role":"agent","text":"x","turnId":"t14","wakeupNotice":{"source":"loop_wakeup"}}},
+    {"msgId":"t18","kind":"text","createdAt":1790000360000,"payload":{"id":"t18","kind":"text","createdAt":1790000360000,"role":"agent","text":"x","turnId":"t14","wakeupNotice":{"source":"scheduled_task","reason":"nightly report"}}},
+    {"msgId":"t19","kind":"text","createdAt":1790000380000,"payload":{"id":"t19","kind":"text","createdAt":1790000380000,"role":"agent","text":"x","turnId":"t14","wakeupNotice":{"source":"scheduled_task","reason":" "}}},
+    {"msgId":"t20","kind":"text","createdAt":1790000400000,"payload":{"id":"t20","kind":"text","createdAt":1790000400000,"role":"agent","text":"x","turnId":"t14","wakeupNotice":{"source":"provider_activity"}}},
+    {"msgId":"t21","kind":"tool","createdAt":1790000420000,"payload":{"id":"t21","kind":"tool","createdAt":1790000420000,"toolCallId":"call-21","title":"Stopped at the budget","toolKind":"budget_stop","status":"completed","turnId":"t14"}}
+  ]
+}

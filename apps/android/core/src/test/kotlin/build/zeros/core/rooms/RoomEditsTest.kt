@@ -1,6 +1,8 @@
 package build.zeros.core.rooms
 
 import build.zeros.core.CloudFailure
+import build.zeros.core.ServerValue
+import build.zeros.core.WorkspaceState
 import build.zeros.core.live.LiveNotice
 import build.zeros.core.live.LiveState
 import build.zeros.core.rooms.RoomPhone.Companion.addSix
@@ -224,6 +226,38 @@ class RoomEditsTest {
             phone.wait(1.seconds)
             assertEquals("note", phone.current)
             assertEquals(listOf("rows", "snapshots", "easing", "note"), phone.open)
+        }
+
+    @Test
+    fun `a refused close doesn't take the person out of what they write`() =
+        phone({ add("only", "The only one") }) { phone ->
+            phone.start()
+            val hold = CompletableDeferred<Unit>()
+            phone.server.holds["edit"] = hold
+            phone.server.refusals += Triple("edit", 403, "workspace_read_only")
+            phone.does { close("only") }
+            phone.does { keep("new-1", hasWords = true) }
+            hold.complete(Unit)
+            phone.wait(1.seconds)
+            assertEquals("new-1", phone.current)
+            assertEquals(setOf("new-1", "only"), phone.open?.toSet())
+        }
+
+    @Test
+    fun `where nobody can start one, the last one closed stays on screen`() =
+        phone({ add("only", "The only one") }) { phone ->
+            phone.workspace.value =
+                phone.workspace.value?.copy(
+                    state = ServerValue.Known(WorkspaceState.Failed),
+                    recoverable = false,
+                    errorCode = null,
+                )
+            phone.start()
+            assertEquals(RoomRights(canStart = false, canEdit = true), phone.state.rights)
+            phone.does { close("only") }
+            assertEquals("only", phone.current)
+            assertTrue(phone.state.current?.isClosed == true)
+            assertEquals(emptyList(), phone.open)
         }
 
     @Test

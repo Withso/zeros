@@ -1,0 +1,22 @@
+{
+  "title": "Turns that overlap",
+  "exportedAt": 1790000380000,
+  "messages": [
+    {"msgId":"t1","kind":"tool","createdAt":1790000020000,"payload":{"id":"t1","kind":"tool","createdAt":1790000020000,"toolCallId":"call-1","title":"Sleeping","toolKind":"other","status":"in_progress","rawInput":{"type":"sleep","id":"pause-1","durationMs":500},"nativeToolCallId":"pause-1","display":"quiet"}},
+    {"msgId":"t2","kind":"text","createdAt":1790000040000,"payload":{"id":"t2","kind":"text","createdAt":1790000040000,"role":"user","text":"Start with the tests"}},
+    {"msgId":"t3","kind":"text","createdAt":1790000060000,"payload":{"id":"t3","kind":"text","createdAt":1790000060000,"role":"agent","text":"I start with the tests.","turnId":"t2"}},
+    {"msgId":"e4","kind":"error_notice","createdAt":1790000080000,"payload":{"id":"e4","kind":"error_notice","createdAt":1790000080000,"severity":"warning","message":"Claude is nearing its usage limit.","recoverable":true,"turnId":"t2","code":"claude-rate-limit:five_hour"}},
+    {"msgId":"t5","kind":"text","createdAt":1790000100000,"payload":{"id":"t5","kind":"text","createdAt":1790000100000,"role":"user","text":"And skip the slow ones","steeredTurnId":"t2"}},
+    {"msgId":"e6","kind":"error_notice","createdAt":1790000120000,"payload":{"id":"e6","kind":"error_notice","createdAt":1790000120000,"severity":"warning","message":"Claude is nearing its usage limit.","recoverable":true,"turnId":"t2","code":"claude-rate-limit:five_hour"}},
+    {"msgId":"t7","kind":"text","createdAt":1790000140000,"payload":{"id":"t7","kind":"text","createdAt":1790000140000,"role":"agent","text":"The slow ones are skipped.","turnId":"t2"}},
+    {"msgId":"t8","kind":"text","createdAt":1790000160000,"payload":{"id":"t8","kind":"text","createdAt":1790000160000,"role":"agent","text":"Too many requests","turnId":"t2"}},
+    {"msgId":"e9","kind":"error_notice","createdAt":1790000180000,"payload":{"id":"e9","kind":"error_notice","createdAt":1790000180000,"severity":"error","message":"Claude: Too many requests.","recoverable":false,"turnId":"t2","turnFailure":{"turnId":"t2","kind":"rate-limited"}}},
+    {"msgId":"t10","kind":"text","createdAt":1790000200000,"payload":{"id":"t10","kind":"text","createdAt":1790000200000,"role":"user","text":"Now the docs"}},
+    {"msgId":"t11","kind":"text","createdAt":1790000220000,"payload":{"id":"t11","kind":"text","createdAt":1790000220000,"role":"agent","text":"The docs are next.","turnId":"t10"}},
+    {"msgId":"t12","kind":"text","createdAt":1790000240000,"payload":{"id":"t12","kind":"text","createdAt":1790000240000,"role":"agent","text":"A late word about the tests.","turnId":"t2"}},
+    {"msgId":"t13","kind":"tool","createdAt":1790000260000,"payload":{"id":"t13","kind":"tool","createdAt":1790000260000,"toolCallId":"call-13","title":"Switched to Cursor","toolKind":"harness_switch","status":"completed","rawInput":{"from":"claude","to":"cursor"},"turnId":"t10"}},
+    {"msgId":"t14","kind":"text","createdAt":1790000280000,"payload":{"id":"t14","kind":"text","createdAt":1790000280000,"role":"user","text":"Go on with Cursor"}},
+    {"msgId":"t15","kind":"text","createdAt":1790000300000,"payload":{"id":"t15","kind":"text","createdAt":1790000300000,"role":"agent","text":"The docs are done."}},
+    {"msgId":"t16","kind":"text","createdAt":1790000320000,"payload":{"id":"t16","kind":"text","createdAt":1790000320000,"role":"agent","text":"Something from a session part that is not here.","turnId":"gone"}}
+  ]
+}

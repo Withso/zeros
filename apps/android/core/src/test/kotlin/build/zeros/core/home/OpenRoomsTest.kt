@@ -20,6 +20,7 @@ import kotlin.test.assertNotSame
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 
 /** The sessions of an organization's workspaces, between the live connection and the lists. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -97,5 +98,34 @@ class OpenRoomsTest {
             advanceTimeBy(20.minutes)
             assertEquals(emptyList(), server.news())
             assertNotSame(rooms, phone.home.rooms.open(id("a")))
+        }
+
+    private suspend fun HomePhone.copies(): List<String> =
+        saved.readWorkspaces(account, HomePhone.ORGANIZATION, "rooms").keys.map { it.workspaceId }
+
+    @Test
+    fun `the end of the access takes the copy from the phone too`() =
+        home { phone ->
+            show(phone)
+            advanceTimeBy(5.seconds)
+            assertEquals(listOf(id("a")), phone.copies())
+            phone.home.notice(LiveNotice.WorkspaceRemoved(id("a")))
+            advanceTimeBy(5.seconds)
+            assertEquals(emptyList(), phone.copies())
+        }
+
+    @Test
+    fun `a workspace that went while the app was closed leaves no copy`() =
+        home { phone ->
+            show(phone)
+            advanceTimeBy(5.seconds)
+            phone.start()
+            advanceTimeBy(5.seconds)
+            assertEquals(listOf(id("a")), phone.copies())
+
+            phone.workspaces.removeAt(0)
+            phone.start()
+            advanceTimeBy(5.seconds)
+            assertEquals(emptyList(), phone.copies())
         }
 }

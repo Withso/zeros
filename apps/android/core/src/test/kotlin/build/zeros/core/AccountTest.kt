@@ -14,6 +14,7 @@ class AccountTest {
         assertNull(me.user.displayName)
         val organization = me.organizations.single()
         assertEquals("Example", organization.name)
+        assertEquals("example", organization.slug)
         assertEquals("owner", organization.role)
         assertTrue(organization.isPersonal)
         assertTrue(organization.workspaceCapabilities.cloud)

@@ -159,6 +159,17 @@ class RoomLinesTest {
         }
 
     @Test
+    fun `one that waits for the person has its question and its time without a row`() =
+        phone { phone ->
+            phone.server.say("note", "Which size first?", at = RoomPhone.ago(1.minutes))
+            phone.start()
+            phone.hear("note" to LiveState.Waiting)
+            phone.wait(5.seconds)
+            assertEquals("Which size first?", phone.room("note").line)
+            assertEquals("note", phone.open?.first())
+        }
+
+    @Test
     fun `reads those that nobody sees one after the other, and none at work`() =
         phone({
             repeat(60) {

@@ -48,6 +48,23 @@ class RoomNewTest {
         }
 
     @Test
+    fun `words written before any list was here bring it back at the next start`() =
+        phone { phone ->
+            phone.server.isOnline = false
+            phone.start()
+            phone.does { start() }
+            phone.does { keep("new-1", hasWords = true) }
+            phone.wait(5.seconds)
+
+            phone.start()
+            assertNull(phone.open)
+            phone.server.isOnline = true
+            phone.wait(1.minutes)
+            assertEquals("new-1", phone.current)
+            assertTrue(phone.room("new-1").isNew)
+        }
+
+    @Test
     fun `another new one takes the place of an empty one`() =
         phone { phone ->
             phone.start()
@@ -169,6 +186,20 @@ class RoomNewTest {
             phone.wait(1.seconds)
             assertEquals("Planned", phone.server.chat("new-1").title)
             assertFalse(phone.server.asked.any { it.startsWith("chat-titles") })
+        }
+
+    @Test
+    fun `a name for one that the server has already goes there`() =
+        phone { phone ->
+            phone.start()
+            phone.does { start() }
+            phone.does { keep("new-1", hasWords = true) }
+            phone.server.add("new-1")
+            phone.does { heard(LiveNotice.Everything) }
+            phone.wait(5.seconds)
+            assertFalse(phone.room("new-1").isNew)
+            phone.does { rename("new-1", "My name") }
+            assertEquals("My name", phone.server.chat("new-1").title)
         }
 
     @Test

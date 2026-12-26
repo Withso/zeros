@@ -1,0 +1,15 @@
+{
+  "title": "Long texts",
+  "exportedAt": 1790000240000,
+  "messages": [
+    {"msgId":"t1","kind":"text","createdAt":1790000020000,"payload":{"id":"t1","kind":"text","createdAt":1790000020000,"role":"user","text":"{{2500 times word{n} }}end"}},
+    {"msgId":"t2","kind":"thinking","createdAt":1790000040000,"payload":{"id":"t2","kind":"thinking","createdAt":1790000040000,"text":"{{19999 times t}}😀 and more","turnId":"t1"}},
+    {"msgId":"t3","kind":"tool","createdAt":1790000060000,"payload":{"id":"t3","kind":"tool","createdAt":1790000060000,"toolCallId":"call-3","title":"Many lines","toolKind":"execute","status":"completed","rawInput":{"command":"seq 60"},"content":[{"type":"content","content":{"type":"text","text":"{{60 times line {n}\n}}"}}],"turnId":"t1"}},
+    {"msgId":"t4","kind":"tool","createdAt":1790000080000,"payload":{"id":"t4","kind":"tool","createdAt":1790000080000,"toolCallId":"call-4","title":"Just 40 lines","toolKind":"execute","status":"completed","rawInput":{"command":"seq 40"},"content":[{"type":"content","content":{"type":"text","text":"{{39 times line {n}\n}}line 40"}}],"turnId":"t1"}},
+    {"msgId":"t5","kind":"tool","createdAt":1790000100000,"payload":{"id":"t5","kind":"tool","createdAt":1790000100000,"toolCallId":"call-5","title":"One long line","toolKind":"execute","status":"completed","rawInput":{"command":"cat bundle.js"},"content":[{"type":"content","content":{"type":"text","text":"{{1999 times x}}😀{{100 times y}}"}}],"turnId":"t1"}},
+    {"msgId":"t6","kind":"tool","createdAt":1790000120000,"payload":{"id":"t6","kind":"tool","createdAt":1790000120000,"toolCallId":"call-6","title":"Lines and letters","toolKind":"execute","status":"completed","rawInput":{"command":"cat wide.txt"},"content":[{"type":"content","content":{"type":"text","text":"{{30 times {n} abcdefghij abcdefghij abcdefghij abcdefghij abcdefghij abcdefghij abcdefghij abcdefghij abcdefghij\n}}"}}],"turnId":"t1"}},
+    {"msgId":"t7","kind":"tool","createdAt":1790000140000,"payload":{"id":"t7","kind":"tool","createdAt":1790000140000,"toolCallId":"call-7","title":"Long input","toolKind":"execute","status":"completed","rawInput":{"command":"echo {{400 times {n},}}"},"content":[{"type":"content","content":{"type":"text","text":""}}],"turnId":"t1"}},
+    {"msgId":"t8","kind":"tool","createdAt":1790000160000,"payload":{"id":"t8","kind":"tool","createdAt":1790000160000,"toolCallId":"call-8","title":"A picture as JSON","toolKind":"other","status":"completed","rawInput":{"file":{"type":"image","data":"{{250 times QUJD}}"}},"rawOutput":{"blob":"{{199 times A}}"},"turnId":"t1"}},
+    {"msgId":"t9","kind":"text","createdAt":1790000180000,"payload":{"id":"t9","kind":"text","createdAt":1790000180000,"role":"agent","text":"{{20001 times a}}","turnId":"t1"}}
+  ]
+}
