@@ -1,0 +1,455 @@
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+import ZerosCore
+
+/// The text view of the field. In UIKit, because SwiftUI's own fields can't hold a pill.
+final class ComposerTextInput: UITextView {
+    private(set) var style: ComposerTextStyle
+    private var field: ComposerTextView
+    /// The words and the selection that this view and SwiftUI last had in common. SwiftUI hands over all it has with
+    /// every update, and only what differs from these came from outside. Anything else would write what you just typed
+    /// over again and lose an Asian keyboard's unfinished word.
+    private var agreed = (text: ComposerText(), selection: NSRange(location: 0, length: 0))
+    /// The app changes the words, not you. SwiftUI knows, or is told once it is done.
+    private var isPlacing = false
+    private var measured: (width: CGFloat, height: CGFloat)?
+    private var isOver = false
+
+    private let hint = UILabel()
+    private let touch = ComposerPillTouch()
+    /// The selected pill, light, over the one among the words.
+    private let light = UIImageView()
+
+    init(_ field: ComposerTextView) {
+        self.field = field
+        style = ComposerTextStyle(.current)
+        super.init(frame: .zero, textContainer: nil)
+        backgroundColor = .clear
+        tintColor = Self.tint
+        let margin = ComposerTextView.margin
+        textContainerInset = UIEdgeInsets(top: 0, left: margin, bottom: 0, right: margin)
+        textContainer.lineFragmentPadding = 0
+        // The field stands clear of the bars by itself.
+        contentInsetAdjustmentBehavior = .never
+        // Else a pasted picture would land among the words.
+        allowsEditingTextAttributes = false
+        allowedWritingToolsResultOptions = .plainText
+        accessibilityIdentifier = "composer-text"
+        hint.numberOfLines = 0
+        hint.isAccessibilityElement = false
+        light.isHidden = true
+        light.layer.zPosition = 1
+        for view in [hint, light, touch] { addSubview(view) }
+        restyle()
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitLegibilityWeight.self,
+                                 UITraitUserInterfaceStyle.self]) { (input: ComposerTextInput, _) in input.restyle() }
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    private static let tint = UIColor(Color("accent"))
+
+    // MARK: Between SwiftUI and the text view
+
+    /// Takes over what changed outside: a pill from the list, dictated words, an emptied field.
+    func show(_ field: ComposerTextView) {
+        self.field = field
+        isPlacing = true
+        defer { isPlacing = false }
+        if hint.text != field.placeholder { showHint() }
+        accessibilityLabel = field.placeholder
+        var moves = field.selection != agreed.selection
+        if field.text != agreed.text {
+            if field.text == ComposerText() {
+                text = ""
+            } else if let change = held.change(to: field.text) {
+                replace(change.range, with: change.text)
+            }
+            // Undo neither brings back a sent message nor takes away a draft that was here before you came.
+            if textStorage.length == 0 || window == nil { undoManager?.removeAllActions() }
+            wordsChanged()
+            moves = true
+        }
+        if field.isEditing, !isFirstResponder, window != nil { moves = becomeFirstResponder() || moves }
+        if moves {
+            let start = min(field.selection.location, textStorage.length)
+            let length = min(field.selection.length, textStorage.length - start)
+            moveSelection(to: NSRange(location: start, length: length))
+            scrollRangeToVisible(selectedRange)
+        }
+        agreed = (field.text, field.selection)
+        // Closing the keyboard may still correct the last word, and SwiftUI can't hear of it during its own update.
+        if !field.isEditing, isFirstResponder {
+            Task { if !self.field.isEditing { resignFirstResponder() } }
+        }
+    }
+
+    /// Tells SwiftUI what you did. The words go first, because the selection is counted in them.
+    private func report() {
+        guard !isPlacing else { return }
+        let text = held, selection = selectedRange
+        if text != agreed.text {
+            agreed.text = text
+            field.text = text
+        }
+        if selection != agreed.selection {
+            agreed.selection = selection
+            field.selection = selection
+        }
+    }
+
+    func wordsChanged() {
+        evenOut()
+        measured = nil
+        hint.isHidden = textStorage.length > 0
+        setNeedsLayout()
+        report()
+    }
+
+    func moveSelection(to range: NSRange) {
+        selectedRange = range
+        selectionChanged()
+    }
+
+    func selectionChanged() {
+        // Behind a pill UIKit would go on with the pill's.
+        if markedTextRange == nil { typingAttributes = style.words }
+        // The light pill says what is selected; UIKit's blue ground and handles go.
+        let tint = selectedPill == nil ? Self.tint : .clear
+        if tintColor != tint { tintColor = tint }
+        setNeedsLayout()
+        report()
+    }
+
+    func editingChanged(_ isEditing: Bool) {
+        if field.isEditing != isEditing { field.isEditing = isEditing }
+        setNeedsLayout()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window != nil else { return }
+        // Before, there was no keyboard to open and no screen to take half of.
+        show(field)
+        invalidateIntrinsicContentSize()
+    }
+
+    // MARK: The words and pills
+
+    var held: ComposerText { ComposerText(textStorage.string) { pill(at: $0)?.pill } }
+
+    var pills: [(place: Int, attachment: ComposerPillAttachment)] {
+        var pills: [(Int, ComposerPillAttachment)] = []
+        textStorage.enumerateAttribute(.attachment, in: whole) { value, range, _ in
+            if let pill = value as? ComposerPillAttachment { pills.append((range.location, pill)) }
+        }
+        return pills
+    }
+
+    private var whole: NSRange { NSRange(location: 0, length: textStorage.length) }
+
+    private func pill(at place: Int) -> ComposerPillAttachment? {
+        guard place < textStorage.length else { return nil }
+        return textStorage.attribute(.attachment, at: place, effectiveRange: nil) as? ComposerPillAttachment
+    }
+
+    private var selectedPill: ComposerPillAttachment? {
+        selectedRange.length == 1 ? pill(at: selectedRange.location) : nil
+    }
+
+    private func attributes(of pill: ComposerPill) -> [NSAttributedString.Key: Any] {
+        let attachment = ComposerPillAttachment(pill, style: style)
+        attachment.accessibilityLabel = pill.label
+        return style.pill(attachment)
+    }
+
+    /// In UIKit's own way of typing, so that undo takes it back. That way takes only letters; the pills' marks get
+    /// their pills right after.
+    private func replace(_ range: NSRange, with new: ComposerText) {
+        unmarkText()
+        guard let start = position(from: beginningOfDocument, offset: range.location),
+              let end = position(from: start, offset: range.length),
+              let place = textRange(from: start, to: end) else { return }
+        replace(place, withText: new.string)
+        var mark = range.location
+        for part in new.parts {
+            switch part {
+            case .words(let words): mark += words.utf16.count
+            case .pill(let pill):
+                textStorage.addAttributes(attributes(of: pill), range: NSRange(location: mark, length: 1))
+                mark += 1
+            }
+        }
+    }
+
+    /// Puts words where the cursor is, as if you had typed them.
+    private func insert(_ new: ComposerText) {
+        let place = selectedRange.location
+        isPlacing = true
+        replace(selectedRange, with: new)
+        selectedRange = NSRange(location: place + new.string.utf16.count, length: 0)
+        isPlacing = false
+        wordsChanged()
+        scrollRangeToVisible(selectedRange)
+    }
+
+    /// Words that came right behind a pill in another way than by typing may stand as low as the pill.
+    private func evenOut() {
+        guard markedTextRange == nil else { return }
+        let words = style.words, height = words[.baselineOffset] as? CGFloat
+        textStorage.enumerateAttribute(.baselineOffset, in: whole) { value, range, _ in
+            guard value as? CGFloat != height else { return }
+            for place in range.lowerBound..<range.upperBound where pill(at: place) == nil {
+                textStorage.addAttributes(words, range: NSRange(location: place, length: 1))
+            }
+        }
+    }
+
+    private func restyle() {
+        style = ComposerTextStyle(traitCollection)
+        let pills = pills
+        textStorage.setAttributes(style.words, range: whole)
+        for (place, old) in pills {
+            textStorage.setAttributes(attributes(of: old.pill), range: NSRange(location: place, length: 1))
+        }
+        typingAttributes = style.words
+        showHint()
+        invalidateIntrinsicContentSize()
+    }
+
+    private func showHint() {
+        var look = style.words
+        look[.foregroundColor] = style.color("fg3")
+        hint.attributedText = NSAttributedString(string: field.placeholder, attributes: look)
+        measured = nil
+        setNeedsLayout()
+    }
+
+    /// A pill is read by its name.
+    override var accessibilityValue: String? {
+        get { held.spoken }
+        set {}
+    }
+
+    // MARK: Its height
+
+    /// How high the words are at a width, without scrolling. In whole lines, since UIKit measures an empty line lower.
+    func height(of width: CGFloat) -> CGFloat {
+        if let measured, measured.width == width { return measured.height }
+        let space = CGSize(width: width, height: .greatestFiniteMagnitude)
+        let hinted = CGSize(width: width - 2 * ComposerTextView.margin, height: space.height)
+        let words = hint.isHidden ? sizeThatFits(space).height : hint.sizeThatFits(hinted).height
+        let height = max(1, (words / style.line).rounded()) * style.line
+        measured = (width, height)
+        return height
+    }
+
+    /// Six lines. With the largest letters fewer: the whole field, with its edges and its row of buttons, takes at most
+    /// half of the screen.
+    var tallest: CGFloat {
+        let rest = 14 + 12 + ComposerSize.button + 10
+        return min(CGFloat(ComposerSize.lines) * style.line, (window?.bounds.height ?? .infinity) / 2 - rest)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.width > 2 * ComposerTextView.margin else { return }
+        let words = height(of: bounds.width)
+        // While it still grows it doesn't scroll: UIKit would move the words up for the new line, and down again once
+        // the field has grown.
+        let scrolls = words > bounds.height + 0.5
+        if scrolls != isScrollEnabled {
+            isScrollEnabled = scrolls
+            if scrolls { scrollRangeToVisible(selectedRange) }
+        }
+        // The selection's handles stand out above the first line.
+        clipsToBounds = scrolls
+        hint.frame = CGRect(x: ComposerTextView.margin, y: 0, width: bounds.width - 2 * ComposerTextView.margin,
+                            height: words)
+        layOutSelectedPill()
+        let isOver = words > tallest + 0.5
+        if isOver != self.isOver {
+            self.isOver = isOver
+            // SwiftUI may be in the middle of its layout.
+            Task { field.overflows(isOver) }
+        }
+    }
+
+    private func layOutSelectedPill() {
+        guard isFirstResponder, let pill = selectedPill, let frame = frame(ofPillAt: selectedRange.location) else {
+            light.isHidden = true
+            return
+        }
+        light.image = style.image(of: pill.pill, width: frame.width, selected: true)
+        light.frame = frame
+        light.isHidden = false
+    }
+
+    /// Nil while it is scrolled out of sight.
+    func frame(ofPillAt place: Int) -> CGRect? {
+        guard let layout = textLayoutManager,
+              let location = layout.location(layout.documentRange.location, offsetBy: place),
+              let lines = layout.textLayoutFragment(for: location) else { return nil }
+        let frame = lines.frameForTextAttachment(at: location)
+        guard !frame.isEmpty else { return nil }
+        return frame.offsetBy(dx: lines.layoutFragmentFrame.minX + textContainerInset.left,
+                              dy: lines.layoutFragmentFrame.minY + textContainerInset.top)
+    }
+
+    // MARK: Touching a pill
+
+    /// The pill under a finger. While words are selected a touch may be for their handles, so there is none.
+    private func touchedPill(at point: CGPoint) -> (place: Int, frame: CGRect)? {
+        guard selectedRange.length == 0 || selectedPill != nil else { return nil }
+        for (place, _) in pills {
+            if let frame = frame(ofPillAt: place), frame.contains(point) { return (place, frame) }
+        }
+        return nil
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        guard hit != nil, let pill = touchedPill(at: point) else {
+            return hit === touch ? self : hit
+        }
+        touch.place = pill.place
+        touch.frame = pill.frame
+        return touch
+    }
+
+    /// The text view's own taps and holds would put the cursor beside the pill.
+    override func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+        if recognizer.view === self, recognizer !== panGestureRecognizer,
+           touchedPill(at: recognizer.location(in: self)) != nil { return false }
+        return super.gestureRecognizerShouldBegin(recognizer)
+    }
+
+    fileprivate func select(pillAt place: Int) {
+        guard pill(at: place) != nil else { return }
+        becomeFirstResponder()
+        moveSelection(to: NSRange(location: place, length: 1))
+    }
+
+    fileprivate func menu(ofPillAt place: Int) -> UIMenu? {
+        pill(at: place).flatMap { field.pillMenu($0.pill, place) }
+    }
+
+    /// The pill as it lifts off under your finger, on a ground of its own.
+    fileprivate func preview(ofPillAt place: Int) -> UITargetedPreview? {
+        guard window != nil, let pill = pill(at: place), let frame = frame(ofPillAt: place) else { return nil }
+        let picture = UIImageView(image: style.image(of: pill.pill, width: frame.width))
+        let look = UIPreviewParameters()
+        look.backgroundColor = style.color("bg2")
+        look.visiblePath = UIBezierPath(roundedRect: picture.bounds, cornerRadius: style.pillCorner)
+        return UITargetedPreview(view: picture, parameters: look, target: UIPreviewTarget(
+            container: self, center: CGPoint(x: frame.midX, y: frame.midY)))
+    }
+
+    // MARK: A real keyboard
+
+    /// The keys on the screen never come here, so there Return makes a new line. With a real keyboard Shift and Return
+    /// does, as this names only Return alone.
+    override var keyCommands: [UIKeyCommand]? {
+        // These keys choose among the words an Asian keyboard offers.
+        guard markedTextRange == nil else { return super.keyCommands }
+        let list = [UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow, "\t", UIKeyCommand.inputEscape]
+        return (super.keyCommands ?? []) + (["\r"] + (field.isListOpen ? list : [])).map { key in
+            let command = UIKeyCommand(input: key, modifierFlags: [], action: #selector(pressed(_:)))
+            command.wantsPriorityOverSystemBehavior = true
+            return command
+        }
+    }
+
+    @objc private func pressed(_ command: UIKeyCommand) {
+        let key: ComposerKey = switch command.input {
+        case UIKeyCommand.inputUpArrow: .up
+        case UIKeyCommand.inputDownArrow: .down
+        case UIKeyCommand.inputEscape: .close
+        case "\t": .choose
+        default: field.isListOpen ? .choose : .send
+        }
+        if !field.key(key), command.input == "\r" { insertText("\n") }
+    }
+
+    // MARK: Copying and pasting
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        // UIKit offers Paste only for words.
+        if action == #selector(paste(_:)) { return UIPasteboard.general.numberOfItems > 0 }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    override func copy(_ sender: Any?) {
+        let copied = held.copied(selectedRange, workspace: field.workspace)
+        var item: [String: Any] = [UTType.utf8PlainText.identifier: copied.plain]
+        item[ComposerText.clipType] = copied.clip
+        UIPasteboard.general.setItems([item])
+    }
+
+    override func cut(_ sender: Any?) {
+        copy(sender)
+        insert(ComposerText())
+    }
+
+    /// A picture goes before the words that come with it, as on the Mac.
+    override func paste(_ sender: Any?) {
+        let board = UIPasteboard.general
+        let clip = board.data(forPasteboardType: ComposerText.clipType)
+        let pictures = clip == nil ? board.itemProviders.filter(\.isPicture) : []
+        guard pictures.isEmpty, let words = board.string ?? board.url?.absoluteString else {
+            return field.pastes(pictures.isEmpty ? board.itemProviders : pictures)
+        }
+        switch ComposerText.pasted(words, clip: clip, workspace: field.workspace) {
+        case .words(let text): insert(text)
+        case .file(let text): field.pastesLong(text)
+        }
+    }
+
+    /// The whole chat takes what you drop. Here it would land in the words, and words dragged out of here would land in
+    /// the chat.
+    override func addInteraction(_ interaction: any UIInteraction) {
+        guard !(interaction is UIDropInteraction), !(interaction is UIDragInteraction) else { return }
+        super.addInteraction(interaction)
+    }
+}
+
+private extension NSItemProvider {
+    var isPicture: Bool {
+        [UTType.image, .audiovisualContent].contains { hasItemConformingToTypeIdentifier($0.identifier) }
+    }
+}
+
+/// Lies on the pill under your finger, and has the pill's tap and its menu. The menu's own gestures can be told from
+/// those of the text view only on another view.
+private final class ComposerPillTouch: UIView, UIContextMenuInteractionDelegate {
+    var place = 0
+
+    private var input: ComposerTextInput? { superview as? ComposerTextInput }
+
+    init() {
+        super.init(frame: .zero)
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
+        addInteraction(UIContextMenuInteraction(delegate: self))
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func tapped() { input?.select(pillAt: place) }
+
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+        guard let menu = input?.menu(ofPillAt: place) else { return nil }
+        return UIContextMenuConfiguration(identifier: place as NSNumber, previewProvider: nil) { _ in menu }
+    }
+
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configuration: UIContextMenuConfiguration,
+                                highlightPreviewForItemWithIdentifier identifier: any NSCopying) -> UITargetedPreview? {
+        (identifier as? NSNumber).flatMap { input?.preview(ofPillAt: $0.intValue) }
+    }
+
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configuration: UIContextMenuConfiguration,
+                                dismissalPreviewForItemWithIdentifier identifier: any NSCopying) -> UITargetedPreview? {
+        (identifier as? NSNumber).flatMap { input?.preview(ofPillAt: $0.intValue) }
+    }
+}
