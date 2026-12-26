@@ -37,6 +37,7 @@ export interface BotComposerProps {
   /** ArrowUp in an empty composer selects the newest queued message. */
   onArrowUpEmpty?: () => void;
   disabledReason?: string;
+  placeholder?: string;
 }
 
 export const BotComposer = forwardRef<HTMLTextAreaElement, BotComposerProps>(function BotComposer(props, ref) {
@@ -73,7 +74,7 @@ export const BotComposer = forwardRef<HTMLTextAreaElement, BotComposerProps>(fun
           value={value}
           onChange={(event) => props.onChange(event.target.value)}
           onKeyDown={onKeyDown}
-          placeholder={editing ? "Edit queued message" : `Message ${props.name}`}
+          placeholder={props.placeholder ?? (editing ? "Edit queued message" : `Message ${props.name}`)}
           aria-label={editing ? "Edit queued message" : `Message ${props.name}`}
           // The block-end toolbar makes the group a centred column: the field must span it.
           className="max-h-60 w-full self-stretch text-left text-reading"
