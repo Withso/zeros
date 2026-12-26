@@ -302,8 +302,12 @@ database("private Bot conversations", () => {
       f.cp.routes.bots!.conversations!.changeModel(f.organizationId, f.creator, original.id,
         { expectedRevision: (await profile()).revision, agent, model, effort: null, fast: false }, "confirmed-provider-change");
     await choose("claude", model);
+    expect(await parent()).toMatchObject([{ id, state: "stopping" }]);
+    expect((await send("Too early", randomUUID())).status).toBe(409);
+    await f.cp.store.transition(id, ["stopping"], "stopped", { revoke: true });
     expect((await modelChange((await profile()).revision, { agent: "claude", model: "claude-opus-5-5[1m]" })).status).toBe(200);
     await choose("cursor", "default");
+    expect((await parent())[0].bot_parent).toEqual({ id: original.id, agent: "cursor", chatId: oldChat, fast: false });
     await choose("claude", model);
     expect((await history()).messages).toEqual(before.messages);
     expect(await parent()).toMatchObject([{ id }]);
@@ -319,7 +323,78 @@ database("private Bot conversations", () => {
     const rows = (await pool.query("SELECT payload FROM cloud_v2_prompt_outbox WHERE workspace_id=$1", [fresh.id])).rows;
     expect(rows).toHaveLength(1);
     expect(JSON.parse(rows[0].payload.prompt[0].text)).toEqual({ instructions: original.instructions, message: "New question" });
+    const token = await f.cp.store.rotateWorkerToken(fresh.id), boot = randomUUID();
+    const features = f.features + ",bot-parent-v1,agent-interactions-v1";
+    const worker = (endpoint: string, body: unknown) => f.worker(endpoint, body, { token, boot, features });
+    const hello = await worker("hello", { protocol: 2, bootId: boot, runtimeSha256: "b".repeat(64) });
+    expect(hello.status).toBe(200);
+    const { config } = await hello.json();
+    expect(Object.keys(config.agents)).toEqual(["claude"]);
+    expect(config.botParent.chatId).toBe(fresh.bot_parent.chatId);
+    const { prompts } = await (await worker("prompts/pull", { waitMs: 0 })).json();
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0].payload.prompt).toEqual(rows[0].payload.prompt);
+    expect((await answer()).ok).toBe(false);
     expect((await history()).messages.slice(0, 2)).toEqual(before.messages);
+  });
+
+  it.each([true, false])("isolates projectless Bot files and resumes only on a switch back before sending (%s)", async back => {
+    const { creator, organizationId: org } = f;
+    const { id: credentialId } = await f.login(creator, "claude");
+    const model = "claude-haiku-5-5";
+    await f.vault.setOrganizationConnection(creator.id, org, "claude", { expectedRevision: 1, credentialId,
+      credentialRevision: 1, models: [model], consent: "zeros-managed" });
+    const base = `/v1/cloud-v2/organizations/${org}/bots`;
+    const { bot } = await (await f.call(base, "POST", { name: "Scout", agent: "claude", model,
+      avatar: { version: 1, type: "cog", color: "#59d2c4", shading: "plastic", glowColor: "#9fe8ff" } },
+    creator, { "Idempotency-Key": randomUUID() })).json();
+    path = base + "/" + bot.id + "/messages";
+    const machines = async () => (await pool.query("SELECT * FROM cloud_v2_workspaces WHERE bot_parent->>'id'=$1", [bot.id])).rows;
+    const bootMachine = async (id: string) => {
+      const token = await f.cp.store.rotateWorkerToken(id), boot = randomUUID();
+      const features = f.features + ",bot-parent-v1,agent-interactions-v1,bot-projects-v1";
+      const worker = (endpoint: string, body: unknown) => f.worker(endpoint, body, { token, boot, features });
+      const hello = await worker("hello", { protocol: 2, bootId: boot, runtimeSha256: "b".repeat(64) });
+      expect(hello.status).toBe(200);
+      const { config } = await hello.json();
+      const { prompts } = await (await worker("prompts/pull", { waitMs: 0 })).json();
+      expect(prompts).toHaveLength(1);
+      return { config, worker, prompt: prompts[0] };
+    };
+    expect((await send()).status).toBe(202);
+    const [old] = await machines();
+    const { prompt, worker } = await bootMachine(old.id);
+    const delivery = { deliveryId: prompt.deliveryId, userMessageId: prompt.payload.userMessageId };
+    const chatId = prompt.payload.chatId, dispatchId = randomUUID();
+    expect((await worker("prompts/ack", delivery)).status).toBe(200);
+    expect((await worker("prompts/begin", { ...delivery, dispatchId })).status).toBe(200);
+    const read = vi.spyOn(f.cp.routes.bots!, "readSource").mockResolvedValue({
+      repository: "example/project", revision: "a".repeat(40), paths: ["private.ts"], total: 1 });
+    expect((await worker("bot-source", { ...delivery, chatId, query: { kind: "files", projectId, repository: "example/project" } })).status).toBe(200);
+    const answer = { ...delivery, chatId, text: "Previous reply", file: { name: "old.md", markdown: "Private report" } };
+    expect((await worker("bot-reply", answer)).status).toBe(200);
+    expect((await worker("prompts/outcome", { userMessageId: delivery.userMessageId, dispatchId, state: "completed" })).status).toBe(200);
+    const choose = async (agent: "cursor" | "claude") => f.cp.routes.bots!.conversations!.changeModel(org, creator, bot.id,
+      { expectedRevision: (await profile()).revision, agent, model: agent === "cursor" ? "default" : model, effort: null, fast: false },
+      "confirmed-provider-change");
+    await choose("cursor");
+    await f.cp.store.transition(old.id, ["stopping"], "stopped", { revoke: true });
+    if (back) await choose("claude");
+    expect((await send("New question", randomUUID())).status).toBe(202);
+    const all = await machines(), next = all.find(row => row.archived_at === null);
+    expect(all).toHaveLength(back ? 1 : 2);
+    expect(next.id === old.id).toBe(back);
+    const fresh = await bootMachine(next.id);
+    expect(Object.keys(fresh.config.agents)).toEqual([back ? "claude" : "cursor"]);
+    expect(fresh.config.workspace.repositories).toEqual([]);
+    expect(fresh.prompt.payload.chatId === chatId).toBe(back);
+    expect(JSON.parse(fresh.prompt.payload.prompt[0].text)).toEqual({ instructions: null, message: "New question" });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect((await worker("bot-reply", { ...answer, text: "Late" })).ok).toBe(false);
+    expect((await history()).messages[1].text).toBe("Previous reply");
+    vi.spyOn(f.cp.routes.bots!, "authorize").mockRejectedValue(new HttpError(403, "access_denied", "Access denied"));
+    expect((await f.call(path)).status).toBe(403);
+    expect((await f.call(path + "/" + delivery.userMessageId + "/file")).status).toBe(403);
   });
 
   it("allows another choice before the next send even while the old machine names the previous provider", async () => {

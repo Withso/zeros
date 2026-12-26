@@ -8,7 +8,7 @@ export type BotState = {
   revision: number; lifecycle: BotLifecycle; restore_paused: boolean; advance_after: string | null;
   parent_workspace_id: string | null; parent_chat_id: string | null;
 };
-export type Parent = Binding & { state: string; boot: string | null; archived: boolean; recovery: "replace" | "restart" | null };
+export type Parent = Binding & { switching: boolean; state: string; boot: string | null; archived: boolean; recovery: "replace" | "restart" | null };
 export type Latest = { id: string; ordinal: number; state: string | null; answered: boolean; cancelled: boolean; epoch: string; boot: string | null };
 export const busy = (turn: Latest | undefined) => !!turn && !turn.cancelled &&
   (!turn.state || !["completed", "failed", "cancelled", "interrupted"].includes(turn.state));
@@ -37,16 +37,17 @@ function recovery(lifecycle: BotLifecycle, row: Machine | undefined): Parent["re
 export async function parentMachine(tx: Tx, bot: CloudBot, state: BotState, mode: "read" | "lock"): Promise<Parent | undefined> {
   const target = await binding(tx, bot.id, state);
   if (!target) return;
-  const row = (await tx.query<Machine & { boot: string | null; archived: boolean; matches: boolean }>(
+  const row = (await tx.query<Machine & { boot: string | null; archived: boolean; switching: boolean; matches: boolean }>(
     `SELECT state,worker_boot_id AS boot,archived_at IS NOT NULL AS archived,error_code,running_at,stopped_at,boat_sandbox_id,checkpoint_object,
+      bot_parent ? 'nextAgent' AS switching,
       (org_id=$2 AND creator_user_id=$3 AND private_owner_user_id=$3 AND execution_mode<>'active'
-        AND bot_parent->>'id'=$4 AND bot_parent->>'chatId'=$5 AND bot_parent->>'agent'=$6
+        AND bot_parent->>'id'=$4 AND bot_parent->>'chatId'=$5 AND coalesce(bot_parent->>'nextAgent',bot_parent->>'agent')=$6
         AND project_id IS NOT DISTINCT FROM $7::uuid
         AND coalesce(bot_parent @> '{"projectless":true}', false)=($7::uuid IS NULL)) AS matches FROM cloud_v2_workspaces WHERE id=$1 ${mode === "lock" ? "FOR UPDATE" : ""}`,
   [target.workspace, bot.organizationId, bot.ownerUserId, bot.id, target.chat, bot.agent, bot.projectId])).rows[0];
   if (row && !row.matches) throw new HttpError(409, "bot_binding_changed", "The Bot's machine binding is no longer valid.");
-  return { ...target, state: row?.state ?? "deleted", boot: row?.boot ?? null,
-    archived: row?.archived ?? false, recovery: recovery(state.lifecycle, row) };
+  return { ...target, switching: row?.switching ?? false, state: row?.state ?? "deleted", boot: row?.boot ?? null,
+    archived: row?.archived ?? false, recovery: row?.switching ? null : recovery(state.lifecycle, row) };
 }
 
 // Lock order matches reply publication: Bot, workspace, then prompt/chat.

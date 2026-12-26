@@ -76,12 +76,13 @@ export class CloudBotConversations {
     });
   }
 
-  async changeModel(org: string, user: AuthedUser, id: string, change: BotModelChange) {
+  async changeModel(org: string, user: AuthedUser, id: string, change: BotModelChange,
+    confirmation?: "confirmed-provider-change") {
     const selection = await this.select(org, user.id, id);
     const { bot } = selection;
     if (bot.revision !== change.expectedRevision) throw revisionConflict();
     if (bot.lifecycle !== "active") throw inactive();
-    if (bot.agent !== change.agent)
+    if (bot.agent !== change.agent && confirmation !== "confirmed-provider-change")
       throw new HttpError(422, "bot_model_unavailable", "Choose a model for the current agent.");
     requireBotModel(await this.profiles.options(org, user.id), change);
     return withSystemTx(this.pool, async tx => {
@@ -97,12 +98,14 @@ export class CloudBotConversations {
       if (moving || open || (await pending(tx, id)).length)
         throw new HttpError(409, "bot_busy", "Wait for the Bot to finish and clear its queue.");
       const updated = await saveBotModel(tx, bot, change);
-      // Fast is pinned in the worker's boot configuration. The next explicit
-      // send wakes this same machine with the new binding and native session.
-      if (parent && parent.state !== "deleted" && bot.fast !== change.fast) {
+      // Keep the old chat bound until the next send. Switching back before
+      // then cancels the handoff and resumes that provider’s native session.
+      if (parent && parent.state !== "deleted" && (bot.fast !== change.fast || bot.agent !== change.agent)) {
         if (parent.state === "running") await this.store.manage(parent.workspace, "stop", tx => checkUser(tx, user), undefined, tx);
-        await tx.query(`UPDATE cloud_v2_workspaces SET bot_parent=jsonb_set(bot_parent,'{fast}',to_jsonb($2::boolean))
-          WHERE id=$1`, [parent.workspace, change.fast]);
+        await tx.query(`UPDATE cloud_v2_workspaces SET bot_parent=CASE WHEN bot_parent->>'agent'=$2
+          THEN jsonb_set(bot_parent-'nextAgent','{fast}',to_jsonb($3::boolean))
+          ELSE jsonb_set(bot_parent,'{nextAgent}',to_jsonb($2::text)) END WHERE id=$1`,
+        [parent.workspace, change.agent, change.fast]);
       }
       return updated;
     });
@@ -175,7 +178,12 @@ export class CloudBotConversations {
     const previous = await withSystemTx(this.pool, async tx => {
       const state = await this.authorize(tx, selection, false);
       await checkUser(tx, user);
-      return { replay: await replay(tx, id, request, text), bound: await binding(tx, id, state) };
+      const receipt = await replay(tx, id, request, text);
+      if (receipt) return { replay: receipt };
+      const parent = await parentMachine(tx, bot, state, "read");
+      if (parent?.switching && !["stopped", "failed"].includes(parent.state))
+        throw new HttpError(409, "bot_busy", "Wait for the previous machine to stop.");
+      return { bound: parent && !parent.switching };
     });
     if (previous.replay) return previous.replay;
     if (bot.lifecycle !== "active") throw inactive();
@@ -187,6 +195,14 @@ export class CloudBotConversations {
       if (prior) return prior;
       if (state.lifecycle !== "active") throw inactive();
       const { parent, turn } = await parentState(tx, bot, state);
+      if (parent?.switching) {
+        if (!initial || state.revision !== bot.revision || !["stopped", "failed"].includes(parent.state) ||
+            (await pending(tx, id)).length) throw revisionConflict();
+        // The archive and new binding commit with the first message or roll back together.
+        await this.store.manage(parent.workspace, "archive", tx => checkUser(tx, user), undefined, tx);
+        const fresh = await this.provision(tx, bot, initial);
+        return this.dispatch(tx, bot, user, fresh, { id: randomUUID(), request_id: request, text });
+      }
       if (parent && (parent.archived || ["deleted", "deleting", "failed"].includes(parent.state))) throw missingParent();
       const queue = await pending(tx, id);
       if (queue.length || busy(turn)) {
