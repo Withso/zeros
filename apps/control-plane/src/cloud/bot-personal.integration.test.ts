@@ -82,6 +82,24 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Personal Cloud Bots", () => {
     expect(await profile(path)).toMatchObject({ model: "grok-4.7", revision: 2 });
     expect(await machine()).toBeUndefined();
   });
+  it("checks Personal Pro before a confirmed provider change and still reads the selection after expiry", async () => {
+    const path = await make(), bot = await profile(path);
+    const { id: credentialId } = await f.login(f.creator, "claude");
+    const model = "claude-haiku-5-5";
+    await f.vault.setOrganizationConnection(f.creator.id, f.organizationId, "claude", { expectedRevision: 1, credentialId,
+      credentialRevision: 1, models: [model], consent: "zeros-managed" });
+    const choose = () => f.cp.routes.bots!.conversations!.changeModel(f.organizationId, f.creator, bot.id,
+      { expectedRevision: bot.revision, agent: "claude", model, effort: null, fast: false }, "confirmed-provider-change");
+    await expire();
+    await expect(choose()).rejects.toMatchObject({ status: 403, code: "pro_required" });
+    expect(await profile(path)).toMatchObject({ agent: "cursor", revision: bot.revision });
+    await renew();
+    await choose();
+    await expire();
+    expect(await profile(path)).toMatchObject({ agent: "claude", model, revision: bot.revision + 1 });
+    expect(await history(path)).toMatchObject({ proRequired: true, messages: [] });
+    expect(await machine()).toBeUndefined();
+  });
   it("sends the first message to a private machine", async () => {
     const path = await make();
     expect((await send(path)).status).toBe(202);

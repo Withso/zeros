@@ -328,6 +328,36 @@ database("private Bot conversations", () => {
     return { id, choose, before };
   }
 
+  it("keeps a failed wake with its original provider and unblocks the new chat", async () => {
+    const { id, receipt, waiting, revision } = await failedWake();
+    for (const item of waiting) expect((await queue(item, "remove")).status).toBe(200);
+    const { id: credentialId } = await f.login(f.creator, "claude");
+    const model = "claude-haiku-5-5";
+    await f.vault.setOrganizationConnection(f.creator.id, f.organizationId, "claude", { expectedRevision: 1, credentialId,
+      credentialRevision: 1, models: [model], consent: "zeros-managed" });
+    const bot = await profile();
+    const choose = async (agent: "claude" | "cursor") =>
+      f.cp.routes.bots!.conversations!.changeModel(f.organizationId, f.creator, bot.id, {
+        expectedRevision: (await profile()).revision, agent, model: agent === "claude" ? model : "default", effort: null, fast: false,
+      }, "confirmed-provider-change");
+    await choose("claude");
+    expect((await retryWake(receipt.id, revision)).status).toBe(409);
+    expect((await retryWake(receipt.id, (await profile()).revision)).status).toBe(409);
+    expect(await parent()).toMatchObject([{ id, state: "failed" }]);
+    expect(await history()).toMatchObject({ recovery: null, failureReason: null });
+    expect((await history()).messages.at(-1)).toMatchObject({ id: receipt.id, text: "Wake up", failureReason: "wake_failed" });
+    await choose("cursor");
+    expect(await history()).toMatchObject({ recovery: "restart", failureReason: "wake_failed" });
+    await choose("claude");
+    expect((await send("New question", randomUUID())).status).toBe(202);
+    const fresh = (await parent()).find(row => row.id !== id);
+    const { worker } = await bootParent(fresh.id);
+    const { prompts } = await (await worker("prompts/pull", { waitMs: 0 })).json();
+    expect(prompts).toMatchObject([{ payload: { agentId: "claude", model } }]);
+    expect(JSON.parse(prompts[0].payload.prompt[0].text)).toEqual({ instructions: bot.instructions, message: "New question" });
+    expect((await parent()).find(row => row.id === id).state).toBe("deleting");
+  });
+
   it("signals the switch only until the previous machine has stopped", async () => {
     const { id, choose } = await switchingBot();
     const events = async () => (await f.call(root() + "/events")).json();

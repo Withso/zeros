@@ -114,7 +114,7 @@ export const botActivitySql = `coalesce((
   EXISTS (SELECT 1 FROM cloud_v2_bot_turns t LEFT JOIN cloud_v2_prompt_outbox p
     ON p.workspace_id=t.workspace_id AND p.user_message_id=t.id::text
     WHERE t.bot_id=b.id AND (t.reply IS NOT NULL OR p.begun_at IS NOT NULL)) AS "hasRun",
-  (SELECT CASE WHEN ${botWakeFailedSql} AND w.state='failed' THEN 'wake_failed' END
+  (SELECT CASE WHEN ${botWakeFailedSql} AND w.state='failed' AND NOT (w.bot_parent ? 'nextAgent') THEN 'wake_failed' END
     FROM cloud_v2_bot_turns t JOIN cloud_v2_workspaces w ON w.id=t.workspace_id AND w.bot_parent->>'id'=b.id::text
     LEFT JOIN cloud_v2_prompt_outbox p ON p.workspace_id=w.id AND p.user_message_id=t.id::text
     WHERE t.bot_id=b.id AND w.id=coalesce(b.parent_workspace_id,t.workspace_id)
