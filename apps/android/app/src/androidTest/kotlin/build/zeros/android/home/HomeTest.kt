@@ -1,6 +1,10 @@
 package build.zeros.android.home
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.Text
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toPixelMap
@@ -109,6 +113,24 @@ class HomeTest {
             gone("Not on Android yet")
         }
         assertEquals(listOf("open ios-app-coordinator"), home.done)
+    }
+
+    @Test
+    fun aWorkspaceOpensOverHomeAndBackLeadsThere() {
+        home.workspace = { id, onBack -> Text("open $id", Modifier.fillMaxSize().clickable(onClick = onBack)) }
+        val opened = "open ios-app-coordinator"
+        tap(COORDINATOR)
+        seen(opened)
+        gone("Not on Android yet")
+        screens.emulateSavedInstanceStateRestore()
+        seen(opened)
+        compose.swipeBack(.6f)
+        compose.endSwipe()
+        gone(opened)
+        press("Search")
+        tap(COORDINATOR)
+        tap(opened)
+        compose.onNodeWithContentDescription("Search").assertIsSelected()
     }
 
     @Test

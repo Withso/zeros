@@ -186,6 +186,16 @@ public class OrganizationHome internal constructor(
                 .distinctUntilChanged()
                 .collect(chats::keepOnly)
         }
+        scope.launch {
+            lists.state
+                .map { lists ->
+                    lists.active.workspaces
+                        .orEmpty()
+                        .filter { it.isRunning }
+                }.map { running -> running.mapTo(mutableSetOf()) { it.id.lowercase() } }
+                .distinctUntilChanged()
+                .collect(links::heard)
+        }
     }
 
     /** Where the person deals with one session. Always the same one for that. */
