@@ -95,7 +95,7 @@ public class OpenedChat internal constructor(
         }
 
     internal val held = HeldMessage()
-    private val drawn = DrawnPictures()
+    private val drawn = DrawnPictures(scope)
 
     /** Other sources may have what these didn't. */
     internal val pictures by derivedStateOf { KeptPictures(this.sources, drawn) { page?.thumbnail(it) } }

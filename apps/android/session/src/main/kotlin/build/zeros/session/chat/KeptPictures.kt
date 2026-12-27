@@ -4,15 +4,46 @@ import android.util.Base64
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 
 /** What was drawn last, so that a picture is there at once when the person comes back to it. */
-internal class DrawnPictures : LruCache<DrawnPictures.Key, ImageBitmap>(MOST_KEPT) {
+internal class DrawnPictures(
+    private val scope: CoroutineScope,
+) : LruCache<DrawnPictures.Key, ImageBitmap>(MOST_KEPT) {
     override fun sizeOf(
         key: Key,
         value: ImageBitmap,
     ): Int = value.asAndroidBitmap().allocationByteCount
+
+    private class Download(
+        val bytes: Deferred<ByteArray?>,
+    ) {
+        var readers = 0
+    }
+
+    private val downloads = mutableMapOf<String, Download>()
+
+    /** Rows on screen share a download until the last one leaves. Local paths can change between rows. */
+    suspend fun bytes(
+        sources: ChatSources,
+        address: String,
+    ): ByteArray? {
+        if (!address.startsWith("https://")) return sources.bytesOf(address)
+        val download = downloads.getOrPut(address) { Download(scope.async { sources.bytes(address) }) }
+        download.readers++
+        try {
+            return download.bytes.await()
+        } finally {
+            if (--download.readers == 0) {
+                downloads.remove(address)
+                download.bytes.cancel()
+            }
+        }
+    }
 
     data class Key(
         val owner: Any,
@@ -43,7 +74,7 @@ internal class KeptPictures(
     ): ImageBitmap? {
         val key = DrawnPictures.Key(owner, address, side)
         drawn[key]?.let { return it }
-        val whole = sources.bytesOf(address)?.let { decodePicture(it, side) }
+        val whole = drawn.bytes(sources, address)?.let { decodePicture(it, side) }
         if (whole != null) drawn.put(key, whole)
         return whole ?: instead(address)?.let { sources.bytesOf(it) }?.let { decodePicture(it, side) }
     }

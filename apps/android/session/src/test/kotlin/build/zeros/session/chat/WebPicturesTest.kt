@@ -108,11 +108,15 @@ class WebPicturesTest {
     }
 
     @Test
-    fun `goes where the server sends it, but never without encryption`() {
+    fun `does not follow a redirect even to another encrypted address`() {
         server.answer(302, location = server.url("/b.png"))
-        server.answer()
-        assertContentEquals("picture".encodeToByteArray(), load(server.url("/a.png")))
+        server.answer(404)
+        assertNull(load(server.url("/a.png")))
+        assertEquals(1, server.requestCount)
+    }
 
+    @Test
+    fun `never requests an unencrypted address`() {
         open.answer()
         server.answer(302, location = open.url("/b.png"))
         assertNull(load(server.url("/a.png")))

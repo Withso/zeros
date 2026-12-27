@@ -27,7 +27,7 @@ internal class WebPictures(
             }.cookieJar(CookieJar.NO_COOKIES)
             .authenticator(Authenticator.NONE)
             .cache(null)
-            .followRedirects(true)
+            .followRedirects(false)
             // Not even when a server sends it there.
             .followSslRedirects(false)
             .callTimeout(TIMEOUT_SECONDS, TimeUnit.SECONDS)
