@@ -1,6 +1,7 @@
 package build.zeros.session.workspace
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
@@ -90,8 +91,21 @@ public class WorkspaceDesk internal constructor(
         private set
 
     internal fun toggleInBetween() {
-        showsInBetween = !showsInBetween
-        preferences.edit { putBoolean(IN_BETWEEN, showsInBetween) }
+        preferences.edit { putBoolean(IN_BETWEEN, !preferences.getBoolean(IN_BETWEEN, true)) }
+    }
+
+    /** Another open workspace can change this phone-wide setting. */
+    internal fun observeDisplay(): () -> Unit {
+        fun refresh() {
+            showsInBetween = preferences.getBoolean(IN_BETWEEN, true)
+        }
+        val listener =
+            SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+                if (key == null || key == IN_BETWEEN) refresh()
+            }
+        preferences.registerOnSharedPreferenceChangeListener(listener)
+        refresh()
+        return { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
     }
 
     internal val rooms: WorkspaceRooms = home.rooms.open(workspaceId)
@@ -506,6 +520,7 @@ public fun rememberWorkspaceDesk(
                 textSize = textSize,
             )
         }
+    DisposableEffect(desk) { onDispose(desk.observeDisplay()) }
     if (around != null) {
         WhileStarted(around) { around.setup.stayCurrent() }
         WhileStarted(around, desk) {

@@ -91,6 +91,24 @@ class ScreenFlowTest : AboveFlow() {
         waitFor(hasText("Chats and messages…"))
         save("session-138")
         assertTrue(bounds(chat.title).top < bounds(old.title).top)
+        // The last message is a few seconds after the start, right at the two-hour boundary.
+        val age = hasText("1 hour ago") or hasText("2 hours ago")
+        compose.onNode(hasText(old.title) and age).assertIsDisplayed()
+    }
+
+    @Test
+    fun anotherWorkspaceCanChangeTheDisplayWhileThisOneIsOpen() {
+        open()
+        app.openSecondWindow()
+        waitFor(hasText(app.cloud.asleep.name))
+        open(app.cloud.asleep)
+        press("More")
+        val option = "In-between messages"
+        text(option).assertIsOn().performClick()
+        app.secondWindow = null
+        waitFor(hasText("zeros · Working rows"))
+        press("More")
+        text(option).assertIsOff().performClick()
     }
 
     @Test
