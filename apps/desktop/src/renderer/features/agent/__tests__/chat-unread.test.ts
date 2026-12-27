@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import {
   CHAT_UNREAD_LIMIT,
+  chatFinishedUnread,
   chatUnread,
   closedChats,
   finishedChats,
@@ -263,5 +264,15 @@ describe("markChatUnread", () => {
     setChatsInView(["a", "b", "c"]);
     expect(chatUnread("a")).toBe(false);
     expect(chatUnread("b")).toBe(true);
+  });
+
+  it("is no finished turn until one ends there", () => {
+    markChatUnread("a");
+    noteChatsFinished(["b"]);
+    expect(["a", "b"].map(chatFinishedUnread)).toEqual([false, true]);
+    noteChatsFinished(["a"]);
+    expect(chatFinishedUnread("a")).toBe(true);
+    setChatsInView(["a"]);
+    expect(chatFinishedUnread("a")).toBe(false);
   });
 });

@@ -173,6 +173,22 @@ class QueueTest {
         }
 
     @Test
+    fun `leaving one message doesn't release another that is changed now`() =
+        waiting("one", "two") { phone ->
+            val (one, two) = phone.id("one") to phone.id("two")
+            phone.tap { edit(one) }
+            phone.tap { edit(two) }
+            phone.tap { leaveEdit(one) }
+            assertEquals(listOf("one: Agent", "two: Editing"), phone.card)
+            phone.end("first")
+            phone.end("one")
+            phone.wait(1.minutes)
+            assertEquals(listOf("first", "one"), phone.server.texts)
+            phone.tap { leaveEdit(two) }
+            assertEquals(listOf("first", "one", "two"), phone.server.texts)
+        }
+
+    @Test
     fun `what comes before a message that is changed goes`() =
         waiting("one", "two", "three") { phone ->
             phone.tap { edit(phone.id("two")) }

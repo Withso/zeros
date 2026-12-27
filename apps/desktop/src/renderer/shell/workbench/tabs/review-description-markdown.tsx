@@ -1,4 +1,5 @@
 import React, { useMemo } from "react";
+import { LocalLinkHtml } from "@/renderer/features/agent/local-links/text";
 import { renderMarkdown } from "@/renderer/features/agent/markdown";
 
 export function ReviewDescriptionMarkdown({
@@ -14,12 +15,12 @@ export function ReviewDescriptionMarkdown({
   );
   return (
     <div
-      className="zeros-md-prose text-sm"
       onErrorCapture={({ target }) => {
         if (target instanceof HTMLVideoElement && target.nextElementSibling instanceof HTMLAnchorElement)
           target.nextElementSibling.hidden = false;
       }}
-      dangerouslySetInnerHTML={{ __html: html }}
-    />
+    >
+      <LocalLinkHtml className="zeros-md-prose text-sm" html={html} />
+    </div>
   );
 }

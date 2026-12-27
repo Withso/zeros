@@ -25,6 +25,8 @@ public fun AccountScreen(
     person: AccountUser,
     isSigningOut: Boolean,
     onSignOut: () -> Unit,
+    /** An open workspace of an organization, by its ID, with the way back. Null as long as the app can't open one. */
+    workspace: (@Composable (OrganizationHome, id: String, Connection, onBack: () -> Unit) -> Unit)? = null,
 ) {
     val place by home.place.collectAsState()
     val organizations by home.organizations.collectAsState()
@@ -35,7 +37,18 @@ public fun AccountScreen(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(home, lifecycle) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { home.stayLive() } }
 
-    HomeScreens(shown(place), person, organizations, connection, isSigningOut, actions)
+    HomeScreens(
+        place = shown(place),
+        person = person,
+        organizations = organizations,
+        connection = connection,
+        isSigningOut = isSigningOut,
+        actions = actions,
+        workspace =
+            workspace?.let { open ->
+                { id, onBack -> (place as? AccountPlace.Inside)?.let { open(it.home, id, connection, onBack) } }
+            },
+    )
 }
 
 /** The one screen of an account that waits for its deletion. */

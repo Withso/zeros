@@ -1,6 +1,6 @@
 import React, { useRef, type MouseEvent, type ReactNode } from "react";
 import { isLocalMainWorkspace } from "../../state/local-main-workspace";
-import { BellOff, BellRing, Check, CircleStop, GitBranchPlus, Link, Pencil, Pin, PinOff, RotateCw, Settings, ShieldCheck, SquarePlus, UserRoundCog, Users } from "lucide-react";
+import { BellOff, BellRing, Check, CircleDot, CircleStop, GitBranchPlus, Link, Pencil, Pin, PinOff, RotateCw, Settings, ShieldCheck, SquarePlus, UserRoundCog, Users } from "lucide-react";
 import { ArchiveIcon } from "./archive-icon";
 import { openReassignDialog } from "../../platform/reassign-dialog-signal";
 import { useCloudFolderSharedDocument, useWorkspacePinned } from "../../state/cloud-workspace-creators";
@@ -10,6 +10,7 @@ import { parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-ke
 import { NOT_CONNECTED, useRemoteChange } from "../../state/use-remote-change";
 import { setWorkspaceStatus, useMaySetWorkspaceStatus } from "../../state/workspace-status-change";
 import { copyLocalLink, useCanCopyLocalLink } from "../../state/local-link-actions";
+import { useMarkWorkspaceUnread } from "../../state/mark-workspace-unread";
 import {
   copyCloudWorkspaceLink,
   useCanCopyCloudWorkspaceLink,
@@ -227,6 +228,7 @@ export function WorkspaceContextMenu({
             ))}
           </ContextMenuSubContent>
         </ContextMenuSub>}
+        {!archiving && <MarkUnreadItem workspace={workspace} />}
 
         {!folderWorkspace && !reader && onContinue && (
           <ContextMenuItem onSelect={onContinue} disabled={continueDisabled || archiving}>
@@ -329,5 +331,15 @@ export function WorkspaceContextMenu({
         )}
       </ContextMenuContent>
     </ContextMenu>
+  );
+}
+
+function MarkUnreadItem({ workspace }: { workspace: Workspace }) {
+  const markUnread = useMarkWorkspaceUnread(workspace);
+  return markUnread && (
+    <ContextMenuItem onSelect={markUnread}>
+      <CircleDot />
+      <span>Mark as unread</span>
+    </ContextMenuItem>
   );
 }

@@ -264,13 +264,13 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
       },
       {
         id: "previous-message",
-        label: "Previous user message (outside composer)",
+        label: "Previous user message (when the message box is empty)",
         keys: ["⌘↑"],
         keywords: ["jump", "scroll", "up"],
       },
       {
         id: "next-message",
-        label: "Next user message (outside composer)",
+        label: "Next user message (when the message box is empty)",
         keys: ["⌘↓"],
         keywords: ["jump", "scroll", "down"],
       },
@@ -317,6 +317,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keywords: ["permission", "plan", "mode", "approval", "bypass"],
       },
       {
+        id: "recall-prompts",
+        label: "Bring back earlier prompts (in empty composer)",
+        keys: ["↑", "↓"],
+        keywords: ["history", "last", "previous", "message", "resend", "again"],
+      },
+      {
         id: "composer-line-boundary",
         label: "Move caret to start or end of line",
         keys: ["⌘←", "⌘→"],
@@ -330,15 +336,21 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
       },
       {
         id: "scroll-agent-panel-top",
-        label: "Scroll agent panel to top",
+        label: "Scroll agent panel to top (when the message box is empty)",
         keys: ["⇧⌘↑"],
         keywords: ["chat", "conversation", "start", "up"],
       },
       {
         id: "scroll-agent-panel-bottom",
-        label: "Scroll agent panel to bottom",
+        label: "Scroll agent panel to bottom (when the message box is empty)",
         keys: ["⇧⌘↓"],
         keywords: ["chat", "conversation", "end", "latest", "down"],
+      },
+      {
+        id: "scroll-agent-panel-page",
+        label: "Scroll agent panel by a page",
+        keys: ["Page Up", "Page Down"],
+        keywords: ["chat", "conversation", "read", "fn"],
       },
       {
         id: "toggle-all-steps",
@@ -447,6 +459,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         label: "Next workspace",
         keys: ["⌥⌘↓"],
         keywords: ["switch", "down", "sidebar", "sort", "composer"],
+      },
+      {
+        id: "archive-workspace",
+        label: "Archive workspace",
+        keys: ["⇧⌘A"],
+        keywords: ["close", "finish", "done", "remove", "clear"],
       },
       {
         id: "run",

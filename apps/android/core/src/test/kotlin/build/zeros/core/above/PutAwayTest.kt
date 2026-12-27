@@ -44,14 +44,15 @@ class PutAwayTest {
 
     @Test
     fun `a trouble of the workspace counts everywhere, and one of a tool in its turn`() {
+        val lost = Trouble.WorkLost(ServerValue.Known(LostWork.Restored.Nothing), null, "lost:1", emptyList())
         val away =
             PutAway()
-                .with(Trouble.SetupFailed("setup:1", emptyList()), "a", "u1")
+                .with(lost, "a", "u1")
                 .with(tool("tool:s"), "a", "u1")
                 .with(tool("tool:s"), "b", null)
-        assertEquals(setOf("setup:1", "tool:s"), away.keys("a", "u1"))
-        assertEquals(setOf("setup:1"), away.keys("a", "u2"))
-        assertEquals(setOf("setup:1"), away.keys("b", null))
+        assertEquals(setOf("lost:1", "tool:s"), away.keys("a", "u1"))
+        assertEquals(setOf("lost:1"), away.keys("a", "u2"))
+        assertEquals(setOf("lost:1"), away.keys("b", null))
     }
 
     @Test

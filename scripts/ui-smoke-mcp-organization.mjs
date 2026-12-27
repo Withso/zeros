@@ -27,6 +27,8 @@ export async function runOrganizationMcpSmoke({ page: parent, check }) {
   let holdRead = false;
   let completeAuth = false;
   let failWrite = false;
+  let failRemove = false;
+  const removals = [];
   const authInputs = [];
   let lastWrite;
   const errors = [];
@@ -102,6 +104,12 @@ export async function runOrganizationMcpSmoke({ page: parent, check }) {
         secrets: { env: Object.keys(input.secrets?.env ?? {}), headers: Object.keys(input.secrets?.headers ?? {}), oauthClientSecret: false } };
       rows.set(org, [...rows.get(org).filter(row => row.id !== saved.id), saved]);
       return json({ extension: saved });
+    }
+    if (request.method() === "DELETE") {
+      removals.push({ id: url.pathname.split("/").at(-1), ...request.postDataJSON() });
+      if (failRemove) return route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: { code: "mcp_fixture_conflict", message: "The server changed. Review it and try again." } }) });
+      rows.set(org, rows.get(org).filter(row => row.id !== removals.at(-1).id));
+      return json({ ok: true, restorableUntil: new Date(Date.now() + 86_400_000).toISOString() });
     }
     return route.fulfill({ status: 404, contentType: "application/json", body: '{"error":{"code":"fixture","message":"Unexpected fixture request"}}' });
   });
@@ -235,9 +243,44 @@ export async function runOrganizationMcpSmoke({ page: parent, check }) {
     await selectOwner(orgA, userA);
     await expectConnectedRow();
     await expect(page.getByRole("button").filter({ hasText: "shared-sign-in" })).toHaveCount(0);
+    check("Account and organisation A → B → A switches fence delayed responses and saved connection status", true);
+
+    const sharedId = "88888888-8888-4888-8888-888888888888";
+    rows.get(orgA).push({ id: sharedId, kind: "mcp", owner: "organization", repository: null, revision: 4,
+      config: { name: "team-tools", transport: "http", url: "https://tools.example.test/mcp" },
+      secrets: { env: [], headers: [], oauthClientSecret: false }, canEdit: true, updatedAt: new Date(0).toISOString() });
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    const more = button("More actions for team-tools");
+    const question = page.getByRole("dialog", { name: "Remove team-tools?", exact: true });
+    const toast = text => page.locator("[data-sonner-toast]").filter({ hasText: text });
+    const ask = async () => {
+      await more.focus();
+      await page.keyboard.press("Enter");
+      await page.getByRole("menuitem", { name: "Remove", exact: true }).focus();
+      await page.keyboard.press("Enter");
+      await expect(question).toContainText("Removes it for everyone in Team A, with its keys, tool choices and sign-ins.");
+    };
+    await ask();
+    await page.keyboard.press("Escape");
+    await expect(question).toHaveCount(0);
+    await expect(more).toBeFocused();
+    expect(removals).toEqual([]);
+    failRemove = true;
+    await ask();
+    await page.keyboard.press("Control+Enter");
+    await expect(toast("The server changed. Review it and try again.").last()).toBeVisible();
+    await expect(question).toHaveCount(0);
+    await expect(more).toBeFocused();
+    failRemove = false;
+    await ask();
+    await question.getByRole("button", { name: "Remove", exact: true }).click();
+    await expect(toast("team-tools removed for everyone in Team A")).toBeVisible();
+    await expect(more).toHaveCount(0);
+    await expectConnectedRow();
+    expect(removals).toEqual([{ id: sharedId, expectedRevision: 4 }, { id: sharedId, expectedRevision: 4 }]);
     expect(probes).toBeGreaterThan(0);
     expect(errors).toEqual([]);
-    check("Account and organisation A → B → A switches fence delayed responses and saved connection status", true);
+    check("Removing a shared server asks first, Escape keeps it and returns focus, and the outcome is said", true);
   } finally {
     releaseProbe?.(); heldRead?.();
     await context.close();

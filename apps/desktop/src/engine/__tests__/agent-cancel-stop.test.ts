@@ -33,6 +33,7 @@ import { normalizeProviderError, providerErrorFailure } from "../agents/adapters
 import { codexDisconnectedFailure } from "../agents/adapters/codex/app-server-adapter";
 import { bundledRuntimeVersion } from "../agents/registry";
 import { CLAUDE_ORGANIZATION_STARTUP_MESSAGES } from "@zeros/protocol/claude-startup-notice";
+import { PROVIDER_OUTAGE_CODE } from "@zeros/protocol/provider-notice-policy";
 import { closeZerosDb, openZerosDb, setZerosDbPathForTesting } from "../db";
 import { windowChatMessages } from "../db/messages";
 import { engineRuntimeDir, zerosDbPath } from "../db/paths";
@@ -533,6 +534,23 @@ describe("prompt start time continuity", () => {
       expect(failedIndex).toBeGreaterThan(noticeIndex);
     },
   );
+
+  it("keeps a company's outage on the saved notice, and nothing for the person's own network", async () => {
+    for (const [message, code] of [["API Error: 529 Overloaded", PROVIDER_OUTAGE_CODE], ["fetch failed", undefined]] as const) {
+      const { state } = testEngine(29_946);
+      const { client } = testClient();
+      state.router.register(client);
+      state.sessionAgent.set("session-1", "claude");
+      const persisted = vi.spyOn(state, "persistSessionUpdate");
+      vi.spyOn(state.agents, "prompt").mockRejectedValue(
+        providerErrorFailure("claude", normalizeProviderError("claude", new Error(message)), "prompt"));
+      await state.handleMessage(promptMessage({ agentId: "claude" }), client);
+      const notice = persisted.mock.calls.map(([, event]) => (event as { update: { sessionUpdate: string; code?: string } }).update)
+        .find(update => update.sessionUpdate === "error_notice");
+      expect(notice).toMatchObject({ turnFailure: { turnId: "user-1", kind: "transport-closed" } });
+      expect(notice?.code).toBe(code);
+    }
+  });
 
   it.each([
     ["claude startup reason", "claude", () => providerErrorFailure("claude", normalizeProviderError("claude", {

@@ -74,6 +74,7 @@ describe("SHORTCUT_CATEGORIES", () => {
       ["toggle-sidebar", ["⌘B"]],
       ["previous-workspace", ["⌥⌘↑"]],
       ["next-workspace", ["⌥⌘↓"]],
+      ["archive-workspace", ["⇧⌘A"]],
       ["previous-chat", ["⌘←"]],
       ["next-chat", ["⌘→"]],
       ["cycle-chat-tabs", ["⇧⌘[", "⇧⌘]"]],
@@ -82,16 +83,17 @@ describe("SHORTCUT_CATEGORIES", () => {
       ["next-side-tab", ["⌥⌘→"]],
       ["scroll-agent-panel-top", ["⇧⌘↑"]],
       ["scroll-agent-panel-bottom", ["⇧⌘↓"]],
+      ["scroll-agent-panel-page", ["Page Up", "Page Down"]],
       ["copy-chat", ["⌥⌘C"]],
       ["fork-chat", ["⌥⌘↵"]],
       ["copy-link", ["⌃⌘C"]],
       ["git-show-uncommitted", ["⇧⌘C"]],
     ] as const) expect(shortcuts.get(id)?.keys).toEqual(keys);
     for (const id of ["previous-message", "next-message"]) {
-      expect(shortcuts.get(id)?.label).toContain("user message");
+      expect(shortcuts.get(id)?.label).toContain("user message (when the message box is empty)");
     }
-    expect(shortcuts.get("scroll-agent-panel-top")?.label).toBe("Scroll agent panel to top");
-    expect(shortcuts.get("scroll-agent-panel-bottom")?.label).toBe("Scroll agent panel to bottom");
+    expect(shortcuts.get("scroll-agent-panel-top")?.label).toBe("Scroll agent panel to top (when the message box is empty)");
+    expect(shortcuts.get("scroll-agent-panel-bottom")?.label).toBe("Scroll agent panel to bottom (when the message box is empty)");
     expect(shortcuts.has("first-message")).toBe(false);
     expect(shortcuts.has("last-message")).toBe(false);
     // Workspace tabs (decision 7): ⌘1–⌘8 by position, ⌘9 the last tab.
@@ -117,6 +119,11 @@ describe("SHORTCUT_CATEGORIES", () => {
     ] as const) expect(shortcuts.get(id)?.keys).toEqual(keys);
     expect(shortcuts.get("close-terminal")?.label).toBe("Close terminal (in a terminal)");
     expect(shortcuts.get("new-terminal")?.label).toBe("New terminal (in a terminal)");
+  });
+
+  it("lists the arrows that bring earlier prompts back, beside the caret's own", () => {
+    const shortcut = SHORTCUT_CATEGORIES.find(category => category.id === "chats")!.shortcuts.find(entry => entry.id === "recall-prompts");
+    expect(shortcut).toMatchObject({ label: "Bring back earlier prompts (in empty composer)", keys: ["↑", "↓"] });
   });
 
   it("lists every chord the command palette shows", () => {

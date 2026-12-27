@@ -129,8 +129,15 @@ internal class DeskPhone(
     /** The next start waits for it. */
     var holdStart: CompletableDeferred<Unit>? = null
 
-    /** `start` and `recover`, as they were asked for. */
+    /** `start`, `recover` and `restart`, as they were asked for. */
     val starts = mutableListOf<String>()
+
+    /** The machine is just being stopped, and only a restart waits for that. */
+    var isStopping = false
+
+    /** What was asked about connected tools, and what the server answers to that, one after the other. */
+    val asked = mutableListOf<HttpRequest>()
+    val tools = mutableListOf<String>()
 
     /** What the next start answers instead. */
     var startRefusal: Int? = null
@@ -195,7 +202,7 @@ internal class DeskPhone(
                 launch { desk.state.collect { states += it } }
                 launch { desk.events.collect { events += it } }
                 launch { home.chats.open(workspaceId, chatId).stayCurrent() }
-                desk.attend(options)
+                desk.attend(options = options)
             }
         test.runCurrent()
         return Screen(desk, job, states, events)
@@ -268,6 +275,11 @@ internal class DeskPhone(
         if (!hasNetwork.value) throw IOException("offline")
         val uri = URI(request.url)
         val path = uri.path.removePrefix("/v1/cloud-v2/")
+        if ("/extensions" in path) {
+            asked += request
+            val body = tools.removeFirstOrNull() ?: refuse(404)
+            return HttpResponse(200, emptyMap(), body.encodeToByteArray())
+        }
         if (path.endsWith("/history")) {
             val asked = FakeChat.request(request)
             return chats
@@ -299,11 +311,17 @@ internal class DeskPhone(
 
                 else -> {
                     val action = path.substringAfterLast('/')
-                    if (action == "start" || action == "recover") {
+                    if (path.endsWith("lost-work/dismiss")) {
+                        starts += "lost-work"
+                        this.workspace = workspace?.copy(lostWork = null)
+                    }
+                    if (action == "start" || action == "recover" || action == "restart") {
                         starts += action
                         holdStart?.await()
                         startRefusal?.let(::refuse)
-                        this.workspace = workspace?.copy(state = ServerValue.Known(WorkspaceState.Starting))
+                        val isLeft = isStopping && action != "restart"
+                        val next = if (isLeft) WorkspaceState.Stopping else WorkspaceState.Starting
+                        this.workspace = workspace?.copy(state = ServerValue.Known(next))
                     }
                     WireJson.encodeToString(WorkspaceResponse(this.workspace ?: refuse(404)))
                 }
