@@ -11,6 +11,7 @@ import { HttpError } from "../authz.js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { executionFixture, type ExecutionFixture } from "./execution/test-fixture.js";
 import { readBotAgents } from "./bot-options.js";
+import { CloudV2PromptOutbox } from "./prompt-outbox.js";
 import { CloudProjects } from "./projects.js";
 import { CloudRepositoryLevels } from "./repository-levels.js";
 
@@ -50,11 +51,17 @@ database("private Bot conversations", () => {
     return base + "/" + (await response.json()).bot.id + "/messages";
   }
 
+  it("advertises model changes alongside agents with or without a project", async () => {
+    const options = `/v1/cloud-v2/organizations/${f.organizationId}/bots/options`;
+    expect(await (await f.call(options)).json()).toEqual({ agents: expect.any(Array), modelChange: true });
+    expect(await (await f.call(options + "?projectId=" + projectId)).json()).toMatchObject({
+      agents: expect.any(Array), modelChange: true, projectId,
+    });
+  });
+
   it("creates an empty parent, pins authorized project reads to its active turn and checks links again", async () => {
     const { creator, organizationId: org } = f;
     const base = `/v1/cloud-v2/organizations/${org}/bots`;
-    const options = await f.call(base + "/options");
-    expect(await options.json()).toEqual({ agents: expect.any(Array) });
     const permitted = f.cp.routes.bots!.authorize;
     const auth = vi.spyOn(f.cp.routes.bots!, "authorize");
     const response = await f.call(base, "POST", {
@@ -218,6 +225,232 @@ database("private Bot conversations", () => {
     { token: boot.token, boot: boot.boot, features: f.features + ",bot-parent-v1,agent-interactions-v1,history-batch-v1,turn-events-v1" });
     return { ...boot, answer, finish, batch };
   }
+
+  const normal = { agent: "cursor", model: "default", effort: null, fast: true };
+  const other = { ...normal, model: "grok-4.7", effort: "high" };
+  const models = (allowed = ["default", other.model]) => pool.query(`UPDATE cloud_agent_organization_connections SET models=$3
+    WHERE org_id=$1 AND owner_user_id=$2 AND provider='cursor'`, [f.organizationId, f.creator.id, allowed]);
+  const chosen = (message: string, choice: typeof normal | typeof other, request = randomUUID()) =>
+    f.call(path, "POST", { text: message, choice }, f.creator, { "Idempotency-Key": request });
+
+  it.each(["creating", "starting", "stopping"].flatMap(state => [false, true].map(fastChange => ({ state, fastChange }))))(
+    "dispatches on a moving machine ($state, Fast change $fastChange)", async ({ state, fastChange }) => {
+      await models();
+      let id: string;
+      if (state === "creating") {
+        expect((await send()).status).toBe(202);
+        id = (await parent())[0].id;
+        expect((await control("stop")).status).toBe(200);
+      } else {
+        const active = await running();
+        id = active.id;
+        expect((await active.answer()).status).toBe(200);
+        expect((await active.finish()).status).toBe(200);
+        await f.cp.store.stopIdle(id, new Date(Date.now() + 60_000));
+        if (state === "starting") {
+          await f.cp.store.transition(id, ["stopping"], "stopped", { revoke: true });
+          expect((await send("Wake", randomUUID())).status).toBe(202);
+          expect((await control("stop")).status).toBe(200);
+        }
+      }
+      expect(await parent()).toMatchObject([{ id, state }]);
+      const boot = randomUUID();
+      const early = state === "starting" && fastChange ? await f.cp.store.rotateWorkerToken(id) : null;
+      if (early) expect(await f.cp.store.beginWorkerHello(early, boot)).toBeTruthy();
+      const key = randomUUID();
+      const post = () => chosen("Next", fastChange ? { ...normal, fast: false } : other, key);
+      let response = await post();
+      if (state === "creating" && fastChange) {
+        expect(response.status).toBe(409);
+        expect(await response.json()).toMatchObject({ error: { code: "bot_waking", message: "Wait until the Bot is awake." } });
+        expect((await history()).messages).toHaveLength(1);
+        await bootParent(id);
+        response = await post();
+      }
+      expect(response.status).toBe(202);
+      const { receipt } = await response.json();
+      if (early) {
+        expect(await f.cp.store.acceptWorkerHello(early, boot)).toBeNull();
+        const pull = await f.worker("prompts/pull", { waitMs: 0 }, { boot, token: early, features: f.features + ",bot-parent-v1,agent-interactions-v1" });
+        if (pull.ok) expect((await pull.json()).prompts).toEqual([]);
+      }
+      if (state === "stopping" || fastChange) {
+        expect(await parent()).toMatchObject([{ id, state: "stopping" }]);
+        await f.cp.store.transition(id, ["stopping"], "stopped", { revoke: true });
+        await new CloudV2PromptOutbox(pool).wakePending();
+        expect(await parent()).toMatchObject([{ id, state: "starting" }]);
+      }
+      const fresh = await bootParent(id);
+      expect(fresh.config.botParent.fast).toBe(!fastChange);
+      expect((await (await fresh.worker("prompts/pull", { waitMs: 0 })).json()).prompts)
+        .toMatchObject([{ payload: { userMessageId: receipt.id, model: fastChange ? normal.model : other.model } }]);
+    });
+
+  it.each([false, true])("accepts a new choice after Stop without losing either request (Fast change %s)", async fastChange => {
+    await models();
+    const { id, answer, finish, worker } = await running();
+    expect((await control("stop")).status).toBe(200);
+    expect((await history()).messages[0].stopPending).toBe(true);
+    const choice = fastChange ? { ...normal, fast: false } : other;
+    const response = await chosen("Later", choice);
+    expect(response.status).toBe(202);
+    const { receipt } = await response.json();
+    expect(await profile()).toMatchObject(choice);
+    expect((await answer()).ok).toBe(false);
+    const delayed = await worker("prompts/pull", { waitMs: 0 });
+    if (delayed.ok) expect((await delayed.json()).prompts).toEqual([]);
+    let next = worker;
+    if (fastChange) {
+      expect(await parent()).toMatchObject([{ id, state: "stopping" }]);
+      await f.cp.store.transition(id, ["stopping"], "stopped", { revoke: true });
+      await new CloudV2PromptOutbox(pool).wakePending();
+      expect((await finish()).ok).toBe(false);
+      const fresh = await bootParent(id);
+      expect(fresh.config.botParent.fast).toBe(false);
+      expect((await history()).messages[0]).not.toHaveProperty("stopPending");
+      next = fresh.worker;
+    } else {
+      expect((await history()).messages[0].stopPending).toBe(true);
+      expect((await finish("cancelled")).status).toBe(200);
+    }
+    const batch = await (await next("prompts/pull", { waitMs: 0 })).json();
+    expect(batch.prompts).toMatchObject([{ payload: { userMessageId: receipt.id, model: choice.model } }]);
+    expect((await answer()).ok).toBe(false);
+    const page = await history();
+    expect(page.messages).toMatchObject([{ status: "cancelled", text }, { id: receipt.id, text: "Later" }]);
+    expect(page.messages[0]).not.toHaveProperty("stopPending");
+    expect((await pool.query("SELECT state FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 AND user_message_id<>$2", [id, receipt.id])).rows[0].state)
+      .toBe("cancelled");
+  });
+
+  it("locks two windows in order, saves their choices and replays the original receipt", async () => {
+    await models();
+    const { id } = await profile(), request = randomUUID();
+    const holder = await pool.connect();
+    const waiting = (blocker: number, query: string) => vi.waitFor(async () => {
+      const { rows } = await pool.query(`SELECT pid FROM pg_stat_activity
+        WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid))
+          AND query LIKE $2`, [blocker, query]);
+      expect(rows).toHaveLength(1);
+      return rows[0].pid;
+    }, { timeout: 3000 });
+    const requests: Promise<Response>[] = [];
+    try {
+      await holder.query("BEGIN");
+      const { rows } = await holder.query("SELECT pg_backend_pid() AS pid FROM cloud_v2_bots WHERE id=$1 FOR KEY SHARE", [id]);
+      requests.push(chosen("First", other, request));
+      const leader = await waiting(rows[0].pid, "%FROM cloud_v2_bots WHERE id=%FOR UPDATE");
+      requests.push(chosen("Second", normal));
+      // A concurrent first send locks the organization before attempting to provision.
+      await waiting(leader, "%FROM organizations%FOR UPDATE");
+    } finally {
+      await holder.query("ROLLBACK");
+      holder.release();
+      await Promise.allSettled(requests);
+    }
+    const [a, b] = await Promise.all(requests);
+    expect(a.status).toBe(202);
+    const first = await a.json();
+    expect(await b.json()).toMatchObject({ queued: { text: "Second", choice: normal } });
+    expect(await (await chosen("First", other, request)).json()).toEqual(first);
+    expect((await chosen("First", normal, request)).status).toBe(409);
+    expect(await profile()).toMatchObject(other);
+    expect(await history()).toMatchObject({ messages: [{ choice: other }], queue: [{ choice: normal }] });
+  });
+
+  it("dispatches different saved choices in order after edits, including an older window", async () => {
+    await models();
+    const { worker, answer, finish, id } = await running();
+    const key = randomUUID();
+    const first = (await (await chosen("Later", other, key)).json()).queued;
+    expect(first).toMatchObject({ choice: other });
+    expect((await chosen("Later", normal, key)).status).toBe(409);
+    expect((await queue(first, "edit", { text: "Edited" })).status).toBe(200);
+    const second = (await (await send("Last", randomUUID())).json()).queued;
+    expect(second.choice).toEqual(normal);
+    expect(await profile()).toMatchObject(normal);
+    expect((await answer()).status).toBe(200);
+    expect((await finish()).status).toBe(200);
+    for (const [item, choice, message] of [[first, other, "Edited"], [second, normal, "Last"]] as const) {
+      expect(await parent()).toMatchObject([{ id, state: "running" }]);
+      expect(await profile()).toMatchObject(choice);
+      const { prompts } = await (await worker("prompts/pull", { waitMs: 0 })).json();
+      expect(prompts).toHaveLength(1);
+      const { payload, deliveryId } = prompts[0];
+      expect(payload).toMatchObject({ userMessageId: item.id, model: choice.model });
+      expect(JSON.parse(payload.prompt[0].text).message).toBe(message);
+      const userMessageId = item.id, dispatchId = randomUUID();
+      await worker("prompts/ack", { deliveryId, userMessageId });
+      expect((await worker("prompts/begin", { userMessageId, deliveryId, dispatchId })).status).toBe(200);
+      expect((await worker("bot-reply", { deliveryId, userMessageId, chatId: payload.chatId, text: "OK" })).status).toBe(200);
+      expect((await worker("prompts/outcome", { userMessageId, dispatchId, state: "completed" })).status).toBe(200);
+    }
+    expect((await history()).queue).toEqual([]);
+    expect((await (await chosen("Later", other, key)).json()).receipt.id).toBe(first.id);
+  });
+
+  it("holds an unavailable choice until Send now explicitly replaces it", async () => {
+    await models();
+    const { answer, finish } = await running();
+    const first = (await (await chosen("First", other)).json()).queued;
+    const second = (await (await send("Last", randomUUID())).json()).queued;
+    expect((await queue(first, "send", { choice: normal })).status).toBe(409);
+    await models(["default"]);
+    await answer();
+    await finish();
+    const page = await history();
+    expect(page.queue).toMatchObject([{ ...first, blockedReason: "model_unavailable" }, second]);
+    expect((await queue(first, "send")).status).toBe(422);
+    expect((await queue(first, "send", { choice: normal })).status).toBe(200);
+    expect(await history()).toMatchObject({ queue: [second], messages: [{}, {}, { text: "First", choice: normal }] });
+  });
+
+  it("uses the original choice without a restart when the model is unchanged", async () => {
+    const { answer, finish, id } = await running();
+    await answer();
+    await finish();
+    expect((await chosen("Again", normal)).status).toBe(202);
+    expect(await parent()).toMatchObject([{ id, state: "running" }]);
+    expect(await history()).not.toHaveProperty("switching");
+  });
+
+  it("restarts for Fast only after completion, fencing the previous worker", async () => {
+    const { answer, finish, worker, id } = await running();
+    const next = (await (await chosen("Next", { ...normal, fast: false })).json()).queued;
+    expect(await parent()).toMatchObject([{ id, state: "running" }]);
+    expect((await answer()).status).toBe(200);
+    expect((await finish()).status).toBe(200);
+    expect(await parent()).toMatchObject([{ id, state: "stopping", bot_parent: { fast: false } }]);
+    const delayed = await worker("prompts/pull", { waitMs: 0 });
+    if (delayed.ok) expect((await delayed.json()).prompts).toEqual([]);
+    expect((await pool.query("SELECT wake_after_stop FROM cloud_v2_prompt_outbox WHERE user_message_id=$1", [next.id])).rows)
+      .toEqual([{ wake_after_stop: true }]);
+    await f.cp.store.transition(id, ["stopping"], "stopped", { revoke: true });
+    expect((await worker("prompts/pull", { waitMs: 0 })).ok).toBe(false);
+    expect((await answer()).ok).toBe(false);
+    await new CloudV2PromptOutbox(pool).wakePending();
+    expect(await parent()).toMatchObject([{ id, state: "starting" }]);
+    const fresh = await bootParent(id);
+    expect(fresh.config.botParent.fast).toBe(false);
+    expect((await (await fresh.worker("prompts/pull", { waitMs: 0 })).json()).prompts)
+      .toMatchObject([{ payload: { userMessageId: next.id } }]);
+  });
+
+  it.each(["wake", "setup"])("retries a failed %s with a replacement choice and holds the queue", async failure => {
+    const failed = failure === "wake" ? await failedWake() : await firstStartFailure();
+    const { id, receipt, revision } = failed;
+    const waiting = (await history()).queue;
+    await models([other.model]);
+    expect((await retryWake(receipt.id, revision)).status).toBe(422);
+    const retry = () => f.call(root() + "/recover", "POST", { retryMessageId: receipt.id, expectedRevision: revision, choice: other });
+    expect((await retry()).status).toBe(200);
+    expect((await retry()).status).toBe(409);
+    const target = failure === "wake" ? id : (await parent()).find(row => row.id !== id).id;
+    const { worker } = await bootParent(target);
+    const { prompts } = await (await worker("prompts/pull", { waitMs: 0 })).json();
+    expect(prompts).toMatchObject([{ payload: { userMessageId: receipt.id, agentId: "cursor", model: other.model, effort: "high" } }]);
+    expect((await history()).queue).toEqual(waiting);
+  });
 
   it("rolls back a legacy server retiring a queued choice without delivering it", async () => {
     const { id, config } = await running();

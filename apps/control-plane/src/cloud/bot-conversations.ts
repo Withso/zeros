@@ -5,9 +5,9 @@ import { z } from "zod";
 import type { AuthedUser } from "../auth.js";
 import { HttpError } from "../authz.js";
 import { withSystemTx, type Tx } from "../db.js";
-import { append, checkQueueSize, checkUser, conflict, pending, queuedOwner, receipt, replay, retire, type BotEdit, type Receipt } from "./bot-queue.js";
-import { binding, busy, inactive, missingParent, parentMachine, parentState, revisionConflict, type Binding, type BotState } from "./bot-parent-state.js";
-import { botActivitySql, botStartFailedSql, botStopPendingSql, botStoppedSql, botWakeFailedSql, approvedScope, authorizeCloudBotOwner, type CloudBot } from "./bots.js";
+import { append, checkQueueSize, checkUser, conflict, pending, queuedOwner, receipt, replay, requestHash, retire, type Pending, type BotEdit, type Receipt } from "./bot-queue.js";
+import { binding, busy, inactive, missingParent, parentMachine, parentState, revisionConflict, type Binding, type Parent, type BotState } from "./bot-parent-state.js";
+import { botActivitySql, botStartFailedSql, botStopPendingSql, botStoppedSql, botWakeFailedSql, approvedScope, authorizeCloudBotOwner, saveBotModel, botChoice, BotChoiceSchema, type BotChoice, type CloudBot } from "./bots.js";
 import { requireBotModel } from "./bot-options.js";
 import { BotResultsSchema, resolveResult, resultProjects, resultSummary, savedResult, verifyResults, type DeliveredResult } from "./bot-results.js";
 import { mapBounded } from "./source-authority.js";
@@ -20,7 +20,7 @@ import { createCloudWorkspaceOperations } from "./workspace-create.js";
 
 const content = (limit: number) => z.string().min(1).max(limit)
   .refine(value => !!value.trim() && !/[\0\p{Cs}]/u.test(value));
-export const BotMessageSchema = z.strictObject({ text: content(32_768) });
+export const BotMessageSchema = z.strictObject({ text: content(32_768), choice: BotChoiceSchema.optional() });
 export const BotReplySchema = z.strictObject({
   results: BotResultsSchema.optional(),
   chatId: z.uuid(), userMessageId: z.uuid(), deliveryId: z.uuid(), text: content(32_768),
@@ -35,7 +35,7 @@ type Selection = { bot: CloudBot; project?: CloudProject };
 type Initial = Parameters<CloudV2Store["createWorkspace"]>[0];
 export type BotCompletion = { org: string; user: string; id: string; workspace: string; boot: string; messageId: string };
 type Turn = Receipt & { results: DeliveredResult[] | null; message: string; reply: string | null; file_name: string | null; replied_at: Date | null;
-  state: string | null; machine: string | null; protected: boolean; wake_failed: boolean; start_failed: boolean; stop_pending: boolean };
+  state: string | null; machine: string | null; choice: BotChoice | null; protected: boolean; wake_failed: boolean; start_failed: boolean; stop_pending: boolean };
 const missing = () => new HttpError(404, "not_found", "Bot conversation not found");
 const changed = () => new HttpError(409, "project_changed", "The selected project changed. Review its repositories.");
 const unavailable = () => new HttpError(409, "bot_delivery_unavailable", "Bot message delivery is unavailable.");
@@ -78,6 +78,55 @@ export class CloudBotConversations {
     });
   }
 
+  private async checkChoice(bot: CloudBot, choice: BotChoice) {
+    if (choice.agent !== bot.agent)
+      throw new HttpError(422, "bot_model_unavailable", "Choose a model for the current agent.");
+    requireBotModel(await this.profiles.options(bot.organizationId, bot.ownerUserId, choice), choice);
+    if (bot.projectId === null) {
+      // Check before retiring a waiting message. Assignment checks again before a worker can receive it.
+      const sources = await withSystemTx(this.pool, async tx => {
+        const state = await this.authorize(tx, { bot }, false);
+        const target = await binding(tx, bot.id, state);
+        return target ? this.contextSources(tx, bot, target.workspace) : [];
+      });
+      await this.checkContext(bot, sources);
+    }
+  }
+
+  private async applyChoice(tx: Tx, bot: CloudBot, user: AuthedUser, parent: Parent | undefined,
+    choice: BotChoice, source?: { head: string } | { retry: string }) {
+    if (isDeepStrictEqual(choice, botChoice(bot))) return bot;
+    const reboot = bot.fast !== choice.fast || bot.agent !== choice.agent;
+    if (parent?.state === "creating" && reboot)
+      throw new HttpError(409, "bot_waking", "Wait until the Bot is awake.");
+    if (parent && (await tx.query(`SELECT 1 FROM cloud_v2_prompt_outbox WHERE workspace_id=$1
+        AND state IN ('queued','inboxed','dispatching','accepted') AND user_message_id IS DISTINCT FROM $2
+        AND (NOT cancel_requested OR cancel_cause IS DISTINCT FROM 'user') LIMIT 1`,
+      [parent.workspace, source && "retry" in source ? source.retry : null])).rowCount)
+      throw new HttpError(409, "bot_busy", "Wait until the previous request has stopped.");
+    await tx.query("SELECT set_config('app.bot_queue_head',$1,true),set_config('app.bot_retry_turn',$2,true)",
+      [source && "head" in source ? source.head : "", source && "retry" in source ? source.retry : ""]);
+    const updated = await saveBotModel(tx, bot, choice);
+    if (parent && reboot) {
+      // Stop before insertion. The new delivery is then durable wake-after-stop work.
+      if (parent.state === "running" || parent.state === "starting") await this.store.manage(parent.workspace, "stop", tx => checkUser(tx, user), undefined, tx);
+      await tx.query("UPDATE cloud_v2_workspaces SET bot_parent=jsonb_set(bot_parent,'{fast}',to_jsonb($2::boolean)) WHERE id=$1",
+        [parent.workspace, choice.fast]);
+    }
+    return updated;
+  }
+
+  private async dispatchQueued(tx: Tx, bot: CloudBot, user: AuthedUser, parent: Parent, item: Pending, automatic: boolean,
+    replacement?: BotChoice) {
+    if (replacement) {
+      if (item.blockedReason !== "model_unavailable") throw conflict();
+      await tx.query("UPDATE cloud_v2_bot_queue SET choice=$2 WHERE id=$1 AND bot_id=$3", [item.id, replacement, bot.id]);
+    }
+    const selected = await this.applyChoice(tx, bot, user, parent, replacement ?? item.choice ?? botChoice(bot), { head: item.id });
+    await retire(tx, bot.id, item);
+    await this.dispatch(tx, selected, user, parent, item, automatic);
+  }
+
   async assignment(workspace: CloudV2Workspace) {
     const parent = workspace.botParent;
     if (!parent || !workspace.creatorUserId || !this.routes.promptOutbox) throw unavailable();
@@ -101,8 +150,8 @@ export class CloudBotConversations {
   private async authorize(tx: Tx, selection: Selection, write: boolean, access: "active" | "history" | "stop" = "active") {
     const { bot, project } = selection;
     const proRequired = await authorizeCloudBotOwner(tx, bot.organizationId, bot.ownerUserId, write, access);
-    const current = (await tx.query<BotState>(
-      `SELECT revision,lifecycle,restore_paused,parent_workspace_id,parent_chat_id,advance_after FROM cloud_v2_bots WHERE id=$1 AND org_id=$2 AND owner_user_id=$3 ${write ? "FOR UPDATE" : "FOR SHARE"}`,
+    const current = (await tx.query<BotState & BotChoice>(
+      `SELECT revision,agent,model,effort,fast,lifecycle,restore_paused,parent_workspace_id,parent_chat_id,advance_after FROM cloud_v2_bots WHERE id=$1 AND org_id=$2 AND owner_user_id=$3 ${write ? "FOR UPDATE" : "FOR SHARE"}`,
       [bot.id, bot.organizationId, bot.ownerUserId])).rows[0];
     if (!current) throw missing();
     if (project) await approvedScope(tx, bot.organizationId, bot.ownerUserId, project.id, project);
@@ -128,12 +177,12 @@ export class CloudBotConversations {
     }, user, { tx, botParent: true, botContinuation: automatic, sessionName: bot.name });
   }
 
-  private async dispatch(tx: Tx, bot: CloudBot, user: AuthedUser, parent: Binding, item: { id: string; request_id: string; text: string }, automatic = false) {
+  private async dispatch(tx: Tx, bot: CloudBot, user: AuthedUser, parent: Binding, item: { id: string; request_id: string; text: string; hash?: string }, automatic = false) {
     await this.enqueueTurn(tx, bot, user, parent, item, automatic);
     const result = await tx.query<Receipt>(`INSERT INTO cloud_v2_bot_turns
-      (bot_id,ordinal,request_id,id,workspace_id,chat_id,profile_revision,message)
-      VALUES($1,coalesce((SELECT max(ordinal) FROM cloud_v2_bot_turns WHERE bot_id=$1),0)+1,$2,$3,$4,$5,$6,$7)
-      RETURNING id,ordinal,sent_at`, [bot.id, item.request_id, item.id, parent.workspace, parent.chat, bot.revision, item.text]);
+      (bot_id,ordinal,request_id,id,workspace_id,chat_id,profile_revision,message,choice,request_hash)
+      VALUES($1,coalesce((SELECT max(ordinal) FROM cloud_v2_bot_turns WHERE bot_id=$1),0)+1,$2,$3,$4,$5,$6,$7,$8,$9)
+      RETURNING id,ordinal,sent_at`, [bot.id, item.request_id, item.id, parent.workspace, parent.chat, bot.revision, item.text, botChoice(bot), item.hash ?? null]);
     // Lifecycle commands carry the profile revision. Fence a Stop that was
     // issued on a different client while the preceding turn was still active.
     await tx.query(`UPDATE cloud_v2_bots SET revision=revision+1,updated_at=clock_timestamp(),advance_after=CASE WHEN EXISTS
@@ -142,37 +191,39 @@ export class CloudBotConversations {
     return { receipt: receipt(result.rows[0]!) };
   }
 
-  async send(org: string, user: AuthedUser, id: string, request: string, text: string) {
+  async send(org: string, user: AuthedUser, id: string, request: string, text: string, choice?: BotChoice) {
     if (!this.routes.promptOutbox) throw unavailable();
     const selection = await this.select(org, user.id, id);
     const { bot } = selection;
     const previous = await withSystemTx(this.pool, async tx => {
       const state = await this.authorize(tx, selection, false);
       await checkUser(tx, user);
-      return { replay: await replay(tx, id, request, text), bound: await binding(tx, id, state) };
+      return { replay: await replay(tx, id, request, text, choice), bound: await binding(tx, id, state) };
     });
     if (previous.replay) return previous.replay;
     if (bot.lifecycle !== "active") throw inactive();
-    requireBotModel(await this.profiles.options(org, user.id, bot), bot);
+    await this.checkChoice(bot, choice ?? botChoice(bot));
     const commit = (initial?: Initial) => withSystemTx(this.pool, async tx => {
       const state = await this.authorize(tx, selection, true);
       await checkUser(tx, user);
-      const prior = await replay(tx, id, request, text);
+      const prior = await replay(tx, id, request, text, choice);
       if (prior) return prior;
       if (state.lifecycle !== "active") throw inactive();
-      const { parent, turn } = await parentState(tx, bot, state);
+      const current = { ...bot, ...state };
+      const { parent, turn } = await parentState(tx, current, state);
       if (parent && (parent.archived || ["deleted", "deleting", "failed"].includes(parent.state))) throw missingParent();
       const queue = await pending(tx, id);
       if (queue.length || busy(turn)) {
-        const result = await append(tx, bot, user, request, text);
+        const result = await append(tx, current, user, request, text, choice);
         checkQueueSize([...queue, result.queued]);
         if (!queue.length && turn && busy(turn)) await tx.query("UPDATE cloud_v2_bots SET advance_after=$2 WHERE id=$1", [id, turn.id]);
         return result;
       }
       if (state.revision !== bot.revision) throw revisionConflict();
       if (!parent && !initial) throw stale();
-      const target = parent ?? await this.provision(tx, bot, initial!);
-      return this.dispatch(tx, bot, user, target, { id: randomUUID(), request_id: request, text });
+      const selected = await this.applyChoice(tx, bot, user, parent, choice ?? botChoice(bot));
+      const target = parent ?? await this.provision(tx, selected, initial!);
+      return this.dispatch(tx, selected, user, target, { id: randomUUID(), request_id: request, text, hash: requestHash(text, choice) });
     });
     if (previous.bound) return commit();
     const result = await createCloudWorkspaceOperations(this.routes).create(user.id,
@@ -183,8 +234,19 @@ export class CloudBotConversations {
   async queue(org: string, user: AuthedUser, id: string, itemId: string, action: "edit" | "remove" | "send", edit: BotEdit) {
     const selection = await this.select(org, user.id, id);
     const { bot } = selection;
-    if (action === "send") requireBotModel(await this.profiles.options(org, user.id, bot), bot);
-    await withSystemTx(this.pool, async tx => {
+    const head = action === "send" ? await withSystemTx(this.pool, async tx => {
+      await this.authorize(tx, selection, false);
+      return (await pending(tx, id))[0];
+    }) : undefined;
+    let unavailable: HttpError | undefined;
+    if (head && head.id === itemId) {
+      try { await this.checkChoice(bot, edit.choice ?? head.choice ?? botChoice(bot)); }
+      catch (error) {
+        if (!(error instanceof HttpError) || error.code !== "bot_model_unavailable") throw error;
+        unavailable = error;
+      }
+    }
+    const failure = await withSystemTx(this.pool, async tx => {
       const state = await this.authorize(tx, selection, true);
       await checkUser(tx, user);
       if (state.lifecycle === "archived") throw inactive();
@@ -202,8 +264,13 @@ export class CloudBotConversations {
         if (!parent || parent.archived || ["deleted", "deleting", "failed"].includes(parent.state)) throw missingParent();
         if (state.revision !== bot.revision) throw revisionConflict();
         if (busy(turn) || item !== queue[0] || queue.some(row => row.editing)) throw conflict();
-        await retire(tx, id, item);
-        await this.dispatch(tx, bot, user, parent, item);
+        if (head?.id !== item.id || !isDeepStrictEqual(head.choice, item.choice) ||
+            (edit.choice && item.blockedReason !== "model_unavailable")) throw conflict();
+        if (unavailable) {
+          await this.holdModel(tx, id, item.id);
+          return unavailable;
+        }
+        await this.dispatchQueued(tx, bot, user, parent, item, false, edit.choice);
         return;
       }
       // Completion can commit before the advancement callback takes the Bot lock.
@@ -218,6 +285,12 @@ export class CloudBotConversations {
       await tx.query(`UPDATE cloud_v2_bot_queue SET message=coalesce($3,message),editing=coalesce($4,editing),
         revision=revision+1 WHERE bot_id=$1 AND id=$2`, [id, itemId, edit.text, edit.editing]);
     });
+    if (failure) throw failure;
+  }
+
+  private async holdModel(tx: Tx, id: string, itemId: string) {
+    await tx.query("UPDATE cloud_v2_bot_queue SET blocked_reason='model_unavailable' WHERE bot_id=$1 AND id=$2 AND message IS NOT NULL", [id, itemId]);
+    await tx.query("UPDATE cloud_v2_bots SET advance_after=NULL WHERE id=$1", [id]);
   }
 
   async advance(completion: BotCompletion) {
@@ -225,12 +298,18 @@ export class CloudBotConversations {
     try {
       const armed = await withSystemTx(this.pool, async tx => {
         await authorizeCloudBotOwner(tx, org, user, false);
-        return (await tx.query("SELECT 1 FROM cloud_v2_bots WHERE id=$1 AND lifecycle='active' AND advance_after=$2", [id, messageId])).rowCount;
+        if ((await tx.query("SELECT 1 FROM cloud_v2_bots WHERE id=$1 AND lifecycle='active' AND advance_after=$2", [id, messageId])).rowCount)
+          return (await pending(tx, id))[0];
       });
       if (!armed) return;
       const selection = await this.select(org, user, id);
       const { bot } = selection;
-      requireBotModel(await this.profiles.options(org, user, bot), bot);
+      let missingModel = false;
+      try { await this.checkChoice(bot, armed.choice ?? botChoice(bot)); }
+      catch (error) {
+        if (!(error instanceof HttpError) || error.code !== "bot_model_unavailable") throw error;
+        missingModel = true;
+      }
       await withSystemTx(this.pool, async tx => {
         const state = await this.authorize(tx, selection, true);
         if (state.lifecycle !== "active" || state.advance_after !== messageId) return;
@@ -244,8 +323,9 @@ export class CloudBotConversations {
           return;
         }
         const actor = await queuedOwner(tx, bot, first);
-        await retire(tx, id, first);
-        await this.dispatch(tx, bot, actor, parent, first, true);
+        if (first.id !== armed.id || !isDeepStrictEqual(first.choice, armed.choice)) throw conflict();
+        if (missingModel) return this.holdModel(tx, id, first.id);
+        await this.dispatchQueued(tx, bot, actor, parent, first, true);
       });
     } catch (error) {
       // A revoked login, changed grant or failed preflight leaves the queue
@@ -264,9 +344,10 @@ export class CloudBotConversations {
     }
   }
 
-  private async retryDelivery(tx: Tx, bot: CloudBot, user: AuthedUser, parent: Binding, messageId: string, initial?: Initial) {
+  private async retryDelivery(tx: Tx, bot: CloudBot, user: AuthedUser, parent: Parent, messageId: string, choice: BotChoice, initial?: Initial) {
     // Keep the turn and its original send receipt. Replace only a delivery that
     // never began, under the same Bot and machine locks as the restart.
+    const selected = await this.applyChoice(tx, bot, user, parent, choice, { retry: messageId });
     const turn = (await tx.query<{ message: string }>(`DELETE FROM cloud_v2_prompt_outbox p
       USING cloud_v2_bot_turns t, cloud_v2_workspaces w
       WHERE t.bot_id=$1 AND t.id=$2 AND t.workspace_id=$3 AND t.chat_id=$4
@@ -276,29 +357,33 @@ export class CloudBotConversations {
         AND p.creator_user_id=$5 AND (${initial ? botStartFailedSql : botWakeFailedSql})
       RETURNING t.message`, [bot.id, messageId, parent.workspace, parent.chat, user.id])).rows[0];
     if (!turn) throw stale();
-    let target = parent;
+    let target: Binding = parent;
     if (initial) {
       await this.store.manage(parent.workspace, "delete", tx => checkUser(tx, user), undefined, tx);
-      target = await this.provision(tx, bot, initial);
-      await tx.query(`UPDATE cloud_v2_bot_turns SET workspace_id=$2,chat_id=$3,profile_revision=$4
-        WHERE id=$1 AND bot_id=$5`, [messageId, target.workspace, target.chat, bot.revision, bot.id]);
+      target = await this.provision(tx, selected, initial);
     } else {
       await this.store.recoverBotParentIn(tx, parent.workspace, user.id, bot.id, parent.chat);
     }
-    await this.enqueueTurn(tx, bot, user, target, { id: messageId, text: turn.message });
+    await tx.query(`UPDATE cloud_v2_bot_turns SET workspace_id=$2,chat_id=$3,profile_revision=$4,choice=$6
+      WHERE id=$1 AND bot_id=$5`, [messageId, target.workspace, target.chat, selected.revision, bot.id, choice]);
+    await this.enqueueTurn(tx, selected, user, target, { id: messageId, text: turn.message });
   }
 
   async lifecycle(org: string, user: AuthedUser, id: string,
-    action: "stop" | "pause" | "resume" | "archive" | "restore" | "recover" | "delete", expected: number, retryMessageId?: string) {
+    action: "stop" | "pause" | "resume" | "archive" | "restore" | "recover" | "delete", expected: number, retryMessageId?: string, choice?: BotChoice) {
     // The owner must be able to cancel existing work even after losing repository access.
     const selection: Selection = action === "stop"
       ? { bot: await this.profiles.store.get(org, user.id, id) }
       : await this.select(org, user.id, id);
     const { bot } = selection;
     if (bot.revision !== expected) throw revisionConflict();
+    const retryChoice = choice ?? (retryMessageId ? await withSystemTx(this.pool, async tx => {
+      await this.authorize(tx, selection, false);
+      return (await tx.query<{ choice: BotChoice | null }>("SELECT choice FROM cloud_v2_bot_turns WHERE bot_id=$1 AND id=$2", [id, retryMessageId])).rows[0]?.choice;
+    }) : undefined) ?? botChoice(bot);
     if (action === "recover") {
       if (!this.routes.promptOutbox) throw unavailable();
-      requireBotModel(await this.profiles.options(org, user.id, bot), bot);
+      await this.checkChoice(bot, retryChoice);
     }
     const commit = (initial?: Initial) => withSystemTx(this.pool, async tx => {
       const state = await this.authorize(tx, selection, true, action === "stop" ? "stop" : "active");
@@ -317,7 +402,7 @@ export class CloudBotConversations {
         if (parent.recovery === "replace" && !initial) return { replace: true };
       }
       if (action === "recover" && retryMessageId && parent) {
-        await this.retryDelivery(tx, bot, user, parent, retryMessageId, parent.recovery === "replace" ? initial : undefined);
+        await this.retryDelivery(tx, bot, user, parent, retryMessageId, retryChoice, parent.recovery === "replace" ? initial : undefined);
       } else if (parent && parent.state !== "deleted" && parent.state !== "deleting") {
         if (turn?.epoch && busy(turn) && ["stop", "archive", "delete", "recover"].includes(action))
           await this.store.prompts.stopChat(tx, parent.workspace, parent.chat, turn.epoch, "user");
@@ -368,7 +453,7 @@ export class CloudBotConversations {
     const selection = await this.select(org, user, id);
     const { page, sources } = await withSystemTx(this.pool, async tx => {
       const state = await this.authorize(tx, selection, false, "history");
-      const { rows } = await tx.query<Turn>(`SELECT t.id,t.ordinal,t.sent_at,t.message,t.reply,t.results,t.file_name,t.replied_at,CASE WHEN ${botStoppedSql} THEN 'cancelled' ELSE p.state END AS state,w.state AS machine,
+      const { rows } = await tx.query<Turn>(`SELECT t.id,t.ordinal,t.sent_at,t.message,t.choice,t.reply,t.results,t.file_name,t.replied_at,CASE WHEN ${botStoppedSql} THEN 'cancelled' ELSE p.state END AS state,w.state AS machine,
           $3::boolean AND EXISTS (SELECT 1 FROM cloud_v2_bot_turns prior
             WHERE prior.bot_id=t.bot_id AND prior.workspace_id=t.workspace_id AND prior.ordinal<=t.ordinal
               AND jsonb_array_length(prior.source_reads)>0) AS protected,
@@ -378,6 +463,7 @@ export class CloudBotConversations {
         WHERE t.bot_id=$1 AND t.ordinal>$2 ORDER BY t.ordinal LIMIT 51`, [id, after, state.proRequired]);
       const pair = (row: Turn) => [
         { id: row.id, role: "user", text: row.message, createdAt: row.sent_at.toISOString(), status: status(row),
+          ...(row.choice ? { choice: row.choice } : {}),
           ...(row.stop_pending ? { stopPending: true } : {}),
           ...(row.start_failed ? { failureReason: "start_failed" } : {}),
           ...(row.wake_failed ? { failureReason: "wake_failed" } : {}),

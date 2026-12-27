@@ -64,6 +64,24 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Personal Cloud Bots", () => {
     expect(await machine()).toBeUndefined();
     expect(await (await f.call(base)).json()).toMatchObject({ bots: [{ name: "Scout" }] });
   });
+  it("lets only the Personal owner with active Pro choose a model when sending", async () => {
+    const path = await make();
+    await pool.query(`UPDATE cloud_agent_organization_connections SET models=ARRAY['default','grok-4.7']
+      WHERE org_id=$1 AND owner_user_id=$2 AND provider='cursor'`, [f.organizationId, f.creator.id]);
+    const change = (user = f.creator) => f.call(path + "/messages", "POST", {
+      text: "Hello", choice: { agent: "cursor", model: "grok-4.7", effort: "high", fast: false },
+    }, user, { "Idempotency-Key": randomUUID() });
+    expect((await change(f.viewer)).status).toBe(404);
+    await expire();
+    const denied = await change();
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toMatchObject({ error: { code: "pro_required" } });
+    expect(await profile(path)).toMatchObject({ model: "default", revision: 1 });
+    await renew();
+    expect(await machine()).toBeUndefined();
+    expect((await change()).status).toBe(202);
+    expect(await profile(path)).toMatchObject({ model: "grok-4.7" });
+  });
   it("sends the first message to a private machine", async () => {
     const path = await make();
     expect((await send(path)).status).toBe(202);
@@ -95,6 +113,21 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Personal Cloud Bots", () => {
     expect((await send(path)).status).toBe(202);
     expect(await machine()).toEqual({ id, state: "starting" });
   });
+  it("keeps the selected follow-up when a previous project read loses access before dispatch", async () => {
+    const path = await make();
+    const { id, answer, finish } = await running(path);
+    const choice = { agent: "cursor", model: "default", effort: null, fast: false };
+    const { queued } = await (await post(path + "/messages", { text: "Next", choice })).json();
+    expect((await answer()).status).toBe(200);
+    const read = { projectId: randomUUID(), repository: "example/web", repositoryId: "42", revision: "a".repeat(40) };
+    await pool.query("UPDATE cloud_v2_bot_turns SET source_reads=$2 WHERE workspace_id=$1", [id, JSON.stringify([read])]);
+    expect((await finish()).status).toBe(200);
+    expect((await pool.query("SELECT message,choice FROM cloud_v2_bot_queue WHERE id=$1", [queued.id])).rows)
+      .toEqual([{ message: "Next", choice }]);
+    expect((await pool.query("SELECT 1 FROM cloud_v2_prompt_outbox WHERE user_message_id=$1", [queued.id])).rowCount).toBe(0);
+    expect((await post(path + "/queue/" + queued.id + "/send", { expectedRevision: queued.revision })).ok).toBe(false);
+  });
+
   it("withholds only project-derived answers across pages until access is rechecked", async () => {
     const path = await make();
     const { id, answer, finish } = await running(path);
