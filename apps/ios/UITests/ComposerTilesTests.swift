@@ -82,7 +82,8 @@ final class ComposerTilesTests: XCTestCase {
         XCTAssertTrue(tile(app, "Screenshot").waitForExistence(timeout: 10))
         let from = tile(app, "Screenshot").coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.7))
         let to = tile(app, "Photo 7").coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.7))
-        from.press(forDuration: 0.8, thenDragTo: to, withVelocity: 200, thenHoldForDuration: 1)
+        // The menu has to stand before the finger moves, and a busy Mac takes most of a second for it.
+        from.press(forDuration: 1.5, thenDragTo: to, withVelocity: 200, thenHoldForDuration: 1)
         waitFor("the tile stands somewhere else") { events(app).contains { $0.hasPrefix("move shot") } }
         waitFor("behind the ones it was dragged over") { names(app).prefix(3) == ["Photo 1", "Photo 7", "Screenshot"] }
         shoot("36-another-order")
@@ -317,13 +318,14 @@ extension XCUIApplication {
         RunLoop.current.run(until: Date().addingTimeInterval(1.5))
     }
 
-    /// Its bars are there: they come with it, and go after a while or with a tap.
-    @MainActor var showsTheViewer: Bool { navigationBars.firstMatch.exists }
+    /// Its bars are there: they come with it, and go after a while or with a tap. The chat behind it has a bar too.
+    @MainActor var showsTheViewer: Bool { cross.exists }
 
-    /// Its ×, for which a tap brings the bars back. On iOS 26 a button for the list of files stands before it.
+    @MainActor private var cross: XCUIElement { buttons["QLOverlayDoneButtonAccessibilityIdentifier"].firstMatch }
+
+    /// Its ×, for which a tap brings the bars back.
     @MainActor func closeOfTheViewer() -> XCUIElement? {
-        let list = NSPredicate(format: "identifier != 'QLOverlayListButtonAccessibilityIdentifier'")
-        let close = navigationBars.buttons.matching(list).firstMatch
+        let close = cross
         for _ in 0..<6 {
             if close.waitForExistence(timeout: 2), close.isHittable { return close }
             coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()

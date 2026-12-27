@@ -244,7 +244,7 @@ final class SessionComposerTests: SessionCase {
         let field = composer(app).frame
         var pictures: [CGRect] = []
         waitFor("the pictures are there", seconds: 20) {
-            pictures = app.scrollViews.images.allElementsBoundByIndex.map(\.frame).filter { $0.minY > field.maxY && $0.width > 60 }
+            pictures = images(app).filter { $0.minY > field.maxY && (60...200).contains($0.width) }
             return pictures.count > 3
         }
         guard pictures.count > 3 else { return }
@@ -270,6 +270,14 @@ final class SessionComposerTests: SessionCase {
         app.buttons["photos-close"].tap()
         waitFor("the panel is closed") { !app.buttons["photos-close"].exists }
         XCTAssertEqual(tiles(app).count, 3)
+    }
+
+    /// Where all pictures on the screen are. Read at once, since while the photos load one can go before its turn.
+    @MainActor private func images(_ app: XCUIApplication) -> [CGRect] {
+        func frames(in part: any XCUIElementSnapshot) -> [CGRect] {
+            (part.elementType == .image ? [part.frame] : []) + part.children.flatMap { frames(in: $0) }
+        }
+        return (try? app.snapshot()).map { frames(in: $0) } ?? []
     }
 
     @MainActor func testFilesAndAnotherChat() {
