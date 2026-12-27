@@ -55,11 +55,12 @@ it("keeps the winning reply on retry and in saved history, without changing rele
   const f = await fixture(true, true);
   await f.relay.receive({ t: "open", clientId: CLIENT_B });
   const pending = f.driver.opened!.onQuestion!(f.request);
-  await until(() => f.relay.bridge("AGENT_QUESTION_REQUEST").length).toBeGreaterThan(0);
+  await until(() => f.relay.bridge("AGENT_QUESTION_REQUEST").length).toBe(2);
   await f.answer({ id: "first" });
   await pending;
   await f.answer({ id: "retry" });
   const result = { reason: "answered", replyId: "first" };
+  await until(() => f.relay.bridge("AGENT_QUESTION_SETTLED").length).toBe(4);
   const receipts = f.relay.bridge("AGENT_QUESTION_SETTLED");
   expect(receipts.filter(r => r.clientId === CLIENT_A)).toMatchObject([{ frame: { result } }, { frame: { result } }]);
   expect(receipts.filter(r => r.clientId === CLIENT_B)).toHaveLength(2);
