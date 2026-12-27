@@ -64,6 +64,7 @@ import {
   prThreadResolveSchema,
   prApproveSchema,
 } from "@zeros/protocol/github-review";
+import { GithubIssueNumberSchema, GithubIssueSearchSchema } from "@zeros/protocol/github-issues";
 
 import {
   sessionToolQuerySchema,
@@ -266,6 +267,8 @@ import {
   createWorkspaceFromBranch,
   getCreateWorkspaceFromBranchStatus,
   proposeBranchRename,
+  getIssue,
+  listIssues,
   listPrs,
   listRepositoryBranches,
   listUserRepositories,
@@ -4951,6 +4954,7 @@ export class WorkspaceService {
           base: optStr(params, "base"),
           head: optStr(params, "head"),
           rawPatch: params.rawPatch === true,
+          patchOnly: params.patchOnly === true,
           fullContext: params.fullContext === true,
           ignoreWhitespace: params.ignoreWhitespace === true,
           summaryLimit: optNum(params, "summaryLimit"),
@@ -5184,6 +5188,13 @@ export class WorkspaceService {
       case "gh.repoList":
         // Local only: the Mac's GitHub account. Absent from REMOTE_READABLE, so a remote client is refused.
         return listUserRepositories();
+      case "gh.issueList":
+      case "gh.issueGet": {
+        // Local only, like gh.repoList: Create reads them before a workspace exists. Cloud and Remote ask Zeros.
+        const { owner, repo } = parseGitHubRemote(reqStr(params, "originUrl"));
+        if (op === "gh.issueList") return listIssues({ owner, repo, search: GithubIssueSearchSchema.optional().parse(params.search) });
+        return getIssue({ owner, repo, number: GithubIssueNumberSchema.parse(params.number) });
+      }
       case "gh.repoOwnerAvatar": {
         // Automatic repository-icon fallback. Resolve the origin from the
         // already-open checkout instead of trusting an arbitrary owner/repo

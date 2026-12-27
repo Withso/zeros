@@ -9,6 +9,7 @@
 
 import { useSyncExternalStore } from "react";
 import { getSetting, setSetting } from "../platform/settings";
+import { isOwnSectionId } from "../state/sidebar-sections";
 
 const KEY = "sidebar-collapsed-repositories-v1";
 const LIMIT = 256;
@@ -63,16 +64,19 @@ export function setRepositoryCollapsed(
   write(next);
 }
 
-/** Pinned keeps a collapse of its own: folding a repository away in My
- * workspaces must not hide the workspace pinned from it. */
+/** Pinned and each own section keep a collapse of their own: folding a
+ * repository away in My workspaces must not hide what a person placed there. */
 export function repositoryCollapseKey(section: string | null, projectId: string): string {
-  return section === "pinned" ? `pinned:${projectId}` : projectId;
+  return section === "pinned" || isOwnSectionId(section) ? `${section}:${projectId}` : projectId;
 }
 
 /** Owner removal: drop the repository's remembered collapse. */
 export function forgetRepositoryCollapsed(projectId: string): void {
-  setRepositoryCollapsed(projectId, false);
-  setRepositoryCollapsed(repositoryCollapseKey("pinned", projectId), false);
+  const kept = [...current()].filter((key) => {
+    const section = key.slice(0, key.indexOf(":"));
+    return key !== projectId && key !== repositoryCollapseKey(section, projectId);
+  });
+  if (kept.length !== current().size) write(kept);
 }
 
 /** Referentially stable until a write changes the set. */

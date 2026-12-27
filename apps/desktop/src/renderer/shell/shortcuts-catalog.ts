@@ -251,6 +251,18 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keywords: ["unread", "question", "approval", "attention", "waiting", "jump"],
       },
       {
+        id: "find",
+        label: "Find in chat or terminal",
+        keys: ["⌘F"],
+        keywords: ["search", "words", "text", "conversation", "terminal", "output", "log"],
+      },
+      {
+        id: "find-step",
+        label: "Next or previous match (while finding)",
+        keys: ["⌘G", "⇧⌘G"],
+        keywords: ["search", "find", "again"],
+      },
+      {
         id: "previous-message",
         label: "Previous user message (outside composer)",
         keys: ["⌘↑"],
@@ -457,7 +469,7 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
       {
         id: "copy-link",
         label: "Copy chat or workspace link",
-        keys: ["⇧⌘C"],
+        keys: ["⌃⌘C"],
         keywords: ["share", "url", "deep link", "clipboard"],
       },
       {

@@ -252,10 +252,14 @@ export interface ComposerEditorApi {
     preview?: ComposerAttachmentPreview;
     /** Kept on the pill's node; see AttachmentNode's `reference`. */
     reference?: unknown;
+    /** Words behind the chip, in the same step; the caret goes after them. */
+    after?: string;
     /** The validation verdict, or null when unmounted. Returned because an invalid
      *  attachment is excluded at send, and a caller that ignores it ships a chip for
      *  a file the agent never receives. */
-  }, options?: { focus?: boolean; atEnd?: boolean }) => AttachmentValidation | null;
+  }, options?: { focus?: boolean; atEnd?: boolean;
+    /** At the end, and takes the place of all words and of the last file with such a sourceKey. */
+    insteadOf?: (sourceKey: string) => boolean }) => AttachmentValidation | null;
   /** Remove whatever is staged under `sourceKey`. No-op when absent. */
   removeAttachmentBySourceKey: (sourceKey: string) => void;
   /** The sourceKeys in the document, recomputed on every change, so transcript
@@ -361,6 +365,9 @@ export function insertAttachmentsAfter(
   ed.view.dispatch(closeHistory(ed.state.tr));
   return true;
 }
+
+/** Without a chat to act on, a composer offers only what the agent itself runs. */
+const agentRunsCommand = (command: AvailableCommand) => !command.runsIn;
 
 const attachmentOptions = ({ agentName, agentSupportsImage, modelId, portableAttachmentSources, cwd, forComputer }: UseComposerEditorOpts) =>
   ({ agentName, agentSupportsImage, modelId, portableSources: portableAttachmentSources, computer: forComputer || !!cwd && !!parseRemoteWorkspaceKey(cwd) });
@@ -499,7 +506,8 @@ export function useComposerEditor(
   browserSelectionRef.current = browserSelection;
 
   const { slashCommands, skillSources } = useSlashCommands({
-    cwd, agentId, availableCommands, active: attachmentImagesActive, discoverSkills: opts.discoverSkills !== false, offers: opts.offersCommand,
+    cwd, agentId, availableCommands, active: attachmentImagesActive, discoverSkills: opts.discoverSkills !== false,
+    offers: opts.offersCommand ?? (opts.onSlashCommand ? undefined : agentRunsCommand),
   });
   const skillSourcesRef = useRef(skillSources);
   skillSourcesRef.current = skillSources;
@@ -708,8 +716,8 @@ export function useComposerEditor(
         editor.view.focus();
         return;
       }
-      // Inline action / terminal command → run it, insert nothing. /clear and
-      // /compact insert instead, unless the user typed the whole name.
+      // Inline action / terminal command → run it, insert nothing. /clear,
+      // /compact and /restart insert instead, unless the user typed the whole name.
       const typed = editor.state.doc.textBetween(range.from + 1, range.to);
       if (
         (slashCommandRunsOnPick(item.name) || typed === item.name) &&
@@ -1232,15 +1240,13 @@ export function useComposerEditor(
       label?: string;
       preview?: ComposerAttachmentPreview;
       reference?: unknown;
+      after?: string;
       managedHandoff?: boolean;
-    }, options?: { focus?: boolean; atEnd?: boolean }): AttachmentValidation | null => {
+    }, options?: { focus?: boolean; atEnd?: boolean; insteadOf?: (sourceKey: string) => boolean }): AttachmentValidation | null => {
       const ed = editorRef.current;
       // isDestroyed too: the ref is never nulled, and a read landing after unmount
       // would throw into a torn-down view and report a successful read as failed.
       if (!ed || ed.isDestroyed) return null;
-      // Replace-in-place: attaching the full transcript of a chat whose
-      // concise one is already staged must swap the chip, not add a rival.
-      removeBySourceKey(ed, input.sourceKey);
       const attachment = textFileAttachment(input.name, input.text, undefined, attachmentOptions(optsRef.current).computer);
       const { id, mimeType } = attachment;
       attachmentMapRef.current.set(id, {
@@ -1262,13 +1268,27 @@ export function useComposerEditor(
             ...(input.reference !== undefined ? { reference: input.reference } : {}),
           },
         },
-        { type: "text", text: " " },
+        { type: "text", text: input.after ? ` ${input.after} ` : " " },
       ];
-      // At the end, a delivery from outside the editor never replaces text the
-      // user had selected in it before looking away.
-      const transaction = options?.atEnd
-        ? ed.chain().insertContentAt(TextSelection.atEnd(ed.state.doc).to, content, { updateSelection: options.focus !== false })
-        : ed.chain().insertContent(content);
+      // Replace-in-place: attaching the full transcript of a chat whose
+      // concise one is already staged must swap the chip, not add a rival. In
+      // one step: drawing the new chip flushes React, and a page that mirrors
+      // this box would put the half-done text back.
+      const transaction = ed.chain().command(({ tr, commands }) => {
+        for (const hit of findAttachmentsBySourceKey(tr.doc, input.sourceKey)) tr.delete(hit.from, hit.to);
+        const insteadOf = options?.insteadOf, words: { from: number; to: number }[] = [], files: typeof words = [];
+        if (insteadOf) tr.doc.descendants((node, from) => {
+          const at = { from, to: from + node.nodeSize };
+          if (node.type.name === "attachment") { if (node.attrs.sourceKey && insteadOf(node.attrs.sourceKey)) files.push(at); }
+          else if (node.isText && node.text!.trim()) words.push(at);
+        });
+        for (const { from, to } of [...words, ...files.slice(-1)].sort((a, b) => b.from - a.from)) tr.delete(from, to);
+        // At the end, a delivery from outside the editor never replaces text the
+        // user had selected in it before looking away.
+        return options?.atEnd || insteadOf
+          ? commands.insertContentAt(TextSelection.atEnd(tr.doc).to, content, { updateSelection: options?.focus !== false })
+          : commands.insertContent(content);
+      });
       if (options?.focus !== false) transaction.scrollIntoView();
       transaction.run();
       if (options?.focus !== false) ed.view.focus();

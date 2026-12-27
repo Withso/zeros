@@ -34,6 +34,10 @@ vi.mock("@radix-ui/react-menu", async () => {
     SubTrigger: passthrough,
     SubContent: passthrough,
     Item: passthrough,
+    CheckboxItem: passthrough,
+    RadioGroup: passthrough,
+    RadioItem: passthrough,
+    ItemIndicator: passthrough,
     Label: passthrough,
     Separator: passthrough,
   };

@@ -13,6 +13,7 @@ const client = vi.hoisted(() => ({
   removeBotQueueItem: vi.fn(async () => {}),
   sendBotQueueItem: vi.fn(async () => {}),
   performBotAction: vi.fn(async () => {}),
+  retryBotWake: vi.fn(async () => {}),
   getBotFile: vi.fn(),
   getBotResult: vi.fn(),
   sendBotMessage: vi.fn(),
@@ -21,6 +22,10 @@ const client = vi.hoisted(() => ({
   updateBot: vi.fn(),
 }));
 vi.mock("../../../platform/cloud-bots", () => client);
+const toast = vi.hoisted(() => Object.assign(vi.fn(), { error: vi.fn() }));
+vi.mock("../../../shared/ui/primitives/elements", async (original) => ({
+  ...await original<typeof import("../../../shared/ui/primitives/elements")>(), toast,
+}));
 const projects = vi.hoisted(() => ({ getCloudProjects: vi.fn(async () => ({ projects: [] as unknown[] })) }));
 vi.mock("../../../platform/cloud-github-levels", () => projects);
 
@@ -45,7 +50,9 @@ let root: Root;
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  for (const fn of Object.values(client)) fn.mockClear();
+  for (const fn of [...Object.values(client), toast, toast.error]) fn.mockClear();
+  client.performBotAction.mockImplementation(async () => {});
+  client.retryBotWake.mockImplementation(async () => {});
   botHistoryCache.clear();
   botProfileCache.clear();
   clearBotsScope(scope);
@@ -353,5 +360,209 @@ describe("BotView", () => {
     expect(detailTerms()).toEqual(["Machine", "Model"]);
     expect(document.querySelector("[data-bot-details] [aria-busy='true']")).toBeNull();
     expect(projects.getCloudProjects).not.toHaveBeenCalled();
+  });
+
+  it("offers Archive beside a new machine, asks first, and keeps the queue", async () => {
+    client.getBot.mockResolvedValue(profileWith(null));
+    client.getBotMessages.mockResolvedValue(lostHistory("replace", [{ id: "66666666-6666-4666-8666-666666666666", text: "Check refunds", revision: 5, editing: false }]));
+    await renderView();
+    const archive = host.querySelector<HTMLButtonElement>("[data-bot-pending='recovery'] [data-bot-pending-action='archive']")!;
+    expect(archive.textContent).toBe("Archive");
+    act(() => archive.click());
+    expect(client.performBotAction).not.toHaveBeenCalled();
+    const confirm = document.querySelector("[data-bot-confirm='archive']")!;
+    expect(confirm.textContent).toContain("its queued messages are kept");
+    act(() => { confirm.querySelector<HTMLButtonElement>("[data-bot-confirm-action='archive']")!.click(); });
+    await settle();
+    expect(client.performBotAction.mock.calls).toEqual([[ORG, BOT, "archive", 4]]);
+    expect(client.removeBotQueueItem).not.toHaveBeenCalled();
+    expect(document.querySelector("[data-bot-confirm='archive']")).toBeNull();
+  });
+
+  it("offers only Recover while the same machine can come back", async () => {
+    client.getBotMessages.mockResolvedValue(lostHistory("restart"));
+    await renderView();
+    expect(host.querySelector("[data-bot-pending-action='retry']")).not.toBeNull();
+    expect(host.querySelector("[data-bot-pending-action='archive']")).toBeNull();
+  });
+
+  it("offers no Retry while sending is switched off, and puts the message back beside what was typed since", async () => {
+    client.getBotMessages.mockResolvedValue(lostHistory(null));
+    const input = await renderView();
+    client.sendBotMessage.mockRejectedValue(new ControlPlaneError(409, "bot_delivery_unavailable", ""));
+    typeInto(input, "Also check taxes");
+    pressEnter(input);
+    await settle();
+    const card = host.querySelector("[data-bot-pending='blocker']")!;
+    expect(card.querySelector("[data-bot-pending-title]")!.textContent).toBe("Delivery isn’t available");
+    expect(card.querySelector("[data-bot-pending-action]")).toBeNull();
+
+    typeInto(input, "And refunds");
+    act(() => { card.querySelector<HTMLElement>("[data-bot-queue-row='held'] [data-bot-queue-edit]")!.click(); });
+    expect(input.value).toBe("And refunds\n\nAlso check taxes");
+    expect(client.sendBotMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("never mixes a kept message into the queued one being edited", async () => {
+    const queued = { id: "66666666-6666-4666-8666-666666666666", text: "Check refunds", revision: 5, editing: false };
+    client.getBotMessages.mockResolvedValue(lostHistory(null, [queued]));
+    const input = await renderView();
+    client.sendBotMessage.mockRejectedValue(new ControlPlaneError(409, "bot_delivery_unavailable", ""));
+    typeInto(input, "Also check taxes");
+    pressEnter(input);
+    await settle();
+    const held = () => host.querySelector("[data-bot-queue-row='held']")!;
+    expect(held().querySelector("[data-bot-queue-edit]")).not.toBeNull();
+    act(() => { host.querySelector<HTMLElement>(`[data-bot-queue-row='${queued.id}'] [data-bot-queue-edit]`)!.click(); });
+    await settle();
+    expect(input.value).toBe("Check refunds");
+    expect(held().textContent).toContain("Also check taxes");
+    expect(held().querySelector("[data-bot-queue-edit]")).toBeNull();
+  });
+
+  const wakeRequest = { id: "88888888-8888-4888-8888-888888888888", role: "user", text: "Check the refunds", createdAt: summary.updatedAt, status: "failed", failureReason: "wake_failed" };
+  const failedWake = (recovery: "replace" | "restart" | null, queue: unknown[] = []) =>
+    ({ ...lostHistory(recovery, queue), messages: [wakeRequest], activity: "failed", failureReason: "wake_failed", hasRun: true });
+
+  /** Answers as the service does: plain Recover cancels the unanswered message, Retry sends exactly the one it names, once. */
+  const wakeService = (queue: unknown[] = []) => {
+    let revision = 4;
+    let page: Record<string, unknown> = failedWake("restart", queue);
+    const settleAs = (status: string, activity: string) => {
+      revision++;
+      page = { ...failedWake(null, queue), activity, failureReason: null, messages: [{ ...wakeRequest, status, failureReason: undefined }] };
+    };
+    client.getBot.mockImplementation(async () => ({ ...summary, createdAt: summary.updatedAt, organizationId: ORG, ownerUserId: "user", projectId: null, instructions: null, agent: "claude", model: "claude-opus-5-5", effort: "high", fast: false, revision }));
+    client.getBotMessages.mockImplementation(async () => page);
+    client.performBotAction.mockImplementation(async () => settleAs("cancelled", "waking"));
+    client.retryBotWake.mockImplementation((async (_org: string, _id: string, expected: number, messageId: string) => {
+      if (expected !== revision || messageId !== wakeRequest.id) throw new ControlPlaneError(409, "bot_revision_conflict", "This Bot changed. Reload it before continuing.");
+      settleAs("waking", "waking");
+    }) as never);
+    return { settleAs, touch: () => { revision++; } };
+  };
+  const wakeCard = () => host.querySelector("[data-bot-pending='wake']");
+  const wakeRetry = () => wakeCard()!.querySelector<HTMLButtonElement>("[data-bot-pending-action='retry']")!;
+
+  it("says that the Bot didn't wake and keeps the message in the card, where it can't be changed", async () => {
+    wakeService([{ id: "66666666-6666-4666-8666-666666666666", text: "Then taxes", revision: 5, editing: false }]);
+    const input = await renderView();
+    const card = wakeCard()!;
+    expect(card.querySelector("[data-bot-pending-title]")!.textContent).toBe("Scout didn’t wake");
+    expect([...card.querySelectorAll("[data-bot-queue-row]")].map((row) => row.textContent)).toEqual(["Check the refunds", "Then taxes"]);
+    expect(card.querySelector(`[data-bot-queue-row='${wakeRequest.id}'] button`)).toBeNull();
+    expect(host.querySelector("[data-bot-user-message]")).toBeNull();
+
+    expect(input.placeholder).toBe("Message Scout");
+    typeInto(input, "And taxes");
+    pressEnter(input);
+    await settle();
+    expect(client.sendBotMessage).not.toHaveBeenCalled();
+    expect(input.value).toBe("And taxes");
+  });
+
+  it("names the message on Retry, so the Bot answers it, and sends nothing itself", async () => {
+    wakeService();
+    await renderView();
+    act(() => { wakeRetry().click(); });
+    await settle();
+    expect(client.retryBotWake.mock.calls).toEqual([[ORG, BOT, 4, wakeRequest.id]]);
+    expect(client.performBotAction).not.toHaveBeenCalled();
+    expect(client.sendBotMessage).not.toHaveBeenCalled();
+    expect(wakeCard()).toBeNull();
+    const shown = host.querySelectorAll("[data-bot-user-message]");
+    expect([...shown].map((message) => message.textContent)).toEqual(["Check the refunds"]);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("asks only once on a double click, and offers nothing until the Bot is read again", async () => {
+    wakeService();
+    await renderView();
+    const button = wakeRetry();
+    act(() => { button.click(); button.click(); });
+    act(() => { button.click(); });
+    await settle();
+    expect(client.retryBotWake).toHaveBeenCalledTimes(1);
+    expect(client.sendBotMessage).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(wakeCard()).toBeNull();
+  });
+
+  it("uses the revision it read after a refusal for the next Retry", async () => {
+    const service = wakeService();
+    await renderView();
+    service.touch();
+    act(() => { wakeRetry().click(); });
+    await settle();
+    expect(toast.error.mock.calls).toEqual([["Scout changed. Check it and try again."]]);
+    act(() => { wakeRetry().click(); });
+    await settle();
+    expect(client.retryBotWake.mock.calls.map((call) => (call as unknown[])[2])).toEqual([4, 5]);
+    expect(wakeCard()).toBeNull();
+  });
+
+  it.each([
+    ["an older service doesn't know this Retry", new ControlPlaneError(400, "invalid_request", "Invalid request"), "Couldn’t wake Scout"],
+    ["the answer is lost", new Error("Failed to fetch"), "Couldn’t wake Scout"],
+    ["another window changed the Bot", new ControlPlaneError(409, "bot_revision_conflict", "This Bot changed. Reload it before continuing."), "Scout changed. Check it and try again."],
+  ])("says so and keeps the message when %s", async (_name, error, words) => {
+    wakeService();
+    client.retryBotWake.mockRejectedValue(error as never);
+    await renderView();
+    const reads = client.getBotMessages.mock.calls.length, profiles = client.getBot.mock.calls.length;
+    act(() => { wakeRetry().click(); });
+    await settle();
+    expect(toast.error.mock.calls).toEqual([[words]]);
+    expect(wakeCard()!.textContent).toContain("Check the refunds");
+    expect(client.getBotMessages.mock.calls.length).toBeGreaterThan(reads);
+    expect(client.getBot.mock.calls.length).toBeGreaterThan(profiles);
+    expect(client.performBotAction).not.toHaveBeenCalled();
+    expect(client.sendBotMessage).not.toHaveBeenCalled();
+  });
+
+  it("shows what really happened when Retry worked but its answer was lost", async () => {
+    const service = wakeService();
+    client.retryBotWake.mockImplementation((async () => { service.settleAs("waking", "waking"); throw new Error("Failed to fetch"); }) as never);
+    await renderView();
+    act(() => { wakeRetry().click(); });
+    await settle();
+    expect(wakeCard()).toBeNull();
+    expect(host.querySelector("[data-bot-user-message]")!.textContent).toBe("Check the refunds");
+    expect(client.sendBotMessage).not.toHaveBeenCalled();
+  });
+
+  it("keeps Recover when no message can be named", async () => {
+    client.getBotMessages.mockResolvedValue({ ...failedWake("restart"), messages: [{ ...wakeRequest, failureReason: undefined }] });
+    await renderView();
+    expect(wakeCard()).toBeNull();
+    expect(host.querySelector("[data-bot-pending-title]")!.textContent).toBe("Scout’s machine stopped");
+  });
+
+  it("offers no Retry when the machine can't be started again, and sends nothing into it", async () => {
+    client.getBotMessages.mockResolvedValue(failedWake(null));
+    const input = await renderView();
+    const card = host.querySelector("[data-bot-pending='wake']")!;
+    expect(card.textContent).toContain("Scout didn’t wake");
+    expect(host.querySelector("[data-bot-pending-action], [data-bot-turn-retry]")).toBeNull();
+    typeInto(input, "And taxes");
+    pressEnter(input);
+    await settle();
+    expect(client.sendBotMessage).not.toHaveBeenCalled();
+    expect(input.value).toBe("And taxes");
+  });
+
+  it("keeps the new-machine card when the wake failed because the machine is gone", async () => {
+    client.getBotMessages.mockResolvedValue(failedWake("replace"));
+    await renderView();
+    expect(host.querySelector("[data-bot-pending]")!.getAttribute("data-bot-pending")).toBe("recovery");
+    expect(host.querySelector("[data-bot-user-message]")!.textContent).toContain("Check the refunds");
+  });
+
+  it("keeps today's words with an older service", async () => {
+    const { failureReason: _reason, ...plain } = wakeRequest;
+    client.getBotMessages.mockResolvedValue({ ...lostHistory("restart"), messages: [plain] });
+    await renderView();
+    expect(host.querySelector("[data-bot-pending-title]")!.textContent).toBe("Scout’s machine stopped");
+    expect(host.querySelector("[data-bot-user-message]")!.textContent).toContain("No answer");
   });
 });

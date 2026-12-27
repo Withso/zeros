@@ -35,7 +35,7 @@ it("offers with / what the chat's agent there takes, and nothing that only this 
   const names = listed().join("\n");
   for (const name of ["/deploy", "/house-style", "/compact", "/init"]) expect(names).toContain(name);
   // Zeros' own actions on this Mac, and a skill that this computer never named.
-  for (const name of ["/mcp", "/clear", "/add-dir", "/agents", "/visualize"]) expect(names).not.toContain(name);
+  for (const name of ["/mcp", "/clear", "/add-dir", "/agents", "/restart", "/visualize"]) expect(names).not.toContain(name);
   expect(names).toContain("Ship it");
   await type("depl");
   expect(listed()).toHaveLength(1);
@@ -104,4 +104,5 @@ it("has no ring with a computer from before, and offers what every such agent ta
   expect(document.querySelector("[aria-label*='ontext']")).toBeNull();
   await type("/");
   expect(listed().join("\n")).toContain("/init");
+  expect(listed().join("\n")).not.toContain("/restart");
 });
