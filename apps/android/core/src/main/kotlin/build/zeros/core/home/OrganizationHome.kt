@@ -11,13 +11,18 @@ import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceList
 import build.zeros.core.WorkspaceLists
 import build.zeros.core.WorkspaceListsState
+import build.zeros.core.above.ChatDesk
+import build.zeros.core.above.ChatDesks
 import build.zeros.core.auth.AccountKey
+import build.zeros.core.chat.ChatAddress
 import build.zeros.core.chat.Chats
 import build.zeros.core.chat.KeptChats
 import build.zeros.core.link.WorkspaceLinks
 import build.zeros.core.live.LiveNotice
 import build.zeros.core.live.LiveState
 import build.zeros.core.rooms.Rooms
+import build.zeros.core.send.ChatSenders
+import build.zeros.core.send.SavedSends
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
@@ -48,9 +53,15 @@ public class OrganizationHome internal constructor(
     private val preferences: HomePreferences,
     private val saved: SavedReads,
     keptChats: KeptChats,
+    savedSends: SavedSends,
+    /** Whether messages leave this phone. */
+    sends: Boolean,
+    isOnline: StateFlow<Boolean>,
     private val saves: OrderedSaves,
     private val scope: CoroutineScope,
     clock: Clock,
+    /** Someone turned cloud workspaces off for the organization. */
+    isCloudOff: Flow<Boolean>,
 ) {
     /** What the agents are at, by workspace and session. */
     private class Agents(
@@ -91,6 +102,45 @@ public class OrganizationHome internal constructor(
 
     public val rooms: Rooms =
         Rooms(account, organizationId, client, saved, ::workspace, ::agents, scope, clock)
+
+    public val senders: ChatSenders =
+        ChatSenders(
+            account = account,
+            organizationId = organizationId,
+            client = client,
+            saved = savedSends,
+            files = { _, content -> content },
+            sends = sends,
+            chats = chats,
+            isOnline = isOnline,
+            live = ::live,
+            workspace = ::workspace,
+            scope = scope,
+            clock = clock,
+        )
+
+    private val desks =
+        ChatDesks(
+            account = account,
+            organizationId = organizationId,
+            client = client,
+            chats = chats,
+            links = links,
+            senders = senders,
+            saved = saved,
+            saves = saves,
+            live = ::live,
+            workspace = ::workspace,
+            askWorkspace = lists::changed,
+            isListed =
+                lists.state
+                    .map { it.active.workspaces != null && !it.active.isSaved }
+                    .stateIn(scope, SharingStarted.Eagerly, false),
+            isOnline = isOnline,
+            isCloudOff = isCloudOff.stateIn(scope, SharingStarted.Eagerly, false),
+            scope = scope,
+            clock = clock,
+        )
 
     public val state: StateFlow<HomeState> =
         combine(lists.state, preferences.view, agents, unread, ::home)
@@ -136,6 +186,20 @@ public class OrganizationHome internal constructor(
                 .distinctUntilChanged()
                 .collect(chats::keepOnly)
         }
+    }
+
+    /** Where the person deals with one session. Always the same one for that. */
+    public fun desk(
+        workspaceId: String,
+        chatId: String,
+    ): ChatDesk = desks.open(workspaceId, chatId)
+
+    /** What the agent of one session does. Null while that isn't known. */
+    private fun live(chat: ChatAddress): Flow<LiveState?> {
+        val id = chat.workspace.workspaceId
+        return agents
+            .map { if (id in it.current) it.chats[id]?.get(chat.chatId) ?: LiveState.Idle else null }
+            .distinctUntilChanged()
     }
 
     /** Reads everything again. False when the server didn't answer. */
@@ -200,6 +264,8 @@ public class OrganizationHome internal constructor(
                 chats.remove(id)
                 links.remove(id)
                 rooms.remove(id)
+                senders.remove(id)
+                desks.remove(id)
                 note(unread.value.forget(id))
             }
         }

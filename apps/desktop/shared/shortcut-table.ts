@@ -254,6 +254,18 @@ const CATEGORIES = [
         keywords: ["unread", "question", "approval", "attention", "waiting", "jump"],
       },
       {
+        id: "find-in-chat",
+        label: "Find in chat",
+        keys: ["⌘F"],
+        keywords: ["search", "words", "text", "conversation", "output"],
+      },
+      {
+        id: "find-step",
+        label: "Next or previous match (while finding)",
+        keys: ["⌘G", "⇧⌘G"],
+        keywords: ["search", "find", "again"],
+      },
+      {
         id: "previous-message",
         label: "Previous user message (outside composer)",
         keys: ["⌘↑"],

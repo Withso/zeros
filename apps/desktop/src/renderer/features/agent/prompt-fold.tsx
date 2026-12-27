@@ -8,6 +8,7 @@ import { flushSync } from "react-dom";
 
 import { cn } from "@/renderer/shared/ui/cn";
 import { Button } from "@/renderer/shared/ui/primitives/button";
+import { useFindFold } from "./find/find-folds";
 
 /** The text a folded message keeps: five 22px lines of the reading size. */
 export const PROMPT_FOLD_COLLAPSED_PX = 110;
@@ -38,9 +39,12 @@ export function promptFolds(height: number): boolean {
 
 export function PromptFold({
   children,
+  messageId,
   surfaceActive = true,
 }: {
   children: React.ReactNode;
+  /** The message inside, for find in chat to unfold. */
+  messageId?: string;
   /** False while the chat is a hidden retained layer: the fold neither
    *  measures nor stays unfolded there. */
   surfaceActive?: boolean;
@@ -53,6 +57,7 @@ export function PromptFold({
   const [expanded, setExpanded] = useState(false);
   const [edges, setEdges] = useState({ above: false, below: false });
   const unfolded = folds && expanded;
+  useFindFold({ open: !folds || expanded, reveal: () => setExpanded(true), holds: ({ key }) => key === messageId });
   const unfoldedRef = useRef(false);
   const revealToggle = useRef(false);
   const revealFocused = useRef<HTMLElement | null>(null);
