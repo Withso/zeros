@@ -419,6 +419,12 @@ export class CodexAppServerTranslator {
    *  codex's own auto-compactions stay "auto" (grouped). */
   private manualCompactionExpected = false;
 
+  get hasPendingRuntimeWork(): boolean {
+    return this.manualCompactionExpected || this.pendingSleepItems.size > 0 ||
+      [...this.agentGroups.values()].some(group => !group.terminal) ||
+      [...this.mcpOauthAttempts.values()].some(a => a.awaitingResponse || (!a.inventoryConfirmed && a.state === "opening"));
+  }
+
   /** Adapter hook — see manualCompactionExpected. */
   expectManualCompaction(): void {
     this.manualCompactionExpected = true;

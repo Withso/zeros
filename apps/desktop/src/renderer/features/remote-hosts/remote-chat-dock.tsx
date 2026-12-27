@@ -354,7 +354,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     copyToClipboard(message.text);
     setCopiedId(id);
   };
-  const stop = useLatestCallback(() => void attempt(() => queues?.stop(chatId)));
+  const stop = useLatestCallback(() => attempt(() => queues?.stop(chatId)));
 
   const activeChatId = useActiveChatId(), collapsed = usePaneComposerCollapsed(paneId) && surfaceActive;
   const handoutAsks = useHandoutAsks(chatId);
@@ -366,7 +366,8 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     composerEditor: composer.editor, focusComposer: composer.focus, composerCardRef: cardRef, composerDockRef: dockRef, askLabelRef, askPillRef,
   });
   const submitState = composerSubmitState({ streaming: turnId !== null && plan === null, hasDraft: !composer.isEmpty, editingQueuedMessage: editingId !== null, followUpPolicy: "steer" });
-  useStopTurnKeys({ chatId, live: surfaceActive && mayRun && !collapsed && submitState.stop, stop, composerCardRef: cardRef, composerDockRef: dockRef, canvasComposerSlotRef: NO_CANVAS });
+  const canStop = mayRun && submitState.stop;
+  useStopTurnKeys({ chatId, live: surfaceActive && canStop && !collapsed, stop, composerCardRef: cardRef, composerDockRef: dockRef, canvasComposerSlotRef: NO_CANVAS });
   const fileInputRef = useRef<HTMLInputElement>(null);
   const onAttachFiles = useLatestCallback(() => connected ? fileInputRef.current?.click() : void toast.info(NOT_CONNECTED));
   const onFiles = useLatestCallback((files: FileList | null) => void composer.insertFiles(files).finally(() => { if (fileInputRef.current) fileInputRef.current.value = ""; }));
@@ -426,7 +427,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     />
   ), [copiedId, mayRun, onCopyReturned, onEditAgain, onForget, onSendAgain, problem, returned, returnedCollapsed, surfaceActive]);
   const onNote = useLatestCallback(() => void submit("allow")), noted = plan !== null && editingId === null && !composer.isEmpty;
-  const asks = useMemo(() => <RemoteApprovals plan={plan} onNote={noted ? onNote : undefined} chatId={chatId} surfaceActive={surfaceActive} ask={ask} />, [ask, chatId, noted, onNote, plan, surfaceActive]);
+  const asks = useMemo(() => <RemoteApprovals plan={plan} onNote={noted ? onNote : undefined} stop={canStop ? stop : undefined} chatId={chatId} surfaceActive={surfaceActive} ask={ask} />, [ask, canStop, chatId, noted, onNote, plan, stop, surfaceActive]);
   const held = !connected || starting;
   const offered = useMemo(() => agent && offeredAgents(isNew ? ready : [agent]), [agent, isNew, ready]);
   const catalog = useMemo(() => offeredCatalog(offered?.find(row => row.id === agent?.provider)?.models ?? []), [agent, offered]);

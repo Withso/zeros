@@ -44,7 +44,7 @@ public class AgentChoices(
     ) {
         mutableChats.update { it + (chat to choice) }
         // Plan belongs to its chat alone.
-        val lasting = if (choice.isPlan) choice.copy(permissionMode = "") else choice
+        val lasting = if (choice.isPlan) choice.copy(permissionMode = AgentChoice.FULL) else choice
         if (lasting == mutableLast.value) return
         mutableLast.value = lasting
         saves.save(SavedReadOwner.Account, NAME, WireJson.encodeToString(lasting))

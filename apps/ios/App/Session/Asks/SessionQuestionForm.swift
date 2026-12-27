@@ -81,7 +81,7 @@ private struct SessionFormField: View {
                 text
             }
             if let about = item.field?.description, !about.isEmpty {
-                Text(verbatim: about).boardFont(14).foregroundStyle(ZerosColor.secondary)
+                Text(verbatim: about).boardFont(14).foregroundStyle(ZerosColor.quietInRows)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.bottom, 10)
             }
@@ -95,7 +95,7 @@ private struct SessionFormField: View {
 
     private var text: some View {
         TextField(text: Binding { draft.words[item.id] ?? "" } set: { draft.write($0, for: item) },
-                  prompt: placeholder.foregroundStyle(ZerosColor.secondary)) { label }
+                  prompt: placeholder.foregroundStyle(ZerosColor.quietInRows)) { label }
             .font(.callout).foregroundStyle(ZerosColor.ink)
             .focused(focus, equals: item.id)
             .submitLabel(next == nil ? .done : .next)
@@ -134,7 +134,7 @@ private struct SessionFormMenu: View {
             }
         } label: {
             HStack(spacing: 8) {
-                value.font(.callout).foregroundStyle(picked == nil ? ZerosColor.secondary : ZerosColor.ink)
+                value.font(.callout).foregroundStyle(picked == nil ? ZerosColor.quietInRows : ZerosColor.ink)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)

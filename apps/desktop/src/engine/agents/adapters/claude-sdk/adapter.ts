@@ -2936,13 +2936,6 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         } as RequestPermissionResponse);
       }
     }
-    // Release any parked questions so a blocked turn unwinds.
-    for (const questionId of [...state.pendingQuestions.keys()]) {
-      this.settleQuestion(state, questionId, { outcome: "dismissed" });
-    }
-    for (const questionId of [...state.pendingElicitations.keys()]) {
-      this.settleElicitation(state, questionId, { outcome: "dismissed" });
-    }
     // Cancel the local side first; interrupt's native receipt cannot account
     // for input the SDK has not pulled yet. A buffered original prompt also
     // needs local settlement because no native result will ever arrive for it.
@@ -3029,6 +3022,14 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       }
     })();
     state.cancelOperation = operation;
+    // The interrupt is on its way, and only now is a parked question let go: a
+    // refusal that comes first would tell Claude to carry on without an answer.
+    for (const questionId of [...state.pendingQuestions.keys()]) {
+      this.settleQuestion(state, questionId, { outcome: "dismissed", stopped: true });
+    }
+    for (const questionId of [...state.pendingElicitations.keys()]) {
+      this.settleElicitation(state, questionId, { outcome: "dismissed", stopped: true });
+    }
     try {
       await operation;
     } finally {
@@ -4247,9 +4248,13 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       // the tool is ALWAYS denied (never allowed to run its native dialog in
       // a headless process); a parked dialog is cancelled alongside.
       pq.dialogResolve?.({ behavior: "cancelled" });
+      const { stopped = false, unanswerable = false } = outcome.outcome === "dismissed" ? outcome : {};
       pq.toolResolve?.({
         behavior: "deny",
-        message: outcome.outcome === "dismissed" && outcome.unanswerable
+        ...(stopped && { interrupt: true }),
+        message: stopped
+          ? "The user stopped you without answering. Wait for their next message."
+          : unanswerable
           ? "The user can't answer this here. Go on with your best judgment, and say in your reply what is still open."
           : "The user dismissed the question without answering; proceed with your best judgment or ask again if essential.",
       });

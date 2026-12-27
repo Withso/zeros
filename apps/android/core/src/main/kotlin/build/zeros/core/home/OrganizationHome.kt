@@ -21,6 +21,7 @@ import build.zeros.core.chat.Chats
 import build.zeros.core.chat.KeptChats
 import build.zeros.core.chat.Writer
 import build.zeros.core.chat.Writers
+import build.zeros.core.composer.ComposerLink
 import build.zeros.core.link.WorkspaceLinks
 import build.zeros.core.link.takeOut
 import build.zeros.core.live.LiveNotice
@@ -128,6 +129,12 @@ public class OrganizationHome internal constructor(
             client.start(workspace)
             lists.changed(workspaceId)
         }
+    }
+
+    /** For the message field. */
+    public fun composerLink(workspaceId: String): ComposerLink {
+        val link = links.open(workspaceId)
+        return ComposerLink(workspaceId, link, client, link::stayOpen)
     }
 
     public val senders: ChatSenders =

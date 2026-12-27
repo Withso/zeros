@@ -457,6 +457,7 @@ function parseSelection(active: string, fallback: SectionId = "general", unified
 }
 
 const PAGE_HEADING_CLS = "m-0 text-lg leading-6 font-medium text-fg1";
+const PROJECT_HEADING_CLS = cn(PAGE_HEADING_CLS, "wrap-anywhere select-text");
 const NO_CLOUD_REPOSITORIES: readonly string[] = [];
 const NO_SETTINGS_PROJECTS: SettingsProject[] = [];
 const NO_CLOUD_PROJECTS: CloudProject[] = [];
@@ -747,10 +748,16 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
     availableSectionIds,
   );
 
-  // Hiding a panel clamps the shared scroller, so restore offsets by section.
-  const detailScrollRef = useScrollMemoryRef(
-    activeSection ? `settings:${owner}:${activeSection.id}` : null,
-  );
+  // One scroller hosts every page, and hiding a panel clamps it, so restore offsets by page.
+  // A repository's second folder is a page of its own; its default folder is the project's.
+  const otherFolder = projectFolderId !== currentProject?.local[0]?.id ? projectFolderId : null;
+  // A saved project whose list is still loading shows no page yet.
+  const detailPage = activeSection ? selection.scope === "user" ? activeSection.id : null
+    : currentProject ? `project:${currentProject.key}${otherFolder ? `|${otherFolder}` : ""}`
+    : currentCloudProject ? `project:cloud:${currentCloudProject.id}`
+    : selection.scope === "cloud-repo" ? `cloud-repo:${selection.repository}:${selection.tab}`
+    : null;
+  const detailScrollRef = useScrollMemoryRef(detailPage && `settings:${owner}:${detailPage}`, !activeSection);
 
   const handleBack = () => {
     if (!leaveSettingsInShellTab()) dispatch({ type: "RETURN_FROM_SETTINGS" });
@@ -956,7 +963,7 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
               {currentProject && (
                 <div className="flex flex-col gap-8">
                   <header className="flex min-w-0 flex-col gap-1">
-                    <h1 className={PAGE_HEADING_CLS}>{currentProject.label}</h1>
+                    <h1 className={PROJECT_HEADING_CLS}>{currentProject.label}</h1>
                     <p className="text-fg2 m-0 truncate text-xs leading-4.5">{currentProject.subtitle}</p>
                   </header>
                   <ProjectPage key={`${currentProject.key}|${projectFolderId ?? ""}`} project={currentProject} surfaceActive={pageActive}
@@ -979,7 +986,7 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
               {currentCloudProject && cloudOrganization && githubLevels.projects && (
                 <div className="flex flex-col gap-8">
                   <header className="flex min-w-0 flex-col gap-1">
-                    <h1 className={PAGE_HEADING_CLS}>{currentCloudProject.name}</h1>
+                    <h1 className={PROJECT_HEADING_CLS}>{currentCloudProject.name}</h1>
                     <p className="text-fg2 m-0 truncate text-xs leading-4.5">{cloudProjectSubtitle(currentCloudProject, cloudOrganization.name, githubLevels.connections?.solo === true)}</p>
                   </header>
                   <CloudProjectPage key={currentCloudProject.id} project={currentCloudProject} organization={cloudOrganization}

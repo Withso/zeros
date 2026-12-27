@@ -28,4 +28,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "zeros-android"
 
-include(":app", ":cloud", ":core", ":design", ":home", ":session")
+include(":app", ":cloud", ":composer", ":core", ":design", ":home", ":session")

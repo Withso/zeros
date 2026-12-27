@@ -3773,7 +3773,9 @@ function AgentChatBody({
   // typed below queues behind the turn (Send now steers it in). A blocking
   // card holds the keyboard, so its shortcuts work until the user clicks into
   // the composer (see composerCardDock).
-  const pendingQuestion = session.pendingQuestions?.[0] ?? null;
+  // Stop ends a question too: in Cloud its card is gone while Stop is on its way, and back if that is refused.
+  const stoppingCloud = isCloudWorkspace(session.cwd) && !!session.cloudStop && session.cloudStop.state !== "failed";
+  const pendingQuestion = stoppingCloud ? null : session.pendingQuestions?.[0] ?? null;
   const questionCardActive = !!pendingQuestion && !permissionCardActive && !asksForComputer;
   const blockingQuestionActive = questionCardActive && pendingQuestion?.request.blocking === true;
   const { concealed: composerConcealed, cardHoldsKeyboard } = composerCardDock({
@@ -5567,6 +5569,8 @@ function AgentChatBody({
                     key={pendingQuestion.questionId}
                     request={pendingQuestion.request}
                     onRespond={(response) => session.respondToQuestion(response)}
+                    onStop={() => void session.cancel()}
+                    expiryStops={isCloudWorkspace(session.cwd)}
                   />
                 )}
                 {/* Plan review (Claude's ExitPlanMode): a standalone card above the

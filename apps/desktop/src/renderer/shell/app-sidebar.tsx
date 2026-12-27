@@ -106,7 +106,7 @@ import {
   sidebarHiddenPlacements, sidebarRepositoryFilterOwner, sidebarRepositoryIds, useSidebarListPreferences,
 } from "../state/sidebar-list-preferences";
 import { deleteSection, endNewSection, saveNewSection, setShownSections, useNewSectionDraft, useSectionAnnouncement } from "../state/sidebar-section-actions";
-import { isOwnSectionId, useOwnSections } from "../state/sidebar-sections";
+import { isOwnSectionId, useOwnSections, type OwnSectionId } from "../state/sidebar-sections";
 import {
   notifyProjectsChanged,
   peekWorkspacesFor,
@@ -172,6 +172,7 @@ import {
 } from "./sidebar-workspace-model";
 import { SidebarWorkspaceMenu, type SidebarWorkspaceMenuGroups } from "./sidebar-workspace-menu";
 import { SidebarGroupHeader } from "./sidebar-group-header";
+import { addWorkspaceRows } from "./sidebar-add-workspaces-model";
 import { SidebarOwnSectionHeader, SidebarSectionNameInput } from "./sidebar-own-section-header";
 import { REPOSITORY_ICON_CHIP_CLS, RepositoryIcon } from "../features/repositories/repository-icon";
 import { sidebarChatIdsByWorkspace, useSidebarWorkspaceSignals, useWorkspaceStatusSignals } from "./use-sidebar-workspace-signals";
@@ -667,7 +668,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
       .map(group => ({ key: group.key, label: group.label, pinned: true }));
     return { grouping: groupingId, items: [...orderSidebarGroups(live, item => item.key, order), ...pinned], hidden: hiddenKeys };
   }, [activeAtByWorkspaceId, groupingId, hiddenPlacements, islandOf, ownerOf, placesMachines, projects, realWorkspaces, remoteRows, repositoryIds, sharing, signalOfWorkspace, unifiedPlacements, view]);
-  const buildSections = useCallback((expanded: ReadonlySet<string>) => {
+  const buildSections = useCallback((expanded: ReadonlySet<string>, instead: Partial<Parameters<typeof buildSidebarSections>[0]> = {}) => {
     return buildSidebarSections({
       expandedWorkspaceIds: expanded,
       filter: listFilter,
@@ -684,9 +685,16 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
       ownSections: personSections,
       allWorkspaces: realWorkspaces,
       sharing,
+      ...instead,
     });
   }, [dedupedPendingCreates, listFilter, preferences.sort, repositoryIds, hiddenPlacements, activeAtByWorkspaceId, placesMachines, projects, realWorkspaces, remoteRows, sharing, sectionOf, personSections, unifiedPlacements, view, signalOfWorkspace, ownerOf, islandOf, viewArgs]);
   const sections = useMemo(() => buildSections(expandedWorkspaceIds), [buildSections, expandedWorkspaceIds]);
+  /** What "Add workspaces…" offers for a section. */
+  const workspacesToAdd = useCallback((target: OwnSectionId) => {
+    const groupOf = unifiedPlacements ? projectGroupLookup(projects) : null;
+    return addWorkspaceRows({ target, workspaces: realWorkspaces, ownSections: personSections,
+      build: instead => buildSections(expandedWorkspaceIds, instead), repositoryName: project => projectDisplayName(project, groupOf) });
+  }, [buildSections, expandedWorkspaceIds, personSections, projects, realWorkspaces, unifiedPlacements]);
   const remoteArchived = useMemo(() => remote?.archived?.length ? machineRows({ ...remote, rows: remote.archived }, machines, userId, ownerOrganizationId, projects) : NO_MACHINE_WORKSPACES,
     [remote, machines, userId, ownerOrganizationId, projects]);
   const entries = useMemo(() => sections.flatMap(section => section.entries), [sections]);
@@ -925,6 +933,10 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
     () => { if (!createIsBusy()) openDispatcher(createProject() ?? undefined); },
     [createProject, openDispatcher],
   );
+  const handleCreateInSection = useCallback((sectionId: OwnSectionId) => {
+    // A workspace on another computer can't be in a section, so an unsent message there stays where it is.
+    if (!createIsBusy()) openDispatcher((draftTarget?.placement === "remote" ? contextProject?.id : createProject()) ?? undefined, sectionId);
+  }, [contextProject?.id, createProject, draftTarget?.placement, openDispatcher]);
   const collapsedSections = useMemo<readonly string[]>(
     () => [...preferences.view.collapsedSections, ...personSections.flatMap(section => section.collapsed ? [section.id] : [])],
     [personSections, preferences.view.collapsedSections],
@@ -1210,6 +1222,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
           }
           opening={openingRoot === entry.project.repoRoot}
           groupId={groupId}
+          sectionId={isOwnSectionId(section) ? section : null}
           onToggle={() => setRepositoryCollapsed(collapseKey, !collapsedRepositories.has(collapseKey))}
         />
         <div
@@ -1474,6 +1487,8 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
                       section={personSection}
                       total={section.hidden?.length ? items.length + section.hidden.length : undefined}
                       filterCounts={() => sidebarFilterCounts(section.workspaces ?? [], signalOfWorkspace, islandOf)}
+                      addable={() => workspacesToAdd(personSection.id)}
+                      onCreate={() => handleCreateInSection(personSection.id)}
                       onDelete={() => deleteSection(filterOwner, personSection,
                         [...items.flatMap(item => item.kind === "workspace" ? [item.workspace] : []), ...section.hidden ?? []]
                           .map(workspace => sharing ? sharingOwnerOf(workspace) : "mine"))}
@@ -1489,7 +1504,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
                     />
                   )}
                   <div id={sectionId} role="group" aria-label={section.label} className="flex flex-col gap-0.5 empty:hidden">
-                    {personSection && !collapsed && !realWorkspaces.some(workspace => sectionOf(workspace) === id) && (
+                    {personSection && !collapsed && items.length === 0 && !realWorkspaces.some(workspace => sectionOf(workspace) === id) && (
                       <p className="text-fg3 truncate px-2 text-3xxs leading-7">Right-click a workspace to add</p>
                     )}
                     {collapsed
