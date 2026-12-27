@@ -148,6 +148,8 @@ export function ComputerUseSettingsSection({
   );
 }
 
+const NO_BLOCKED_APPS: readonly string[] = [];
+
 function LocalComputerUseSettings({
   surfaceActive,
   computerUse,
@@ -188,7 +190,7 @@ function LocalComputerUseSettings({
       pending.show_agent_cursor?.value ?? confirmed.showAgentCursor,
   };
   const blockedApps = pendingBlockedApps?.value ?? confirmed.blockedApps;
-  const nativeNames = useNativeAppNames(blockedApps, surfaceActive);
+  const nativeNames = useNativeAppNames(computerUse ? blockedApps : NO_BLOCKED_APPS, surfaceActive);
   const appNames = blockedApps.map((id, index) => nativeNames[index] ?? knownComputerAppName(id) ?? id);
   const managed = (key: ComputerUseSettingKey) =>
     computerUseSettingIsManaged(sources, key);

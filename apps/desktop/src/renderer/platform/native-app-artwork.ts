@@ -120,7 +120,8 @@ export function useNativeAppName(
   return useCachedArtwork(resource, nativeBundleId(bundleId), active);
 }
 
-/** The names of a whole list, in its order, so rows that share one can be told apart. */
+/** The names of a whole list, in its order, so rows that share one can be told apart.
+ * An inactive surface keeps the names it has, without reading or subscribing. */
 export function useNativeAppNames(
   bundleIds: readonly string[],
   active: boolean,
@@ -131,10 +132,10 @@ export function useNativeAppNames(
   const ids = useMemo(() => key.split("\n"), [key]);
   const subscribe = useCallback(
     (listener: () => void) => {
-      const stops = ids.filter(Boolean).map((id) => resource.cache.subscribe(id, listener));
+      const stops = (active ? ids.filter(Boolean) : []).map((id) => resource.cache.subscribe(id, listener));
       return () => stops.forEach((stop) => stop());
     },
-    [resource, ids],
+    [resource, ids, active],
   );
   // One string is a stable snapshot; a fresh array would render forever.
   const read = () => JSON.stringify(ids.map((id) => (id && resource.cache.getSnapshot(id).data) || null));

@@ -5,11 +5,23 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
   apps: [] as string[],
+  computerUse: true,
   sources: {} as Record<string, string>,
   write: vi.fn(async (_patch: unknown) => ({})),
   names: vi.fn(async (_ids: string[]): Promise<Record<string, string | null>> => ({})),
   other: [] as string[],
+  listens: [] as string[],
 }));
+vi.mock("../../../shared/lib/keyed-async-cache", async original => {
+  const module = await original<typeof import("../../../shared/lib/keyed-async-cache")>();
+  return { ...module, KeyedAsyncCache: class<T> extends module.KeyedAsyncCache<T> {
+    constructor(...options: ConstructorParameters<typeof module.KeyedAsyncCache<T>>) {
+      super(...options);
+      const subscribe = this.subscribe;
+      this.subscribe = (key, listener) => { state.listens.push(key); return subscribe(key, listener); };
+    }
+  } };
+});
 vi.mock("../../team/team-store", () => ({
   useActiveOrganization: () => null,
   getActiveOrganizationIdSnapshot: () => "",
@@ -26,7 +38,7 @@ vi.mock("../use-settings", () => {
     useSettingsLayer: () => layer,
   };
 });
-vi.mock("../agent-control-rollout", () => ({ useAgentControlFeatureActive: () => true }));
+vi.mock("../agent-control-rollout", () => ({ useAgentControlFeatureActive: (feature: string) => feature !== "computerUse" || state.computerUse }));
 vi.mock("../computer-use-status", () => ({
   useComputerUseStatus: () => null,
   refreshComputerUseStatus: vi.fn(),
@@ -48,10 +60,10 @@ import { ComputerUseSettingsSection } from "../computer-use-panel";
 let root: Root, container: HTMLElement;
 const removeButtons = () => [...container.querySelectorAll("button")].filter(button => button.textContent === "Remove");
 const names = () => removeButtons().map(button => button.getAttribute("aria-label") ?? button.textContent);
-const show = async (apps: string[], sources: Record<string, string> = {}) => {
+const show = async (apps: string[], sources: Record<string, string> = {}, surfaceActive = true) => {
   state.apps = apps;
   state.sources = sources;
-  await act(async () => { root.render(createElement(ComputerUseSettingsSection, { device: true })); });
+  await act(async () => { root.render(createElement(ComputerUseSettingsSection, { device: true, surfaceActive })); });
 };
 
 beforeEach(() => {
@@ -60,6 +72,8 @@ beforeEach(() => {
   (window as { __ZEROS_NATIVE__?: unknown }).__ZEROS_NATIVE__ = {};
   vi.clearAllMocks();
   state.other = [];
+  state.listens = [];
+  state.computerUse = true;
   state.names.mockImplementation(async ids => Object.fromEntries(ids.map(id =>
     [id, { "com.example.notes": "Harbor Notes", "com.example.beta.notes": "Harbor Notes", "com.example.mail": "Harbor Mail" }[id] ?? null])));
   container = document.body.appendChild(document.createElement("div"));
@@ -114,5 +128,46 @@ describe("Remove in Blocked apps", () => {
     await show(["com.example.notes"], { "computer_use.blocked_apps": "managed" });
     expect(names()).toEqual(["Remove Harbor Notes from blocked apps"]);
     expect(removeButtons()[0]!.disabled).toBe(true);
+  });
+
+  it("asks and listens for no name while only the browser's cursor setting shows", async () => {
+    state.computerUse = false;
+    await show(["com.example.notes"]);
+    expect(container.textContent).not.toContain("Blocked apps");
+    expect(container.querySelector("#computer-use-show-agent-cursor")).not.toBeNull();
+    expect(state.names).not.toHaveBeenCalled();
+    expect(state.listens).toEqual([]);
+
+    state.computerUse = true;
+    await show(["com.example.notes"]);
+    expect(names()).toEqual(["Remove Harbor Notes from blocked apps"]);
+    expect(state.names.mock.calls).toEqual([[["com.example.notes"]]]);
+    expect(state.listens).toContain("com.example.notes");
+
+    state.computerUse = false;
+    state.listens = [];
+    await show(["com.example.notes", "com.example.mail"]);
+    expect(removeButtons()).toEqual([]);
+    expect(state.names).toHaveBeenCalledTimes(1);
+    expect(state.listens).toEqual([]);
+  });
+
+  it("asks and listens for no name on an inactive surface, and keeps the names it has", async () => {
+    await show(["com.example.notes"], {}, false);
+    expect(names()).toEqual(["Remove com.example.notes from blocked apps"]);
+    expect(state.names).not.toHaveBeenCalled();
+
+    let answer!: (value: Record<string, string | null>) => void;
+    state.names.mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+    await show(["com.example.notes"]);
+    await show(["com.example.notes"], {}, false);
+    await act(async () => answer({ "com.example.notes": "Harbor Notes" }));
+    expect(names()).toEqual(["Remove com.example.notes from blocked apps"]);
+
+    await show(["com.example.notes"]);
+    expect(names()).toEqual(["Remove Harbor Notes from blocked apps"]);
+    await show(["com.example.notes"], {}, false);
+    expect(names()).toEqual(["Remove Harbor Notes from blocked apps"]);
+    expect(state.names).toHaveBeenCalledTimes(1);
   });
 });
