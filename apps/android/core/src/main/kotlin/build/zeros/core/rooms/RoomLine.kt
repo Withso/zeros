@@ -101,7 +101,8 @@ internal fun JsonObject.text(name: String): String? = (this[name] as? JsonPrimit
 
 internal fun JsonObject.visibleText(): String? {
     val words = text("text")
-    return if (text("role") == "user") (text("displayText") ?: words)?.withoutHandoff() else words
+    if (text("role") != "user") return words
+    return text("displayText") ?: if (text("retryText") != null) words else words?.withoutHandoff()
 }
 
 private const val LONGEST = 200

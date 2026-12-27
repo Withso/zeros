@@ -20,16 +20,32 @@ public data class Handoff internal constructor(
     }
 }
 
-/** A title or saved preview may already have been cut short before the closing tag. */
-internal val String.isHandoffPreview: Boolean get() = startsWith("${Handoff.OPEN} from=")
+internal const val INTRODUCTION =
+    "This is a side chat branched from another conversation at the message quoted below. " +
+        "The transcript is that conversation up to and including the message, for context only; " +
+        "it is not a new request. Answer the user message that follows it."
 
-// The quoted conversation can itself contain a closing tag.
-private fun String.handoffEnd(): Int {
-    if (!startsWith("${Handoff.OPEN} ") && !startsWith("${Handoff.OPEN}>")) return 0
-    val end = lastIndexOf(Handoff.END)
-    return if (end < 0) 0 else end + Handoff.END.length
+private const val SIDE = "\" kind=\"side_chat\">"
+private const val START = Handoff.OPEN + " from=\""
+
+/** A saved title may have been shortened and its line breaks folded. */
+internal val String.isHandoffPreview: Boolean
+    get() = startsWith(START) &&
+        replace('\n', ' ').contains("$SIDE This is a side chat branched from another conversation")
+
+/** With separate display and retry fields the visible suffix determines the boundary, even if it quotes the delimiter. */
+internal fun String.handoff(display: String? = null): Handoff? {
+    if (!startsWith(START) || !substringBefore('\n').endsWith(SIDE)) return null
+    if (display != null) {
+        if (length <= display.length || !endsWith(display)) return null
+        return substring(0, length - display.length).takeIf { it.endsWith(Handoff.END) }?.let { Handoff(it) }
+    }
+    // Older rows have only the prompt. Require the introduction and transcript written by the clients.
+    if (!startsWith("$INTRODUCTION\n\nBranched from:\n> ", indexOf('\n') + 1)) return null
+    val end = indexOf(Handoff.END)
+    if (end < 0 || indexOf("\n\nhandoff transcript\n\n---\n\n") !in 1 until end) return null
+    return Handoff(substring(0, end + Handoff.END.length))
 }
 
-internal fun String.withoutHandoff(): String = substring(handoffEnd())
-
-internal fun String.handoff(): Handoff? = handoffEnd().takeIf { it > 0 }?.let { Handoff(substring(0, it)) }
+internal fun String.withoutHandoff(display: String? = null): String =
+    handoff(display)?.let { substring(it.prefix.length) } ?: this

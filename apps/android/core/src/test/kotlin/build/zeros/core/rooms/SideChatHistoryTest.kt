@@ -13,6 +13,13 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 
+internal const val SIDE_PREFIX =
+    "<context_handoff from=\"One\" kind=\"side_chat\">\n" +
+        "This is a side chat branched from another conversation at the message quoted below. " +
+        "The transcript is that conversation up to and including the message, for context only; " +
+        "it is not a new request. Answer the user message that follows it.\n\nBranched from:\n> Quote\n\n" +
+        "# One\n\nhandoff transcript\n\n---\n\n## User\n\nPrevious\n</context_handoff>\n\nUser message:\n"
+
 class SideChatHistoryTest {
     private val prefix =
         "<context_handoff from=\"One\" kind=\"side_chat\">\nPrevious\n</context_handoff>\n\nUser message:\n"
@@ -36,7 +43,7 @@ class SideChatHistoryTest {
 
     @Test
     fun `lists and copied transcripts omit context even when it was stored in text`() {
-        val row = message(prefix + "Visible")
+        val row = message(SIDE_PREFIX + "Visible")
         assertEquals("Visible", RoomLine.of(1, listOf(row)).live)
         assertEquals("Visible", row.written?.text)
         assertEquals("Visible", (TranscriptRows.entry(row) as TranscriptEntry.Text).text)
@@ -56,7 +63,7 @@ class SideChatHistoryTest {
 
     @Test
     fun `an example in an answer or an ordinary message stays intact`() {
-        for (row in listOf(message(prefix, role = "agent"), message("Example $prefix"), message("<context_handoff>"))) {
+        for (row in listOf(message(prefix, role = "agent"), message("Example $prefix"), message(prefix + "Example"), message("<context_handoff>"))) {
             val text = (TranscriptRows.entry(row) as TranscriptEntry.Text).text
             assertEquals(fields(row.payload)?.text("text"), text)
         }

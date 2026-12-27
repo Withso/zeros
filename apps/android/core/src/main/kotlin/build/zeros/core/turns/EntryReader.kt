@@ -186,7 +186,8 @@ private fun JsonObject.toPerson(
     val action = this["autoAction"].string?.ifEmpty { null }
     val name = this["text"].string.orEmpty()
     val written = parts?.joinToString("") { it.partWords() }
-    val shown = (written ?: name).withoutHandoff()
+    val retry = this["retryText"].string
+    val shown = if (retry != null) written ?: name else (written ?: name).withoutHandoff()
     return Entry.Person(
         id = id,
         at = at,
@@ -196,7 +197,7 @@ private fun JsonObject.toPerson(
             } else {
                 shown
             }.trimEnd(),
-        handoff = this["retryText"].string?.handoff() ?: name.handoff() ?: written?.handoff(),
+        handoff = if (retry != null) retry.handoff(name) else name.handoff() ?: written?.handoff(),
         attachments =
             attached
                 .ifEmpty { this["attachments"].elements.orEmpty() }

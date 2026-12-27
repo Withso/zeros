@@ -67,8 +67,8 @@ class WorkspaceRoomsTest {
     @Test
     fun `a name suggested from the raw first prompt never shows the handoff`() =
         phone({
-            add("whole", title = "<context_handoff from=\"One\">\nOld\n</context_handoff>\n\nUser message:\nVisible")
-            add("cut", title = "<context_handoff from=\"One\" kind=\"side_chat\"> Earlier words")
+            add("whole", title = SIDE_PREFIX + "Visible")
+            add("cut", title = SIDE_PREFIX.take(115).replace('\n', ' '))
         }) { phone ->
             phone.start()
             assertEquals("Visible", phone.room("whole").title)

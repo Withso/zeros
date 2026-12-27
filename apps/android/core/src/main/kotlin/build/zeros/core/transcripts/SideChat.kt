@@ -89,11 +89,7 @@ public suspend fun ChatPage.sideChat(
         val prefix =
             buildString {
                 appendLine("""$OPEN from="${title.replace('"', '\'')}" kind="side_chat">""")
-                appendLine(
-                    "This is a side chat branched from another conversation at the message quoted below. " +
-                        "The transcript is that conversation up to and including the message, for context only; " +
-                        "it is not a new request. Answer the user message that follows it.",
-                )
+                appendLine(INTRODUCTION)
                 appendLine()
                 appendLine("Branched from:")
                 appendLine(quote.lines().joinToString("\n") { "> $it" })

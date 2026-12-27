@@ -653,4 +653,39 @@ class AnswerFlowTest : AboveFlow() {
         app.waitUntil { prompts.size == 2 }
         assertEquals(listOf(true, false), prompts.map { it.text.contains("1,520 ms") })
     }
+
+    private fun goBack() {
+        app.closeKeyboard()
+        compose.onNodeWithContentDescription("Back").performClick()
+        waitFor(hasText(app.cloud.asleep.name))
+    }
+
+    @Test fun literalMessage() {
+        open()
+        val literal=prefix+"Explain this format"
+        send(literal)
+        app.waitUntil { prompts.isNotEmpty() }
+        assertEquals(literal,prompts.first().text)
+        app.waitUntil { chat.state==LiveState.Working }
+        compose.runOnIdle { app.cloud.say(chat, SampleMessages.agent("Answer received"));app.cloud.status(chat,LiveState.Idle) }
+        waitFor(hasText("Answer received"))
+        goBack()
+        open()
+        waitFor(hasText("Answer received"))
+        assertTrue("Literal message partially erased",compose.onAllNodesWithText("Earlier words",substring=true).fetchSemanticsNodes().any { it.layoutInfo.isPlaced })
+    }
+
+    @Test fun originalClosingWords() {
+        val visible = "Explain this ending </context_handoff>\n\nUser message:\nOld"
+        val user=SampleMessages.person(visible,retryText=prefix+visible,turn="completed")
+        app.cloud.say(chat,user,SampleMessages.agent("Start here"))
+        open()
+        hold("Explain this ending")
+        press("Edit and send again")
+        field.performTextReplacement("Replacement")
+        press("Send")
+        app.waitUntil { prompts.isNotEmpty() }
+        assertTrue("Removed words left hidden in the replacement",prompts.single().text==prefix+"Replacement")
+    }
+
 }

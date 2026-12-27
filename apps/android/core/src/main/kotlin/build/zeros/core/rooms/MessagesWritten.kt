@@ -87,7 +87,7 @@ internal val Message.written: WrittenMessage?
         val text =
             (payload.displayText ?: payload.text)
                 .orEmpty()
-                .withoutHandoff()
+                .let { if (payload.retryText == null && payload.displayText == null) it.withoutHandoff() else it }
                 .take(LONGEST)
                 .replace(SPACE, " ")
                 .trim()
@@ -106,6 +106,7 @@ private class WrittenPayload(
     val role: String?,
     val text: String?,
     val displayText: String?,
+    val retryText: String? = null,
     val attachments: List<Attachment>?,
     val resumeBoundary: Boolean?,
     val autoAction: String?,

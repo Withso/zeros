@@ -1,5 +1,6 @@
 package build.zeros.core.send
 
+import build.zeros.core.transcripts.INTRODUCTION
 import build.zeros.core.AgentId
 import build.zeros.core.WireJson
 import build.zeros.core.composer.Draft
@@ -20,7 +21,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SideChatPromptTest {
-    private val start = "<context_handoff from=\"One\" kind=\"side_chat\">\nBranched from:\n> Answer\n\n"
+    private val start = "<context_handoff from=\"One\" kind=\"side_chat\">\n$INTRODUCTION\n\nBranched from:\n> Answer\n\n# One\n\nhandoff transcript\n\n---\n\n"
     private val end = "\n</context_handoff>\n\nUser message:\n"
     private val handoff = Handoff(start + "## Assistant\n\nAnswer" + end)
     private val quote = Tile("one", TileContent.Quote("answer", "One\n💬"), TileState.Ready())

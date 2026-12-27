@@ -33,8 +33,8 @@ internal class SentBefore(
     /** What the person wrote. */
     private val retry = fields?.text("retryText")
     private val shown = fields?.text("text")
-    val handoff = retry?.handoff() ?: shown?.handoff()
-    val text: String? = (retry ?: shown)?.withoutHandoff()
+    val handoff = if (retry != null) retry.handoff(shown) else shown?.handoff()
+    val text: String? = retry?.withoutHandoff(shown) ?: shown?.withoutHandoff()
 
     private val hasFiles = (fields?.get("attachments") as? JsonArray)?.any() == true
 
@@ -47,7 +47,7 @@ internal class SentBefore(
             if (hasFiles && files.isEmpty()) return null
             val bubble =
                 PromptBubble(
-                    retryText = retry?.withoutHandoff(),
+                    retryText = retry?.withoutHandoff(shown),
                     displayText = shown?.withoutHandoff()?.takeIf { it != text },
                     attachments = attachments,
                     segments = read<List<PromptSegment>>("segments"),

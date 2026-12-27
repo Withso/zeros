@@ -118,7 +118,7 @@ class RoomSearchTest {
             val payload =
                 buildJsonObject {
                     put("role", "user")
-                    put("text", "<context_handoff from=\"one\">\npuzzle\n</context_handoff>\n\nUser message:\nVisible")
+                    put("text", SIDE_PREFIX.replace("Previous", "puzzle") + "Visible")
                 }
             val row = """{"chatId":"note","msgId":"2","createdAt":20,"payload":${JsonPrimitive(payload.toString())}}"""
             phone.server.hits = """{"hits":[$row,${hit("note", "1", "puzzle", 10)}]}"""
