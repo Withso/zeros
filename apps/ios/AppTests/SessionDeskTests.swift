@@ -3,6 +3,76 @@ import Testing
 import ZerosCore
 @testable import Zeros
 
+@MainActor struct SessionSharedTurnTests {
+    private let server = SessionTestServer()
+    private var worker: SessionTestWorker { server.worker }
+    private let me = SessionTestServer.owner.account.accountID
+    private let other = "99999999-9999-4999-8999-999999999999"
+
+    private func replay(_ ask: SessionTestAsk) async throws -> SessionTestScreen {
+        await server.begin([], more: #","teamWriting":1"#)
+        let settings = try #require(UserDefaults(suiteName: "turn-\(UUID().uuidString)"))
+        let screen = try SessionTestScreen(server, settings: settings, agent: "claude", mode: "bypass", messages: 0)
+        await screen.workspaces.openWorkspace(SessionTestServer.key.workspace)
+        worker.ask(ask)
+        try await screen.listen()
+        try await sessionWait { !screen.asks.waiting.isEmpty }
+        return screen
+    }
+
+    @Test func onlyTheActingUserCanAnswerAReplayedQuestion() async throws {
+        let screen = try await replay(.question("q", .item("route")))
+        let desk = screen.desk
+        #expect(desk.shown.contains(.ask) && !desk.takesWords)
+        worker.turn(me, execution: "old")
+        worker.turn(me, chat: "elsewhere")
+        await sessionSettle()
+        #expect(!desk.take("too soon"))
+        worker.turn(other)
+        await sessionSettle()
+        #expect(desk.shown.contains(.ask) && !desk.take("not mine"))
+        #expect(worker.answers.isEmpty)
+        worker.turn(me)
+        try await sessionWait { desk.takesWords }
+        #expect(desk.take("the coast"))
+        try await sessionWait { worker.answers.count == 1 }
+        #expect(worker.answers.first?.ask == "q")
+    }
+
+    @Test func aSavedAllowanceWaitsForTheActingUserOnEverySocket() async throws {
+        let screen = try await replay(.approval("first"))
+        worker.turn(me)
+        await sessionSettle()
+        guard case .approval(let approval)? = screen.desk.front else { throw SessionTestError.noAsk }
+        screen.desk.choose(.chat, for: approval)
+        try await sessionWait { worker.answers.count == 1 }
+        worker.take("first")
+        try await sessionWait { screen.asks.asks.isEmpty }
+        await screen.stopListening()
+        worker.ask(.approval("second"))
+        try await screen.listen()
+        try await sessionWait { !screen.asks.asks.isEmpty }
+        await sessionSettle()
+        #expect(worker.answers.count == 1 && screen.desk.shown.contains(.ask))
+        worker.turn(other)
+        await sessionSettle()
+        guard case .approval(let next)? = screen.asks.asks.first else { throw SessionTestError.noAsk }
+        screen.desk.choose(.chat, for: next)
+        screen.asks.answer(.approve(next, optionId: "once"))
+        await sessionSettle()
+        #expect(worker.answers.count == 1 && screen.desk.shown.contains(.ask))
+        worker.turn(me)
+        try await sessionWait { worker.answers.count == 2 }
+        #expect(worker.answers.last?.ask == "second" && screen.asks.waiting.isEmpty)
+        worker.take("second")
+        worker.turn(nil, state: "completed")
+        worker.ask(.approval("third"))
+        try await sessionWait { screen.asks.asks.first?.id == "p:third" }
+        await sessionSettle()
+        #expect(worker.answers.count == 2 && screen.desk.shown.contains(.ask))
+    }
+}
+
 /// The cards above the message field: which ones stand there, and what their buttons and your words do. The server keeps
 /// messages as the real one does, and the worker at the other end of the socket answers only when a test says so. Whatever goes
 /// wrong, your words are in the queue, at the agent once, or back in the field.

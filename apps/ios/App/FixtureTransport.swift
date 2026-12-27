@@ -91,6 +91,10 @@ actor FixtureTransport: ShellTransport {
         var revisited = template
         revisited["id"] = Self.writableID
         revisited["readOnly"] = false
+        if Self.sharedActor != nil {
+            revisited["teamWriting"] = 1
+            revisited["canExecute"] = true
+        }
         // Awake, as the chat boards draw it; `-fixture-asleep` shows the Send board's sleeping workspace.
         revisited["state"] = Self.asleep ? "stopped" : "running"
         revisited["name"] = "Recently revisited"
@@ -109,6 +113,11 @@ actor FixtureTransport: ShellTransport {
     /// one is idle.
     static let lists = ProcessInfo.processInfo.arguments.contains("-fixture-lists")
     static let asleep = ProcessInfo.processInfo.arguments.contains("-fixture-asleep")
+    static var sharedActor: String? {
+        if slow.contains("-fixture-my-turn") { return account.accountID }
+        if slow.contains("-fixture-their-turn") { return "99999999-9999-4999-8999-999999999999" }
+        return nil
+    }
     /// `-fixture-slow-create`: a new workspace stays on its way until the app ends, as on the New workspace board's
     /// Creating frame, so that frame can't finish before it is drawn.
     static let slowCreate = ProcessInfo.processInfo.arguments.contains("-fixture-slow-create")
@@ -491,6 +500,15 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
         let chat = frame["chatId"] as? String ?? ""
         switch type {
         case "AGENT_LOAD_SESSION" where chat == "chat-7":
+            if let actor = FixtureTransport.sharedActor {
+                push(["type": "AGENT_SESSION_LOADED", "agentId": "claude", "sessionId": "exec-7",
+                      "executionId": "exec-7", "promptActive": true])
+                if !answered.contains("q:runner-question") { push(Self.question) }
+                push(["type": "AGENT_SESSION_UPDATE", "agentId": "claude", "chatId": chat, "executionId": "exec-7",
+                      "notification": ["sessionId": "exec-7", "update": ["sessionUpdate": "turn_state", "turnId": "turn",
+                                                                         "state": "running", "startedAt": 1, "actingUserId": actor]]])
+                return
+            }
             if !answered.contains("q:runner-question") { push(Self.question) }
             if !answered.contains("p:delete-runner") { push(Self.approval) }
         case "AGENT_QUESTION_RESPONSE", "AGENT_PERMISSION_RESPONSE":

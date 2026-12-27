@@ -595,6 +595,15 @@ nonisolated final class SessionTestWorker: @unchecked Sendable {
         socket?.push(ask.frame)
     }
 
+    func turn(_ user: String?, execution: String = "exec", chat: String = "chat", state: String = "running") {
+        let actor = user.map { #","actingUserId":"\#($0)""# } ?? ""
+        socket?.push(#"""
+        {"type":"AGENT_SESSION_UPDATE","agentId":"claude","chatId":"\#(chat)","executionId":"\#(execution)",
+         "notification":{"sessionId":"\#(execution)","update":{"sessionUpdate":"turn_state","turnId":"turn",
+         "state":"\#(state)","startedAt":1\#(actor)}}}
+        """#)
+    }
+
     /// It takes the last answer to this ask. The real one tells the end first and confirms the answer after it.
     func take(_ id: String, receiptFirst: Bool = false) {
         guard let answer = answers.last(where: { $0.ask == id }) else { return }
