@@ -170,3 +170,27 @@ it("reads an image as Git stored it, byte for byte, by its blob id", async () =>
   await expect(files.handle("file.read", { path: "readme.txt", blob })).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
   await expect(files.handle("file.read", { path: "logo.png", blob: "--output=x" })).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
 });
+
+it("aligns file sizes with the ranked listing, keeping zero, missing and unsafe paths distinct", async () => {
+  const { scope, root, directory } = await repositoryFixture();
+  await writeFile(join(root, "empty"), "");
+  await writeFile(join(root, "two"), "é");
+  await writeFile(join(directory, "other"), "outside");
+  await symlink(join(directory, "other"), join(root, "link"));
+  const files = new FileService(scope, async () => ({ stdout: "two\0link\0empty\0readme.txt\0absent\0", code: 0 }));
+  expect(await files.handle("file.tree", { includeSizes: true })).toEqual({
+    files: ["absent", "empty", "link", "readme.txt", "two"], sizes: [null, 0, null, 8, 2],
+  });
+  expect(await files.handle("file.tree", { includeSizes: true, query: "two", limit: 1 })).toEqual({ files: ["two"], sizes: [2] });
+});
+
+it("limits size lookups to a requested window without dropping the other paths", async () => {
+  const { scope } = await repositoryFixture();
+  const paths = [...Array.from({ length: 256 }, (_, i) => "a" + i), "readme.txt"];
+  const files = new FileService(scope, async () => ({ stdout: paths.join("\0"), code: 0 }));
+  const sorted = paths.sort();
+  expect(await files.handle("file.tree", { includeSizes: true })).toEqual({ files: sorted, sizes: sorted.map(() => null) });
+  expect(await files.handle("file.tree", { includeSizes: true, sizeOffset: 256 })).toEqual({
+    files: sorted, sizes: sorted.map((_, index) => index === 256 ? 8 : null),
+  });
+});
