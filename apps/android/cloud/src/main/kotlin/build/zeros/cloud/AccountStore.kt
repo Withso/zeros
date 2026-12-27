@@ -5,6 +5,7 @@ import android.database.SQLException
 import androidx.room3.Room
 import androidx.sqlite.driver.AndroidSQLiteDriver
 import build.zeros.core.MeResponse
+import build.zeros.core.PersonalFolder
 import build.zeros.core.Placement
 import build.zeros.core.SavedRead
 import build.zeros.core.SavedReadChange
@@ -90,6 +91,8 @@ public class AccountStore(
             admitted = setOfNotNull(except)
             organizations.keys.retainAll(admitted)
             for (account in databases.keys - admitted) databases.remove(account)?.close()
+            // They don't say whose they are. Android empties the cache too, so what can't go now goes later.
+            if (except == null) PersonalFolder.entries.forEach { context.cacheDir.resolve(it.path).deleteRecursively() }
             if (folder.exists()) {
                 val homes = folder.listFiles() ?: throw AuthFailure(AuthFailure.Reason.Storage)
                 val others = homes.filter { it.name != except?.folderName }

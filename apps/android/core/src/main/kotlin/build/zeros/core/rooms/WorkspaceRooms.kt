@@ -717,8 +717,11 @@ public class WorkspaceRooms internal constructor(
         val wasClosed =
             awaited {
                 restoring.join()
+                // The copy of the last start can be wrong: another device may have closed it since.
+                val room = state.value.room(id)
+                if (!isFresh && room?.isNew == false && !reading.fromNow()) failed = failure
                 // Without the right to open it, the server still takes the message.
-                val isMeant = needsOpening(id) && canEdit
+                val isMeant = failed == null && needsOpening(id) && canEdit
                 if (isMeant) failed = opening(id)
                 isMeant
             }
@@ -735,7 +738,9 @@ public class WorkspaceRooms internal constructor(
                 scope.async(start = CoroutineStart.LAZY) {
                     edits.reopen(id).also {
                         openings -= id
-                        change(RoomEdit.Reopen, id, it)
+                        // The message waits for the connection, says so itself, and opens the session when it goes.
+                        val isLater = it?.reason == CloudFailure.Reason.Unreachable
+                        change(RoomEdit.Reopen, id, it.takeUnless { isLater })
                     }
                 }
             }

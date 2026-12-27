@@ -421,7 +421,29 @@ class RoomEditsTest {
             val reopened = async { phone.rooms.reopen("film") }
             assertFalse(reopened.await())
             assertEquals(listOf("film", "loader"), phone.closed)
-            assertEquals(RoomEdit.Reopen, phone.state.refusal?.edit)
+            // The message that opens it waits, and says so itself.
+            assertNull(phone.state.refusal)
+        }
+
+    @Test
+    fun `a message after a new start opens what only the phone took for open`() =
+        phone { phone ->
+            phone.start()
+            phone.server.isOnline = false
+            val reopened = async { phone.rooms.reopen("film") }
+            phone.does { show("rows") }
+            phone.wait(5.seconds)
+            phone.start(isShown = false)
+            assertFalse(reopened.await())
+            phone.wait(1.seconds)
+            assertFalse(phone.room("film").isClosed)
+            assertEquals(
+                CloudFailure.Reason.Unreachable,
+                assertFailsWith<CloudFailure> { phone.rooms.openFor("film") }.reason,
+            )
+            phone.server.isOnline = true
+            assertTrue(phone.rooms.openFor("film"))
+            assertFalse(phone.server.chat("film").isClosed)
         }
 
     @Test
