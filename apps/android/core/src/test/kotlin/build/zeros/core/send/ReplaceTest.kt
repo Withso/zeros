@@ -161,6 +161,28 @@ class ReplaceTest {
         }
 
     @Test
+    fun `refused after the cut, the words stay on the phone, and the cut isn't made again`() =
+        answered { phone ->
+            val takeOut = phone.takeOut
+            phone.takeOut = {
+                takeOut(it)
+                phone.server.faults +=
+                    FakePrompts.Fault.Answer(400, body = """{"error":{"code":"invalid_request","message":""}}""")
+            }
+            val id = phone.sayAgain("one", to = "uno")
+            assertEquals(listOf("take out one", "refused"), phone.work)
+            assertEquals(emptySet(), phone.chat)
+            assertEquals(listOf("uno: Refused"), phone.card)
+
+            phone.close()
+            phone.start()
+            phone.wait(5.minutes)
+            assertEquals(listOf("uno: Refused"), phone.card)
+            phone.tap { retry(id) }
+            assertEquals(listOf("take out one", "refused", "post uno"), phone.work)
+        }
+
+    @Test
     fun `it goes on after the app was closed`() =
         answered { phone ->
             val takeOut = phone.takeOut
