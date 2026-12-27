@@ -663,6 +663,7 @@ export function DesignWorkspaceColumn({
       } : null}
       panel={{
         card: styleCardShown,
+        calm: newDesignTab,
         layersExpanded,
         info: (
           workspaceId && folder && selectedFrame && frameSelected && !selectedNodeId && surfaceActive && panelShown ? (

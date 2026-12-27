@@ -5,6 +5,7 @@ import {
   markDesignCardMoved, moveDesignCardAlong, observeDesignPan, passDesignCanvasWheel, showDesignCard, standDesignCard, type DesignCardSurface,
 } from "./design-card-frame";
 import type { DesignCanvasRect } from "./design-canvas-math";
+import { hasDesignListOpen } from "./design-card-beside";
 import { moveDesignCardByHead } from "./design-card-move";
 import { designAreaBesideCard, designRoomForCards, DesignStyleCardStand, placeDesignLayersCard, placeMovedDesignCard } from "./design-selection-placement";
 import { observeDesignSelectionRest } from "./design-selection-rest";
@@ -23,10 +24,8 @@ const LIST_CLOSED_MS = 200;
 /** Openings the canvas already made room for. */
 const settledIn = new WeakSet<DesignCardState>();
 
-/** A menu or a color of the card is open beside it. */
-const hasOpenPart = (element: HTMLElement): boolean => element.querySelector('[aria-expanded="true"]:not([data-design-card-fold])') !== null;
 const inUse = (element: HTMLElement): boolean =>
-  element.matches(":hover") || element.contains(document.activeElement) || hasOpenPart(element);
+  element.matches(":hover") || element.contains(document.activeElement) || hasDesignListOpen(element);
 
 /** Places the style card, which is the panel of the inspector in its small
  * form (design-floating-panel.tsx), at the right side of its frame. */
@@ -85,7 +84,7 @@ export function DesignStyleCardPlace({ workspaceId, active, zoomActionsRef, fram
     const stopPan = observeDesignPan(canvas, (by) => {
       const to = atFrame.move(by);
       // What opened out of the card hangs at it, and doesn't go along.
-      if (!to || designCardSpot(card) || element.hasAttribute("data-aside") || hasOpenPart(element)) return;
+      if (!to || designCardSpot(card) || element.hasAttribute("data-aside") || hasDesignListOpen(element)) return;
       along = true;
       stands = { ...stands, ...to };
       moveDesignCardAlong(element, to);
@@ -134,7 +133,7 @@ export function DesignStyleCardPlace({ workspaceId, active, zoomActionsRef, fram
         const stays = held() || inUse(element);
         stopWaiting();
         // Its own value is changing, or the pointer is on its way to one.
-        if (state === "changing" && stays || state === "moving" && hasOpenPart(element)) return;
+        if (state === "changing" && stays || state === "moving" && hasDesignListOpen(element)) return;
         if (state === "quiet" && element.contains(document.activeElement)) canvas.focus({ preventScroll: true });
         hideDesignCard(element);
       } else if (!behind()) settle();
@@ -143,7 +142,7 @@ export function DesignStyleCardPlace({ workspaceId, active, zoomActionsRef, fram
     const press = (event: PointerEvent) => {
       const target = event.target as Node;
       // A choice in one of the card's menus, outside its tree, is a press too.
-      heldUntil = event.button === 0 && (element.contains(target) || hasOpenPart(element) && !canvas.contains(target)) ? Infinity : 0;
+      heldUntil = event.button === 0 && (element.contains(target) || hasDesignListOpen(element) && !canvas.contains(target)) ? Infinity : 0;
     };
     let keys = 0;
     const release = () => {
@@ -152,7 +151,7 @@ export function DesignStyleCardPlace({ workspaceId, active, zoomActionsRef, fram
       // Lists and names leave the keyboard nowhere, where no key would be heard.
       window.clearTimeout(keys);
       keys = window.setTimeout(() => {
-        if (document.activeElement === document.body && !hasOpenPart(element)) canvas.focus({ preventScroll: true });
+        if (document.activeElement === document.body && !hasDesignListOpen(element)) canvas.focus({ preventScroll: true });
       }, LIST_CLOSED_MS);
     };
     const leave = () => { if (!held() && !inUse(element) && !isDesignCardMovingAlong(element)) place(true); };
