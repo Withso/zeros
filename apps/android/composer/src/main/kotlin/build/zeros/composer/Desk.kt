@@ -14,9 +14,9 @@ import build.zeros.core.composer.SendState
 import build.zeros.core.composer.SuggestionPlace
 import build.zeros.core.composer.Suggestions
 import build.zeros.core.composer.Uploads
-import build.zeros.core.composer.WaitsFor
 import build.zeros.core.composer.sendState
 import build.zeros.core.composer.updated
+import build.zeros.core.link.LinkState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -87,7 +87,7 @@ internal class Desk(
     fun waitFor(
         message: WaitingMessage,
         draft: OpenDraft,
-        /** The files need the workspace to run. It can fall asleep again before they are there. */
+        /** The files need the workspace to run. */
         startWorkspace: () -> Unit,
         onReady: () -> Unit,
     ) {
@@ -95,11 +95,28 @@ internal class Desk(
         mutableWaiting.update { it + message }
         waits[message] =
             scope.launch {
-                launch { uploads.waitsFor.collect { if (it == WaitsFor.Workspace) startWorkspace() } }
+                launch {
+                    untilItStops(startWorkspace)
+                    stopWaiting(message)
+                }
                 draft.all(message.changed).first { it?.sendState != SendState.Waiting }
                 stopWaiting(message)
                 onReady()
             }
+    }
+
+    /**
+     * One tap on Send starts a sleeping workspace once. If it stops after that, a person may have stopped it on another
+     * device, which looks the same as falling asleep. So it stays stopped until the person taps again.
+     */
+    private suspend fun untilItStops(startWorkspace: () -> Unit) {
+        val state = link.link.state
+        if (state.first { it == LinkState.Open || it == LinkState.Asleep } == LinkState.Asleep) {
+            startWorkspace()
+            // The server lets the phone connect as soon as the workspace starts.
+            state.first { it != LinkState.Asleep }
+        }
+        state.first { it == LinkState.Asleep }
     }
 
     fun stopWaiting(message: WaitingMessage) {
