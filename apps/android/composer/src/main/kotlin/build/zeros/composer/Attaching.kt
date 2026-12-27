@@ -15,6 +15,7 @@ import build.zeros.core.composer.move
 import build.zeros.core.composer.pastedTile
 import build.zeros.core.composer.putBack
 import build.zeros.core.composer.remove
+import build.zeros.core.composer.replace
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
@@ -88,9 +89,28 @@ internal class Attaching(
             .invokeOnCompletion { held.close() }
     }
 
-    fun attach(contents: Iterable<TileContent>) {
-        attach(contents.filter { new -> draft.now.tiles.none { it.content == new } }.map { Tile(newId(), it) })
+    /** Adding an edited conversation replaces its earlier snapshot in place, even in a full field. */
+    fun attach(comment: TileContent.Comment): Boolean {
+        val previous =
+            draft.now.tiles.firstOrNull {
+                val old = it.content as? TileContent.Comment
+                old != null && old.id == comment.id && old.source?.number == comment.source?.number &&
+                    old.source?.repository == comment.source?.repository
+            }
+        if (previous == null) return attach(listOf(Tile(newId(), comment))).isEmpty()
+        draft.change { it.replace(previous.id, listOf(previous.copy(content = comment))) }
+        return true
     }
+
+    fun attach(contents: Iterable<TileContent>): Boolean =
+        attach(
+            contents
+                .filter { new ->
+                    draft.now.tiles.none {
+                        it.content == new
+                    }
+                }.map { Tile(newId(), it) },
+        ).isEmpty()
 
     /** The ids of those that didn't fit any more. */
     private fun attach(tiles: List<Tile>): List<String> {
