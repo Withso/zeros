@@ -617,6 +617,37 @@ describe("cloud GitHub API", () => {
     ]);
     expect(result.expected).toEqual([{ name: "Preview deployment" }]);
   });
+  it.each(["classic", "ruleset"])("leaves unconfirmed checks unknown when the %s read fails", async unreadable => {
+    let outage = false;
+    const { api } = fixture(path => {
+      if (path === "/repositories/42") return Response.json(repository);
+      if (path.includes("/check-runs")) return Response.json({ total_count: 1, check_runs: [{
+        name: "build", status: "completed", conclusion: "failure", details_url: null, html_url: null,
+        started_at: null, completed_at: null, app: { slug: "github-actions" },
+      }] });
+      if (path.includes("/statuses")) return Response.json(["lint", "extra"].map(context => ({
+        context, state: "failure", target_url: null, description: null,
+      })));
+      if (path === "/repositories/42/branches/main")
+        return outage && unreadable === "classic" ? new Response(null, { status: 403 })
+          : Response.json({ protection: { required_status_checks: { contexts: ["lint", "classic pending"] } } });
+      if (path === "/repositories/42/rules/branches/main")
+        return outage && unreadable === "ruleset" ? new Response(null, { status: 403 })
+          : Response.json([{ type: "required_status_checks", parameters: {
+            required_status_checks: [{ context: "build" }, { context: "ruleset pending" }],
+          } }]);
+      return Response.json(pull);
+    });
+    expect((await api.checks(target, 7)).checks.map(row => row.required)).toEqual([true, true, false]);
+    outage = true;
+    const result = await api.checks(target, 7);
+    const confirmed = unreadable === "classic" ? "build" : "lint";
+    expect(result.checks.find(row => row.name === confirmed)?.required).toBe(true);
+    expect(result.expected).toEqual([{ name: unreadable === "classic" ? "ruleset pending" : "classic pending" }]);
+    expect(result).not.toHaveProperty("partial");
+    for (const row of result.checks.filter(row => row.name !== confirmed)) expect(row).not.toHaveProperty("required");
+  });
+
   describe("with a fine-grained token that GitHub refuses the Checks API", () => {
     const forbidden = () => Response.json({ message: "Resource not accessible by personal access token" }, { status: 403 });
     const job = (id: number, name: string, conclusion: string | null) => ({
