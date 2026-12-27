@@ -20,6 +20,26 @@ export function scrollByPull(scroller: HTMLElement, side: "scrollLeft" | "scroll
   return scroller[side] !== before;
 }
 
+/** Scrolls up or down while the pointer holds something at an edge, faster closer to it. `more` says whether that way
+ * still has a place to show. */
+export function edgeRoller(scroller: HTMLElement, startY: number, pxPerMs: number, more: (pull: number) => boolean = () => true) {
+  let y = startY, frame = 0, rolledAt = 0, mayRoll = false;
+  const roll = (now: number) => {
+    const ms = rolledAt ? Math.min(32, now - rolledAt) : 16, area = scroller.getBoundingClientRect(), pull = edgePull(y, area.top, area.bottom);
+    // One picked up at an edge stays there until the pointer goes towards that edge, or comes back to it.
+    mayRoll ||= pull === 0 || (y - startY) * Math.sign(pull) >= DRAG_THRESHOLD_PX;
+    rolledAt = mayRoll && more(pull) && scrollByPull(scroller, "scrollTop", pull, ms, pxPerMs) ? now : 0;
+    frame = rolledAt ? requestAnimationFrame(roll) : 0;
+  };
+  return {
+    at(next: number) {
+      y = next;
+      if (!frame) frame = requestAnimationFrame(roll);
+    },
+    stop: () => cancelAnimationFrame(frame),
+  };
+}
+
 /** The press behind a drag still ends in a click on what was dragged, also after Esc,
  * and the other button would open its menu while it is held. */
 export function holdClicks(): void {

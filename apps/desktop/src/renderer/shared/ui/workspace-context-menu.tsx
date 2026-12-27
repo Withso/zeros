@@ -5,7 +5,8 @@ import { ArchiveIcon } from "./archive-icon";
 import { openReassignDialog } from "../../platform/reassign-dialog-signal";
 import { useCloudFolderSharedDocument, useWorkspacePinned } from "../../state/cloud-workspace-creators";
 import { setCloudWorkspaceKept, useCloudKeepDocument } from "../../state/cloud-retention";
-import { setCloudWorkspaceSharingFlag, setWorkspacePinned } from "../../state/team-sharing-actions";
+import { pinWorkspace } from "../../state/sidebar-section-actions";
+import { setCloudWorkspaceSharingFlag } from "../../state/team-sharing-actions";
 import { parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { NOT_CONNECTED, useRemoteChange } from "../../state/use-remote-change";
 import { setWorkspaceStatus, useMaySetWorkspaceStatus } from "../../state/workspace-status-change";
@@ -121,9 +122,6 @@ export function WorkspaceContextMenu({
   const toggleFollowing = (value: boolean, failure: string) => {
     if (sharedTarget) void setCloudWorkspaceSharingFlag(sharedTarget, "following", value).catch(() => toast.error(failure, { description: "Try again." }));
   };
-  const togglePinned = (value: boolean) =>
-    void setWorkspacePinned(workspace, value)
-      .catch(() => toast.error(value ? "Couldn't pin workspace" : "Couldn't unpin workspace", { description: "Try again." }));
 
   // Timestamp of the most recent menu close, used to eat the phantom click above.
   const menuClosedAtRef = useRef(0);
@@ -273,7 +271,7 @@ export function WorkspaceContextMenu({
         )}
 
         {pinned !== null && (
-          <ContextMenuItem onSelect={() => togglePinned(!pinned)}>
+          <ContextMenuItem onSelect={() => void pinWorkspace(workspace, !pinned)}>
             {pinned ? <PinOff /> : <Pin />}
             <span>{pinned ? "Unpin" : "Pin"}</span>
           </ContextMenuItem>

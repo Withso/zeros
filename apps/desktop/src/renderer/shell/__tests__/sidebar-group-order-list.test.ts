@@ -40,13 +40,13 @@ const ITEMS: SidebarGroupOrderItem[] = [
   { key: "archived", label: "Archived", pinned: true },
 ];
 
-function render(onReorder = vi.fn(), onToggleHidden = vi.fn()) {
+function render(items = ITEMS, onReorder = vi.fn(), onToggleHidden = vi.fn()) {
   act(() => root.render(createElement(
     DropdownMenu,
     { open: true },
     createElement(DropdownMenuTrigger, null, "View"),
     createElement(DropdownMenuContent, null,
-      createElement(SidebarGroupOrderList, { items: ITEMS, hidden: [], onReorder, onToggleHidden })),
+      createElement(SidebarGroupOrderList, { items, hidden: [], onReorder, onToggleHidden })),
   )));
   return { onReorder, onToggleHidden };
 }
@@ -83,6 +83,19 @@ describe("the Group menu's group order list", () => {
     alt(row("idle"), "ArrowDown");
     expect(onReorder).not.toHaveBeenCalled();
     alt(row("idle"), "ArrowUp");
-    expect(onReorder).toHaveBeenLastCalledWith(["needs-you", "idle", "working", "archived"]);
+    expect(onReorder).toHaveBeenLastCalledWith(["needs-you", "idle", "working", "archived"], "idle");
+  });
+
+  // My workspaces in View > Sections: always last, always shown.
+  it("neither moves nor hides a fixed row, and leaves it out of the order", () => {
+    const { onReorder, onToggleHidden } = render([{ key: "pinned", label: "Pinned" }, { key: "own", label: "This week" }, { key: "mine", label: "My workspaces", fixed: true }]);
+    const last = document.querySelector<HTMLElement>("[data-sidebar-group-order-list] > :last-child > div")!;
+    expect([last.textContent, last.querySelector("[data-sidebar-group-grip], svg")]).toEqual(["My workspaces", null]);
+    fire(last, "click");
+    alt(last, "ArrowUp");
+    alt(row("own"), "ArrowDown");
+    expect([onReorder.mock.calls, onToggleHidden.mock.calls]).toEqual([[], []]);
+    alt(row("pinned"), "ArrowDown");
+    expect(onReorder).toHaveBeenLastCalledWith(["own", "pinned"], "pinned");
   });
 });

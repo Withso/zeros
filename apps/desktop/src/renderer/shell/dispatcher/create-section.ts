@@ -11,7 +11,8 @@
 import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import { createComposerDrafts } from "../../state/create-composer-drafts";
 import { useShownSections } from "../../state/sidebar-section-actions";
-import { useOwnSections, type OwnSection, type OwnSectionId, type SectionPlace } from "../../state/sidebar-sections";
+import { useArrangedOwnSections } from "../../state/sidebar-section-layout";
+import type { OwnSection, OwnSectionId, SectionPlace } from "../../state/sidebar-sections";
 
 /** What was asked for the prompt on screen. Null is None, undefined asks for nothing. */
 let chosen: OwnSectionId | null | undefined;
@@ -123,7 +124,7 @@ export function useCreateSection(prompt: string | null): CreateSectionChoice {
   const read = () => sectionFor(prompt);
   const id = useSyncExternalStore(subscribe, read, read);
   const { owner } = useShownSections();
-  const sections = useOwnSections(owner);
+  const sections = useArrangedOwnSections(owner);
   return useMemo(() => {
     const value = sections.find(section => section.id === id) ?? null;
     return { sections, value, place: value && { owner, sectionId: value.id } };

@@ -47,7 +47,7 @@ export function beginDesignPointerGesture({
     ownerWindow.removeEventListener("keydown", keyDown, true);
     ownerWindow.removeEventListener("blur", cancel);
     ownerDocument.removeEventListener("visibilitychange", visibility);
-    target.removeEventListener("lostpointercapture", pointerCancel);
+    target.removeEventListener("lostpointercapture", captureLost);
     if (animationFrame !== null)
       ownerWindow.cancelAnimationFrame(animationFrame);
     animationFrame = null;
@@ -72,6 +72,16 @@ export function beginDesignPointerGesture({
   const pointerCancel = (event: PointerEvent) => {
     if (event.pointerId === pointerId) cancel();
   };
+  // An element that moves in its list while it is held loses the pointer too.
+  const captureLost = (event: PointerEvent) => {
+    if (event.pointerId !== pointerId) return;
+    if (!target.isConnected) return cancel();
+    try {
+      target.setPointerCapture(pointerId);
+    } catch {
+      cancel();
+    }
+  };
   const keyDown = (event: KeyboardEvent) => {
     if (event.key !== "Escape" || event.isComposing) return;
     event.preventDefault();
@@ -95,7 +105,7 @@ export function beginDesignPointerGesture({
   ownerWindow.addEventListener("keydown", keyDown, true);
   ownerWindow.addEventListener("blur", cancel);
   ownerDocument.addEventListener("visibilitychange", visibility);
-  target.addEventListener("lostpointercapture", pointerCancel);
+  target.addEventListener("lostpointercapture", captureLost);
   return cancel;
 }
 

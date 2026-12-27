@@ -82,8 +82,9 @@ import { workspaceCanManage } from "../state/cloud-workspace-creators";
 import { requestCloudWorkspaceOpen } from "../state/cloud-workspace-open-intent";
 import { useLiveVisible } from "../state/live-workspace-selectors";
 import { usePendingWorkspacesStore } from "../state/pending-workspaces";
-import { moveToSection, removeFromSection, startNewSection, useShownSections } from "../state/sidebar-section-actions";
-import { ownSectionLookup, sectionWorkspaceId, useOwnSections } from "../state/sidebar-sections";
+import { moveToSection, removeFromSection, setSectionsOff, startNewSection, useShownSections } from "../state/sidebar-section-actions";
+import { useArrangedOwnSections, useSectionLayout } from "../state/sidebar-section-layout";
+import { ownSectionLookup, sectionWorkspaceId } from "../state/sidebar-sections";
 import { workspacePinned } from "../state/cloud-workspace-creators";
 import { spawnNewChatTab } from "../state/spawn-default-chat";
 import { spawnTerminalTab } from "../state/spawn-terminal-tab";
@@ -504,8 +505,9 @@ function CommandPaletteSession({
     [filesEnabled, active.folder, files.files, query, recentFiles],
   );
   const { owner: sectionOwner, onPage: listOnPage } = useShownSections();
-  const sections = useOwnSections(sectionOwner);
-  const placedIn = ownedActive && !workspacePinned(ownedActive) ? ownSectionLookup(sections)(ownedActive) : null;
+  const sections = useArrangedOwnSections(sectionOwner);
+  const { off: sectionsOff } = useSectionLayout(sectionOwner);
+  const placedIn = ownedActive && !sectionsOff && !workspacePinned(ownedActive) ? ownSectionLookup(sections)(ownedActive) : null;
   const currentSection = sections.find((section) => section.id === placedIn) ?? null;
   const entries = [
     ...designEntries,
@@ -518,11 +520,13 @@ function CommandPaletteSession({
     ...sectionPaletteEntries({
       sections,
       current: currentSection,
+      off: sectionsOff,
       movable: !!ownedActive && page === "workspace" && !workspaceIsReadOnly(ownedActive) && sectionWorkspaceId(ownedActive) !== null,
       nameable: listOnPage,
       create: () => startNewSection(sectionOwner),
       move: (section) => ownedActive && moveToSection(sectionOwner, ownedActive, section),
       remove: (section) => ownedActive && removeFromSection(sectionOwner, ownedActive, section),
+      setOff: (off) => setSectionsOff(sectionOwner, off),
     }),
     ...(capabilities.macFolder ? openInPaletteEntries(openInApps) : []),
     ...settingsPaletteEntries(settingsAvailability),

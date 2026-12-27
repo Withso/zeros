@@ -2,7 +2,8 @@ import { Check, LayoutList, Plus, X } from "lucide-react";
 
 import type { Workspace } from "../../platform/git";
 import { moveToSection, removeFromSection, startNewSection, useShownSections } from "../../state/sidebar-section-actions";
-import { ownSectionLookup, SECTION_LIMIT, SECTION_LIMIT_REASON, sectionWorkspaceId, useOwnSections } from "../../state/sidebar-sections";
+import { useArrangedOwnSections, useSectionLayout } from "../../state/sidebar-section-layout";
+import { ownSectionLookup, SECTION_LIMIT, SECTION_LIMIT_REASON, sectionWorkspaceId } from "../../state/sidebar-sections";
 import { useWorkspacePinned } from "../../state/cloud-workspace-creators";
 import {
   ContextMenuItem,
@@ -20,11 +21,13 @@ export function WorkspaceSectionMenu({ workspace, afterClose }: {
 }) {
   // A new section is named in the sidebar, which Home and Customize don't have.
   const { owner, onPage: nameable } = useShownSections();
-  const sections = useOwnSections(owner);
+  const sections = useArrangedOwnSections(owner);
+  const { off } = useSectionLayout(owner);
   const pinned = useWorkspacePinned(workspace);
   if (sectionWorkspaceId(workspace) === null || (!nameable && sections.length === 0)) return null;
   const placed = ownSectionLookup(sections)(workspace);
-  const current = pinned ? undefined : sections.find(section => section.id === placed);
+  // Pinned, or with Show sections off, it only remembers its section.
+  const current = pinned || off ? undefined : sections.find(section => section.id === placed);
   return (
     <ContextMenuSub>
       <ContextMenuSubTrigger>

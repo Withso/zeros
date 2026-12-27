@@ -10,12 +10,11 @@
 // nothing. A pin wins over a section while it lasts, and unpinning brings the
 // row back to the section it kept.
 
-import { useSyncExternalStore } from "react";
-import { getSetting, setSetting } from "../platform/settings";
 import { cloudWorkspaceKey, parseCloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
 import type { Workspace } from "../platform/git";
 import { hasUnsupportedWorkspaceNameCharacters, UNSUPPORTED_WORKSPACE_NAME } from "@zeros/protocol/workspace-display-name";
 import { isLocalMainWorkspace } from "./local-main-workspace";
+import { createOwnerSetting, validId } from "./owner-setting";
 import { OWN_SECTION_VIEW_DEFAULTS, readOwnSectionView, type OwnSectionView } from "./sidebar-section-view";
 
 export type OwnSectionId = `own-${string}`;
@@ -36,19 +35,11 @@ export const SECTION_NAME_LIMIT = 60;
 export const SECTION_LIMIT = 50;
 export const SECTION_LIMIT_REASON = `${SECTION_LIMIT} sections is the limit`;
 
-const KEY = "sidebar-own-sections-v1";
-const MAX_OWNERS = 32;
 const MAX_ROWS = 2_000;
-const MAX_ID_LENGTH = 512;
 const NONE: readonly OwnSection[] = Object.freeze([]);
 const RESERVED_NAMES = new Set(["pinned", "my workspaces", "following", "archived"]);
 const NOT_SAVED = "Try again.";
 
-type Sections = Readonly<Record<string, readonly OwnSection[]>>;
-const listeners = new Set<() => void>();
-let snapshot: Sections | null = null;
-
-const validId = (id: unknown): id is string => typeof id === "string" && id.length > 0 && id.length <= MAX_ID_LENGTH;
 export const isOwnSectionId = (id: unknown): id is OwnSectionId => validId(id) && id.startsWith("own-");
 const tidyName = (name: string) => name.normalize("NFC").trim();
 const nameKey = (name: string) => tidyName(name).toLowerCase();
@@ -66,34 +57,11 @@ function readSections(value: unknown): readonly OwnSection[] {
   }).slice(0, SECTION_LIMIT);
 }
 
-function current(): Sections {
-  if (snapshot) return snapshot;
-  const stored = getSetting<unknown>(KEY, null);
-  return (snapshot = stored && typeof stored === "object" && !Array.isArray(stored)
-    ? Object.fromEntries(Object.entries(stored).filter(([owner]) => validId(owner)).slice(-MAX_OWNERS)
-      .map(([owner, sections]) => [owner, readSections(sections)]))
-    : {});
-}
-
-/** False when the change could not be saved: the list then stays as it was. */
-function write(next: Sections): boolean {
-  if (!setSetting(KEY, next)) return false;
-  snapshot = next;
-  for (const listener of listeners) listener();
-  return true;
-}
-
-function writeOwner(owner: string, sections: readonly OwnSection[]): boolean {
-  if (!validId(owner)) return false;
-  const others = Object.entries(current()).filter(([key]) => key !== owner);
-  return write(Object.fromEntries(sections.length ? [...others, [owner, sections] as const].slice(-MAX_OWNERS) : others));
-}
+const store = createOwnerSetting<readonly OwnSection[]>("sidebar-own-sections-v1", { empty: NONE, read: readSections, isEmpty: sections => sections.length === 0 });
+const { set: writeOwner } = store;
 
 /** Referentially stable until a write changes the owner's list. */
-export function ownSections(owner: string): readonly OwnSection[] {
-  const all = current();
-  return Object.hasOwn(all, owner) ? all[owner] : NONE;
-}
+export const { get: ownSections, use: useOwnSections, prune: pruneOwnSections, adoptLocal: adoptLocalOwnSections, resetForTests: resetOwnSectionsForTests } = store;
 
 /** The id a workspace is kept by, or null where sections aren't offered: a
  * plain folder's row and a workspace on another computer. */
@@ -200,33 +168,5 @@ export function setOwnSectionView(owner: string, id: string, patch: Partial<OwnS
 /** Deleted workspaces, in every owner's sections. Archiving keeps the place for a later restore. */
 export function forgetSectionWorkspaces(ids: Iterable<string>): void {
   const forgotten = new Set(ids);
-  const next = Object.fromEntries(Object.entries(current()).map(([owner, sections]) => [owner, without(sections, forgotten)]));
-  if (Object.values(current()).some(sections => sections.some(section => section.workspaceIds.some(id => forgotten.has(id))))) write(next);
-}
-
-/** The device owner's sections become `owner`'s, unless it has its own. */
-export function adoptLocalOwnSections(owner: string): void {
-  const local = ownSections("local");
-  if (owner !== "local" && local.length && !Object.hasOwn(current(), owner)) writeOwner(owner, local);
-}
-
-export function pruneOwnSections(keep: (owner: string) => boolean): void {
-  const entries = Object.entries(current()), kept = entries.filter(([owner]) => keep(owner));
-  if (kept.length !== entries.length) write(Object.fromEntries(kept));
-}
-
-export function subscribeOwnSections(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => void listeners.delete(listener);
-}
-
-export function useOwnSections(owner: string): readonly OwnSection[] {
-  const read = () => ownSections(owner);
-  return useSyncExternalStore(subscribeOwnSections, read, read);
-}
-
-/** Test-only reset for the module snapshot. */
-export function resetOwnSectionsForTests(): void {
-  snapshot = null;
-  listeners.clear();
+  store.update(sections => sections.some(section => section.workspaceIds.some(id => forgotten.has(id))) ? without(sections, forgotten) : sections);
 }
