@@ -1,5 +1,4 @@
-import { matchesShortcutLetter } from "../../shared/lib/shortcut-letter";
-import { isShortcut } from "../../state/shortcuts";
+import { CLEARABLE_TERMINAL, isShortcut } from "../../state/shortcuts";
 
 export type TerminalHotkey =
   | { kind: "focus" }
@@ -10,7 +9,7 @@ export type TerminalHotkey =
 
 type TerminalHotkeyEvent = Pick<
   KeyboardEvent,
-  "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "isComposing"
+  "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "isComposing"
 >;
 
 const SESSION_SELECTOR = "[data-terminal-session]";
@@ -32,39 +31,15 @@ export function terminalKeysAllowed(event: Pick<KeyboardEvent, "target">): boole
   return !(event.target instanceof Element && event.target.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]'));
 }
 
-/** ⇧⌘1–9 panel tab, and, only inside a terminal, ⌘W close and ⌘T new. ⌘W and ⌘T match exactly as the workspace-tab and new-chat
- * handlers they take over from, so one of the two always owns the key. */
-export function resolveTerminalHotkey(
-  event: TerminalHotkeyEvent,
-  inTerminal: boolean,
-): TerminalHotkey | null {
-  if (event.isComposing) return null;
-  if (!event.metaKey || event.ctrlKey || event.altKey) return null;
-  if (event.shiftKey) {
-    return /^Digit[1-9]$/.test(event.code)
-      ? { kind: "select", index: Number(event.code.slice(-1)) - 1 }
-      : null;
-  }
-  if (!inTerminal) return null;
-  if (event.code === "KeyW") return { kind: "close" };
-  if (matchesShortcutLetter(event, "t")) return { kind: "new" };
-  return null;
-}
-
-/** Command only: Control+K is the shell's "delete to the end of the line". */
-export function matchesClearTerminalHotkey(
-  event: TerminalHotkeyEvent & Pick<KeyboardEvent, "repeat">,
-): boolean {
-  return !event.repeat && !event.isComposing && isShortcut(event, "clear-terminal");
+/** ⇧⌘1–9 picks a tab of the terminal panel. */
+export function terminalPanelTabIndex(event: TerminalHotkeyEvent): number | null {
+  if (event.isComposing || !event.metaKey || !event.shiftKey || event.ctrlKey || event.altKey) return null;
+  return /^Digit[1-9]$/.test(event.code) ? Number(event.code.slice(-1)) - 1 : null;
 }
 
 /** The focused terminal takes this key, so the command palette leaves it. */
 export function clearsFocusedTerminal(event: KeyboardEvent): boolean {
-  return (
-    matchesClearTerminalHotkey(event) &&
-    event.target instanceof Element &&
-    event.target.closest("[data-clearable-terminal]") !== null
-  );
+  return isShortcut(event, "clear-terminal") && event.target instanceof Element && event.target.closest(CLEARABLE_TERMINAL) !== null;
 }
 
 /** Ids of the bottom panel's tabs in strip order: Setup, Run, then shells. */

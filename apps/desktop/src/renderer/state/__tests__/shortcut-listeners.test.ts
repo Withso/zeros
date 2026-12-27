@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { patchShortcutChanges, type ShortcutChanges, type ShortcutPatch } from "../../../../shared/shortcut-changes";
+import type { ShortcutPress } from "../../../../shared/shortcut-keys";
 import type { ShortcutId } from "../../../../shared/shortcut-table";
 import { loadShortcuts, onShortcut, readKeysFirst, saveShortcuts, shortcutText, useShortcutAriaKeys, useShortcutText, type ShortcutOptions } from "../shortcuts";
 
@@ -11,11 +12,13 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 let saved: ShortcutChanges = {};
 let stops: (() => void)[] = [];
+let fromMain: (press: ShortcutPress) => void;
 beforeEach(async () => {
   vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
   Object.assign(window, {
     __ZEROS_NATIVE__: {
       isElectron: true,
+      on: (_: string, handler: typeof fromMain) => { fromMain = handler; return () => {}; },
       invoke: async (command: string, args?: { patch: ShortcutPatch }) => {
         if (command === "shortcuts_save") saved = patchShortcutChanges(saved, args!.patch);
         return saved;
@@ -128,6 +131,25 @@ describe("a command's keys", () => {
     expect(inner).not.toHaveBeenCalled();
   });
 
+  it("arrive from the main process where they would reload the page", () => {
+    const run = listen("run");
+    fromMain({ key: "r", code: "KeyR", control: false, alt: false, shift: false, meta: true });
+    expect(run).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["French ⌘;", "new-chat", "⌘;", { key: ";", code: "Comma" }],
+    ["French ⌘)", "run", "⌘)", { key: ")", code: "Minus" }],
+    ["German ⌘ß", "close-tab", "⌘ß", { key: "ß", code: "Minus" }],
+    ["Dvorak ⌘W", "copy-chat", "⌘W", { key: "w", code: "Comma" }],
+  ] as const)("work where a US keyboard has a key of the menu bar: %s", async (_, id, keys, init) => {
+    const run = listen(id);
+    await change({ [id]: { keys, code: init.code }, "close-tab": id === "close-tab" ? { keys, code: init.code } : { off: true } });
+    const { event } = press({ ...init, metaKey: true });
+    expect(run).toHaveBeenCalledOnce();
+    expect(event.defaultPrevented).toBe(true);
+  });
+
   it("leave composed text alone", async () => {
     const run = listen("search-files");
     await change({ "search-files": { keys: "⌘D", code: "KeyD" } });
@@ -154,6 +176,53 @@ describe("a smaller place keeps its own keys", () => {
     expect(inner).toHaveBeenCalledOnce();
     document.body.replaceChildren();
     press(keydown);
+    expect(run).toHaveBeenCalledOnce();
+  });
+
+  it("the composer's own, which also work while nothing has the keyboard, Design's tab included", async () => {
+    const run = listen("attach-files"), general = listen("search-files");
+    await change({ "attach-files": { keys: "⌃⌘D", code: "KeyD" } });
+    const own = { ...COMMAND_D, ctrlKey: true };
+    press(own, inside("<input>", "input"));
+    expect(run).not.toHaveBeenCalled();
+    press(own, document.body);
+    inside('<div data-design-workspace-surface=""></div>', "div");
+    press(own, document.body);
+    expect(run).toHaveBeenCalledTimes(2);
+    // A shortcut that works everywhere has the same keys: outside the composer they are its own.
+    await change({ "search-files": { keys: "⌃⌘D", code: "KeyD" } });
+    press(own, document.body);
+    expect(general).toHaveBeenCalledOnce();
+    press(own, inside('<div data-composer-ask=""><textarea></textarea></div>', "textarea"));
+    expect(run).toHaveBeenCalledTimes(3);
+  });
+
+  it("a terminal's own, but not from the find bar over it", async () => {
+    const run = listen("search-files");
+    await change({ "search-files": { keys: "⌘T", code: "KeyT" } });
+    const html = '<div data-terminal-session="a"><textarea></textarea><div data-find-bar=""><input></div></div>';
+    const keydown = { key: "t", code: "KeyT", metaKey: true };
+    press(keydown, inside(html, "textarea"));
+    expect(run).not.toHaveBeenCalled();
+    document.body.replaceChildren();
+    press(keydown, inside(html, "input"));
+    expect(run).toHaveBeenCalledOnce();
+  });
+
+  it("a terminal that can be cleared, also one that a chat runs in", async () => {
+    const clear = listen("clear-terminal"), general = listen("search-files");
+    await change({ "clear-terminal": { keys: "⌘D", code: "KeyD" }, "search-files": { keys: "⌘D", code: "KeyD" } });
+    press(COMMAND_D, inside('<div data-clearable-terminal=""><textarea></textarea></div>', "textarea"));
+    expect([clear, general].map((run) => run.mock.calls.length)).toEqual([1, 0]);
+    press(COMMAND_D, inside('<div data-terminal-session="log"><textarea></textarea></div>', "textarea"));
+    expect([clear, general].map((run) => run.mock.calls.length)).toEqual([1, 1]);
+  });
+
+  it("and lets the others have them where it can't run", async () => {
+    const run = listen("search-files");
+    listen("open-model-picker", { when: () => false });
+    await change({ "open-model-picker": { keys: "⌃⌘D", code: "KeyD" }, "search-files": { keys: "⌃⌘D", code: "KeyD" } });
+    press({ ...COMMAND_D, ctrlKey: true }, inside('<div data-dispatcher-composer=""><textarea></textarea></div>', "textarea"));
     expect(run).toHaveBeenCalledOnce();
   });
 

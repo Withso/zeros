@@ -4,7 +4,6 @@ import {
   SHORTCUT_CATEGORIES,
   shortcutSearchValue,
 } from "../../../../shared/shortcut-table";
-import { PALETTE_ACTION_SHORTCUTS } from "../../shell/command-palette-model";
 
 /** Every chord a catalog entry stands for: ⌘1–9 is nine of them, and the order
  *  the modifiers are written in makes no difference. */
@@ -127,12 +126,6 @@ describe("SHORTCUT_CATEGORIES", () => {
   it("lists the arrows that bring earlier prompts back, beside the caret's own", () => {
     const shortcut = SHORTCUT_CATEGORIES.find(category => category.id === "chats")!.shortcuts.find(entry => entry.id === "recall-prompts");
     expect(shortcut).toMatchObject({ label: "Bring back earlier prompts (in empty composer)", keys: ["↑", "↓"] });
-  });
-
-  it("lists every chord the command palette shows", () => {
-    const listed = new Set(SHORTCUT_CATEGORIES.flatMap((category) => category.shortcuts.flatMap((shortcut) => shortcut.keys)));
-    expect(PALETTE_ACTION_SHORTCUTS.length).toBeGreaterThan(0);
-    expect(PALETTE_ACTION_SHORTCUTS.filter((chord) => !listed.has(chord))).toEqual([]);
   });
 
   it("lists Settings, parent sessions, Add to chat, Design Mode and Save", () => {

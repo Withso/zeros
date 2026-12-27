@@ -138,7 +138,7 @@ import {
   useWorkspaceDispatch,
   type PendingComposerAppend,
 } from "../../../state/store";
-import { shortcutText, useShortcut } from "../../../state/shortcuts";
+import { isShortcut, shortcutText, useShortcut, useShortcutText } from "../../../state/shortcuts";
 import {
   isExpectedElectron,
   nativeInvoke,
@@ -3199,6 +3199,7 @@ function ElementChip({
     };
   }, [onDismiss]);
 
+  const addKeys = useShortcutText("add-selection-to-chat");
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Escape") {
       e.preventDefault();
@@ -3206,18 +3207,10 @@ function ElementChip({
       onDismiss();
       return;
     }
-    // ⌘+L or Ctrl+L stages the selection in the active chat's composer.
-    // Also Enter (without Shift) submits. Shift/Option variants are
-    // rejected so this plain chord can't double-fire alongside other
-    // L-key chords (⇧⌘L is the internal copy-logs shortcut).
-    const isCmdL =
-      (e.metaKey || e.ctrlKey) &&
-      !e.shiftKey &&
-      !e.altKey &&
-      (e.key === "l" || e.key === "L");
+    // ⌘L stages the selection in the active chat's composer, and so does Enter.
     const isEnter =
       e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing;
-    if (isCmdL || isEnter) {
+    if (isEnter || isShortcut(e.nativeEvent, "add-selection-to-chat")) {
       e.preventDefault();
       onSubmit(text);
     }
@@ -3282,8 +3275,8 @@ function ElementChip({
             onKeyDown={handleKeyDown}
             placeholder={
               elements.length === 1
-                ? "Describe the change or ⌘L to add to chat"
-                : `Describe (${elements.length} elements) or ⌘L`
+                ? `Describe the change${addKeys ? ` or ${addKeys} to add to chat` : ""}`
+                : `Describe (${elements.length} elements)${addKeys ? ` or ${addKeys}` : ""}`
             }
             spellCheck={false}
             autoFocus

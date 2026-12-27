@@ -38,14 +38,14 @@ afterEach(() => {
 });
 
 describe("the window doesn't get", () => {
-  it("reload keys: ⌘R runs, the others do nothing", () => {
+  it("reload keys: it only hears of ⌘R, which runs", () => {
     const { press } = fakeWindow();
     expect(press({ shift: true })).toBe(true);
     expect(press({ meta: false, control: true })).toBe(true);
     expect(press({ key: "F5", code: "F5", meta: false })).toBe(true);
     expect(mocks.emitEvent).not.toHaveBeenCalled();
     expect(press({})).toBe(true);
-    expect(mocks.emitEvent).toHaveBeenCalledExactlyOnceWith("run-shortcut", {});
+    expect(mocks.emitEvent).toHaveBeenCalledExactlyOnceWith("shortcut-pressed", PRESSED);
     expect(press({ meta: false })).toBe(false);
   });
 
@@ -68,8 +68,8 @@ describe("while a row waits for keys", () => {
     recordShortcuts(null);
     expect(ignore).toHaveBeenLastCalledWith(false);
     expect(mocks.pause).toHaveBeenLastCalledWith(false);
-    press({});
-    expect(mocks.emitEvent).toHaveBeenLastCalledWith("run-shortcut", {});
+    expect(press({ shift: true })).toBe(true);
+    expect(mocks.emitEvent).toHaveBeenCalledOnce();
   });
 
   it.each<[string, (fake: ReturnType<typeof fakeWindow>) => void]>([

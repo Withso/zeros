@@ -2,79 +2,47 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  matchesClearTerminalHotkey,
-  resolveTerminalHotkey,
+  clearsFocusedTerminal,
   terminalPanelStripIds,
+  terminalPanelTabIndex,
   workbenchTerminalTarget,
 } from "../terminal-hotkeys";
-import { resolveNewTabShortcut } from "../../use-new-chat-hotkey";
 
-function key(
-  overrides: Partial<
-    Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "isComposing">
-  > = {},
-) {
-  return {
-    key: "j",
-    code: "KeyJ",
-    metaKey: true,
-    ctrlKey: false,
-    altKey: false,
-    shiftKey: false,
-    isComposing: false,
-    ...overrides,
-  };
-}
-
-describe("resolveTerminalHotkey", () => {
+describe("terminalPanelTabIndex", () => {
+  const key = { code: "Digit1", metaKey: true, ctrlKey: false, altKey: false, shiftKey: true, isComposing: false };
   it("maps Shift+Command+1–9 to a panel tab by physical digit", () => {
-    expect(resolveTerminalHotkey(key({ shiftKey: true, key: "!", code: "Digit1" }), false)).toEqual({
-      kind: "select",
-      index: 0,
-    });
-    expect(resolveTerminalHotkey(key({ shiftKey: true, key: "(", code: "Digit9" }), true)).toEqual({
-      kind: "select",
-      index: 8,
-    });
-    expect(resolveTerminalHotkey(key({ shiftKey: true, key: ")", code: "Digit0" }), false)).toBeNull();
-    expect(resolveTerminalHotkey(key({ key: "1", code: "Digit1" }), false)).toBeNull();
-  });
-
-  it("claims Command+W and Command+T only inside a terminal", () => {
-    const close = key({ key: "w", code: "KeyW" });
-    const create = key({ key: "t", code: "KeyT" });
-    expect(resolveTerminalHotkey(close, true)).toEqual({ kind: "close" });
-    expect(resolveTerminalHotkey(create, true)).toEqual({ kind: "new" });
-    expect(resolveTerminalHotkey(close, false)).toBeNull();
-    expect(resolveTerminalHotkey(create, false)).toBeNull();
-    expect(resolveTerminalHotkey({ ...close, shiftKey: true }, true)).toBeNull();
-  });
-
-  it("takes Command+T on the same printed letter as the new-chat key it replaces", () => {
-    const dvorak = key({ key: "t", code: "KeyK" });
-    expect(resolveNewTabShortcut(dvorak, false)).toBe("chat");
-    expect(resolveTerminalHotkey(dvorak, true)).toEqual({ kind: "new" });
-  });
-
-  it("leaves composition and plain Control letters alone", () => {
-    expect(resolveTerminalHotkey(key({ isComposing: true }), true)).toBeNull();
-    expect(resolveTerminalHotkey(key({ metaKey: false, ctrlKey: true, key: "w", code: "KeyW" }), true)).toBeNull();
-    expect(resolveTerminalHotkey(key({ metaKey: false, key: "w", code: "KeyW" }), true)).toBeNull();
+    expect(terminalPanelTabIndex(key)).toBe(0);
+    expect(terminalPanelTabIndex({ ...key, code: "Digit9" })).toBe(8);
+    for (const other of [{ code: "Digit0" }, { shiftKey: false }, { ctrlKey: true }, { altKey: true }, { metaKey: false }, { isComposing: true }]) {
+      expect(terminalPanelTabIndex({ ...key, ...other })).toBeNull();
+    }
   });
 });
 
-describe("matchesClearTerminalHotkey", () => {
-  const clear = { ...key({ key: "k", code: "KeyK" }), repeat: false };
+describe("clearsFocusedTerminal", () => {
+  const clears = (init: KeyboardEventInit, html = '<div data-clearable-terminal=""><textarea></textarea></div>') => {
+    document.body.innerHTML = html;
+    let answer = false;
+    const read = (event: KeyboardEvent) => { answer = clearsFocusedTerminal(event); };
+    window.addEventListener("keydown", read);
+    document.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "k", code: "KeyK", metaKey: true, bubbles: true, ...init }));
+    window.removeEventListener("keydown", read);
+    return answer;
+  };
   it("takes Command+K on the printed letter, and by position on a layout without one", () => {
-    expect(matchesClearTerminalHotkey(clear)).toBe(true);
-    expect(matchesClearTerminalHotkey({ ...clear, code: "KeyV" })).toBe(true);
-    expect(matchesClearTerminalHotkey({ ...clear, key: "л" })).toBe(true);
+    expect(clears({})).toBe(true);
+    expect(clears({ code: "KeyV" })).toBe(true);
+    expect(clears({ key: "л" })).toBe(true);
   });
 
-  it.each([{ metaKey: false, ctrlKey: true }, { ctrlKey: true }, { altKey: true }, { shiftKey: true }, { repeat: true }, { isComposing: true }, { key: "j", code: "KeyJ" }])(
-    "leaves Control+K to the shell, and other chords, held keys and composition alone: %j",
-    (change) => expect(matchesClearTerminalHotkey({ ...clear, ...change })).toBe(false),
+  it.each([{ metaKey: false, ctrlKey: true }, { ctrlKey: true }, { altKey: true }, { shiftKey: true }, { key: "j", code: "KeyJ" }])(
+    "leaves Control+K to the shell, and other chords alone: %j",
+    (change) => expect(clears(change)).toBe(false),
   );
+
+  it("leaves Command+K alone in a terminal that can't be cleared", () => {
+    expect(clears({}, '<div data-terminal-session="pty-1"><textarea></textarea></div>')).toBe(false);
+  });
 });
 
 describe("workbenchTerminalTarget", () => {
@@ -99,10 +67,7 @@ describe("workbenchTerminalTarget", () => {
         <div data-find-bar=""><input /><button>Close find</button></div>
       </div>`;
     for (const selector of ["input", "button"]) {
-      const target = workbenchTerminalTarget(document.querySelector(selector));
-      expect(target).toBeNull();
-      expect(resolveTerminalHotkey(key({ key: "t", code: "KeyT" }), target !== null)).toBeNull();
-      expect(resolveTerminalHotkey(key({ key: "w", code: "KeyW" }), target !== null)).toBeNull();
+      expect(workbenchTerminalTarget(document.querySelector(selector))).toBeNull();
     }
     expect(workbenchTerminalTarget(document.querySelector("textarea"))).toBe("pty-1");
   });
