@@ -98,4 +98,5 @@ internal class PromptList(
 internal class StopReply(
     val chatId: String,
     val epoch: Long,
+    val result: String? = null,
 )

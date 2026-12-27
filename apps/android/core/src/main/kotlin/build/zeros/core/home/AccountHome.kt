@@ -76,11 +76,12 @@ public class AccountHome(
     isOnline: Flow<Boolean>,
     private val scope: CoroutineScope,
     private val clock: Clock = Clock.systemUTC(),
+    targetsStop: Boolean = false,
 ) {
     /** Whose home it is. */
     public val accountId: String get() = account.accountId
 
-    private val client = CloudClient(api) { session.send(it, account) }
+    private val client = CloudClient(api, targetsStop) { session.send(it, account) }
     private val saves = OrderedSaves(account, saved, scope, clock)
     private val keptChats = KeptChats(account, savedChats, scope)
     private val edits = AccountEdits(client, scope)

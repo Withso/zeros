@@ -36,6 +36,7 @@ internal class SamplePhone(
     context: Context,
     /** Without it, the app is as it will be until messages may leave the phone. */
     canSend: Boolean = true,
+    targetsStop: Boolean = false,
 ) {
     private val config = AuthConfig(Channel.Alpha, version = "0.0.0", clientId = "client_sample")
     private val store = SampleStore()
@@ -54,6 +55,7 @@ internal class SamplePhone(
             savedChats = store,
             savedSends = sends,
             sends = canSend,
+            targetsStop = targetsStop,
             isOnline = cloud.online,
             scope = scope,
         )

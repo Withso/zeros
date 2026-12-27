@@ -32,6 +32,7 @@ internal class SamplePrompts(
     ) {
         /** `queued`, `accepted`, `completed` or `cancelled`. */
         var state = "queued"
+        var cancelRequested = false
 
         /** Cancelled because the workspace didn't start. */
         var hasNotStarted = false
@@ -101,7 +102,7 @@ internal class SamplePrompts(
                         buildJsonObject {
                             put("receipt", receipt(workspace, prompt))
                             put("state", prompt.state)
-                            put("cancelRequested", prompt.state == "cancelled")
+                            put("cancelRequested", prompt.cancelRequested || prompt.state == "cancelled")
                             if (prompt.hasNotStarted) put("startFailed", true)
                             if (prompt.state == "cancelled" && !prompt.hasNotStarted) put("cancelCause", "user")
                         }
@@ -117,18 +118,48 @@ internal class SamplePrompts(
         body: JsonObject,
     ): JsonObject {
         val chat = workspace.chat(body.text("chatId"))
-        if (body.text("throughEpoch") == "${chat.epoch}") stop(chat)
+        val target = body.text("expectedSequence")?.toInt()
+        val active = sent.filter { it.chat === chat && it.epoch == chat.epoch && !it.cancelRequested }
+        val running = active.lastOrNull { it.state == "queued" || it.state == "accepted" }
+        val current =
+            running?.let { first ->
+                active.last { it === first || (it.sequence > first.sequence && it.state == "completed") }
+            }
+        val expected = body.text("expectedUserMessageId")
+        val actual = sent.find { it.chat === chat && it.sequence == target }?.id
+        val sameEpoch = body.text("throughEpoch") == "${chat.epoch}"
+        val result =
+            when {
+                target == null -> null
+                expected != null && actual != null && expected != actual -> "newer_turn"
+                current != null && current.sequence > target -> "newer_turn"
+                !sameEpoch || current?.sequence != target -> "already_finished"
+                else -> "stopped"
+            }
+        if (sameEpoch && (result == null || result == "stopped")) stop(chat)
         return buildJsonObject {
             put("chatId", chat.id)
             put("epoch", "${chat.epoch}")
+            if (result != null) put("result", result)
         }
     }
+
+    fun deliverSteer(chat: SampleChat) {
+        sent.last { it.chat === chat && it.isSteer }.state = "completed"
+    }
+
+    var delayStop = false
 
     /** Somebody stops [chat]. */
     fun stop(chat: SampleChat) {
         epochs[chat] = chat.epoch + 1
-        end(chat, "cancelled")
         sent.filter { it.chat === chat && it.state == "queued" }.forEach { it.state = "cancelled" }
+        sent.filter { it.chat === chat && it.state == "accepted" }.forEach { it.cancelRequested = true }
+        if (delayStop) cloud.status(chat, LiveState.Stopping) else finishStop(chat)
+    }
+
+    fun finishStop(chat: SampleChat) {
+        end(chat, "cancelled")
         cloud.status(chat, LiveState.Idle)
     }
 

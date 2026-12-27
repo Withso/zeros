@@ -200,4 +200,6 @@ internal data class PromptBody(
 internal data class StopBody(
     val chatId: String,
     val throughEpoch: String,
+    val expectedSequence: String? = null,
+    val expectedUserMessageId: String? = null,
 )

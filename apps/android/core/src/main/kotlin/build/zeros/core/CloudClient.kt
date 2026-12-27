@@ -60,10 +60,13 @@ public class CloudFailure internal constructor(
 }
 
 /** What the app asks the server as one signed-in account, which [send] stands for. Every call throws [CloudFailure]. */
-public class CloudClient(
+public class CloudClient internal constructor(
     api: String,
+    internal val targetsStop: Boolean,
     private val send: suspend (HttpRequest) -> HttpResponse,
 ) {
+    public constructor(api: String, send: suspend (HttpRequest) -> HttpResponse) : this(api, false, send)
+
     private val workspaces = "$api/v1/cloud-v2/workspaces"
     private val organizations = "$api/v1/cloud-v2/organizations"
     private val accounts = "$api/v1/organizations"
@@ -204,13 +207,17 @@ public class CloudClient(
         return ask(HttpRequest("GET", "${prompts(chat.workspace)}?$query", headers), PromptList.serializer())
     }
 
-    /** Ends every message of the session that was sent up to [epoch]. Returns the epoch after that. */
+    /** The optional sequence asks the server to compare and stop under the same lock. */
     internal suspend fun stop(
         chat: ChatAddress,
         epoch: Long,
-    ): Long {
-        val body = WireJson.encodeToString(StopBody(chat.chatId, "$epoch")).encodeToByteArray()
-        return ask(HttpRequest("POST", "${prompts(chat.workspace)}/stop", JSON, body), StopReply.serializer()).epoch
+        sequence: Long? = null,
+        messageId: String? = null,
+    ): StopReply {
+        val headers = if (sequence == null) JSON else JSON + (FEATURES to "${HEADERS[FEATURES]}, prompt-stop-target-v1")
+        val target = StopBody(chat.chatId, "$epoch", sequence?.toString(), messageId)
+        val body = WireJson.encodeToString(target).encodeToByteArray()
+        return ask(HttpRequest("POST", "${prompts(chat.workspace)}/stop", headers, body), StopReply.serializer())
     }
 
     /** The person has seen that work was lost, which counts on all their devices. */

@@ -128,6 +128,7 @@ public data class SendState(
     val deleted: String? = null,
     val stop: StopState = StopState.Idle,
     val stopNotice: StopNotice? = null,
+    val stopNumber: Int = 0,
     /** The agent works. While a message is only on its way, there is no Stop yet. */
     val canStop: Boolean = false,
     /** The turns that were stopped on this phone. */
