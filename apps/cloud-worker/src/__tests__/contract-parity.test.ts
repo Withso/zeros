@@ -263,7 +263,8 @@ it("keeps targeted Stop separate from worker Stops and acknowledgements in both 
   const target = { ...stop, expectedSequence: "9007199254740993" };
   for (const schemas of [sharedPrompts, controlPrompts]) {
     expect(schemas.CLOUD_PROMPT_STOP_TARGET_FEATURE).toBe("prompt-stop-target-v1");
-    expect(schemas.CloudV2TargetedStopSchema.parse(target)).toEqual(target);
+    expect(schemas.CloudV2TargetedStopSchema.safeParse(target).success).toBe(false);
+    expect(schemas.CloudV2TargetedStopSchema.safeParse({ ...stop, expectedUserMessageId: "message-1" }).success).toBe(false);
     const bound = { ...target, expectedUserMessageId: "message-1" };
     expect(schemas.CloudV2TargetedStopSchema.parse(bound)).toEqual(bound);
     expect(schemas.CloudV2TargetedStopSchema.safeParse({ ...target, expectedUserMessageId: "" }).success).toBe(false);

@@ -26,7 +26,7 @@ database("begin-time actors through the real desktop and worker routes", () => {
     expect(await state()).toBe("active");
     if (newer) expect((await f.send()).status).toBe(201);
     const response = await f.call(`/v1/cloud-v2/workspaces/${f.workspace.id}/prompts/stop`, "POST",
-      { chatId: "chat", throughEpoch: "0", expectedSequence: "1" }, f.creator,
+      { chatId: "chat", throughEpoch: "0", expectedSequence: "1", expectedUserMessageId: first.input.userMessageId }, f.creator,
       { "X-Zeros-Team-Sharing": "1", "X-Zeros-Client-Features": "prompt-stop-target-v1" });
     expect(await response.json()).toMatchObject(newer ? { result: "newer_turn", epoch: "0" } : { result: "stopped", epoch: "1" });
     expect(await state()).toBe(newer ? "active" : "revoked");
@@ -35,10 +35,10 @@ database("begin-time actors through the real desktop and worker routes", () => {
   it("keeps an active turn and the other sender's queued message when a Stop targets the earlier sequence", async () => {
     await f.login(f.creator); await f.login(f.viewer); await f.activate();
     expect((await f.hello()).status).toBe(200);
-    await f.dispatch();
+    const first = await f.dispatch();
     expect((await f.send(f.prompt(), f.viewer)).status).toBe(201);
     const path = `/v1/cloud-v2/workspaces/${f.workspace.id}/prompts`, headers = { "X-Zeros-Team-Sharing": "1", "X-Zeros-Client-Features": "prompt-stop-target-v1" };
-    const response = await f.call(`${path}/stop`, "POST", { chatId: "chat", throughEpoch: "0", expectedSequence: "1" }, f.creator, headers);
+    const response = await f.call(`${path}/stop`, "POST", { chatId: "chat", throughEpoch: "0", expectedSequence: "1", expectedUserMessageId: first.input.userMessageId }, f.creator, headers);
     expect(await response.json()).toEqual({ chatId: "chat", epoch: "0", result: "newer_turn" });
     const page = await (await f.call(`${path}?chatId=chat`, "GET", undefined, f.creator, headers)).json();
     expect(page.items).toMatchObject([{ state: "dispatching", cancelRequested: false }, { state: "queued", cancelRequested: false }]);
