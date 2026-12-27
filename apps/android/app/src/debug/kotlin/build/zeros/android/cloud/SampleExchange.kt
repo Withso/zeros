@@ -52,6 +52,7 @@ internal class SampleRefusal(
     private val status: Int,
     val code: String,
     override val message: String = code,
+    private val fields: JsonObject = JsonObject(emptyMap()),
 ) : Exception(message) {
     fun reply() =
         reply(
@@ -60,6 +61,7 @@ internal class SampleRefusal(
                 putJsonObject("error") {
                     put("code", code)
                     put("message", message)
+                    fields.forEach { (key, value) -> put(key, value) }
                 }
             },
         )
