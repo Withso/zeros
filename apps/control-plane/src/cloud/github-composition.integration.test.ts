@@ -171,6 +171,57 @@ database("cloud GitHub composition", () => {
     return { workspace, token, boot };
   }
 
+  it("remembers a verified merged head once after the branch changes, behind a feature and access check", async () => {
+    const { workspace, token, boot } = await fixture();
+    const other = await fixture();
+    const app = githubRoutes();
+    const history = (id: string, feature = "merged-pulls-v1", query = "") =>
+      app.request(`/v1/cloud-v2/workspaces/${id}/github/merged-pulls${query}`, { headers: { "X-Zeros-Client-Features": feature } });
+    const time = "2026-02-02T01:02:03Z";
+    fetcher.mockImplementation(async (value, init) => new URL(String(value)).pathname.endsWith("/pulls/7")
+      ? Response.json({ ...pull(), draft: false, state: "closed", merged_at: time, merge_commit_sha: "c".repeat(40) })
+      : defaultFetch(value, init));
+    for (let i = 0; i < 2; i++)
+      await services.service.execute(workspace.id, userId, { op: "gh.prGet", params: { prNumber: 7 } });
+    await services.metadata.checkout(token, boot, { sequence: 2, branch: "another", baseBranch: "main", headSha: "d".repeat(40) });
+    await pool.query("UPDATE cloud_v2_workspaces SET state='stopped' WHERE id=$1", [workspace.id]);
+    expect((await history(workspace.id, "merged-pulls-v10")).status).toBe(404);
+    expect(await (await history(workspace.id, "other, merged-pulls-v1")).json()).toEqual({
+      items: [{ repository: "current/project", number: 7, mergedAt: Date.parse(time), headSha: head }], nextBefore: null,
+    });
+    expect(await (await history(other.workspace.id)).json()).toEqual({ items: [], nextBefore: null });
+    expect(await (await history(workspace.id, "merged-pulls-v1", "?before=7")).json()).toEqual({ items: [], nextBefore: null });
+    expect((await history(workspace.id, "merged-pulls-v1", "?repository=some/other")).status).not.toBe(200);
+    expect((await workspaces.get(workspace.id, userId)).state).toBe("stopped");
+    userId = randomUUID();
+    expect((await history(workspace.id)).status).toBe(404);
+  });
+
+  it("keeps the merge reply and records only a confirmed merge of the requested head", async () => {
+    const { workspace } = await fixture();
+    const app = githubRoutes();
+    const time = "2026-02-02T01:02:03Z";
+    let merged = false;
+    fetcher.mockImplementation(async (value, init) => {
+      const path = new URL(String(value)).pathname;
+      if (path.endsWith("/pulls/7/merge") && init?.method === "PUT") {
+        merged = true;
+        return Response.json({ merged: true, sha: "c".repeat(40) });
+      }
+      if (path.endsWith("/pulls/7")) return Response.json({ ...pull(), draft: false, state: merged ? "closed" : "open", merged_at: merged ? time : null });
+      if (path.endsWith("/graphql")) return Response.json({ data: { node: {} } });
+      return defaultFetch(value, init);
+    });
+    const { authority } = await services.service.execute(workspace.id, userId, { op: "gh.authStatus", params: {} });
+    const path = `/v1/cloud-v2/workspaces/${workspace.id}/github`;
+    const headers = { "X-Zeros-Client-Features": "merged-pulls-v1", "content-type": "application/json" };
+    const result = await app.request(path, { method: "POST", headers, body: JSON.stringify({ op: "gh.prMerge", expected: authority,
+      params: { prNumber: 7, headSha: head, baseSha: base, method: "squash" } }) });
+    expect((await result.json()).result).toEqual({ sha: "c".repeat(40) });
+    expect((await (await app.request(path + "/merged-pulls", { headers })).json()).items)
+      .toEqual([{ repository: "current/project", number: 7, mergedAt: Date.parse(time), headSha: head }]);
+  });
+
   function githubRoutes() {
     const app = new Hono();
     app.use("*", async (c, next) => { c.set("user", { id: userId } as never); await next(); });
