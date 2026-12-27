@@ -35,7 +35,11 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -248,6 +252,54 @@ class ChangesAppTest {
         tap("Whole branch")
         waitFor(BRANCH)
     }
+
+    @Test
+    fun filesInConflictAreFollowedAfterALookAtTheChanges() {
+        val inConflict = mutableListOf("web/first.ts", "web/second.ts")
+        app.cloud.github
+            .of(running)
+            .hasConflicts = true
+        app.cloud.operations["git.status"] = { _, _ -> conflicts(inConflict) }
+        open()
+        waitForLine("#412")
+        line("#412").performClick()
+        waitForLine("first.ts and second.ts were changed on both sides.")
+        tap("5 files changed")
+        waitFor("Whole branch")
+        compose.pressBack()
+        waitWithout("Whole branch")
+        waitForLine("first.ts and second.ts were changed on both sides.")
+
+        // The agent repairs one of them.
+        inConflict -= "web/first.ts"
+        app.cloud.git.write(running, SampleChange.new("web/notes.txt", "Done"))
+        waitForLine("second.ts was changed on both sides.")
+
+        // Nobody sees them any more.
+        compose.pressBack()
+        waitForSession()
+        val asked = app.cloud.frames.count { "git.status" in "$it" }
+        app.cloud.git.write(running, SampleChange.new("web/more.txt", "Done"))
+        compose.mainClock.advanceTimeBy(5_000)
+        compose.waitForIdle()
+        assertEquals(asked, app.cloud.frames.count { "git.status" in "$it" })
+    }
+
+    private fun conflicts(paths: List<String>) =
+        buildJsonObject {
+            putJsonArray("staged") { }
+            putJsonArray("unstaged") { }
+            putJsonArray("untracked") { }
+            putJsonArray("conflicted") {
+                for (path in paths) {
+                    addJsonObject {
+                        put("path", path)
+                        put("status", "conflicted")
+                    }
+                }
+            }
+            put("conflictState", "merge")
+        }
 
     // Asleep, or without a network.
 

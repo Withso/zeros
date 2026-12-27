@@ -102,6 +102,9 @@ public class WorkspaceDesk internal constructor(
     internal val chat: Chat?
         get() = sessions.current?.takeUnless(Room::isNew)?.let { home.chats.open(workspaceId, it.id) }
 
+    /** How many places on the screen show something of the changes. */
+    internal var changesFollowed: Int = 0
+
     // For the frame of the session.
 
     /** Opens the menu of all sessions. Null where it would hold nothing but the one on screen. */
