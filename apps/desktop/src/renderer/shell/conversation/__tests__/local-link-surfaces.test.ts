@@ -59,7 +59,8 @@ vi.mock("../../../state/use-projects", () => ({
   useProjects: () => ({ projects: [] }),
   useWorkspacesFor: () => ({ workspaces: [] }),
 }));
-vi.mock("../../../state/pending-workspaces", () => ({
+vi.mock("../../../state/pending-workspaces", async (original) => ({
+  ...(await original<typeof import("../../../state/pending-workspaces")>()),
   useWorkspaceProvisioning: () => false,
 }));
 vi.mock("../../../shared/ui/use-instant-view-switch", () => ({

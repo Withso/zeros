@@ -15,10 +15,13 @@ internal fun pictureAddress(address: String): String? {
     if (address.startsWith("data:image/", ignoreCase = true)) return address
     return when (val target = targetOf(address)) {
         is Target.Web -> target.address.takeUnless { it.startsWith(MAIL, ignoreCase = true) }
-        is Target.File -> target.path.takeIf { endingOf(it) in PICTURES }
+        is Target.File -> target.path.takeIf(::isPicture)
         null -> null
     }
 }
+
+/** The name of a file says that it holds a picture. Android itself can't draw an SVG. */
+public fun isPicture(path: String): Boolean = endingOf(path) in PICTURES
 
 private const val MAIL = "mailto:"
 
@@ -113,7 +116,7 @@ private fun decoded(address: String): String? {
     }
 }
 
-private val PICTURES = "png jpg jpeg gif webp bmp ico avif svg".split(' ').toSet()
+private val PICTURES = "png jpg jpeg gif webp bmp ico avif".split(' ').toSet()
 
 /** The same as in the Mac app. */
 private val ENDINGS =
@@ -122,5 +125,5 @@ private val ENDINGS =
             "ts tsx js jsx mjs cjs json json5 jsonc md mdx markdown css scss sass less htm html xml vue svelte astro " +
                 "py rb rs go java kt kts swift c cc cpp cxx h hh hpp m mm cs php sh bash zsh fish ps1 sql graphql " +
                 "gql yml yaml toml ini cfg conf env lock txt log proto prisma tsv csv heic heif pdf zip mp3 mp4 wav " +
-                "webm ogg"
+                "webm ogg svg"
         ).split(' ')
