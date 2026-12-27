@@ -6,6 +6,8 @@ import { describe, expect, it, vi } from "vitest";
 import { BotReplySchema } from "../../../control-plane/src/cloud/bot-conversations";
 import { BotSourceSchema } from "../../../control-plane/src/cloud/bot-source";
 import { BotParentTools, prepareBotHome, type BotReply, type BotSource } from "../bot-parent";
+import { ClaudeDriver } from "../drivers/claude/driver";
+import { harness, input, result, text, tick } from "../drivers/claude/__tests__/fake-query";
 import { WorkspaceToolsMcp } from "../mcp/workspace-tools";
 import { repositoryFixture } from "../workspace/__tests__/repository-fixture";
 
@@ -135,6 +137,38 @@ describe("projectless parent", () => {
     const call = (name: string, args: unknown) => tools.callTool(name, args, controller.signal);
     return { tools, call, source, send, running, controller };
   }
+
+  it.each(["error", "max_tokens"])("reminds the next Bot turn on the same Claude process after %s", async previous => {
+    const sdk = harness(), driver = new ClaudeDriver({ query: sdk.query, executable: "/fixture/claude", environment: {} });
+    let current = grant();
+    try {
+      await driver.open({ ...input, modeId: "plan", botParent: "projectless", botReplyReminder: () => current.tools.takeReminder(),
+        mcpServers: { zeros_workspace: { type: "http", url: "http://127.0.0.1:1", headers: {} } } });
+      const first = driver.prompt(text("First")), query = sdk.queries[0], sent = await query.read();
+      if (previous === "error") {
+        query.push(result(sent.uuid, { subtype: "error_during_execution", is_error: true, errors: ["Rate limited"] }));
+        await expect(first).rejects.toThrow();
+      } else {
+        query.push(result(sent.uuid, { stop_reason: "max_tokens" }));
+        expect((await first).stopReason).toBe("max_tokens");
+      }
+      current = grant();
+      const second = driver.prompt(text("Second")), next = await query.read();
+      expect(sdk.queries).toHaveLength(1);
+      query.push({ type: "assistant", session_id: input.nativeSessionId, message: { content: text("Private draft") } });
+      await tick();
+      const hook = query.args.options.hooks!.Stop![0].hooks[0];
+      const stop = () => hook({ hook_event_name: "Stop", session_id: input.nativeSessionId, cwd: input.cwd,
+        transcript_path: "", stop_hook_active: false }, undefined, { signal: current.controller.signal });
+      expect(await stop()).toMatchObject({ decision: "block", reason: expect.stringContaining("ReplyToOwner") });
+      expect(current.send).not.toHaveBeenCalled();
+      expect((await current.call("ReplyToOwner", { text: "Delivered" })).isError).toBe(false);
+      expect(await stop()).toEqual({});
+      query.push(result(next.uuid));
+      expect((await second).stopReason).toBe("end_turn");
+      expect(current.send).toHaveBeenCalledTimes(1);
+    } finally { await driver.dispose(); }
+  });
 
   it("binds strict, paginated queries to the live delivery and returns each result directly", async () => {
     const { tools, source, call, controller } = grant();

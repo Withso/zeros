@@ -514,7 +514,7 @@ export class ClaudeDriver implements Driver {
       options.hooks!.Stop = [{ hooks: [async (hook, _id, { signal }) => {
         if (hook.hook_event_name !== "Stop" || hook.stop_hook_active || hook.agent_id || signal.aborted ||
             !process || process !== this.process || process.abort.signal.aborted || this.disposed || this.stopping ||
-            !this.active || this.active.botFailed || this.mapper?.terminalError || this.mapper?.stopReason !== "end_turn") return {};
+            !this.active || this.active.botFailed) return {};
         const reason = session.botReplyReminder?.();
         return reason ? { decision: "block", reason } : {};
       }] }];
