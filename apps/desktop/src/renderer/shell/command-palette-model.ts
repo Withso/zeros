@@ -1133,21 +1133,25 @@ export function actionPaletteEntries(
 
 /** The person's own sidebar sections: a new one, where the page has the list to
  * name it in, and the open workspace into or out of one. */
-export function sectionPaletteEntries({ sections, current, movable, nameable, create, move, remove }: {
+export function sectionPaletteEntries({ sections, current, off, movable, nameable, create, move, remove, setOff }: {
   sections: readonly OwnSection[];
   /** The section the open workspace is in. */
   current: OwnSection | null;
+  /** Show sections is off. */
+  off: boolean;
   /** The open workspace can go in a section. */
   movable: boolean;
   nameable: boolean;
   create: () => void;
   move: (section: OwnSection) => void;
   remove: (section: OwnSection) => void;
+  setOff: (off: boolean) => void;
 }): PaletteEntry[] {
   const entry = (id: string, label: string, run: () => void, extra?: Partial<PaletteEntry>): PaletteEntry =>
     ({ id: `section:${id}`, category: "actions", group: "Workspace actions", label, icon: "section", keywords: ["sidebar section"], searchOnly: true, target: { type: "section", run }, ...extra });
   return [
     ...(nameable ? [entry("new", "New section", create, { group: "View", searchOnly: false, keywords: ["sidebar", "group", "folder", "label"] })] : []),
+    ...(sections.length ? [entry("show", off ? "Show sections" : "Hide sections", () => setOff(!off), { group: "View" })] : []),
     ...(movable ? sections.filter(section => section !== current).map(section =>
       entry(`move:${section.id}`, `Move workspace to ${section.name}`, () => move(section))) : []),
     ...(movable && current ? [entry("remove", `Remove workspace from ${current.name}`, () => remove(current))] : []),
