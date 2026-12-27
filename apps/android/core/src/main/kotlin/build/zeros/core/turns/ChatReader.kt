@@ -14,7 +14,10 @@ public class ChatReader {
     private class Kept<T>(
         val source: T,
         val row: Row,
-    )
+    ) {
+        /** Codex learns what became of its plan from the next message of the person. */
+        val awaitsReply: Boolean get() = row.answered == null && (row.entry as? Entry.Words)?.isPlan == true
+    }
 
     private var kept = emptyMap<String, Kept<Message>>()
     private var keptOpening: Kept<TurnOpening>? = null
@@ -25,9 +28,13 @@ public class ChatReader {
         state: LiveState = LiveState(),
     ): ChatPage {
         val next = HashMap<String, Kept<Message>>()
-        for (message in transcript.messages) {
-            val known = kept[message.id]?.takeIf { it.source == message }
-            next[message.id] = known ?: Kept(message, Row(entryOf(message)))
+        // From the end, so that what the person wrote after a message is known already.
+        var reply: Message? = null
+        for (message in transcript.messages.asReversed()) {
+            val known = kept[message.id]?.takeIf { it.source == message && !(it.awaitsReply && reply != null) }
+            val current = known ?: Kept(message, rowOf(message, reply))
+            next[message.id] = current
+            if (current.row.entry is Entry.Person) reply = message
         }
         kept = next
         keptOpening =
@@ -37,4 +44,9 @@ public class ChatReader {
         val rows = transcript.messages.map { next.getValue(it.id).row }
         return pages.read(rows, keptOpening?.row, transcript.isComplete, state)
     }
+
+    private fun rowOf(
+        message: Message,
+        reply: Message?,
+    ): Row = entryOf(message).let { Row(it, decisionOf(message, it, reply)) }
 }

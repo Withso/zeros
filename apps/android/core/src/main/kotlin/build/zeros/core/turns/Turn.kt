@@ -16,6 +16,8 @@ internal class Turn(
 
     val hasChanges: Boolean get() = summary?.hasChanges == true
 
+    val isStopped: Boolean get() = summary?.let { it.status == STOPPED || it.stopReason == STOPPED } == true
+
     val details: Details? get() = summary?.details(opening?.at)
 
     /** A message that was added to this turn while the agent worked. A page may not know what the turn began with. */
@@ -47,6 +49,7 @@ internal class Turn(
 
     private companion object {
         const val RUNNING = "running"
+        const val STOPPED = "cancelled"
     }
 }
 

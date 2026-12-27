@@ -566,11 +566,17 @@ private class ListPhone(
 internal class FakeSavedReads : SavedReads {
     private val saved = mutableMapOf<Pair<SavedReadOwner, String>, SavedRead>()
 
+    /** What a read waits for. */
+    var gate = CompletableDeferred(Unit)
+
     override suspend fun read(
         account: AccountKey,
         owner: SavedReadOwner,
         name: String,
-    ): SavedRead? = saved[owner to name]
+    ): SavedRead? {
+        gate.await()
+        return saved[owner to name]
+    }
 
     override suspend fun readWorkspaces(
         account: AccountKey,

@@ -1,5 +1,7 @@
 package build.zeros.core.turns
 
+import build.zeros.core.asks.Answered
+
 /** A chat as the person reads it. */
 public data class ChatPage(
     val items: List<ChatItem>,
@@ -23,6 +25,10 @@ public data class ChatPage(
 
     /** What the agent or a helper wrote. */
     public fun said(id: String): Said? = everything().filterIsInstance<Said>().firstOrNull { it.id == id }
+
+    /** A plan that the person approved or rejected. */
+    public fun plan(id: String): Answered.PlanReview? =
+        items.firstOrNull { it.id == id }?.let { (it as? Decided)?.answered as? Answered.PlanReview }
 
     /** A step of the agent or of one of its helpers. */
     public fun step(id: String): Step? = groups().flatMap { it.steps }.firstOrNull { it.id == id }

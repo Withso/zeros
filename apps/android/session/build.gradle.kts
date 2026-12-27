@@ -33,7 +33,24 @@ kotlin {
     }
 }
 
+composeCompiler {
+    stabilityConfigurationFiles.add(layout.projectDirectory.file("stable-types.conf"))
+}
+
 dependencies {
+    api(project(":composer"))
     api(project(":core"))
     implementation(project(":design"))
+    implementation(libs.activity.compose)
+    implementation(libs.okhttp)
+
+    testImplementation(platform(libs.junit.bom))
+    testImplementation(libs.kotlin.test.junit5)
+    testImplementation(libs.mockwebserver)
+    testImplementation(libs.okhttp.tls)
+    testRuntimeOnly(libs.junit.platform.launcher)
+}
+
+tasks.withType<Test>().configureEach {
+    useJUnitPlatform()
 }
