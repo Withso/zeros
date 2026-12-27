@@ -7,7 +7,7 @@ import { z } from "zod";
 import { HttpError } from "../../authz.js";
 import { rateLimit } from "../../ratelimit.js";
 import { readCloudV2SharingHistory } from "../history.js";
-import { CloudV2PromptIdSchema, CloudV2SessionNameSchema } from "../prompt-contract.js";
+import { CLOUD_PROMPT_STOPPER_FEATURE, CloudV2PromptIdSchema, CloudV2SessionNameSchema } from "../prompt-contract.js";
 import { promptStatusFields, promptStatusQuery } from "../prompt-status-query.js";
 import { ApiRenameSchema } from "../api/contract.js";
 import type { CloudTeamSharing } from "./store.js";
@@ -123,10 +123,13 @@ export function createCloudTeamRoutes(sharing: CloudTeamSharing, document: (c: C
   app.get(`${path}/prompts`,share(async c => {
     const cache = c.req.header("X-Zeros-Chat-Cache") === "1", query = promptStatusQuery(c.req.query(), cache);
     const id = uuid(c.req.param("id")!), { chatId,after,limit,includePayload,queueRevision } = query;
-    return c.json(await sharing.read(id,c.get("user"),async proof => ({ ...await sharing.workspaces.prompts.listForViewer(id,chatId,after,limit,includePayload === "true",
+    const fields = promptStatusFields(c.req.header("X-Zeros-Client-Features"));
+    const page = await sharing.read(id,c.get("user"),async proof => ({ ...await sharing.workspaces.prompts.listForViewer(id,chatId,after,limit,includePayload === "true",
       async tx => { await sharing.authority.assert(proof,tx); },cache ? { userId: c.get("user").id,queueRevision } : undefined,
-      promptStatusFields(c.req.header("X-Zeros-Client-Features"))),
-    ...(cache && named(c,proof) ? { workspace: named(c,proof) } : {}) })));
+      fields),
+    ...(cache && named(c,proof) ? { workspace: named(c,proof) } : {}) }));
+    if (fields.features?.has(CLOUD_PROMPT_STOPPER_FEATURE)) await sharing.workspaces.prompts.confirmStoppers(id, page.items);
+    return c.json(page);
   }));
   const creator = share(async (c,next) => {
     const id = uuid(c.req.param("id")!), user = c.get("user");

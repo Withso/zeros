@@ -359,9 +359,24 @@ export class CloudV2PromptOutbox {
       return cache ? { ...page, workspace: { id: workspace.id, organizationId: workspace.org_id! } } : page;
     }, { consistentRead: true });
     if (cache) await withSystemTx(this.pool, tx => this.owned(tx, id, userId, false));
+    if (fields.features?.has(prompts.CLOUD_PROMPT_STOPPER_FEATURE)) await this.confirmStoppers(id, result.items);
     return result;
   }
 
+  /** Call after the reader's last access check, outside the page snapshot. A cached
+   * member list on a device must never identify a person who has since left. */
+  async confirmStoppers(id: string, items: CloudV2PromptStatus[]) {
+    const ids = [...new Set(items.flatMap(item => item.stoppedByUserId ? [item.stoppedByUserId] : []))];
+    if (!ids.length) return;
+    const { rows } = await withSystemTx(this.pool, tx => tx.query<{ user_id: string }>(`
+      SELECT m.user_id FROM cloud_v2_workspaces w JOIN organization_members m ON m.org_id=w.org_id
+      JOIN users u ON u.id=m.user_id WHERE w.id=$1 AND m.user_id=ANY($2::uuid[])
+        AND u.auth_status='active' AND u.deleted_at IS NULL AND NOT ${memberOnHoldSql("m.org_id", "m.user_id")}`, [id, ids]));
+    const current = new Set(rows.map(row => row.user_id));
+    for (const item of items) if (item.stoppedByUserId && !current.has(item.stoppedByUserId)) item.stoppedByUserId = null;
+  }
+
+  /** The team route confirms stopper membership after sharing.read rechecks the viewer. */
   async listForViewer(id: string, chatId: string, after: string, limit: number, includePayload: boolean, authorize: (tx: Tx) => Promise<void>, cache?: ReceiptCache,
     fields: PromptStatusFields = {}) {
     return withSystemTx(this.pool,async tx => {
@@ -389,11 +404,7 @@ export class CloudV2PromptOutbox {
         WHERE workspace_id=$1 AND chat_id=$2 AND sequence>$3 ${cache ? "AND creator_user_id=$7" : ""} ORDER BY sequence LIMIT $4),
         bounded AS (SELECT user_message_id,sum(payload_bytes) OVER (ORDER BY sequence) AS bytes FROM candidates)
         SELECT
-          ${fields.features?.has(prompts.CLOUD_PROMPT_STOPPER_FEATURE) ? `CASE WHEN p.state='cancelled' AND p.cancel_cause='user' AND NOT p.start_failed AND p.stopped_by_user_id IS NOT NULL THEN (
-            SELECT m.user_id FROM cloud_v2_workspaces w JOIN organization_members m ON m.org_id=w.org_id
-            JOIN users u ON u.id=m.user_id WHERE w.id=p.workspace_id AND m.user_id=p.stopped_by_user_id
-              AND u.auth_status='active' AND u.deleted_at IS NULL AND NOT ${memberOnHoldSql("m.org_id", "m.user_id")}
-          ) END AS stopped_by_user_id,` : ""}
+          ${fields.features?.has(prompts.CLOUD_PROMPT_STOPPER_FEATURE) ? `CASE WHEN p.state='cancelled' AND p.cancel_cause='user' AND NOT p.start_failed THEN p.stopped_by_user_id END AS stopped_by_user_id,` : ""}
           p.receipt,p.state,p.cancel_requested,p.sequence,CASE WHEN $6::boolean THEN p.payload ELSE NULL END AS payload,
           ${fields.startFailed ? "p.state='cancelled' AND p.start_failed" : "false"} AS start_failed,
           ${fields.cancelCause ? "CASE WHEN p.state='cancelled' THEN p.cancel_cause END" : "NULL::text"} AS cancel_cause,
