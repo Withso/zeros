@@ -121,6 +121,7 @@ final class ChatStore {
                held.read.snapshot == next.snapshot { return held }
             return await self.markdown.prepare(next)
         }
+        await sender.chatRead()
     }
 
     /// A notice names a committed history revision. Notices that arrive during a read raise the target of the one
@@ -254,11 +255,15 @@ final class ChatRegistry {
             self.drafts.keep(text, files: files, for: key)
         }
         store.sender.lastLive = lastLive[key]
+        store.sender.inChat = { [weak store] id in
+            store?.transcript.value?.read.snapshot.map { $0.rows.values.contains { $0.msgId == id } }
+        }
         store.keepsPlace = { [weak self, weak store] place in
             guard let self, self.valid, let store, self.entries[key]?.store === store else { return }
             self.places[key] = place
         }
         store.sender.liveProven = { [weak self] in self?.provesLive(key.workspace.workspaceID) ?? false }
+        store.sender.pausesAfterError = SessionDesign.isOn
         store.sender.machineStopped = { [weak self] in self?.machineStopped(key.workspace.workspaceID) ?? false }
         return store
     }

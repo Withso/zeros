@@ -378,6 +378,8 @@ final class OrganizationStores {
     let icons: RepositoryIcons
     /// The organization as the account was last read: its name in links, and what it and you may do.
     var organization: @MainActor () -> CloudOrganizationSummary? = { nil }
+    /// What the cards above a chat's message field ask of the server beside sending a message.
+    let recovery: any SessionTroubleRequests
     /// The new workspace being written on Home, for this organization only.
     let newWorkspace: WorkspaceDraft
     private let cache: any AppCache
@@ -390,6 +392,7 @@ final class OrganizationStores {
         self.key = key
         self.generation = generation
         self.cache = cache
+        recovery = transport
         newWorkspace = WorkspaceDraft(journal: cache, owner: key)
         let copy = SavedCopy(journal: cache, owner: key)
         icons = RepositoryIcons(owner: key, transport: transport, copy: copy, now: now)
