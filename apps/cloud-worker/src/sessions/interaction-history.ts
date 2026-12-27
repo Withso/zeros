@@ -31,6 +31,7 @@ export function interactionSettled(value: SavedInteraction, response: Interactio
     status: allowed ? "completed" : "failed", rawOutput: { message: reason ?? (allowed ? "Approved" : "Denied"), ...(reason ? { zerosInputDismissal: reason } : {}) } } };
 }
 
-export function cancelledInteraction(value: SavedInteraction): InteractionResponse {
-  return value.kind === "question" ? { outcome: { outcome: "dismissed" } } : { outcome: { outcome: "cancelled" } };
+/** `stopped`: its turn ends with it, so the agent doesn't go on without an answer. */
+export function cancelledInteraction(value: SavedInteraction, stopped = false): InteractionResponse {
+  return value.kind === "question" ? { outcome: { outcome: "dismissed", ...(stopped && { stopped }) } } : { outcome: { outcome: "cancelled" } };
 }
