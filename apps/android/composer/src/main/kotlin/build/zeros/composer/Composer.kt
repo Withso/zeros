@@ -276,10 +276,11 @@ public class Composer internal constructor(
         val current = draft.of(changed) ?: return
         val sent = ready.copy(revision = null).send()
         val ids = sent.message.tiles.mapTo(mutableSetOf()) { it.id }
-        val left = current.words.copy(text = current.words.text.removePrefix(ready.words.text))
+        // A replacement can start with the very same text. Consume only the original words object.
+        val left = if (current.words === ready.words) Words() else current.words
         val rest =
             current.copy(
-                words = if (left.isBlank) Words() else left,
+                words = left,
                 tiles = current.tiles.filterNot { it.id in ids },
                 handoff = null,
             )
