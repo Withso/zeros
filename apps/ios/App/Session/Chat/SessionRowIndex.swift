@@ -97,6 +97,9 @@ nonisolated struct SessionAnswers {
                     isAtEnd = false
                 }
                 isLast = false
+            } else if row.kind == "error_notice", row.fields["severity"]?.text == "error", row.fields["recoverable"] != .bool(true) {
+                // A terminal notice can follow the final answer. It has no row of its own in the chat.
+                continue
             } else if row.fields["wakeupNotice"]?.objectValue != nil {
                 isAtEnd = true
                 isLast = false

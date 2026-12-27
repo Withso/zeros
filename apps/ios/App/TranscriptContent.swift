@@ -112,7 +112,9 @@ nonisolated struct TranscriptPage: Sendable {
             }
             rows.append((index, .init(id: row.msgId, kind: row.kind, payload: row.payload, createdAt: row.createdAt)))
         }
-        changes = TurnChangeReader.changes(rows.map(\.1))
+        let stored = rows.map(\.1)
+        missingOpening = TurnChangeReader.missingOpening(stored)
+        changes = TurnChangeReader.changes(stored)
         let entries = rows.map { ($0.0, TranscriptEntry($0.1)) }
         struct MergeSlot: Hashable { let parent: String?; let key: String }
         var latest: [MergeSlot: String] = [:]
@@ -168,6 +170,7 @@ nonisolated struct TranscriptPage: Sendable {
 
     private nonisolated static func isReviewID(_ id: String) -> Bool { id.utf8.count == 36 && UUID(uuidString: id) != nil }
 
+    private(set) var missingOpening: String?
     private(set) var changes: [TurnChange] = []
 }
 

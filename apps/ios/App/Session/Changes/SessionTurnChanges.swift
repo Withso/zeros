@@ -17,8 +17,9 @@ struct SessionTurnChanges: View {
             SessionHairline()
             ForEach(Array(changes.prefix(Self.shown).enumerated()), id: \.element.path) { index, change in
                 if index > 0 { SessionHairline().opacity(0.5) }
-                Button { model.showChanges(file: change.path) } label: { row(change).contentShape(.rect) }
-                    .accessibilityLabel(Text(verbatim: SessionChangeWords.spoken(change.changed)))
+                let name = changes.contains { $0.path != change.path && $0.file == change.file } ? change.path : change.file
+                Button { model.showChanges(file: change.path) } label: { row(change, name: name).contentShape(.rect) }
+                    .accessibilityLabel(Text(verbatim: SessionChangeWords.spoken(change.changed, as: name)))
                     .accessibilityIdentifier("turn-change")
             }
             if changes.count > Self.shown {
@@ -58,12 +59,12 @@ struct SessionTurnChanges: View {
         .accessibilityIdentifier("turn-changes-head")
     }
 
-    private func row(_ change: TurnChange) -> some View {
+    private func row(_ change: TurnChange, name: String) -> some View {
         HStack(spacing: 10) {
             Text(verbatim: SessionChangeWords.letter(change.changed.kind)).boardFont(12, design: .monospaced, relativeTo: .caption)
                 .foregroundStyle(change.changed.tone).frame(minWidth: 14)
             line {
-                Text(verbatim: change.file).boardFont(15).foregroundStyle(ZerosColor.ink)
+                Text(verbatim: name).boardFont(15).foregroundStyle(ZerosColor.ink)
                     .lineLimit(typeSize.isAccessibilitySize ? nil : 1).truncationMode(.middle)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 SessionLineCounts(added: change.added, removed: change.removed)
@@ -94,5 +95,5 @@ nonisolated extension TurnChange {
 
 extension SessionModel {
     /// What the last turn changed. Nothing while the agent works: the files still change.
-    var turnChanges: [TurnChange] { isWorking ? [] : chat.page?.changes ?? page?.changes ?? [] }
+    var turnChanges: [TurnChange] { canWrite && !isWorking ? chat.page?.changes ?? page?.changes ?? [] : [] }
 }

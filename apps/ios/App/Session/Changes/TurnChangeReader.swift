@@ -1,7 +1,18 @@
 import ZerosCore
 
 nonisolated enum TurnChangeReader {
+    /// A follow-up names its opening. An earlier page can leave a different prompt before it in the cache.
+    static func missingOpening(_ rows: [SessionRow]) -> String? {
+        var expected: String?
+        for row in rows.reversed() where row.parent == nil {
+            if row.startsTurn { return expected == row.id ? nil : expected }
+            if let id = row.fields["steeredTurnId"]?.text { expected = expected ?? id }
+        }
+        return expected
+    }
+
     static func changes(_ rows: [SessionRow], for answer: String? = nil) -> [TurnChange] {
+        guard missingOpening(rows) == nil else { return [] }
         let start = rows.lastIndex { $0.parent == nil && $0.startsTurn }
         if let answer, start.map({ rows[$0].id }) != answer { return [] }
         let turn = rows[(start.map { $0 + 1 } ?? 0)...]
