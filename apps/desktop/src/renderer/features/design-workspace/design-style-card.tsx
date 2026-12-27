@@ -308,6 +308,22 @@ export function DesignFieldOverlays({
   }, [active, clearMessage, ownerKey]);
   useEffect(() => clearMessage, [clearMessage]);
 
+  // Enter returns focus to the canvas before the message popover starts
+  // handling Escape. Keep that first key out of the selection shortcuts.
+  useLayoutEffect(() => {
+    if (!active || !message) return;
+    const viewport = message.field.closest("[data-design-workspace-surface]")
+      ?.querySelector<HTMLElement>("[data-design-canvas-viewport]");
+    if (!viewport) return;
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.target !== viewport) return;
+      event.preventDefault();
+      clearMessage();
+    };
+    viewport.addEventListener("keydown", escape);
+    return () => viewport.removeEventListener("keydown", escape);
+  }, [active, clearMessage, message]);
+
   useEffect(() => {
     const root = rootRef.current;
     if (!active || !root) return;
@@ -465,7 +481,7 @@ export function DesignFieldOverlays({
       {/* The panel's one live region: present and empty at rest, so a message
           written into it is announced. */}
       <span className="sr-only" role="status" aria-live="polite">{message?.text ?? ""}</span>
-      {message ? <DesignFieldMessage field={message.field} panel={rootRef.current} text={message.text} tone={message.tone} /> : null}
+      {message ? <DesignFieldMessage field={message.field} panel={rootRef.current} text={message.text} tone={message.tone} onDismiss={clearMessage} /> : null}
       {card ? (
         <DesignStyleCardContent
           ref={cardRef}
@@ -544,15 +560,17 @@ function DesignFieldMessage({
   panel,
   text,
   tone,
+  onDismiss,
 }: {
   field: HTMLElement;
   panel: HTMLElement | null;
   text: string;
   tone: DesignFieldMessageTone;
+  onDismiss: () => void;
 }) {
   const anchor = useMemo(() => ({ current: { getBoundingClientRect: () => field.getBoundingClientRect() } }), [field]);
   return (
-    <Popover open>
+    <Popover open onOpenChange={(open) => { if (!open) onDismiss(); }}>
       <PopoverAnchor virtualRef={anchor} />
       <PopoverContent
         data-design-field-message={tone}

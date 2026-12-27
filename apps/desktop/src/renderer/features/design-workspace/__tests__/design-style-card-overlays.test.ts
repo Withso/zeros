@@ -284,6 +284,34 @@ describe("the panel's overlays", () => {
     expect(status?.textContent).toBe("");
   });
 
+  it("dismisses a field error on the first canvas Escape, even before the popover handles keys", () => {
+    host.setAttribute("data-design-workspace-surface", "");
+    const message = () => document.querySelector("[data-design-field-message]");
+    const escape = () => new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    const first = escape();
+    let opened = false;
+    mount(true, false, origins, () => {
+      if (opened || !message()) return;
+      opened = true;
+      byId("outside").dispatchEvent(first);
+    });
+    const canvas = byId("outside");
+    canvas.setAttribute("data-design-canvas-viewport", "");
+    canvas.focus();
+    const refuse = () => act(() => api!.showFieldMessage(byId("width"), "Width takes a number here. Kept 100.", "error"));
+    refuse();
+    expect(opened).toBe(true);
+    expect(first.defaultPrevented).toBe(true);
+    expect(message()).toBeNull();
+
+    refuse();
+    expect(message()).not.toBeNull();
+    act(() => { expect(canvas.dispatchEvent(escape())).toBe(false); });
+    expect(message()).toBeNull();
+    expect(document.activeElement).toBe(canvas);
+    expect(canvas.dispatchEvent(escape())).toBe(true);
+  });
+
   it("opens no keyboard card once focus has left the panel during the delay", () => {
     mount(true);
     act(() => { tab(); byId("radius").focus(); });
