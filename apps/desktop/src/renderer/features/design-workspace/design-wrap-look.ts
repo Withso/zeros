@@ -94,7 +94,7 @@ export async function designKeepLookOperations(
     const lost = new Map(loose.flatMap(({ styles }, at) => before[index]![at] && !after[at] ? [...styles] : []));
     const gained = new Set(loose.flatMap(({ styles }, at) => !before[index]![at] && after[at] ? [...styles.keys()] : []));
     if (!nodeId || (!lost.size && !gained.size)) return null;
-    const { declarations, named, shown } = readingOf(details.get(nodeId) ?? await read(nodeId)), own = new Set([...Array.from(layer.style), ...Object.keys(set.get(nodeId) ?? {})]);
+    const { declarations, named, shown } = readingOf(details.get(nodeId) ?? await read(nodeId)), own = new Set([...Array.from(layer.style), ...Object.entries(set.get(nodeId) ?? {}).flatMap(([name, value]) => [name, ...partsOf(name, value ?? "inherit").keys()])]);
     const due = new Map<string, Declaration[]>();
     for (const name of new Set([...lost.keys(), ...gained])) {
       const declared = declarations.filter((declaration) => partOf(declaration, name) !== undefined);

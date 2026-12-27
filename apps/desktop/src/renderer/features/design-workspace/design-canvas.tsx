@@ -257,7 +257,6 @@ import { canEditDesignNodeText } from "./design-node-capabilities";
 import { designCreateComponentBrief } from "./design-agent-brief";
 import { designComponentCandidate } from "./design-component-candidate";
 import { DesignCanvasMenu, designMenuTarget, type DesignCanvasMenuLayer } from "./design-canvas-menu";
-import { designLayersStand } from "./design-flow-wrap";
 import { designKeepLookOperations } from "./design-wrap-look";
 import { designSelectionStands, useDesignPalette } from "./design-palette";
 import { designMainComponentOf, openDesignMainComponent } from "./state/design-main-component";
@@ -584,6 +583,20 @@ const NO_SELECTED_TARGETS: readonly DesignSelectionTarget[] = [];
 const tellMixedMove = () => toast.error("Move frames or layers, not both", {
   description: "Select only frames, or layers in one frame, to move them together. Nothing was moved.",
 });
+
+const readDesignLayers = async (runtime: DesignFrameRuntimeConnection, nodeIds: readonly string[]) =>
+  (await Promise.all(nodeIds.map((nodeId) => runtime.getNodeDetails(nodeId)))).flatMap((node) => node ?? []);
+
+/** What a wrap needs besides, so that its layers keep the look the rules of
+ * their parent give them. */
+async function keptLookOf(
+  wrap: readonly DesignOperation[], wrapperId: string, siblings: readonly DesignRuntimeNodeDetails[],
+  { workspaceId, frame, runtime }: { workspaceId: string; frame: DesignCanvasFrameWire; runtime: DesignFrameRuntimeConnection },
+): Promise<DesignOperation[]> {
+  const { source, sourceVersion } = await designFrame(workspaceId, frame.file, 0);
+  if (sourceVersion !== frame.sourceVersion) throw new Error("The frame changed. Try again.");
+  return designKeepLookOperations(source, wrap, wrapperId, siblings, (nodeId) => runtime.getNodeDetails(nodeId));
+}
 
 function blocksDesignCanvasDoubleClick(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
@@ -7589,14 +7602,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             const orderedNodes = [...(nodes as DesignRuntimeNodeDetails[])].sort(
               (first, second) => (siblingOrder.get(first.oid) ?? 0) - (siblingOrder.get(second.oid) ?? 0),
             );
-            const flows = designLayersStand(orderedNodes) === "flow";
-            const siblings = flows ? (await Promise.all([...siblingOrder.keys()].map(id => runtime.getNodeDetails(id)))).flatMap(node => node ?? []) : [];
+            const siblings = await readDesignLayers(runtime, [...siblingOrder.keys()]);
             operations = designWrapSelectionOperations(parent, orderedNodes, wrapperId!, kind, siblings);
-            if (flows) {
-              const { source, sourceVersion } = await designFrame(workspaceId, measuredFrame.file, 0);
-              if (sourceVersion !== measuredFrame.sourceVersion) throw new Error("The frame changed. Try again.");
-              operations.push(...await designKeepLookOperations(source, operations, wrapperId!, siblings, id => runtime.getNodeDetails(id)));
-            }
+            operations.push(...await keptLookOf(operations, wrapperId!, siblings, { workspaceId, frame: measuredFrame, runtime }));
             selectIds = [wrapperId!];
           }
           if (!current()) return;
@@ -7650,6 +7658,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           if (!current()) return;
           const id = `flow-${crypto.randomUUID()}`;
           const operations = designWrapInFlow(parent, nodes as DesignRuntimeNodeDetails[], id);
+          const { tree, frame: root } = await runtime.getSnapshot();
+          const siblings = await readDesignLayers(runtime, designTreeChildIds(tree, parent.oid, root.oid));
+          operations.push(...await keptLookOf(operations, id, siblings, { workspaceId, frame: measuredFrame, runtime }));
+          if (!current()) return;
           const result = await applyDesignEditCached(workspaceId, measuredFrame, { schemaVersion: 1, transactionId: `desktop:${crypto.randomUUID()}`,
             actor: { kind: "human", id: "desktop" }, intent: "Wrap selection in flow", createdAt: Date.now(), operations },
             { isCurrent: current, movementGuard: { sourceVersion: measuredFrame.sourceVersion, geometry: frameGeometry(measuredFrame) } });
