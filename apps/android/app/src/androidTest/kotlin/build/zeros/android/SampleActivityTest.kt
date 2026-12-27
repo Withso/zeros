@@ -6,7 +6,10 @@ import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.KeyboardShortcutGroup
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
@@ -18,9 +21,11 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextInputSelection
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pinch
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.height
 import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -129,6 +134,45 @@ class SampleActivityTest {
         compose.onNodeWithContentDescription("Back").performClick()
         waitFor(hasText(WORKSPACE))
     }
+
+    private fun turnWhileOpen(
+        query: String,
+        choice: String,
+        opened: String,
+    ) {
+        waitFor(hasText(WORKSPACE))
+        compose.onNodeWithText(WORKSPACE).performClick()
+        waitFor(hasSetTextAction())
+        val field = compose.onNode(hasSetTextAction())
+        field.performClick().performTextInput("use $query")
+        val suggestion = hasText(choice) and !hasSetTextAction()
+        waitFor(suggestion)
+        compose.onNode(suggestion).performClick()
+        field.performTextInputSelection(TextRange(2))
+        val draft = field.fetchSemanticsNode().config[SemanticsProperties.InputText]
+        field.performTouchInput { longClick(percentOffset(.18f, .5f)) }
+        compose.onNodeWithText("Open").performClick()
+        waitFor(hasText(opened))
+        compose.activityRule.scenario.recreate()
+        waitFor(hasText(opened))
+        compose.onNodeWithText(opened).assertIsDisplayed()
+        compose.pressBack()
+        field.assertIsFocused()
+        assertEquals(draft, field.fetchSemanticsNode().config[SemanticsProperties.InputText])
+        assertEquals(TextRange(2), field.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
+    }
+
+    @Test
+    fun turnWithAFolderOpen() = turnWhileOpen("@load", "loading/", "loader.tsx")
+
+    @Test
+    fun turnWithASkillOpen() = turnWhileOpen("/par", "parity", "Match each phone to the desktop.")
+
+    @Test
+    fun turnWithAFileOpen() = turnWhileOpen("@run-stream", "run-stream.tsx", "run-stream.tsx")
+
+    @Test
+    fun turnWithAReviewOpen() = turnWhileOpen("#412", "#412", "run-stream into main")
 
     @Test
     fun aTurnedPhoneKeepsTheSizeOfCode() {
