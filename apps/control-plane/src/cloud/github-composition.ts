@@ -196,7 +196,7 @@ export function createCloudGithubServices(
   const service = new CloudGithubPrService({
     open,
     repository: async (value, identity, access) => {
-      if (value.repositoryBound && value.repositoryId === identity.repositoryId && value.repository === identity.repository) return;
+      // Even a matching name can be a transfer back after a newer source verification.
       await withSystemTx(pool, async tx => {
         await access.assertCurrent(tx);
         await metadata.repository(value, identity, undefined, tx);
@@ -385,10 +385,12 @@ export function createCloudGithubServices(
     metadata,
     service,
     mergedPulls: async (id: string, userId: string, repository?: string, before?: number) => {
-      const { context, access } = await open(id, userId, { checkout: true }, repository);
+      // Admission verifies every source. Resolve the history name under that
+      // connection, including names seen only by source verification.
+      const { context, access } = await open(id, userId, { checkout: true });
       return withSystemTx(pool, async tx => {
         await access.assertCurrent(tx);
-        const result = await metadata.mergedPulls(tx, context, access.generation, before);
+        const result = await metadata.mergedPulls(tx, context, access.generation, repository, before);
         await access.assertCurrent(tx);
         return result;
       });

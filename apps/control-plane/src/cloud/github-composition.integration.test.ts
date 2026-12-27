@@ -210,16 +210,16 @@ database("cloud GitHub composition", () => {
     await pool.query("UPDATE cloud_v2_workspaces SET state='stopped' WHERE id=$1", [workspace.id]);
     owner = "current";
     fetcher.mockClear();
-    const refreshSource = async () => {
+    const expireSourceVerification = async () => {
       await pool.query(`UPDATE cloud_github_source_verifications SET verified_at=clock_timestamp()-interval '11 minutes'
         WHERE org_id=$1 AND repository_id=42`, [organizationId]);
     };
-    return { workspace, refreshSource, details, read };
+    return { workspace, expireSourceVerification, details, read };
   }
 
   it("uses the verified name after transfer while stopped with history alone", async () => {
-    const { workspace, refreshSource, read } = await stoppedTransfer();
-    await refreshSource();
+    const { workspace, expireSourceVerification, read } = await stoppedTransfer();
+    await expireSourceVerification();
     const items = await read();
     expect((await pool.query(`SELECT canonical_repository FROM cloud_github_source_verifications
       WHERE org_id=$1 AND owner_user_id=$2 AND repository_id=42`, [organizationId, userId])).rows)
@@ -237,8 +237,8 @@ database("cloud GitHub composition", () => {
   });
 
   it("accepts the repository name returned by stopped history on the next request", async () => {
-    const { workspace, refreshSource, read } = await stoppedTransfer();
-    await refreshSource();
+    const { workspace, expireSourceVerification, read } = await stoppedTransfer();
+    await expireSourceVerification();
     const items = await read();
     expect(items[0]?.repository).toBe("current/project");
     const app = githubRoutes();
@@ -250,8 +250,8 @@ database("cloud GitHub composition", () => {
   });
 
   it("uses the latest verification when a repository transfers back to the saved name", async () => {
-    const { refreshSource, details, read } = await stoppedTransfer();
-    await refreshSource();
+    const { expireSourceVerification, details, read } = await stoppedTransfer();
+    await expireSourceVerification();
     expect(await read()).toMatchObject([{ repository: "current/project" }]);
     owner = "former";
     expect(await details()).toMatchObject({ authority: { repository: "former/project", repositoryId: "42" } });
@@ -282,6 +282,11 @@ database("cloud GitHub composition", () => {
     const context = await services.metadata.context(id, userId, undefined, repository);
     await services.metadata.repository(context, { repositoryId: "43", repository: "latest/project" });
     expect(await read()).toMatchObject([{ repository: "latest/project", number: 7 }]);
+    // The first checkout's original name is now the second repository's verified name.
+    await services.metadata.repository(context, { repositoryId: "43", repository: "former/project" });
+    expect((await services.mergedPulls(id, userId, "Former/Project")).items)
+      .toMatchObject([{ repository: "former/project", number: 7 }]);
+    expect((await services.mergedPulls(id, userId)).items).toEqual([]);
   });
 
   it("removes merged records only when workspace history is revoked", async () => {

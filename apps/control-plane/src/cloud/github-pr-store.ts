@@ -345,24 +345,40 @@ export class CloudGithubPrStore {
         input.headSha, keep, keepPr, input.upstreamSha ?? null, input.upstreamSha !== undefined]);
   }
 
-  async mergedPulls(tx: Tx, context: CloudGithubPrContext, generation: string, before?: number) {
-    // A stopped workspace can verify a transfer without refreshing checkout metadata.
-    // Compare observations for this ID only, under the reader's admitted connection.
-    const bindings = context.other ? "cloud_v2_github_workspace_repositories" : "cloud_v2_github_workspaces";
-    const { rows } = await tx.query<{ repository: string | null; number: number; merged_at: Date; head_sha: string }>(
-      `SELECT p.pr_number AS number, p.merged_at, p.head_sha,
-         CASE WHEN g.repository_observed_at > v.verified_at THEN g.canonical_repository
-              ELSE coalesce(v.canonical_repository, g.canonical_repository) END AS repository
-       FROM cloud_v2_merged_pulls p
-       LEFT JOIN ${bindings} g ON g.workspace_id=p.workspace_id AND g.repository_id=p.repository_id
-       LEFT JOIN cloud_github_source_verifications v ON v.repository_id=p.repository_id
-         AND v.org_id=$4 AND v.owner_user_id=$5 AND v.fingerprint=$6 AND v.failure_code IS NULL AND v.verified_at IS NOT NULL
-       WHERE p.workspace_id=$1 AND p.repository_id=$2 AND p.pr_number < $3::bigint
-       ORDER BY p.pr_number DESC LIMIT 101`,
-      [context.workspaceId, context.repositoryId, before ?? 2_147_483_648,
-        context.organizationId, context.actorUserId ?? context.creatorUserId, generation]);
+  async mergedPulls(tx: Tx, context: CloudGithubPrContext, generation: string, repository?: string, before?: number) {
+    // Resolve and display the same observation. Only configured checkouts with a
+    // verified source ID are candidates (at most ten), never other readable sources.
+    const { rows: sources } = await tx.query<{
+      position: number; repository_id: string; configured: string; bound: string | null; canonical: string;
+    }>(
+      `SELECT r.position, s.repository_id::text, r.repository AS configured,
+         coalesce(g.canonical_repository, o.canonical_repository) AS bound,
+         coalesce(CASE WHEN v.verified_at >= coalesce(g.repository_observed_at, o.repository_observed_at, '-infinity')
+                       THEN v.canonical_repository END, g.canonical_repository, o.canonical_repository, r.repository) AS canonical
+       FROM cloud_v2_workspace_repositories r
+       JOIN cloud_v2_github_sources s ON s.workspace_id=r.workspace_id AND s.source_repository=lower(r.repository)
+         AND (r.repository_id IS NULL OR r.repository_id=s.repository_id)
+       JOIN cloud_github_source_verifications v ON v.repository_id=s.repository_id AND v.org_id=$2
+         AND v.owner_user_id=$3 AND v.fingerprint=$4 AND v.failure_code IS NULL AND v.verified_at IS NOT NULL
+       LEFT JOIN cloud_v2_github_workspaces g ON r.position=0 AND g.workspace_id=r.workspace_id AND g.repository_id=s.repository_id
+       LEFT JOIN cloud_v2_github_workspace_repositories o ON r.position>0 AND o.workspace_id=r.workspace_id AND o.repository_id=s.repository_id
+       WHERE r.workspace_id=$1`,
+      [context.workspaceId, context.organizationId, context.actorUserId ?? context.creatorUserId, generation]);
+    const name = repository?.toLowerCase();
+    const current = sources.filter(row => name === undefined ? row.position === 0 : row.canonical.toLowerCase() === name);
+    // A verified transfer can reuse a different checkout's original name.
+    // Prefer the current owner of the name and reject ambiguous matches.
+    const matches = name === undefined || current.length ? current : sources.filter(row =>
+      row.configured.toLowerCase() === name || row.bound?.toLowerCase() === name);
+    if (matches.length !== 1) throw new HttpError(404, "not_found", "This repository is not part of this workspace.");
+    const source = matches[0]!;
+    const { rows } = await tx.query<{ number: number; merged_at: Date; head_sha: string }>(
+      `SELECT pr_number AS number, merged_at, head_sha FROM cloud_v2_merged_pulls
+       WHERE workspace_id=$1 AND repository_id=$2 AND pr_number < $3::bigint
+       ORDER BY pr_number DESC LIMIT 101`,
+      [context.workspaceId, source.repository_id, before ?? 2_147_483_648]);
     const items = rows.slice(0, 100).map(row => ({
-      repository: row.repository ?? context.repository, number: row.number, mergedAt: row.merged_at.getTime(), headSha: row.head_sha,
+      repository: source.canonical, number: row.number, mergedAt: row.merged_at.getTime(), headSha: row.head_sha,
     }));
     return { items, nextBefore: rows.length > 100 ? items[99]!.number : null };
   }
