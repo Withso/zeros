@@ -92,6 +92,7 @@ import ZerosCore
         let second = model.desk.messages[1].id
         model.desk.act(.edit(second))
         #expect(model.editing?.message == .queued(id: second) && model.fieldFocused)
+        #expect(screen.cards.isEmpty, "Only the field shows the message you change")
         #expect(model.store.draft == "then open a pull request" && model.store.attachments.isEmpty)
 
         // The screen is made again while you change it, as when you go back and come again.
@@ -99,6 +100,7 @@ import ZerosCore
 
         await model.desk.sender.stopEditing()
         model.endEditing()
+        #expect(screen.cards == [.queue])
         #expect(model.editing == nil && model.store.draft == "half a thought" && model.store.attachments == [file])
         await screen.close()
     }

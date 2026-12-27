@@ -14,7 +14,6 @@ import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { createPortal } from "react-dom";
 import type { BrowserAppearance } from "@zeros/protocol/browser-tools";
 import { browserIframeResizeFreezeProps } from "./browser-iframe-resize-freeze";
-import { matchesShortcutLetter } from "../../../shared/lib/shortcut-letter";
 import { previewUnavailable, workspacePreviewAvailable } from "../../../platform/cloud-workspace-access";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
 import { useCloudWorkspaceAccountAccess } from "../../../features/team/cloud-workspace-account-access";
@@ -139,6 +138,7 @@ import {
   useWorkspaceDispatch,
   type PendingComposerAppend,
 } from "../../../state/store";
+import { handleShortcut, shortcutText } from "../../../state/shortcuts";
 import {
   isExpectedElectron,
   nativeInvoke,
@@ -1587,21 +1587,22 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
     webview.state.title,
   ]);
 
-  // ⌘⇧D toggles Design Mode here for the active tab. With focus inside the
+  // The Design Mode key toggles it here for the active tab. With focus inside the
   // iframe, the picker forwards the chord as `zeros:picker:toggle-request` to
   // that tab's own listener (use-iframe-webview.ts).
   useEffect(() => {
     if (!active || !designModeEnabled) return;
+    const controller = new AbortController();
     const handler = (e: KeyboardEvent) => {
-      if (e.shiftKey && (e.metaKey || e.ctrlKey) && !e.altKey && matchesShortcutLetter(e, "d")) {
-        // Text fields keep the chord.
-        if (!browserShortcutAllowed(e)) return;
-        e.preventDefault();
-        webview.setDesignMode(!webview.designModeActive);
-      }
+      // Text fields keep the chord.
+      if (!browserShortcutAllowed(e)) return;
+      handleShortcut(e, "browser-design-mode", () => webview.setDesignMode(!webview.designModeActive), controller.signal);
     };
     window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
+    return () => {
+      controller.abort();
+      window.removeEventListener("keydown", handler);
+    };
   }, [active, designModeEnabled, webview]);
 
   const annotateEscapeRef = useRef<() => void>(() => {});
@@ -2151,7 +2152,7 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
             ? "Fork timed out — the page may be large. Reload the tab and try again."
             : reason === "capture-failed" || reason === "capture-error"
               ? "Capture failed. Reload the browser tab, re-enter design mode, and select the element again."
-              : "Reload the browser tab, enter design mode (⌘+Shift+D), and select the element again.";
+              : `Reload the browser tab, enter design mode (${shortcutText("browser-design-mode")}), and select the element again.`;
       toast.error("Could not fork this element.", { description });
       return;
     }

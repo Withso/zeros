@@ -33,7 +33,6 @@ public sealed interface Trouble {
         /** The workspace's `recover`. */
         Recover,
 
-        Show,
         NewChat,
         Dismiss,
     }
@@ -143,12 +142,6 @@ public sealed interface Trouble {
         val tool: String?,
         /** The agent waits up to 15 minutes and then goes on by itself, with the tool or without it. */
         val isWaiting: Boolean,
-        override val key: String,
-        override val actions: List<Action>,
-    ) : Dismissible
-
-    /** The next message ends it too, if the time of the failure is known. */
-    public data class SetupFailed(
         override val key: String,
         override val actions: List<Action>,
     ) : Dismissible

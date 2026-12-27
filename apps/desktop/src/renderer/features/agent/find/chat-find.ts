@@ -496,9 +496,14 @@ export class ChatFind {
       scroller.scrollTop += distance;
       return scroller.scrollTop !== scrollTop;
     };
-    // Lines the browser has yet to draw have no place. Their turn comes first.
     const undrawn = undrawnBox(range.startContainer);
-    if (undrawn) return scrollBy(undrawn.getBoundingClientRect().top - view.top);
+    if (undrawn) {
+      // Chromium can skip a visible turn for one frame as it switches to
+      // content-visibility: auto. Let settle measure the line next frame.
+      const box = undrawn.getBoundingClientRect();
+      if (box.bottom > view.top && box.top < view.bottom) return false;
+      return scrollBy(box.top - view.top);
+    }
     let moved = false;
     for (const element of clippingAncestors(range.startContainer, scroller)) {
       const rect = rectOf(range);

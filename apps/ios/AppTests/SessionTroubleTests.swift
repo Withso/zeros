@@ -368,7 +368,7 @@ import ZerosCore
         ("workspace_archived", "The workspace is archived"), ("conversation_deleted", "This chat was deleted"),
         ("workspace_read_only", "You can’t write here any more"), ("http_403", "You can’t write here any more"),
         ("http_404", "You can’t write here any more"), ("mismatched_owner", "You can’t write here any more"),
-        ("payload_too_large", "Too large to send"), ("prompt_outbox_full", "Too many messages at once"),
+        ("payload_too_large", "Too large to send"), ("http_413", "Too large to send"), ("prompt_outbox_full", "Too many messages at once"),
         ("rate_limited", "Too many messages at once"), ("not_received", "Couldn’t be sent"),
         ("something_new", "Couldn’t be sent"),
     ])

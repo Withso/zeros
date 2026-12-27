@@ -91,18 +91,17 @@ export function placeholderFileContents(
 
 const MAX_COMPLETE_PATCH_CHARS = 8 * 1024 * 1024;
 
-function outputLimitExplanation(error: unknown): string | null {
-  if (typeof error !== "object" || error === null) return null;
+/** The engine's and the cloud worker's size replies also answer for the whole
+ * list and advise selecting one file, which a file's own card must not repeat. */
+function isOverOutputLimit(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
   const { code, message } = error as { code?: unknown; message?: unknown };
-  if (typeof message !== "string") return null;
-  if (
+  return typeof message === "string" && (
     message.startsWith("diff is larger than ") ||
+    message.startsWith("Selected history is too large to display.") ||
     (code === "GIT_OUTPUT_TOO_LARGE" &&
       message.startsWith("This result is too large."))
-  ) {
-    return message;
-  }
-  return null;
+  );
 }
 
 const BINARY_PATCH = /(?:^|\n)(?:GIT binary patch|Binary files .+ differ)(?:\n|$)/;
@@ -364,8 +363,8 @@ export function loadChangesDiffData(
             recent,
           );
         } catch (error) {
-          const message = outputLimitExplanation(error);
-          if (message) return { message };
+          if (isOverOutputLimit(error))
+            return { message: "This change is too large to show." };
           throw error;
         }
         if (patch) {

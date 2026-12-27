@@ -195,15 +195,15 @@ describe("linting what changes a component from outside", () => {
       designMainControlViolations({ file: "f.html", source, elements: [], lineAt, bindings: { layers } });
       designInstanceControlViolations({ file: "f.html", source, lineAt, instances: { components: { x: { elements: [], reach: {}, file: "x.html", frame: true } }, hosts } });
     };
-    // The smallest of five timings each, so one slow sample on a loaded machine cannot decide.
-    const fastest = (size: number) => Math.min(...Array.from({ length: 5 }, () => {
+    const time = (size: number) => {
       const started = performance.now();
       lintSource(size);
       return performance.now() - started;
-    }));
+    };
+    // Both sizes are timed next to each other, so a busy moment on a loaded machine slows both. The best of five pairs decides.
     // Linear: four times the source costs at most about six times as much (quadratic: sixteen).
-    const small = fastest(6_000);
-    expect(fastest(24_000)).toBeLessThanOrEqual(6 * Math.max(small, 10));
+    const growth = Array.from({ length: 5 }, () => time(24_000) / Math.max(time(6_000), 10));
+    expect(Math.min(...growth)).toBeLessThanOrEqual(6);
   });
 
   it("finds nothing to warn about in the demo components", async () => {

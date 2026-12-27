@@ -10,6 +10,7 @@ import { checkCloudTurnFeedback, checkRestoredCloudPlan } from "./ui-smoke-cloud
 import { checkComposerDockFade } from "./ui-smoke-composer-dock-fade.mjs";
 import { checkPromptFold } from "./ui-smoke-composer-prompt-fold.mjs";
 import { checkModelPickerFocus } from "./ui-smoke-model-picker-focus.mjs";
+import { checkPromptRecall } from "./ui-smoke-prompt-recall.mjs";
 
 export async function runComposerSendFailuresSmoke({ page, check, harnessBase }) {
   await page.clock.install();
@@ -51,6 +52,7 @@ export async function runComposerSendFailuresSmoke({ page, check, harnessBase })
   check("A queued wake-up keeps the visible Local composer Send action available", true);
   await checkComposerDockFade({ page, check, harnessBase });
   await checkPromptFold({ page, check, harnessBase });
+  await checkPromptRecall({ page, check, harnessBase, screenshotDir });
   await open();
   const { checkIncrementalTranscriptPresentation } = await import("./ui-smoke-transcript-incremental.mjs");
   await checkIncrementalTranscriptPresentation({ page, check });

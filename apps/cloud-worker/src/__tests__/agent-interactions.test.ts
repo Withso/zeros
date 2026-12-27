@@ -75,8 +75,30 @@ it("bounds a blocking input to 15 minutes and interrupts the turn with a durable
   await expect(pending).resolves.toMatchObject({ outcome: { outcome: "dismissed" } });
   await until(() => f.driver.interrupts).toBe(1);
   await until(async () => (await f.history()).inbox[0].state).toBe("cancelled");
-  expect(JSON.stringify((await f.history()).rows)).toContain("dismissed after 15 minutes without an answer");
+  expect((await f.history()).rows.map((row: { payload: string }) => JSON.parse(row.payload))).toContainEqual(expect.objectContaining({
+    toolCallId: "ask-tool", rawOutput: { zerosQuestion: { outcome: "skipped", stopped: true, summary: "dismissed after 15 minutes without an answer" } },
+  }));
   expect(f.relay.frames.filter(frame => frame.t === "idle" && !frame.idle)).toHaveLength(busyReports);
+});
+
+it("interrupts the turn before it lets go of its question when the person stops, and refuses an answer that comes later", async () => {
+  const f = await fixture(), order: string[] = [], interrupt = f.driver.interrupt.bind(f.driver);
+  f.driver.interrupt = () => { order.push("interrupt"); return interrupt(); };
+  const pending = f.driver.opened!.onQuestion!(f.request).then(response => { order.push("question"); return response; });
+  await until(() => f.relay.bridge("AGENT_QUESTION_REQUEST").length).toBe(1);
+  await f.relay.receive({ t: "open", clientId: CLIENT_B });
+  const stop = (id: string) => f.relay.request(CLIENT_A, { ...browserFrame("AGENT_CANCEL", { agentId: "codex", chatId: "chat", sessionId: f.executionId, executionId: f.executionId }), id });
+  await Promise.all([stop("stop"), stop("stop")]);
+  expect(await pending).toEqual({ outcome: { outcome: "dismissed", stopped: true } });
+  expect(order).toEqual(["interrupt", "question"]);
+  await until(async () => (await f.history()).inbox[0].state).toBe("cancelled");
+  expect(f.relay.bridge("AGENT_QUESTION_SETTLED").map(({ frame }) => frame)).toEqual(
+    expect.arrayContaining([expect.objectContaining({ questionId: "question", outcome: { outcome: "dismissed", stopped: true } })]));
+  await f.answer();
+  expect((await f.history()).rows.map((row: { payload: string }) => JSON.parse(row.payload))).toContainEqual(expect.objectContaining({
+    toolCallId: "ask-tool", rawOutput: { zerosQuestion: { outcome: "skipped", stopped: true, summary: "dismissed when the turn stopped" } },
+  }));
+  expect(f.driver.prompts).toHaveLength(1);
 });
 
 it("live-waiting-v1: names the chat while its turn waits for a person, and only when the control plane offers it", async () => {
@@ -206,7 +228,7 @@ it("does not interrupt a later turn when a nonblocking question expires", async 
     userMessageId: "later", prompt: [{ type: "text", text: "continue" }] }));
   await until(() => f.driver.prompts.length).toBe(2);
   const timeout = timers.mock.calls.find(([, ms]) => typeof ms === "number" && ms > CLOUD_INPUT_TIMEOUT_MS - 1000 && ms <= CLOUD_INPUT_TIMEOUT_MS)![0] as () => void;
-  timeout(); await pending; expect(f.driver.interrupts).toBe(0); f.driver.complete();
+  timeout(); expect(await pending).toEqual({ outcome: { outcome: "dismissed" } }); expect(f.driver.interrupts).toBe(0); f.driver.complete();
 });
 
 it("passes a secret answer to the native resolver without putting it in history or broadcasts", async () => {

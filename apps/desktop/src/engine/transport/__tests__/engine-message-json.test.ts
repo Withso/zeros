@@ -68,7 +68,7 @@ describe("engine message JSON", () => {
         const git = createMessage({ type: "WORKSPACE_RESPONSE", source: "engine",
           requestId: "diff", op: "git.diff", result: { patch: "x".repeat(MAX_BRIDGE_FRAME_BYTES) } });
         expect(await send(git)).toMatchObject({ type: "WORKSPACE_ERROR", requestId: "diff",
-          op: "git.diff", code: "GIT_OUTPUT_TOO_LARGE" });
+          op: "git.diff", code: "GIT_OUTPUT_TOO_LARGE", message: "This result is too large. Select a file to view its changes." });
         const other = createMessage({ type: "AGENT_BINARY_RESOLVED", source: "engine", requestId: "other",
           agentId: "agent", resolvedVia: "path", path: "文".repeat(Math.ceil(MAX_BRIDGE_FRAME_BYTES / 3)) });
         expect(await send(other)).toMatchObject({ requestId: "other", code: "RESPONSE_TOO_LARGE" });

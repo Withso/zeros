@@ -57,7 +57,7 @@ export interface HistoryThroughRead<P> {
   /** Every row read, oldest-first, ready for prependHistoryPage. */
   older: AgentMessage[];
   found: boolean;
-  /** A short page reached the start of history. */
+  /** An empty page reached the start of history. */
   exhausted: boolean;
   /** The last page's provenance, for a provisional cloud copy. */
   cachedPage: P | null;
@@ -68,7 +68,7 @@ export interface HistoryThroughRead<P> {
  *  publishes nothing. */
 export async function readHistoryThrough<P>(
   readPage: (cursor: string) => Promise<{ older: AgentMessage[]; cachedPage: P | null }>,
-  options: { cursor: string; targetId: string; pageSize: number; maxPages: number; isCurrent(): boolean },
+  options: { cursor: string; targetId: string; maxPages: number; isCurrent(): boolean },
 ): Promise<HistoryThroughRead<P> | null> {
   const pages: AgentMessage[][] = [];
   let cursor = options.cursor;
@@ -79,12 +79,13 @@ export async function readHistoryThrough<P>(
     const read = await readPage(cursor);
     if (!options.isCurrent()) return null;
     cachedPage = read.cachedPage ?? cachedPage;
-    if (read.older.length > 0) {
+    // A byte-limited page can contain just one row anywhere in history.
+    exhausted = !read.older.length || read.older[0].id === cursor;
+    if (!exhausted) {
       pages.unshift(read.older);
       cursor = read.older[0].id;
       found = read.older.some((message) => message.id === options.targetId);
     }
-    exhausted = read.older.length < options.pageSize;
   }
   return { older: pages.flat(), found, exhausted, cachedPage };
 }

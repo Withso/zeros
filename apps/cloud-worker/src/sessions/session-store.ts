@@ -1,3 +1,4 @@
+import { rowStub, rowPart, type RowStub } from "@zeros/protocol/transcript-parts";
 import type { ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 import { cancelledInteraction, INPUT_CANCELLED, INPUT_STOPPED, interactionSettled, type SavedInteraction } from "./interaction-history";
 import { createHash, randomUUID } from "node:crypto";
@@ -372,7 +373,7 @@ function recoverSavedSession(value: SessionData): "unchanged" | "changed" | "unr
     if (interactions.length) value.pendingInteractions = [];
     for (const interaction of interactions) {
       if (value.chat.agentId === "claude" && isResumablePlan(interaction)) parkPlan(value, interaction);
-      else recordNotification(value, interactionSettled(interaction, cancelledInteraction(interaction), INPUT_STOPPED));
+      else recordNotification(value, interactionSettled(interaction, cancelledInteraction(interaction, true), INPUT_STOPPED));
     }
 
     if (interrupted) {
@@ -402,14 +403,12 @@ function recoverSavedSession(value: SessionData): "unchanged" | "changed" | "unr
  * identity; changed canonical rows are also mirrored to the control plane. */
 /** Where a bounded window read continues: `rows.slice(start, end)` as of message change `after` in run `epoch`. */
 export interface WindowCursor { start: number; end: number; epoch: string; after: number }
-/** A row sent without its payload because it is too large for one part; `rowPart` reads it. */
-export type RowStub = Omit<CloudV2MessageRow, "payload"> & { payload: ""; payloadLength: number };
+export type { RowStub } from "@zeros/protocol/transcript-parts";
 /** `at`: the read's position, for `rowPart`, whenever a stub is sent. */
 export interface BoundedWindow { messages: (CloudV2MessageRow | RowStub)[]; turnOpening?: CloudV2MessageRow | RowStub; continuation?: WindowCursor;
   at?: { epoch: string; after: number } }
 
 const encodedBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
-const rowStub = (row: CloudV2MessageRow): RowStub => ({ msgId: row.msgId, kind: row.kind, createdAt: row.createdAt, payload: "", payloadLength: row.payload.length });
 
 /** The newest rows of `rows.slice(start, end)` (and `opening`) whose encoding fits `budget`, each encoded once and
  * only the returned ones copied. A row larger than a part goes as a stub, so every part makes progress. */
@@ -1021,15 +1020,7 @@ export class SessionStore {
       if (!row || !changed || changed.has(msgId)) return null;
       payload = row.payload;
     }
-    if (offset < 0 || offset > payload.length) return null;
-    // Room for the reply around the piece.
-    let end = offset, size = encodedBytes({ chunk: "", done: false });
-    while (end < payload.length) {
-      const block = Math.min(8192, payload.length - end), bytes = Buffer.byteLength(JSON.stringify(payload.slice(end, end + block))) - 2;
-      if (end > offset && size + bytes > budget) break;
-      size += bytes; end += block;
-    }
-    return { chunk: payload.slice(offset, end), done: end === payload.length };
+    return rowPart(payload, offset, budget);
   }
 
   /** Keeps the version of a row sent as a stub for its read's pieces, bounded in total size and age. */

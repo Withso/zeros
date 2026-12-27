@@ -37,7 +37,7 @@ class CommandsTest {
         val source = SharedRules.read("builtin-commands.ts")
         val leftOut =
             mapOf(
-                "claude" to setOf("agents", "memory", "add-dir"),
+                "claude" to setOf("agents", "memory", "add-dir", "restart"),
                 "codex" to setOf("goal"),
                 "cursor" to setOf("compact"),
             )
@@ -52,14 +52,23 @@ class CommandsTest {
     @Test
     fun `what needs the Mac or can't work in Cloud is left out`() {
         val claude =
-            names("claude", command("agents"), command("mcp"), command("add-dir"), command("fast"), command("lint"))
+            names(
+                "claude",
+                command("agents"),
+                command("mcp"),
+                command("add-dir"),
+                command("fast"),
+                command("restart"),
+                command("lint"),
+            )
 
         assertTrue("lint" in claude)
-        listOf("agents", "mcp", "memory", "add-dir", "fast").forEach { assertFalse(it in claude, it) }
+        listOf("agents", "mcp", "memory", "add-dir", "fast", "restart").forEach { assertFalse(it in claude, it) }
         assertFalse("goal" in names("codex", command("goal")))
         assertFalse("compact" in names("cursor"))
         // A skill of that name is somebody's own.
         assertTrue("memory" in names("claude", skill("memory")))
+        assertTrue("restart" in names("claude", skill("restart")))
     }
 
     @Test
