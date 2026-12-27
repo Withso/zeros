@@ -13,7 +13,7 @@ import type {
   BotResult,
   BotSummary,
 } from "../../platform/cloud-bots";
-import { ControlPlaneError } from "../team/control-plane";
+import { ControlPlaneError, type Me } from "../team/control-plane";
 import { formatCompactAge } from "../agent/format-age";
 import type { ChatEffort } from "../../state/store";
 import { displayModelLabel, effortLabel, resolveModelOption } from "../agent/model-catalog";
@@ -352,8 +352,17 @@ export function blockerTitle(blocker: SendBlocker): string {
   return BLOCKER_TITLE[blocker.kind];
 }
 
-export function isAccessLost(error: unknown): boolean {
-  return error instanceof ControlPlaneError && (error.status === 401 || error.status === 403);
+/** Refused for lack of access to a repository. A sign-in that ended (401) refuses everything and proves nothing here. */
+export function isRefused(error: unknown): boolean {
+  return error instanceof ControlPlaneError && error.status === 403;
+}
+
+/** The account itself no longer lists the organization. An answer without the
+ * account's own organization is unfinished and proves nothing. */
+export function membershipEnded(me: Me | null, scope: { userId: string; organizationId: string }): boolean {
+  if (me?.user.id !== scope.userId) return false;
+  const organizations = me.organizations ?? me.teams;
+  return organizations.some((entry) => entry.isPersonal) && !organizations.some((entry) => entry.id === scope.organizationId);
 }
 
 export function isMissing(error: unknown): boolean {

@@ -35,6 +35,7 @@ import { BotAvatar } from "./avatar";
 import { OfflineLine, PausedLine, PendingCard, RestoreBar, blockerLead, type PendingAction, type PendingRow } from "./bot-dock";
 import { BotComposer } from "./bot-composer";
 import { BotRetryLine } from "./bot-retry-line";
+import { allowFile, refuseFile, refusedFiles, useRefusedFiles } from "./bot-files";
 import { discardPendingSend, sendToBot, settlePendingSend, takePendingSend, usePendingSend } from "./bot-send";
 import { STOP_WAIT_MS, checkStop, endStop, noteStop, runningRequest, stopBot, stopOutcome, tellOverdue, useBotStop, type BotStopDeps, type BotStopResult } from "./bot-stop";
 import { BotThread } from "./bot-thread";
@@ -70,11 +71,9 @@ export interface BotViewProps {
   active: boolean;
   onOpenGeneral: () => void;
   onReconnect: () => void;
-  /** A read reported lost access or a deleted Bot. */
-  onGone: (reason: "access" | "missing") => void;
 }
 
-export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, onGone }: BotViewProps) {
+export function BotView({ scope, summary, active, onOpenGeneral, onReconnect }: BotViewProps) {
   const id = summary.id;
   const key = botKey(scope, id);
   const profile = useBotProfile(scope, id);
@@ -89,7 +88,7 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
   const [archiving, setArchiving] = useState(false);
   const [opening, setOpening] = useState<ReadonlySet<string>>(() => new Set());
   const [file, setFile] = useState<{ name: string; markdown: string } | null>(null);
-  const [denied, setDenied] = useState<ReadonlySet<string>>(() => new Set());
+  const denied = useRefusedFiles(key);
   const online = useOnline();
 
   const setDraft = useCallback((text: string) => {
@@ -97,6 +96,8 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
     setBotDraft(key, text);
   }, [key]);
 
+  // A repository this Bot has read from is closed to its owner, and with it the conversation.
+  const closed = history.data === null;
   const lifecycle = history.data?.lifecycle ?? summary.lifecycle;
   const activity = history.data?.activity ?? summary.activity;
   // Lifecycle writes carry the confirmed profile revision, never a guess at a newer one.
@@ -115,17 +116,9 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
   const stop = useBotStop(key);
   const stopOverdue = !!stop?.overdue;
   // A paused Bot, a lost machine, one that didn't wake and an unconfirmed Stop refuse new sends:
-  // the draft stays editable until Resume, Recover, Retry or Check again.
+  // the draft stays editable until Resume, Recover, Retry or Check again. A closed conversation takes none.
   const refusesSendRef = useRef(false);
-  refusesSendRef.current = lifecycle === "paused" || recovery !== null || didntWake || stopOverdue;
-
-  const readError = profile.readError ?? history.readError;
-  useEffect(() => {
-    if (!readError) return;
-    const status = (readError as { status?: number }).status;
-    if (status === 401 || status === 403) onGone("access");
-    else if (status === 404) onGone("missing");
-  }, [onGone, readError]);
+  refusesSendRef.current = closed || lifecycle === "paused" || recovery !== null || didntWake || stopOverdue;
 
   // An accepted send stays as a bubble until history carries it.
   useEffect(() => {
@@ -137,8 +130,24 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
 
   const refresh = useCallback(() => refreshBot(scope, id), [id, scope]);
   const gate = useCurrentGate(active, scope.userId, scope.organizationId, id);
-  // Leaving the page closes what this Bot opened over it.
-  useEffect(() => { if (!active) { setFile(null); setArchiving(false); } }, [active]);
+  // Leaving the page closes what this Bot opened over it, and so does losing access.
+  const showsRef = useRef(false);
+  showsRef.current = active && !closed;
+  useEffect(() => { if (!active || closed) { setFile(null); setArchiving(false); } }, [active, closed]);
+
+  // Access is asked again with the conversation: a file refused before may open now.
+  const { updatedAt: readAt } = history;
+  useEffect(() => {
+    if (!active || closed) return;
+    for (const fileId of refusedFiles(key)) getBotFile(scope.organizationId, id, fileId).then(() => allowFile(key, fileId), () => {});
+  }, [active, closed, id, key, readAt, scope.organizationId]);
+
+  const [askingAccess, setAskingAccess] = useState(false);
+  const askAccess = async () => {
+    setAskingAccess(true);
+    await rereadBot(scope, id);
+    setAskingAccess(false);
+  };
 
   const [restoreFailed, setRestoreFailed] = useState(false);
   useEffect(() => { if (!archived) setRestoreFailed(false); }, [archived]);
@@ -186,7 +195,9 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
   };
 
   // The conversation confirms a Stop, or shows one that another window or device made.
+  // Of a closed one, only the Bot itself still says whether anything runs.
   useEffect(() => {
+    if (closed && stop && !stop.sending && !botIsBusy(activity)) endStop(key, stop.id);
     if (!history.data) return;
     if (stop) {
       if (stopOutcome(history.data, stop.messageId) === "stopped") endStop(key, stop.id);
@@ -194,7 +205,7 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
       const waiting = history.data.messages.find((message) => message.stopPending);
       if (waiting) noteStop(key, waiting.id);
     }
-  }, [archived, history.data, key, stop]);
+  }, [activity, archived, closed, history.data, key, stop]);
 
   const waitingStop = stop && !stop.overdue ? stop.id : null;
   const stoppedAt = stop?.at ?? 0;
@@ -325,15 +336,15 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
     try {
       const loaded = await getBotFile(scope.organizationId, id, fileId);
       // A late answer never opens a dialog after the owner left this Bot or page.
-      if (isCurrent()) setFile(loaded);
+      if (isCurrent() && showsRef.current) setFile(loaded);
     } catch (error) {
       // Refused for lack of access: the card says so and names nothing. A file that is gone keeps its short notice.
-      if (error instanceof ControlPlaneError && error.status === 403) setDenied((set) => new Set(set).add(fileId));
+      if (error instanceof ControlPlaneError && error.status === 403) refuseFile(key, fileId);
       else if (isCurrent()) toast.error(errorText(error, "Couldn’t open that file"));
     } finally {
       setOpening((set) => { const next = new Set(set); next.delete(fileId); return next; });
     }
-  }, [gate, id, scope.organizationId]);
+  }, [gate, id, key, scope.organizationId]);
 
   const openResult = useCallback(async (result: BotResult) => {
     setOpening((set) => new Set(set).add(result.id));
@@ -358,7 +369,8 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
 
   // ── Dock: one surface above the composer (bots-model dockKind) ──
   const blocked = pending?.state === "blocked" && pending.blocker ? pending : null;
-  const kind = setupFailed && unanswered ? "wake" : dockKind({ lifecycle, blocked: !!blocked, recovery, wakeFailed: didntWake, stopUnconfirmed: stopOverdue, queueLength: queue.length });
+  const kind = closed ? (archived ? "restore" : stopOverdue ? "stop" : null)
+    : setupFailed && unanswered ? "wake" : dockKind({ lifecycle, blocked: !!blocked, recovery, wakeFailed: didntWake, stopUnconfirmed: stopOverdue, queueLength: queue.length });
   const action = queueAction(queue, lifecycle, activity);
   const editingReason = editing ? "Finish editing first" : undefined;
   // Only the read profile confirms scope: undefined until then. A legacy project-scoped Bot names its
@@ -408,7 +420,7 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
         kind="stop"
         title="Stop not confirmed"
         lead={<CircleDashed className="text-yellow-text size-3.5" strokeWidth={1.5} aria-hidden="true" />}
-        rows={keptRows}
+        rows={closed ? [] : keptRows}
         action={{ label: "Check again", icon: "check", busy: checkingStop, onClick: () => void checkStopAgain() }}
         {...keptRowHandlers}
       />
@@ -526,7 +538,11 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
         </Tooltip>
       </div>
       <BotIdentity scope={scope} profile={profile.data} profileError={profile.readError} onRetryProfile={profile.refresh} name={name} avatar={avatar} activity={activity} lifecycle={lifecycle} modelText={modelText} />
-      {firstLoad ? (
+      {closed ? (
+        <div className="mx-auto flex w-full max-w-3xl flex-1 items-center px-6" data-bot-closed="">
+          <BotRetryLine cause={`You don’t have access to a repository ${name} has read from.`} busy={askingAccess} onRetry={() => void askAccess()} className="justify-center" />
+        </div>
+      ) : firstLoad ? (
         history.readError ? (
           <div className="mx-auto flex w-full max-w-3xl flex-1 items-center px-6">
             <BotRetryLine cause={`Couldn’t load ${name}’s history`} onRetry={history.refresh} className="justify-center" />
@@ -575,6 +591,7 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
             onStop={() => void requestStop()}
             editing={!!editing}
             onCancelEdit={() => void endEdit(false)}
+            closed={closed}
             onArrowUpEmpty={queue.length ? () => setSelectedRow(queue[queue.length - 1]!.id) : undefined}
             disabledReason={editing ? undefined
               : stopOverdue ? "Stop not confirmed. Check it first."
