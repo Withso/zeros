@@ -167,7 +167,11 @@ const textFiles: Record<string, string> | null = !params.has("palette") ? null :
   "src/auth/callback.ts": "// Safari drops a cookie that arrives after a redirect.\nconst cookie = serializeSession(session);\nresponse.headers.append(\"Set-Cookie\", cookie);\n",
   "src/auth/session.ts": `export const COOKIE_NAME = "session";\n${"\n".repeat(118)}export function serializeSession(session: Session) {\n  return COOKIE_NAME;\n}\n`,
 };
-const readTextFile = (path: string) => ({ kind: "text", path, content: textFiles?.[path] ?? "", bytes: textFiles?.[path]?.length ?? 0 });
+/** A cloud workspace of several repositories has these files in each of their folders. */
+const readTextFile = (path: string) => {
+  const content = textFiles?.[path] ?? textFiles?.[path.slice(path.indexOf("/") + 1)] ?? "";
+  return { kind: "text", path, content, bytes: content.length };
+};
 function searchTextFiles({ query, matchCase, regex }: Record<string, unknown>) {
   const find = new RegExp(regex ? String(query) : String(query).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), matchCase ? "g" : "gi");
   return { files: Object.entries(textFiles ?? {}).map(([path, content]) => ({ path, hits: content.split("\n").flatMap((text, index) => {
@@ -362,9 +366,9 @@ Object.assign(window, {
     Object.assign(window, { appSidebarSelectOwner: (id: string | null) => {
       setActiveOrganizationSelection(id, id === null);
       landOwnerPage();
-    }, appSidebarSetCloudStatus: (key: string, status: string) => {
+    }, appSidebarSetCloudStatus: (key: string, status: string, more?: Partial<CloudWorkspaceDocument>) => {
       const prior = cloudWorkspaceDocument(parseCloudWorkspaceKey(key)!)!;
-      acceptCloudWorkspaceDocument({ ...prior, status, version: prior.version + 1, updatedAt: new Date().toISOString(),
+      acceptCloudWorkspaceDocument({ ...prior, ...more, status, version: prior.version + 1, updatedAt: new Date().toISOString(),
         generation: { ...prior.generation, observedState: status } } as CloudWorkspaceDocument);
     } });
     return { organizationId, otherOrganizationId, keys: fixtures.map(fixture => `cloud://${fixture.organizationId}/${fixture.id}`),
@@ -421,6 +425,7 @@ const fixtureBridge = {
     }
     if (shortcutHarness && message.op === "file.tree") result = { files: Object.keys(textFiles ?? {}) };
     if (message.op === "file.search") result = searchTextFiles(message.params ?? {});
+    if (textFiles && message.op === "file.read") result = readTextFile(String(message.params?.path));
     if (shortcutHarness && message.op === "git.diff") result = { diff: "" };
     if (shortcutHarness && message.op === "git.log") result = { commits: [] };
     if (shortcutHarness && message.op === "design.listDirectories") {
@@ -558,6 +563,15 @@ if (withBridge) {
     (this as unknown as { setStatus(status: string): void }).setStatus("connected");
   };
   FixtureRuntimeClient.prototype.request = fixtureBridge.request;
+}
+if (textFiles) {
+  // A cloud workspace has no machine here: its files come from the same stand-in.
+  const { WorkspaceRuntimeClient } = await import("../platform/bridge/workspace-runtime-client");
+  const client = WorkspaceRuntimeClient.prototype, request = client.request;
+  client.request = function (this: typeof client, ...given: Parameters<typeof request>) {
+    const { op } = given[0] as { op?: string };
+    return (op === "file.search" || op === "file.read" ? fixtureBridge.request : request).apply(this, given);
+  } as typeof request;
 }
 
 const { useWorkspaceStore } = await import("../state/store");

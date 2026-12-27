@@ -2,9 +2,8 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import path from "node:path";
-import {
-  FILE_SEARCH_LINE_LENGTH, FILE_SEARCH_PATTERN_CODE, type FileSearchHit, type FileSearchParams,
-} from "@zeros/protocol/file-search";
+import { FILE_SEARCH_PATTERN_CODE, fileSearchCovers, type FileSearchHit, type FileSearchParams } from "@zeros/protocol/file-search";
+import { fileSearchHit } from "@zeros/protocol/file-search-hit";
 import { GitError } from "../git/errors";
 import { repoIgnoresCase } from "../git/files-to-copy";
 import { runGitRead } from "../git/git-exec";
@@ -12,8 +11,6 @@ import { SKIP_DIRS } from "../git/workspace-files";
 import { isSensitiveRepoPath, MAX_TEXT_BYTES } from "./read-file";
 import { ripgrepPathFromEnvironment, sourceRipgrepPath } from "./ripgrep";
 
-/** How much of a long line stays in front of its first match. */
-const TEXT_BEFORE_MATCH = 80;
 /** Ripgrep repeats each match beside its line, and JSON writes a control character as six. A longer record has more
  * matches than a line can show, so what is cut from it is only missing in the count. */
 const MAX_RECORD = 13 * MAX_TEXT_BYTES;
@@ -21,55 +18,8 @@ const MAX_RECORD = 13 * MAX_TEXT_BYTES;
 const MAX_EMPTY_LINES = 100_000;
 
 /** Ripgrep writes what isn't valid UTF-8 as base64. */
-interface RipgrepText { text?: string; bytes?: string }
-export interface RipgrepMatch {
-  path: RipgrepText;
-  lines: RipgrepText;
-  line_number: number;
-  submatches: { start: number; end: number }[];
-}
-
-/** Null for a line that only matches in between its letters, as `a*` does. */
-export function fileSearchHit(match: RipgrepMatch): FileSearchHit | null {
-  const found = match.submatches.filter(({ start, end }) => end > start);
-  if (!found.length) return null;
-  const bytes = match.lines.text === undefined ? Buffer.from(match.lines.bytes ?? "", "base64") : Buffer.from(match.lines.text);
-  const line = bytes.toString().replace(/\r?\n$/, "");
-  // Ripgrep counts bytes. Matches come in order, so each byte is decoded once.
-  let byte = 0, unit = 0;
-  const unitAt = (offset: number) => {
-    unit += bytes.toString("utf8", byte, offset).length;
-    byte = offset;
-    return unit;
-  };
-  const splitsPair = (at: number) => /[\uDC00-\uDFFF]/.test(line.charAt(at));
-
-  const first = unitAt(found[0]!.start);
-  let from = 0, to = line.length;
-  if (line.length > FILE_SEARCH_LINE_LENGTH) {
-    from = Math.max(0, first - TEXT_BEFORE_MATCH);
-    if (splitsPair(from)) from += 1;
-    to = Math.min(line.length, from + FILE_SEARCH_LINE_LENGTH);
-    if (splitsPair(to)) to -= 1;
-  }
-  const ranges: FileSearchHit["ranges"] = [];
-  for (const { start, end } of found) {
-    const at = unitAt(start);
-    if (at >= to) break;
-    ranges.push([at - from, Math.min(unitAt(end), to) - from]);
-  }
-  // `(?-u)` can match the last byte of a character, which has no place of its own.
-  if (!ranges.length) return null;
-  return {
-    line: match.line_number,
-    column: first + 1,
-    // Through a buffer: a slice would keep the whole line in memory.
-    text: Buffer.from(line.slice(from, to)).toString(),
-    ranges,
-    ...(ranges.length < found.length ? { matches: found.length } : {}),
-    ...(from > 0 ? { cut: true } : {}),
-  };
-}
+const bytesOf = ({ text, bytes }: { text?: string; bytes?: string }) =>
+  text === undefined ? Buffer.from(bytes ?? "", "base64") : Buffer.from(text);
 
 /** The files a search leaves out where ripgrep needs to be told: it knows Git's ignore files, and nothing else of Git. */
 async function leftOut(cwd: string): Promise<string[]> {
@@ -91,7 +41,7 @@ async function leftOut(cwd: string): Promise<string[]> {
 
 /** Searches a folder with ripgrep and pushes each line that matches, in folder order. */
 export async function searchFiles(
-  cwd: string, request: Pick<FileSearchParams, "query" | "matchCase" | "wholeWord" | "regex">,
+  cwd: string, request: Pick<FileSearchParams, "query" | "matchCase" | "wholeWord" | "regex" | "folders" | "endings">,
   push: (path: string, hit: FileSearchHit) => void, signal: AbortSignal,
 ): Promise<void> {
   const [ripgrep, exclusions] = await Promise.all([ripgrepPathFromEnvironment(process.env) ?? sourceRipgrepPath(), leftOut(cwd)]);
@@ -125,8 +75,8 @@ export async function searchFiles(
         // A name that isn't UTF-8 has no `text`, and nothing can open it.
         if (type !== "match" || data.path.text === undefined) continue;
         const file = data.path.text.split(path.sep).slice(1).join("/");
-        if (isSensitiveRepoPath(file)) continue;
-        const hit = fileSearchHit(data);
+        if (!fileSearchCovers(request, file) || isSensitiveRepoPath(file)) continue;
+        const hit = fileSearchHit({ line: data.line_number, bytes: bytesOf(data.lines), matches: data.submatches });
         if (hit) push(file, hit);
         else if (++empty > MAX_EMPTY_LINES) throw patternError("This pattern matches every line, also without any text.");
       }

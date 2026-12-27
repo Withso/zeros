@@ -22,11 +22,21 @@ export const FileSearchParamsSchema = z.object({
   matchCase: z.boolean().optional(),
   wholeWord: z.boolean().optional(),
   regex: z.boolean().optional(),
+  /** Only files below one of these folders, from the workspace's folder: "src/auth". */
+  folders: z.array(z.string().min(1).max(4_096)).max(50).optional(),
+  /** Only files whose name ends in one of these: ".tsx". */
+  endings: z.array(z.string().min(1).max(100)).max(50).optional(),
   /** The window that asks. Its next search ends this one. */
   searcher: z.string().min(1).max(64),
   cursor: z.string().min(1).max(100).optional(),
 }).strict();
 export type FileSearchParams = z.infer<typeof FileSearchParamsSchema>;
+
+/** Whether a search looks in this file. No folders means all folders, and no endings all files. */
+export function fileSearchCovers({ folders, endings }: Pick<FileSearchParams, "folders" | "endings">, path: string): boolean {
+  return (!folders?.length || folders.some((folder) => path.startsWith(`${folder}/`)))
+    && (!endings?.length || endings.some((ending) => path.endsWith(ending)));
+}
 
 const count = z.number().int().nonnegative();
 export const FileSearchHitSchema = z.object({

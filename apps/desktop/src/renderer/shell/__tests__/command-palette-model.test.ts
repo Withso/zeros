@@ -236,14 +236,17 @@ describe("supported command availability", () => {
   });
 
   it("offers to search the text of the files where that works", () => {
-    const row = (input: Partial<typeof capabilityInput>) =>
+    const row = (input: Partial<Parameters<typeof paletteCapabilities>[0]>) =>
       actionPaletteEntries(paletteCapabilities({ ...capabilityInput, ...input })).find((entry) => entry.id === "action:search-text");
-    expect(row({})).toMatchObject({ label: "Search text in files", group: "Workspace actions", shortcut: "⇧⌘F" });
+    const offered = { label: "Search text in files", group: "Workspace actions", shortcut: "⇧⌘F" };
+    expect(row({})).toMatchObject(offered);
+    const inCloud = { workspace: cloud, folder: cloud.path, localOwner: false };
+    expect(row({ ...inCloud, cloudStatus: "ready" })).toMatchObject(offered);
     const remote = "remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
     for (const input of [
       { onWorkspacePage: false },
       { loading: true },
-      { workspace: cloud, folder: cloud.path, localOwner: false, cloudStatus: "ready" as const },
+      { ...inCloud, cloudStatus: "stopped" },
       { workspace: workspace(remote, { path: remote, repoRoot: remote }), folder: remote },
     ]) expect(row(input)).toBeUndefined();
   });

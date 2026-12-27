@@ -49,6 +49,11 @@ export class FileSearches {
     return this.read(search, from);
   }
 
+  /** Ends every search. */
+  dispose(): void {
+    for (const search of this.searches.values()) this.end(search);
+  }
+
   private begin(params: FileSearchParams): Search {
     for (const other of this.searches.values()) if (other.searcher === params.searcher) this.end(other);
     const [oldest] = this.searches.values();

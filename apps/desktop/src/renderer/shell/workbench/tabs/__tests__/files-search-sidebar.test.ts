@@ -84,9 +84,12 @@ it("says nothing about the next word before the files were looked through", () =
 });
 
 it("only says so where the text can't be searched yet", () => {
-  show("cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222");
+  const ids = "11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+  show(`cloud://${ids}`);
   type("cookie");
   act(() => tree.found(false));
+  expect(offer()).toBeDefined();
+  show(`remote://${ids}`);
   expect(host.textContent).toContain("No file has this name");
   expect(offer()).toBeUndefined();
   press("Enter");

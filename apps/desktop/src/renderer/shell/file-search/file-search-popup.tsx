@@ -38,6 +38,7 @@ import {
 } from "./file-search-model";
 import { FileSearchResults } from "./file-search-results";
 import type { TextSearchObstacle } from "./text-search-obstacle";
+import { useCloudSearchObstacle } from "./use-cloud-search-obstacle";
 import { useFileSearch } from "./use-file-search";
 
 const OPTIONS = [
@@ -50,11 +51,15 @@ const optionKeys = (letter: string) => `⌥⌘${letter}`;
 const NONE_FOLDED: ReadonlySet<string> = new Set();
 const NO_FILES: readonly FoundFile[] = [];
 
-function Message({ title, detail }: TextSearchObstacle) {
+function Message({ title, detail, pending, action }: TextSearchObstacle) {
   return (
     <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1 px-6 pb-8 text-center">
-      <span className="text-fg1 text-sm">{title}</span>
+      <span className="text-fg1 flex items-center gap-2 text-sm">
+        {pending && <span aria-hidden="true" className="flex"><ZerosSpinner size={14} /></span>}
+        {title}
+      </span>
       {detail && <span className="text-fg2 max-w-100 text-xs text-pretty">{detail}</span>}
+      {action && <Button variant={action.variant} className="mt-2" onClick={action.run}>{action.label}</Button>}
     </div>
   );
 }
@@ -129,7 +134,9 @@ export function FileSearchPopup({ folder, words, obstacle, onOpen }: FileSearchP
   const [selection, setSelection] = useState(kept.selected);
   const [recent, setRecent] = useState(0);
   const query: FileSearchQuery = { text, ...options };
-  const { found, problem, running, runNow } = useFileSearch(folder, query, kept.found, !obstacle);
+  const cloud = useCloudSearchObstacle(folder);
+  const away = obstacle ?? cloud.away;
+  const { found, problem, running, runNow } = useFileSearch(folder, query, kept.found, !away);
   const recents = useRecentSearches(folder);
   const slow = useDelayedPending(running);
   const field = useRef<HTMLInputElement>(null);
@@ -138,23 +145,29 @@ export function FileSearchPopup({ folder, words, obstacle, onOpen }: FileSearchP
 
   const blank = !text.trim();
   const files = found?.files ?? NO_FILES;
-  const rows = useMemo(() => searchRows(files, folded), [files, folded]);
-  const unreadable = !!problem?.message;
-  // Nothing can be opened from the results of the pattern before.
-  const selected = unreadable ? -1 : selectedIndex(rows, selection);
-  const row = rows[selected];
+  const rows = useMemo(() => (found ? searchRows(found, folded) : []), [found, folded]);
+  // What was found stays when the machine falls asleep.
+  const blocked = obstacle ?? (files.length && !cloud.away?.denied ? null : cloud.away) ?? (problem?.outdated ? cloud.outdated ?? null : null);
   const behind = !!found && !sameQuery(found.query, query);
+  // Nothing can be opened from the results of the pattern before.
+  const unreadable = behind && !!problem?.message;
+  const selected = unreadable ? -1 : selectedIndex(rows, selection);
+  const row = rows[selected] as FileSearchRow | undefined;
   const allFolded = files.length > 0 && files.every(({ path }) => folded.has(path));
   const count = !files.length ? "No matches so far"
     : found?.limited ? `Stopped at ${countLabel(files)}`
     : slow && !behind ? `${countLabel(files)} so far` : countLabel(files);
   const status = problem ? problem.message ?? `The search stopped early. ${files.length ? countLabel(files) : "No matches"} so far.` : count;
-  const none = !blank && !problem && found && !files.length ? noMatchesLabel(found.query) : null;
+  const none = !blank && !problem && found && !rows.length ? noMatchesLabel(found.query) : null;
 
   useLayoutEffect(() => {
     field.current?.focus({ preventScroll: true });
     field.current?.select();
   }, []);
+  useLayoutEffect(() => {
+    // A button that had the keyboard is gone.
+    if (document.activeElement === document.body) field.current?.focus({ preventScroll: true });
+  });
   useEffect(() => {
     keepFileSearchView(folder, { text, options, folded, selected: selection, found });
   }, [folder, text, options, folded, selection, found]);
@@ -200,11 +213,11 @@ export function FileSearchPopup({ folder, words, obstacle, onOpen }: FileSearchP
     if (event.key === "Enter" && !byFile && event.target === field.current) {
       event.preventDefault();
       // Held, it would open what the first press only looked for.
-      if (obstacle || unreadable || event.repeat) return;
+      if (blocked || event.repeat) return;
       if (blank) searchRecent(recents[recent]);
       // The rows are still those of the words before.
-      else if (behind || !row) runNow();
-      else open(row);
+      else if (row && !behind) open(row);
+      else if (!problem?.message) runNow();
     } else if (direction) {
       event.preventDefault();
       if (blank) setRecent(Math.min(Math.max(0, recent + direction), Math.max(0, recents.length - 1)));
@@ -212,7 +225,7 @@ export function FileSearchPopup({ folder, words, obstacle, onOpen }: FileSearchP
     }
   };
 
-  const message = obstacle ?? (none ? { title: none, detail: "Files that Git ignores, that hold secrets or that are over 2 MB aren’t searched." }
+  const message = blocked ?? (none ? { title: none, detail: "Files that Git ignores, that hold secrets or that are over 2 MB aren’t searched." }
     : blank && !recents.length ? { title: "Type a word to find every line that holds it." } : null);
   const listed = !message && (blank ? recents.length > 0 : files.length > 0);
   const path = !row || blank || message ? "" : row.kind === "line" ? row.id : row.file.path;
@@ -254,7 +267,7 @@ export function FileSearchPopup({ folder, words, obstacle, onOpen }: FileSearchP
         </div>
       </div>
       <span role="status" className="sr-only">
-        {obstacle || running ? "" : problem ? status : none ?? (files.length ? count : "")}
+        {blocked ? blocked.title : running ? "" : problem ? status : none ?? (files.length ? count : "")}
       </span>
       {message ? <Message {...message} /> : blank ? (
         <>
@@ -285,7 +298,7 @@ export function FileSearchPopup({ folder, words, obstacle, onOpen }: FileSearchP
               </Tooltip>
             )}
           </div>
-          {files.length > 0 && (
+          {rows.length > 0 && (
             <FileSearchResults
               // Another search starts at its top.
               key={JSON.stringify(found?.query)}
