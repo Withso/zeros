@@ -10,6 +10,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -258,7 +259,13 @@ private class SessionInFront {
         workspaceId: String,
     ): WorkspaceDeskRequests {
         val composer = composer
-        return remember(home, fields, workspaceId, composer) {
+        // A saved field may already be full when the page opens after a restart.
+        val drafts = fields.composers.drafts
+        val restored by produceState(drafts.isRestored, drafts) {
+            drafts.restored()
+            value = true
+        }
+        return remember(home, fields, workspaceId, composer, restored) {
             WorkspaceDeskRequests(
                 send =
                     if (home.sends) {
@@ -266,7 +273,7 @@ private class SessionInFront {
                     } else {
                         null
                     },
-                attach = fields.composers::attach,
+                attach = if (restored) fields.composers::attach else null,
                 goTo = { chatId, messageId -> goal = chatId to messageId },
                 openContext = composer?.let { it::showContext },
                 openTools = composer?.let { it::showTools },

@@ -68,6 +68,7 @@ import build.zeros.composer.voice.DictationState
 import build.zeros.composer.voice.Heard
 import build.zeros.core.WireJson
 import build.zeros.core.chat.ChatAddress
+import build.zeros.core.composer.CommentSource
 import build.zeros.core.composer.Draft
 import build.zeros.core.composer.Tile
 import build.zeros.core.composer.TileContent
@@ -922,6 +923,78 @@ class ComposerFlowTest {
     }
 
     /** The app starts again with a [kept] draft, which takes a moment to be read. */
+    @Test
+    fun reviewSlowRestore() {
+        val saved = ComposerSamples.comment.content as TileContent.Comment
+        val drafts = startAgain(Draft(Words("keep"), listOf(Tile("earlier", saved))))
+        onMain { assertTrue(desk.composers.attach(desk.chat, saved)) }
+        onMain { drafts.isRead.value = true }
+        waitFor { composer.state.words.words.text == "keep" }
+        assertEquals(
+            1,
+            desk.composers.drafts[desk.chat]
+                .tiles.size,
+        )
+    }
+
+    @Test
+    fun reviewSentBeforeAdding() {
+        desk.workspace.isTaking.value = false
+        attach("spec.md")
+        type("Read this first")
+        waitFor { tiles.singleOrNull()?.state is TileState.Uploading }
+        tap("Send")
+        assertEquals(SendLook.Waits, composer.look.value.send)
+        onMain { desk.composers.attach(desk.chat, ComposerSamples.comment.content as TileContent.Comment) }
+        desk.workspace.isTaking.value = true
+        waitFor { desk.session.sent.isNotEmpty() }
+        assertEquals(
+            1,
+            desk.session.sent
+                .single()
+                .first.tiles.size,
+        )
+        waitFor { tiles.singleOrNull()?.content is TileContent.Comment }
+    }
+
+    @Test
+    fun reviewUpdatedDuringUpload() {
+        desk.workspace.isTaking.value = false
+        attach("spec.md")
+        val initial = ComposerSamples.comment.content as TileContent.Comment
+        val edited = initial.copy(text = "Edited")
+        onMain { desk.composers.attach(desk.chat, initial) }
+        waitFor { tiles.any { it.state is TileState.Uploading } }
+        tap("Send")
+        onMain { desk.composers.attach(desk.chat, edited) }
+        desk.workspace.isTaking.value = true
+        waitFor { desk.session.sent.isNotEmpty() }
+        val sent =
+            desk.session.sent
+                .single()
+                .first.tiles
+        assertEquals(initial, sent.single { it.content is TileContent.Comment }.content)
+        waitFor { tiles.singleOrNull()?.content == edited }
+    }
+
+    @Test
+    fun reviewSameRepositoryWithDifferentCase() {
+        val tile = ComposerSamples.comment.content as TileContent.Comment
+        val source = CommentSource("org/Repo", 42, "first")
+        onMain { desk.composers.attach(desk.chat, tile.copy(source = source)) }
+        onMain {
+            desk.composers.attach(
+                desk.chat,
+                tile.copy(source = source.copy(repository = "org/repo", document = "second")),
+            )
+        }
+        assertEquals(
+            1,
+            desk.composers.drafts[desk.chat]
+                .tiles.size,
+        )
+    }
+
     private fun startAgain(kept: Draft): FakeDrafts {
         val drafts = FakeDrafts(mapOf(desk.chat to WireJson.encodeToString(kept)))
         drafts.isRead.value = false

@@ -16,6 +16,7 @@ import build.zeros.core.composer.TileContent
 import build.zeros.core.composer.TileState
 import build.zeros.core.composer.Words
 import build.zeros.core.composer.conciseTranscript
+import build.zeros.core.composer.matches
 import build.zeros.core.composer.outgoing
 import build.zeros.core.pulls.AgentJob
 import build.zeros.core.turns.Asked
@@ -79,7 +80,13 @@ public fun Draft.followedBy(rest: Draft): Draft {
     val start = words.copy(text = words.text + gap)
     return Draft(
         words = EditedWords(start, start.text.length).insert(rest.words).words,
-        tiles = (tiles + rest.tiles).distinctBy { it.id },
+        tiles =
+            (
+                tiles.filterNot { tile ->
+                    val old = tile.content as? TileContent.Comment
+                    old != null && rest.tiles.any { old.matches(it.content) }
+                } + rest.tiles
+            ).distinctBy { it.id },
     )
 }
 

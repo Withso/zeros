@@ -15,7 +15,7 @@ import build.zeros.core.composer.move
 import build.zeros.core.composer.pastedTile
 import build.zeros.core.composer.putBack
 import build.zeros.core.composer.remove
-import build.zeros.core.composer.replace
+import build.zeros.core.composer.withComment
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
@@ -91,15 +91,11 @@ internal class Attaching(
 
     /** Adding an edited conversation replaces its earlier snapshot in place, even in a full field. */
     fun attach(comment: TileContent.Comment): Boolean {
-        val previous =
-            draft.now.tiles.firstOrNull {
-                val old = it.content as? TileContent.Comment
-                old != null && old.id == comment.id && old.source?.number == comment.source?.number &&
-                    old.source?.repository == comment.source?.repository
-            }
-        if (previous == null) return attach(listOf(Tile(newId(), comment))).isEmpty()
-        draft.change { it.replace(previous.id, listOf(previous.copy(content = comment))) }
-        return true
+        val tile = Tile(newId(), comment)
+        val leftOut = draft.now.withComment(tile).leftOut
+        allLeftOut.update { it + (draft.chat to leftOut) }
+        draft.change { it.withComment(tile).draft }
+        return leftOut == 0
     }
 
     fun attach(contents: Iterable<TileContent>): Boolean =
