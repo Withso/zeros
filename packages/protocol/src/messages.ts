@@ -920,6 +920,8 @@ export interface AgentSessionsListMessage extends BaseMessage {
 export interface AgentSessionLoadedMessage extends BaseMessage {
   type: "AGENT_SESSION_LOADED";
   actingUserId?: string;
+  /** Cloud context-compact-v1, sampled at session adoption. */
+  canCompact?: boolean;
   requestId: string;
   agentId: string;
   sessionId: string;
@@ -943,6 +945,8 @@ export interface AgentAgentsListMessage extends BaseMessage {
 
 export interface AgentSessionCreatedMessage extends BaseMessage {
   type: "AGENT_SESSION_CREATED";
+  /** Cloud context-compact-v1, sampled at session adoption. */
+  canCompact?: boolean;
   requestId: string;
   agentId: string;
   session: NewSessionResponse;

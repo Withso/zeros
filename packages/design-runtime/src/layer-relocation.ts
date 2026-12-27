@@ -1,5 +1,5 @@
 import { parse, type DefaultTreeAdapterTypes } from "parse5";
-import { rebaseDesignHtmlReferences } from "@zeros/design-web";
+import { type DesignCopyStyles, rebaseDesignHtmlReferences } from "@zeros/design-web";
 import { elementRecords, insertDesignHeadMarkup } from "./source";
 
 /** A linked host can travel only when the destination resolves it from
@@ -32,17 +32,35 @@ export function carryDesignStyles(
   document: DefaultTreeAdapterTypes.Document, source: string, fromFile: string,
   spans: readonly { startOffset: number; endOffset: number }[], destination: string, toFile: string,
   validate?: (markup: string, file: string) => void,
+  transfers?: readonly DesignCopyStyles[],
 ) {
   const dependencies: string[] = [];
+  const append = (markup: string) => {
+    const content = rebaseDesignHtmlReferences(markup, fromFile, toFile, { strict: true });
+    if (destination.includes(content) || dependencies.includes(content)) return;
+    validate?.(content, toFile);
+    dependencies.push(content);
+  };
   for (const { element } of elementRecords(document)) {
     if (element.tagName !== "style" && !(element.tagName === "link" &&
       element.attrs.some(attr => attr.name === "rel" && attr.value === "stylesheet"))) continue;
     const location = element.sourceCodeLocation;
     if (!location || spans.some(span => location.startOffset >= span.startOffset && location.endOffset <= span.endOffset)) continue;
-    const content = rebaseDesignHtmlReferences(source.slice(location.startOffset, location.endOffset), fromFile, toFile, { strict: true });
-    if (destination.includes(content)) continue;
-    validate?.(content, toFile);
-    dependencies.push(content);
+    const markup = source.slice(location.startOffset, location.endOffset);
+    if (!transfers || element.tagName !== "style" || !location.startTag || !location.endTag) {
+      append(markup);
+      continue;
+    }
+    validate?.(markup, fromFile);
+    const css = source.slice(location.startTag.endOffset, location.endTag.startOffset);
+    const opening = source.slice(location.startOffset, location.startTag.endOffset);
+    for (const transfer of transfers) {
+      const rules = transfer.css(css);
+      if (rules.trim()) append(opening + rules + "</style>");
+    }
   }
-  return dependencies.length ? insertDesignHeadMarkup(destination, dependencies.join("\n")) : destination;
+  for (const transfer of transfers ?? []) {
+    if (transfer.defaults) append(`<style>${transfer.defaults}</style>`);
+  }
+  return dependencies.length ? insertDesignHeadMarkup(destination, dependencies.join("\n"), !!transfers) : destination;
 }

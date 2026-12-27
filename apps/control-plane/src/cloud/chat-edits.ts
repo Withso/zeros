@@ -6,6 +6,10 @@ import { RUNTIME_HANDOFF_SESSION } from "./runtime-handoff-store.js";
 import { hashCloudV2Token } from "./tokens.js";
 import { CLOUD_V2_LIVE_ACCESS } from "./workspace-access.js";
 
+export function wantsChatClosedAt(features: string | undefined): boolean {
+  return features?.split(",").some(value => value.trim() === "chat-closed-at-v1") === true;
+}
+
 type Patch = { title?: string; archived?: boolean };
 type Scope = { organizationId: string; userId: string };
 type EditRow = { chat_id: string; version: string; title: string | null; archived: boolean | null };
@@ -19,15 +23,15 @@ const notFound = () => new HttpError(404, "not_found", "Session not found");
 export class CloudV2ChatEdits {
   constructor(private readonly pool: pg.Pool) {}
 
-  async apply(scope: Scope, workspaceId: string, chatId: string, patch: Patch, authorize: (tx: Tx) => Promise<void>): Promise<{ id: string; title: string; archived: boolean }> {
-    return this.applyAuthorized(scope,workspaceId,chatId,patch,authorize,false);
+  async apply(scope: Scope, workspaceId: string, chatId: string, patch: Patch, authorize: (tx: Tx) => Promise<void>, includeClosedAt = false) {
+    return this.applyAuthorized(scope,workspaceId,chatId,patch,authorize,false,includeClosedAt);
   }
 
-  applyForManager(scope: Scope, workspaceId: string, chatId: string, patch: Patch, authorize: (tx: Tx) => Promise<void>) {
-    return this.applyAuthorized(scope,workspaceId,chatId,patch,authorize,true);
+  applyForManager(scope: Scope, workspaceId: string, chatId: string, patch: Patch, authorize: (tx: Tx) => Promise<void>, includeClosedAt = false) {
+    return this.applyAuthorized(scope,workspaceId,chatId,patch,authorize,true,includeClosedAt);
   }
 
-  private async applyAuthorized(scope: Scope, workspaceId: string, chatId: string, patch: Patch, authorize: (tx: Tx) => Promise<void>, shared: boolean) {
+  private async applyAuthorized(scope: Scope, workspaceId: string, chatId: string, patch: Patch, authorize: (tx: Tx) => Promise<void>, shared: boolean, includeClosedAt: boolean) {
     return withSystemTx(this.pool, async tx => {
       const locked = await tx.query(`SELECT id FROM cloud_v2_workspaces w WHERE id=$1 AND org_id=$2 AND bot_parent IS NULL
         AND ($4::boolean OR creator_user_id=$3) AND state NOT IN ('deleting','deleted') FOR UPDATE`, [workspaceId, scope.organizationId, scope.userId, shared]);
@@ -54,11 +58,16 @@ export class CloudV2ChatEdits {
         WHERE cloud_v2_chat_edits.version<9223372036854775806 RETURNING version`, [workspaceId, chatId, patch.title ?? null, patch.archived ?? null]);
       if (!edited.rowCount) throw new HttpError(409, "session_version_exhausted", "This session cannot accept further edits");
       // Preserve the chat's JSON updatedAt: metadata edits must not reorder it.
-      const saved = (await tx.query<{ row: Record<string, unknown> }>("UPDATE cloud_v2_chats SET row=row || $3::jsonb WHERE workspace_id=$1 AND chat_id=$2 RETURNING row",
-        [workspaceId, chatId, JSON.stringify(patch)])).rows[0]!;
+      const saved = (await tx.query<{ row: Record<string, unknown>; closed_at: Date | null }>(`
+        UPDATE cloud_v2_chats SET row=row || $3::jsonb,
+          closed_at=CASE WHEN $4 AND row->'archived' IS DISTINCT FROM 'true'::jsonb THEN clock_timestamp()
+                         WHEN NOT $4 THEN NULL ELSE closed_at END
+        WHERE workspace_id=$1 AND chat_id=$2 RETURNING row,closed_at`,
+        [workspaceId, chatId, JSON.stringify(patch), patch.archived ?? null])).rows[0]!;
       await tx.query("SELECT pg_notify('zeros_cloud_v2_prompts',$1)", [workspaceId]);
       if (shared) await authorize(tx);
-      return { id: chatId, title: typeof saved.row.title === "string" ? saved.row.title : "", archived: saved.row.archived === true };
+      return { id: chatId, title: typeof saved.row.title === "string" ? saved.row.title : "", archived: saved.row.archived === true,
+        ...(includeClosedAt && saved.row.archived === true && saved.closed_at ? { closedAt: saved.closed_at.getTime() } : {}) };
     });
   }
 

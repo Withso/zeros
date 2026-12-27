@@ -18,7 +18,7 @@ import { isCloudV2Token } from "./tokens.js";
 import type { CloudExecutionContexts } from "./execution/store.js";
 import { ExecutionContextRevoked } from "./execution/errors.js";
 import { cloudClientReadFrame } from "./execution/clients.js";
-import { dialWorker, WorkerConnectionFailure, workerSupportsActingUser, workerSupportsCreatorLogins, workerSupportsCreatorModels, workerSupportsCreatorCommitIdentity, workerSupportsApi, workerSupportsLocalCommands, workerSupportsLocalCommandReason, workerSupportsDeviceCommands, workerSupportsWorkspaceCommands, workerSupportsAgentHandovers, workerSupportsNotifyUser, workerSupportsCheckout, workerSupportsCheckoutSource, workerSupportsMcp, workerSupportsMcpKeepRunning, workerSupportsMcpOffHere, workerSupportsMcpToolPermissions, workerSupportsMcpToolAccount, workerSupportsSetup, workerSupportsRepositoryBehavior, workerSupportsRepositoryRunActions, workerSupportsRepositorySetup, workerSupportsGithub, workerSupportsGitIdentity, workerSupportsGithubUserTokens, workerSupportsAgentInteractions, workerSupportsCodeReview, workerSupportsHistoryReplacement, workerSupportsHistoryDigests, workerSupportsHistoryBatch, workerSupportsInteractionResults, workerSupportsTurnEvents, workerSupportsLiveWaiting, workerSupportsBootTimings, workerSupportsCheckoutFailureCause, workerSupportsCheckoutUpstream, workerSupportsDirectGithub, workerSupportsEnvironment, workerSupportsEnvironmentReload, workerSupportsRuntimeUpdate, workerSupportsPushSignals, workerSupportsPush, type WorkerRoute, workerSupportsMcpMemberToolRules } from "./worker-connection.js";
+import { dialWorker, WorkerConnectionFailure, workerSupportsActingUser, workerSupportsCreatorLogins, workerSupportsCreatorModels, workerSupportsCreatorCommitIdentity, workerSupportsApi, workerSupportsLocalCommands, workerSupportsLocalCommandReason, workerSupportsDeviceCommands, workerSupportsWorkspaceCommands, workerSupportsAgentHandovers, workerSupportsNotifyUser, workerSupportsCheckout, workerSupportsCheckoutSource, workerSupportsMcp, workerSupportsMcpKeepRunning, workerSupportsMcpOffHere, workerSupportsMcpToolPermissions, workerSupportsMcpToolAccount, workerSupportsSetup, workerSupportsRepositoryBehavior, workerSupportsRepositoryRunActions, workerSupportsRepositorySetup, workerSupportsGithub, workerSupportsGitIdentity, workerSupportsGithubUserTokens, workerSupportsAgentInteractions, workerSupportsCodeReview, workerSupportsHistoryReplacement, workerSupportsHistoryDigests, workerSupportsHistoryBatch, workerSupportsContextCompact, workerSupportsInteractionResults, workerSupportsFileSizes, workerSupportsAttachmentResume, workerSupportsTurnEvents, workerSupportsLiveWaiting, workerSupportsBootTimings, workerSupportsCheckoutFailureCause, workerSupportsCheckoutUpstream, workerSupportsDirectGithub, workerSupportsEnvironment, workerSupportsEnvironmentReload, workerSupportsRuntimeUpdate, workerSupportsPushSignals, workerSupportsPush, type WorkerRoute, workerSupportsMcpMemberToolRules } from "./worker-connection.js";
 import { LIVE_CONNECTION_UNAVAILABLE, type CloudLiveRecovery } from "./live-recovery.js";
 import { WorkerDialBackoff } from "./worker-dial-backoff.js";
 import { workerGitIdentity } from "./worker-git-identity.js";
@@ -146,7 +146,7 @@ type ConfigFlight = { worker: WebSocket; requested: boolean; force: boolean; pro
 type DeliveredPrompt = { worker: WebSocket; agentId?: string };
 type Authority = "allowed" | "revoked" | "unavailable";
 type ClientReadProof = { worker: WebSocket; contextId: string; revision: number; until: number };
-type RelayClient = { ws: WebSocket; interactionResults?: boolean; sessionId: string | null; grant?: CloudV2AppGrant; contextId?: string; tokenTimer?: NodeJS.Timeout;
+type RelayClient = { ws: WebSocket; attachmentResume?: boolean; fileSizes?: boolean; interactionResults?: boolean; contextCompact?: boolean; sessionId: string | null; grant?: CloudV2AppGrant; contextId?: string; tokenTimer?: NodeJS.Timeout;
   rollover?: boolean; authSent?: boolean; readProof?: ClientReadProof; openedOn?: WebSocket; opening?: Promise<boolean>;
   /** Offered prompt-receipts-v1; `receiptsAdmitted` once its admission completed and its stream frame was sent. */
   receipts?: boolean; receiptsAdmitted?: boolean;
@@ -1246,9 +1246,9 @@ export class CloudV2Relay implements PromptReceiptSink {
     if (!workspace || this.closed) return reject(socket);
     const admitted = workspace;
     this.server.handleUpgrade(request, socket, head, ws => this.attachApp(admitted, epoch!, wake, sessionId, ws, executionGrant,
-      offered.includes(CLOUD_CLIENT_ROLLOVER_PROTOCOL), String(request.headers["x-zeros-client-features"] ?? "").split(",").some(v => v.trim() === "interaction-result-v1")));
+      offered.includes(CLOUD_CLIENT_ROLLOVER_PROTOCOL), new Set(String(request.headers["x-zeros-client-features"] ?? "").split(",").map(v => v.trim()))));
   }
-  private attachApp(workspace: CloudV2Workspace, epoch: string, wake: boolean, sessionId: string | null, ws: WebSocket, grant?: CloudV2AppGrant, rollover = false, interactionResults = false): void {
+  private attachApp(workspace: CloudV2Workspace, epoch: string, wake: boolean, sessionId: string | null, ws: WebSocket, grant?: CloudV2AppGrant, rollover = false, requested: ReadonlySet<string> = new Set()): void {
     const room = this.room(workspace, epoch);
     if (!room) { ws.close(1013, "workspace_verification_unavailable"); return; }
     if (grant?.execution) room.acting = true;
@@ -1280,7 +1280,7 @@ export class CloudV2Relay implements PromptReceiptSink {
       clearTimeout(room.idleTimer); delete room.idleTimer;
       if (room.worker && workspace.state !== "running") { room.worker.terminate(); room.worker = null; room.ready = false; }
       if (!room.worker) room.workspace = workspace;
-      const client: RelayClient = { ws, sessionId, interactionResults, ...(grant ? { grant } : {}),
+      const client: RelayClient = { ws, sessionId, contextCompact: requested.has("context-compact-v1"), attachmentResume: requested.has("attachment-resume-v1"), fileSizes: requested.has("file-sizes-v1"), interactionResults: requested.has("interaction-result-v1"), ...(grant ? { grant } : {}),
         rollover: rollover && !!grant?.execution?.clientInstanceId, receipts: ws.protocol === CLOUD_PROMPT_RECEIPTS_PROTOCOL };
       room.clients.set(clientId, client);
       this.metrics.count(workspace.id, "attaches"); this.metrics.max(workspace.id, "clients", room.clients.size);
@@ -1399,7 +1399,12 @@ export class CloudV2Relay implements PromptReceiptSink {
   }
 
   private async openOnWorker(room: Room, worker: WebSocket, clientId: string, client: RelayClient): Promise<boolean> {
-    const features = client.interactionResults && workerSupportsInteractionResults(worker) ? { interactionResults: true as const } : {};
+    const features = {
+      ...(client.contextCompact && workerSupportsContextCompact(worker) ? { contextCompact: true as const } : {}),
+      ...(client.attachmentResume && workerSupportsAttachmentResume(worker) ? { attachmentResume: true as const } : {}),
+      ...(client.fileSizes && workerSupportsFileSizes(worker) ? { fileSizes: true as const } : {}),
+      ...(client.interactionResults && workerSupportsInteractionResults(worker) ? { interactionResults: true as const } : {}),
+    };
     if (!room.acting) {
       if (!send(worker, { t: "open", clientId, ...features })) return false;
       client.openedOn = worker;

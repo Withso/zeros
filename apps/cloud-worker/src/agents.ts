@@ -5,7 +5,7 @@ import { CLAUDE_OUTPUT_STYLE_ENV_VAR, DEFAULT_CLAUDE_OUTPUT_STYLE, isClaudeOutpu
 import { claudeAutoCompactWindowFromEnv, type ClaudeAutoCompactWindow } from "@zeros/protocol/context-usage";
 import { cursorCommitCreditFromEnv } from "@zeros/protocol/cursor-commit-credit";
 import type { SessionToolQuery, SessionToolsInventorySnapshot } from "@zeros/protocol/agent-extensions";
-import { codexSpeedFromEnv, type ChatSpeed } from "@zeros/protocol/codex-service-tiers";
+import { chatSpeed, codexSpeedFromEnv, type ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 import { cleanTurnRun } from "@zeros/protocol/turns";
 import { AgentInteractions } from "./interactions";
 import { INPUT_CANCELLED, INPUT_STOPPED, INPUT_TIMEOUT } from "./sessions/interaction-history";
@@ -33,7 +33,7 @@ import type { WorkspaceToolFactory, WorkspaceToolGrant } from "./mcp/workspace-t
 import { TurnService } from "./workspace/turns";
 import type { AgentTextMessage } from "@zeros/protocol/agent-messages";
 import { authoredPathsFromMessages, backgroundWritePathsFromShellCommand } from "@zeros/protocol/turn-attribution";
-import { nativeFailure, programError, providerAvailability, providerFailure, type NativeFailure } from "./provider-failure";
+import { isModelOverload, nativeFailure, programError, providerAvailability, providerFailure, type NativeFailure } from "./provider-failure";
 import { ApplicationEnvironment } from "./credentials/application-environment";
 import { parseEnv } from "node:util";
 import type { WorkspaceApiEnvironment } from "./credentials/workspace-api";
@@ -50,7 +50,7 @@ import { WORKSPACE_IDLE_KEEP_AWAKE_MS } from "./activity";
 type TurnFailureClass = "begin_failed" | "lease_refused" | "driver_failed" | "prompt_failed";
 
 export type DriverFactories = Partial<Record<CloudV2Agent, () => Driver>>;
-export interface AppClient { id: string; userId?: string; send(frame: BridgeMessage): Promise<void> }
+export interface AppClient { id: string; contextCompact?: boolean; userId?: string; send(frame: BridgeMessage): Promise<void> }
 interface Waiter { client: AppClient; requestId: string; receivedAt: number }
 interface Runtime {
   id: string; chatId: string; agentId: CloudV2Agent; model?: string; effort?: string; fast?: boolean; speed?: ChatSpeed;
@@ -64,6 +64,7 @@ interface Runtime {
   commitCredit?: boolean;
   driver?: Driver; unsubscribe?: () => void; login?: string; opening?: Promise<void>;
   configRevision?: number;
+  deferredConfig?: boolean;
   stopInFlight?: number; idleInputStop?: boolean; blockedInputTools?: Set<string>;
   permissionMode?: CloudPermissionMode; activePermissionMode?: CloudPermissionMode; modeRevision?: number;
   modeChanges?: Promise<void>;
@@ -73,8 +74,10 @@ interface Runtime {
   /** The native session was not on disk and a fresh one opened: the client replays the
    * conversation to it (resumedFresh), once, on the load reply or the next binding update. */
   resumedFresh?: boolean;
+  /** Survives delivery of the one-shot notice until this provider session has accepted a turn. */
+  needsCompactHistory?: boolean;
   cancelling?: Promise<"succeeded" | "failed" | "cancelled">;
-  active?: InboxEntry; nativeRunning?: boolean; background?: BackgroundTasksUpdate;
+  active?: InboxEntry; activeSpeed?: ChatSpeed; nativeRunning?: boolean; background?: BackgroundTasksUpdate;
   workflowRunning?: boolean;
   /** A user's Compact now, from the provider's acceptance until it settles. Holds turns and keeps the machine awake. */
   compacting?: Promise<void>;
@@ -104,7 +107,7 @@ interface Runtime {
   workspaceTools?: WorkspaceToolGrant;
   botTools?: BotParentTools;
   /** Team sharing (activated): the person this turn runs as, from its lease. The driver lives only as long as it. */
-  context?: { id: string; lease: CloudV2TurnLease; env?: { directory: string; variables: Record<string, string>; unexported?: Unexported }; ended?: CloudV2ContextReason; backgroundHeld?: true };
+  context?: { id: string; lease: CloudV2TurnLease; speed?: InboxEntry["speed"]; env?: { directory: string; variables: Record<string, string>; unexported?: Unexported }; ended?: CloudV2ContextReason; backgroundHeld?: true };
   contextRetirement?: Promise<void>;
   /** Non-activated Codex: when the route last needed its driver (idleCodexDriver), and whether an idle close parked it. */
   usedAt?: number; idleClosed?: boolean;
@@ -116,6 +119,7 @@ interface Runtime {
 /** lease: begin-lease-v1, the new turn's lease from the begin reply (used once, instead of a turn-lease request). */
 export interface OutboxAssignment { actingUser: CloudV2Actor; contextId: string; mode: "prompt" | "steer" | "follow-up"; lease?: CloudV2TurnLease }
 type OutboxDispatch = (entry: InboxEntry, reuseContextId?: string) => Promise<boolean | OutboxAssignment>;
+const matchesSpeed = (route: Runtime, entry: InboxEntry) => entry.speed === undefined || entry.speed === chatSpeed(route.speed, route.fast);
 const contextCode = (error: unknown) => error && typeof error === "object" && "contextCode" in error ? error.contextCode : undefined;
 
 const VERSIONS = { codex: "0.180.0", claude: "0.3.356", cursor: "1.7.0" };
@@ -481,13 +485,13 @@ export class Agents {
 
   private async admitOutbox(item: CloudV2PromptDelivery, signal?: AbortSignal): Promise<InboxEntry> {
     const { payload } = item;
-    if (this.config.botParent && (!this.botParent || payload.planReview || payload.bubble?.attachments?.length ||
+    if (this.config.botParent && (!this.botParent || payload.planReview || payload.speed !== undefined || payload.bubble?.attachments?.length ||
         !validBotPrompt(this.config, payload.chatId, payload.agentId, payload.prompt, payload)))
       throw new WorkspaceError("invalid-params", "Invalid Bot parent delivery.");
     const reviewer = this.acting ? item.senderUserId : undefined;
     if (payload.planReview) {
       if (this.config.agentInteractions !== 1 || payload.agentId !== "claude" || payload.mode !== "prompt" ||
-          payload.permissionMode !== undefined || payload.model !== undefined || payload.effort !== undefined ||
+          payload.permissionMode !== undefined || payload.model !== undefined || payload.effort !== undefined || payload.speed !== undefined ||
           payload.prompt.length !== 1 || payload.prompt[0]?.type !== "text")
         throw new WorkspaceError("invalid-params", "Invalid Cloud plan review action.");
       if (this.acting && !reviewer) throw new WorkspaceError("session-expired", "This plan is no longer waiting for your review.");
@@ -506,6 +510,7 @@ export class Agents {
     await this.open({ id: "outbox", send: async () => {} }, createMessage({ type: "AGENT_NEW_SESSION", source: "browser",
       chatId: payload.chatId, agentId: payload.agentId, cwd: this.scope.root, workspaceId: this.scope.workspace.id,
       env: { ...(this.config.botParent ? { ZEROS_PERMISSION_MODE: "plan", ZEROS_FAST_MODE: this.config.botParent.fast ? "1" : "0" } : {}),
+        ...(payload.speed !== undefined ? { ZEROS_FAST_MODE: payload.speed === "fast" ? "1" : "0" } : {}),
         ...(payload.model ? { [MODEL_ENV[payload.agentId]]: payload.model } : {}), ...(payload.effort ? { ZEROS_THINKING_EFFORT: payload.effort } : {}) },
     }), true, signal, { ...(item.sessionName?.trim() ? { title: item.sessionName.trim() } : {}) });
     const route = this.chats.get(payload.chatId)!;
@@ -532,10 +537,11 @@ export class Agents {
     }
     if (!route || route.closed || route.cancelling || route.stopInFlight || route.outboxSteering) return;
     const next = this.store.outboxEntries(chatId).find(({ entry }) => entry.state === "queued" && entry.outbox?.acknowledged)?.entry;
-    const matchesActiveMode = () => next?.outbox?.permissionMode === undefined || next.outbox.permissionMode === route.activePermissionMode;
+    const matchesActiveSettings = () => !!next?.outbox && next.outbox.model === route.model && next.outbox.effort === route.effort &&
+      (next.speed === undefined || next.speed === route.active?.speed && next.speed === route.activeSpeed && matchesSpeed(route, next)) &&
+      (next.outbox.permissionMode === undefined || next.outbox.permissionMode === route.activePermissionMode);
     if (!this.config.botParent && route.active && route.nativeRunning && next?.outbox?.mode === "steer" && !next.outbox.steerDeclined &&
-        next.outbox.model === route.model && next.outbox.effort === route.effort &&
-        matchesActiveMode() && !route.interactions?.blocking) {
+        matchesActiveSettings() && !route.interactions?.blocking) {
       const active = route.active, stopping = route.stopping;
       route.outboxSteering = (async () => {
         const content = await preparePromptFiles(this.scope, next.prompt);
@@ -554,7 +560,7 @@ export class Agents {
         if (assigned) {
           const joined = !this.acting || await this.leaseSteer(route, entry, assigned);
           if (route.closed || stopping !== route.stopping) outcome = "interrupted";
-          else if (!joined || route.active !== active || !route.nativeRunning || !matchesActiveMode() || route.interactions?.blocking) outcome = "queued";
+          else if (!joined || route.active !== active || !route.nativeRunning || !matchesActiveSettings() || route.interactions?.blocking) outcome = "queued";
           else outcome = await route.driver!.steer(this.withSender(entry, expandVisualize(content)));
         }
         await this.store.finishOutboxSteer(chatId, entry.requestId, outcome, active.userMessageId, revoked);
@@ -745,6 +751,9 @@ export class Agents {
           while (route.opening) await route.opening;
           this.assertCurrent(route);
           if (route.configRevision !== revision) return;
+          // The picker is already saved for the next message. Keep the current
+          // driver unchanged through begin, adapter startup and native retries.
+          if (route.active?.speed !== undefined) { route.deferredConfig = true; return; }
           // Apply the latest snapshot after any opening driver is ready.
           // Only typed selections cross; credentials and arbitrary caller
           // environment never replace worker configuration. Each driver owns
@@ -755,7 +764,7 @@ export class Agents {
             ...(route.autoCompactWindow !== undefined ? { autoCompactWindow: route.autoCompactWindow } : {}) });
           return;
         }
-        case "AGENT_COMPACT": return await this.compact(message);
+        case "AGENT_COMPACT": return await this.compact(message, client);
         case "AGENT_STOP_BACKGROUND_TASK": {
           const route = this.route(message);
           // Background tasks live in the driver's process; without one none remain.
@@ -998,9 +1007,12 @@ export class Agents {
     const chat = this.store.metadata(chatId)!.chat!;
     const session = { sessionId: route.id, executionId: route.id, ...(this.config.agentInteractions === 1 ? { modes: cloudSessionModes(agentId, route.permissionMode ?? "bypass") } : {}), ...(chat.providerBinding ? { providerBinding: chat.providerBinding } : {}), ...(route.background ? { backgroundTasks: route.background } : {}),
       ...(route.resumedFresh && message.type !== "AGENT_NEW_SESSION" ? { resumedFresh: true } : {}) };
-    if (message.type === "AGENT_NEW_SESSION") await client.send(createMessage({ type: "AGENT_SESSION_CREATED", source: "engine", requestId: message.id, agentId, session, initialize: this.initialized(agentId) }));
+    const compact = client.contextCompact ? { canCompact: !this.acting && !!route.driver?.compact && !route.compacting &&
+      !route.interactions?.runtimeBusy && !this.store.hasQueued(route.chatId) && !this.compactBusy(route) && this.hasCompactSession(route) &&
+      this.store.history(route.chatId).some(row => row.kind === "text") } : {};
+    if (message.type === "AGENT_NEW_SESSION") await client.send(createMessage({ type: "AGENT_SESSION_CREATED", source: "engine", requestId: message.id, agentId, session, ...compact, initialize: this.initialized(agentId) }));
     else await client.send(createMessage({ type: "AGENT_SESSION_LOADED", source: "engine", requestId: message.id, agentId,
-      sessionId: route.id, executionId: route.id, response: session, promptActive: !!route.active,
+      sessionId: route.id, executionId: route.id, response: session, ...compact, promptActive: !!route.active,
       ...(route.active && this.acting && route.context && !route.context.ended && this.contexts?.live(route.context.id)
         ? { actingUserId: route.context.lease.userId } : {}),
       ...(route.active ? { activeTurnStartedAt: route.active.startedAt, promptId: route.active.promptId } : {}) }));
@@ -1243,7 +1255,7 @@ export class Agents {
             route.driver === driver && !this.lifetime.signal.aborted && !route.turnFailureNotice
               ? route.botTools?.takeReminder() : undefined } : {}),
         } : { ...(instructions ? { instructions } : {}), reviewModel: this.config.workspace.behavior?.review,
-          ...reviewOptions(this.config.workspace.behavior), sessionId: route.id, cwd: this.scope.root, model: route.model, effort: route.effort, fast: route.fast, speed: route.speed, ...(route.modelContext ? { context: route.modelContext } : {}), ...(route.outputStyle ? { outputStyle: route.outputStyle } : {}), ...(route.autoCompactWindow !== undefined ? { autoCompactWindow: route.autoCompactWindow } : {}),
+          ...reviewOptions(this.config.workspace.behavior), sessionId: route.id, cwd: this.scope.root, model: route.model, effort: route.effort, fast: route.active?.speed ? route.active.speed === "fast" : route.fast, speed: route.active?.speed ?? route.speed, ...(route.modelContext ? { context: route.modelContext } : {}), ...(route.outputStyle ? { outputStyle: route.outputStyle } : {}), ...(route.autoCompactWindow !== undefined ? { autoCompactWindow: route.autoCompactWindow } : {}),
           ...(route.commitCredit !== undefined ? { commitCredit: route.commitCredit } : {}),
           onLog,
           onCodexCatalog: models => {
@@ -1272,7 +1284,7 @@ export class Agents {
           ...("oauthToken" in login ? { oauthToken: login.oauthToken } : "apiKey" in login
             ? { apiKey: login.apiKey } : { proxy: { baseUrl: login.baseUrl, token: login.token } }) });
         if (route.closed) { await driver.dispose(); throw new WorkspaceError("session-expired", "This execution has ended."); }
-        if (native.resumedFresh) route.resumedFresh = true;
+        if (native.resumedFresh) { route.resumedFresh = true; route.needsCompactHistory = true; }
         route.idleClosed = false;
         this.markUsed(route);
         // Codex and Cursor can reserve a native session during open. Until a
@@ -1321,22 +1333,35 @@ export class Agents {
     } finally { route.admitting--; }
   }
 
+  private compactBusy(route: Runtime): boolean {
+    return !!(route.admitting || route.active || route.pumping || route.nativeRunning || route.cancelling || route.stopInFlight ||
+      route.outboxSteering || route.steers.size || route.workflowRunning || this.hasBackgroundOrPending(route));
+  }
+
+  private hasCompactSession(route: Runtime): boolean {
+    if (route.needsCompactHistory) return false;
+    const metadata = this.store.metadata(route.chatId);
+    return !!(metadata?.nativeSessionId || metadata?.chat?.providerBinding?.resumeId);
+  }
+
   /** Compact now between turns. The reply is only an AGENT_ERROR; the compaction
    * row reaches every device as ordinary history. */
-  private async compact(message: AgentCompactMessage): Promise<void> {
+  private async compact(message: AgentCompactMessage, client: AppClient): Promise<void> {
     const route = this.route(message);
     // Activated: no driver or credential exists between leased turns.
     if (this.acting) throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "Compact now is not available in shared cloud workspaces yet.");
     if (route.compacting) return;
-    const busy = () => !!(route.admitting || route.active || route.pumping || route.nativeRunning || route.cancelling || route.stopInFlight ||
-      route.outboxSteering || route.steers.size || route.workflowRunning || this.hasBackgroundOrPending(route));
-    if (busy()) throw new WorkspaceError("VALIDATION_FAILED", "Wait for this conversation to finish before compacting.");
-    const metadata = this.store.metadata(route.chatId);
-    if (!metadata?.nativeSessionId && !metadata?.chat?.providerBinding?.resumeId) throw new WorkspaceError("VALIDATION_FAILED", "There is nothing to compact yet.");
+    if (client.contextCompact && (route.interactions?.runtimeBusy || this.store.hasQueued(route.chatId)))
+      throw new WorkspaceError("VALIDATION_FAILED", "Wait for this conversation to finish before compacting.");
+    if (route.agentId === "cursor" && !client.contextCompact)
+      throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "This agent cannot compact its context in cloud workspaces.");
+    if (this.compactBusy(route)) throw new WorkspaceError("VALIDATION_FAILED", "Wait for this conversation to finish before compacting.");
+    if (!this.hasCompactSession(route)) throw new WorkspaceError("VALIDATION_FAILED", "There is nothing to compact yet.");
     await this.ensureDriver(route);
     this.assertCurrent(route);
     if (route.compacting) return;
-    if (busy()) throw new WorkspaceError("VALIDATION_FAILED", "Wait for this conversation to finish before compacting.");
+    if (!this.hasCompactSession(route)) throw new WorkspaceError("VALIDATION_FAILED", "There is nothing to compact yet.");
+    if (this.compactBusy(route)) throw new WorkspaceError("VALIDATION_FAILED", "Wait for this conversation to finish before compacting.");
     const driver = route.driver;
     if (!driver?.compact) throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "This agent cannot compact its context in cloud workspaces.");
     const accepted = driver.compact();
@@ -1388,7 +1413,7 @@ export class Agents {
       return;
     }
     if (route.context) throw tagged(new WorkspaceError("session-expired", "The preceding turn is still retiring."), "context_not_live");
-    const context: NonNullable<Runtime["context"]> = { id: assigned.contextId, lease: await this.lease(route, entry, assigned) };
+    const context: NonNullable<Runtime["context"]> = { id: assigned.contextId, lease: await this.lease(route, entry, assigned), speed: entry.speed };
     route.context = context;
     // Revoked, refused at renewal or expired: the person's turn stops now; the settled turn then retires the context.
     this.contexts?.onEnd(context.id, reason => {
@@ -1581,15 +1606,22 @@ export class Agents {
         try {
           // Hold the background lease through begin. A drain during admission must not replace its driver.
           if (route.context && !this.hasBackgroundOrPending(route)) await this.retireContext(route);
-          if (this.config.botParent && (entry.planReview || !validBotPrompt(this.config, route.chatId, route.agentId, entry.prompt, entry.outbox)))
+          if (this.config.botParent && (entry.planReview || entry.speed !== undefined || !validBotPrompt(this.config, route.chatId, route.agentId, entry.prompt, entry.outbox)))
             throw new WorkspaceError("invalid-params", "Invalid persisted Bot turn.");
           const review = entry.planReview;
           const requestId = entry.requestId;
           if (review) this.store.parkedPlanText(route.chatId, review.id, entry.reviewerUserId);
           const content = entry.outbox && !review ? await preparePromptFiles(this.scope, entry.prompt) : entry.prompt;
-          if (!review && entry.outbox && (route.model !== entry.outbox.model || route.effort !== entry.outbox.effort)) {
-            route.model = entry.outbox.model; route.effort = entry.outbox.effort; route.login = undefined;
-            await this.store.update(route.chatId, draft => { draft.chat!.model = route.model ?? null; draft.chat!.effort = route.effort ?? ""; });
+          if (!review && entry.outbox && (route.model !== entry.outbox.model || route.effort !== entry.outbox.effort ||
+              entry.speed !== undefined && entry.speed !== route.speed)) {
+            if (route.model !== entry.outbox.model || route.effort !== entry.outbox.effort || !matchesSpeed(route, entry)) route.login = undefined;
+            route.model = entry.outbox.model; route.effort = entry.outbox.effort;
+            const speed = entry.speed;
+            if (speed !== undefined) { route.speed = speed; route.fast = speed === "fast"; }
+            await this.store.update(route.chatId, draft => {
+              draft.chat!.model = route.model ?? null; draft.chat!.effort = route.effort ?? "";
+              if (speed !== undefined) { draft.chat!.speed = speed; draft.chat!.fast = speed === "fast"; }
+            });
           }
           if (!review && entry.outbox?.permissionMode !== undefined) {
             const mode = entry.outbox.permissionMode;
@@ -1710,7 +1742,7 @@ export class Agents {
                           completion = driver.prompt(this.withEnvNotice(route, prompt));
                           void completion.catch(() => {});
                           route.permissionMode = mode;
-                          route.nativeRunning = true; route.activePermissionMode = mode;
+                          route.nativeRunning = true; route.activePermissionMode = mode; route.activeSpeed = chatSpeed(route.speed, route.fast);
                         });
                       } catch (error) {
                         if (priorModeId !== effective && route.driver === driver && !route.closed)
@@ -1727,11 +1759,15 @@ export class Agents {
                       route.driver !== reusedDriver || route.modeRevision !== modeRevision || !this.canReuseTurnContext(route, admittedEntry)))
                     return { completion: Promise.resolve<PromptResponse>({ stopReason: "cancelled" }) };
                   route.nativeRunning = true; route.activePermissionMode = route.permissionMode ?? "bypass";
-                  const completion = route.driver!.prompt(this.config.botParent ? content : this.withEnvNotice(route, this.withSender(admittedEntry, content))); void completion.catch(() => {});
+                  route.activeSpeed = admittedEntry.speed ?? chatSpeed(route.speed, route.fast);
+                  const completion = route.driver!.prompt(this.config.botParent ? content : this.withEnvNotice(route, this.withSender(admittedEntry, content)), admittedEntry.speed); void completion.catch(() => {});
                   // Release mode admission immediately; a live turn still accepts mode controls.
                   return { completion };
                 });
+                const prompted = route.driver;
                 response = await admission.completion;
+                if (route.driver === prompted && (response.stopReason === "end_turn" || response.stopReason === "max_tokens" ||
+                    response.stopReason === "max_turn_requests")) route.needsCompactHistory = false;
               }
             }
           }
@@ -1788,7 +1824,7 @@ export class Agents {
                 turnFailure: { turnId: entry.userMessageId, kind: failure.kind }, at: Date.now() } }
             : undefined;
           await this.store.finish(route.chatId, entry.requestId, response ? { ...response, userMessageId: entry.userMessageId } : undefined, error, notice,
-            failure && error ? { ...failure, message: error } : failure);
+            failure && error ? { ...failure, message: error } : failure, isModelOverload(failure, native));
           const receipt = this.store.receipt(route.chatId, entry.requestId)!;
           const context = route.context;
           if (context && (context === reusedContext || context.id === begun &&
@@ -1818,6 +1854,7 @@ export class Agents {
           route.turnTiming?.mark("turn_done"); route.turnTiming = undefined;
           await this.turnState(route, entry, ended, stopReason ?? undefined);
           for (const waiter of route.waiters.get(entry.requestId) ?? []) await this.receipt(route, receipt, waiter);
+          if (route.deferredConfig) { route.login = undefined; route.deferredConfig = false; }
           route.waiters.delete(entry.requestId); route.active = undefined; this.activity();
         })();
         await route.settling; route.settling = undefined;
@@ -1992,6 +2029,7 @@ export class Agents {
         route.workflowRunning || route.background?.activity && route.background.activity.state !== "idle") return false;
     return !entry || !!entry.outbox && !entry.planReview && entry.senderUserId === context.lease.userId &&
       entry.outbox.model === route.model && entry.outbox.effort === route.effort &&
+      (entry.speed === undefined ? !!route.login && !route.deferredConfig : entry.speed === context.speed && (route.active === entry || matchesSpeed(route, entry))) &&
       (entry.outbox.permissionMode === undefined || entry.outbox.permissionMode === (route.permissionMode ?? "bypass"));
   }
 
@@ -2004,7 +2042,7 @@ export class Agents {
       (background.tasks.length > 0 && (
         route.driver?.promptRequiresRestart === true ||
         (!!entry?.outbox && (
-          entry.outbox.model !== route.model || entry.outbox.effort !== route.effort ||
+          entry.outbox.model !== route.model || entry.outbox.effort !== route.effort || !matchesSpeed(route, entry) ||
           (entry.outbox.permissionMode !== undefined && entry.outbox.permissionMode !== (route.permissionMode ?? "bypass"))
         ))
       ))

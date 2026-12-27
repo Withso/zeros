@@ -25,6 +25,15 @@ async function setup(options: ConstructorParameters<typeof CursorDriver>[0] = {}
   return { driver, opened, rows: () => rows, last: () => rows.filter(row => row.kind === "text").at(-1)?.text };
 }
 
+it.each(["ok", "error", "missing", "wrong"])("uses native Cursor summarize and confirms the matching result (%s)", async mode => {
+  const f = await setup({}, mode);
+  const request = await f.driver.compact!();
+  await request.settled;
+  expect(f.rows()).toMatchObject([{ kind: "tool", toolKind: "compaction", rawInput: { trigger: "manual" },
+    status: mode === "ok" ? "completed" : "failed" }]);
+  expect(JSON.stringify(f.rows())).not.toContain("private summary");
+});
+
 it("delivers explicit app values only alongside the selected login to the native host", async () => {
   const driver = new CursorDriver({ hostPath: host.path, environment: { PATH: process.env.PATH, HOME: directory, CLOUD_V2_WORKER_TOKEN: "synthetic-worker", ANTHROPIC_API_KEY: "synthetic-other" } });
   drivers.push(driver);
