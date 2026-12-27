@@ -197,19 +197,34 @@ database("cloud GitHub composition", () => {
     expect((await history(workspace.id)).status).toBe(404);
   });
 
-  it("returns the latest verified name for a merged repository after transfer", async () => {
+  it.each(["history alone", "PR details then history"])("uses the verified name after transfer while stopped with %s", async mode => {
     owner = "former";
     const { workspace } = await fixture();
-    const read = async () => {
-      fetcher.mockImplementation(async (value, init) => new URL(String(value)).pathname.endsWith("/pulls/7")
-        ? Response.json({ ...pull(), state: "closed", merged_at: "2026-02-02T01:02:03Z" })
-        : defaultFetch(value, init));
-      await services.service.execute(workspace.id, userId, { op: "gh.prGet", params: { prNumber: 7 } });
-      return (await services.mergedPulls(workspace.id, userId)).items;
-    };
+    fetcher.mockImplementation(async (value, init) => new URL(String(value)).pathname.endsWith("/pulls/7")
+      ? Response.json({ ...pull(), state: "closed", merged_at: "2026-02-02T01:02:03Z" })
+      : defaultFetch(value, init));
+    const details = () => services.service.execute(workspace.id, userId, { op: "gh.prGet", params: { prNumber: 7 } });
+    const read = async () => (await services.mergedPulls(workspace.id, userId)).items;
+    await details();
     expect(await read()).toMatchObject([{ repository: "former/project", number: 7 }]);
+    await pool.query("UPDATE cloud_v2_workspaces SET state='stopped' WHERE id=$1", [workspace.id]);
     owner = "current";
-    expect(await read()).toMatchObject([{ repository: "current/project", number: 7 }]);
+    fetcher.mockClear();
+    if (mode === "history alone") {
+      await pool.query(`UPDATE cloud_github_source_verifications SET verified_at=clock_timestamp()-interval '11 minutes'
+        WHERE org_id=$1 AND repository_id=42`, [organizationId]);
+    } else {
+      await details();
+    }
+    const items = await read();
+    if (mode === "history alone") {
+      expect((await pool.query(`SELECT canonical_repository FROM cloud_github_source_verifications
+        WHERE org_id=$1 AND owner_user_id=$2 AND repository_id=42`, [organizationId, userId])).rows)
+        .toEqual([{ canonical_repository: "current/project" }]);
+      expect(fetcher.mock.calls.map(([url]) => new URL(String(url)).pathname)).not.toContain("/repositories/42/pulls/7");
+    }
+    expect(items).toMatchObject([{ repository: "current/project", number: 7 }]);
+    expect((await workspaces.get(workspace.id, userId)).state).toBe("stopped");
   });
 
   it("removes merged records only when workspace history is revoked", async () => {
