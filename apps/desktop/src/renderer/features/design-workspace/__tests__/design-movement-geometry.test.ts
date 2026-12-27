@@ -8,7 +8,7 @@ import {
   designRelocatedBorderStyles,
   designSettledRelocation,
 } from "../design-movement-geometry";
-import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
+import type { DesignRuntimeCoordinateSpace, DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
 
 describe("design movement coordinates", () => {
   it("prepares the same bounded inherited affine placement for preview and relocation", () => {
@@ -217,6 +217,17 @@ describe("design movement coordinates", () => {
     expect(designParentDelta([-2, 0, 1, 3, 100, 50], { x: 8, y: 3 })).toEqual({ x: -3.5, y: 1 });
     expect(() => designParentDelta(null, { x: 1, y: 0 })).toThrow(/coordinates/);
     expect(() => designParentDelta([0, 0, 0, 0, 0, 0], { x: 1, y: 0 })).toThrow(/invertible/);
+  });
+
+  it("keeps fractional positions when ungrouping or dropping a turned layer", () => {
+    const placement = {
+      parent: [1, 0, 0, 1, 10, 20] satisfies DesignRuntimeCoordinateSpace,
+      delta: { x: 0, y: 0 },
+      margin: { x: 0, y: 0 },
+    };
+    const ungrouped = designRelocatedBorderStyles({ ...placement, border: [1, 0, 0, 1, 50.25, 80.75] });
+    const turned = designRelocatedBorderStyles({ ...placement, border: [0, 1, -1, 0, 50.25, 80.75], snapToPixels: true });
+    for (const styles of [ungrouped, turned]) expect(styles).toMatchObject({ left: "40.25px", top: "60.75px" });
   });
 
   it("preserves the complete border transform and margins on reparenting", () => {
