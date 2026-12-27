@@ -160,3 +160,11 @@ class SavedDraftsTest {
         workspace: String,
     ) = ChatAddress(WorkspaceAddress(Placement.Cloud, organization, workspace), "chat")
 }
+
+internal suspend fun AccountStore.save(
+    account: AccountKey,
+    chat: ChatAddress,
+    draft: String?,
+) {
+    saveDrafts(account, mapOf(chat to draft))
+}

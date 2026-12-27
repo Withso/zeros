@@ -275,7 +275,7 @@ public class ChatSender internal constructor(
         move: DraftMove,
     ): Boolean =
         here {
-            val moved = NewDraft(move.destination.chatId) { move.text }
+            val moved = NewDraft(move.destination.chatId, { move.onStored(move) }) { move.text }
             change(isLast = false, moved = moved) { now ->
                 if (now.editing != id || now[id]?.isHere != true) now else now.without(id)
             }

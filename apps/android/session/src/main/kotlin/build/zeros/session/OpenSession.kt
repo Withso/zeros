@@ -209,7 +209,6 @@ internal class OpenSession(
         choice: AgentChoice?,
         asked: String?,
     ): suspend (Draft, String?) -> Boolean {
-        retryChoice = null
         val target = options(choice)
         return { message, rest ->
             var answered = false
@@ -431,8 +430,6 @@ internal class OpenSession(
         start(next, choice)
     }
 
-    var retryChoice: AgentChoice? = null
-
     override fun switchAgent(
         choice: AgentChoice,
         isEdit: Boolean,
@@ -456,12 +453,10 @@ internal class OpenSession(
                     composers.drafts.move(chat, next, isEdit, read, take).await()
                 }
             if (!saved) {
-                retryChoice = read().choice ?: choice
                 onResult(null)
                 above.isNotSaved = true
                 return@launch
             }
-            retryChoice = null
             above.isNotSaved = false
             val selected = read().choice ?: choice
             onResult(next)
@@ -475,7 +470,7 @@ internal class OpenSession(
         next: ChatAddress,
         choice: AgentChoice?,
     ) {
-        if (choice != null) composers.begin(next.chatId, choice)
+        if (choice != null) composers.begin(next, choice)
         if (home.currentWorkspace(workspaceId)?.state?.known != WorkspaceState.Creating) composers.pick(next)
         rooms.start(next.chatId)
     }

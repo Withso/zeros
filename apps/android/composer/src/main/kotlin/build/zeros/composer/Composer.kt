@@ -104,7 +104,7 @@ public class Composer internal constructor(
         screen.launch {
             session.news.collect { news ->
                 // From here on the chat itself says what it runs with.
-                if (news.last != null && news.last == desk.choices.chats.value[chatId]) desk.choices.sent(chatId)
+                if (news.last != null && news.last == desk.choices.chats.value[chat]) desk.choices.sent(chat)
             }
         }
         screen.launch {
@@ -155,7 +155,10 @@ public class Composer internal constructor(
     internal fun leave(isRebuilt: Boolean) {
         keepWords()
         if (isEarly) work.launch { catchUp() }
-        if (!isRebuilt && !isSaving) stopChanging()
+        if (!isRebuilt && !isSaving) {
+            val retry = draft.retryMove
+            if (retry != null && draft.changing.value != null) choose(retry) else stopChanging()
+        }
         dictation.leave()
         attaching.closeProblem()
         screen.cancel()
@@ -217,6 +220,7 @@ public class Composer internal constructor(
         val changing = draft.changing.value
         val act = now.act(agent.orEmpty()).takeIf { changing == null }
         val choice = choice()
+        draft.retryMove = null
         val deliver = session.delivery(choice, session.asked)
         when {
             act != null -> {
@@ -366,7 +370,9 @@ public class Composer internal constructor(
         index: Int,
     ): Unit = attaching.move(tileId, index)
 
-    override fun retry(tileId: String): Unit = desk.uploads.retry(tileId)
+    override fun retry(tileId: String) {
+        if (desk.intake.retry(tileId) != null) attaching.retry(tileId) else desk.uploads.retry(tileId)
+    }
 
     override fun explain(tile: Tile): Unit = attaching.explain(tile)
 
@@ -431,15 +437,23 @@ public class Composer internal constructor(
         }
     }
 
+    public fun retryMove(): Boolean {
+        val choice = draft.retryMove ?: return false
+        choose(choice)
+        return true
+    }
+
     override fun choose(choice: AgentChoice) {
         if (isEarly) return later { choose(choice) }
         if (draft.moving.value != null) {
             draft.moving.value = choice
+            draft.revised()
             return
         }
+        draft.retryMove = null
         val keeps = session.news.value.agent
         if (keeps == null || keeps == choice.agent) {
-            desk.choices.choose(chatId, choice)
+            desk.choices.choose(chat, choice)
             if (!draft.now.isEmpty) draft.change { it.copy(choice = choice) }
             return
         }
@@ -468,6 +482,7 @@ public class Composer internal constructor(
                 }
                 attaching.moved(next)
             }
+            if (next == null) draft.retryMove = selected
             draft.moving.value = null
         }
     }
@@ -513,7 +528,7 @@ public class Composer internal constructor(
     private fun choice(): AgentChoice? {
         val news = session.news.value
         val pinned = draft.now.choice.takeIf { news.agent == null && draft.changing.value == null }
-        val chosen = pinned ?: desk.choices.chats.value[chatId] ?: news.last ?: desk.choices.last.value
+        val chosen = pinned ?: desk.choices.chats.value[chat] ?: news.last ?: desk.choices.last.value
         val options = desk.agents.state.value.options
         return if (options == null) {
             chosen?.takeIf { news.agent == null || it.agent == news.agent }
@@ -567,7 +582,13 @@ public class Composer internal constructor(
                 this.draft.changing.value
                     ?.asked
                     ?.isInSession == true,
-            agent = AgentLook(desk.agents.state.value, choice(), news.agent),
+            agent =
+                AgentLook(
+                    desk.agents.state.value,
+                    choice(),
+                    news.agent,
+                    unavailable = draft.choice?.agent?.takeIf { hasNoAgent && !desk.agents.state.value.hasNone },
+                ),
             list = suggestions.menu.value,
             problem =
                 when {

@@ -62,6 +62,7 @@ public data class AgentLook(
     val keeps: String? = null,
     /** Faster answers for more money. Null where the model has no such switch. */
     val isFast: Boolean? = null,
+    val unavailable: String? = null,
 )
 
 /** The card right above the field. */

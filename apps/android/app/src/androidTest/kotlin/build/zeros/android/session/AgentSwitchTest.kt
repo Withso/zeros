@@ -4,6 +4,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
@@ -24,6 +25,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
 import build.zeros.android.cloud.SampleAccount
 import build.zeros.android.cloud.SampleApp
+import build.zeros.android.cloud.SampleChat
+import build.zeros.android.cloud.SampleMessages
 import build.zeros.android.cloud.SampleRefusal
 import build.zeros.android.cloud.text
 import build.zeros.android.session.composer.OtherApp
@@ -42,6 +45,7 @@ import org.junit.rules.RuleChain
 import org.junit.rules.TestRule
 import org.junit.runner.RunWith
 import java.io.ByteArrayOutputStream
+import java.time.Instant
 import java.util.concurrent.CountDownLatch
 
 @RunWith(AndroidJUnit4::class)
@@ -147,7 +151,37 @@ class AgentSwitchTest {
     }
 
     @Test
-    fun aSharedPictureBelongsWithItsWordsEvenBeforeItHasAName() {
+    fun planBelongsToTheWorkspaceEvenWithMatchingChatIds() {
+        val other = app.cloud.asleep
+        other.chats =
+            listOf(
+                SampleChat(
+                    original.id,
+                    "Separate chat",
+                    Instant.now(),
+                    listOf(SampleMessages.person("Other message")),
+                ),
+            )
+        open()
+        field.performTextInput("/plan")
+        compose.onNodeWithContentDescription("Send").performClick()
+        field.performTextInput("Only here")
+        compose.onNodeWithText("Plan").assertExists()
+        compose.onNodeWithContentDescription("Back").performClick()
+        app.cloud.routes[OPTIONS] = { agentOptions(other.id) }
+        tap(other.name)
+        app.waitUntil { field.isDisplayed() }
+        field.performClick().performTextInput("Elsewhere")
+        compose.onNodeWithText("Full access").assertExists()
+    }
+
+    @Test
+    fun aStalledShareLeavesTheWordsSendable() = sharePhoto(stalled = true)
+
+    @Test
+    fun aSharedPictureBelongsWithItsWordsEvenBeforeItHasAName() = sharePhoto(stalled = false)
+
+    private fun sharePhoto(stalled: Boolean) {
         val provider = OtherApp(compose.activity.cacheDir.resolve("picture"))
         app.resolver = provider.resolver
         val out = ByteArrayOutputStream()
@@ -176,6 +210,41 @@ class AgentSwitchTest {
             field.performTextInput("Use this picture")
             agents()
             tap("Cursor")
+            if (stalled) {
+                compose.mainClock.advanceTimeBy(180_000)
+                compose.waitForIdle()
+                compose.onNodeWithContentDescription("Send").assertIsEnabled()
+                compose.onNodeWithText("Couldn’t upload", substring = true, useUnmergedTree = true).assertExists()
+                field.assertTextContains("Use this picture")
+                compose.onNodeWithContentDescription("Send").performClick()
+                app.waitUntil {
+                    app.cloud.prompts.sent
+                        .isNotEmpty()
+                }
+                assertEquals(
+                    1,
+                    app.drafts.all.value.values
+                        .single()
+                        .tiles.size,
+                )
+                release.countDown()
+                compose
+                    .onNodeWithContentDescription(
+                        "Couldn’t upload",
+                        substring = true,
+                    ).performTouchInput { longClick() }
+                tap("Try again")
+                app.waitUntil {
+                    app.drafts.all.value.values
+                        .singleOrNull()
+                        ?.tiles
+                        ?.singleOrNull()
+                        ?.state is TileState.Ready
+                }
+                assertEquals(1, app.cloud.frames.count { it.text("op") == "attachment.write" })
+                assertEquals(1, app.cloud.prompts.sent.size)
+                return
+            }
         } finally {
             release.countDown()
         }

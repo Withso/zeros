@@ -215,14 +215,6 @@ public class AccountStore(
             all.orEmpty().filterKeys { account.canSee(SavedReadOwner.Workspace(it.workspace)) }
         }
 
-    public suspend fun save(
-        account: AccountKey,
-        chat: ChatAddress,
-        draft: String?,
-    ) {
-        saveDrafts(account, mapOf(chat to draft))
-    }
-
     override suspend fun moveDraft(
         account: AccountKey,
         move: DraftMove,
@@ -230,7 +222,7 @@ public class AccountStore(
         inTurn {
             if (!account.canSee(SavedReadOwner.Workspace(move.destination.workspace))) return@inTurn false
             ignoringFailure { database(account).drafts().move(move) } != null
-        }
+        }.also { if (it) move.onStored(move) }
 
     override suspend fun saveDrafts(
         account: AccountKey,
@@ -259,7 +251,7 @@ public class AccountStore(
         inTurn {
             if (!account.canSee(SavedReadOwner.Workspace(chat.workspace))) return@inTurn false
             ignoringFailure { database(account).sends().save(chat.name, change) } != null
-        }
+        }.also { if (it) change.moved?.onStored?.invoke() }
 
     override suspend fun chatsWithSends(
         account: AccountKey,

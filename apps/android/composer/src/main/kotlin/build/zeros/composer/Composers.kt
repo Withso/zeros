@@ -107,6 +107,7 @@ public class Composers(
     private var picked: ChatAddress? = null
 
     init {
+        scope.coroutineContext.job.invokeOnCompletion { intake.releaseImports() }
         scope.launch {
             drafts.restored()
             val waiting = waiting() ?: return@launch
@@ -168,15 +169,15 @@ public class Composers(
         val pinned = drafts[chat].choice
         return AgentLook(
             offered,
-            options.choice(pinned ?: choices.chats.value[chat.chatId] ?: choices.last.value, pinned?.agent),
+            options.choice(pinned ?: choices.chats.value[chat.lowercase()] ?: choices.last.value, pinned?.agent),
         )
     }
 
     /** What a new chat runs with, when it was chosen before the chat was there. */
     public fun begin(
-        chatId: String,
+        chat: ChatAddress,
         choice: AgentChoice,
-    ): Unit = choices.choose(chatId, choice)
+    ): Unit = choices.choose(chat.lowercase(), choice)
 
     /** The field of a chat. It has to be started before it does anything, see [rememberComposer]. */
     internal fun open(
@@ -226,7 +227,7 @@ public class Composers(
             rebuilt[composer.chat] = composer.draft
             scope.launch {
                 composer.draft.moving.first { it == null }
-                if (rebuilt.remove(composer.chat, composer.draft)) composer.stopChanging()
+                if (composer.draft.changing.value == null) rebuilt.remove(composer.chat, composer.draft)
             }
             return
         }

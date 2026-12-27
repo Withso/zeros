@@ -110,10 +110,7 @@ internal class SessionCards(
 
     override fun saveAgain() {
         above.isNotSaved = false
-        session.retryChoice?.let {
-            composer.choose(it)
-            return
-        }
+        if (composer.retryMove()) return
         // It was a message, also when a question stands there by now.
         val seen = above.seen
         above.seen = null

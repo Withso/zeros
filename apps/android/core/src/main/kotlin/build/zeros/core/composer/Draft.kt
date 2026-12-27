@@ -83,6 +83,8 @@ public data class Tile(
     val id: String,
     val content: TileContent,
     val state: TileState = TileState.Waiting,
+    /** A provider can be asked again only while this launch still holds its URI. */
+    @kotlinx.serialization.Transient val retryImport: Boolean = false,
 )
 
 @Serializable

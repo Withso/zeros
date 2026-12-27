@@ -52,6 +52,7 @@ public class DraftMove internal constructor(
     private val source: ChatAddress?,
     public val destination: ChatAddress,
     read: () -> Draft,
+    public val onStored: (DraftMove) -> Unit,
 ) {
     internal val recorded: Draft? by lazy { read().lasting }
     public val text: String? by lazy { recorded?.encoded() }
@@ -96,6 +97,14 @@ public class Drafts(
     private var written = emptyMap<ChatAddress, Draft>()
     private val ended = mutableListOf<Pair<Placement, String>>()
     private var saving: Job? = null
+
+    // Between the SQLite commit and the queue reply the visible editor already belongs to its destination.
+    private val committedEditors = mutableMapOf<ChatAddress, () -> Draft>()
+
+    public fun revised() {
+        if (committedEditors.isNotEmpty()) save()
+    }
+
     private val transfers = mutableMapOf<ChatAddress, Job>()
     private var restoredTiles = emptySet<String>()
 
@@ -171,11 +180,20 @@ public class Drafts(
         require(old.workspace == next.workspace && old != next)
         return transfer(old) {
             fun latest() = read().fromChat(old.chatId)
-            val move = DraftMove(old.takeUnless { isEdit }, next, ::latest)
-            val committed = takeFromQueue?.invoke(move) ?: saved.moveDraft(account, move)
-            if (!committed) return@transfer false
+            val move =
+                DraftMove(old.takeUnless { isEdit }, next, ::latest) { stored ->
+                    stored.recorded?.let { written = written + (next to it) }
+                    committedEditors[next] = ::latest
+                    save()
+                }
+            try {
+                val committed = takeFromQueue?.invoke(move) ?: saved.moveDraft(account, move)
+                if (!committed) return@transfer false
+                if (next !in committedEditors) move.recorded?.let { written = written + (next to it) }
+            } finally {
+                committedEditors.remove(next)
+            }
             if (!isEdit) written = written - old
-            move.recorded?.let { written = written + (next to it) }
             show((if (isEdit) all.value else all.value - old) + (next to latest()))
             true
         }
@@ -271,7 +289,7 @@ public class Drafts(
                         saved.eraseWorkspace(account, placement, workspaceId)
                         written = written.filterKeys { !it.isIn(placement, workspaceId) }
                     }
-                    val snapshot = all.value
+                    val snapshot = all.value + committedEditors.mapValues { it.value() }
                     val chat =
                         (snapshot.keys + written.keys).find {
                             it !in transfers && it !in refused && snapshot[it]?.lasting != written[it]

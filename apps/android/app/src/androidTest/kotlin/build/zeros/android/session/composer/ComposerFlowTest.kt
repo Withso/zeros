@@ -922,7 +922,7 @@ class ComposerFlowTest {
     @Test
     fun aNewChatRunsWithWhatWasChosenForIt() {
         val codex = checkNotNull(composer.look.value.agent.choice).copy(agent = "codex", model = "gpt", effort = null)
-        onMain { desk.composers.begin("new", codex) }
+        onMain { desk.composers.begin(desk.address("new"), codex) }
         onMain { chat = desk.address("new") }
         assertEquals(
             "codex",

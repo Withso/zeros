@@ -33,9 +33,10 @@ public class SubmittedDraft(
 
 public class NewDraft(
     public val chatId: String,
+    public val onStored: () -> Unit = {},
     read: () -> String?,
 ) {
-    public constructor(chatId: String, text: String) : this(chatId, { text })
+    public constructor(chatId: String, text: String) : this(chatId, read = { text })
 
     public val text: String? by lazy(read)
 }

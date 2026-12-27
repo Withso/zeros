@@ -2,6 +2,7 @@ package build.zeros.android.session
 
 import android.database.sqlite.SQLiteDatabase
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasSetTextAction
@@ -247,6 +248,12 @@ class DraftTransferTest {
         send.assertIsNotEnabled().performClick()
         field.assertTextContains("Cursor only")
         assertTrue(prompts.isEmpty())
+        compose.onNodeWithText("Cursor").assertExists()
+        app.cloud.routes[OPTIONS] = { agentOptions(workspace.id) }
+        compose.mainClock.advanceTimeBy(61_000)
+        compose.waitForIdle()
+        send.assertIsEnabled()
+        sendToCursor("Cursor only")
     }
 
     @Test
@@ -269,6 +276,65 @@ class DraftTransferTest {
         compose.waitForIdle()
         restore()
         sendToCursor("Inspect the change")
+    }
+
+    @Test
+    fun wordsAfterCommitSurviveEvenBeforeTheQueueReturns() {
+        allow.complete(Unit)
+        refuse()
+        app.waitUntil { committed.isCompleted }
+        field.performTextReplacement("Revised after commit")
+        compose.waitForIdle()
+        assertTrue(stored.values.single().contains("Revised after commit"))
+        restore()
+        sendToCursor("Revised after commit")
+    }
+
+    @Test
+    fun aFailedMoveAfterLeavingKeepsTheQueueEditor() {
+        refuse()
+        field.performTextReplacement("Leaving the editor")
+        button("Back").performClick()
+        app.waitUntil { compose.onNodeWithText(app.cloud.asleep.name).isDisplayed() }
+        full()
+        allow.complete(Unit)
+        publish.complete(Unit)
+        app.waitUntil { committed.isCompleted }
+        compose.waitForIdle()
+        enter()
+        field.assertTextContains("Leaving the editor")
+        assertTrue(stored.isEmpty())
+        assertEquals(1, prompts.size)
+        writable()
+        compose.mainClock.advanceTimeBy(600)
+        compose.onNodeWithText("Try again").performClick()
+        app.waitUntil { stored.isNotEmpty() }
+        restore()
+        sendToCursor("Leaving the editor")
+    }
+
+    private fun writable() {
+        val file = folder.walk().single { it.extension == "db" }
+        SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            for (action in listOf("INSERT", "DELETE")) db.execSQL("DROP TRIGGER reject$action")
+        }
+    }
+
+    @Test
+    fun leavingRetriesAnEditWhenSpaceIsAvailableAgain() {
+        compose.onNodeWithText("how does the run stream loader work on iOS?").performTouchInput { longClick() }
+        tap("Edit and send again")
+        field.performTextReplacement("Save when leaving")
+        full()
+        switch()
+        app.waitUntil { compose.onNodeWithText("Phone is full, not saved").isDisplayed() }
+        writable()
+        button("Back").performClick()
+        app.waitUntil { compose.onNodeWithText(app.cloud.asleep.name).isDisplayed() }
+        compose.waitForIdle()
+        assertTrue(stored.values.singleOrNull()?.contains("Save when leaving") == true)
+        restore()
+        sendToCursor("Save when leaving")
     }
 
     private fun full() {
@@ -295,7 +361,8 @@ class DraftTransferTest {
         field.assertTextContains("Unsaved revision")
         assertTrue(stored.isEmpty())
         assertTrue(prompts.isEmpty())
-        tap("Try again")
+        compose.mainClock.advanceTimeBy(600)
+        compose.onNodeWithText("Try again").performClick()
         compose.waitForIdle()
         field.assertTextContains("Unsaved revision")
         assertTrue(prompts.isEmpty())

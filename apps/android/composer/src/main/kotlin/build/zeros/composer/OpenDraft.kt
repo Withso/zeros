@@ -25,7 +25,10 @@ internal class OpenDraft(
         val draft: Draft = asked.message,
     )
 
+    var retryMove: AgentChoice? = null
     val moving = MutableStateFlow<AgentChoice?>(null)
+
+    fun revised() = drafts.revised()
 
     fun submit(
         rest: Draft,
@@ -51,6 +54,7 @@ internal class OpenDraft(
         combine(drafts.all, changing) { _, _ -> of(changed) }.distinctUntilChanged()
 
     fun begin(message: MessageToChange?) {
+        retryMove = null
         mutableChanging.value = message?.let(::Changing)
     }
 
@@ -60,6 +64,7 @@ internal class OpenDraft(
             drafts.change(chat, change)
         } else {
             mutableChanging.value = changing.copy(draft = change(changing.draft))
+            drafts.revised()
         }
     }
 
@@ -78,7 +83,7 @@ internal class OpenDraft(
                     it.key.workspace == chat.workspace && it.value.find(id) != null
                 }?.key
         if (owner != null) drafts.change(owner) { it.replace(id, others) }
-        changing.value?.let { mutableChanging.value = it.copy(draft = it.draft.replace(id, others)) }
+        if (changing.value != null) change { it.replace(id, others) }
     }
 
     fun at(address: ChatAddress): OpenDraft = OpenDraft(address, drafts)

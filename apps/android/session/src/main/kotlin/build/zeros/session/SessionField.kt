@@ -151,7 +151,7 @@ internal fun rememberField(
     }
     val look by composer.look.collectAsState()
     // A connection made on the Mac doesn't send an event to the phone.
-    if (room.isNew && look.agent.offered.hasNone) {
+    if (room.isNew && (look.agent.offered.hasNone || look.agent.unavailable != null)) {
         WhileStarted(composer) {
             while (true) {
                 delay(CHECK_AGENTS)
