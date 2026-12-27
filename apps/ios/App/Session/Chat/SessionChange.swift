@@ -13,12 +13,11 @@ struct SessionChange: Equatable {
     /// The workspace gave no answer, so it may have taken it away.
     var unsure: String?
     /// The number the workspace gave to what it took away. It puts all of it back for as long as the chat hasn't gone on.
+    /// Once the changed message is saved, the number is saved with it, for when the chat or the app is opened again.
     var taken: String?
-    /// The changed message, from when this iPhone has it until the workspace does.
-    var sent: String?
 
-    /// What became of the changed message.
-    enum Fate: Equatable { case none, waits, refused, arrived }
+    /// Where the changed message is: nowhere or with the agent, on its way, or here because it couldn't be sent.
+    enum Fate: Equatable { case none, waits, refused }
 }
 
 extension SessionModel {
@@ -32,10 +31,13 @@ extension SessionModel {
     }
 
     /// Sends the changed message in place of the one it was. What can fail beforehand is checked by whoever calls this,
-    /// and when `send` still fails, the chat and the files come back. `send` returns the new message's id.
-    func replace(_ id: String, by send: () async throws -> String) async throws {
+    /// and when `send` still fails, the chat and the files come back. `send` saves the message with what it replaces.
+    func replace(_ id: String, by send: (QueuedSend.Replaced?) async throws -> Void) async throws {
         try await startAgain(from: id)
-        do { chat.change.sent = try await send() } catch {
+        do {
+            try await send(chat.change.taken.map { QueuedSend.Replaced(message: id, reset: $0) })
+            chat.change.taken = nil
+        } catch {
             await bringBack()
             throw error
         }
@@ -71,16 +73,18 @@ extension SessionModel {
 
     /// Puts back what the workspace took away for a changed message that didn't go.
     func bringBack() async {
-        guard let taken = chat.change.taken else { return }
+        let saved = store.sender.queue.replaced
+        guard let taken = chat.change.taken ?? saved?.reset else { return }
         do {
             let answer = try await requests.request("turns.undoReset", ["resetId": .string(taken)], timeout: .seconds(120))
             // Without a word that it is back, the chat went on, or an earlier try did it and its answer got lost. The next
             // change then takes either for right.
             let isBack = answer.objectValue?["transcriptRestored"] == .bool(true)
-            if !isBack { chat.change.unsure = chat.change.begun }
+            if !isBack { chat.change.unsure = chat.change.begun ?? saved?.message }
             chat.change.taken = nil
             chat.change.begun = nil
             chat.change.cut = nil
+            await store.sender.dropReplaced()
             tellOfFilesLeft(answer)
         } catch {
             say(SessionNotice(id: "bring-back", words: String(localized: "Couldn’t bring the chat back"),
@@ -92,26 +96,26 @@ extension SessionModel {
     }
 
     var changeFate: SessionChange.Fate {
-        guard let sent = chat.change.sent else { return .none }
-        guard let entry = store.sender.queue.entries.first(where: { $0.id == sent }) else { return .arrived }
-        return entry.state == .notSent ? .refused : .waits
+        let queue = store.sender.queue
+        return queue.replacementFailed ? .refused : queue.replaced == nil ? .none : .waits
     }
 
-    /// The workspace has said something about the changed message.
+    /// The chat was opened, or the changed message got somewhere.
     func changeTurned(_ fate: SessionChange.Fate) {
+        // Also in a chat that was opened again, what was replaced stays out of sight until every row that is read lost it.
+        if let replaced = store.sender.queue.replaced, chat.change.begun == nil {
+            chat.change.begun = replaced.message
+            chat.change.cut = replaced.message
+        }
         switch fate {
-        case .refused where chat.change.taken != nil:
+        case .refused:
             // It stands over the field with what is wrong. What it replaced can come back as long as nothing went on.
             say(SessionNotice(id: "undo-change", words: String(localized: "Your changed message wasn’t sent"),
                               action: .init(title: String(localized: "Undo")) { [weak self] in
                                   self?.dismissSaid()
                                   Task { await self?.bringBack() }
                               }), for: .seconds(3_600))
-        case .arrived:
-            chat.change.taken = nil
-            chat.change.sent = nil
-            fallthrough
-        default:
+        case .none, .waits:
             if said?.id == "undo-change" { dismissSaid() }
         }
     }

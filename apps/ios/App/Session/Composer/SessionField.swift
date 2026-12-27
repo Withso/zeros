@@ -158,7 +158,7 @@ extension SessionModel {
                 let sender = self.store.sender
                 if case .sent(let id) = self.editing?.message {
                     try await sender.check(content, options: options)
-                    try await self.replace(id) { try await sender.send(content, options: options, first: true) }
+                    try await self.replace(id) { try await sender.send(content, options: options, first: true, replaced: $0) }
                 } else {
                     try await sender.send(content, options: options)
                 }

@@ -34,6 +34,22 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
     /// The words the server may already have under this id, for a message changed after a post without an answer.
     fileprivate var posted: Posted?
 
+    /// Set for a changed message, for as long as what it took the place of can come back.
+    public fileprivate(set) var replaced: Replaced?
+
+    /// What the workspace took out of the chat to make room for a changed message.
+    public struct Replaced: Codable, Sendable, Equatable {
+        /// The message as it was, with everything that followed it.
+        public let message: String
+        /// The workspace's number for it, to ask for it again.
+        public let reset: String
+
+        public init(message: String, reset: String) {
+            self.message = message
+            self.reset = reset
+        }
+    }
+
     fileprivate struct Posted: Codable, Sendable, Equatable {
         let text: String
         let body: Data
@@ -41,8 +57,9 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
     }
 
     public init(_ pending: CloudPendingSend, id: String, text: String, attachments: [String] = [], createdAt: Date,
-                notBefore: Date? = nil) {
+                notBefore: Date? = nil, replaced: Replaced? = nil) {
         self.id = id
+        self.replaced = replaced
         self.notBefore = notBefore
         body = pending.body
         self.text = text
@@ -61,10 +78,11 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
         state = .notSent
         self.reason = reason
         spent = true
+        replaced = delivered.replaced
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, body, text, attachments, createdAt, state, reason, steer, queuedBody, spent, notBefore, posted
+        case id, body, text, attachments, createdAt, state, reason, steer, queuedBody, spent, notBefore, posted, replaced
     }
 
     // A queue saved by an earlier version has no attachment names.
@@ -82,6 +100,7 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
         spent = try container.decodeIfPresent(Bool.self, forKey: .spent) ?? false
         notBefore = try container.decodeIfPresent(Date.self, forKey: .notBefore)
         posted = try container.decodeIfPresent(Posted.self, forKey: .posted)
+        replaced = try container.decodeIfPresent(Replaced.self, forKey: .replaced)
     }
 
     fileprivate mutating func unsteer() {
@@ -185,6 +204,8 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         public var attachments: [String]?
         /// The account stream showed the agent at work on it.
         public var began: Bool?
+        /// It is a changed message whose turn may still never start.
+        public var replaced: QueuedSend.Replaced?
 
         /// Its place among the chat's messages.
         public var place: Int64 { Int64(sequence) ?? 1 }
@@ -308,6 +329,8 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
     /// goes before what waited behind it.
     public mutating func enqueue(_ send: QueuedSend, first: Bool = false) {
         guard !entries.contains(where: { $0.id == send.id }) else { return }
+        // The chat was cut once more, so an earlier cut can't be undone any longer.
+        if send.replaced != nil { dropReplaced() }
         if first || send.notBefore != nil {
             // What waited behind the turn that ended still waits behind its continuation.
             let posted = entries.lastIndex(where: { !$0.editable || $0.steer }).map { $0 + 1 } ?? 0
@@ -585,6 +608,8 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
             if was == .ending { pausedAfterStop = false }
             return
         }
+        // A turn the agent had since then is where the chat went on. The one that was stopped to change a message isn't.
+        if !stopped || turn.began == true, let since = replacedAt, turn.deliveredAt > since { dropReplaced() }
         if stopped {
             if was == .delivered, pendingStop == nil {
                 // Someone stopped it on another device: what waits behind it waits for Resume, as after a Stop from here.
@@ -650,6 +675,29 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
     /// The account stream shows the agent at work: it has the message this phone started the turn with.
     public mutating func agentBegan() { if delivered?.began == nil { delivered?.began = true } }
 
+    /// What a changed message took the place of, while that can still come back.
+    public var replaced: QueuedSend.Replaced? {
+        entries.lazy.compactMap(\.replaced).first ?? unsettled.lazy.compactMap(\.replaced).first
+    }
+
+    private var replacedAt: Date? {
+        entries.first { $0.replaced != nil }?.createdAt ?? unsettled.first { $0.replaced != nil }?.deliveredAt
+    }
+
+    /// The changed message is here and not on its way: it was refused, or came back.
+    public var replacementFailed: Bool { entries.contains { $0.replaced != nil && $0.state == .notSent } }
+
+    /// The chat went on, or what was replaced is back. Returns whether there was something.
+    @discardableResult public mutating func dropReplaced() -> Bool {
+        guard replaced != nil else { return false }
+        for index in entries.indices { entries[index].replaced = nil }
+        delivered?.replaced = nil
+        ending?.replaced = nil
+        for index in stopping?.indices ?? 0..<0 { stopping?[index].replaced = nil }
+        for index in joined?.indices ?? 0..<0 { joined?[index].replaced = nil }
+        return true
+    }
+
     /// Drops a message that came back though the chat shows it after all. Returns whether there was one.
     @discardableResult public mutating func dropStopped(shown: (String) -> Bool) -> Bool {
         let before = entries.count
@@ -698,7 +746,7 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         // Until the agent has it, the phone keeps it: the workspace may never start.
         let taken = Delivered(id: entry.id, text: entry.text, sequence: receipt.sequence, epoch: receipt.epoch,
                               workspaceState: receipt.workspaceState, deliveredAt: now, body: entry.plainBody,
-                              attachments: entry.attachments)
+                              attachments: entry.attachments, replaced: entry.replaced)
         if entry.steer, delivered != nil { joined = (joined ?? []) + [taken] } else { started(taken) }
     }
 

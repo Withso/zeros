@@ -301,10 +301,12 @@ final class ChatSender {
 
     /// `at`: it waits in the queue until then. It goes when the app is open, or as soon as it is opened after that.
     /// `joins`: it goes to the agent at work, as Send now does. `first`: before what waits. `id`: one that has its id
-    /// already never stands in the queue twice, and the server takes it once. Returns the message's id.
+    /// already never stands in the queue twice, and the server takes it once. `replaced`: what it took the place of, kept
+    /// with it. Returns the message's id.
     @discardableResult
     func send(_ content: SendContent, options: SendOptions, at time: Date? = nil, joins: Bool = false,
-              first: Bool = false, waits: Bool = false, id known: String? = nil) async throws -> String {
+              first: Bool = false, waits: Bool = false, id known: String? = nil,
+              replaced: QueuedSend.Replaced? = nil) async throws -> String {
         while waits, submitting { await withCheckedContinuation { inLine.append($0) } }
         guard !content.isEmpty else { throw SendError.empty }
         guard !submitting else { throw SendError.inProgress }
@@ -318,8 +320,8 @@ final class ChatSender {
         let pending = try self.pending(content, id: id, options: options, at: created)
         let wasPaused = queue.pausedAfterStop, afterError = queue.pause == .error
         stopNote = nil
-        queue.enqueue(QueuedSend(pending, id: id, text: content.text, attachments: content.names, createdAt: created, notBefore: time),
-                      first: first)
+        queue.enqueue(QueuedSend(pending, id: id, text: content.text, attachments: content.names, createdAt: created, notBefore: time,
+                                 replaced: replaced), first: first)
         do { try await persist() } catch {
             // Only this message comes back out: what changed while it saved stays. A later save may already hold it,
             // so the queue is saved again without it.
@@ -348,6 +350,11 @@ final class ChatSender {
         guard loaded, valid else { throw SendError.notSaved }
         _ = try pending(content, id: uuid().uuidString.lowercased(), options: options, at: now())
         do { try await persist() } catch { throw SendError.notSaved }
+    }
+
+    /// What a changed message took the place of is back, or can't come back.
+    func dropReplaced() async {
+        if queue.dropReplaced() { try? await persist() }
     }
 
     /// The message as it is posted, behind what the chat before it hands on.
@@ -833,7 +840,10 @@ final class ChatSender {
     }
 
     private func liveChanged(from old: AccountStreamLiveState?) {
-        if live == .working || live == .waiting { queue.agentBegan() }
+        if live == .working || live == .waiting {
+            queue.agentBegan()
+            if queue.dropReplaced() { Task { try? await persist() } }
+        }
         if live == .stopping { turnSinceStop = false }
         // A note about the last Stop lasts until the chat moves on: a new turn, or the newer turn ending.
         if busy, live != .stopping, !Self.running(old), stopNote == .alreadyFinished { stopNote = nil }
