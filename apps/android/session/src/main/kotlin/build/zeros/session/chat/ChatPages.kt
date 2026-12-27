@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import build.zeros.composer.above.sleepingWorkspace
 import build.zeros.core.markdown.Block
 import build.zeros.core.markdown.blocksOf
 import build.zeros.core.markdown.isPicture
@@ -28,6 +29,8 @@ import build.zeros.core.turns.ChatPage
 import build.zeros.core.turns.Said
 import build.zeros.session.above.DecidedPlanScreen
 import build.zeros.session.workspace.StepChange
+import build.zeros.session.workspace.WorkspaceAsleepPage
+import build.zeros.session.workspace.WorkspacePage
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -161,6 +164,11 @@ private fun TaskPage(
     close: () -> Unit,
 ) {
     val task = page?.task(id) ?: return
+    val sleep = sleepingWorkspace()
+    if (sleep != null) {
+        WorkspacePage(task.name, close) { WorkspaceAsleepPage(sleep) }
+        return
+    }
     val output by rememberCollected<TaskOutput>(TaskOutput.Loading, chat, id, { it is TaskOutput.Printed }) {
         chat.sources.output(id)
     }

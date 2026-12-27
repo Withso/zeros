@@ -18,10 +18,12 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import build.zeros.android.Screenshots
 import build.zeros.android.cloud.SampleAccount
 import build.zeros.android.cloud.SampleApp
 import build.zeros.android.cloud.SampleRefusal
 import build.zeros.android.cloud.SampleWorkspace
+import build.zeros.android.session.workspace.pictureWithDialogs
 import build.zeros.core.WorkspaceState
 import build.zeros.core.home.AccountPlace
 import build.zeros.core.pulls.AgentJob
@@ -74,6 +76,30 @@ class FieldFlowTest {
     private fun goBack() {
         compose.onNodeWithContentDescription("Back").performClick()
         waitFor(hasText(app.cloud.asleep.name))
+    }
+
+    @Test
+    fun sessionExtrasSleepingSuggestionsKeepTheDraftAndStartOnce() {
+        open()
+        write("Look at @run-s")
+        waitFor(hasText("run-stream.tsx") and !hasSetTextAction())
+        app.cloud.sleep(workspace)
+        waitFor(hasText("zeros · Asleep"))
+        compose.waitForIdle()
+        compose.onNodeWithText("The workspace is asleep").assertIsDisplayed()
+        compose.onNodeWithText("run-stream.tsx").assertIsDisplayed()
+        Screenshots.save(compose.pictureWithDialogs(), "session-151-files")
+        field.performTextReplacement("/")
+        compose.waitForIdle()
+        compose.onNodeWithText("The workspace is asleep").assertIsDisplayed()
+        Screenshots.save(compose.pictureWithDialogs(), "session-151-commands")
+        compose.onNodeWithText("Start").performClick()
+        app.waitUntil { workspace.state == WorkspaceState.Starting }
+        app.cloud.wake(workspace)
+        waitFor(hasText("zeros · Working rows"))
+        field.assertTextContains("/")
+        assertEquals(1, app.cloud.requests.count { it.path.endsWith("/start") })
+        assertEquals(0, app.cloud.prompts.sent.size)
     }
 
     @Test

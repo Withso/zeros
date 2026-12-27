@@ -34,6 +34,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import build.zeros.composer.above.SleepingLine
+import build.zeros.composer.above.sleepingWorkspace
 import build.zeros.core.turns.Background
 import build.zeros.core.turns.BackgroundTask
 import build.zeros.core.turns.Step
@@ -73,19 +75,33 @@ public fun BackgroundCard(
             .border(1.dp, ZerosColors.composerBorder, shape)
             .padding(1.dp),
     ) {
-        BackgroundHeading(background, isOpen, onToggle)
-        if (isOpen) {
+        val sleep = sleepingWorkspace()
+        if (sleep == null) BackgroundHeading(background, isOpen, onToggle) else SleepingLine(sleep)
+        if (isOpen || sleep != null) {
             Box(Modifier.fillMaxWidth().height(1.dp).background(ZerosColors.border2))
             Column(
                 // More than this would push the chat away.
                 Modifier.heightIn(max = 230.dp).verticalScroll(rememberScrollState()).padding(vertical = 6.dp),
             ) {
-                for (helper in background.helpers) {
-                    key("helper", helper.id) { HelperRow(helper, now) { onHelper(helper.id) } }
-                }
-                for (task in background.tasks) {
-                    key("task", task.id) {
-                        TaskRow(task, task.id in stopping, now, { onTask(task.id) }, { onStop(task.id) })
+                if (sleep != null) {
+                    for (name in background.helpers.map { it.name } + background.tasks.map { it.name }) {
+                        Text(
+                            name.withShortWords(),
+                            Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                            ZerosColors.fg2,
+                            style = ZerosType.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                } else {
+                    for (helper in background.helpers) {
+                        key("helper", helper.id) { HelperRow(helper, now) { onHelper(helper.id) } }
+                    }
+                    for (task in background.tasks) {
+                        key("task", task.id) {
+                            TaskRow(task, task.id in stopping, now, { onTask(task.id) }, { onStop(task.id) })
+                        }
                     }
                 }
             }

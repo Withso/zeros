@@ -206,6 +206,25 @@ class DetailsAppTest {
     // The details.
 
     @Test
+    fun sessionExtrasKeepsKnownToolsWhenTheWorkspaceSleeps() {
+        open()
+        openMenu()
+        tap("Connected tools")
+        waitFor("Linear")
+        app.cloud.sleep(app.cloud.running)
+        compose.mainClock.advanceTimeBy(5_000)
+        text("The workspace is asleep").assertIsDisplayed()
+        text("Linear").assertIsDisplayed()
+        save("session-151-tools")
+        tap("Start")
+        app.waitUntil { app.cloud.requests.any { it.path.endsWith("/start") } }
+        app.cloud.wake(app.cloud.running)
+        waitWithout("The workspace is asleep")
+        assertEquals(1, app.cloud.requests.count { it.path.endsWith("/start") })
+        assertEquals(0, app.cloud.prompts.sent.size)
+    }
+
+    @Test
     fun moreLeadsToTheDetailsAndBackHome() {
         open()
         openMenu()

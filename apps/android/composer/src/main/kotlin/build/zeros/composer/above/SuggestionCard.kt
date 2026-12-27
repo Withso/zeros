@@ -68,6 +68,11 @@ internal fun SuggestionCard(
 ) {
     ZerosCard(modifier, padding = 1.dp) {
         menu.tab?.let { Tabs(it, actions::show) }
+        val sleep = sleepingWorkspace()?.takeUnless { menu.typed.sign == Sign.Hash }
+        if (sleep != null) {
+            SleepingLine(sleep)
+            if (menu.list !is SuggestionList.Rows) return@ZerosCard
+        }
         when (val list = menu.list) {
             is SuggestionList.Rows -> {
                 Rows(list.rows, actions::pick)
