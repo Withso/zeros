@@ -4,12 +4,12 @@ import { controlKeyLimit, isLatinLetter, shortcutAnswers } from "../shared/short
 import { shortcutStates } from "./shortcuts-store";
 
 type Key = Pick<Input, "type" | "key" | "code" | "meta" | "control" | "alt" | "shift" | "isAutoRepeat">;
-const SIDE_COMMANDS = ["toggle-sidebar", "toggle-right-panel", "toggle-both-sides"] as const;
+const SIDE_COMMANDS = ["toggle-sidebar", "toggle-right-panel", "toggle-both-sides", "search-text"] as const;
 export type SideCommand = (typeof SIDE_COMMANDS)[number];
 
-/** The keys that show and hide Zeros' sides (standard ones with Control in place of Command elsewhere). Only the press
- *  counts: while a key is held, its repeats would open and close a side again and again. `inMenuBar`: the menu bar runs
- *  the key where the window doesn't see it. */
+/** The keys that show and hide Zeros' sides, and the one that searches the files (standard ones with Control in place of
+ *  Command elsewhere). Only the press counts: while a key is held, its repeats would open and close a side again and
+ *  again. `inMenuBar`: the menu bar runs the key where the window doesn't see it. */
 export function sideKey(
   input: Key,
   platform: NodeJS.Platform = process.platform,
@@ -25,5 +25,5 @@ export function sideKey(
     if (now?.code && controlKeyLimit(press)) return false;
     return now && shortcutAnswers(now, now.code || platform === "darwin" ? press : elsewhere) === "yes";
   });
-  return command ? { command, held: input.isAutoRepeat, inMenuBar: !states.get(command)!.now!.code || input.meta } : null;
+  return command ? { command, held: input.isAutoRepeat, inMenuBar: command !== "search-text" && (!states.get(command)!.now!.code || input.meta) } : null;
 }

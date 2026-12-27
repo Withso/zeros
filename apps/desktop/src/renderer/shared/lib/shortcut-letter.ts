@@ -17,9 +17,13 @@ export function shortcutPressTaken(event: KeyboardEvent): boolean {
 
 const layoutKeyboard = () => (navigator as Navigator & { keyboard?: LayoutKeyboard }).keyboard;
 
-/** What the key at a place types by itself, or undefined where the layout can't be read. */
+/** What each key types by itself, or undefined where the layout can't be read. */
+export async function readLayoutKeys(): Promise<LayoutMap | undefined> {
+  return layoutKeyboard()?.getLayoutMap?.().catch(() => undefined);
+}
+
 export async function readLayoutKey(code: string): Promise<string | undefined> {
-  return (await layoutKeyboard()?.getLayoutMap?.().catch(() => undefined))?.get(code);
+  return (await readLayoutKeys())?.get(code);
 }
 
 /** Runs `action` when `matches` accepts what the key types without Option. */

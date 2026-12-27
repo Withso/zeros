@@ -150,7 +150,7 @@ final class ComposerTilesTests: XCTestCase {
         let first = tile(app, "Screenshot")
         XCTAssertTrue(first.waitForExistence(timeout: 10))
         tapLeft(first)
-        waitFor("the viewer covers the tiles") { app.showsTheViewer || !first.isShown }
+        waitFor("the viewer covers the tiles") { app.showsTheViewer }
         // The picture and the pen come a moment later. A swipe before that counts as a tap for Apple, and hides the ×.
         app.waitForTheViewersPicture()
         shoot("41-opened")
@@ -165,7 +165,7 @@ final class ComposerTilesTests: XCTestCase {
         XCTAssertEqual(events(app), ["open shot"])
         shoot("41-closed")
         tapLeft(tile(app, "Photo 1"))
-        waitFor("it opens a second time") { app.showsTheViewer || !first.isShown }
+        waitFor("it opens a second time") { app.showsTheViewer }
         app.waitForTheViewersPicture()
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).press(
             forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
@@ -179,7 +179,7 @@ final class ComposerTilesTests: XCTestCase {
         XCTAssertTrue(tile(app, "Motion spec").waitForExistence(timeout: 20))
         for _ in 0..<8 where !(text.exists && text.frame.midX < row.frame.maxX - 60) { row.swipeLeft(velocity: 200) }
         tapLeft(text)
-        waitFor("the viewer covers the tiles") { app.showsTheViewer || !text.isShown }
+        waitFor("the viewer covers the tiles") { app.showsTheViewer }
         shoot("37-text-opened")
     }
 
@@ -207,7 +207,7 @@ final class ComposerTilesTests: XCTestCase {
             let finger = first.coordinate(withNormalizedOffset: place)
             XCTAssertFalse(cross.frame.contains(finger.screenPoint), "\(place) is on the ×, \(cross.frame)")
             finger.tap()
-            waitFor("\(place) opens it") { app.showsTheViewer || !first.isShown }
+            waitFor("\(place) opens it") { app.showsTheViewer }
             app.waitForTheViewersPicture()
             app.closeOfTheViewer()?.tap()
             waitFor("the viewer has closed") { !app.showsTheViewer && first.isShown }

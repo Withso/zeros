@@ -339,7 +339,7 @@ export interface ZerosBrowserServiceOptions {
     browserSessionId: string;
     conversationId: string;
   }) => void;
-  /** ⌘B, ⌥⌘B or ⌘. pressed on a page that an agent works on, whose keys are locked. */
+  /** ⌘B, ⌥⌘B or ⌘. pressed on a page that an agent works on, whose keys are locked, and ⇧⌘F on any page. */
   onSideKey?: (command: SideCommand) => void;
   maxSessions?: number;
   idleSessionMs?: number;

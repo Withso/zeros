@@ -34,6 +34,7 @@ import {
 } from "../platform/git";
 import { clearChangesFilters } from "../shell/workbench/tabs/changes-filter-store";
 import { forgetChangesSnapshots } from "../shell/workbench/tabs/changes-snapshot-cache";
+import { forgetFileSearches } from "../shell/file-search/file-search-memory";
 import { forgetPrCachesForWorkspace } from "../shell/pr/pr-cache-forget";
 import { forgetReviewCachesForFolders } from "../features/code-review/review-cache-forget";
 import { clearTerminalFolders } from "../shell/terminal/terminal-store";
@@ -377,6 +378,7 @@ function commitConfirmedDeletion(
   forgetReviewCachesForFolders((folder) =>
     workspaceOwnsFolder(workspace, folder, projects),
   );
+  forgetFileSearches((folder) => folder === workspace.path);
   forgetDesignWorkspaceBootSnapshot(workspace.id);
   forgetDesignWorkspaceView(workspace.id);
   const project = findProjectForFolder(workspace.repoRoot, projects);

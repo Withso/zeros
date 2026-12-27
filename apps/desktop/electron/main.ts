@@ -21,6 +21,7 @@ import { hydrateShellPath } from "./shell-path";
 import { pathToFileURL } from "node:url";
 import { appDocumentPolicy, installAppDocumentPermissions } from "./app-document-security";
 import { onWindowClosed } from "./window-closed";
+import { runWindowCommand } from "./window-command";
 import { rendererProcessOwners } from "./renderer-process-owners";
 import { logChildProcessGone, logMainWindowLifecycle, reviveMainWindow, type MainWindowOrigin } from "./main-window-lifecycle";
 import { registerDesignCaptureSheetPrivileges, startElectronDesignCapture } from "./design-capture";
@@ -1336,7 +1337,7 @@ app.whenReady().then(async () => {
     // Settles the provider's pending Browser approval, as the Browser tab's
     // own Stop does.
     onUserStoppedAgent: (stop) => emitEvent("browser-agent-stopped", stop),
-    onSideKey: (command) => emitEvent("menu-app-command", { command }),
+    onSideKey: runWindowCommand,
     onConfirmationRequest: (request) => {
       const confirmationWindow = getMainWindow();
       const confirmationEpoch = browserRendererEpoch;

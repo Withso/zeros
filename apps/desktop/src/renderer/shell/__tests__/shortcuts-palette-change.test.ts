@@ -151,7 +151,7 @@ describe("pressing new keys", () => {
     await press(...P);
     expect(saved).toEqual({ "search-files": { keys: "⌃⌘P", code: "KeyP" } });
     expect(end("search-files")).toBe("Was ⌘P | Reset | Change | ⌃⌘P");
-    expect(list()!.querySelector("[role=status]")!.textContent).toBe("Search files is now Control Command P.");
+    expect(list()!.querySelector("[role=status]")!.textContent).toBe("Search files by name is now Control Command P.");
     expect(document.activeElement).toBe(search());
     expect(recording).toEqual([true, false]);
     expect(lit()).toEqual(["search-files"]);
@@ -215,7 +215,7 @@ describe("pressing new keys", () => {
     await click(item("open-settings"));
     await press("p", "KeyP", { metaKey: true });
     expect(searchFiles).not.toHaveBeenCalled();
-    expect(message("open-settings")).toBe("Already used by Search files. Replace turns that one off.");
+    expect(message("open-settings")).toBe("Already used by Search files by name. Replace turns that one off.");
     await press("÷", "Slash", { metaKey: true, altKey: true });
     expect(message("open-settings")).toBe("Already used by Show all shortcuts. Replace turns that one off.");
     expect(list()).not.toBeNull();
@@ -262,11 +262,11 @@ describe("pressing new keys", () => {
     expect(end("search-files")).toBe("Was ⌘P | Reset | Change | F6");
     await click(item("search-files"));
     await press("g", "KeyG", { ctrlKey: true });
-    expect(item("search-files").textContent).toContain("Search filesNot in a terminal");
+    expect(item("search-files").textContent).toContain("Search files by nameNot in a terminal");
     await click(item("search-files"));
     await press("k", "KeyK", { ctrlKey: true });
-    expect(item("search-files").textContent).toContain("Search filesNot while typing or in a terminal");
-    expect(item("search-files").getAttribute("aria-label")).toBe("Change keys for Search files, Control K. Not while typing or in a terminal.");
+    expect(item("search-files").textContent).toContain("Search files by nameNot while typing or in a terminal");
+    expect(item("search-files").getAttribute("aria-label")).toBe("Change keys for Search files by name, Control K. Not while typing or in a terminal.");
     // The menu bar runs this one's standard keys, also over a page.
     await click(item("open-settings"));
     await press("F7", "F7");
@@ -401,7 +401,7 @@ describe("off and back", () => {
     await click(item("search-files"));
     await press("Backspace", "Backspace");
     expect(end("search-files")).toBe("Was ⌃⌘P | Turn on | Change | Off");
-    expect(item("search-files").getAttribute("aria-label")).toBe("Change keys for Search files, off");
+    expect(item("search-files").getAttribute("aria-label")).toBe("Change keys for Search files by name, off");
     await click(button("Turn on"));
     expect(saved).toEqual({ "search-files": { keys: "⌃⌘P", code: "KeyP" } });
     await click(item("search-files"));
@@ -529,7 +529,7 @@ describe("the words after a name", () => {
     const own = { keys: "⌃⌘P", code: "KeyP" };
     await open({ "attach-files": { keys: "⌘,", code: "Comma" }, "search-files": own, "open-folder": own });
     expect([end("open-settings"), words("open-settings")]).toEqual(["Was ⌘, | Turn on | Off", "⌘, is yours for Attach files"]);
-    expect([end("open-folder"), words("open-folder")]).toEqual(["Was ⌃⌘P | Turn on | Off", "⌃⌘P is yours for Search files"]);
+    expect([end("open-folder"), words("open-folder")]).toEqual(["Was ⌃⌘P | Turn on | Off", "⌃⌘P is yours for Search files by name"]);
   });
 });
 

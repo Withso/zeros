@@ -34,6 +34,7 @@ import {
   SquareArrowOutUpRight,
   Sun,
   Terminal,
+  TextSearch,
   Type,
   type LucideIcon,
 } from "lucide-react";
@@ -75,6 +76,7 @@ import {
   type PaletteWorkspaceMeta,
 } from "./command-palette-model";
 import { isShortcut } from "../state/shortcuts";
+import { usePaletteFocus } from "./palette-focus";
 
 const ICONS: Record<PaletteIcon, LucideIcon | typeof CustomizeIcon | null> = {
   workspace: Folder,
@@ -106,6 +108,7 @@ const ICONS: Record<PaletteIcon, LucideIcon | typeof CustomizeIcon | null> = {
   open: SquareArrowOutUpRight,
   update: Download,
   news: Sparkles,
+  "search-text": TextSearch,
   frame: Frame,
   text: Type,
   image: Image,
@@ -213,8 +216,7 @@ export function CommandPalette({
 }: CommandPaletteProps) {
   const searchRef = useRef<HTMLInputElement>(null);
   const [selection, setSelection] = useState("");
-  const priorFocus = useRef(document.activeElement);
-  const restoreFocus = useRef(true);
+  const focus = usePaletteFocus();
   const rows = useMemo(
     () => selectPaletteEntries(entries, category, query),
     [entries, category, query],
@@ -248,16 +250,7 @@ export function CommandPalette({
       }}
       title="Command palette"
       description="Find workspaces, chats, files, actions, and settings. Use arrow keys to navigate and Enter to open."
-      onCloseAutoFocus={(event) => {
-        event.preventDefault();
-        if (
-          restoreFocus.current &&
-          priorFocus.current instanceof HTMLElement &&
-          priorFocus.current.isConnected
-        ) {
-          priorFocus.current.focus({ preventScroll: true });
-        }
-      }}
+      onCloseAutoFocus={focus.onCloseAutoFocus}
     >
       <PaletteCommand
         shouldFilter={false}
@@ -274,7 +267,7 @@ export function CommandPalette({
             event.preventDefault();
             event.stopPropagation();
             if (onSecondarySelect?.(secondary)) {
-              restoreFocus.current = false;
+              focus.leave();
               onDismiss();
             }
             return;
@@ -290,7 +283,7 @@ export function CommandPalette({
           event.preventDefault();
           event.stopPropagation();
           if (onSelect(create)) {
-            restoreFocus.current = false;
+            focus.leave();
             onDismiss();
           }
         }}
@@ -304,6 +297,7 @@ export function CommandPalette({
         <CommandInput
           ref={searchRef}
           autoFocus
+          data-search-words=""
           showSearchIcon={false}
           value={query}
           onValueChange={(value) => {
@@ -449,7 +443,7 @@ export function CommandPalette({
                     onFocus={() => onIntent?.(entry)}
                     onSelect={() => {
                       if (onSelect(entry)) {
-                        restoreFocus.current = false;
+                        focus.leave();
                         onDismiss();
                       }
                     }}

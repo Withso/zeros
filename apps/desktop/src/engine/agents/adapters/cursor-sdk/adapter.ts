@@ -48,6 +48,7 @@ import {
 } from "@zeros/protocol/cursor-mcp-policy";
 import modelCatalogJson from "../../../../../../../catalogs/models-v1.json";
 import { isDevRuntime } from "../../../runtime";
+import { ripgrepPathFromEnvironment, sourceRipgrepPath } from "../../../files/ripgrep";
 
 import { AgentFailureError } from "../../types";
 import { mcpWorkingDirectory } from "../../mcp-working-directory";
@@ -1063,34 +1064,15 @@ export function cursorRipgrepPathFromEnvironment(
   env: Readonly<Record<string, string | undefined>>,
 ): string | null {
   const explicit = env.CURSOR_RIPGREP_PATH?.trim();
-  if (explicit) return explicit;
-  // Old desktops can still courier the previous environment name.
-  const staged = env.ZEROS_RIPGREP_PATH?.trim() || env.ZEROS_ZSR_RIPGREP_PATH?.trim();
-  return staged && isAbsolute(staged) ? staged : null;
+  return explicit || ripgrepPathFromEnvironment(env);
 }
 
 /** The SDK's file-ignore / codebase-search service needs a ripgrep binary and
  * reads its path from CURSOR_RIPGREP_PATH. Prefer the product-owned packaged
  * helper, then resolve the optional source dependency for development. */
 async function ensureRipgrep(): Promise<void> {
-  const configured = cursorRipgrepPathFromEnvironment(process.env);
-  if (configured) {
-    process.env.CURSOR_RIPGREP_PATH = configured;
-    return;
-  }
-  try {
-    const spec = "@vscode/ripgrep";
-    // @vscode/ripgrep is CJS — dynamic import may surface rgPath on the
-    // namespace or under `default`. Check both.
-    const rg = (await import(spec)) as {
-      rgPath?: string;
-      default?: { rgPath?: string };
-    };
-    const rgPath = rg?.rgPath ?? rg?.default?.rgPath;
-    if (rgPath) process.env.CURSOR_RIPGREP_PATH = rgPath;
-  } catch {
-    /* optional dep absent — install @vscode/ripgrep to enable file search */
-  }
+  const ripgrep = cursorRipgrepPathFromEnvironment(process.env) ?? await sourceRipgrepPath();
+  if (ripgrep) process.env.CURSOR_RIPGREP_PATH = ripgrep;
 }
 
 /** True when @cursor/sdk must run in the Node host subprocess instead of

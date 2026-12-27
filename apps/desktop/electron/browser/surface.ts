@@ -441,7 +441,7 @@ export function browserInputStopsAgent(input: {
   );
 }
 
-/** ⌘B, ⌥⌘B or ⌘. with the focus in a page. The page has it first, as in any browser, and the menu gets what the page
+/** ⌘B, ⌥⌘B, ⌘. or ⇧⌘F with the focus in a page. The page has it first, as in any browser, and the menu gets what the page
  * leaves. While an agent works on the page, its keys are locked: then Zeros' sides have it at once, as they do when the
  * menu bar can't take the key. */
 export function browserSideKeyDisposition(input: {

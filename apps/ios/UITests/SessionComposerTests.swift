@@ -220,7 +220,8 @@ final class SessionComposerTests: SessionCase {
         let app = open(41)
         XCTAssertTrue(tile(app, "Screenshot").waitForExistence(timeout: 10))
         tile(app, "Screenshot").coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.8)).tap()
-        waitFor("Apple's viewer covers the chat") { !composer(app).isHittable }
+        // Not whether the field can be touched: asked while the viewer comes over it, XCTest fails the test.
+        waitFor("Apple's viewer covers the chat", seconds: 20) { app.showsTheViewer }
         app.waitForTheViewersPicture()
         XCTAssertNotNil(app.closeOfTheViewer())
         shoot(app, "composer-41-a-picture-opened")

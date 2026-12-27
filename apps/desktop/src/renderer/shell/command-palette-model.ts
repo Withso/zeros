@@ -32,6 +32,7 @@ import { workspaceLabel } from "./workspace-tabs";
 import { workspaceNumberName } from "../shared/lib/workspace-name";
 import { branchDisplayName } from "../shared/lib/branch-name";
 import { searchWorkspaceFiles } from "./workbench/quick-open";
+import { textSearchObstacle } from "./file-search/text-search-obstacle";
 import { GIT_SHORTCUTS, type GitShortcut } from "./pr/git-shortcuts";
 import type { DesignPaletteEntry, DesignPaletteIcon } from "../features/design-workspace/state/design-palette-source";
 
@@ -90,6 +91,7 @@ export type PaletteIcon =
   | "open"
   | "update"
   | "news"
+  | "search-text"
   | DesignPaletteIcon;
 
 export interface PaletteCapabilities {
@@ -98,6 +100,8 @@ export interface PaletteCapabilities {
   localNative: boolean;
   workspace: boolean;
   codeWorkspace: boolean;
+  /** The text of the workspace's files can be searched. */
+  searchText: boolean;
   chatSteps: boolean;
   sidebar: boolean;
   terminalAgent: boolean;
@@ -179,6 +183,7 @@ export function paletteCapabilities(input: {
     localNative: (input.localOwner || localWorkShowsEverywhere()) && input.native,
     workspace,
     codeWorkspace,
+    searchText: workspace && !textSearchObstacle(input.folder!),
     chatSteps: input.onWorkspacePage && input.chatSteps,
     sidebar: input.sidebar !== false,
     terminalAgent: codeWorkspace && input.terminalAgents,
@@ -361,6 +366,15 @@ const ACTIONS = [
     group: "Workspace actions",
     icon: "file",
     when: "workspace",
+  },
+  {
+    id: "search-text",
+    label: "Search text in files",
+    group: "Workspace actions",
+    icon: "search-text",
+    shortcutId: "search-text",
+    when: "searchText",
+    keywords: ["find", "grep", "code", "content", "lines"],
   },
   {
     id: "changes",
@@ -669,6 +683,7 @@ export type PaletteTarget =
   | { type: "project"; projectId: string }
   | { type: "project-settings"; projectId: string }
   | { type: "file"; folder: string; path: string }
+  | { type: "search-text"; words: string }
   | { type: "action"; action: PaletteAction }
   | { type: "settings"; section: PaletteSettingsSection }
   | { type: "theme"; mode: "light" | "dark" | "system" }
@@ -1102,6 +1117,21 @@ export function filePaletteEntries(
       target: { type: "file", folder, path },
     };
   });
+}
+
+/** Below the files with these words in their name: the way to those with them in their text. */
+export function searchTextPaletteEntries(query: string, named: boolean): PaletteEntry[] {
+  const words = query.trim();
+  if (!words) return [];
+  return [{
+    id: "search-text",
+    category: "files",
+    group: named ? "Files" : "No file has this name",
+    label: `Search text in files for “${words}”`,
+    icon: "search-text",
+    shortcut: shortcutText("search-text"),
+    target: { type: "search-text", words },
+  }];
 }
 
 export function designActionEntries(found: readonly DesignPaletteEntry[]): PaletteEntry[] {

@@ -308,8 +308,10 @@ final class SessionTimelineTests: SessionCase {
             // Nor does it move when the message field opens before you scrolled.
             app.buttons["composer-field"].tap()
             wait(app.keyboards.firstMatch, "The field has no keyboard")
-            RunLoop.current.run(until: Date().addingTimeInterval(1))
-            XCTAssertEqual(words.frame.minY, place, accuracy: 2, "The keyboard moved it")
+            for _ in 1...5 {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+                XCTAssertEqual(words.frame.minY, place, accuracy: 2, "The keyboard moved it")
+            }
         }
     }
 
@@ -322,6 +324,47 @@ final class SessionTimelineTests: SessionCase {
                 guard leaveAndReturn(app, XCUIGestureVelocity(2400), "Start \(start), round \(round)") != nil else { return }
             }
         }
+    }
+
+    /// A long chat once showed none of its rows after a short pull had closed the message field, and again when the field
+    /// opened. Asking for its rows brings them back, so only the picture is looked at, and touches go by place.
+    @MainActor func testALongChatShowsItsRowsAfterAPullClosedTheField() {
+        let app = launch("long-9")
+        wait(text(app, "Row 250 now"), "The chat didn’t open at its end")
+        for opened in ["at its end", "where you left it"] {
+            if opened == "where you left it" {
+                guard leaveAndReturn(app, .fast, "Before the pull") != nil else { return }
+                app.buttons["jump-latest"].tap()
+                RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+            }
+            for round in 1...2 {
+                touch(app, 150, 815).tap()
+                RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+                XCTAssertTrue(showsWords(), "\(opened), round \(round): the chat is empty above the keyboard")
+                touch(app, 200, 200).press(forDuration: 0.02, thenDragTo: touch(app, 200, 260), withVelocity: 120, thenHoldForDuration: 0.4)
+                RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+                XCTAssertTrue(showsWords(), "\(opened), round \(round): the chat is empty after the pull")
+            }
+        }
+    }
+
+    @MainActor private func touch(_ app: XCUIApplication, _ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
+    }
+
+    /// Whether something light, its words, stands between the title and an open keyboard.
+    @MainActor private func showsWords() -> Bool {
+        let picture = XCUIScreen.main.screenshot().image
+        let part = CGRect(x: 16, y: 125, width: picture.size.width - 32, height: 270)
+        guard let screen = picture.cgImage?.cropping(to: part.applying(CGAffineTransform(scaleX: picture.scale, y: picture.scale)))
+        else { return false }
+        var greys = [UInt8](repeating: 0, count: screen.width * screen.height)
+        greys.withUnsafeMutableBytes { bytes in
+            CGContext(data: bytes.baseAddress, width: screen.width, height: screen.height, bitsPerComponent: 8, bytesPerRow: screen.width,
+                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)?
+                .draw(screen, in: CGRect(x: 0, y: 0, width: screen.width, height: screen.height))
+        }
+        return greys.count { $0 > 110 } * 500 > greys.count
     }
 
     /// Scrolls up, leaves the chat, opens it again, and looks whether its words stand where they were. Returns the words it
