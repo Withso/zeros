@@ -32,9 +32,9 @@ struct SessionTimeline: View {
         .onChange(of: store.sender.pathOnline) { _, online in
             if online, state != .gone { retry() }
         }
-        .onChange(of: store.transcript.loading) { _, loading in
+        .onChange(of: store.transcript.ended) {
             // A deleted chat answers like one that can't be read. The workspace's list knows which it is.
-            guard !loading, store.transcript.missed, store.transcript.value == nil, store.sender.pathOnline else { return }
+            guard !store.transcript.loading, store.transcript.missed, store.transcript.value == nil, store.sender.pathOnline else { return }
             let workspaces = model.workspaces, workspace = model.workspace
             Task { await workspaces.loadSessions(in: workspace) }
         }

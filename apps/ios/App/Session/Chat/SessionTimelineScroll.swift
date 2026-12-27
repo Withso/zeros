@@ -66,7 +66,7 @@ struct SessionTimelineScroll: View {
         measured(chat(page, rows), rows)
             .onAppear(perform: appear)
             .onDisappear(perform: leave)
-            .onChange(of: store.transcript.loading) { _, loading in if !loading { read() } }
+            .onChange(of: store.transcript.ended) { if !store.transcript.loading { read() } }
             .onChange(of: rows.last) { old, new in changed(from: old, to: new) }
             .onChange(of: Grown(count: rows.count, isWorking: page.live != nil)) { _, grown in self.grown(grown) }
             .onChange(of: ids) { old, new in

@@ -143,8 +143,8 @@ final class SessionTimelineTests: SessionCase {
     @MainActor func testTheEndStaysInSightAboveTheKeyboardAndThePhotos() {
         for sample in ["finished", "reading-11"] {
             let app = launch(sample)
-            let end = app.buttons.matching(identifier: "copy-answer").allElementsBoundByIndex.last, field = element(app, "composer")
-            guard let end, end.isHittable else { return XCTFail("\(sample) didn’t open at its end") }
+            let field = element(app, "composer")
+            guard let end = lastAnswer(app) else { return XCTFail("\(sample) didn’t open at its end") }
             let place = end.frame.minY
             app.buttons["composer-field"].tap()
             wait(app.keyboards.firstMatch, "The field has no keyboard")
@@ -170,6 +170,18 @@ final class SessionTimelineTests: SessionCase {
         }
     }
 
+    /// The buttons under the last answer, once the chat shows them.
+    @MainActor private func lastAnswer(_ app: XCUIApplication) -> XCUIElement? {
+        let copies = app.buttons.matching(identifier: "copy-answer")
+        guard copies.firstMatch.waitForExistence(timeout: 10) else { return nil }
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            if let last = copies.allElementsBoundByIndex.last, last.isHittable { return last }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
+        return nil
+    }
+
     /// `isShown`: there is room for it below the title.
     @MainActor private func staysAbove(_ end: XCUIElement, _ field: XCUIElement, _ what: String, isShown: Bool = true,
                                        line: UInt = #line) {
@@ -184,8 +196,8 @@ final class SessionTimelineTests: SessionCase {
     /// A field with sixteen lines leaves the chat hardly any room, and none of its lines stands cut at the field's edge.
     @MainActor func testTheEndGoesAboveAFieldAsTallAsTheScreen() {
         let app = launch("tall-11")
-        let end = app.buttons.matching(identifier: "copy-answer").allElementsBoundByIndex.last, field = element(app, "composer")
-        guard let end, end.isHittable else { return XCTFail("The chat didn’t open at its end") }
+        let field = element(app, "composer")
+        guard let end = lastAnswer(app) else { return XCTFail("The chat didn’t open at its end") }
         app.buttons["composer-field"].tap()
         wait(app.keyboards.firstMatch, "The field has no keyboard")
         staysAbove(end, field, "The tall field", isShown: false)
