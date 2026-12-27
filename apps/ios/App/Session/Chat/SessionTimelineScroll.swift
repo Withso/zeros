@@ -72,8 +72,9 @@ struct SessionTimelineScroll: View {
                 if new.contains(where: { !old.contains($0) }) { jumpToLatest() }
             }
             .modifier(SessionTimelineReads(model: model, extras: extras, outgoing: ids))
-            .overlay(alignment: .bottom) { jumpButton }
+            // Before the button comes over it: one name for both would take the button's own away.
             .accessibilityIdentifier("session-timeline")
+            .overlay(alignment: .bottom) { jumpButton }
     }
 
     private func chat(_ page: SessionPage, _ rows: [SessionTimelineRow]) -> some View {
