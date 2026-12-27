@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ exec: vi.fn() }));
+vi.mock("electron", () => ({ dialog: {} }));
 vi.mock("node:child_process", () => ({ execFile: mocks.exec, spawn: vi.fn() }));
 vi.mock("node:fs", () => ({
   existsSync: () => true,

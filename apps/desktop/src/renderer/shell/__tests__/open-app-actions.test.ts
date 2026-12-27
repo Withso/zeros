@@ -130,7 +130,7 @@ it("drops a missing app when the choice is still current", async () => {
   expect(toast.error).toHaveBeenCalledExactlyOnceWith("Example isn't on this Mac any more.");
 });
 
-it("ignores a late missing result after choosing the same app again", async () => {
+it("reports a late missing result without discarding a newer choice of the same app", async () => {
   let fail!: (error: Error) => void;
   const started = new Promise<void>(resolve => {
     invoke.mockResolvedValueOnce({ app }).mockImplementationOnce(() => new Promise((_, reject) => {
@@ -145,7 +145,7 @@ it("ignores a late missing result after choosing the same app again", async () =
   fail(Error("NativeCommandError(appGone): missing"));
   await first;
   expect(resolveOpenInDefault(getDetectedOpenApps(), getOpenInDefaultId()).name).toBe("Renamed");
-  expect(toast.error).not.toHaveBeenCalled();
+  expect(toast.error).toHaveBeenCalledExactlyOnceWith("Example isn't on this Mac any more.");
 });
 
 it.each(["zeros-open-in-added-apps", "zeros-open-in-default-app"])("reports a failed renderer write to %s after opening", async key => {
@@ -187,4 +187,39 @@ it("limits focus probes to once in ten minutes but still refreshes menus", async
     root.unmount();
     vi.useRealTimers();
   }
+});
+
+it("reports the failed click even when menu detection finishes first", async () => {
+  const { openPathWithApp } = await import("../../platform/open-apps");
+  let finish!: (apps: unknown) => void;
+  let fail!: (error: Error) => void;
+  await refreshDetectedOpenApps();
+  invoke.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  const search = refreshDetectedOpenApps();
+  invoke.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+  const opening = openPathWithApp(app.id, "/original").catch(error => openAppFailure(app, "folder", error));
+  finish([]);
+  await search;
+  fail(Error("NativeCommandError(appGone): missing"));
+  await opening;
+  expect(toast.error).toHaveBeenCalledExactlyOnceWith("Example isn't on this Mac any more.");
+});
+
+it("keeps the row and default on an inconclusive launch", async () => {
+  invoke.mockResolvedValueOnce({ app }).mockRejectedValueOnce(Error("NativeCommandError(openFailed): lookup timed out"));
+  await addAppAndOpen("/original");
+  expect(resolveOpenInDefault(getDetectedOpenApps(), getOpenInDefaultId())).toEqual(app);
+  expect(toast.error).toHaveBeenCalledWith("Couldn't open this folder in Example.", expect.anything());
+});
+
+it("keeps artwork by ID when a refresh cannot read it and replaces it when available", async () => {
+  const other = { ...app, id: "added:2" };
+  invoke.mockResolvedValueOnce([{ ...app, iconDataUrl: "first" }]);
+  await refreshDetectedOpenApps();
+  invoke.mockResolvedValueOnce([other, { ...app, name: "Renamed" }]);
+  await refreshDetectedOpenApps();
+  expect(getDetectedOpenApps()).toEqual([other, { ...app, name: "Renamed", iconDataUrl: "first" }]);
+  invoke.mockResolvedValueOnce([{ ...app, iconDataUrl: "updated" }]);
+  await refreshDetectedOpenApps();
+  expect(getDetectedOpenApps()?.[0].iconDataUrl).toBe("updated");
 });

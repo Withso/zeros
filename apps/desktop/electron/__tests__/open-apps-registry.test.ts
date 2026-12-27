@@ -45,6 +45,7 @@ vi.mock("node:child_process", async (original) => ({
     return child;
   }),
   execFile: vi.fn((cmd: string, args: string[], _options: unknown, done: (err: Error | null, stdout?: string) => void) => {
+    if (cmd === "mdfind" && args[0].includes("com.apple.dt.Xcode")) return queueMicrotask(() => done(null, XCODE));
     if (args.includes("CFBundleIdentifier")) {
       return queueMicrotask(() => done(null, bundles.get(args.at(-1)!.split("/").at(-3)!)));
     }
@@ -135,14 +136,15 @@ it.each([
   expect(spawn).toHaveBeenCalledWith("open", ["-a", XCODE, root], expect.anything());
 });
 
-it("rechecks the bundle if Xcode changes while xed fails", async () => {
-  installed.apps = new Set([XCODE]);
+it("rechecks a Spotlight bundle if Xcode changes while xed fails", async () => {
+  Object.defineProperty(process, "platform", { value: "darwin" });
   installed.onXed.mockImplementationOnce(() => bundles.set("Xcode.app", "org.example.Other"));
   installed.xedFails = true;
   try {
     await expect(openInApp({ appId: "xcode", path: root }, {} as never)).rejects.toMatchObject({ code: "appGone" });
     expect(spawn).not.toHaveBeenCalled();
   } finally {
+    Object.defineProperty(process, "platform", platform);
     bundles.set("Xcode.app", "com.apple.dt.Xcode");
   }
 });

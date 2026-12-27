@@ -9,7 +9,7 @@ import { setCloudItemFolderResolver } from "../ipc/commands/shell";
 
 const mac = vi.hoisted(() => ({
   bundles: new Map<string, string>(), registered: new Map<string, string>(),
-  slowStarted: vi.fn(), stalled: "", unreadable: "", folderQueries: 0, picker: vi.fn(), exit: 0 as number | null,
+  slowArtwork: false, spotlight: "", slowStarted: vi.fn(), stalled: "", unreadable: "", folderQueries: 0, picker: vi.fn(), exit: 0 as number | null,
 }));
 vi.mock("electron", () => ({ shell: {}, dialog: { showOpenDialog: mac.picker } }));
 vi.mock("node:fs", async original => {
@@ -18,16 +18,29 @@ vi.mock("node:fs", async original => {
 });
 vi.mock("node:fs/promises", async original => {
   const fs = await original<typeof import("node:fs/promises")>();
-  return { ...fs, access: async (p: string) => {
-    if (p === mac.stalled) { mac.slowStarted(); return new Promise(() => {}); }
-    if (!mac.bundles.has(p)) throw Object.assign(Error("missing"), { code: "ENOENT" });
-  } };
+  return {
+    ...fs,
+    mkdtemp: async () => "/tmp/mock-icon",
+    rm: async () => {},
+    readFile: async () => Buffer.from("icon"),
+    access: async (p: string) => {
+      if (mac.slowArtwork && p.endsWith(".icns")) return;
+      if (mac.slowArtwork && p === "/Applications/Rider.app") await new Promise(resolve => setTimeout(resolve, 2000));
+      if (p === mac.stalled) { mac.slowStarted(); return new Promise(() => {}); }
+      if (!mac.bundles.has(p)) throw Object.assign(Error("missing"), { code: "ENOENT" });
+    },
+  };
 });
 vi.mock("node:child_process", async original => ({
   ...await original<typeof import("node:child_process")>(),
   execFile: vi.fn((cmd: string, args: string[], _: unknown, done: (err: Error | null, out: string) => void) => {
     const last = args.at(-1)!;
     const path = last.replace(/\/Contents\/Info.plist$/, "");
+    if (cmd === "mdfind") return queueMicrotask(() => done(null, mac.spotlight));
+    if (mac.slowArtwork && args.includes("CFBundleIconFile")) {
+      return setTimeout(() => done(null, "AppIcon"), 1000);
+    }
+    if (cmd.endsWith("sips")) return queueMicrotask(() => done(null, ""));
     if (path.startsWith("/Volumes/slow")) { mac.slowStarted(); return; }
     if (cmd.endsWith("osascript") && args.some(arg => arg.includes("NSBundle"))) {
       mac.folderQueries++;
@@ -39,7 +52,7 @@ vi.mock("node:child_process", async original => ({
     const value = cmd.endsWith("osascript") ? mac.registered.get(last)
       : args.includes("json") && id ? JSON.stringify({ CFBundleIdentifier: id, CFBundlePackageType: id === "org.example.Library" ? "BNDL" : "APPL", CFBundleExecutable: "app" })
       : args.includes("CFBundleIdentifier") ? id : undefined;
-    queueMicrotask(() => done(value || cmd.endsWith("osascript") || cmd === "mdfind" ? null : Error("missing"), value ?? ""));
+    queueMicrotask(() => done(value || cmd.endsWith("osascript") ? null : Error("missing"), value ?? ""));
   }),
   spawn: vi.fn(() => {
     const child = Object.assign(new EventEmitter(), { kill: vi.fn() });
@@ -71,6 +84,8 @@ beforeEach(() => {
   mac.bundles.clear();
   mac.registered.clear();
   mac.stalled = "";
+  mac.slowArtwork = false;
+  mac.spotlight = "";
   mac.unreadable = "";
   mac.folderQueries = 0;
   mac.exit = 0;
@@ -242,10 +257,9 @@ it("finds a renamed app by bundle ID before Launch Services has indexed it", asy
   expect(spawn).toHaveBeenCalledWith("open", ["-a", after, root], expect.anything());
 });
 
-it.each([true, false])("refuses a different bundle at a known app's path (picked=%s)", async picked => {
+it("refuses a different bundle at a known app's chosen path", async () => {
   const location = "/Applications/Rider.app";
-  if (picked) await pick(location, "com.jetbrains.rider");
-  else mac.bundles.set(location, "com.jetbrains.rider");
+  await pick(location, "com.jetbrains.rider");
   await list();
   mac.bundles.set(location, "com.example.Other");
   await expect(launch("rider")).rejects.toMatchObject({ code: "appGone" });
@@ -338,4 +352,39 @@ it("keeps oversized damaged data beside the next save", async () => {
   const backup = readdirSync(root).find(f => f.includes(".damaged-"))!;
   expect(readFileSync(join(root, backup))).toHaveLength(600_000);
   expect(saved()).toHaveLength(1);
+});
+
+it("accepts an unpicked app by its usual name but verifies Spotlight matches", async () => {
+  const location = "/Applications/Rider.app";
+  mac.bundles.set(location, "com.jetbrains.rider.eap");
+  expect(await list()).toContainEqual(expect.objectContaining({ id: "rider" }));
+  await launch("rider");
+  expect(spawn).toHaveBeenCalledWith("open", ["-a", location, root], expect.anything());
+  mac.bundles.delete(location);
+  mac.spotlight = "/Another/Rider.app";
+  mac.bundles.set(mac.spotlight, "com.example.Other");
+  await expect(launch("rider")).rejects.toMatchObject({ code: "appGone" });
+  expect(spawn).toHaveBeenCalledTimes(1);
+});
+
+it.each([true, false])("reports a launch lookup timeout as openFailed (picked=%s)", async picked => {
+  const { app } = await pick();
+  const data = saved();
+  data[0].path = "/Volumes/slow/Old.app";
+  writeFileSync(file(), JSON.stringify({ version: 1, apps: data }));
+  mac.stalled = "/Applications/Rider.app";
+  vi.useFakeTimers();
+  const opening = expect(launch(picked ? app.id : "rider")).rejects.toMatchObject({ code: "openFailed" });
+  await vi.advanceTimersByTimeAsync(2600);
+  await opening;
+  expect(spawn).not.toHaveBeenCalled();
+});
+
+it("allows time to read artwork even after a slow lookup", async () => {
+  vi.useFakeTimers();
+  mac.bundles.set("/Applications/Rider.app", "com.jetbrains.rider");
+  mac.slowArtwork = true;
+  const apps = list();
+  await vi.advanceTimersByTimeAsync(5100);
+  expect(await apps).toContainEqual(expect.objectContaining({ id: "rider", iconDataUrl: "data:image/png;base64,aWNvbg==" }));
 });

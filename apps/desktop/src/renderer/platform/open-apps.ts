@@ -54,8 +54,13 @@ export function getDetectedOpenApps(): DetectedOpenApp[] | null {
 }
 
 function cacheApps(apps: DetectedOpenApp[]) {
-  const known = setSetting(DETECTED_KEY, apps.filter(app => !app.added));
-  const added = setSetting(ADDED_KEY, apps.filter(app => app.added));
+  const icons = new Map(getDetectedOpenApps()?.map(app => [app.id, app.iconDataUrl]));
+  const rows = apps.map(app => {
+    const previous = icons.get(app.id);
+    return !app.iconDataUrl && previous ? { ...app, iconDataUrl: previous } : app;
+  });
+  const known = setSetting(DETECTED_KEY, rows.filter(app => !app.added));
+  const added = setSetting(ADDED_KEY, rows.filter(app => app.added));
   return known && added;
 }
 
@@ -224,8 +229,7 @@ async function launch(appId: string, target: Record<string, unknown>) {
     await nativeInvoke<void>("open_in_app", { ...target, appId });
   } catch (error) {
     if (error && typeof error === "object" && "code" in error && error.code === "appGone") {
-      if (started !== revision || change !== getSetting(CHANGE_KEY, "")) return;
-      forgetOpenApp(appId);
+      if (started === revision && change === getSetting(CHANGE_KEY, "")) forgetOpenApp(appId);
     }
     throw error;
   }

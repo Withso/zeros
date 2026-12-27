@@ -283,6 +283,7 @@ function cliSearchDirs(): string[] {
 /** What a launch resolves to — a .app bundle (GUI) or a CLI binary. */
 interface LaunchTarget {
   appPath?: string;
+  bundleId?: string;
   binPath?: string;
 }
 
@@ -314,23 +315,31 @@ function mdfind(bundleId: string, uncertain?: () => void): Promise<string[]> {
   });
 }
 
-// Verify even a conventional install path on every launch. The bundle
-// occupying a path can change between detection and selection.
-async function probeApp(spec: OpenAppSpec): Promise<LaunchTarget | null> {
-  const ids = spec.bundleIds ?? [];
+// Conventional names also cover preview builds with other IDs. Spotlight
+// results and explicit picks must match their bundle IDs.
+async function probeApp(spec: OpenAppSpec): Promise<LaunchTarget | null | undefined> {
+  let uncertain = false;
+  const markUncertain = () => { uncertain = true; };
   const paths = [
     ...(spec.fixedPaths ?? []),
     ...APP_SEARCH_DIRS.flatMap(dir => (spec.bundleNames ?? []).map(name => path.join(dir, name))),
   ];
   for (const candidate of paths) {
-    if (!await access(candidate).then(() => true, () => false)) continue;
-    const actual = await appBundleIdentifier(candidate);
-    if (ids.some(id => id.toLowerCase() === actual?.toLowerCase())) return { appPath: candidate };
+    try {
+      await access(candidate);
+      return { appPath: candidate };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") markUncertain();
+    }
   }
   if (process.platform === "darwin") {
-    const hits = await Promise.all(ids.map(async id => verifiedBundlePath(id, await mdfind(id))));
-    const appPath = hits.find(Boolean);
-    if (appPath) return { appPath };
+    const hits = await Promise.all((spec.bundleIds ?? []).map(async bundleId => {
+      const candidates = await mdfind(bundleId, markUncertain);
+      const appPath = await verifiedBundlePath(bundleId, candidates, markUncertain);
+      return appPath ? { appPath, bundleId } : null;
+    }));
+    const hit = hits.find(Boolean);
+    if (hit) return hit;
   }
   if (spec.binary) {
     for (const dir of cliSearchDirs()) {
@@ -338,7 +347,7 @@ async function probeApp(spec: OpenAppSpec): Promise<LaunchTarget | null> {
       if (await isFile(candidate)) return { binPath: candidate };
     }
   }
-  return null;
+  return uncertain ? null : undefined;
 }
 
 /** Promisified execFile → stdout, with a tight timeout. Used by the icon
@@ -598,11 +607,11 @@ function locate(row: SavedOpenApp): Promise<SavedOpenApp | null | undefined> {
   })());
 }
 
-async function publicRow(row: SavedOpenApp, remaining = PROBE_MS): Promise<DetectedOpenApp> {
+async function publicRow(row: SavedOpenApp): Promise<DetectedOpenApp> {
   const spec = knownBundle(row.bundleId);
   return {
     id: row.id, name: spec?.name ?? row.name, kind: spec?.kind ?? "ide",
-    iconDataUrl: await bounded(appIconDataUrl(row.path), remaining),
+    iconDataUrl: await bounded(appIconDataUrl(row.path)),
     ...(spec ? {} : { added: true }),
   };
 }
@@ -695,17 +704,16 @@ export const undoRemoveOpenApp: CommandHandler = async ({ token }) => {
 export const detectOpenApps: CommandHandler = async () => {
   if (process.platform !== "darwin") return [];
   const saved = registrations();
-  const deadline = Date.now() + PROBE_MS;
   const builtIns = Promise.all(OPEN_APPS.map(async spec => {
     if (saved.some(row => row.id === spec.id)) return null;
     const target = await bounded(probeApp(spec));
     if (!target && spec.kind !== "system") return null;
-    const iconDataUrl = target?.appPath ? await bounded(appIconDataUrl(target.appPath), deadline - Date.now()) : null;
+    const iconDataUrl = target?.appPath ? await bounded(appIconDataUrl(target.appPath)) : null;
     return { id: spec.id, name: spec.name, kind: spec.kind, iconDataUrl };
   }));
   const resolved = await Promise.all(saved.map(async original => {
     const row = await locate(original);
-    return row ? { row, original, app: await publicRow(row, deadline - Date.now()) } : null;
+    return row ? { row, original, app: await publicRow(row) } : null;
   }));
   const moved = resolved.filter(hit => hit && (hit.row.name !== hit.original.name ||
     (hit.row.path !== hit.original.path && hit.row.path !== hit.original.foundPath)));
@@ -834,10 +842,11 @@ export const openInApp: CommandHandler = async (args, event) => {
   }
 
   const selected = saved && await locate(saved);
-  const target: LaunchTarget | null = selected ? { appPath: selected.path }
-    : !saved && spec ? await bounded(probeApp(spec)) : null;
+  const target = !saved && spec ? await bounded(probeApp(spec))
+    : selected && { appPath: selected.path, bundleId: selected.bundleId };
   const item = resolveItem();
-  if (!target) throw new NativeCommandError("App unavailable.", "appGone");
+  if (target === null) throw new NativeCommandError("App lookup failed.", "openFailed");
+  if (target === undefined) throw new NativeCommandError("App unavailable.", "appGone");
   if (target.appPath) {
     const launchPath = spec?.folderOnly ? item.directory : item.path;
     if (spec?.id === "xcode") {
@@ -845,8 +854,13 @@ export const openInApp: CommandHandler = async (args, event) => {
         return await openViaXed(target.appPath, launchPath);
       } catch {
         // xed can take seconds to fail. Recheck before handing the folder to open.
-        const id = await bounded(appBundleIdentifier(target.appPath));
-        if (!id || knownBundle(id) !== spec) throw new NativeCommandError("App unavailable.", "appGone");
+        if (target.bundleId) {
+          const id = await bounded(appBundleIdentifier(target.appPath));
+          if (!id) throw new NativeCommandError("App lookup failed.", "openFailed");
+          if (id.toLowerCase() !== target.bundleId.toLowerCase()) throw new NativeCommandError("App unavailable.", "appGone");
+        } else if (!await bounded(access(target.appPath).then(() => true))) {
+          throw new NativeCommandError("App lookup failed.", "openFailed");
+        }
       }
     }
     try {
@@ -854,7 +868,7 @@ export const openInApp: CommandHandler = async (args, event) => {
     } catch (error) {
       if (error instanceof NativeCommandError && error.code === "openTimeout") throw error;
       resolveItem();
-      if (selected && !(await locate(selected))) throw new NativeCommandError("App unavailable.", "appGone");
+      if (selected && await locate(selected) === undefined) throw new NativeCommandError("App unavailable.", "appGone");
       throw error;
     }
   }
