@@ -7,7 +7,7 @@ const tabs = vi.hoisted(() => ({ activeId: "a" as string | null, tabs: [{ id: "a
 vi.mock("../shell-tabs-store", () => ({ getShellTabs: () => tabs }));
 
 import { useDesignSurfaceChord } from "../../features/design-workspace/design-canvas-controls";
-import { matchesBothSidesHotkey, resetBothSidesForTests, toggleBothSides, useBothSidesToggle, type ShellSides } from "../both-sides";
+import { resetBothSidesForTests, toggleBothSides, useBothSidesToggle, type ShellSides } from "../both-sides";
 import { resetSidebarCollapsedForTests, setSidebarCollapsed, sidebarCollapsed } from "../sidebar-collapsed";
 import { resetSidebarPeekForTests } from "../sidebar-peek";
 
@@ -129,6 +129,13 @@ describe("hiding both sides with one shortcut", () => {
     expect(shown()).toEqual(WHOLE);
   });
 
+  it("moves them once while the key is held", () => {
+    mount();
+    press();
+    expect(press({ repeat: true }).defaultPrevented).toBe(false);
+    expect(shown()).toEqual({ sidebar: false, panel: false });
+  });
+
   it("runs from the command palette", () => {
     mount();
     act(() => toggleBothSides());
@@ -148,29 +155,5 @@ describe("hiding both sides with one shortcut", () => {
     press();
     expect(onlyCanvas).toHaveBeenCalledTimes(1);
     expect(shown()).toEqual({ sidebar: false, panel: false });
-  });
-});
-
-describe("matchesBothSidesHotkey", () => {
-  const key = { key: ".", code: "Period", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, repeat: false, isComposing: false };
-
-  it("follows the layout's full stop", () => {
-    expect(matchesBothSidesHotkey(key)).toBe(true);
-    expect(matchesBothSidesHotkey({ ...key, code: "KeyE" })).toBe(true);
-    expect(matchesBothSidesHotkey({ ...key, key: "ю" })).toBe(true);
-    expect(matchesBothSidesHotkey({ ...key, key: "v" })).toBe(false);
-  });
-
-  it.each([{ metaKey: false }, { altKey: true }, { shiftKey: true }, { repeat: true }, { isComposing: true }])(
-    "leaves typing, other chords and held keys alone: %j",
-    change => expect(matchesBothSidesHotkey({ ...key, ...change })).toBe(false),
-  );
-
-  it("leaves Control to Mac terminals and uses it elsewhere", () => {
-    const control = { ...key, metaKey: false, ctrlKey: true };
-    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
-    expect(matchesBothSidesHotkey(control)).toBe(false);
-    vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
-    expect(matchesBothSidesHotkey(control)).toBe(true);
   });
 });

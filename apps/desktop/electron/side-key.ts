@@ -1,15 +1,22 @@
 import type { Input } from "electron";
+import { shortcutAnswers, type ShortcutPress } from "../shared/shortcut-keys";
+import { shortcutById } from "../shared/shortcut-table";
 
 type Key = Pick<Input, "type" | "key" | "code" | "meta" | "control" | "alt" | "shift" | "isAutoRepeat">;
-export type SideCommand = "toggle-sidebar" | "toggle-right-panel" | "toggle-both-sides";
+const SIDE_COMMANDS = ["toggle-sidebar", "toggle-right-panel", "toggle-both-sides"] as const;
+export type SideCommand = (typeof SIDE_COMMANDS)[number];
 
-/** The keys that show and hide Zeros' sides: ⌘B the sidebar, ⌥⌘B the right panel, ⌘. both (Ctrl elsewhere). Only the
- *  press counts: while a key is held, its repeats would open and close a side again and again. */
+/** The keys that show and hide Zeros' sides (Control in place of Command elsewhere). Only the press counts:
+ *  while a key is held, its repeats would open and close a side again and again. */
 export function sideKey(input: Key, platform: NodeJS.Platform = process.platform): { command: SideCommand; held: boolean } | null {
-  const [primary, other] = platform === "darwin" ? [input.meta, input.control] : [input.control, input.meta];
-  if (input.type !== "keyDown" || !primary || other || input.shift) return null;
-  const latin = /^[a-z]$/i.test(input.key);
-  const command = (latin ? input.key.toLowerCase() === "b" : input.code === "KeyB") ? (input.alt ? "toggle-right-panel" : "toggle-sidebar")
-    : !input.alt && (input.key === "." || (!latin && input.code === "Period" && /^\p{L}$/u.test(input.key))) ? "toggle-both-sides" : null;
-  return command && { command, held: input.isAutoRepeat };
+  if (input.type !== "keyDown") return null;
+  const press = platform === "darwin" ? input : { ...input, meta: input.control, control: input.meta };
+  const command = SIDE_COMMANDS.find((id) => shortcutById(id).keys.some((keys) => answers(keys, press)));
+  return command ? { command, held: input.isAutoRepeat } : null;
+}
+
+/** The main process can't read the keyboard layout, so a press that types no Latin letter goes by its place on the keyboard. */
+function answers(keys: string, press: ShortcutPress): boolean {
+  const layoutKey = /^[a-z]$/i.test(press.key) ? press.key : press.code.replace(/^Key/, "");
+  return shortcutAnswers(keys, { ...press, layoutKey }) === "yes";
 }

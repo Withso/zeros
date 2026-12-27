@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { isAttachFilesShortcut } from "../../../shared/lib/navigation-shortcuts";
-import { SHORTCUT_CATEGORIES } from "../../../shell/shortcuts-catalog";
+import { SHORTCUT_CATEGORIES } from "../../../../../shared/shortcut-table";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 import { ComposerAttachmentMenu } from "../composer-attachment-menu";
 import { useAttachFilesShortcut } from "../use-attach-files-shortcut";

@@ -79,6 +79,7 @@ it("the agent brief names the selected repository, not the workspace's first", a
   const text = fixture.send.mock.calls[0][0].text as string;
   expect(text).toContain("gh pr create --repo 'withso/web' --draft");
   expect(text).not.toContain("withso/api");
+  expect(text).toContain("- Look for a pull request template");
   expect(fixture.cloud.mock.calls.map(call => call[2].body.repository)).toEqual(["withso/web"]);
 });
 

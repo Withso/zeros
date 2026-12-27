@@ -224,11 +224,11 @@ export function SettingsLinkRow({
 }) {
   return (
     <div className="flex items-center gap-2">
-      <ListRow variant="settings" aria-label={ariaLabel} onClick={onClick}>
+      <ListRow variant="settings" className="group/settings-link" aria-label={ariaLabel} onClick={onClick}>
         {leading}
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className={cn(NAME_CLS, "truncate")}>{label}</span>
-          {hint && <span className={HINT_CLS}>{hint}</span>}
+          {hint && <span className={cn(HINT_CLS, "group-hover/settings-link:text-fg2")}>{hint}</span>}
         </span>
         {!action && <ChevronRight className="text-fg3 size-3.5 shrink-0" aria-hidden />}
       </ListRow>
