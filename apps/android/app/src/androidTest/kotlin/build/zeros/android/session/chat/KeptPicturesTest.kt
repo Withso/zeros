@@ -53,7 +53,7 @@ class KeptPicturesTest {
         var loads = 0
         val slow =
             object : ChatSources by EmptyWorkspace {
-                override suspend fun bytes(address: String): ByteArray? {
+                override suspend fun portrait(address: String): ByteArray? {
                     loads++
                     awaitCancellation()
                 }

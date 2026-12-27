@@ -14,6 +14,9 @@ import java.nio.ByteBuffer
 
 /** Gets the pictures of a chat. */
 public fun interface Pictures {
+    /** Member photos have stricter download rules than pictures in answers. */
+    public val portraits: Pictures get() = this
+
     /** The picture at an address, not much larger than [side] pixels, or nothing if there is none. */
     public suspend fun load(
         address: String,

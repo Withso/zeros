@@ -108,10 +108,29 @@ class WebPicturesTest {
     }
 
     @Test
+    fun `pictures in agent answers still follow encrypted redirects`() {
+        server.answer(302, location = server.url("/b.png"))
+        server.answer()
+        val sources = WorkspaceSources(null, null, null, pictures)
+        val bytes = runBlocking { sources.bytes(server.url("/a.png").toString()) }
+        assertContentEquals("picture".encodeToByteArray(), bytes)
+        for (request in listOf(server.takeRequest(), server.takeRequest())) {
+            for (name in listOf("Cookie", "Authorization", "X-Key")) assertNull(request.headers[name], name)
+        }
+        open.answer()
+        server.answer(302, location = open.url("/c.png"))
+        assertNull(runBlocking { sources.bytes(server.url("/a.png").toString()) })
+        assertEquals(0, open.requestCount)
+    }
+
+    @Test
     fun `does not follow a redirect even to another encrypted address`() {
         server.answer(302, location = server.url("/b.png"))
         server.answer(404)
-        assertNull(load(server.url("/a.png")))
+        val sources = WorkspaceSources(null, null, null, pictures)
+        assertNull(runBlocking { sources.portrait(server.url("/a.png").toString()) })
+        assertNull(runBlocking { sources.portrait(open.url("/a.png").toString()) })
+        assertEquals(0, open.requestCount)
         assertEquals(1, server.requestCount)
     }
 

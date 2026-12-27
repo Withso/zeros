@@ -95,7 +95,7 @@ internal fun AskedMessage(
                     maxLines = 1,
                     style = NameStyle,
                 )
-                AuthorPicture(author, pictures)
+                AuthorPicture(author, pictures.portraits)
             }
         }
         if (asked.attachments.isNotEmpty()) {

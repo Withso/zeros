@@ -45,6 +45,9 @@ public interface ChatSources {
      */
     public suspend fun bytes(address: String): ByteArray?
 
+    /** A member photo, only from its exact HTTPS address. */
+    public suspend fun portrait(address: String): ByteArray? = null
+
     /** The words in the file at [path] of the workspace, and again whenever more is known of it. */
     public fun file(path: String): Flow<FileState>
 
