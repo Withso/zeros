@@ -130,10 +130,14 @@ let readSelectionSnapshot: (
   workspaceId: string,
 ) => DesignWorkspaceSnapshotWire | undefined = () => undefined;
 
+let selectionSave: (workspaceId: string) => Promise<void> | undefined = () => undefined;
+
 export function setDesignSelectionSnapshotReader(
   reader: typeof readSelectionSnapshot,
+  pending: typeof selectionSave = () => undefined,
 ): void {
   readSelectionSnapshot = reader;
+  selectionSave = pending;
 }
 
 export function notifyDesignSelectionSnapshot(workspaceId: string): void {
@@ -791,7 +795,18 @@ function historySelectionFor(workspaceId: string, frame: string, snapshot: Pick<
 useDesignWorkspaceUiStore.subscribe((state, previous) => {
   for (const [workspaceId, view] of Object.entries(state.byWorkspace)) {
     if (!view || view.selectedTargets === previous.byWorkspace[workspaceId]?.selectedTargets) continue;
+    const saving = selectionSave(workspaceId);
     for (const file of new Set(view.selectedTargets.map(target => target.frame))) {
+      // A click after an edit belongs to the result of that edit. Capture
+      // both the click and this save before another delete or undo queues.
+      if (saving) {
+        void saving.then(() => {
+          if (designWorkspaceView(workspaceId).directoryRevision !== view.directoryRevision) return;
+          const saved = readSelectionSnapshot(workspaceId)?.frames.find(frame => frame.file === file);
+          if (saved) rememberDesignEditSelection(workspaceId, file, saved.sourceVersion, view.selectedTargets);
+        });
+        continue;
+      }
       const snapshot = designRuntimeFrameState(workspaceId, file)?.snapshot;
       if (snapshot) rememberCurrentSelection(workspaceId, file, snapshot, view.selectedTargets);
     }
