@@ -15,6 +15,7 @@ import kotlin.math.floor
 internal class SampleFeed {
     val epoch = UUID.randomUUID().toString()
     private var sequence = 0L
+    var chatSequence = 0L
 
     private class Edit(
         val chat: SampleChat,
@@ -63,8 +64,17 @@ internal class SampleRow(
     val createdAt: Long,
     val revision: Long,
     var sequence: Long,
+    changedAt: Long?,
 ) {
-    private val payload = message.payload(createdAt)
+    private val payload =
+        message.payload(createdAt).let {
+            if (changedAt == null || ("updatedAt" in it && message.kind != "tool")) {
+                it
+            } else {
+                JsonObject(it + ("updatedAt" to JsonPrimitive(changedAt)))
+            }
+        }
+    val updatedAt = payload.text("updatedAt")?.toLongOrNull() ?: createdAt
     val isFromPerson = message.kind == "text" && payload.text("role") == "user"
     val beginsTurn = isFromPerson && payload.text("steeredTurnId") == null
 
@@ -84,7 +94,7 @@ internal class SampleWindow(
     epoch: String,
     private val sequence: Long = 0,
     private val resetAt: Long = 0,
-    private val history: JsonObject = buildJsonObject { put("revision", 0) },
+    private val history: JsonObject? = buildJsonObject { put("revision", 0) },
 ) {
     private val feed =
         buildJsonObject {
@@ -131,14 +141,14 @@ internal class SampleWindow(
                 }
             }
         if (result.bytes > minOf(budget ?: Int.MAX_VALUE, MAX_CHANGE_BYTES)) return flag("reset")
-        return JsonObject(result + ("historyState" to history))
+        return if (history == null) result else JsonObject(result + ("historyState" to history))
     }
 
     private fun flag(name: String) =
         buildJsonObject {
             put("messageFeed", feed)
             put(name, true)
-            put("historyState", history)
+            if (history != null) put("historyState", history)
         }
 
     fun window(): JsonObject {
@@ -148,7 +158,7 @@ internal class SampleWindow(
         val first = if (older) maxOf(0, end - limit) else start
         val extra =
             buildJsonObject {
-                put("historyState", history)
+                if (history != null) put("historyState", history)
                 if (before == null) put("messageFeed", feed)
             }
         val position =

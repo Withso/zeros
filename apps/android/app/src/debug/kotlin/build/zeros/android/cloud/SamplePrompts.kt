@@ -145,9 +145,16 @@ internal class SamplePrompts(
         workspace: SampleWorkspace,
         body: JsonObject,
     ): JsonObject {
-        val chat = workspace.chat(body.text("chatId"))
+        val id = body.requiredString("chatId")
+        val from = body.requiredString("fromMsgId")
+        if (!workspace.historyReplacement) {
+            throw SampleRefusal(400, "CLOUD_V2_UNSUPPORTED", "This operation is not available in cloud workspaces yet.")
+        }
+        val chat =
+            workspace.chats.find { it.id == id }
+                ?: throw SampleRefusal(NOT_FOUND, "WORKSPACE_NOT_FOUND", "This conversation is unavailable.")
         stop(chat)
-        val removed = chat.takeOut(checkNotNull(body.text("fromMsgId")), workspace.feed.removed(chat), chat.epoch)
+        val removed = chat.takeOut(from, epoch = chat.epoch, feed = workspace.feed)
         if (removed > 0) cloud.replaced(chat)
         return buildJsonObject { put("removed", removed) }
     }

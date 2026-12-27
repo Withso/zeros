@@ -282,10 +282,9 @@ internal object SampleMessages {
             put("status", status)
             fields()
             put("createdAt", createdAt)
-            if (status != "in_progress") {
-                put("updatedAt", createdAt + TOOL_TIME)
-                put("settledAt", createdAt + TOOL_TIME)
-            }
+            val updated = if (status == "in_progress") createdAt else createdAt + TOOL_TIME
+            put("updatedAt", updated)
+            if (status != "in_progress") put("settledAt", updated)
         }
     }
 

@@ -179,7 +179,21 @@ internal class SampleCloud(
     ): JsonObject {
         val id = params.requiredString("chatId")
         val chat = chats.find { it.id == id }
-        val window = chat?.window(params, feed.epoch) ?: SampleWindow(emptyList(), params, feed.epoch)
+        val window =
+            chat?.window(params, feed.epoch, historyReplacement)
+                ?: SampleWindow(
+                    emptyList(),
+                    params,
+                    feed.epoch,
+                    history =
+                        if (historyReplacement) {
+                            buildJsonObject {
+                                put("revision", 0)
+                            }
+                        } else {
+                            null
+                        },
+                )
         return if (changes) window.changes(chat != null) else window.window()
     }
 
@@ -187,8 +201,9 @@ internal class SampleCloud(
     fun stream(
         chat: SampleChat,
         vararg messages: SampleMessage,
+        at: Instant = Instant.now(),
     ) {
-        chat.write(messages.asList(), Instant.now(), workspace(chat).feed.changed(chat, messages))
+        chat.write(messages.asList(), at, workspace(chat).feed.changed(chat, messages))
         if (!pacing.add(chat)) {
             pending += chat
             return
@@ -208,22 +223,34 @@ internal class SampleCloud(
         chat: SampleChat,
         replaced: Boolean = false,
     ) {
-        links(workspace(chat)).forEach { link ->
+        val workspace = workspace(chat)
+        val feed = workspace.feed
+        if (replaced) feed.chatSequence++
+        links(workspace).forEach { link ->
             link.tell("DB_CHANGED") {
                 putJsonArray("kinds") {
+                    if (replaced) add("chats")
                     add("messages")
                     if (replaced) add("conversationContext")
                 }
                 putJsonArray("chatIds") { add(chat.id) }
+                if (replaced) {
+                    putJsonArray("chats") { add(chat.workerChat("/home/user/${workspace.repository}")) }
+                    putJsonObject("chatFeed") {
+                        put("epoch", feed.epoch)
+                        put("sequence", feed.chatSequence)
+                    }
+                }
             }
         }
     }
 
+    var holdReplacement = false
+
     fun replaced(chat: SampleChat) {
         pending -= chat
-        chat.store(emptyList(), Instant.now())
         changed(chat, replaced = true)
-        announce(chat, "messages") { put("revision", chat.revision) }
+        if (!holdReplacement) say(chat, at = chat.updatedAt)
     }
 
     /** What the agent of [chat] does from now on. */
@@ -596,11 +623,29 @@ internal class SampleCloud(
         val chat = { chat(workspace, parameters.text("chatId")) }
         val result =
             when (val operation = request.body.text("op")) {
-                "chats.list" -> chats(workspace)
-                "messages.range" -> chat().range(number("fromIndex").int, number("toIndex").int)
-                "messages.since" -> chat().since(number("revision").long)
-                "messages.senders" -> senders(workspace, parameters.getValue("userMessageIds").jsonArray)
-                else -> unanswered("$request with $operation")
+                "chats.list" -> {
+                    chats(workspace)
+                }
+
+                "messages.range" -> {
+                    chat().range(number("fromIndex").int, number("toIndex").int)
+                }
+
+                "messages.since" -> {
+                    chat().since(number("revision").long)
+                }
+
+                "messages.senders" -> {
+                    senders(
+                        workspace.creatorId,
+                        chat(),
+                        parameters.getValue("userMessageIds").jsonArray,
+                    )
+                }
+
+                else -> {
+                    unanswered("$request with $operation")
+                }
             }
         return buildJsonObject {
             put("result", result)
@@ -611,14 +656,19 @@ internal class SampleCloud(
         }
     }
 
-    /** Whoever made the workspace also wrote in it. */
     private fun senders(
-        workspace: SampleWorkspace,
+        creator: String,
+        chat: SampleChat,
         ids: JsonArray,
     ): JsonObject =
         buildJsonObject {
             putJsonObject("senders") {
-                for (id in ids) putJsonObject(id.jsonPrimitive.content) { put("userId", workspace.creatorId) }
+                for (id in ids) {
+                    val message = id.jsonPrimitive.content
+                    putJsonObject(message) {
+                        put("userId", chat.senders[message] ?: creator)
+                    }
+                }
             }
         }
 
