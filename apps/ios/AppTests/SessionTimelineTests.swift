@@ -110,7 +110,7 @@ struct SessionTimelineTests {
     /// A screen of 800 points: 100 under Apple's bar, and the message field with what stands over it. `top`: how much of
     /// the chat is above the screen.
     private func end(_ top: CGFloat, content: CGFloat, field: CGFloat = 100) -> SessionTimelineEnd {
-        SessionTimelineEnd(seen: top + 700 - field, content: content, room: 700 - field)
+        SessionTimelineEnd(seen: top + 700 - field, content: content, room: 700 - field, below: field)
     }
 
     @Test func theEndIsOverTheMessageField() {
@@ -149,6 +149,31 @@ struct SessionTimelineTests {
             }
         }
         return said
+    }
+
+    /// A scroll that a layout asks for leads to the next layout. Without an end to that the app froze.
+    @MainActor @Test func aLayoutScrollsOnlyAFewTimesInOneMoment() async {
+        let limit = SessionScrollLimit()
+        var count = 0
+        for _ in 0..<1_000 where limit.allows() { count += 1 }
+        #expect(count == SessionScrollLimit.most)
+        // Its turn came before this one's, so a new moment begins.
+        await Task {}.value
+        let again = limit.allows()
+        #expect(again)
+    }
+
+    /// What iOS 26.5 reported, step by step, when the keyboard came and when a card came over it: first the room gets lower,
+    /// and a moment later the scroll view keeps more free under its end. The chat follows both times, or the end stays
+    /// behind the card.
+    @Test func theEndIsFollowedAsTheKeyboardAndACardReallyCome() {
+        func end(_ offset: CGFloat, content: CGFloat, room: CGFloat, below: CGFloat) -> SessionTimelineEnd {
+            SessionTimelineEnd(seen: offset + 120 + room, content: content, room: room, below: below)
+        }
+        #expect(walk([end(-120, content: 376.7, room: 606, below: 148), end(-120, content: 376.7, room: 284, below: 148),
+                      end(-120, content: 376.7, room: 284, below: 470), end(-27.3, content: 376.7, room: 284, below: 470)]) == "EFFE")
+        #expect(walk([end(442, content: 840, room: 278, below: 476), end(442, content: 840, room: 209, below: 476),
+                      end(442, content: 840, room: 209, below: 545), end(511, content: 840, room: 209, below: 545)]) == "EFFE")
     }
 
     @Test func onlyAChatLongerThanItsRoomSaysWhenItBegan() {

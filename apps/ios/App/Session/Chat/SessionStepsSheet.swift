@@ -55,6 +55,7 @@ private struct SessionStepsList: View {
     @State private var follows: Bool
     /// How much of the list shows at once.
     @State private var visible: CGFloat = 0
+    @State private var limit = SessionScrollLimit()
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     init(work: SessionWork, model: SessionModel, state: SessionStepsState) {
@@ -83,14 +84,14 @@ private struct SessionStepsList: View {
             .defaultScrollAnchor(.top, for: .alignment)
             .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { visible = $1 }
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { old, new in
-                guard new > old, old > 0, follows, work.isRunning, let newest = work.steps.last else { return }
+                guard new > old, old > 0, follows, work.isRunning, let newest = work.steps.last, limit.allows() else { return }
                 withAnimation(motion) { reader.scrollTo(newest.id, anchor: .bottom) }
             }
             // Only your own finger leaves the newest step, and comes back to it.
             .onScrollPhaseChange { old, phase, context in
                 if phase == .interacting { follows = false }
                 if phase == .idle, old == .interacting || old == .decelerating {
-                    follows = context.geometry.visibleRect.maxY >= context.geometry.contentSize.height - 24
+                    follows = context.geometry.seen >= context.geometry.contentSize.height - 24
                 }
             }
         }

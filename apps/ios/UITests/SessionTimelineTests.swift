@@ -297,6 +297,34 @@ final class SessionTimelineTests: SessionCase {
         }
     }
 
+    /// The rows of a long chat have only guessed heights when it opens. Going by them, the chat once looked for its place
+    /// without an end, and the app froze.
+    @MainActor func testALongChatOpensAgainWhereYouLeftIt() {
+        let app = launch("long-9")
+        wait(text(app, "Row 250 now"), "The chat didn’t open at its end")
+        for round in 1...6 {
+            app.swipeDown(velocity: round.isMultiple(of: 2) ? .fast : .slow)
+            let jump = app.buttons["jump-latest"]
+            wait(jump, "The chat didn’t leave its end")
+            // Long enough for a fast scroll to stop.
+            RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+            let read = app.staticTexts.allElementsBoundByIndex.first {
+                $0.label.count > 25 && $0.frame.minY > 250 && $0.isHittable
+            }
+            guard let read else { return XCTFail("No words are in sight") }
+            let words = String(read.label.prefix(25)), place = read.frame.minY
+            app.navigationBars.buttons.firstMatch.tap()
+            let start = Date()
+            openFromHome(app)
+            let again = text(app, words)
+            XCTAssertTrue(again.waitForExistence(timeout: 5), "Round \(round): \(words) isn’t there")
+            XCTAssertLessThan(Date().timeIntervalSince(start), 15, "Round \(round): opening it took too long")
+            let deadline = Date().addingTimeInterval(3)
+            while Date() < deadline, abs(again.frame.minY - place) > 2 { RunLoop.current.run(until: Date().addingTimeInterval(0.2)) }
+            XCTAssertEqual(again.frame.minY, place, accuracy: 2, "Round \(round), \(words): it stands somewhere else than you left it")
+        }
+    }
+
     @MainActor func testTheLargestText() {
         let app = launch("large-14", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
         wait(element(app, "message"), "The chat didn’t show")
