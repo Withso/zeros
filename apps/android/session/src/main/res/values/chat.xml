@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- A message of a person. -->
+    <string name="chat_size_bytes">%1$d B</string>
+    <string name="chat_size_kilobytes">%1$d KB</string>
+    <string name="chat_size_megabytes">%1$.1f MB</string>
+
+    <!-- What a person can do with a message. -->
+    <string name="chat_copied">Copied</string>
+    <string name="chat_share">Share</string>
+</resources>

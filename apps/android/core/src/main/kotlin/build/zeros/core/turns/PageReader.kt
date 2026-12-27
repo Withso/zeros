@@ -45,7 +45,8 @@ internal class PageReader {
     ): List<ChatItem> {
         val hasChanges = isOver && turn.hasChanges
         if (answer.isEmpty() && !hasChanges) return items
-        val place = items.indexOfLast { it !is Turning } + 1
+        // This one began the turn.
+        val place = items.indexOfLast { it !is Turning || it.what == Turning.Change.ChatFinished } + 1
         val last = items.lastOrNull { it is Said && it.isAnswer }?.id ?: turn.id
         val end = TurnEnd("end-$last", answer, turn.details, turn.id, hasChanges)
         return items.take(place) + end + items.drop(place)

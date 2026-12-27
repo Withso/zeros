@@ -69,9 +69,21 @@ internal class FeedReader(
                         grow { Run.Steps() }.steps += row.noteStep(entry)
                     }
 
+                    entry.isChatFinished -> {
+                        addTurning(row.id, Change.ChatFinished)
+                    }
+
                     entry.isReadable -> {
+                        val author = entry.from?.ifBlank { null }?.let { Author(it) } ?: page.state.authors[row.id]
                         put(
-                            Asked(row.id, entry.text, entry.at, entry.attachments, page.state.authors[row.id]),
+                            Asked(
+                                id = row.id,
+                                text = entry.text,
+                                at = entry.at,
+                                attachments = entry.attachments,
+                                author = author,
+                                canChange = entry.canChange,
+                            ),
                         )
                     }
 
@@ -128,6 +140,7 @@ internal class FeedReader(
         entry: Entry.Call,
     ) {
         val change = entry.change()
+        val presented = row.presented
         when {
             entry.isQuiet || entry.kind == BACKGROUND_TASK -> {}
 
@@ -136,6 +149,10 @@ internal class FeedReader(
             }
 
             entry.kind == HARNESS_SWITCH -> {}
+
+            presented != null -> {
+                put(presented)
+            }
 
             entry.isHelper -> {
                 addHelper(row, entry)
