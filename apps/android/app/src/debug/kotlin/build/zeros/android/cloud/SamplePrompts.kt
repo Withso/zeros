@@ -37,6 +37,7 @@ internal class SamplePrompts(
         var hasNotStarted = false
 
         val id: String = checkNotNull(body.text("userMessageId"))
+        val acceptedAt: String = Instant.now().toString()
         val text: String
             get() =
                 body
@@ -70,7 +71,10 @@ internal class SamplePrompts(
         // The first message begins its session.
         val chat =
             workspace.chats.find { it.id == chatId }
-                ?: SampleChat(chatId, NEW, Instant.now(), emptyList()).also { workspace.chats += it }
+                ?: SampleChat(chatId, NEW, Instant.now(), emptyList(), checkNotNull(body.text("agentId"))).also {
+                    workspace.chats +=
+                        it
+                }
         val id = body.text("userMessageId")
         val prompt =
             sent.find { it.id == id }?.also { if (it.body != body) throw SampleRefusal(CONFLICT, "prompt_conflict") }
@@ -182,13 +186,28 @@ internal class SamplePrompts(
         } else {
             cloud.say(
                 chat,
-                SampleMessages.person(next.shown, next.id, joins = turn?.id ?: "turn", attachments = next.attachments),
+                next.message(joins = turn?.id ?: "turn"),
             )
         }
         cloud.onTurn(chat)
     }
 
-    private fun Prompt.message(turn: String) = SampleMessages.person(shown, id, turn = turn, attachments = attachments)
+    private fun Prompt.message(
+        turn: String? = null,
+        joins: String? = null,
+    ): SampleMessage {
+        val bubble = body["bubble"] as? JsonObject
+        return SampleMessages.person(
+            shown,
+            id,
+            turn,
+            joins,
+            attachments,
+            retryText = bubble?.text("retryText"),
+            segments = bubble?.get("segments"),
+            autoAction = bubble?.text("autoAction"),
+        )
+    }
 
     private fun SampleWorkspace.chat(id: String?) =
         chats.find { it.id == id } ?: throw SampleRefusal(NOT_FOUND, "chat_not_found")
@@ -202,6 +221,7 @@ internal class SamplePrompts(
         put("userMessageId", prompt.id)
         put("sequence", "${prompt.sequence}")
         put("epoch", "${prompt.epoch}")
+        put("acceptedAt", prompt.acceptedAt)
         put("workspaceState", prompt.workspaceState.name.lowercase())
     }
 

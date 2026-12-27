@@ -17,12 +17,12 @@ import build.zeros.core.chat.ChatAddress
 import build.zeros.core.composer.AgentChoice
 import build.zeros.core.composer.Draft
 import build.zeros.core.composer.DraftMove
+import build.zeros.core.composer.DraftRevision
 import build.zeros.core.composer.Pill
 import build.zeros.core.composer.SlashCommand
 import build.zeros.core.composer.TileContent
 import build.zeros.core.composer.Words
 import build.zeros.core.composer.commands
-import build.zeros.core.composer.fromChat
 import build.zeros.core.home.OrganizationHome
 import build.zeros.core.known
 import build.zeros.core.link.compact
@@ -39,10 +39,12 @@ import build.zeros.core.send.StopState
 import build.zeros.core.send.SubmittedDraft
 import build.zeros.core.send.WaitReason
 import build.zeros.core.send.answer
+import build.zeros.core.send.choice
 import build.zeros.core.send.followedBy
 import build.zeros.core.send.message
 import build.zeros.core.send.options
 import build.zeros.core.sharedCheckoutPath
+import build.zeros.core.transcripts.Handoff
 import build.zeros.session.above.AboveNotice
 import build.zeros.session.above.AboveState
 import kotlinx.coroutines.CancellationException
@@ -114,7 +116,11 @@ internal class OpenSession(
         scope.launch {
             desk.events.collect {
                 // Words come back also when nobody looks.
-                if (it is DeskEvent.Returned) giveBack(Draft(Words(it.text))) else asking.send(it)
+                if (it is DeskEvent.Returned) {
+                    giveBack(Draft(Words(it.text), handoff = it.handoff))
+                } else {
+                    asking.send(it)
+                }
             }
         }
     }
@@ -171,7 +177,7 @@ internal class OpenSession(
             },
         stop = stop,
         agent = room?.agentId,
-        last = room?.last,
+        last = room?.last ?: desk.sender.state.value.pendingChoice,
         commands = commands,
         compact = compact.takeIf { room?.agentId != null && !room.isNew },
         // An answer doesn't wait with the messages.
@@ -208,8 +214,9 @@ internal class OpenSession(
     override fun delivery(
         choice: AgentChoice?,
         asked: String?,
+        unavailable: Boolean,
     ): suspend (Draft, String?) -> Boolean {
-        val target = options(choice)
+        val target = if (unavailable) choice?.options else options(choice)
         return { message, rest ->
             var answered = false
             val accepted =
@@ -227,7 +234,7 @@ internal class OpenSession(
                         composers.letGo(message)
                         return@unlessLeft true
                     }
-                    isSent(content, target, submitted = SubmittedDraft(rest))
+                    isSent(content, target, unavailable = unavailable, submitted = SubmittedDraft(rest))
                 }
             if (!accepted) giveBack(message)
             // Answers bypass the send queue, so the normal draft writer still has to clear them.
@@ -235,18 +242,35 @@ internal class OpenSession(
         }
     }
 
+    val revision: Long get() =
+        home.chats
+            .open(workspaceId, chat.chatId)
+            .state.value.transcript
+            ?.revision ?: -1
+
     /** Says the message [id] of the session in other words. The session goes on from there. */
-    fun sayAgain(
+    suspend fun sayAgain(
         id: String,
         message: Draft,
         choice: AgentChoice?,
+        rest: String?,
         onRefused: (Draft) -> Boolean,
-    ): Unit =
-        options(choice).let { target ->
-            deliver(message, onRefused) {
-                isSent(message.message(checkoutPath()), target, replaces = id)
+    ): Boolean {
+        val target = options(choice)
+        val accepted =
+            unlessLeft(false) {
+                isSent(
+                    message.message(checkoutPath()),
+                    target,
+                    replaces = id,
+                    submitted = SubmittedDraft(rest),
+                )
             }
+        if (!accepted && !onRefused(message)) {
+            composers.drafts.change(chat) { it.copy(revision = DraftRevision(id, true, message, choice)) }
         }
+        return accepted
+    }
 
     /**
      * What a button of the workspace asks the agent to do. Its words aren't the person's, so they never come into the
@@ -255,18 +279,6 @@ internal class OpenSession(
     suspend fun give(job: AgentJob): Boolean {
         val options = options() ?: return false
         return hand(job.message, options) is SendResult.Saved
-    }
-
-    /** Puts [message] back into the field unless [work] says that it is in good hands. */
-    private fun deliver(
-        message: Draft,
-        /** What couldn't be sent is changed further. False when nobody can, because the screen was left. */
-        onRefused: (Draft) -> Boolean = { false },
-        work: suspend () -> Boolean,
-    ) {
-        lasting.launch {
-            if (!unlessLeft(false, work) && !onRefused(message)) giveBack(message)
-        }
     }
 
     /** [otherwise] when the person went to another organization before there was an answer. */
@@ -286,10 +298,11 @@ internal class OpenSession(
         content: MessageContent,
         options: SendOptions?,
         replaces: String? = null,
+        unavailable: Boolean = false,
         submitted: SubmittedDraft? = null,
     ): Boolean {
         if (options == null) return false
-        val result = hand(content, options, replaces, submitted)
+        val result = hand(content, options, replaces, unavailable, submitted)
         if (result is SendResult.Saved || result == SendResult.Empty) {
             above.isNotSaved = false
             return true
@@ -308,38 +321,38 @@ internal class OpenSession(
         content: MessageContent,
         options: SendOptions,
         replaces: String? = null,
+        unavailable: Boolean = false,
         submitted: SubmittedDraft? = null,
     ): SendResult {
         if (home.sends) scope.launch { rooms.reopen(chat.chatId) }
-        return desk.sender.send(content, options, replaces = replaces, submitted = submitted)
+        return desk.sender.send(content, options, replaces = replaces, unavailable = unavailable, submitted = submitted)
     }
 
     /** The words of a message that waits, changed in the field. */
-    fun save(
+    suspend fun save(
         id: String,
         message: Draft,
         options: SendOptions,
-        /** What couldn't be saved is changed further. False when nobody can, because the screen was left. */
+        rest: String?,
         onRefused: (Draft) -> Boolean,
-    ) {
-        lasting.launch {
-            val result =
-                unlessLeft(SendResult.NotSaved) {
-                    desk.sender.saveEdit(message.message(checkoutPath()), options, id)
-                }
-            if (result is SendResult.Saved) return@launch
-            // Meanwhile the message can have gone, or the person changes another one.
-            val isOpen = with(desk.sender.state.value) { editing == id && rows.any { it.message.id == id } }
-            if (!isOpen || !onRefused(message)) {
-                giveBack(message)
-                unlessLeft(Unit) { desk.sender.leaveEdit(id) }
+    ): Boolean {
+        val result =
+            unlessLeft(SendResult.NotSaved) {
+                desk.sender.saveEdit(message.message(checkoutPath()), options, id, SubmittedDraft(rest))
             }
-            when (result) {
-                SendResult.TooLarge -> above.say(AboveNotice.TooLarge)
-                SendResult.NotSaved -> above.isNotSaved = desk.state.value.send.isPhoneFull
-                else -> Unit
-            }
+        if (result is SendResult.Saved) return true
+        val isOpen = with(desk.sender.state.value) { editing == id && rows.any { it.message.id == id } }
+        if (!isOpen) {
+            giveBack(message)
+        } else if (!onRefused(message)) {
+            composers.drafts.change(chat) { it.copy(revision = DraftRevision(id, false, message, options.choice)) }
         }
+        when (result) {
+            SendResult.TooLarge -> above.say(AboveNotice.TooLarge)
+            SendResult.NotSaved -> above.isNotSaved = desk.state.value.send.isPhoneFull
+            else -> Unit
+        }
+        return false
     }
 
     /** The message [id] as it waits, to be changed. Null if it can't be any more. */
@@ -412,22 +425,12 @@ internal class OpenSession(
         }
     }
 
-    override fun startChat(choice: AgentChoice?) = startChat(choice, Draft())
+    override fun startChat(choice: AgentChoice?) = start(newChat(), choice)
 
-    fun startChat(
-        choice: AgentChoice?,
-        message: Draft,
-    ) {
+    fun startSideChat(handoff: Handoff) {
         val next = newChat()
-        if (!message.isEmpty) {
-            composers.drafts.change(next) {
-                message.fromChat(chat.chatId).copy(
-                    choice =
-                        choice ?: message.choice,
-                )
-            }
-        }
-        start(next, choice)
+        composers.drafts.change(next) { it.copy(handoff = handoff) }
+        start(next, null)
     }
 
     override fun switchAgent(

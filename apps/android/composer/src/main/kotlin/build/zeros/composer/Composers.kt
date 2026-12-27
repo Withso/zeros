@@ -274,7 +274,18 @@ internal val MessageRules = IntakeRules(AttachmentPolicy.MAX_BYTES, AttachmentPo
 
 /** Of all their tiles. */
 private val Collection<Draft>.ids: Set<String>
-    get() = flatMapTo(mutableSetOf()) { draft -> draft.tiles.map { it.id } }
+    get() =
+        flatMapTo(
+            mutableSetOf(),
+        ) { draft ->
+            (
+                draft.tiles +
+                    draft.revision
+                        ?.message
+                        ?.tiles
+                        .orEmpty()
+            ).map { it.id }
+        }
 
 private fun ChatAddress.lowercase() =
     copy(

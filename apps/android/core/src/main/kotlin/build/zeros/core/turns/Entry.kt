@@ -1,5 +1,6 @@
 package build.zeros.core.turns
 
+import build.zeros.core.transcripts.Handoff
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
@@ -27,6 +28,7 @@ internal sealed interface Entry {
         val action: String? = null,
         /** The title of the chat whose agent wrote it, which may be blank. Null if no agent did. */
         val from: String? = null,
+        val handoff: Handoff? = null,
     ) : Entry {
         override val parent: String? get() = null
 

@@ -437,7 +437,7 @@ public class ChatDesk internal constructor(
             }
 
             text != null -> {
-                mutableEvents.send(DeskEvent.Returned(text, hadFiles = true))
+                mutableEvents.send(DeskEvent.Returned(text, hadFiles = true, handoff = message.handoff))
                 true
             }
 

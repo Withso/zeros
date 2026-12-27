@@ -8,6 +8,7 @@ import build.zeros.core.composer.AgentChoices
 import build.zeros.core.composer.ChatContext
 import build.zeros.core.composer.ChatTools
 import build.zeros.core.composer.ComposerLink
+import build.zeros.core.composer.Draft
 import build.zeros.core.composer.Drafts
 import build.zeros.core.composer.OfferedAgents
 import build.zeros.core.composer.SendState
@@ -87,9 +88,10 @@ internal class Desk(
     fun waitFor(
         message: WaitingMessage,
         draft: OpenDraft,
+        tapped: Draft,
         /** The files need the workspace to run. */
         startWorkspace: () -> Unit,
-        onReady: () -> Unit,
+        onReady: (Draft) -> Unit,
     ) {
         stopWaiting(message)
         mutableWaiting.update { it + message }
@@ -99,9 +101,16 @@ internal class Desk(
                     untilItStops(startWorkspace)
                     stopWaiting(message)
                 }
-                draft.all(message.changed).first { it?.sendState != SendState.Waiting }
+                // Only the copies and uploads of the tiles present at Send may join the submission.
+                val ready =
+                    draft
+                        .all(message.changed)
+                        .map snapshot@{ current ->
+                            val tiles = current?.tiles?.associateBy { it.id } ?: return@snapshot null
+                            tapped.copy(tiles = tapped.tiles.map { tiles[it.id] ?: return@snapshot null })
+                        }.first { it?.sendState != SendState.Waiting }
                 stopWaiting(message)
-                onReady()
+                if (ready != null) onReady(ready)
             }
     }
 

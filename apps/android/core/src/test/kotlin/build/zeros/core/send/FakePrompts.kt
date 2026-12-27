@@ -192,11 +192,32 @@ internal class FakePrompts(
         val uri = URI(request.url)
         val body = request.body?.decodeToString().orEmpty()
         return when {
-            request.method == "GET" && uri.path.endsWith("/prompts") -> list(uri, request)
-            request.method == "GET" -> about()
-            uri.path.endsWith("/prompts/stop") -> stop(WireJson.parseToJsonElement(body).jsonObject)
-            uri.path.endsWith("/prompts") -> take(body)
-            else -> start(uri.path.substringAfterLast('/'))
+            request.method == "GET" && uri.path.endsWith("/prompts") -> {
+                list(uri, request)
+            }
+
+            request.method == "GET" -> {
+                about()
+            }
+
+            uri.path.endsWith("/history") -> {
+                WireJson
+                    .parseToJsonElement(
+                        """{"result":{"revision":1,"messageCount":0,"fromIndex":0,"toIndex":0,"rows":[]}}""",
+                    ).jsonObject
+            }
+
+            uri.path.endsWith("/prompts/stop") -> {
+                stop(WireJson.parseToJsonElement(body).jsonObject)
+            }
+
+            uri.path.endsWith("/prompts") -> {
+                take(body)
+            }
+
+            else -> {
+                start(uri.path.substringAfterLast('/'))
+            }
         }
     }
 

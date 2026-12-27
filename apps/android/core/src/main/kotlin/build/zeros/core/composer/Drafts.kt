@@ -49,17 +49,31 @@ public interface SavedDrafts {
 
 /** Both Room transactions take one immutable revision when the write actually starts. */
 public class DraftMove internal constructor(
-    private val source: ChatAddress?,
+    private val source: ChatAddress,
     public val destination: ChatAddress,
-    read: () -> Draft,
+    private val read: () -> Draft,
+    internal val remaining: Draft?,
     public val onStored: (DraftMove) -> Unit,
 ) {
-    internal val recorded: Draft? by lazy { read().lasting }
+    internal var keepHistoryOnSource = false
+    internal val restText: String? by lazy { remaining?.encoded() }
+
+    internal fun latest(): Draft {
+        val draft = read().fromChat(source.chatId)
+        val history = draft.handoff?.takeUnless { keepHistoryOnSource }
+        return draft.copy(
+            revision = null,
+            expectedRevision = null,
+            handoff = history?.copy(choice = draft.choice ?: history.choice),
+        )
+    }
+
+    internal val recorded: Draft? by lazy { latest().lasting }
     public val text: String? by lazy { recorded?.encoded() }
 
     public fun changes(): Map<ChatAddress, String?> =
         buildMap {
-            if (source != null) put(source, null)
+            put(source, restText)
             text?.let { put(destination, it) }
         }
 }
@@ -97,6 +111,7 @@ public class Drafts(
     private var written = emptyMap<ChatAddress, Draft>()
     private val ended = mutableListOf<Pair<Placement, String>>()
     private var saving: Job? = null
+    private val transfers = mutableMapOf<ChatAddress, Job>()
 
     // Between the SQLite commit and the queue reply the visible editor already belongs to its destination.
     private val committedEditors = mutableMapOf<ChatAddress, () -> Draft>()
@@ -105,7 +120,6 @@ public class Drafts(
         if (committedEditors.isNotEmpty()) save()
     }
 
-    private val transfers = mutableMapOf<ChatAddress, Job>()
     private var restoredTiles = emptySet<String>()
 
     /** Made before the saved ones were read, to be made on them again. Null from then on. */
@@ -179,11 +193,11 @@ public class Drafts(
         val next = to.lowercase()
         require(old.workspace == next.workspace && old != next)
         return transfer(old) {
-            fun latest() = read().fromChat(old.chatId)
+            val remaining = if (isEdit) get(old).copy(revision = null).lasting else null
             val move =
-                DraftMove(old.takeUnless { isEdit }, next, ::latest) { stored ->
+                DraftMove(old, next, read, remaining) { stored ->
                     stored.recorded?.let { written = written + (next to it) }
-                    committedEditors[next] = ::latest
+                    committedEditors[next] = stored::latest
                     save()
                 }
             try {
@@ -193,8 +207,9 @@ public class Drafts(
             } finally {
                 committedEditors.remove(next)
             }
-            if (!isEdit) written = written - old
-            show((if (isEdit) all.value else all.value - old) + (next to latest()))
+            written = if (remaining == null) written - old else written + (old to remaining)
+            val original = if (isEdit) all.value + (old to get(old).copy(revision = null)) else all.value - old
+            show(original + (next to move.latest()))
             true
         }
     }
@@ -275,8 +290,12 @@ public class Drafts(
     }
 
     private fun show(drafts: Map<ChatAddress, Draft>) {
-        mutableAll.value = drafts.filterValues { it.words != Words() || it.tiles.isNotEmpty() }
-        mutableUnsent.value = drafts.filterValues { !it.isEmpty }.mapValues { it.value.unsent }
+        mutableAll.value = drafts.filterValues { it != Draft(choice = it.choice) }
+        mutableUnsent.value =
+            drafts
+                .filterValues {
+                    !it.isEmpty || it.handoff != null || it.revision != null
+                }.mapValues { it.value.unsent }
     }
 
     private fun save() {
@@ -320,7 +339,7 @@ public class Drafts(
 /** What a later launch can go on with, or null. */
 internal val Draft.lasting: Draft?
     get() {
-        if (isEmpty) return null
+        if (isEmpty && handoff == null && revision == null) return null
         return copy(
             tiles = tiles.map { if (it.state is TileState.Uploading) it.copy(state = TileState.Waiting) else it },
         )

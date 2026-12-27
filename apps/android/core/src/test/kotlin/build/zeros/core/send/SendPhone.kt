@@ -157,7 +157,7 @@ internal class SendPhone(
         to: String,
     ): String {
         val replaced = server[text].id
-        val result = tap { send(MessageContent(to), OPTIONS, replaces = replaced) }
+        val result = tap { send(MessageContent(to, expectedRevision = 1), OPTIONS, replaces = replaced) }
         return assertIs<SendResult.Saved>(result, "$to can't be sent").id
     }
 

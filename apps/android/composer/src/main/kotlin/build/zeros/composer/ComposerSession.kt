@@ -20,6 +20,7 @@ public interface ComposerSession {
     public fun delivery(
         choice: AgentChoice?,
         asked: String?,
+        unavailable: Boolean,
     ): suspend (Draft, String?) -> Boolean
 
     public fun stopAgent()
@@ -71,6 +72,8 @@ public class MessageToChange(
     public val message: Draft,
     /** The session has it, so the new words are sent, and nothing is only saved. */
     internal val isInSession: Boolean = false,
-    internal val onSave: (Draft, AgentChoice?) -> Unit,
+    internal val restorable: Boolean = false,
+    internal val choice: AgentChoice? = null,
+    internal val onSave: suspend (Draft, AgentChoice?, String?) -> Boolean,
     internal val onStop: () -> Unit = {},
 )

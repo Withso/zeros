@@ -1,5 +1,6 @@
 import { expect } from "@playwright/test";
 import { runDesignSourceSurfacesSmoke, runDesignVectorSurfacesSmoke } from "./ui-smoke-design-source-surfaces.mjs";
+import { runDesignUnderPointerSmoke } from "./ui-smoke-design-under-pointer.mjs";
 import { runDesignWarmPreviewRefinementSmoke } from "./ui-smoke-design-preview-continuity.mjs";
 
 async function openZoomedOut(page) {
@@ -43,6 +44,7 @@ const previewRequests = (page, frame) =>
  * without asking the capture host. */
 export async function runDesignPicturesSmoke({ page, check }) {
   await runDesignSourceSurfacesSmoke({ page, check });
+  await runDesignUnderPointerSmoke({ page, check });
   await runDesignVectorSurfacesSmoke({ page, check });
   await runDesignPictureDecodeHandoff({ page, check });
   await runDesignTextPicturesSmoke({ page, check });

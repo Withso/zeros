@@ -1,5 +1,6 @@
 package build.zeros.core.composer
 
+import build.zeros.core.transcripts.Handoff
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -8,13 +9,25 @@ import kotlinx.serialization.Serializable
 public data class Draft(
     val words: Words = Words(),
     val tiles: List<Tile> = emptyList(),
+    val handoff: Handoff? = null,
     /** A saved message never borrows another chat's newer default. */
     val choice: AgentChoice? = null,
+    val revision: DraftRevision? = null,
+    val expectedRevision: Long? = null,
 ) {
     /** Spaces and empty lines alone are no message, as on the Mac. */
     public val isEmpty: Boolean
         get() = words.isBlank && tiles.isEmpty()
 }
+
+/** The edit and the ordinary draft coexist until Save or Cancel. */
+@Serializable
+public data class DraftRevision(
+    val id: String,
+    val isInSession: Boolean,
+    val message: Draft,
+    val choice: AgentChoice? = null,
+)
 
 /**
  * Words as they stand in the field. A pill is one character of [text], so it can only be chosen, copied and deleted as a

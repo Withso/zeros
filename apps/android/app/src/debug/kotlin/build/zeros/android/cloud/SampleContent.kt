@@ -76,7 +76,7 @@ internal class SampleContent(
     ) = SampleChat("55555555-5555-4555-8555-55555555550$number", title, startedAt, messages)
 
     /** Questions, two groups of tools and answers. */
-    private fun redesign() =
+    fun redesign() =
         listOf(
             person("how does the run stream loader work on iOS?"),
             reading(GLYPH),

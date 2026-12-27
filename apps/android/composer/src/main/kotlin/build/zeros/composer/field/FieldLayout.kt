@@ -137,14 +137,21 @@ internal fun FieldLayout(
         val rowRoom = width - Buttons.PLUS_OPEN.roundToPx() - Buttons(this, 1f, hasStop, isSendAtRest).end
         val modeWidth = modePart.maxIntrinsicWidth(Constraints.Infinity)
         val isNarrow = agentPart.maxIntrinsicWidth(Constraints.Infinity) + modeWidth > rowRoom
-        onNarrow(isNarrow && modeWidth > 0)
-        val modePlace = if (isNarrow) null else modePart.measure(free)
-        val agentPlace = agentPart.measure(Constraints(maxWidth = maxOf(rowRoom - (modePlace?.width ?: 0), 0)))
+        val stack = isNarrow && modeWidth > 0 && fontScale > 1f
+        onNarrow(isNarrow && modeWidth > 0 && !stack)
+        val modePlace =
+            when {
+                stack -> modePart.measure(Constraints(maxWidth = rowRoom.coerceAtLeast(0)))
+                isNarrow -> null
+                else -> modePart.measure(free)
+            }
+        val beside = if (stack) 0 else modePlace?.width ?: 0
+        val agentPlace = agentPart.measure(Constraints(maxWidth = maxOf(rowRoom - beside, 0)))
         // Larger words keep the room above and below them, and the buttons keep their size.
         val rowHeight =
             maxOf(
                 48.dp.roundToPx(),
-                agentPlace.height,
+                agentPlace.height + if (stack) checkNotNull(modePlace).height else 0,
                 ZerosType.small.lineHeight.roundToPx() + 2 * PADDING.roundToPx(),
             )
 
@@ -196,9 +203,11 @@ internal fun FieldLayout(
 
             plusPlace.placeRelative(edge, middle - plusPlace.height / 2)
             var x = edge + Buttons.PLUS_OPEN.roundToPx()
+            var topOfButton = middle - rowHeight / 2
             for (part in listOfNotNull(agentPlace, modePlace)) {
-                part.placeRelativeWithLayer(x, middle - part.height / 2) { alpha = late }
-                x += part.width
+                val buttonY = if (stack) topOfButton else middle - part.height / 2
+                part.placeRelativeWithLayer(x, buttonY) { alpha = late }
+                if (stack) topOfButton += part.height else x += part.width
             }
             placeEnd(middle, if (isSendAtRest) 1f else late)
         }

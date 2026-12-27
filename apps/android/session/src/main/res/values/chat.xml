@@ -40,6 +40,7 @@
     <string name="chat_menu_of_asked">Menu of the message</string>
     <string name="chat_copied">Copied</string>
     <string name="chat_select_text">Select text</string>
+    <string name="chat_add_to_chat">Add to chat</string>
     <string name="chat_share">Share</string>
     <string name="chat_side_chat">Side chat from here</string>
     <string name="chat_details">Details</string>

@@ -39,11 +39,19 @@ public class AgentChoices(
         }
     }
 
-    public fun choose(
+    /** An inherited mode stays in its own chat even while its first turn waits offline. */
+    public fun keep(
         chat: ChatAddress,
         choice: AgentChoice,
     ) {
         mutableChats.update { it + (chat to choice) }
+    }
+
+    public fun choose(
+        chat: ChatAddress,
+        choice: AgentChoice,
+    ) {
+        keep(chat, choice)
         // Plan belongs to its chat alone.
         val lasting = if (choice.isPlan) choice.copy(permissionMode = AgentChoice.FULL) else choice
         if (lasting == mutableLast.value) return

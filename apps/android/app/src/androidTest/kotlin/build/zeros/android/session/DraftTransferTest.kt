@@ -26,6 +26,7 @@ import build.zeros.core.MeResponse
 import build.zeros.core.WireJson
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.chat.ChatAddress
+import build.zeros.core.composer.Draft
 import build.zeros.core.send.SavedSends
 import build.zeros.core.send.SendQueueChange
 import kotlinx.coroutines.CompletableDeferred
@@ -138,7 +139,7 @@ class DraftTransferTest {
     }
 
     private fun restore() {
-        app.restart()
+        app.resetPhone()
         enter()
         if (!compose.onNodeWithText("zeros · New chat").isDisplayed()) {
             tap(workspace.name)
@@ -184,8 +185,10 @@ class DraftTransferTest {
         allow.complete(Unit)
         publish.complete(Unit)
         app.waitUntil {
-            app.drafts.all.value
-                .isNotEmpty()
+            app.drafts.all.value.keys
+                .singleOrNull()
+                ?.chatId
+                ?.let { it != old.id } == true
         }
         assertEquals(
             "Keep the revision",
@@ -303,14 +306,34 @@ class DraftTransferTest {
         compose.waitForIdle()
         enter()
         field.assertTextContains("Leaving the editor")
-        assertTrue(stored.isEmpty())
+        assertOnlySourceRevision("Continue here")
+        assertEquals(1, runBlocking { disk.messages(account) }.size)
         assertEquals(1, prompts.size)
         writable()
         compose.mainClock.advanceTimeBy(600)
         compose.onNodeWithText("Try again").performClick()
-        app.waitUntil { stored.isNotEmpty() }
+        app.waitUntil {
+            stored.keys
+                .singleOrNull()
+                ?.chatId
+                ?.let { it != old.id } == true
+        }
         restore()
         sendToCursor("Leaving the editor")
+    }
+
+    private fun assertOnlySourceRevision(words: String) {
+        val (address, text) = stored.entries.single()
+        assertEquals(old.id, address.chatId)
+        val draft = WireJson.decodeFromString<Draft>(text)
+        assertTrue(draft.isEmpty)
+        assertEquals(
+            words,
+            draft.revision
+                ?.message
+                ?.words
+                ?.text,
+        )
     }
 
     private fun writable() {
@@ -324,8 +347,9 @@ class DraftTransferTest {
     fun leavingRetriesAnEditWhenSpaceIsAvailableAgain() {
         compose.onNodeWithText("how does the run stream loader work on iOS?").performTouchInput { longClick() }
         tap("Edit and send again")
-        field.performTextReplacement("Save when leaving")
+        app.waitUntil { stored.isNotEmpty() }
         full()
+        field.performTextReplacement("Save when leaving")
         switch()
         app.waitUntil { compose.onNodeWithText("Phone is full, not saved").isDisplayed() }
         writable()
@@ -352,19 +376,21 @@ class DraftTransferTest {
         compose.onNodeWithText(original).performTouchInput { longClick() }
         tap("Edit and send again")
         app.waitUntil { field.isDisplayed() }
-        field.performTextReplacement("Unsaved revision")
+        app.waitUntil { stored.values.singleOrNull()?.contains(original) == true }
         full()
+        field.performTextReplacement("Unsaved revision")
         switch()
         compose.waitForIdle()
         assertTrue(compose.onNodeWithText("zeros · ${old.title}").isDisplayed())
         app.waitUntil { compose.onNodeWithText("Phone is full, not saved").isDisplayed() }
         field.assertTextContains("Unsaved revision")
-        assertTrue(stored.isEmpty())
+        assertOnlySourceRevision(original)
         assertTrue(prompts.isEmpty())
         compose.mainClock.advanceTimeBy(600)
         compose.onNodeWithText("Try again").performClick()
         compose.waitForIdle()
         field.assertTextContains("Unsaved revision")
+        assertOnlySourceRevision(original)
         assertTrue(prompts.isEmpty())
     }
 
@@ -388,7 +414,7 @@ class DraftTransferTest {
                 .isNotEmpty() || prompts.isNotEmpty()
         }
         assertTrue(prompts.isEmpty())
-        app.restart()
+        app.resetPhone()
         enter()
         field.assertTextContains("Still mine")
         assertEquals(old.id, stored.keys.single().chatId)

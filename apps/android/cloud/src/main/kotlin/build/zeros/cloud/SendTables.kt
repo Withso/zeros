@@ -92,6 +92,16 @@ internal interface SendDao {
     @Insert
     suspend fun addDraft(rows: List<DraftRow>)
 
+    @Query(
+        "SELECT text FROM draft WHERE organization = :org AND placement = :place AND workspace = :workspace AND chat = :chat ORDER BY part",
+    )
+    suspend fun draft(
+        org: String,
+        place: String,
+        workspace: String,
+        chat: String,
+    ): List<String>
+
     @Update
     suspend fun update(queue: SendQueueRow)
 
@@ -123,7 +133,26 @@ internal interface SendDao {
         val messages = messages(queue.id).groupBy { it.message }
         val isWhole = messages.size == queue.messageCount && messages.values.all { it.size == it.first().partCount }
         if (!isWhole) throw IOException("A message is not whole")
-        return SavedSendQueue(queue.head, messages.mapValues { (_, parts) -> parts.joinToString("") { it.text } })
+        val field =
+            if (messages.isEmpty()) {
+                null
+            } else {
+                draft(
+                    name.organization,
+                    name.placement,
+                    name.workspace,
+                    name.chat,
+                ).joinToString("").ifEmpty {
+                    null
+                }
+            }
+        return SavedSendQueue(
+            queue.head,
+            messages.mapValues { (_, parts) ->
+                parts.joinToString("") { it.text }
+            },
+            field,
+        )
     }
 
     /** Every message of every session. Throws [IOException] if one isn't whole. */

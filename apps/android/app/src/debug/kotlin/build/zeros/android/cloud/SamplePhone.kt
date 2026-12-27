@@ -38,13 +38,14 @@ internal class SamplePhone(
     context: Context,
     /** Without it, the app is as it will be until messages may leave the phone. */
     canSend: Boolean = true,
+    private val store: SampleStore = SampleStore(),
+    val sends: SampleSends = SampleSends(store),
+    clearFiles: Boolean = true,
     disk: AccountStore? = null,
     savedQueue: SavedSends? = disk,
     resolver: android.content.ContentResolver = context.contentResolver,
 ) {
     private val config = AuthConfig(Channel.Alpha, version = "0.0.0", clientId = "client_sample")
-    private val store = SampleStore()
-    val sends = SampleSends(store)
     private val account = AccountKey(config.environment, SampleAccount.ID)
     private val session = AuthSession(config, cloud, store, store, scope, io)
 
@@ -72,9 +73,7 @@ internal class SamplePhone(
             account = account,
             folder =
                 context.noBackupFilesDir.resolve("accounts/sample").apply {
-                    if (disk ==
-                        null
-                    ) {
+                    if (disk == null && clearFiles) {
                         deleteRecursively()
                     }
                 },

@@ -23,6 +23,8 @@ import build.zeros.core.live.LiveState
 import build.zeros.core.send.Cleared
 import build.zeros.core.send.PermissionMode
 import build.zeros.core.send.SendOptions
+import build.zeros.core.transcripts.isHandoffPreview
+import build.zeros.core.transcripts.withoutHandoff
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -602,17 +604,19 @@ public class WorkspaceRooms internal constructor(
     }
 
     /** The server never heard of it. Without words in it there is nothing to tell, and nothing to bring back. */
-    private fun drop(
+    private suspend fun drop(
         room: Room,
         hasMessages: Boolean = false,
     ) {
         val draft = drafts[room.id]?.let { if (hasMessages) it.copy(hasWords = true) else it }
+        if (draft?.hasWords == true && !waiting.hold(ChatAddress(address, room.id), true)) {
+            refuse(RoomEdit.Close, room.id, CloudFailure(CloudFailure.Reason.Refused))
+            publish()
+            return
+        }
         val closing = closing(room, draft)
         forgetDraft(room.id)
-        if (draft?.hasWords == true) {
-            scope.launch(start = CoroutineStart.UNDISPATCHED) { waiting.hold(ChatAddress(address, room.id), true) }
-            closed(closing)
-        }
+        if (draft?.hasWords == true) closed(closing)
         showAfter(closing)
     }
 
@@ -735,11 +739,14 @@ public class WorkspaceRooms internal constructor(
         scope.launch {
             val closing = justClosed ?: return@launch
             val id = closing.room.id
-            justClosed = null
-            if (closing.draft != null) {
-                scope.launch(start = CoroutineStart.UNDISPATCHED) { waiting.hold(ChatAddress(address, id), false) }
-                if (!isOnServer(id)) drafts[id] = closing.draft
+            if (closing.draft != null && !waiting.hold(ChatAddress(address, id), false)) {
+                refuse(RoomEdit.Reopen, id, CloudFailure(CloudFailure.Reason.Refused))
+                publish()
+                return@launch
             }
+            if (justClosed !== closing) return@launch
+            justClosed = null
+            if (closing.draft != null && !isOnServer(id)) drafts[id] = closing.draft
             if (closing.wasCurrent) present(id) else publish()
             goOn(closing)
             if (closing.draft == null) change(RoomEdit.Reopen, id, edits.reopen(id))
@@ -874,10 +881,19 @@ public class WorkspaceRooms internal constructor(
         lines.fill(if (isShown) toFill(rooms.orEmpty()) else emptyList())
     }
 
+    /** The Mac also saves empty side tabs, before there is a conversation to open. */
+    private val ChatSummary.isConversation: Boolean
+        get() =
+            when (kind) {
+                "terminal" -> false
+                "side" -> (size?.messageCount ?: 0) > 0
+                else -> true
+            }
+
     private fun rooms(): List<Room>? {
         val listed = chats ?: return null
         val written =
-            (listed + sent).values.filter { it.kind !in OTHER_KINDS && it.id != hidden?.room?.id }.map(::room)
+            (listed + sent).values.filter { it.isConversation && it.id != hidden?.room?.id }.map(::room)
         val new = drafts.filter { (id, draft) -> id !in listed && id !in sent && (draft.hasWords || id == currentId) }
         return (written + new.map { (id, draft) -> room(id, draft) }).sortedWith(ORDER)
     }
@@ -921,7 +937,10 @@ public class WorkspaceRooms internal constructor(
             )
 
     private fun titleOf(chat: ChatSummary): String? =
-        (edits.title(chat.id) ?: chat.title)?.trim()?.takeIf { it !in UNNAMED }
+        (edits.title(chat.id) ?: chat.title)?.trim()?.withoutHandoff()?.takeUnless {
+            it in UNNAMED ||
+                it.isHandoffPreview
+        }
 
     /**
      * The first one to show: one that needs the person, one that finished, the one from last time, or the first one.
@@ -1021,7 +1040,6 @@ public class WorkspaceRooms internal constructor(
         private const val NOT_FOUND = 404
         private const val MAX_SAVED = 200
         private const val MOST_FILLED = 40
-        private val OTHER_KINDS = setOf("terminal", "side")
         private val UNNAMED = setOf("", "Untitled", "New chat")
         private val AGENT = ServerValue.serializer(AgentId.serializer())
 

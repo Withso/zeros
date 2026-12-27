@@ -1,0 +1,167 @@
+package build.zeros.core.send
+
+import build.zeros.core.AgentId
+import build.zeros.core.WireJson
+import build.zeros.core.chat.FakeHistory
+import build.zeros.core.composer.Draft
+import build.zeros.core.composer.DraftMove
+import build.zeros.core.composer.Tile
+import build.zeros.core.composer.TileContent
+import build.zeros.core.composer.TileState
+import build.zeros.core.composer.Words
+import build.zeros.core.composer.send
+import build.zeros.core.send.SendPhone.Companion.OPTIONS
+import build.zeros.core.transcripts.Handoff
+import build.zeros.core.transcripts.INTRODUCTION
+import build.zeros.core.transcripts.withoutHandoff
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class SideChatPromptTest {
+    private val start =
+        "<context_handoff from=\"One\" kind=\"side_chat\">\n$INTRODUCTION\n\n" +
+            "Branched from:\n> Answer\n\n# One\n\nhandoff transcript\n\n---\n\n"
+    private val end = "\n</context_handoff>\n\nUser message:\n"
+    private val handoff = Handoff(start + "## Assistant\n\nAnswer" + end)
+    private val quote = Tile("one", TileContent.Quote("answer", "One\n💬"), TileState.Ready())
+    private val limit = 256 * 1024
+
+    private fun MessageContent.body(agent: AgentId = AgentId.Claude) =
+        PromptBody("chat", "message", agent, "model", null, null, null, null, parts, 12, bubble)
+
+    @Test
+    fun `the queue keeps one private copy across an edit and a restart`() =
+        runTest {
+            val phone = SendPhone(this)
+            phone.isOnline.value = false
+            val draft = Draft(Words("first"), handoff = handoff.copy(choice = OPTIONS.choice))
+            val sent = draft.send()
+            assertNull(sent.rest.handoff)
+            val content = sent.message.message(null)
+            assertFalse("context_handoff" in assertNotNull(content.draft))
+            assertEquals(draft, content.asDraft)
+            val saved = phone.tap { send(content, OPTIONS) } as SendResult.Saved
+            phone.start()
+            assertEquals(draft, phone.tap { edit(saved.id) }?.content?.asDraft)
+            phone.tap { saveEdit(MessageContent("changed"), OPTIONS) }
+            phone.start()
+            val changed = assertNotNull(phone.tap { edit(saved.id) }).content
+            assertEquals("changed", changed.text)
+            assertEquals(draft.handoff, changed.asDraft.handoff)
+            assertEquals(draft.handoff, changed.asDraft.followedBy(Draft(Words("more"))).handoff)
+        }
+
+    @Test
+    fun `moving an edit leaves the history with just one of the next two sends after restart`() =
+        runTest {
+            for (sibling in listOf(false, true)) {
+                val source = SendPhone(this)
+                source.isOnline.value = false
+                val first = Draft(Words("first"), handoff = handoff).message(null)
+                val saved = source.tap { send(first, OPTIONS) } as SendResult.Saved
+                if (sibling) source.type("second")
+                val edit = assertNotNull(source.tap { edit(saved.id) }).content.asDraft
+                val original = FakeHistory.CHAT
+                val destination = original.copy(chatId = "next")
+                val changed = edit.copy(words = Words("changed"), choice = OPTIONS.choice, expectedRevision = 9)
+                val base = Draft(Words("independent"))
+                val move = DraftMove(original, destination, { changed }, base) {}
+                assertEquals(true, source.tap { moveEdit(saved.id, move) })
+                source.start()
+                val fields = source.saved.drafts.mapValues { WireJson.decodeFromString<Draft>(it.value) }
+                assertEquals(base, fields[original])
+                val restored = fields.getValue(destination)
+                assertNull(restored.expectedRevision)
+                assertNull(restored.revision)
+                source.isOnline.value = true
+                if (sibling) source.start() else source.type(base.words.text)
+                val other = SendPhone(this)
+                val content = restored.message(null)
+                other.tap { send(content, OPTIONS) }
+                // Handoff encoding runs on Dispatchers.Default, outside the virtual clock.
+                for (phone in listOf(source, other)) {
+                    phone.sender.state.first { state -> state.outgoing.any { it.hasArrived } }
+                }
+                assertEquals(
+                    if (sibling) handoff.prefix + "second" else "independent",
+                    source.server.items
+                        .single()
+                        .text,
+                )
+                assertEquals(
+                    if (sibling) "changed" else handoff.prefix + "changed",
+                    other.server.items
+                        .single()
+                        .text,
+                )
+                source.close()
+                other.close()
+            }
+        }
+
+    @Test
+    fun `the first text part and retry match and even a tile alone has a clean bubble`() =
+        runTest {
+            for (words in listOf("", "What now?")) {
+                val content = Draft(Words(words), listOf(quote), handoff).message(null)
+                for (agent in AgentId.entries) {
+                    val json = content.body(agent).encodedWithHandoff(content, limit).body
+                    val body = WireJson.decodeFromString<PromptBody>(json)
+                    assertEquals(handoff.prefix + words, (body.prompt.first() as PromptPart.Text).text)
+                    assertEquals(content.parts.last(), body.prompt.last())
+                    assertEquals(words, body.bubble?.displayText)
+                    assertEquals(handoff.prefix + words, body.bubble?.retryText)
+                    assertEquals(content.bubble?.segments, body.bubble?.segments)
+                }
+            }
+        }
+
+    @Test
+    fun `both JSON copies count including escapes and the oldest text gives way to the words and files`() =
+        runTest {
+            val user = "💡\n\"\\\t".repeat(1_000)
+            val recent = "## Assistant\n\nThe held answer"
+            val older = "## User\n\n" + "💡\n\"\\\t".repeat(12_000)
+            val context = Handoff(start + older + "\n\n" + recent + end)
+            val content = Draft(Words(user + "end"), listOf(quote), context).message(null)
+            val json = content.body().encodedWithHandoff(content, limit).body
+            assertTrue(json.encodeToByteArray().size <= limit)
+            val body = WireJson.decodeFromString<PromptBody>(json)
+            assertEquals(content.parts.last(), body.prompt.last())
+            assertEquals(content.text, body.bubble?.displayText)
+            val prompt = (body.prompt.first() as PromptPart.Text).text
+            assertEquals(start + recent + Handoff.OMITTED + end + content.text, prompt)
+            assertEquals(prompt, body.bubble?.retryText)
+            assertEquals(content.text, prompt.withoutHandoff())
+        }
+
+    @Test
+    fun `a message at the limit remains intact but flags that context does not fit`() {
+        val content = MessageContent("message", handoff = handoff)
+        val plain = WireJson.encodeToString(content.body())
+        val result = content.body().encodedWithHandoff(content, plain.encodeToByteArray().size)
+        assertEquals(plain, result.body)
+        assertTrue(result.missing)
+    }
+
+    @Test
+    fun `a long question keeps its context locally when the third copy will not fit`() {
+        val words = "word ".repeat(18_000).trim()
+        val content = MessageContent(words, handoff = handoff)
+        val encoded = content.body().encodedWithHandoff(content, limit)
+        assertTrue(encoded.body.encodeToByteArray().size <= limit)
+        val prompt = WireJson.decodeFromString<PromptBody>(encoded.body)
+        assertEquals(handoff.prefix + words, (prompt.prompt.first() as PromptPart.Text).text)
+        assertEquals(words, prompt.bubble?.displayText)
+        assertNull(prompt.bubble?.retryText)
+        val queue = SendQueue(localRetry = LocalRetry("first", assertNotNull(encoded.localRetry)))
+        val saved = queue.changeFrom(SendQueue())
+        assertEquals(queue, SavedSendQueue(assertNotNull(saved.head), saved.messages).queue())
+    }
+}

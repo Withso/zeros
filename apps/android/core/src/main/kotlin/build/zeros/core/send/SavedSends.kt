@@ -4,6 +4,8 @@ import build.zeros.core.Placement
 import build.zeros.core.WireJson
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.chat.ChatAddress
+import build.zeros.core.composer.Draft
+import build.zeros.core.transcripts.Handoff
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import java.io.IOException
@@ -13,7 +15,12 @@ public class SavedSendQueue(
     /** Everything but the messages. */
     public val head: String,
     public val messages: Map<String, String>,
-)
+    private val draft: String? = null,
+) {
+    /** The draft can have saved the revision even when the queue failed to persist the edit hold. */
+    internal val editedId: String?
+        get() = draft?.let { decoded(Draft.serializer(), it)?.revision }?.takeUnless { it.isInSession }?.id
+}
 
 /** What differs from the copy before. */
 public class SendQueueChange(
@@ -88,6 +95,8 @@ private class Head(
     val readFrom: Long,
     val goesOn: Boolean? = null,
     val editing: String? = null,
+    val handoff: Handoff? = null,
+    val localRetry: LocalRetry? = null,
 )
 
 /** What [account] still has to send. Null while that isn't known. */
@@ -115,6 +124,8 @@ internal fun SavedSendQueue.queue(): SendQueue {
         readFrom = head.readFrom,
         goesOn = head.goesOn,
         editing = head.editing,
+        handoff = head.handoff,
+        localRetry = head.localRetry,
         unreadable = messages.keys - readable.keys,
     )
 }
@@ -148,7 +159,7 @@ internal fun SendQueue.changeFrom(
 ): SendQueueChange {
     val before = last.messages.associateBy { it.id }
     val order = messages.map { it.id }
-    val head = Head(order, isPaused, stop, stoppedTurns, readFrom, goesOn, editing)
+    val head = Head(order, isPaused, stop, stoppedTurns, readFrom, goesOn, editing, handoff, localRetry)
     return SendQueueChange(
         head = WireJson.encodeToString(head).takeUnless { this == SendQueue() },
         messages =

@@ -235,7 +235,7 @@ public class OrganizationHome internal constructor(
         override suspend fun hold(
             chat: ChatAddress,
             isHeld: Boolean,
-        ) = chat.sender.hold(isHeld)
+        ) = chat.sender.hold(isHeld, delete = isHeld)
 
         override suspend fun clear(chat: ChatAddress) = chat.sender.clear()
 

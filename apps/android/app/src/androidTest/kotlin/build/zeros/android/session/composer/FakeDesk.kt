@@ -224,6 +224,7 @@ internal class RecordedSession(
     override fun delivery(
         choice: AgentChoice?,
         asked: String?,
+        unavailable: Boolean,
     ): suspend (Draft, String?) -> Boolean =
         { message, rest ->
             if (rest == null) storage.texts.remove(source) else storage.texts[source] = rest

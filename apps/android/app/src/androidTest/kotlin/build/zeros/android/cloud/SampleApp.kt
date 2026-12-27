@@ -2,11 +2,15 @@ package build.zeros.android.cloud
 
 import android.content.ContentResolver
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
+import androidx.compose.ui.unit.dp
 import build.zeros.android.OnPhone
 import build.zeros.android.useAppWindow
 import build.zeros.cloud.AccountStore
@@ -43,33 +47,38 @@ internal class SampleApp(
     private fun newScope() =
         CoroutineScope(SupervisorJob() + dispatcher + CoroutineExceptionHandler { _, crash -> crashes += crash })
 
-    private var started: CoroutineScope? = null
-    private var scope: CoroutineScope
-        get() = started ?: newScope().also { started = it }
-        set(value) {
-            started = value
-        }
+    val store = SampleStore()
+    private val sampleQueue = SampleSends(store)
+    private var generation by mutableIntStateOf(0)
+    private var account = lazy { newScope() }
+    private val scope get() = account.value
 
-    private fun create() =
+    private fun newPhone() =
         SamplePhone(
             cloud,
             scope,
             dispatcher,
             compose.activity,
             canSend,
+            store,
+            sampleQueue,
+            generation == 0,
             disk,
             queue ?: disk,
             resolver ?: compose.activity.contentResolver,
         )
 
-    private val active by lazy { mutableStateOf(create()) }
+    private var active = lazy { newPhone() }
     private val phone get() = active.value
 
-    fun restart() {
-        compose.runOnUiThread {
+    /** Only the server and the saved records survive an ended process. */
+    fun resetPhone() {
+        compose.runOnIdle {
             scope.cancel()
-            scope = newScope()
-            active.value = create().also { it.start() }
+            account = lazy { newScope() }
+            active = lazy { newPhone() }
+            generation++
+            phone.start()
         }
         compose.waitForIdle()
     }
@@ -95,12 +104,15 @@ internal class SampleApp(
     var left = 0
         private set
 
+    var keyboard by mutableIntStateOf(0)
+    var scale by mutableFloatStateOf(0.888f)
+
     fun start() {
         compose.useAppWindow()
         phone.start()
         compose.setContent {
             focus = LocalFocusManager.current
-            ZerosTheme { OnPhone { key(phone) { phone.Screen(onLeave = { left++ }) } } }
+            key(generation) { ZerosTheme { OnPhone(keyboard.dp, scale) { phone.Screen(onLeave = { left++ }) } } }
         }
     }
 

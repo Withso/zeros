@@ -11,6 +11,8 @@ import build.zeros.core.send.PromptBubble
 import build.zeros.core.send.PromptPart
 import build.zeros.core.send.PromptSegment
 import build.zeros.core.send.SendOptions
+import build.zeros.core.transcripts.handoff
+import build.zeros.core.transcripts.withoutHandoff
 import build.zeros.core.trouble.Row
 import build.zeros.core.trouble.part
 import build.zeros.core.trouble.text
@@ -29,7 +31,10 @@ internal class SentBefore(
     private val fields: JsonObject? = Row(message).takeIf { it.isPersons }?.fields
 
     /** What the person wrote. */
-    val text: String? = fields?.let { it.text("retryText") ?: it.text("text") }
+    private val retry = fields?.text("retryText")
+    private val shown = fields?.text("text")
+    val handoff = if (retry != null) retry.handoff(shown) else shown?.handoff()
+    val text: String? = retry?.withoutHandoff(shown) ?: shown?.withoutHandoff()
 
     private val hasFiles = (fields?.get("attachments") as? JsonArray)?.any() == true
 
@@ -42,8 +47,8 @@ internal class SentBefore(
             if (hasFiles && files.isEmpty()) return null
             val bubble =
                 PromptBubble(
-                    retryText = fields?.text("retryText"),
-                    displayText = fields?.text("text")?.takeIf { it != text },
+                    retryText = retry?.withoutHandoff(shown),
+                    displayText = shown?.withoutHandoff()?.takeIf { it != text },
                     attachments = attachments,
                     segments = read<List<PromptSegment>>("segments"),
                     autoAction = fields?.text("autoAction"),
@@ -51,6 +56,7 @@ internal class SentBefore(
             val words = listOf(text).filter { it.isNotBlank() }
             return MessageContent(
                 text = text,
+                handoff = handoff,
                 parts = (words + files).map(PromptPart::Text),
                 bubble = bubble.takeIf { it != PromptBubble() },
             )
