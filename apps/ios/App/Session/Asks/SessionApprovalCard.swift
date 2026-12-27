@@ -203,6 +203,7 @@ struct SessionApprovalSmall: View {
     var workspace: String?
     /// Puts the keyboard away and shows the whole card.
     let answer: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let face = SessionApprovalFace(approval, workspace: workspace)
@@ -211,7 +212,8 @@ struct SessionApprovalSmall: View {
                 .fixedSize(horizontal: false, vertical: true)
             if let line = face.line {
                 Text(verbatim: line).boardFont(13, design: .monospaced, relativeTo: .footnote)
-                    .foregroundStyle(ZerosColor.secondary).lineLimit(1)
+                    .foregroundStyle(ZerosColor.secondary).lineLimit(typeSize.sessionLines(1))
+                    .fixedSize(horizontal: false, vertical: true)
             }
         } button: {
             SessionCardButton(title: Text("Answer"), fits: true, small: true, id: "ask-answer", action: answer)
@@ -234,7 +236,7 @@ struct SessionOpenPageCard: View {
     var body: some View {
         SessionCard {
             SessionCardFit(maxHeight: maxHeight) {
-                SessionCardTitle(title: title) { place }
+                SessionCardTitle(title: Text(verbatim: Self.title(server))) { place }
                 SessionCodeBox(text: page.host() ?? page.absoluteString)
                 if let problem = SessionAnswerProblem.text(state) {
                     SessionCardNote(text: problem, bad: true)
@@ -252,8 +254,8 @@ struct SessionOpenPageCard: View {
         .accessibilityIdentifier("ask-page")
     }
 
-    private var title: Text {
-        if let server { Text("\(server) needs you to sign in") } else { Text("A connected tool needs you to sign in") }
+    static func title(_ server: String?) -> String {
+        if let server { String(localized: "\(server) needs you to sign in") } else { String(localized: "A connected tool needs you to sign in") }
     }
 }
 

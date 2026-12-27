@@ -51,6 +51,10 @@ private struct SessionQueueRow: View {
 
     var body: some View {
         content
+            // Between two rows, by place: Apple's own line goes along with a row that you move.
+            .overlay(alignment: .top) {
+                if message.id != messages.first?.id { Rectangle().fill(ZerosColor.ink.opacity(0.08)).frame(height: 0.5) }
+            }
             .contentShape(.rect)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("queued-" + message.id)
@@ -63,10 +67,7 @@ private struct SessionQueueRow: View {
             }
             .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
             .listRowBackground(Color.clear)
-            .listRowSeparatorTint(ZerosColor.ink.opacity(0.08))
-            .listRowSeparator(.hidden, edges: .top)
-            .listRowSeparator(message.id == messages.last?.id ? .hidden : .visible, edges: .bottom)
-            .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
+            .listRowSeparator(.hidden)
     }
 
     private var content: some View {
