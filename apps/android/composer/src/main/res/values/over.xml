@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="composer_add_photos">Photos</string>
+    <string name="composer_add_camera">Camera</string>
+    <string name="composer_add_files">Files</string>
+    <string name="composer_add_chat">Another chat</string>
+    <string name="composer_add_file">File from the repository</string>
+    <string name="composer_add_pull_request">Pull request</string>
+    <string name="composer_add_command">Commands and skills</string>
+    <string name="composer_search">Search</string>
+    <!-- The second of three pictures. -->
+    <string name="composer_picture_count">%1$d of %2$d</string>
+
+    <string name="composer_open">Open</string>
+    <string name="composer_use_as_pictures">Use as pictures</string>
+    <string name="composer_remove">Remove</string>
+    <string name="composer_copy_path">Copy path</string>
+    <string name="composer_copy_link">Copy link</string>
+
+    <!-- What the next message runs with. -->
+    <string name="composer_agent_label">Agent and model</string>
+    <string name="composer_no_agent">No agent</string>
+    <string name="composer_model">Model</string>
+    <string name="composer_agent">Agent</string>
+    <string name="composer_effort">Effort</string>
+    <string name="composer_fast">Fast</string>
+    <string name="composer_models_failed">Couldn’t load models</string>
+    <string name="composer_agent_new_chat">Starts a new chat</string>
+    <string name="composer_agent_not_set_up">Not set up</string>
+    <string name="composer_mode_label">What the agent may do</string>
+    <string name="composer_mode">Mode</string>
+    <string name="composer_full_access">Full access</string>
+    <string name="composer_full_access_note">Changes files and runs commands</string>
+    <string name="composer_plan">Plan</string>
+    <string name="composer_plan_note">Reads and plans, changes nothing</string>
+
+    <string name="composer_chats_title">Add a chat</string>
+    <string name="composer_chats_search">Chats…</string>
+    <plurals name="composer_chats_add">
+        <item quantity="one">Add %1$d chat</item>
+        <item quantity="other">Add %1$d chats</item>
+    </plurals>
+</resources>

@@ -166,6 +166,20 @@ class SessionFrameTest {
     }
 
     @Test
+    fun aCardWithoutAFieldStandsOnTheKeyboard() {
+        hasCard = true
+        canWrite = false
+        val screen = compose.onAllNodes(isRoot()).fetchSemanticsNodes().maxOf { it.size.height }
+        val low = { compose.onNodeWithText(CARD).getUnclippedBoundsInRoot().bottom + 14.dp }
+        val below = { with(compose.density) { screen.toDp() } - low() }
+        below().assertIsEqualTo(24.dp + 14.dp, "between the card and the end of the screen")
+        keyboard = KEYBOARD
+        compose.waitForIdle()
+        below().assertIsEqualTo(KEYBOARD + 8.dp, "between the card and the keyboard")
+        save("keyboard-card")
+    }
+
+    @Test
     fun belowAMenuNothingCanBeReached() {
         isCovered = true
         compose.onNodeWithContentDescription("Back").assertDoesNotExist()

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Something another app shared goes into the message field of one of these chats. -->
+    <string name="composer_share_title">Add to a chat</string>
+    <string name="composer_share_search">Chats and workspaces…</string>
+    <string name="composer_share_clear">Clear</string>
+    <string name="composer_share_new_workspace">New workspace</string>
+    <!-- "1.2 MB · PNG" -->
+    <string name="composer_share_file">%1$s · %2$s</string>
+    <string name="composer_share_failed">Couldn’t load your chats</string>
+    <string name="composer_share_none">No chats yet</string>
+    <string name="composer_share_nothing">No results for “%1$s”</string>
+
+    <!-- Only read aloud. -->
+    <string name="composer_share_loading">Loading your chats</string>
+    <string name="composer_share_working">Working</string>
+    <string name="composer_share_needs_you">Needs you</string>
+</resources>
