@@ -36,6 +36,7 @@ struct SessionOpener: View {
     /// comes while this screen slides in would end the slide.
     var waits = false
     let open: (ChatCacheKey) -> Void
+    @State private var retryOnFailure = false
     @State private var safeBottom = BottomGap.ofWindow
     @Environment(\.scenePhase) private var scenePhase
 
@@ -98,12 +99,22 @@ struct SessionOpener: View {
             }
         }
         .onChange(of: scope.chats.online) { _, online in
-            guard online, scenePhase == .active, failed else { return }
-            Task { await workspaces.openWorkspace(key) }
+            // The offline request may still be finishing as the path comes back.
+            retryOnFailure = online && scenePhase == .active && next == nil
+            retryIfNeeded()
         }
+        .onChange(of: failed) { retryIfNeeded() }
+        .onDisappear { retryOnFailure = false }
         .onChange(of: next, initial: true) { _, next in
+            if next != nil { retryOnFailure = false }
             if waits { Task { go(to: next) } } else { go(to: next) }
         }
+    }
+
+    private func retryIfNeeded() {
+        guard retryOnFailure, failed, scenePhase == .active else { return }
+        retryOnFailure = false
+        Task { await workspaces.openWorkspace(key) }
     }
 
     private func go(to next: Next?) {

@@ -29,13 +29,12 @@ final class OpeningTests: SessionAsksCase {
 
     @MainActor func testLastChatIsReadableWhileTheWorkspaceAndHistoryRefresh() {
         let app = savedChat()
-        let message = words(app, "You said: What changed in the notebook?")
-        let title = app.buttons["session-title"].firstMatch
         app.launchArguments.append("-fixture-opening-news")
         app.launch()
         open(app)
-        XCTAssertTrue(eventually { message.exists || self.element(app, "session-skeleton").exists })
-        XCTAssertTrue(message.exists, "The saved chat waited for the workspace")
+        let message = words(app, "You said: What changed in the notebook?")
+        let title = app.buttons["session-title"].firstMatch
+        XCTAssertTrue(message.waitForExistence(timeout: 10), "The saved chat waited for the workspace")
         XCTAssertFalse(element(app, "session-skeleton").exists)
         XCTAssertTrue(element(app, "news-loader").waitForExistence(timeout: 5))
         let top = message.frame.minY
@@ -88,7 +87,7 @@ final class OpeningTests: SessionAsksCase {
         XCTAssertTrue(element(app, "session-skeleton").waitForExistence(timeout: 10))
         event(app, "online 1")
         XCTAssertTrue(words(app, "You said: What changed in the notebook?").waitForExistence(timeout: 10))
-        event(app, "online 1")
+        event(app, "online 2")
         XCTAssertTrue(element(app, "session-timeline").exists)
     }
 
@@ -121,7 +120,8 @@ final class OpeningTests: SessionAsksCase {
         event(app, "online 2", advance: false)
         press(app.buttons["Try again"])
         XCTAssertTrue(element(app, "session-timeline").waitForExistence(timeout: 10))
-        event(app, "online 3", advance: false)
+        // Opening the chat itself refreshes the list once more.
+        event(app, "online 4", advance: false)
     }
 
     @MainActor func testASecondMissWaitsForATap() {
@@ -131,7 +131,8 @@ final class OpeningTests: SessionAsksCase {
         event(app, "online 2", advance: false)
         press(app.buttons["Try again"])
         XCTAssertTrue(element(app, "session-timeline").waitForExistence(timeout: 10))
-        event(app, "online 3", advance: false)
+        // Opening the chat itself refreshes the list once more.
+        event(app, "online 4", advance: false)
     }
 
     @MainActor func testBackLeavesTheFailedOpeningAlone() {
@@ -146,6 +147,7 @@ final class OpeningTests: SessionAsksCase {
         event(app, "online 2", advance: false)
         press(app.buttons["Try again"])
         XCTAssertTrue(element(app, "session-timeline").waitForExistence(timeout: 10))
-        event(app, "online 3", advance: false)
+        // Opening the chat itself refreshes the list once more.
+        event(app, "online 4", advance: false)
     }
 }

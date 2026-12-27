@@ -6,6 +6,7 @@ import ZerosCore
 @MainActor @Observable final class OpeningReplies {
     static let shared = OpeningReplies()
     var reads = 0
+    var showedLines = false
     private var step = 0
     private var waiting: [Int: [CheckedContinuation<Void, Never>]] = [:]
 
@@ -30,7 +31,7 @@ struct OpeningControl: View {
             Button(action: replies.advance) { Color.clear.frame(width: 32, height: 32).contentShape(Rectangle()) }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("opening-event")
-                .accessibilityValue(Text(verbatim: "\(online ? "online" : "offline") \(replies.reads)"))
+                .accessibilityValue(Text(verbatim: "\(online ? "online" : "offline") \(replies.reads)\(replies.showedLines ? " lines" : "")"))
                 .padding(.top, 70)
         }
     }
