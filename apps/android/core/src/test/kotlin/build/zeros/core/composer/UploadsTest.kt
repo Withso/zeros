@@ -94,6 +94,22 @@ class UploadsTest {
         }
 
     @Test
+    fun `a tile that became another file starts over`() =
+        phone { phone ->
+            val old = phone.files.tile("film", size = 10)
+            phone.hold()
+            phone.keep(old)
+            phone.answer()
+            phone.answer()
+            assertEquals(TileState.Uploading(4), phone.state("film"))
+
+            val new = phone.files.tile("film", size = 3)
+            phone.keep(new)
+            repeat(3) { phone.answer() }
+            phone.assertArrived(new)
+        }
+
+    @Test
     fun `small, empty and pasted ones take one request`() =
         phone { phone ->
             val small = phone.files.tile("small", size = 4)

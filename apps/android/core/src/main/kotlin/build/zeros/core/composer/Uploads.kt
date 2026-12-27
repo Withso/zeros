@@ -84,6 +84,7 @@ public class Uploads(
         orders[message] = uploaded.map { it.id }
         if (uploaded.isEmpty()) orders -= message
         for (tile in uploaded) {
+            uploads[tile.id]?.takeIf { !it.isOf(tile) }?.let(::giveUp)
             val upload = uploads.getOrPut(tile.id) { Upload(tile, newId()) }
             upload.leaving?.cancel()
             upload.leaving = null
@@ -145,6 +146,15 @@ public class Uploads(
         upload.running?.cancel()
         upload.running = null
         show(upload, TileState.Waiting)
+    }
+
+    /** What its tile stands for became another file. */
+    private fun giveUp(upload: Upload) {
+        upload.running?.cancel()
+        upload.leaving?.cancel()
+        uploads -= upload.tile.id
+        mutableStates.value -= upload.tile.id
+        scope.launch { startOver(upload) }
     }
 
     private fun leave(upload: Upload) {
@@ -319,6 +329,13 @@ private class Upload(
     val size: Long = file?.size ?: text?.size?.toLong() ?: 0
     val name: String = (file?.name ?: pasted?.name).orEmpty().ifBlank { "attachment" }
     val mimeType: String = file?.mimeType?.ifBlank { "application/octet-stream" } ?: "text/plain"
+
+    /** Its preview comes later than itself, and doesn't go up. */
+    fun isOf(tile: Tile): Boolean {
+        val other = tile.content
+        if (file == null || other !is TileContent.File) return this.tile.content == other
+        return file.copy(preview = null, seconds = null) == other.copy(preview = null, seconds = null)
+    }
 
     var running: Job? = null
     val isRunning: Boolean get() = running != null

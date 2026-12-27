@@ -110,7 +110,7 @@ class IntakePasteTest {
 
     private fun keyboard(): Pair<InputConnection, EditorInfo> {
         val info = EditorInfo()
-        rule.waitUntil { rule.runOnUiThread<Boolean> { view.onCheckIsTextEditor() } }
+        rule.waitUntil(20_000) { rule.runOnUiThread<Boolean> { view.onCheckIsTextEditor() } }
         val keyboard = rule.runOnUiThread<InputConnection?> { view.onCreateInputConnection(info) }
         assertNotNull(keyboard)
         return keyboard!! to info

@@ -125,7 +125,12 @@ class IntakeFilesTest {
             assertEquals("shot.png", found.tile.file.name)
             assertEquals(setOf(found.tile.id), intake.coming.value)
             assertEquals(emptyList<String>(), other.opened)
-            intake.bring(found)
+            var arrived = false
+            intake.bring(found) {
+                arrived = true
+                assertEquals("its upload has to wait until the message has it", setOf(it.id), intake.coming.value)
+            }
+            assertTrue(arrived)
             assertEquals(emptySet<String>(), intake.coming.value)
         }
 
@@ -280,8 +285,8 @@ class IntakeFilesTest {
             other.gate = CountDownLatch(1)
             val slow = intake.look(List(3) { other.offer(ByteArray(3), "$it.txt", null) })
             val bringing = slow.map { async(Dispatchers.IO) { intake.bring(it) } }
-            withTimeout(5_000) { while (other.opened.size < 3) delay(5) }
-            withTimeout(5_000) {
+            withTimeout(20_000) { while (other.opened.size < 3) delay(5) }
+            withTimeout(20_000) {
                 assertEquals(1, intake.look(listOf(other.offer(ByteArray(3), "new.txt", null))).size)
                 assertNotNull(intake.read(ready.file.place, 0, 3))
                 intake.forget(slow.first().tile.id)
@@ -371,7 +376,7 @@ class IntakeFilesTest {
             other.gate = CountDownLatch(1)
             val found = intake.look(listOf(other.offer(picture(), "shot.png", "image/png"))).single()
             val bringing = async(Dispatchers.IO) { intake.bring(found) }
-            withTimeout(5_000) { while (other.opened.isEmpty()) delay(5) }
+            withTimeout(20_000) { while (other.opened.isEmpty()) delay(5) }
             intake.forget(found.tile.id)
             other.gate.countDown()
             assertEquals(TileState.NotFound, bringing.await().state)

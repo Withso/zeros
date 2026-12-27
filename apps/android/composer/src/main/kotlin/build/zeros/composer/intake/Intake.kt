@@ -69,26 +69,35 @@ public class Intake(
         }
 
     /** The tile with its own copy and a small picture. Not found, if the other app doesn't give it any more. */
-    public suspend fun bring(found: Found): Tile =
-        withContext(copying) {
-            val tile = found.tile
-            if (tile.state != TileState.Waiting) return@withContext tile.also { found.source.giveUp() }
-            var isHere = false
-            try {
-                copy(found).also { isHere = it.state == TileState.Waiting && it.id in coming.value }
-            } catch (_: IOException) {
-                tile.copy(state = TileState.NotFound)
-            } catch (_: RuntimeException) {
-                // The other app runs its own code here, and Android passes on whatever it throws.
-                currentCoroutineContext().ensureActive()
-                tile.copy(state = TileState.NotFound)
-            } finally {
-                inputs -= tile.id
-                if (!isHere) erase(tile.id)
-                mutableComing.update { it - tile.id }
-                found.source.giveUp()
-            }
+    public suspend fun bring(
+        found: Found,
+        /** Puts it into the message. It is [coming] until then, or its upload would start with what it was before. */
+        arrive: (Tile) -> Unit = {},
+    ): Tile =
+        try {
+            withContext(copying) { copied(found) }.also(arrive)
+        } finally {
+            mutableComing.update { it - found.tile.id }
         }
+
+    private suspend fun copied(found: Found): Tile {
+        val tile = found.tile
+        if (tile.state != TileState.Waiting) return tile.also { found.source.giveUp() }
+        var isHere = false
+        return try {
+            copy(found).also { isHere = it.state == TileState.Waiting && it.id in coming.value }
+        } catch (_: IOException) {
+            tile.copy(state = TileState.NotFound)
+        } catch (_: RuntimeException) {
+            // The other app runs its own code here, and Android passes on whatever it throws.
+            currentCoroutineContext().ensureActive()
+            tile.copy(state = TileState.NotFound)
+        } finally {
+            inputs -= tile.id
+            if (!isHere) erase(tile.id)
+            found.source.giveUp()
+        }
+    }
 
     /** It has no place in the message, so it isn't brought at all. */
     internal suspend fun leaveOut(found: Found) {

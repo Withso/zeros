@@ -57,6 +57,9 @@ internal fun removePlace(photo: File): Boolean {
 internal fun small(photo: File): Bitmap? =
     decode(photo) { width, height -> min(SMALL / min(width, height), MOST_SMALL / max(width, height)) }
 
+/** Upright, too, and no larger than a phone can show. */
+internal fun large(photo: File): Bitmap? = decode(photo) { width, height -> MOST_LARGE / max(width, height) }
+
 internal fun write(
     picture: Bitmap,
     file: File,
@@ -100,6 +103,7 @@ private val PLACE =
 private const val PHOTO_QUALITY = 92
 private const val SMALL = 256.0
 private const val MOST_SMALL = 1024.0
+private const val MOST_LARGE = 4096.0
 
 /** More would take more memory than some phones have. */
 private const val MOST_PIXELS = 50_000_000

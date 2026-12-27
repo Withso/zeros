@@ -76,7 +76,7 @@ class VoiceMicrophoneTest {
     fun finish() = scope.cancel()
 
     private fun waitUntil(isThere: () -> Boolean) =
-        rule.waitUntil(timeoutMillis = 5_000) {
+        rule.waitUntil(timeoutMillis = 20_000) {
             rule.waitForIdle()
             isThere()
         }

@@ -92,6 +92,8 @@ public class Drafts(
     /** From here on [all] has what earlier launches kept. */
     public suspend fun restored(): Unit = restoring.join()
 
+    public val isRestored: Boolean get() = early == null
+
     public operator fun get(chat: ChatAddress): Draft = all.value[chat.lowercase()] ?: Draft()
 
     /** A [change] can be made twice, so it depends on nothing but the draft. */
