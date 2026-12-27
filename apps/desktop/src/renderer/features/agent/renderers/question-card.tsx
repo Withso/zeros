@@ -135,14 +135,14 @@ export const QuestionRecordCard: Renderer<AgentToolMessage> = memo(
               <QuestionMarkdown text={a.prompt} className="text-fg1" workspaceCwd={ctx.attachmentCwd} />
               {a.value ? (
                 <div className="text-fg2">
-                  <span className="text-fg3">Answered: </span>
+                  <span data-find-skip="" className="text-fg3">Answered: </span>
                   {a.value}
                 </div>
               ) : null}
             </div>
           ))
         ) : questions.length === 0 ? (
-          <div className="text-fg2 text-xs">
+          <div data-find-skip="" className="text-fg2 text-xs">
             The agent asked a question here.
           </div>
         ) : (
@@ -155,7 +155,7 @@ export const QuestionRecordCard: Renderer<AgentToolMessage> = memo(
                 <ul className="flex flex-col gap-0.5 pl-1">
                   {q.options.map((o, oi) => (
                     <li key={oi} className="text-fg2 text-xs">
-                      <span className="text-fg3 mr-1.5 font-mono">
+                      <span data-find-skip="" className="text-fg3 mr-1.5 font-mono">
                         {oi + 1}
                       </span>
                       {o.label}
@@ -188,7 +188,7 @@ export const QuestionRecordCard: Renderer<AgentToolMessage> = memo(
   },
 );
 
-function parseQuestions(input: unknown): ParsedQuestion[] {
+export function parseQuestions(input: unknown): ParsedQuestion[] {
   if (!isObj(input)) return [];
   const arr = Array.isArray(input.questions) ? input.questions : null;
   if (!arr) return [];

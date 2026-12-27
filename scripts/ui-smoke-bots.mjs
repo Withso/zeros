@@ -53,6 +53,8 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
         ...bot, ...body, id: randomUUID(), revision: 1, activity: "sleeping", lifecycle: "active", projectId: null,
       } } });
     }
+    if (path === base + "/messages" && req.method() === "POST")
+      return request.fulfill({ status: 409, json: { error: { code: "bot_delivery_unavailable", message: "Unavailable" } } });
     if (path === base + "/stop" && req.method() === "POST") {
       bot.activity = "idle";
       bot.revision++;
@@ -61,13 +63,18 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     }
     return request.abort();
   };
+  const openBots = async () => {
+    await page.waitForFunction(() => typeof globalThis.appSidebarSeedCloud === "function" && globalThis.appSidebarState);
+    await page.evaluate(() => globalThis.appSidebarSeedCloud());
+    await page.locator("[data-rail-bots]").click();
+  };
   await page.route("https://api.example.test/**", route);
   try {
     await page.goto(`${harnessBase}/harness-app-sidebar.html?bots=1`);
-    await page.waitForFunction(() => typeof window.appSidebarSeedCloud === "function" && window.appSidebarState);
+    await page.waitForFunction(() => typeof globalThis.appSidebarSeedCloud === "function" && globalThis.appSidebarState);
     await expect(page.getByRole("button", { name: "Workspaces", exact: true }).first()).toBeVisible();
     await expect(page.locator("[data-rail-bots]")).toHaveCount(0);
-    await page.evaluate(() => window.appSidebarSeedCloud());
+    await page.evaluate(() => globalThis.appSidebarSeedCloud());
     await page.locator("[data-rail-bots]").click();
     const queue = page.locator("[data-bot-queue-row]");
     await expect(page.locator("[data-bot-user-message]")).toHaveText(message.text);
@@ -104,9 +111,7 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     message.status = "failed";
     queueItems.length = 0;
     await page.reload();
-    await page.waitForFunction(() => typeof window.appSidebarSeedCloud === "function" && window.appSidebarState);
-    await page.evaluate(() => window.appSidebarSeedCloud());
-    await page.locator("[data-rail-bots]").click();
+    await openBots();
     await expect(page.locator("[data-bot-turn-retry]")).toBeVisible();
     await expect(page.locator('[data-bot-pending="recovery"]')).toHaveCount(0);
     check("A failed request on a healthy machine offers a retry without replay on load", writes.length === 1);
@@ -138,7 +143,6 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     const tileCanvases = gallery.locator("[data-slot='avatar-tile'] canvas");
     await expect(tileCanvases).toHaveCount(37);
     await expect(gallery.locator("[data-slot='avatar-tile'] canvas:not([data-ambient])")).toHaveCount(0);
-    const preview = creator.locator("[data-bots-creator-stage] canvas");
     const cogs = new Set(["droid", "mech", "bracket", "cog", "keycap", "key", "hexplate", "diamond", "arch", "chip",
       "trigon", "shield", "mushroom", "cloudlet", "slant", "stepped", "blossom", "card", "capsule", "pentagon"]);
     const sample = () => creator.evaluate((el) => {
@@ -148,7 +152,7 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
       return {
         tiles: radios.map((radio) => {
           const canvas = radio.querySelector("canvas"), box = canvas?.getBoundingClientRect();
-          return [radio.dataset.value, canvas?.dataset.pose, !!box && radio.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))];
+          return [radio.dataset.value, canvas?.dataset.pose, !!box && radio.contains(el.ownerDocument.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))];
         }),
         selected: selected?.dataset.value, selectedPose: selected?.querySelector("canvas")?.dataset.pose,
         follow: stage?.dataset.follow, previewPose: stage?.dataset.pose,
@@ -252,9 +256,7 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     check("New Bot says why no model is there, and keeps the Bot while an agent is connected in Settings", true);
 
     await page.goto(`${harnessBase}/harness-app-sidebar.html?bots=engineer`);
-    await page.waitForFunction(() => typeof window.appSidebarSeedCloud === "function" && window.appSidebarState);
-    await page.evaluate(() => window.appSidebarSeedCloud());
-    await page.locator("[data-rail-bots]").click();
+    await openBots();
     await expect(page.locator("[data-bot-user-message]")).toContainText(message.text);
     const showBots = on => page.evaluate(async value => {
       const { setInternalFeatureEnabled } = await import("/apps/desktop/src/renderer/features/settings/internal-features.ts");
@@ -271,6 +273,16 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     await expect(page.locator("[data-rail-bots]")).toBeVisible();
     await expect(page.locator("[data-bot-user-message]")).toContainText(message.text);
     check("An engineer's Internal switch hides Bots and brings them back", true);
+
+    const blocked = page.locator('[data-bot-pending="blocker"]');
+    await page.locator("[data-bot-input]").fill("Keep this request");
+    await page.locator("[data-bot-send]").click();
+    await expect(blocked).toContainText("Keep this request");
+    const attempted = writes.length;
+    await page.reload();
+    await openBots();
+    await expect(blocked).toContainText("Keep this request");
+    check("Reload restores the refused request without sending it", writes.length === attempted);
   } finally {
     endPoll();
     await page.unroute("https://api.example.test/**", route);

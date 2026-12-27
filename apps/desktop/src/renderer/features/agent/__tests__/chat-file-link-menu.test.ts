@@ -7,6 +7,13 @@ import { EventRow } from "../renderers/event-row";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 import type { RendererContext } from "../renderers/types";
 import type { AgentToolMessage } from "../use-agent-session";
+import { readWorkspaceFile } from "@/renderer/platform/files";
+
+const runtime = vi.hoisted(() => ({ native: false }));
+vi.mock("@/renderer/shell/workspace-files-cache", async (original) => ({
+  ...await original<typeof import("@/renderer/shell/workspace-files-cache")>(),
+  peekWorkspaceFiles: () => ["reports/summary.md", "src/b.ts"],
+}));
 
 vi.mock("@/renderer/platform/files", async (original) => ({
   ...await original<typeof import("@/renderer/platform/files")>(),
@@ -18,6 +25,7 @@ vi.mock("@/renderer/platform/app", async (original) => ({
 }));
 vi.mock("@/renderer/platform/runtime", async (original) => ({
   ...await original<typeof import("@/renderer/platform/runtime")>(),
+  isNativeRuntime: () => runtime.native,
   nativeInvoke: vi.fn(async () => null),
 }));
 
@@ -36,6 +44,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.clearAllMocks();
+  runtime.native = false;
   document.body.replaceChildren();
 });
 
@@ -99,6 +108,28 @@ describe("chat file link menu", () => {
       expect(items()).toEqual(["Copy relative path"]);
     } finally {
       await view.unmount();
+    }
+  });
+
+  it("downloads a Cloud file named in a reply, not a folder or a Local file", async () => {
+    runtime.native = true;
+    const view = await render(reply(cloud, "The report is [here](reports/summary.md), with the others in [reports](reports)."));
+    try {
+      expect(await rightClick(view.container.querySelector('[data-file-path="reports/summary.md"]')!)).toBe(true);
+      expect(items()).toEqual(["Copy relative path", "Download"]);
+      await choose("Download");
+      expect(readWorkspaceFile).toHaveBeenCalledWith(cloud, "reports/summary.md", { includeVideo: true, streamMedia: true });
+      expect(await rightClick(view.container.querySelector('[data-file-path="reports"]')!)).toBe(true);
+      expect(items()).toEqual(["Copy relative path"]);
+    } finally {
+      await view.unmount();
+    }
+    const onThisMac = await render(reply(local, "Open `src/b.ts`."));
+    try {
+      expect(await rightClick(onThisMac.container.querySelector('[data-file-path="src/b.ts"]')!)).toBe(true);
+      expect(items()).toEqual(["Copy path", "Copy relative path"]);
+    } finally {
+      await onThisMac.unmount();
     }
   });
 

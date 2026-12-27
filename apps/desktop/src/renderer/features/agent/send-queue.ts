@@ -114,3 +114,22 @@ export class SendQueue<T extends { bubbleId: string }> extends Map<
     for (const chatId of chats) this.onChange?.(chatId);
   }
 }
+
+type QueueHolder = "edit" | "restart";
+
+/** Chats whose follow-ups wait while someone edits one, or while the chat's
+ * agent restarts. Each holder lets go on its own; no holder named lets go of all. */
+export class QueueHolds {
+  private readonly holders: Record<QueueHolder, Set<string>> = { edit: new Set(), restart: new Set() };
+
+  has(chatId: string): boolean {
+    return this.holders.edit.has(chatId) || this.holders.restart.has(chatId);
+  }
+  add(chatId: string, holder: QueueHolder = "edit"): void {
+    this.holders[holder].add(chatId);
+  }
+  delete(chatId: string, holder?: QueueHolder): void {
+    if (holder) this.holders[holder].delete(chatId);
+    else for (const chats of Object.values(this.holders)) chats.delete(chatId);
+  }
+}
