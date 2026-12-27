@@ -33,6 +33,7 @@ import build.zeros.core.composer.pick
 import build.zeros.core.composer.send
 import build.zeros.core.composer.sendState
 import build.zeros.core.composer.typedAt
+import build.zeros.core.send.followedBy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.SupervisorJob
@@ -228,13 +229,15 @@ public class Composer internal constructor(
                 return
             }
 
-            now.sendState == SendState.Waiting -> {
-                val changed = message.changed
-                desk.waitFor(message, draft, session::startWorkspace) { go(changed, asked) }
-            }
-
             else -> {
-                go(message.changed, asked)
+                val tapped = message
+                val selected = choice()
+                val send = { ready: Draft -> go(tapped.changed, asked, ready, selected) }
+                if (now.sendState == SendState.Waiting) {
+                    desk.waitFor(tapped, draft, now, session::startWorkspace, send)
+                } else {
+                    send(now)
+                }
             }
         }
     }
@@ -243,19 +246,28 @@ public class Composer internal constructor(
     private fun go(
         changed: String?,
         asked: String?,
+        ready: Draft,
+        choice: AgentChoice?,
     ) {
-        val ready = draft.of(changed)?.takeIf { it.sendState == SendState.Ready } ?: return
+        if (ready.sendState != SendState.Ready) return
+        val current = draft.of(changed) ?: return
         val sent = ready.send()
+        val left = current.words.copy(text = current.words.text.removePrefix(ready.words.text))
+        val rest =
+            current.copy(
+                words = if (left.isBlank) Words() else left,
+                tiles = current.tiles - sent.message.tiles.toSet(),
+            )
         if (changed == null) {
-            val choice = choice()
             // First out of the field, because what can't be sent comes back into it.
-            draft.changeOwn { sent.rest }
+            draft.changeOwn { rest }
             session.send(sent.message, choice, asked)
         } else {
             val message = draft.changing.value?.asked
             draft.begin(null)
             attaching.settle()
-            message?.onSave(sent.message, choice())
+            if (!rest.isEmpty) draft.changeOwn { it.followedBy(rest) }
+            message?.onSave(sent.message, choice)
         }
         takeWords(draft.now.words)
     }
