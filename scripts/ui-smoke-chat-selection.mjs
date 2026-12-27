@@ -151,6 +151,9 @@ export async function runChatSelectionSmoke({ page, check, harnessBase }) {
   check("Reply quotes the formulas as they were written",
     (await popup.locator("[data-chat-reply-quote]").textContent()).startsWith("The wait before try $n$ is \\[ d_n = \\min"),
     await popup.locator("[data-chat-reply-quote]").textContent());
+  // The field takes the selection over once it has the cursor; before that,
+  // the next drag would start inside the selected text and move it instead.
+  await expect(popup.getByRole("textbox")).toBeFocused();
   await page.keyboard.press("Escape");
   await drag(page, "[data-testid=formula-message] p:first-child", "[data-testid=user-message]");
   const across = await copy();
