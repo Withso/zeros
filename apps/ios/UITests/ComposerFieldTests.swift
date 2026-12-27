@@ -53,12 +53,14 @@ final class ComposerFieldTests: SessionAsksCase {
                 bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
             context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
         }
-        // Three light dots across the middle of a dark circle, with room on both sides.
-        let row = grey[(h / 2 * w)..<((h / 2 + 1) * w)]
-        for part in 0..<3 {
-            XCTAssertTrue(row.dropFirst(part * w / 3).prefix(w / 3).contains { $0 >= 150 })
-        }
-        XCTAssertFalse(row.prefix(w / 10).contains { $0 >= 150 } || row.suffix(w / 10).contains { $0 >= 150 })
+        // The dots have hollow centers. Measure the outer edges against the circle, even in a wider row.
+        let middle = h / 2 * w + w / 2, radius = min(w, h) / 2
+        let row = grey[(middle - radius)..<(middle + radius)]
+        let left = try XCTUnwrap(row.firstIndex { $0 >= 150 })
+        let right = try XCTUnwrap(row.lastIndex { $0 >= 150 })
+        XCTAssertLessThan(left, middle)
+        XCTAssertGreaterThan(right, middle)
+        XCTAssertLessThan(max(middle - left, right - middle), radius * 4 / 5)
         press(more)
         XCTAssertTrue(app.buttons["Allow for this chat"].waitForExistence(timeout: 5))
     }
