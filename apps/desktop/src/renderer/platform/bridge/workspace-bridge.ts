@@ -15,6 +15,7 @@ import { assertNoRemoteIdentity, remoteUnavailableError } from "./cloud-runtime-
 import { DESIGN_COMPONENT_BINDINGS_CAPABILITY, DESIGN_COMPONENT_BINDINGS_PARAM, DESIGN_INSTANCE_SLOT_TEXT_CAPABILITY, DESIGN_INSTANCE_SLOT_TEXT_PARAM, DESIGN_OPTIONS_SHOW_NOTHING_CAPABILITY, DESIGN_OPTIONS_SHOW_NOTHING_PARAM } from "@zeros/protocol/design-catalog";
 import { CLOUD_GITHUB_PR_OPERATIONS } from "@zeros/protocol/cloud-github-pr";
 import type { GitBlameResult } from "@zeros/protocol/git-review-actions";
+import type { GithubIssue, GithubIssueList } from "@zeros/protocol/github-issues";
 import { WORKSPACE_NAME_LIMIT, WORKSPACE_TITLE_CODE_POINTS_FEATURE } from "@zeros/protocol/workspace-display-name";
 import { isWorkspaceNumber } from "@zeros/protocol/local-orchestration";
 import { MCP_SERVER_OUTPUT_OP, mcpServerOutputSchema, type McpServerOutput } from "@zeros/protocol/agent-extensions";
@@ -1905,6 +1906,14 @@ export async function bridgeGhBranchList(
 /** The Mac's GitHub account's repositories, most recently pushed first (Local only). */
 export async function bridgeGhRepoList(bridge: RuntimeClient): Promise<import("../git").GithubRepositoryRow[]> {
   return (await workspaceOp(bridge, "gh.repoList", {})) as import("../git").GithubRepositoryRow[];
+}
+
+/** A repository's open issues, or one of them whole, through the Mac's GitHub account (Local only). */
+export async function bridgeGhIssueList(bridge: RuntimeClient, args: { originUrl: string; search?: string }): Promise<GithubIssueList> {
+  return (await workspaceOp(bridge, "gh.issueList", { ...args }, NETWORK_GIT_TIMEOUT_MS)) as GithubIssueList;
+}
+export async function bridgeGhIssueGet(bridge: RuntimeClient, args: { originUrl: string; number: number }): Promise<GithubIssue> {
+  return (await workspaceOp(bridge, "gh.issueGet", { ...args }, NETWORK_GIT_TIMEOUT_MS)) as GithubIssue;
 }
 
 export async function bridgeGhPrList(

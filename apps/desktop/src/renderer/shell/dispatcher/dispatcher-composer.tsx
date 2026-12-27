@@ -1,5 +1,6 @@
 import { editedCreateDraft } from "../../state/create-draft-target";
 import { chatSpeed, type ChatSpeed } from "@zeros/protocol/codex-service-tiers";
+import type { GithubIssue } from "@zeros/protocol/github-issues";
 // ──────────────────────────────────────────────────────────
 // DispatcherComposer — the "What do you want to work on?" composer
 // ──────────────────────────────────────────────────────────
@@ -24,7 +25,7 @@ import { chatSpeed, type ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 // Design create callback. The Create page itself uses only the Code composer.
 // ──────────────────────────────────────────────────────────
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore, type Ref } from "react";
 import { choiceIsOffered, createModelChoice, setCreateModelChoice } from "./create-model-choice";
 import { getCloudCreateRecovery, subscribeCloudCreateRecovery } from "./cloud-create-outcome";
 import { FolderInput, PenTool } from "lucide-react";
@@ -66,6 +67,7 @@ import {
   type AgentModelSelection,
 } from "./agent-model-picker";
 import { CreateBox } from "./create-box";
+import { attachIssue } from "./create-issue";
 import { toast } from "../../shared/ui/primitives/elements";
 import { createComposerDrafts, type CreateModelChoice } from "../../state/create-composer-drafts";
 import { prepareAttachmentSource, supplyLegacyAttachmentBytes } from "../../features/agent/attachment-sources";
@@ -146,6 +148,7 @@ interface DispatcherComposerProps {
   onConfigurationChange?: (configuration: DispatcherComposerConfiguration) => void;
   onOpenAttachment?: (attachment: ComposerAttachment) => void;
   onAttachmentsChange?: (attachments: ComposerAttachment[]) => void;
+  issueRef?: Ref<(issue: GithubIssue) => void>;
   /** Registry snapshot — null while loading. */
   agents: BridgeRegistryAgent[] | null;
   /** They couldn't be read; opening the model menu asks again. */
@@ -185,6 +188,7 @@ export function DispatcherComposer({
   onConfigurationChange,
   onOpenAttachment,
   onAttachmentsChange,
+  issueRef,
   agents,
   agentsFailed,
   agentsAbsent = false,
@@ -371,6 +375,7 @@ export function DispatcherComposer({
     hasPendingAttachmentReads,
     waitForAttachmentReads,
   } = composer;
+  useImperativeHandle(issueRef, () => (issue) => attachIssue(composer, issue));
 
   const recovery = useSyncExternalStore(subscribeCloudCreateRecovery, () => getCloudCreateRecovery(draftKey ?? null));
   const appliedRecovery = useRef<number | undefined>(undefined);

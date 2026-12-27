@@ -291,9 +291,18 @@ importers:
       marked:
         specifier: ^18.0.2
         version: 18.0.2
+      mdast-util-from-markdown:
+        specifier: 2.0.3
+        version: 2.0.3
+      mdast-util-gfm:
+        specifier: 3.1.0
+        version: 3.1.0
       mermaid:
         specifier: 11.17.2
         version: 11.17.2
+      micromark-extension-gfm:
+        specifier: 3.0.0
+        version: 3.0.0
       node-pty:
         specifier: ^1.1.0
         version: 1.1.0

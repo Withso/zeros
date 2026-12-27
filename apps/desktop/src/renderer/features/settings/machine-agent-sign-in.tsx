@@ -29,8 +29,8 @@ export function MachineAgentSignIn({ hostId, row, computer, onEnd, onClose }: { 
   return (
     <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
       <DialogContent size={link ? "md" : "lg"} onEscapeKeyDown={event => {
-        // Escape typed in the terminal belongs to the sign-in there.
-        if (event.target instanceof Element && event.target.closest(".xterm")) event.preventDefault();
+        // Escape typed in the terminal belongs to the sign-in there, and in its find bar to the bar.
+        if (event.target instanceof Element && event.target.closest(".xterm, [data-find-bar]")) event.preventDefault();
       }}>
         <DialogHeader>
           <DialogTitle>Sign in to {AGENT_PROVIDERS[provider].name} on {computer}</DialogTitle>

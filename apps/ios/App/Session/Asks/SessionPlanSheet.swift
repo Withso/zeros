@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 
 /// The whole plan on a page of its own, with the card's buttons under it. Closed without an answer, the plan waits.
 struct SessionPlanSheet: View {
@@ -13,11 +12,17 @@ struct SessionPlanSheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                TranscriptMarkdown(blocks: blocks, copy: copy)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20).padding(.vertical, 12)
+                VStack(alignment: .leading, spacing: 12) {
+                    if let about {
+                        TranscriptMarkdown(blocks: [blocks[0]])
+                        Text(TranscriptMarkdown.styled(about)).font(.body).lineSpacing(2).foregroundStyle(ZerosColor.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    TranscriptMarkdown(blocks: Array(blocks.dropFirst(about == nil ? 0 : 2)), copy: copy)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 20).padding(.vertical, 12)
             }
-            .background(ZerosColor.canvas)
             .safeAreaInset(edge: .bottom) { buttons }
             .navigationTitle("Plan")
             .navigationBarTitleDisplayMode(.inline)
@@ -39,11 +44,18 @@ struct SessionPlanSheet: View {
                 answer(choice)
             }
             .padding(.horizontal, 16).padding(.vertical, 12)
-            .background(ZerosColor.canvas)
+            .background(Color(uiColor: .systemBackground))
         }
     }
 
+    /// The words right under the plan's title: what it is about, quieter than what it does.
+    private var about: AttributedString? {
+        guard blocks.count > 1, case .heading = blocks[0], case .prose(let text) = blocks[1],
+              TranscriptMarkdown.listItem(text) == nil else { return nil }
+        return text
+    }
+
     private func copy(_ code: String) {
-        UIPasteboard.general.setItems([["public.utf8-plain-text": code]], options: [.localOnly: true])
+        SessionClipboard.copy(code)
     }
 }
