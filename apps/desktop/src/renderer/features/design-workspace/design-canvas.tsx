@@ -302,7 +302,7 @@ import {
 import { designRuntimeFrameState, useDesignRuntimeStore, waitForDesignRuntimeFrame } from "./state/design-runtime-store";
 import { cancelDesignFrameIntentDwell, clearDesignFrameIntent, noteDesignFrameIntent, noteDesignPointerMoved, primeDesignFrameIntent,
   useDesignFrameIntent } from "./state/design-frame-intent";
-import { useDesignFramesToRead } from "./state/design-frame-roots";
+import { readOpenedDesignFrame, useDesignFramesToRead } from "./state/design-frame-roots";
 import { useDesignFrameResidency } from "./state/use-design-frame-residency";
 import { designFramePreparationProblem, designFrameViews, designFramesAtPresentedGeometry, designPresentedFrame, isPreparedDesignFrame, type DesignFrameView } from "./state/design-frame-view";
 import { DesignPassiveSelectionPublisher } from "./state/design-passive-selection";
@@ -9948,6 +9948,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             ? "deepest"
             : "plain",
         additive: pointer.shiftKey,
+        open: (wanted, press) => readOpenedDesignFrame(workspaceId, frame.file, wanted, press),
         owner: canvasPageOwner,
       });
       void selection
@@ -10008,6 +10009,23 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const selectUnpreparedFrame = useLatestCallback((event: React.PointerEvent<HTMLElement>, description: DesignFrameView) => {
     if (!active || !workspaceId || spacePressedRef.current || handToolRef.current) return;
     event.stopPropagation();
+    const shown = designPresentedFrame(description);
+    if (shown && folder && event.button === 0 && (event.metaKey || event.ctrlKey)) {
+      const bounds = event.currentTarget.getBoundingClientRect();
+      void selectDesignFrameBodyAtLocation({
+        workspaceId,
+        folder,
+        frame: shown,
+        reading: true,
+        x: ((event.clientX - bounds.left) * shown.width) / bounds.width,
+        y: ((event.clientY - bounds.top) * shown.height) / bounds.height,
+        intent: "deepest",
+        additive: event.shiftKey,
+        open: (wanted, press) => readOpenedDesignFrame(workspaceId, shown.file, wanted, press),
+        owner: canvasPageOwner,
+      }).catch(() => {});
+      return;
+    }
     void selectDesignFrame(workspaceId, description, { selected: true, additive: event.shiftKey, owner: canvasPageOwner }).catch(() => {});
   });
   const enterFrame = useLatestCallback((event: React.MouseEvent<HTMLElement>, frame: DesignCanvasFrameWire) => {

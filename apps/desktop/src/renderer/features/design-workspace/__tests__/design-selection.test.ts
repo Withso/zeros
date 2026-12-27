@@ -527,6 +527,53 @@ describe("design selection workflows", () => {
     setDesignSelectionSnapshotReader(() => undefined);
   });
 
+  it("opens a frame at rest for a deep press and never selects the frame meanwhile", async () => {
+    const workspaceId = "workspace-a", press = { workspaceId, folder: "/design/a", frame: FRAME, y: 10, intent: "deepest" as const };
+    const runtime = { sourceVersion: FRAME.sourceVersion, getElementAtLoc: vi.fn(async (x: number) => details(x === 10 ? "first" : "second")), captureScreenshot: vi.fn(async () => null) };
+    let ready!: () => void;
+    const running = new Promise<void>((resolve) => { ready = () => { mocks.designFrameRuntime.mockReturnValue(runtime); resolve(); }; });
+    const open: Parameters<typeof selectDesignFrameBodyAtLocation>[0]["open"] = async (wanted, found) => { await running; return wanted() ? found(FRAME) : null; };
+    mocks.designFrameRuntime.mockReturnValue(null);
+    const first = selectDesignFrameBodyAtLocation({ ...press, x: 10, open });
+    const second = selectDesignFrameBodyAtLocation({ ...press, x: 20, open });
+    expect(designWorkspaceView(workspaceId).selectedFrame).toBeNull();
+    ready();
+    expect(await first).toBeNull();
+    expect((await second)?.oid).toBe("second");
+    expect(runtime.getElementAtLoc).toHaveBeenCalledTimes(1);
+    expect(designWorkspaceView(workspaceId)).toMatchObject({ selectedFrame: FRAME.file, selectedNodeId: "second", frameSelected: false });
+  });
+
+  it("leaves the selection alone when a frame at rest keeps closing under a deep press", async () => {
+    const workspaceId = "workspace-a";
+    mocks.designFrameRuntime.mockReturnValue(null);
+    const open = vi.fn(async (_wanted: () => boolean, found: (frame: typeof FRAME) => Promise<DesignRuntimeNodeDetails | null>) => found(FRAME));
+    expect(await selectDesignFrameBodyAtLocation({ workspaceId, folder: "/design/a", frame: FRAME, x: 10, y: 10, intent: "deepest", open })).toBeNull();
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(designWorkspaceView(workspaceId).selectedFrame).toBeNull();
+    await selectDesignFrameBodyAtLocation({ workspaceId, folder: "/design/a", frame: FRAME, x: 10, y: 10, intent: "plain", open });
+    expect(designWorkspaceView(workspaceId)).toMatchObject({ selectedFrame: FRAME.file, frameSelected: true });
+  });
+
+  it("selects a frame that can't open at a deep press, unless it is gone or something else was picked", async () => {
+    const workspaceId = "workspace-a", { sourceVersion: _source, ...broken } = FRAME;
+    const view = { ...broken, preparation: "unprepared" as const, previous: FRAME };
+    let snapshot = { frames: [], preparation: { revision: "r".repeat(64), epoch: 2, current: [], errors: { [FRAME.file]: "It has an error." }, descriptions: [view] } };
+    const press = { workspaceId, folder: "/design/a", frame: FRAME, reading: true, x: 10, y: 10, intent: "deepest" as const };
+    mocks.designFrameRuntime.mockReturnValue(null);
+    setDesignSelectionSnapshotReader(() => snapshot as never);
+    try {
+      expect(await selectDesignFrameBodyAtLocation({ ...press, open: async () => null })).toBeNull();
+      expect(designWorkspaceView(workspaceId)).toMatchObject({ selectedFrame: FRAME.file, selectedNodeId: null, frameSelected: true });
+      await selectDesignFrame(workspaceId, null);
+      await selectDesignFrameBodyAtLocation({ ...press, open: async () => { await selectDesignFrame(workspaceId, null); return null; } });
+      expect(designWorkspaceView(workspaceId).selectedFrame).toBeNull();
+      snapshot = { ...snapshot, preparation: { ...snapshot.preparation, descriptions: [] } };
+      await selectDesignFrameBodyAtLocation({ ...press, open: async () => null });
+      expect(designWorkspaceView(workspaceId).selectedFrame).toBeNull();
+    } finally { setDesignSelectionSnapshotReader(() => undefined); }
+  });
+
   it("hydrates the pasted group without retiring the next Ungroup command", async () => {
     const workspaceId = "workspace-a";
     useDesignWorkspaceUiStore.getState().setSelection(workspaceId, FRAME.file, "copy-group");
