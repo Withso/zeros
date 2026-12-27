@@ -320,3 +320,26 @@ it("keeps Claude warnings and reset-only observations out of the bridge and the 
   const store = await SessionStore.open(join(f.state, "sessions"), WORKSPACE_KEY);
   expect(JSON.stringify([f.relay.frames, store.snapshot("chat")])).not.toMatch(/planUsage|usedPercent|cycleId|utilization/);
 });
+
+it("reports the opening revision of each Claude turn after a no-MCP configuration change", async () => {
+  const f = await setup(driver => {
+    driver.prompt = async () => {
+      driver.opened!.onPlanUsage!({ provider: "claude", plan: null, observedAt: Date.now(),
+        windows: [{ id: "five-hour", usedPercent: 90, resetsAt: null }] });
+      return { stopReason: "end_turn" };
+    };
+  });
+  const revisions: string[] = [];
+  Object.assign(f.relay, { reportPlanUsage: ({ loginRevision }: { loginRevision: string }) => revisions.push(loginRevision) });
+  const configure = (loginRevision: string) => f.relay.receive({ ...f.configuration, loginRevision,
+    agents: { claude: { oauthToken: "offline-placeholder" } } });
+  await configure("4");
+  const opened = await f.open("claude");
+  if (opened.type !== "AGENT_SESSION_CREATED") throw new Error("Expected session");
+  const turn = (userMessageId: string) => f.request("AGENT_PROMPT", { agentId: "claude", sessionId: opened.session.sessionId,
+    userMessageId, prompt: [{ type: "text", text: "Synthetic warning" }] });
+  expect((await turn("before")).type).toBe("AGENT_PROMPT_COMPLETE");
+  await configure("5");
+  expect((await turn("after")).type).toBe("AGENT_PROMPT_COMPLETE");
+  expect(revisions).toEqual(["4", "5"]);
+});

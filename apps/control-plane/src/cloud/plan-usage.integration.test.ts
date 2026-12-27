@@ -16,13 +16,13 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("private plan usage through work
   afterEach(async () => { await f?.close(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
   afterAll(() => pool.end());
 
-  async function select(provider: "claude" | "codex", expectedRevision = 0) {
+  async function select(provider: "claude" | "codex", expectedRevision = 0, account = "synthetic-account") {
     await pool.query("UPDATE user_identities SET email_verified_at=clock_timestamp() WHERE user_id=$1", [f.creator.id]);
     const credentialId = randomUUID(), input = { credentialId, ownerUserId: f.creator.id, organizationId: f.organizationId,
       operationId: randomUUID(), expectedRevision: 0, displayName: "Fixture" };
     if (provider === "codex") {
       const vault = new DatabaseCloudAgentCredentialService(pool, { ...f.keys, refreshFingerprints: f.keys });
-      await vault.importCodex({ ...input, nativeCache: syntheticCodexCache() });
+      await vault.importCodex({ ...input, nativeCache: syntheticCodexCache({ account, refresh: randomUUID() }) });
     } else {
       await f.vault.put({ ...input, material: { kind: "claude-setup-token", accessToken: randomUUID() } });
     }
@@ -35,7 +35,6 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("private plan usage through work
     const reply = await f.hello(enabled ? features() : f.features);
     expect(reply.status).toBe(200);
     const { config } = await reply.json();
-    expect(config.planUsage).toBe(enabled ? 1 : undefined);
     return config.loginRevision as string;
   }
   async function report(observations: unknown[], enabled = true) {
@@ -54,6 +53,47 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("private plan usage through work
     const { agents } = CloudAgentOptionsSchema.parse(await response.json());
     return Object.fromEntries(agents.map(agent => [agent.id, agent.usage]));
   }
+
+  it.each([false, true])("offers private activity only when the worker advertises it (%s)", async enabled => {
+    const reply = await f.hello(enabled ? features() : f.features);
+    expect((await reply.json()).config.planUsage).toBe(enabled ? 1 : undefined);
+  });
+
+  it("reports a pending inbox only on negotiated HTTP activity carrying readings", async () => {
+    await select("claude");
+    await f.activate();
+    const observation = snapshot(await hello());
+    const activity = async (usage: boolean) => {
+      const reply = await f.worker("activity", { idle: true, ...(usage ? { planUsage: [observation] } : {}) }, { features: features() });
+      expect(reply.status).toBe(200);
+      return reply.json();
+    };
+    expect(await activity(true)).toHaveProperty("prompts", false);
+    expect([200, 201]).toContain((await f.send()).status);
+    expect(await activity(false)).not.toHaveProperty("prompts");
+    expect(await activity(true)).toHaveProperty("prompts", true);
+  });
+
+  it("keeps a Codex cycle across fresh credentials for one account but separates another account", async () => {
+    await select("codex");
+    const observation = { ...snapshot(await hello()), provider: "codex" };
+    await report([observation]);
+    const cycle = async () => (await read()).codex?.windows?.[0]?.cycleId;
+    const original = await cycle();
+    expect(original).toMatch(/^w_[A-Za-z0-9_-]{22}$/);
+    const reconnect = async (revision: number, account: string) => {
+      await select("codex", revision, account);
+      await report([observation]);
+      expect((await read()).codex).toBeNull();
+      const reply = await f.worker("config", undefined, { features: features(), method: "GET" });
+      await report([{ ...observation, loginRevision: (await reply.json()).config.loginRevision }]);
+      return cycle();
+    };
+    expect(await reconnect(1, "synthetic-account")).toBe(original);
+    const other = await reconnect(2, "another-account");
+    expect(other).toBeTruthy();
+    expect(other).not.toBe(original);
+  });
 
   it("only shows the payer a shared turn's reading, even when a member sent it or an admin asks", async () => {
     await select("claude");

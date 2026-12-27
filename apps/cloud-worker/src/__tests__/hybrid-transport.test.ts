@@ -20,7 +20,7 @@ const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); vi.useRealTimers(); });
 async function fixture(options: { hello?: Promise<void>; onFrame?: (frame: any) => void; heartbeatPhase?: number; config?: Record<string, unknown>; batch?: boolean;
   eventResult?: (event: any) => unknown; batchStatus?: (body: any, encoding: string | null) => number | undefined; activityStatus?: (body: any) => number | undefined;
-  waitingConfirmed?: (body: any) => boolean;
+  activityPrompts?: boolean; waitingConfirmed?: (body: any) => boolean;
   /** The control plane is unreachable: every route answers 503 (the request is still recorded, with `down`). */
   down?: () => boolean; retryMaxMs?: number } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "hybrid-transport-")), tokenFile = join(directory, "token");
@@ -44,8 +44,10 @@ async function fixture(options: { hello?: Promise<void>; onFrame?: (frame: any) 
     if (options.down?.()) { requests.at(-1)!.down = true; return new Response(null, { status: 503 }); }
     if (path === "hello") await options.hello;
     if (path === "hello" || path === "config") return Response.json({ config: { ...config, ...options.config, loginRevision: revision } });
-    if (path === "activity" && options.activityStatus?.(body)) return new Response(null, { status: options.activityStatus(body)! });
+    const activityStatus = path === "activity" && options.activityStatus?.(body);
+    if (activityStatus) return new Response(null, { status: activityStatus });
     if (path === "activity") return Response.json({ state: "running", loginRevision: revision,
+      ...(options.activityPrompts ? { prompts: true } : {}),
       ...(body.waiting && (options.waitingConfirmed?.(body) ?? true) ? { waiting: body.waiting.seq } : {}) });
     if (path === "bot-reply") return Response.json({ ok: true });
     if (path === "bot-source") return Response.json({ projects: [], total: 0 });
@@ -94,10 +96,10 @@ const socketBoundary = (socket: WebSocket) => new Promise<void>((resolve, reject
   socket.once("pong", pong); socket.once("close", closed); socket.ping();
 });
 
-async function idleInbox() {
+async function idleInbox(usage = false) {
   let hint = () => {}, parked!: () => void;
   let waiting = new Promise<void>(resolve => { parked = resolve; });
-  const f = await fixture({ onFrame: frame => { if (frame.t === "prompts") hint(); } });
+  const f = await fixture({ ...(usage ? { config: { planUsage: 1 }, activityPrompts: true } : {}), onFrame: frame => { if (frame.t === "prompts") hint(); } });
   const socket = await connectRelay(f);
   socket.send(JSON.stringify({ t: "push", prompts: true })); await socketBoundary(socket);
   const store = { onChange: () => () => {}, outboxEntries: () => [] } as unknown as SessionStore;
@@ -1111,7 +1113,7 @@ describe("worker → control plane context parity", () => {
     /** Where the sample sits in the request body when it is not the body itself. */
     within?: (body: any) => unknown };
   const REQUESTS: Record<string, Case> = {
-    "CloudV2WorkerActivitySchema.planUsage": { schema: relayProtocol.CloudV2WorkerActivitySchema.shape.planUsage.unwrap().element, path: "activity",
+    "CloudV2WorkerActivitySchema.planUsage": { get schema() { return relayProtocol.CloudV2WorkerActivitySchema.shape.planUsage.unwrap().element; }, path: "activity",
       sample: { provider: "codex", loginRevision: "0", contextId: C, observedAt: 1800014400000, plan: "plus", windows: null },
       send: (transport, sample) => { transport.reportPlanUsage(sample); return transport.send({ t: "idle", idle: true }); },
       within: body => body.planUsage[0] },
@@ -1361,6 +1363,35 @@ describe("plan-usage-v1", () => {
     await expect.poll(() => f.requests.some(r => r.path === "activity")).toBe(true);
     expect(f.requests.find(r => r.path === "activity")?.body.planUsage)
       .toEqual(expect.arrayContaining([{ ...early, windows: null }, later]));
+  });
+
+  it("repairs a missed push when a reading takes the safety pulse over HTTP", async () => {
+    const f = await idleInbox(true);
+    const pulls = () => f.requests.filter(request => request.path === "pull").map(request => request.body.waitMs);
+    f.nextWait(); f.socket.send(JSON.stringify({ t: "prompts" })); await f.wait();
+    expect(pulls()).toEqual([0, 0]);
+    f.transport.reportPlanUsage(reading);
+    await f.transport.send({ t: "idle", idle: true });
+    await expect.poll(pulls, { timeout: 2000 }).toEqual([0, 0, 0]);
+    expect(f.requests.find(r => r.path === "activity")?.body.planUsage).toEqual([reading]);
+  });
+
+  it.each([false, true])("retries a 503 with the original timestamp unless superseded (%s)", async supersede => {
+    let attempts = 0;
+    const f = await fixture({ config: { planUsage: 1 }, activityStatus: () => ++attempts === 1 ? 503 : undefined });
+    const first = { ...reading, windows: [{ ...reading.windows[0]!, usedPercent: 99 }] };
+    const next = { ...reading, observedAt: first.observedAt + 1 };
+    const reports = () => f.requests.filter(r => r.path === "activity").map(r => r.body.planUsage);
+    f.transport.reportPlanUsage(first);
+    await f.transport.send({ t: "idle", idle: true });
+    await expect.poll(() => reports().length).toBe(1);
+    if (supersede) f.transport.reportPlanUsage(next);
+    await f.transport.send({ t: "idle", idle: true });
+    await expect.poll(() => reports().length).toBe(2);
+    expect(reports()).toEqual([[first], [supersede ? next : first]]);
+    await f.transport.send({ t: "idle", idle: true });
+    await expect.poll(() => reports().length).toBe(3);
+    expect(reports()[2]).toBeUndefined();
   });
 
   it("retries ordinary activity without readings on a rolled-back control plane", async () => {
