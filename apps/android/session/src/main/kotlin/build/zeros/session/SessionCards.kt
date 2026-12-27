@@ -240,7 +240,7 @@ internal class SessionCards(
                 is DeskEvent.NewChat -> session.implement(event)
                 is DeskEvent.OpenPage -> chat.phone.open(event.address)
                 is DeskEvent.NotDone -> above.say(AboveNotice.NotDone)
-                is DeskEvent.Returned -> Unit
+                is DeskEvent.Returned -> if (event.hadFiles) above.say(AboveNotice.AttachAgain)
             }
         }
         error("A desk never stops to talk")

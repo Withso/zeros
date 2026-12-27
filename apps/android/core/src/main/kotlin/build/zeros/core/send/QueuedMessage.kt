@@ -104,6 +104,8 @@ public data class QueuedMessage(
     internal val isCut: Boolean = false,
     /** What it was called when the server ended it before an agent had it. */
     internal val earlierIds: List<String> = emptyList(),
+    /** An explicit request to continue once the usage limit resets. */
+    internal val notBefore: Long? = null,
 ) {
     @Serializable
     public enum class State {

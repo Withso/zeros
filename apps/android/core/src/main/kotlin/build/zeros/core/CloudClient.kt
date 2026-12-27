@@ -241,7 +241,14 @@ public class CloudClient(
         request: HistoryRequest,
         result: KSerializer<T>,
     ): T {
-        val reply = post(workspace, "history", WireJson.encodeToString(request), HistoryReply.serializer(result))
+        val reply =
+            post(
+                workspace,
+                "history",
+                WireJson.encodeToString(request),
+                HistoryReply.serializer(result),
+                feature = "context-compact-v1",
+            )
         val owner = reply.workspace ?: return reply.result
         if (owner.organizationId != workspace.organizationId ||
             !owner.id.equals(workspace.workspaceId, ignoreCase = true)
@@ -337,7 +344,8 @@ public class CloudClient(
         val PROMPT_ENDS =
             mapOf(
                 FEATURES to
-                    "workspace-title-code-points, prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1",
+                    "workspace-title-code-points, prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1, " +
+                    "model-overload-v1",
             )
 
         /** Without it, a workspace of several repositories refuses the connection. */

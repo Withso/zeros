@@ -392,7 +392,7 @@ class HelpTest {
         desk { phone ->
             val screen = phone.shown(build = TOO_LONG)
             phone.connects()
-            val trouble = assertNotNull(screen.trouble)
+            val trouble = assertIs<Trouble.TooLong>(screen.trouble)
             phone.taps(screen, Action.Compact)
             phone.hears("AGENT_LOAD_SESSION", """"code":"session-expired","message":"Over"""", "AGENT_ERROR")
             phone.pass()
@@ -402,14 +402,15 @@ class HelpTest {
             phone.hears("AGENT_LOAD_SESSION", """"sessionId":"exec-1","executionId":"exec-1"""", "AGENT_SESSION_LOADED")
             phone.hears("AGENT_COMPACT", """"code":"VALIDATION_FAILED","message":"Nothing to compact"""", "AGENT_ERROR")
             phone.pass()
-            assertEquals(2, screen.events.size)
+            assertEquals(1, screen.events.size)
+            assertEquals(trouble.copy(failed = true), screen.trouble)
 
             // A workspace that says nothing.
             phone.taps(screen, Action.Compact)
             phone.hears("AGENT_LOAD_SESSION", """"sessionId":"exec-1","executionId":"exec-1"""", "AGENT_SESSION_LOADED")
             phone.pass(2.minutes)
-            assertEquals(3, screen.events.size)
-            assertEquals(trouble, screen.trouble)
+            assertEquals(2, screen.events.size)
+            assertEquals(trouble.copy(failed = true), screen.trouble)
             assertEquals(emptyList(), phone.chat.prompts.items)
         }
 

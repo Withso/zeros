@@ -28,6 +28,7 @@ import build.zeros.core.send.MessageContent
 import build.zeros.core.send.SendOptions
 import build.zeros.core.send.SendResult
 import build.zeros.core.send.SendState
+import build.zeros.core.trouble.Compaction
 import build.zeros.core.trouble.Trouble
 import build.zeros.core.trouble.Trouble.Action
 import build.zeros.core.trouble.TurnRecord
@@ -129,6 +130,7 @@ public class ChatDesk internal constructor(
     /** The last messages of this phone, with the files that the session doesn't show. */
     private val contents = LinkedHashMap<String, MessageContent>()
     private var doing: Action? = null
+    private var refusedCompact: String? = null
 
     private val followUps =
         FollowUpSends(
@@ -406,14 +408,36 @@ public class ChatDesk internal constructor(
         action: Action,
     ): Boolean {
         val messageId = trouble.messageId
+        val reset = (trouble as? Trouble.UsageLimit)?.until?.takeIf { it > clock.instant() }?.toEpochMilli()
         return when (action) {
-            Action.TryAgain -> messageId != null && sendAgain(messageId)
-            Action.Continue -> send(MessageContent(CONTINUE))
-            Action.Start -> start(isRecovery = false) && (messageId == null || sendAgain(messageId, isAsked = false))
-            Action.Recover -> start(isRecovery = true) && (messageId == null || sendAgain(messageId, isAsked = false))
-            Action.Compact -> messageId != null && makeRoom(messageId)
-            Action.SignIn -> trouble is Trouble.ToolSignIn && openSignIn(trouble.serverId)
-            else -> false
+            Action.TryAgain -> {
+                val retry = trouble is Trouble.ModelUnavailable || reset != null
+                messageId != null && sendAgain(messageId, retry = retry, notBefore = reset)
+            }
+
+            Action.Continue -> {
+                send(MessageContent(CONTINUE), reset)
+            }
+
+            Action.Start -> {
+                start(isRecovery = false) && (messageId == null || sendAgain(messageId, isAsked = false))
+            }
+
+            Action.Recover -> {
+                start(isRecovery = true) && (messageId == null || sendAgain(messageId, isAsked = false))
+            }
+
+            Action.Compact -> {
+                messageId != null && makeRoom(messageId)
+            }
+
+            Action.SignIn -> {
+                trouble is Trouble.ToolSignIn && openSignIn(trouble.serverId)
+            }
+
+            else -> {
+                false
+            }
         }
     }
 
@@ -421,6 +445,9 @@ public class ChatDesk internal constructor(
     private suspend fun sendAgain(
         messageId: String,
         isAsked: Boolean = true,
+        retry: Boolean = false,
+        notBefore: Long? = null,
+        selected: SendOptions? = options(agent = null, joinsTurn = false),
         message: SentBefore? = visit?.message(messageId)?.let(::SentBefore),
     ): Boolean {
         val content = contents[messageId] ?: message?.content
@@ -433,7 +460,9 @@ public class ChatDesk internal constructor(
             }
 
             content != null -> {
-                send(content.copy(draft = content.draft.takeIf { Decision.of(content) == null }))
+                val request = content.copy(draft = content.draft.takeIf { Decision.of(content) == null })
+                val next = if (retry) request.continued(turn?.worked == true, CONTINUE) else request
+                send(next, notBefore, selected)
             }
 
             text != null -> {
@@ -447,9 +476,13 @@ public class ChatDesk internal constructor(
         }
     }
 
-    private suspend fun send(content: MessageContent): Boolean {
-        val options = options(agent = null, joinsTurn = false) ?: return false
-        return sender.send(content, options) is SendResult.Saved
+    private suspend fun send(
+        content: MessageContent,
+        notBefore: Long? = null,
+        selected: SendOptions? = options(agent = null, joinsTurn = false),
+    ): Boolean {
+        val options = selected ?: return false
+        return sender.send(content, options, notBefore = notBefore) is SendResult.Saved
     }
 
     /** True once the workspace is on its way. */
@@ -499,17 +532,33 @@ public class ChatDesk internal constructor(
     }
 
     private suspend fun makeRoom(messageId: String): Boolean {
-        val agent = visit?.turn?.agent ?: return false
+        val turn = visit?.turn ?: return false
+        val agent = turn.agent ?: return false
+        val selected = options(agent = null, joinsTurn = false)
         val message = visit?.message(messageId)?.let(::SentBefore)
         val chat = openChat()
         if (signs.workspace.value?.isAtRest == true && !wake()) return false
-        if (!compact(chat, link, agent.wireName, newId())) return false
+        when (compact(chat, link, agent.wireName, newId())) {
+            Compaction.State.Failed -> {
+                refusedCompact = messageId
+                return true
+            }
+
+            Compaction.State.Done -> {
+                refusedCompact = null
+            }
+
+            else -> {
+                return false
+            }
+        }
+        if (!turn.needsReply) return true
         val latest =
             chat.state.value.transcript
                 ?.let(TurnRecord::latest)
         // Someone went on meanwhile.
         if (latest?.id != messageId) return true
-        return sendAgain(messageId, message = message)
+        return sendAgain(messageId, message = message, selected = selected)
     }
 
     // What is sent from here
@@ -555,6 +604,7 @@ public class ChatDesk internal constructor(
         if (!scope.coroutineContext.job.isActive) return
         val sending = sender.state.value
         val judged = visit?.judge(sending) ?: Judgement()
+        val problem = judged.trouble
         latest = visit?.options ?: latest
         agent.value = visit?.turn?.agent?.wireName ?: owner
             ?: options(null, joinsTurn = false)?.let { ServerValue.Known(it.agent).wireName }
@@ -565,7 +615,12 @@ public class ChatDesk internal constructor(
             DeskState(
                 asks = asks,
                 send = sending.copy(rows = sending.rows.filterNot { Decision.of(it.message.content)?.askId in asked }),
-                trouble = if (isCloudOff) Trouble.CloudIsOff else judged.trouble,
+                trouble =
+                    when {
+                        isCloudOff -> Trouble.CloudIsOff
+                        problem is Trouble.TooLong && problem.turnId == refusedCompact -> problem.copy(failed = true)
+                        else -> problem
+                    },
                 reconnecting = judged.reconnecting,
                 stopped = judged.stopped,
                 isCloudOff = isCloudOff,

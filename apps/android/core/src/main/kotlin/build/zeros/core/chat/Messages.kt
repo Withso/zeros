@@ -65,6 +65,7 @@ public data class Message(
     val payload: String,
     /** In milliseconds. */
     val createdAt: Long,
+    val contextFull: Boolean? = null,
 )
 
 internal val Message.isByPerson: Boolean get() = byPerson != null
@@ -93,6 +94,7 @@ public data class TurnOpening(
     val kind: String,
     val payload: String,
     val createdAt: Long,
+    val contextFull: Boolean? = null,
 )
 
 /** Where a session was cut. What the person sent before that is no longer part of it. */

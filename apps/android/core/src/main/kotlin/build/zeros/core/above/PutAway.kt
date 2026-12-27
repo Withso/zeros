@@ -32,11 +32,12 @@ internal data class PutAway(
         val notes: List<String> = emptyList(),
     )
 
-    /** A tool that wasn't signed in to. The key says nothing about the time, so this counts for one turn. */
+    /** A hint stays dismissed in this chat. A wait belongs to just one turn. */
     @Serializable
     data class Tool(
         val turnId: String,
         val key: String,
+        val waiting: Boolean = key.endsWith(":wait"),
     )
 
     fun of(chatId: String): OfChat = chats[chatId] ?: OfChat()
@@ -45,7 +46,7 @@ internal data class PutAway(
     fun keys(
         chatId: String,
         turnId: String?,
-    ): Set<String> = troubles.toSet() + of(chatId).tools.filter { it.turnId == turnId }.map { it.key }
+    ): Set<String> = troubles.toSet() + of(chatId).tools.filter { !it.waiting || it.turnId == turnId }.map { it.key }
 
     fun with(
         trouble: Trouble.Dismissible,
@@ -55,7 +56,7 @@ internal data class PutAway(
         when {
             trouble !is Trouble.ToolSignIn -> copy(troubles = troubles.and(trouble.key))
             turnId == null -> this
-            else -> changed(chatId) { it.copy(tools = it.tools.and(Tool(turnId, trouble.key))) }
+            else -> changed(chatId) { it.copy(tools = it.tools.and(Tool(turnId, trouble.key, trouble.isWaiting))) }
         }
 
     fun withPlans(

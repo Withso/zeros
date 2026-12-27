@@ -63,6 +63,7 @@ class WorkspaceConnectionTest {
             assertEquals("""{"wake":false}""", asked.body?.decodeToString())
             assertTrue("workspace-repositories-v1" in asked.headers.getValue("X-Zeros-Client-Features"))
             val socket = phone.machine.socket
+            assertTrue("context-compact-v1" in socket.request.headers["X-Zeros-Client-Features"].orEmpty())
             assertEquals(FakeWorkspace.URL, socket.request.url)
             assertEquals("zeros.cloud.v2, ticket.secret-1, zeros.cloud.v2.explicit-wake", socket.subprotocol)
             assertEquals(emptyList(), socket.received())

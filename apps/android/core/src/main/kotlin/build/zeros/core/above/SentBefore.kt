@@ -12,6 +12,7 @@ import build.zeros.core.send.PromptPart
 import build.zeros.core.send.PromptSegment
 import build.zeros.core.send.SendOptions
 import build.zeros.core.trouble.Row
+import build.zeros.core.trouble.TurnRecord
 import build.zeros.core.trouble.part
 import build.zeros.core.trouble.text
 import build.zeros.core.trouble.value
@@ -96,3 +97,23 @@ internal val ServerValue<AgentId>.wireName: String
             is ServerValue.Known -> AgentId.serializer().descriptor.getElementName(value.ordinal)
             is ServerValue.Unknown -> raw
         }
+
+/** Keep the failed turn in place and give its retry a short bubble of its own. */
+internal fun MessageContent.continued(
+    worked: Boolean,
+    shown: String,
+): MessageContent {
+    val first = parts.firstOrNull() as? PromptPart.Text
+    val original = bubble?.retryText ?: text
+    val prefix = TurnRecord.CONTINUATION
+    val words = if (worked && !original.startsWith(prefix)) prefix + original else original
+    val prompt =
+        when {
+            !worked -> parts
+            first == null -> listOf(PromptPart.Text(words)) + parts
+            first.text.startsWith(prefix) -> parts
+            else -> listOf(first.copy(text = prefix + first.text)) + parts.drop(1)
+        }
+    val next = PromptBubble(retryText = words, displayText = shown, attachments = bubble?.attachments)
+    return copy(text = shown, parts = prompt, bubble = next)
+}

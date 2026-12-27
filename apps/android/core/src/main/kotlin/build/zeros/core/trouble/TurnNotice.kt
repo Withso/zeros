@@ -119,7 +119,7 @@ public data class TurnNotice(
                 code = fields.text("code"),
                 message = fields.text("message") ?: return null,
                 cause = cloud?.let(::cause),
-                retryAt = cloud?.time("retryAt") ?: fields.time("retryAt"),
+                retryAt = fields.time("limitResetsAt") ?: cloud?.time("retryAt") ?: fields.time("retryAt"),
                 isPast = false,
             )
         }

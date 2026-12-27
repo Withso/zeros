@@ -69,4 +69,7 @@
     <string name="above_stopped_elsewhere">Stopped on another device</string>
     <string name="above_stopped_here">Stopped by you</string>
     <string name="above_stopping">Stopping…</string>
+    <string name="above_compact_failed">Couldn’t make room</string>
+    <string name="above_continue_then">Continue then</string>
+    <string name="above_notice_attach_again">Attach the files again</string>
 </resources>

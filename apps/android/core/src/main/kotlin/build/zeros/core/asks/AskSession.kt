@@ -245,6 +245,7 @@ public class AskSession(
             }
 
             is AskFrame.Ready -> {
+                mutableState.update { it.copy(canCompact = null) }
                 takesPlanReviews = said.takesPlanReviews
                 heard.clear()
                 isLoaded = false
@@ -253,6 +254,7 @@ public class AskSession(
             }
 
             AskFrame.Loaded -> {
+                mutableState.update { it.copy(canCompact = frame.fields.flag("canCompact")) }
                 isLoaded = true
                 if (listing != null) waitForMore()
             }

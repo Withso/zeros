@@ -57,15 +57,19 @@ public data class SendQueue internal constructor(
     internal operator fun get(id: String): QueuedMessage? = messages.find { it.id == id }
 
     /** What can go now. */
-    internal fun next(isBusy: Boolean): QueuedMessage? {
+    internal fun next(
+        isBusy: Boolean,
+        now: Long = Long.MIN_VALUE,
+    ): QueuedMessage? {
         if (stop != null) return null
-        val ready = messages.filter { it.state == State.Waiting && it.id != editing }
+        val due = messages.filterNot { it.notBefore != null && now < it.notBefore }
+        val ready = due.filter { it.state == State.Waiting && it.id != editing }
         // It also ends what runs, and nothing may go before it that it would take out of the session again.
         ready.find { it.mustReplace && !isPaused }?.let { return it }
         ready.find { it.joinsTurn }?.let { return it }
         if (isBusy || messages.any { !it.isHere }) return null
         ready.find { it.isFirst || (it.planReview != null && !isPaused) }?.let { return it }
-        return if (isPaused) null else messages.firstOrNull()?.takeIf { it in ready }
+        return if (isPaused) null else due.firstOrNull()?.takeIf { it in ready }
     }
 
     /** Whether [message] still stands here as it was, and nobody is changing it. */

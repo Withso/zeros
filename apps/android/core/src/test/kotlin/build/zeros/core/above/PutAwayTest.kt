@@ -43,7 +43,7 @@ class PutAwayTest {
     private fun tool(key: String) = Trouble.ToolSignIn("s", null, isWaiting = false, key, emptyList())
 
     @Test
-    fun `a trouble of the workspace counts everywhere, and one of a tool in its turn`() {
+    fun `a tool hint stays away in its chat and an active wait only in its turn`() {
         val lost = Trouble.WorkLost(ServerValue.Known(LostWork.Restored.Nothing), null, "lost:1", emptyList())
         val away =
             PutAway()
@@ -51,7 +51,11 @@ class PutAwayTest {
                 .with(tool("tool:s"), "a", "u1")
                 .with(tool("tool:s"), "b", null)
         assertEquals(setOf("lost:1", "tool:s"), away.keys("a", "u1"))
-        assertEquals(setOf("lost:1"), away.keys("a", "u2"))
+        assertEquals(setOf("lost:1", "tool:s"), away.keys("a", "u2"))
+        val wait = tool("tool:s:wait").copy(isWaiting = true)
+        val next = away.with(wait, "a", "u2")
+        assertEquals(setOf("lost:1", "tool:s", "tool:s:wait"), next.keys("a", "u2"))
+        assertEquals(setOf("lost:1", "tool:s"), next.keys("a", "u3"))
         assertEquals(setOf("lost:1"), away.keys("b", null))
     }
 
@@ -67,7 +71,8 @@ class PutAwayTest {
     @Test
     fun `it is there after a restart, and gone with the access`() =
         runTest {
-            kept().change { it.withPlans("a", setOf("plan:1")) }
+            kept().change { it.withPlans("a", setOf("plan:1")).with(tool("tool:s"), "a", "u1") }
+            assertEquals(setOf("tool:s"), kept().restored().keys("a", "u2"))
             testScheduler.advanceUntilIdle()
             assertEquals(listOf("plan:1"), kept().restored().of("a").plans)
             kept().erase()

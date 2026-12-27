@@ -10,12 +10,24 @@ import build.zeros.core.send.PromptBubble
 import build.zeros.core.send.PromptPart
 import build.zeros.core.send.PromptSegment
 import build.zeros.core.send.SendOptions
+import build.zeros.core.trouble.TurnRecord
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 /** What a message of the transcript says when it goes once more. */
 class SentBeforeTest {
+    @Test
+    fun `continuing work keeps one preamble and the original words through another retry`() {
+        val content = checkNotNull(sent(""""text":"Fix it"""").content)
+        val continued = content.continued(true, "Continue")
+        val words = TurnRecord.CONTINUATION + "Fix it"
+        assertEquals(listOf<PromptPart>(PromptPart.Text(words)), continued.parts)
+        assertEquals(PromptBubble(retryText = words, displayText = "Continue"), continued.bubble)
+        assertEquals(continued, continued.continued(true, "Continue"))
+        assertEquals(continued, continued.continued(false, "Continue"))
+    }
+
     private fun sent(
         fields: String,
         kind: String = "text",
@@ -71,6 +83,9 @@ class SentBeforeTest {
             content.parts,
         )
         assertEquals(image, content.bubble?.attachments?.first())
+        val retry = content.continued(false, "Continue")
+        assertEquals(content.parts, retry.parts)
+        assertEquals(content.bubble?.attachments, retry.bubble?.attachments)
     }
 
     @Test

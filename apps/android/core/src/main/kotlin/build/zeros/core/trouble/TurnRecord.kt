@@ -70,7 +70,15 @@ public data class TurnRecord(
     /** The oldest first, without those of helper agents and those that are only for the logs. */
     val notices: List<TurnNotice>,
     val compactions: List<Compaction>,
+    val worked: Boolean = false,
+    val roomFailed: Boolean = false,
+    val contextFull: Boolean = false,
 ) {
+    internal val needsReply: Boolean
+        get() =
+            contextFull || status?.known == TurnStatus.Failed || stopReason?.known == StopReason.PromptTooLong ||
+                notices.any { it.isFailure && !it.isPast && it.code == "contextWindowExceeded" }
+
     internal val hasEnded: Boolean
         get() = status?.known.let { it != null && it != TurnStatus.Running }
 
@@ -79,7 +87,7 @@ public data class TurnRecord(
 
     public companion object {
         /** `TURN_CONTINUATION_PREAMBLE` of the protocol. */
-        private const val CONTINUATION =
+        internal const val CONTINUATION =
             "Continue the interrupted request below. Check the current state and preserve completed work; " +
                 "do not repeat completed actions.\n\nOriginal request:\n"
 
@@ -88,7 +96,9 @@ public data class TurnRecord(
             val messages = transcript.messages
             val start = messages.indexOfLast { Row(it).beginsTurn }
             if (start >= 0) return of(messages[start], messages.subList(start + 1, messages.size))
-            return transcript.opening?.let { of(Message(0, it.id, it.kind, it.payload, it.createdAt), messages) }
+            return transcript.opening?.let {
+                of(Message(0, it.id, it.kind, it.payload, it.createdAt, it.contextFull), messages)
+            }
         }
 
         /** Of the turn that [opening] began, with the messages from there to the next turn. */
@@ -98,6 +108,7 @@ public data class TurnRecord(
         ): TurnRecord? {
             val first = Row(opening).takeIf { it.isPersons } ?: return null
             val fields = first.fields ?: return null
+            if (!first.beginsTurn) return null
             val summary = fields.part("turnSummary")
             val rows = after.map(::Row)
             return TurnRecord(
@@ -111,6 +122,18 @@ public data class TurnRecord(
                 isContinuation = listOf("text", "retryText").any { CONTINUATION in fields.text(it).orEmpty() },
                 isFromOtherChat = fields.part("localFrom") != null,
                 notices = TurnNotice.of(opening.id, rows),
+                contextFull =
+                    opening.contextFull == true ||
+                        rows.any {
+                            it.message.contextFull == true && it.message.kind == "error_notice" &&
+                                it.fields?.part("turnFailure")?.text("turnId") == opening.id && !it.isAside
+                        },
+                worked = rows.any { it.isOf(opening.id) && it.isWork },
+                roomFailed =
+                    rows
+                        .lastOrNull { it.isOf(opening.id) && (it.isWork || it.compaction != null) }
+                        ?.compaction
+                        ?.state == Compaction.State.Failed,
                 compactions = rows.mapNotNull { row -> row.compaction?.takeIf { row.isOf(opening.id) } },
             )
         }
