@@ -258,7 +258,7 @@ database("cloud GitHub composition", () => {
     expect(await read()).toMatchObject([{ repository: "former/project", number: 7 }]);
   });
 
-  it("orders verified names for a second repository independently of checkout updates", async () => {
+  async function twoCheckouts() {
     const id = randomUUID(), repository = "second/project";
     await pool.query(`INSERT INTO cloud_v2_workspaces(id,org_id,creator_user_id,name,repository,branch,base_branch,state,source_repositories)
       VALUES($1,$2,$3,'Workspace','former/project','topic','main','creating',$4)`,
@@ -268,12 +268,76 @@ database("cloud GitHub composition", () => {
     await workspaces.acceptWorkerHello(token, boot);
     await pool.query(`INSERT INTO cloud_v2_workspace_repositories(workspace_id,position,repository,repository_id,branch,base_branch)
       VALUES($1,1,$2,43,'topic','main')`, [id, repository]);
+    await services.metadata.checkout(token, boot, { repository, sequence: 1, branch: "topic", baseBranch: "main", headSha: head });
+    return { id, repository };
+  }
+
+  async function transferFixture(secondary: boolean) {
+    const { id, repository } = secondary ? await twoCheckouts() : (await fixture()).workspace;
+    const repositoryId = secondary ? 43 : 42;
+    owner = "former";
+    const lookup = `/repositories/${repositoryId}`;
+    const source = () => ({ ...repo(), id: repositoryId });
+    fetcher.mockImplementation(async (value, init) => {
+      const path = new URL(String(value)).pathname;
+      if (path === lookup) return Response.json(source());
+      if (path === "/repositories/42") return Response.json({ ...repo(), owner: { login: "primary" } });
+      if (path.endsWith("/pulls/7")) {
+        const pr = pull();
+        return Response.json({ ...pr, state: "closed", merged_at: "2026-02-02T01:02:03Z",
+          base: { ...pr.base, repo: source() }, head: { ...pr.head, repo: source() } });
+      }
+      return defaultFetch(value, init);
+    });
+    const status = () => services.service.execute(id, userId, { repository, op: "gh.authStatus", params: {} });
+    const details = () => services.service.execute(id, userId, { repository, op: "gh.prGet", params: { prNumber: 7 } });
+    const history = async () => (await services.mergedPulls(id, userId, repository)).items;
+    await details();
+    expect(await history()).toMatchObject([{ repository: "former/project", number: 7 }]);
+    return { id, repository, status, details, history, lookup };
+  }
+
+  it.each([false, true])("ignores a delayed account status across a transfer (secondary=%s)", async secondary => {
+    const f = await transferFixture(secondary);
+    let release!: () => void, received!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const started = new Promise<void>(resolve => { received = resolve; });
+    const respond = fetcher.getMockImplementation()!;
+    fetcher.mockImplementationOnce(async (value, init) => {
+      const response = await respond(value, init);
+      received();
+      await held;
+      return response;
+    });
+    owner = "intermediate";
+    const pending = f.status();
+    try {
+      await started;
+      expect(new URL(String(fetcher.mock.calls.at(-1)![0])).pathname).toBe(f.lookup);
+      owner = "current";
+      expect(await f.details()).toMatchObject({ authority: { repository: "current/project" } });
+      expect(await f.history()).toMatchObject([{ repository: "current/project" }]);
+    } finally { release(); await pending; }
+    expect(await f.history()).toMatchObject([{ repository: "current/project" }]);
+    expect(await services.metadata.context(f.id, userId, undefined, f.repository)).toMatchObject({ repository: "current/project" });
+  });
+
+  it.each([false, true])("skips an unchanged account status write (secondary=%s)", async secondary => {
+    const f = await transferFixture(secondary);
+    const table = secondary ? "cloud_v2_github_workspace_repositories" : "cloud_v2_github_workspaces";
+    const version = async () => (await pool.query(`SELECT xmin::text FROM ${table} WHERE workspace_id=$1`, [f.id])).rows[0].xmin;
+    const before = await version();
+    await f.status();
+    expect(await version()).toBe(before);
+  });
+
+  it("orders verified names for a second repository independently of checkout updates", async () => {
+    const { id, repository } = await twoCheckouts();
     await pool.query(`INSERT INTO cloud_v2_merged_pulls(workspace_id,repository_id,repository,pr_number,merged_at,head_sha)
       VALUES ($1,43,$2,7,now(),$3)`, [id, repository, head]);
     fetcher.mockImplementation(async (value, init) => new URL(String(value)).pathname === "/repositories/43"
       ? Response.json({ ...repo(), id: 43, owner: { login: "moved" } }) : defaultFetch(value, init));
     await services.mergedPulls(id, userId);
-    await services.metadata.checkout(token, boot, { repository, sequence: 1, branch: "topic", baseBranch: "main", headSha: head });
     await pool.query("UPDATE cloud_v2_workspaces SET state='stopped' WHERE id=$1", [id]);
     const read = async () => (await services.mergedPulls(id, userId, repository)).items;
     expect(await read()).toMatchObject([{ repository: "moved/project", number: 7 }]);
