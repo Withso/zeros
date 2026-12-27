@@ -13,6 +13,8 @@ nonisolated struct SessionPullRequestFace: Equatable {
     let words: String
     var number: Int?
     var step: Step?
+    /// Beside Merge the button already says that it's ready. VoiceOver keeps the full words.
+    var shortWords: String?
 
     /// There are changes and no pull request.
     static func changes(_ count: Int) -> Self {
@@ -27,7 +29,8 @@ nonisolated struct SessionPullRequestFace: Equatable {
         case .merged: Self(icon: "lucide-git-merge", tone: .merged, words: words, number: number, step: newWork ? .create : .archive)
         case .closed: Self(icon: "lucide-git-pull-request-closed", words: words, number: number, step: .archive)
         case .draft: Self(icon: "lucide-git-pull-request-draft", words: words, number: number)
-        case .ready(let allowed): Self(icon: open, tone: .good, words: words, number: number, step: allowed ? .merge : nil)
+        case .ready(let allowed): Self(icon: open, tone: .good, words: words, number: number, step: allowed ? .merge : nil,
+                                       shortWords: failedChecks(checks?.checks.count { $0.outcome == .failed } ?? 0))
         // The number makes room for the button.
         case .failed: Self(icon: open, tone: .bad, words: words, step: .fix)
         case .conflicts: Self(icon: open, tone: .bad, words: words, step: .resolve)
@@ -45,7 +48,7 @@ nonisolated struct SessionPullRequestFace: Equatable {
         case .queued: String(localized: "In merge queue")
         case .autoMerge: String(localized: "Auto-merge on")
         case .ready: ready(checks)
-        case .failed(let count): count == 1 ? String(localized: "1 check failed") : String(localized: "\(count) checks failed")
+        case .failed(let count): failure(count)
         case .notMergeable: String(localized: "Can’t be merged yet")
         case .waitingForApproval(let count):
             count == 1 ? String(localized: "1 check waits for approval") : String(localized: "\(count) checks wait for approval")
@@ -56,6 +59,12 @@ nonisolated struct SessionPullRequestFace: Equatable {
         case .blocked: String(localized: "Blocked from merging")
         }
     }
+
+    private static func failure(_ count: Int) -> String {
+        count == 1 ? String(localized: "1 check failed") : String(localized: "\(count) checks failed")
+    }
+
+    private static func failedChecks(_ count: Int) -> String? { count > 0 ? failure(count) : nil }
 
     /// The Mac names confirmed optional checks first. A missing requirement never earns that label.
     private static func ready(_ checks: CloudPullRequestChecks?) -> String {
@@ -69,7 +78,7 @@ nonisolated struct SessionPullRequestFace: Equatable {
                 if optional {
                     parts.append(failures == 1 ? String(localized: "1 optional check failed") : String(localized: "\(failures) optional checks failed"))
                 } else {
-                    parts.append(failures == 1 ? String(localized: "1 check failed") : String(localized: "\(failures) checks failed"))
+                    parts.append(failure(failures))
                 }
             }
             if cancelled > 0 {

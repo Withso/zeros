@@ -20,7 +20,10 @@ final class SessionPullStateTests: SessionCase {
         let pill = app.buttons.matching(NSPredicate(format: "identifier == 'session-pull-request' AND label BEGINSWITH %@", words)).firstMatch
         XCTAssertTrue(pill.waitForExistence(timeout: 10))
         XCTAssertEqual(app.buttons["session-pull-request-step"].firstMatch.label, step)
-        if let note { XCTAssertTrue(pill.label.contains(note), pill.label) }
+        if let note {
+            XCTAssertTrue(pill.label.contains(note), pill.label)
+            XCTAssertEqual(pill.frame.height, 44, accuracy: 1)
+        }
         shoot(app, "session-113-" + scenario, settled: pill)
         pill.tap()
         let state = app.descendants(matching: .any).matching(identifier: "pull-request-state").firstMatch
@@ -51,12 +54,17 @@ final class SessionPullStateTests: SessionCase {
         pill.tap()
         let archive = app.buttons["Archive"].firstMatch
         XCTAssertTrue(archive.waitForExistence(timeout: 5))
+        let sheetCreate = app.collectionViews.buttons["Create PR"].firstMatch
+        let github = app.buttons["pull-request-github"].firstMatch
+        let gap = archive.frame.minY - sheetCreate.frame.maxY
+        XCTAssertGreaterThan(gap, 10)
+        XCTAssertEqual(gap, github.frame.minY - archive.frame.maxY, accuracy: 1)
         shoot(app, "session-115-new-commit-sheet", settled: archive)
         archive.tap()
         let question = app.alerts.firstMatch
         XCTAssertTrue(question.waitForExistence(timeout: 5))
         question.buttons["Cancel"].tap()
-        app.collectionViews.buttons["Create PR"].firstMatch.tap()
+        sheetCreate.tap()
         let sent = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'message-text' AND label CONTAINS 'Create a PR'")).firstMatch
         XCTAssertTrue(sent.waitForExistence(timeout: 10))
     }

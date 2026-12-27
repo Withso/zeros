@@ -99,7 +99,9 @@ private struct SessionPullRequestParts: View {
             if pull.newWork, model.allows(.create) {
                 Section {
                     SessionCardButton(title: Text("Create PR")) { create(pull) }.disabled(pull.giving).bareRow()
-                    if model.allows(.archive), model.work.pulls.first(where: \.newWork) === pull {
+                }
+                if model.allows(.archive), model.work.pulls.first(where: \.newWork) === pull {
+                    Section {
                         SessionCardButton(title: Text("Archive")) { model.take(.archive, of: pull) }.bareRow()
                     }
                 }
