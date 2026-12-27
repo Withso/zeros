@@ -195,7 +195,7 @@ final class ChatSender {
     private var refreshing = false
     /// Messages whose turn is over, though the chat was last read before it had them. They stand in it until it is read
     /// again.
-    private(set) var unread: [OutgoingMessage] = []
+    private(set) var unread: [ChatSendQueue.Delivered] = []
     /// The next try for a message that never left, while nothing else brings one.
     private var again: Task<Void, Never>?
     /// The moment the first message waits for.
@@ -507,7 +507,7 @@ final class ChatSender {
         guard valid, let epoch else { return }
         queue.observe(epoch: epoch)
         let kept = Set(queue.unsettled.map(\.id) + queue.entries.map(\.id))
-        unread += asked.filter { !kept.contains($0.id) && inChat($0.id) == false }.map { OutgoingMessage(id: $0.id, text: $0.text) }
+        unread += asked.filter { !kept.contains($0.id) && inChat($0.id) == false }
         if queue.delivered == nil { lastLive = live }
         try? await persist()
         await drain()

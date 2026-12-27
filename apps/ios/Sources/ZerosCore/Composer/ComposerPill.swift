@@ -112,6 +112,13 @@ public struct ComposerText: Codable, Sendable, Equatable {
     /// Nothing but spaces and line breaks, and no pill.
     public var isBlank: Bool { pills.isEmpty && !string.contains { !$0.isWhitespace } }
 
+    /// What stands behind `sent`, which is the beginning of these words. Nil when that was changed.
+    public func behind(_ sent: ComposerText) -> ComposerText? {
+        let own = string.unicodeScalars, gone = sent.string.unicodeScalars
+        guard own.starts(with: gone), pills.starts(with: sent.pills) else { return nil }
+        return ComposerText(String(String.UnicodeScalarView(own.dropFirst(gone.count))), pills: Array(pills.dropFirst(sent.pills.count)))
+    }
+
     /// What the agent reads.
     public var sent: String { written(\.sent) }
     /// What another app gets.

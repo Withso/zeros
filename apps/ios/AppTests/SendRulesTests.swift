@@ -299,7 +299,7 @@ import ZerosCore
         let one = try #require(sender.queue.delivered?.id)
         await server.end(one, "completed")
         await sender.refreshDelivered()
-        #expect(sender.queue.isEmpty && sender.unread == [OutgoingMessage(id: one, text: "one")])
+        #expect(sender.queue.isEmpty && sender.unread.map(\.id) == [one])
         await sender.chatRead(toItsEnd: false)
         #expect(sender.unread.count == 1)
         await sender.chatRead()

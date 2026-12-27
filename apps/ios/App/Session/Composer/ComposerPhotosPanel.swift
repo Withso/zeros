@@ -6,6 +6,8 @@ import SwiftUI
 /// into the chat. Zeros sees only what you pick, so iOS asks for no permission.
 struct ComposerPhotosPanel: View {
     static let height: CGFloat = 312
+    /// Its upper edge above the screen's bottom: Apple adds the strip with the handle, and leaves some room below.
+    static let top: CGFloat = height + 28, margin: CGFloat = 8
 
     /// What is picked, in the order you tapped.
     @Binding var picked: [PhotosPickerItem]
@@ -21,6 +23,8 @@ struct ComposerPhotosPanel: View {
     @State private var place: CGRect?
     /// The larger picker has its pictures.
     @State private var isLargeReady = false
+    /// Turned on its side, the phone is too low for half a page: the panel fills it.
+    @Environment(\.verticalSizeClass) private var heightClass
 
     private var isFull: Bool { detent == .large }
 
@@ -44,7 +48,10 @@ struct ComposerPhotosPanel: View {
                 }
             }
             .overlay {
-                if !isFull { ComposerPhotosButtons(place: place, close: close, camera: camera, search: { detent = .large }) }
+                if !isFull {
+                    ComposerPhotosButtons(place: heightClass == .compact ? nil : place, isHalf: heightClass != .compact, close: close,
+                                          camera: camera, search: { detent = .large })
+                }
             }
             .background { ComposerPlaceReader { read($0) } }
             .ignoresSafeArea()
@@ -57,6 +64,8 @@ struct ComposerPhotosPanel: View {
 
     private func read(_ place: CGRect) {
         guard let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return }
+        // Once it is turned back nothing says where it is, so its place from before has to last.
+        guard window.screen.bounds.height > window.screen.bounds.width else { return }
         // Pulled up to its full height it covers the field, which stays where it was.
         let height = window.screen.bounds.height - place.minY
         guard height > 0, height < 500, place != self.place else { return }
@@ -83,6 +92,8 @@ struct ComposerPhotosPanel: View {
 /// it lays glass out on the whole screen while the panel is only half as high.
 private struct ComposerPhotosButtons: UIViewRepresentable {
     let place: CGRect?
+    /// The panel is half as high as the page.
+    let isHalf: Bool
     let close: () -> Void
     let camera: (() -> Void)?
     let search: () -> Void
@@ -93,6 +104,7 @@ private struct ComposerPhotosButtons: UIViewRepresentable {
         view.actions = ["photos-close": close, "photos-search": search]
         view.actions["photos-camera"] = camera
         view.place = place
+        view.isHalf = isHalf
     }
 
     final class Buttons: UIView {
@@ -102,6 +114,9 @@ private struct ComposerPhotosButtons: UIViewRepresentable {
         /// The panel in the window.
         var place: CGRect? {
             didSet { if place != oldValue { setNeedsLayout() } }
+        }
+        var isHalf = true {
+            didSet { if isHalf != oldValue { setNeedsLayout() } }
         }
         private lazy var close = button("lucide-x", String(localized: "Close"), id: "photos-close")
         private lazy var camera = button("lucide-camera", String(localized: "Camera"), id: "photos-camera")
@@ -129,7 +144,13 @@ private struct ComposerPhotosButtons: UIViewRepresentable {
 
         override func layoutSubviews() {
             super.layoutSubviews()
-            let panel = (place.map { bounds.intersection(convert($0, from: nil)) } ?? bounds).insetBy(dx: Self.edge, dy: Self.edge)
+            var area = place.map { bounds.intersection(convert($0, from: nil)) } ?? bounds
+            // Opened on its side and then turned upright, it never said where it stands.
+            if place == nil, isHalf, area.height > 500 {
+                let top = ComposerPhotosPanel.top, margin = ComposerPhotosPanel.margin
+                area = CGRect(x: margin, y: area.maxY - top, width: area.width - 2 * margin, height: top - margin)
+            }
+            let panel = area.insetBy(dx: Self.edge, dy: Self.edge)
             guard window != nil, panel.width > 0, panel.height > 0 else { return }
             let size = CGSize(width: Self.side, height: Self.side)
             close.frame = CGRect(origin: panel.origin, size: size)
