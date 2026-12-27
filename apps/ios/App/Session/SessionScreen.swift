@@ -32,6 +32,7 @@ struct SessionScreen: View {
                 if !SessionTimelineState.current(model).isQuiet { bottom.background { fade } }
             }
             .readsBottomInset(into: $safeBottom)
+            .ignoresSafeArea(model.field.isAbovePanel ? .keyboard : [], edges: .bottom)
             .background(ZerosColor.canvas)
             .sessionDrop(model: model)
             // The bar shows the title menu; the name is for VoiceOver and the back button's menu.

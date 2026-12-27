@@ -9,6 +9,9 @@ import ZerosCore
 final class SessionField {
     /// Apple's photos panel is open below the field.
     var showsPhotos = false
+    /// You tapped the field over the panel, and the keyboard isn't there yet.
+    private(set) var waitsForKeyboard = false
+    @ObservationIgnored var hasKeyboard = false { didSet { if hasKeyboard { waitsForKeyboard = false } } }
     /// The field reaches from the title to the keyboard.
     var isFull = false
     /// The words fill the field as high as it gets by itself.
@@ -33,9 +36,25 @@ final class SessionField {
     /// The photos panel's height, from the screen's bottom.
     var panel: CGFloat = ComposerPhotosPanel.height
 
+    /// The field stands above the panel, and the keyboard's own room doesn't count: that is gone at once when the panel
+    /// opens, while its height is told a moment later, and the chat fell into the room between.
+    var isAbovePanel: Bool { showsPhotos || waitsForKeyboard }
+
+    /// The keyboard takes the panel's place. The field stays up until it comes, or for a moment where none does.
+    func closePhotosForKeyboard() {
+        guard showsPhotos else { return }
+        showsPhotos = false
+        guard !hasKeyboard else { return }
+        waitsForKeyboard = true
+        Task {
+            try? await Task.sleep(for: .milliseconds(700))
+            waitsForKeyboard = false
+        }
+    }
+
     /// From the field to the safe area below it.
     func gap(_ safeBottom: CGFloat) -> CGFloat {
-        if showsPhotos { return panel + ComposerSize.cardGap - safeBottom }
+        if isAbovePanel { return panel + ComposerSize.cardGap - BottomGap.ofWindow }
         // A little more above the keyboard than today's field has.
         return safeBottom < 50 ? BottomGap.of(safeBottom) : 12
     }
