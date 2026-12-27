@@ -174,9 +174,9 @@ internal class SessionCards(
                 id = id,
                 message = words,
                 choice = selected,
-                onSave = { changed, choice, release ->
+                onSave = { changed, choice, rest ->
                     val now = choice?.options ?: options
-                    session.save(id, changed, now, release) { refused ->
+                    session.save(id, changed, now, rest) { refused ->
                         val cards = session.cards
                         cards?.change(id, refused, now)
                         cards != null
@@ -229,9 +229,9 @@ internal class SessionCards(
                 message = message,
                 isInSession = true,
                 choice = selected,
-                onSave = { words, choice, release ->
+                onSave = { words, choice, rest ->
                     above.changing = null
-                    session.sayAgain(id, words, choice, release) { refused ->
+                    session.sayAgain(id, words, choice, rest) { refused ->
                         // Meanwhile the person can change another one.
                         val cards = session.cards?.takeUnless { it.composer.look.value.isChanging }
                         cards?.sayAgain(id, refused, choice)

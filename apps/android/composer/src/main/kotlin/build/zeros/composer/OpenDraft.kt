@@ -51,14 +51,20 @@ internal class OpenDraft(
         return drafts[chat].revision
     }
 
-    fun retain(
-        message: Draft,
+    fun submit(
+        rest: Draft,
         changed: String?,
-    ): () -> Unit {
-        val revision = drafts[chat].revision?.takeIf { it.id == changed }
-        return drafts.retain(chat) { next ->
-            if (revision == null) message.followedBy(next) else next.copy(revision = next.revision ?: revision)
-        }
+        enqueue: suspend (String?) -> Boolean,
+    ) {
+        val remaining =
+            if (changed == null) {
+                rest
+            } else {
+                detach()
+                val own = drafts[chat].copy(revision = null)
+                if (rest.isEmpty) own else own.followedBy(rest)
+            }
+        drafts.submit(chat, remaining, enqueue)
     }
 
     fun detach() {

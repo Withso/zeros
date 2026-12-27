@@ -37,7 +37,7 @@ internal class SamplePhone(
     /** Without it, the app is as it will be until messages may leave the phone. */
     canSend: Boolean = true,
     private val store: SampleStore = SampleStore(),
-    val sends: SampleSends = SampleSends(),
+    val sends: SampleSends = SampleSends(store),
     clearFiles: Boolean = true,
 ) {
     private val config = AuthConfig(Channel.Alpha, version = "0.0.0", clientId = "client_sample")

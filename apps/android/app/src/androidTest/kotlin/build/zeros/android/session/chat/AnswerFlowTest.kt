@@ -568,7 +568,12 @@ class AnswerFlowTest : AboveFlow() {
     }
 
     @Test
-    fun aQueuedEditSurvivesAColdStart() {
+    fun aQueuedEditSurvivesAColdStart() = restartEdit(false)
+
+    @Test
+    fun anEditHoldsTheOldWordsEvenWhenTheQueueWriteFailed() = restartEdit(true)
+
+    private fun restartEdit(fail: Boolean) {
         open()
         branch()
         compose.runOnIdle { app.cloud.isOnline = false }
@@ -576,6 +581,7 @@ class AnswerFlowTest : AboveFlow() {
         app.closeKeyboard()
         waitFor(hasText("Waiting for connection"))
         press("More for this message")
+        app.sends.isFull = fail
         press("Edit")
         waitFor(hasText("Editing queued message"))
         field.performTextReplacement("My new wording")
@@ -583,6 +589,7 @@ class AnswerFlowTest : AboveFlow() {
         compose.mainClock.advanceTimeBy(1500)
         compose.waitForIdle()
         app.resetPhone()
+        app.sends.isFull = false
         compose.runOnIdle { app.cloud.isOnline = true }
         waitFor(hasText(workspace.name))
         open()
@@ -593,6 +600,14 @@ class AnswerFlowTest : AboveFlow() {
             "Replacement missing after restart",
             compose.onAllNodesWithText("My new wording", substring = true).fetchSemanticsNodes().isNotEmpty(),
         )
+        field.assertTextContains("My new wording")
+        press("Save")
+        app.closeKeyboard()
+        waitUntilGone(hasText("Editing queued message"))
+        press("Resume")
+        app.waitUntil { prompts.isNotEmpty() }
+        assertEquals("My new wording", prompts.single().shown)
+        assertTrue("1,520 ms" in prompts.single().text)
     }
 
     @Test
@@ -914,6 +929,46 @@ class AnswerFlowTest : AboveFlow() {
         app.waitUntil { prompts.isNotEmpty() }
         assertEquals("Delete me", prompts.single().shown)
         assertTrue("1,520 ms" in prompts.single().text)
+    }
+
+    @Test
+    fun aCommittedQuestionDoesNotReturnToTheField() {
+        open()
+        branch()
+        write("Already in the queue")
+        app.closeKeyboard()
+        app.waitUntil {
+            runBlocking {
+                app.store
+                    .drafts(owner)
+                    .values
+                    .any { "Already in the queue" in it }
+            }
+        }
+        compose.runOnIdle {
+            app.cloud.isOnline = false
+            app.store.blockDraftClear = true
+        }
+        press("Send")
+        waitFor(hasText("Waiting for connection"))
+        app.resetPhone()
+        app.store.blockDraftClear = false
+        compose.runOnIdle { app.cloud.isOnline = true }
+        waitFor(hasText(workspace.name))
+        open()
+        app.waitUntil { prompts.isNotEmpty() }
+        assertEquals("Already in the queue", prompts.single().shown)
+        assertTrue(
+            compose.onAllNodes(hasSetTextAction() and hasText("Already in the queue")).fetchSemanticsNodes().isEmpty(),
+        )
+        assertTrue(
+            runBlocking {
+                app.store
+                    .drafts(owner)
+                    .values
+                    .none { "Already in the queue" in it }
+            },
+        )
     }
 
     private val owner = AccountKey("alpha", SampleAccount.ID)

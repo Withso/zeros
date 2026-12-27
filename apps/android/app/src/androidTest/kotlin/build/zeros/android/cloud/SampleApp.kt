@@ -41,8 +41,8 @@ internal class SampleApp(
     private fun newScope() =
         CoroutineScope(SupervisorJob() + dispatcher + CoroutineExceptionHandler { _, crash -> crashes += crash })
 
-    private val store = SampleStore()
-    private val queue = SampleSends()
+    val store = SampleStore()
+    private val queue = SampleSends(store)
     private var generation by mutableIntStateOf(0)
     private var account = lazy { newScope() }
     private val scope get() = account.value

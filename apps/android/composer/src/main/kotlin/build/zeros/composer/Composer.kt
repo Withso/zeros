@@ -254,7 +254,13 @@ public class Composer internal constructor(
                 ) {
                     desk.choices.keep(chatId, selected)
                 }
-                val send = { ready: Draft -> go(tapped.changed, asked, ready, selected, unavailable) }
+                val deliver: suspend (Draft, String?) -> Boolean =
+                    if (changing == null) {
+                        session.delivery(selected, asked, unavailable)
+                    } else {
+                        { words, rest -> changing.asked.onSave(words, selected, rest) }
+                    }
+                val send = { ready: Draft -> go(tapped.changed, ready, deliver) }
                 if (now.sendState == SendState.Waiting) {
                     desk.waitFor(tapped, draft, now, session::startWorkspace, send)
                 } else {
@@ -267,10 +273,8 @@ public class Composer internal constructor(
     /** By then another message can stand in the field, and the agent can ask something else. */
     private fun go(
         changed: String?,
-        asked: String?,
         ready: Draft,
-        choice: AgentChoice?,
-        unavailable: Boolean,
+        deliver: suspend (Draft, String?) -> Boolean,
     ) {
         if (ready.sendState != SendState.Ready) return
         val current = draft.of(changed) ?: return
@@ -284,18 +288,8 @@ public class Composer internal constructor(
                 tiles = current.tiles.filterNot { it.id in ids },
                 handoff = null,
             )
-        val release = draft.retain(sent.message, changed)
-        if (changed == null) {
-            // First out of the field, because what can't be sent comes back into it.
-            draft.changeOwn { rest.copy(revision = it.revision) }
-            session.send(sent.message, choice, asked, unavailable, release)
-        } else {
-            val message = draft.changing.value?.asked
-            draft.begin(null)
-            attaching.settle()
-            if (!rest.isEmpty) draft.changeOwn { it.followedBy(rest) }
-            message?.onSave(sent.message, choice, release) ?: release()
-        }
+        draft.submit(rest, changed) { remaining -> deliver(sent.message, remaining) }
+        if (changed != null) attaching.settle()
         takeWords(draft.now.words)
     }
 

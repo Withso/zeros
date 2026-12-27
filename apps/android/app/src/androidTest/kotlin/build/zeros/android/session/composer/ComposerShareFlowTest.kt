@@ -173,9 +173,9 @@ class ComposerShareFlowTest {
         rule.waitForIdle()
         val changed = mutableListOf<Draft>()
         val message =
-            MessageToChange("m1", Draft(Words("Run it")), onSave = { draft, _, release ->
-                release()
+            MessageToChange("m1", Draft(Words("Run it")), onSave = { draft, _, _ ->
                 changed += draft
+                true
             })
         onMain { field.edit(message) }
         onMain { desk.composers.share(received(screenshot(), text = "Why do they jump?"), desk.chat) }

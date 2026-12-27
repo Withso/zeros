@@ -345,14 +345,14 @@ public data class SendQueue internal constructor(
     internal fun read(from: Long): SendQueue = copy(readFrom = maxOf(readFrom, from))
 
     /** The app was closed while a message was on its way, or while one was being changed. */
-    internal fun restored(): SendQueue {
+    internal fun restored(editedId: String? = null): SendQueue {
         val restored =
             copy(
                 messages = messages.map { if (it.state == State.Sending) it.copy(state = State.Unsure) else it },
-                editing = null,
+                editing = editedId?.takeIf { get(it)?.isHere == true },
             )
         // What the person wanted to say differently doesn't go by itself.
-        return if (editing == null) restored else restored.held()
+        return if (editing == null && restored.editing == null) restored else restored.held()
     }
 
     private fun QueuedMessage.failed(problem: SendProblem) =

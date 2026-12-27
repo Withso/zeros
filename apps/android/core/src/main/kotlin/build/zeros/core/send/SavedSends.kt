@@ -4,6 +4,7 @@ import build.zeros.core.Placement
 import build.zeros.core.WireJson
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.chat.ChatAddress
+import build.zeros.core.composer.Draft
 import build.zeros.core.transcripts.Handoff
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
@@ -14,7 +15,12 @@ public class SavedSendQueue(
     /** Everything but the messages. */
     public val head: String,
     public val messages: Map<String, String>,
-)
+    private val draft: String? = null,
+) {
+    /** The draft can have saved the revision even when the queue failed to persist the edit hold. */
+    internal val editedId: String?
+        get() = draft?.let { decoded(Draft.serializer(), it)?.revision }?.takeUnless { it.isInSession }?.id
+}
 
 /** What differs from the copy before. */
 public class SendQueueChange(
@@ -22,6 +28,11 @@ public class SendQueueChange(
     public val head: String?,
     public val messages: Map<String, String>,
     public val gone: Set<String>,
+    public val submitted: SubmittedDraft? = null,
+)
+
+public class SubmittedDraft(
+    public val rest: String?,
 )
 
 /**
@@ -128,7 +139,10 @@ private fun <T> decoded(
     }
 
 /** What has to be written after [last]. */
-internal fun SendQueue.changeFrom(last: SendQueue): SendQueueChange {
+internal fun SendQueue.changeFrom(
+    last: SendQueue,
+    submitted: SubmittedDraft? = null,
+): SendQueueChange {
     val before = last.messages.associateBy { it.id }
     val order = messages.map { it.id }
     val head = Head(order, isPaused, stop, stoppedTurns, readFrom, goesOn, editing, handoff, localRetry)
@@ -136,6 +150,7 @@ internal fun SendQueue.changeFrom(last: SendQueue): SendQueueChange {
         head = WireJson.encodeToString(head).takeUnless { this == SendQueue() },
         messages =
             messages.filter { it != before[it.id] }.associate { it.id to WireJson.encodeToString(it) },
+        submitted = submitted,
         gone = before.keys - messages.mapTo(mutableSetOf()) { it.id },
     )
 }

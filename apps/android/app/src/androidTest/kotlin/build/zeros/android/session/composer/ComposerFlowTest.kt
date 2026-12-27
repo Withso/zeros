@@ -576,9 +576,9 @@ class ComposerFlowTest {
         val saved = mutableListOf<Draft>()
         onMain {
             composer.edit(
-                MessageToChange("m1", Draft(Words("Run it")), onSave = { draft, _, release ->
-                    release()
+                MessageToChange("m1", Draft(Words("Run it")), onSave = { draft, _, _ ->
                     saved += draft
+                    true
                 }),
             )
         }
@@ -601,13 +601,7 @@ class ComposerFlowTest {
         type("My own words")
         var stopped = 0
         val message =
-            MessageToChange("m1", Draft(Words("Run it")), onSave = {
-                _,
-                _,
-                release,
-                ->
-                release()
-            }, onStop = { stopped++ })
+            MessageToChange("m1", Draft(Words("Run it")), onSave = { _, _, _ -> true }, onStop = { stopped++ })
         onMain { composer.edit(message) }
         type(" twice")
         onMain { composer.stopChanging() }
@@ -625,9 +619,9 @@ class ComposerFlowTest {
         val saved = mutableListOf<Draft>()
         onMain {
             composer.edit(
-                MessageToChange("m1", Draft(Words("Run it")), onSave = { draft, _, release ->
-                    release()
+                MessageToChange("m1", Draft(Words("Run it")), onSave = { draft, _, _ ->
                     saved += draft
+                    true
                 }),
             )
         }
@@ -651,9 +645,9 @@ class ComposerFlowTest {
             MessageToChange(
                 "m1",
                 Draft(Words("Run it")),
-                onSave = { draft, _, release ->
-                    release()
+                onSave = { draft, _, _ ->
                     done += draft.words.text
+                    true
                 },
                 onStop = { done += "stopped" },
             )
@@ -681,9 +675,9 @@ class ComposerFlowTest {
             MessageToChange(
                 "m1",
                 Draft(Words("Read this")),
-                onSave = { draft, _, release ->
-                    release()
+                onSave = { draft, _, _ ->
                     done += "${draft.words.text} with ${draft.tiles.size}"
+                    true
                 },
                 onStop = { done += "stopped" },
             )
@@ -717,13 +711,7 @@ class ComposerFlowTest {
     fun aChangeThatNobodyGoesOnWithStops() {
         var stopped = 0
         val message =
-            MessageToChange("m1", Draft(Words("Run it")), onSave = {
-                _,
-                _,
-                release,
-                ->
-                release()
-            }, onStop = { stopped++ })
+            MessageToChange("m1", Draft(Words("Run it")), onSave = { _, _, _ -> true }, onStop = { stopped++ })
         onMain { composer.edit(message) }
         turning.isTurned = true
         chat = desk.address("other")
@@ -743,13 +731,7 @@ class ComposerFlowTest {
         onMain { composer.send() }
         onMain {
             composer.edit(
-                MessageToChange("m1", Draft(tiles = listOf(spec)), onSave = {
-                    _,
-                    _,
-                    release,
-                    ->
-                    release()
-                }),
+                MessageToChange("m1", Draft(tiles = listOf(spec)), onSave = { _, _, _ -> true }),
             )
         }
         onMain { composer.remove(spec.id) }
@@ -765,7 +747,7 @@ class ComposerFlowTest {
 
         onMain {
             composer.edit(
-                MessageToChange("m1", Draft(Words("Read"), listOf(spec)), onSave = { _, _, release -> release() }),
+                MessageToChange("m1", Draft(Words("Read"), listOf(spec)), onSave = { _, _, _ -> true }),
             )
         }
         onMain { composer.remove(spec.id) }
@@ -940,17 +922,11 @@ class ComposerFlowTest {
         val other = Draft(Words("Something else"))
         onMain {
             composer.edit(
-                MessageToChange("m1", other, isInSession = true, onSave = {
-                    _,
-                    _,
-                    release,
-                    ->
-                    release()
-                }),
+                MessageToChange("m1", other, isInSession = true, onSave = { _, _, _ -> true }),
             )
         }
         assertEquals(SendLook.Off, composer.look.value.send)
-        onMain { composer.edit(MessageToChange("m2", other, onSave = { _, _, release -> release() })) }
+        onMain { composer.edit(MessageToChange("m2", other, onSave = { _, _, _ -> true })) }
         waitFor { composer.look.value.send == SendLook.On }
         onMain { composer.stopChanging() }
         onMain { desk.session.news.value = SessionNews() }
@@ -1028,13 +1004,7 @@ class ComposerFlowTest {
         // One of them is in the field once more.
         onMain {
             composer.edit(
-                MessageToChange("m1", Draft(tiles = listOf(notes)), onSave = {
-                    _,
-                    _,
-                    release,
-                    ->
-                    release()
-                }),
+                MessageToChange("m1", Draft(tiles = listOf(notes)), onSave = { _, _, _ -> true }),
             )
         }
         assertTrue(copies.all { it.exists() })

@@ -204,6 +204,7 @@ public class ChatSender internal constructor(
         /** The message of the session that the person said differently. The session goes on from there. */
         replaces: String? = null,
         unavailable: Boolean = false,
+        submitted: SubmittedDraft? = null,
     ): SendResult =
         here {
             val message =
@@ -228,7 +229,7 @@ public class ChatSender internal constructor(
             stopNotice = null
             if (stop == StopState.Failed) stop = StopState.Idle
             val saved =
-                change {
+                change(submitted = submitted) {
                     val next = it.with(message, place)
                     if (unavailable) {
                         next.notSent(
@@ -274,6 +275,7 @@ public class ChatSender internal constructor(
         content: MessageContent,
         options: SendOptions,
         ofId: String? = null,
+        submitted: SubmittedDraft? = null,
     ): SendResult =
         here {
             val id = queue.editing?.takeIf { ofId == null || it == ofId } ?: return@here SendResult.NotSaved
@@ -285,7 +287,7 @@ public class ChatSender internal constructor(
                     handoff = message.content.handoff,
                     expectedRevision = content.expectedRevision ?: message.content.expectedRevision,
                 )
-            val isSaved = change { it.edited(id, updated, options) }
+            val isSaved = change(submitted = submitted) { it.edited(id, updated, options) }
             if (isSaved && queue[id] != null) SendResult.Saved(id) else SendResult.NotSaved
         } ?: SendResult.NotSaved
 
@@ -528,14 +530,15 @@ public class ChatSender internal constructor(
         var wait = FIRST_WAIT
         while (true) {
             try {
-                kept = saved.sendQueue(account, chat)?.queue() ?: SendQueue()
+                val record = saved.sendQueue(account, chat)
+                kept = record?.queue() ?: SendQueue()
+                queue = kept.restored(record?.editedId)
                 break
             } catch (_: IOException) {
                 delay(wait)
                 wait = minOf(wait * 2, LONGEST_WAIT)
             }
         }
-        queue = kept.restored()
         if (queue.stop != null) stop = StopState.Unsure
         if (queue.stop != null || queue.unsure != null) lost()
         if (queue.messages.any { it.mustReplace }) takingOut = settling()
@@ -553,6 +556,7 @@ public class ChatSender internal constructor(
         mustSave: Boolean = true,
         /** What leaves the queue doesn't come back. */
         isLast: Boolean = true,
+        submitted: SubmittedDraft? = null,
         discard: Boolean? = null,
         change: (SendQueue) -> SendQueue,
     ): Boolean =
@@ -562,7 +566,7 @@ public class ChatSender internal constructor(
             val deleting = discard ?: discarded
             val durable = if (deleting) next.cleared() else next
             val isSaved =
-                durable == kept || saved.save(account, chat, durable.changeFrom(kept))
+                (durable == kept && submitted == null) || saved.save(account, chat, durable.changeFrom(kept, submitted))
             if (isSaved) {
                 kept = durable
                 discarded = deleting

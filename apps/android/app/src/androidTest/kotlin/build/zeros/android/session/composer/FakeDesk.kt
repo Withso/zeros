@@ -60,7 +60,7 @@ internal class FakeDesk(
 ) {
     val chat = address("easing")
     val workspace = FakeWorkspace()
-    val session = RecordedSession()
+    val session = RecordedSession(drafts, chat)
     val ears = FakeEars()
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val composers =
@@ -198,7 +198,10 @@ private const val TOOLS =
     """{"state":"ready","entries":[{"id":"linear","name":"Linear","status":"connected","toolCount":12}]}"""
 
 /** Writes down what the field asks of the rest of the session. */
-internal class RecordedSession : ComposerSession {
+internal class RecordedSession(
+    private val storage: FakeDrafts,
+    private val source: ChatAddress,
+) : ComposerSession {
     override val news = MutableStateFlow(SessionNews(title = "Easing on the desktop"))
     val sent = mutableListOf<Pair<Draft, AgentChoice?>>()
     val done = mutableListOf<String>()
@@ -207,17 +210,17 @@ internal class RecordedSession : ComposerSession {
     val answered = mutableListOf<String?>()
     override var asked: String? = null
 
-    override fun send(
-        message: Draft,
+    override fun delivery(
         choice: AgentChoice?,
         asked: String?,
         unavailable: Boolean,
-        release: () -> Unit,
-    ) {
-        sent += message to choice
-        answered += asked
-        release()
-    }
+    ): suspend (Draft, String?) -> Boolean =
+        { message, rest ->
+            if (rest == null) storage.texts.remove(source) else storage.texts[source] = rest
+            sent += message to choice
+            answered += asked
+            true
+        }
 
     override fun stopAgent() {
         done += "stop"
