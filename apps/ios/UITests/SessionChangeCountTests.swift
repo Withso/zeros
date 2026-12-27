@@ -6,8 +6,10 @@ final class SessionChangeCountTests: SessionCase {
     @MainActor func testSleepingWorkspaceKeepsItsFullCountAfterRelaunch() {
         let app = XCUIApplication()
         app.launchArguments = ["-fixture-account", "-fixture-change-count"]
-        for asleep in [false, true] {
-            if asleep { app.launchArguments.append("-fixture-asleep") }
+        app.launchEnvironment["FIXTURE_COUNT_RUN"] = UUID().uuidString
+        for launch in 1...3 {
+            if launch == 2 { app.launchArguments.append("-fixture-asleep") }
+            if launch == 3 { app.launchEnvironment["FIXTURE_COUNT_RUN"] = UUID().uuidString }
             app.launch()
             let workspace = app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"]
             XCTAssertTrue(workspace.waitForExistence(timeout: 15))
@@ -21,8 +23,14 @@ final class SessionChangeCountTests: SessionCase {
             let turn = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '1 changed file'")).firstMatch
             XCTAssertTrue(turn.waitForExistence(timeout: 10))
             let count = app.buttons.matching(NSPredicate(format: "identifier == 'session-pull-request' AND label == '3 changed files'")).firstMatch
+            if launch == 3 {
+                // A different run starts asleep and has never counted this workspace.
+                XCTAssertFalse(count.waitForExistence(timeout: 3))
+                app.terminate()
+                return
+            }
             XCTAssertTrue(count.waitForExistence(timeout: 10))
-            if asleep {
+            if launch == 2 {
                 XCTAssertTrue((title.value as? String)?.contains("Asleep") == true)
                 shoot(app, "session-133-saved-count", settled: count)
                 count.tap()
