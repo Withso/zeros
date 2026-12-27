@@ -19,7 +19,7 @@
 // cleanly once the closing fence lands.
 // ──────────────────────────────────────────────────────────
 
-import { marked, Renderer, type Token, type Tokens, type TokensList } from "marked";
+import { marked, Renderer, type MarkedOptions, type Token, type Tokens, type TokensList } from "marked";
 import DOMPurify, { type Config } from "dompurify";
 import { fileRefLocation, fileRefPath, type FileRefLocation } from "./markdown-file-path";
 import { isLoopbackUrl } from "@/renderer/shell/workbench/tabs/localhost-url";
@@ -27,6 +27,7 @@ import { parseComputerLink } from "@zeros/protocol/computer-link";
 import { parseLocalLink } from "@zeros/protocol/local-orchestration";
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 import { fileMediaType } from "@zeros/protocol/file-media";
+import { isFormulaToken, lexWithFormulas, mayHaveFormula, type Formula } from "./markdown-formulas";
 
 // Re-exported so callers can keep importing it from the markdown barrel; the
 // detection itself lives in markdown-file-path.ts (pure → unit-testable).
@@ -124,13 +125,13 @@ const MARKDOWN_MAX_INPUT_BYTES = 1_000_000;
 /** Prose has no authority over application styling or named controls. Apply
  * this before adding our own table wrappers/file chips; authored Design HTML
  * uses its separate preview policy. */
-function sanitizeProse(html: string, workspaceImages = false, images = true): string {
+function sanitizeProse(html: string, workspaceImages = false, images = true, extraTags = 0): string {
   // Bytes alone do not bound DOM construction: deeply nested raw HTML can
   // make the browser parser quadratic. Charge structural work before parsing.
   let tags = 0;
   let truncated = false;
   for (let index = 0; index < html.length; index++) {
-    if (html[index] === "<" && ++tags > 2_048) {
+    if (html[index] === "<" && ++tags > 2_048 + extraTags) {
       html = html.slice(0, index);
       truncated = true;
       break;
@@ -294,15 +295,22 @@ function markCallouts(html: string): string {
 // + subagent cards).
 
 export type MarkdownSegment =
-  | { type: "html"; html: string }
+  | { type: "html"; html: string; formulas?: SegmentFormulas }
   | { type: "code"; lang: string; code: string };
+
+/** A segment's `html` shows its formulas as code. This is what it takes to
+ *  draw them instead, once formula-drawing.ts is loaded (drawFormulas). */
+interface SegmentFormulas {
+  html: string;
+  list: Formula[];
+}
 
 /** One active Local message owns this parser; completed/hidden messages drop it. */
 /** Chat answers keep single line breaks (`breaks`), as chat apps and GitHub comments do: an agent's
  *  "1\n2\n3" is three lines, not "1 2 3". Markdown files keep CommonMark soft breaks. */
-type SegmentOptions = { breaks?: boolean };
+type SegmentOptions = { breaks?: boolean; formulas?: boolean };
 
-export function createStreamingMarkdownRenderer({ breaks = false }: SegmentOptions = {}): (text: string) => MarkdownSegment[] {
+export function createStreamingMarkdownRenderer({ breaks = false, formulas = false }: SegmentOptions = {}): (text: string) => MarkdownSegment[] {
   let previousInput = "";
   let previousSegments: MarkdownSegment[] = [];
   let prefixChars = 0;
@@ -314,7 +322,7 @@ export function createStreamingMarkdownRenderer({ breaks = false }: SegmentOptio
       prefixChars = 0;
       prefix = [];
     }
-    const tokens = marked.lexer(input.slice(prefixChars), { ...marked.defaults, breaks });
+    const tokens = lexSegments(input.slice(prefixChars), breaks, formulas, true);
     // A top-level, closed fence followed by a newline cannot be extended by
     // later prose. Reference links are different: a later definition can alter
     // earlier prose, so any bracket-bearing prose keeps that suffix reparsable.
@@ -324,7 +332,7 @@ export function createStreamingMarkdownRenderer({ breaks = false }: SegmentOptio
     for (let index = 0; index < tokens.length; index++) {
       const token = tokens[index];
       consumed += token.raw.length;
-      if (token.type !== "code" && token.raw.includes("[")) safe = false;
+      if (token.type !== "code" && token.type !== "formula" && token.raw.includes("[")) safe = false;
       if (safe && token.type === "code" &&
           input[prefixChars + consumed] === "\n" && closedFence(token.raw)) {
         stableEnd = index + 1;
@@ -368,10 +376,15 @@ type FileLink = (href: string) => string | null;
  *  resolves become file chips, and inline code stays code. */
 export function renderMarkdownSegments(
   text: string,
-  { fileLink, breaks = false }: { fileLink?: FileLink } & SegmentOptions = {},
+  { fileLink, breaks = false, formulas = false, live = false }: { fileLink?: FileLink; live?: boolean } & SegmentOptions = {},
 ): MarkdownSegment[] {
   if (!text) return [];
-  return renderMarkdownTokenSegments(marked.lexer(markdownSegmentInput(text), { ...marked.defaults, breaks }), fileLink);
+  return renderMarkdownTokenSegments(lexSegments(markdownSegmentInput(text), breaks, formulas, live), fileLink);
+}
+
+function lexSegments(input: string, breaks: boolean, formulas: boolean, live: boolean): TokensList {
+  const options = { ...marked.defaults, breaks };
+  return formulas && mayHaveFormula(input) ? lexWithFormulas(input, options, live) : marked.lexer(input, options);
 }
 
 function renderMarkdownTokenSegments(tokens: TokensList, fileLink?: FileLink): MarkdownSegment[] {
@@ -384,11 +397,13 @@ function renderMarkdownTokenSegments(tokens: TokensList, fileLink?: FileLink): M
     // slice or those links would render as literal text.
     const slice = prose as unknown as TokensList;
     slice.links = tokens.links;
-    const html = markCallouts(wrapTablesInScroller(sanitizeProse(marked.parser(slice), !fileLink)));
-    segments.push({
-      type: "html",
-      html: linkifyFilePaths(html, fileLink),
-    });
+    const formulas: Formula[] = [];
+    const parsed = marked.parser(slice, { ...marked.defaults, extensions: formulaSlots(formulas) });
+    const html = linkifyFilePaths(
+      markCallouts(wrapTablesInScroller(sanitizeProse(parsed, !fileLink, true, formulas.length * 2))), fileLink);
+    segments.push(formulas.length
+      ? { type: "html", html: fillFormulaSlots(html, formulas), formulas: { html, list: formulas } }
+      : { type: "html", html });
     prose = [];
   };
   for (const tok of tokens) {
@@ -405,6 +420,54 @@ function renderMarkdownTokenSegments(tokens: TokensList, fileLink?: FileLink): M
   }
   flushProse();
   return segments;
+}
+
+// A formula crosses sanitization as an empty element naming its place in the
+// segment's list, and its markup goes in afterwards. That is safe because the
+// slot can only be found again as an element: in attributes and text the
+// serializer escapes the quotes and "<" it starts with. What goes in is
+// escaped source, or MathML that drawFormula sanitized by itself.
+const FORMULA_SLOT = crypto.getRandomValues(new Uint32Array(4)).join("-");
+const FORMULA_SLOTS = new RegExp(`<code title="${FORMULA_SLOT}:(\\d+)"></code>`, "g");
+/** A segment draws this many formulas, of this many characters altogether. More
+ * of them are ordinary code, and longer ones stay as code. */
+const MAX_FORMULAS = 500;
+const MAX_DRAWN_CHARS = 32_768;
+/** formula-drawing.ts's drawFormula: null when it can't be drawn. */
+type DrawFormula = (tex: string, display: boolean) => string | null;
+
+function formulaSlots(formulas: Formula[]): MarkedOptions["extensions"] {
+  const slot = (token: Formula) => formulas.length < MAX_FORMULAS
+    ? `<code title="${FORMULA_SLOT}:${formulas.push(token) - 1}"></code>` : `<code>${escapeHtml(token.source)}</code>`;
+  return {
+    childTokens: {},
+    renderers: {
+      formula: (token) => !isFormulaToken(token) ? "" : token.block ? `<p>${slot(token)}</p>\n` : slot(token),
+    },
+  };
+}
+
+function fillFormulaSlots(html: string, formulas: readonly Formula[], draw?: DrawFormula): string {
+  let chars = 0;
+  return html.replace(FORMULA_SLOTS, (_slot, index: string) => {
+    const { source, tex, display, open } = formulas[Number(index)];
+    const drawing = !draw || open || (chars += tex.length) > MAX_DRAWN_CHARS ? null : draw(tex, display);
+    const tag = drawing ? "span" : "code";
+    // `data-formula` is what Copy and Add to chat take instead of the drawing.
+    // Find leaves formulas out: a drawing doesn't hold the text it came from.
+    return `<${tag} class="zeros-md-formula${display ? " zeros-md-formula-display" : ""}" data-formula="${escapeHtml(source)}" data-find-skip>` +
+      `${drawing ?? escapeHtml(source)}</${tag}>`;
+  });
+}
+
+/** The segments with their formulas drawn; the others stay the same objects. */
+export function drawFormulas(segments: MarkdownSegment[], draw: DrawFormula): MarkdownSegment[] {
+  return segments.map((segment) => segment.type === "html" && segment.formulas
+    ? { ...segment, html: fillFormulaSlots(segment.formulas.html, segment.formulas.list, draw) } : segment);
+}
+
+function escapeHtml(text: string): string {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
 /** Rewrite file references into clickable chips so a path looks identical

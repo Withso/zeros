@@ -2,20 +2,32 @@
 import argparse
 import hashlib
 import json
+import subprocess
+from functools import cache
 from pathlib import Path
-from urllib.request import urlopen
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[2]
 NOISE = ROOT / 'packages/protocol/src/crypto/noise'
 VENDOR = NOISE / 'vendor'
 MANIFEST = json.loads((VENDOR / 'sources.json').read_text())
+# Git's server, as for our own checkout: the one for raw files answers 503 when it is busy.
+CLONE = TemporaryDirectory()
+
+
+def git(*command):
+    return subprocess.run(['git', '-C', CLONE.name, *command], check=True, stdout=subprocess.PIPE, timeout=120).stdout
+
+
+@cache
+def fetch(repository, commit):
+    git('fetch', '--quiet', '--depth=1', f'https://github.com/{repository}.git', commit)
 
 
 def get(name, path):
     source = MANIFEST[name]
-    url = f"https://raw.githubusercontent.com/{source['repository']}/{source['commit']}/{path}"
-    with urlopen(url, timeout=30) as response:
-        data = response.read()
+    fetch(source['repository'], source['commit'])
+    data = git('show', f"{source['commit']}:{path}")
     if hashlib.sha256(data).hexdigest() != source['sha256'][path]:
         raise ValueError(f"Source digest mismatch: {path}")
     return data.decode('utf-8')
@@ -93,5 +105,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--write', action='store_true')
     args = parser.parse_args()
+    git('init', '--quiet', '--bare')
     subset()
     vectors()

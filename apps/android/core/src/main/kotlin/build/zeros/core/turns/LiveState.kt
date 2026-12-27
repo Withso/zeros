@@ -8,6 +8,8 @@ public data class LiveState(
     val isWorking: Boolean? = null,
     /** A question, a permission or a plan is open. The agent waits for the person then. */
     val isAskingPerson: Boolean = false,
+    /** The agent's process has ended or the workspace sleeps, so nothing that it began goes on. */
+    val isGone: Boolean = false,
     /** The setting "In-between messages". Without it they are steps of the groups. */
     val showsInBetween: Boolean = true,
     /** Who wrote a message, by its id. Only other people than the one who reads. */

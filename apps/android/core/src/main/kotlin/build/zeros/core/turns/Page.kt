@@ -41,7 +41,8 @@ internal class Page(
 
     /** If the helper works now. Null if nobody knows. */
     fun isLive(helper: Entry.Call): Boolean? {
-        val ids = helper.taskIds().ifEmpty { return null }
+        // Codex never says which of its helpers work.
+        val ids = helper.taskIds().ifEmpty { return if (state.isGone) false else null }
         return liveIds?.let { live -> ids.any { it in live } }
     }
 

@@ -6,6 +6,7 @@ import build.zeros.core.trouble.Stopped
 import build.zeros.core.turns.Entry.Call.Status
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 /** What the person decided, who stopped a turn, and what the line of the agent says instead of its work. */
 class DecisionsTest {
@@ -31,6 +32,11 @@ class DecisionsTest {
         }
 
         fun person(text: String) = row("ask-${messages.size}", "text", """"role":"user","text":"$text"""")
+
+        /** The person says the last message in other words, or not at all. */
+        fun takesBack() {
+            messages.removeAt(messages.lastIndex)
+        }
 
         fun plan(
             status: String,
@@ -141,6 +147,36 @@ class DecisionsTest {
         assertEquals(listOf("> plan it"), chat.sketch(LiveState(inCards = setOf("plan"))))
         chat.person("leave the gallery out")
         assertEquals(listOf("> plan it", "plan Run stream: No", "> leave the gallery out"), chat.sketch())
+    }
+
+    @Test
+    fun `the plan of Codex is decided anew when the person takes back what they wrote`() {
+        val chat = Saved()
+        chat.person("plan it")
+        chat.codexPlan()
+        val yes = "Implement the approved plan."
+        for ((words, sign) in listOf(yes to "Yes", "leave it" to "No", yes to "Yes")) {
+            chat.person(words)
+            assertEquals("plan Run stream: $sign", chat.sketch()[1])
+            chat.takesBack()
+            assertEquals("answer: # Run stream\n\n1. Look", chat.sketch()[1])
+        }
+    }
+
+    @Test
+    fun `only a person decides the plan of Codex`() {
+        for (sign in listOf(
+            """"autoAction":"design-sync"""",
+            """"localNote":{}""",
+            """"localFrom":{"title":"Tests"}""",
+        )) {
+            val chat = Saved()
+            chat.person("plan it")
+            chat.codexPlan()
+            chat.row("note", "text", """"role":"user","text":"The other chat is done.",$sign""")
+            chat.person("thanks")
+            assertTrue(chat.sketch().none { it.startsWith("plan ") }, "$sign ${chat.sketch()}")
+        }
     }
 
     @Test

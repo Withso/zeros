@@ -19,8 +19,9 @@ internal data class AgentHeard(
     /** "running", "idle" or "requires_action". Claude also works between two turns, and rests within one. */
     private val activity: String? = null,
     private val hasWorkflow: Boolean = false,
+    private val hasEnded: Boolean = false,
 ) {
-    val now: AgentNow get() = AgentNow(isWorking, background)
+    val now: AgentNow get() = AgentNow(isWorking, background, isGone = hasEnded)
 
     private val isWorking: Boolean?
         get() {
@@ -76,7 +77,7 @@ internal data class AgentHeard(
 
     private fun of(execution: String?): AgentHeard =
         if (this.execution == null || execution == null || execution == this.execution) {
-            copy(execution = execution ?: this.execution)
+            copy(execution = execution ?: this.execution, hasEnded = false)
         } else {
             AgentHeard(isCurrent, hasSpoken, execution, background = NOTHING)
         }
@@ -101,7 +102,7 @@ internal data class AgentHeard(
         private val NOTHING = LiveBackground(emptyList())
 
         /** The agent's process has ended. */
-        val ended = AgentHeard(isCurrent = true, isInTurn = false, background = NOTHING)
+        val ended = AgentHeard(isCurrent = true, isInTurn = false, background = NOTHING, hasEnded = true)
     }
 }
 

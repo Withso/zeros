@@ -73,7 +73,7 @@ function htmlText(html: string): string {
 
 /** An answer, whose line breaks and code blocks the chat draws itself. */
 const answer = (text: string) => new FindSource(text, () => joinFindText(
-  renderMarkdownSegments(text, { breaks: true }).map((segment) => segment.type === "code" ? segment.code : htmlText(segment.html)),
+  renderMarkdownSegments(text, { breaks: true, formulas: true }).map((segment) => segment.type === "code" ? segment.code : htmlText(segment.html)),
 ));
 const markdown = (text: string) => new FindSource(text, () => htmlText(renderMarkdown(text)));
 

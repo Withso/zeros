@@ -32,6 +32,8 @@ import kotlin.time.Duration.Companion.seconds
 public data class AgentNow(
     val isWorking: Boolean? = null,
     val background: LiveBackground? = null,
+    /** Its process has ended, or the workspace sleeps. */
+    val isGone: Boolean = false,
 )
 
 /** What a task in the background printed. */

@@ -14,9 +14,13 @@ public class ChatReader {
     private class Kept<T>(
         val source: T,
         val row: Row,
+        private val reply: Message? = null,
     ) {
-        /** Codex learns what became of its plan from the next message of the person. */
-        val awaitsReply: Boolean get() = row.answered == null && (row.entry as? Entry.Words)?.isPlan == true
+        /** What became of a plan of Codex stands only in what the person wrote next, and they may write that anew. */
+        fun holds(
+            source: T,
+            reply: Message?,
+        ): Boolean = this.source == source && (this.reply == reply || (row.entry as? Entry.Words)?.isPlan != true)
     }
 
     private var kept = emptyMap<String, Kept<Message>>()
@@ -31,10 +35,11 @@ public class ChatReader {
         // From the end, so that what the person wrote after a message is known already.
         var reply: Message? = null
         for (message in transcript.messages.asReversed()) {
-            val known = kept[message.id]?.takeIf { it.source == message && !(it.awaitsReply && reply != null) }
-            val current = known ?: Kept(message, rowOf(message, reply))
+            val current =
+                kept[message.id]?.takeIf { it.holds(message, reply) } ?: Kept(message, rowOf(message, reply), reply)
             next[message.id] = current
-            if (current.row.entry is Entry.Person) reply = message
+            // What Zeros or another chat wrote next decides nothing, but the plan is over with it.
+            (current.row.entry as? Entry.Person)?.let { person -> reply = message.takeIf { person.isOwn } }
         }
         kept = next
         keptOpening =

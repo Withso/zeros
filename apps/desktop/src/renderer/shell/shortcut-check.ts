@@ -1,10 +1,26 @@
 // What the shortcuts list says about keys that another row has.
 import { sameShortcutKeys, type ShortcutState, type ShortcutStates } from "../../../shared/shortcut-changes";
-import { shortcutWords, type ShortcutKeys } from "../../../shared/shortcut-keys";
-import type { ShortcutDef } from "../../../shared/shortcut-table";
+import { shortcutAnswers, shortcutPress, shortcutWords, type ShortcutKeys } from "../../../shared/shortcut-keys";
+import { DESIGN_SHORTCUTS, type ShortcutDef } from "../../../shared/shortcut-table";
 
 /** A row's name inside a sentence, without "…" and what the list adds in brackets or after ", ⌘". */
 export const shortcutName = ({ label }: ShortcutDef): string => label.replace(/…$| \([^)]*\)$|, ⌘\d.*$/, "");
+
+/** Whether it is off or has other keys than its standard ones. */
+export const isShortcutChanged = (state: ShortcutState): boolean => !state.now || !sameShortcutKeys(state.now, state);
+
+const PLACES: Record<NonNullable<ShortcutDef["place"]>, string> = {
+  terminal: "In a terminal", composer: "In the composer", "find-bar": "In the find bar",
+};
+
+/** What a row's keys do in a smaller place, where they belong to something else. */
+export function elsewhereTexts({ row, now }: ShortcutState, states: ShortcutStates, newDesignTab: boolean): string[] {
+  if (!now || row.place || row.fixed) return [];
+  const design = DESIGN_SHORTCUTS.filter(({ keys, newTab }) =>
+    (!newTab || newDesignTab) && (keys === now.keys || shortcutAnswers({ keys }, shortcutPress(now)) === "yes"));
+  const others = [...states.values()].filter((other) => other.row.place && other.now && sameShortcutKeys(now, other, other.now));
+  return [...design.map(({ label }) => `In Design: ${label}`), ...others.map((other) => `${PLACES[other.row.place!]}: ${shortcutName(other.row)}`)];
+}
 
 /** The shortcut that has these keys in the same place. A smaller place, such as a terminal, keeps its own,
  *  but the menu bar is everywhere. */

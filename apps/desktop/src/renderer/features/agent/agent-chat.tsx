@@ -110,7 +110,7 @@ import { openBackgroundCommand } from "../../shell/workbench/open-background-com
 import { BackgroundTasksCard } from "./background-task-activity";
 import { cloudQueuedPrompt } from "./cloud-queued-prompt";
 import { textFileAttachment } from "./composer-editor/attachment-io";
-import { chatAttachmentName, deliverReply, formatReply, replyMessage, replySendBlocker } from "./chat-selection";
+import { chatAttachmentName, copyFormulaSources, deliverReply, formatReply, replyMessage, replySendBlocker } from "./chat-selection";
 import { ChatSelectionPopup, stageChatText } from "./chat-selection-popup";
 import { agentActivity, chatAgentActivity } from "./agent-activity";
 import { backgroundBlocksPrompt } from "./background-task-state";
@@ -5121,7 +5121,7 @@ function AgentChatBody({
       {childTool && <section id={`${childTabId}-child`} role="tabpanel" aria-labelledby={`${childTabId}-child-tab`}
         className={childActive ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
         {childActive && hostSurfaceActive && <>
-          <div className="zeros-agent-scrollbar min-h-0 flex-1 overflow-y-auto">
+          <div className="zeros-agent-scrollbar min-h-0 flex-1 overflow-y-auto" onCopy={copyFormulaSources}>
             <div className="mx-auto w-full max-w-(--chat-column) px-7 py-6">
               <SubagentCard inTab message={childTool} ctx={{ ...transcriptCtx, attachmentImagesActive: true }} />
             </div>
@@ -5152,6 +5152,7 @@ function AgentChatBody({
         <Conversation
           ref={setScrollContainer}
           data-agent-diff-collision-boundary=""
+          onCopy={copyFormulaSources}
           // `isolate` keeps everything layered inside the transcript (code
           // gutters, copy buttons) under the top fade and the rail. A docked
           // summary island floats over the pane's right side: the padding keeps
