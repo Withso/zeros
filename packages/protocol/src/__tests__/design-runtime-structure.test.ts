@@ -184,6 +184,30 @@ describe("in-place structural generation adoption", () => {
     expect(result).toEqual({ refused: true, empty: true, admitted: true });
   });
 
+  it("keeps the saved selector matches through preview, cancellation, commit and history", async () => {
+    const css = '@media screen { [data-oid=a] > [data-oid=child] { color: teal } b:not([data-oid=child]) { color: red } }';
+    await page.addStyleTag({ content: css });
+    const result = await page.evaluate(async () => {
+      const ask = (window as unknown as StructureWindow).structureRequest;
+      const operations = [{ type: "duplicate", nodeId: "a", duplicateNodeId: "copy" }];
+      const color = () => getComputedStyle(document.querySelector('[data-oid="copy-child"]')!).color;
+      const rules = () => document.styleSheets[0]!.cssRules[0]!.cssText;
+      const before = rules();
+      await ask("previewStructure", { previewId: "drag", operations });
+      const preview = color();
+      await ask("clearPreviewStructure", {});
+      const clear = rules() === before;
+      await ask("commitStructure", { updates: [], nextSourceVersion: "b".repeat(24), patch: { structure: operations } });
+      const saved = color();
+      await ask("restoreGeneration", { targetSourceVersion: "a".repeat(24), commit: true });
+      const undone = rules() === before;
+      await ask("restoreGeneration", { targetSourceVersion: "b".repeat(24), commit: true });
+      return { preview, clear, saved, undone, redo: color() };
+    });
+    const teal = "rgb(0, 128, 128)";
+    expect(result).toEqual({ preview: teal, clear: true, saved: teal, undone: true, redo: teal });
+  });
+
   it("duplicates the authored identities in place and retains DOM identity through undo/redo", async () => {
     const expected = mutateDesignNodeDuplicateSource(markup, "a", "copy");
     const result = await page.evaluate(async () => {

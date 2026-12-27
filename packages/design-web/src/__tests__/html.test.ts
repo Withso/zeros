@@ -219,6 +219,19 @@ describe("HTML source adapter", () => {
     );
   });
 
+  it("carries nested selectors to a copy and a copy of that copy", () => {
+    const styles = String.raw`@media screen { [data-oid=page] > [data-oid='card'] {
+  & [data-oid="l\61 bel"]:not([data-oid=card]) { color: teal }
+} }
+.other { content: '[data-oid=card]' }`;
+    const html = `<style>${styles}</style><main data-oid="page"><div data-oid="card"><b data-oid="label">A</b></div></main>`;
+    const copy = mutateDesignNodeDuplicateSource(html, "card", "copy");
+    expect(copy).toContain(`[data-oid=page] > :is([data-oid='card'],[data-oid="copy"])`);
+    expect(copy).toContain(String.raw`& :is([data-oid="l\61 bel"],[data-oid="copy-label"]):not(:is([data-oid=card],[data-oid="copy"]))`);
+    expect(copy).toContain(".other { content: '[data-oid=card]' }");
+    expect(mutateDesignNodeDuplicateSource(copy, "copy", "next")).toContain('[data-oid="next-copy-label"]');
+  });
+
   it("duplicates a subtree with fresh stable identities and deletes it exactly", () => {
     const duplicated = mutateDesignNodeDuplicateSource(
       FRAME_HTML,

@@ -45,6 +45,27 @@ describe("Design in the shared workbench", () => {
     await rm(root, { recursive: true, force: true });
   });
 
+  it("remaps styles for a whole frame and keeps the original exact through undo", async () => {
+    const call = (op: string, params: object = {}) =>
+      service.handle(op, { workspaceId: workspace.workspaceId, ...params }, { hostLocalResources: true }) as
+        Promise<{ snapshot: { directory: string }; frame: { file: string } }>;
+    const { directory } = (await call("design.initialize")).snapshot;
+    const at = (file: string) => path.join(workspace.path, directory, file);
+    const { file } = (await call("design.frame.create", { title: "Original" })).frame;
+    const source = '<!doctype html><html><head><style>[data-oid=card] b[data-oid=title]{color:teal}</style></head>' +
+      '<body><section data-oid="card"><b data-oid="title">One</b></section></body></html>';
+    await writeFile(at(file), source);
+    const { frame } = await call("design.frame.duplicate", { frame: file });
+    const copy = await readFile(at(frame.file), "utf8");
+    const ids = [...copy.split("<body>").at(-1)!.matchAll(/data-oid="([^"]+)"/g)].map(match => match[1]);
+    const [card, title] = ids.slice(-2);
+    expect(card).not.toBe("card");
+    expect(title).not.toBe("title");
+    expect(copy).toContain(`[data-oid="${card}"] b[data-oid="${title}"]{color:teal}`);
+    await call("design.history.undo");
+    expect(await readFile(at(file), "utf8")).toBe(source);
+  });
+
   it("renders batch thumbnails of saved frames through the capture host for Local callers only", async () => {
     const params = { workspaceId: workspace.workspaceId };
     expect(service.isWriteOp("design.thumbnails.render")).toBe(false);

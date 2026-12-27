@@ -5,6 +5,7 @@ import {
   type ParserError,
 } from "parse5";
 import postcss from "postcss";
+import selectorParser from "postcss-selector-parser";
 import { sha256 } from "@noble/hashes/sha2.js";
 
 import {
@@ -490,6 +491,53 @@ function duplicateIdentity(
   return designNodeIdSchema.parse(candidate);
 }
 
+/** Keep the original attribute in the same selector position when the two
+ * layers coexist. :is() keeps specificity and works inside negations too. */
+export function remapDesignSelectors(css: string, ids: ReadonlyMap<string, string>, keepOriginal: boolean): string {
+  if (!ids.size || !/data-oid/i.test(css)) return css;
+  let sheet: postcss.Root;
+  try { sheet = postcss.parse(css); } catch { return css; }
+  sheet.walkRules(rule => {
+    if (!/data-oid/i.test(rule.selector)) return;
+    let selectors: selectorParser.Root;
+    try { selectors = selectorParser().astSync(rule.selector); } catch { return; }
+    const replacements: Array<() => void> = [];
+    selectors.walkAttributes(attribute => {
+      if (attribute.attribute.toLowerCase() !== "data-oid" || attribute.operator !== "=" || !attribute.value) return;
+      const next = ids.get(attribute.value);
+      if (!next || next === attribute.value) return;
+      // Authored ids can contain quotes or the end of an HTML style element.
+      const escaped = next.replace(/["\\<]/g, character => character === "<" ? "\\3c " : "\\" + character);
+      const copy = `[data-oid="${escaped}"]`;
+      const replacement = keepOriginal ? `:is(${attribute.toString().trim()},${copy})` : copy;
+      const node = selectorParser().astSync(replacement).first.first;
+      node.spaces = attribute.spaces;
+      replacements.push(() => attribute.replaceWith(node));
+    });
+    if (replacements.length) {
+      for (const replace of replacements) replace();
+      rule.selector = selectors.toString();
+    }
+  });
+  return sheet.toString();
+}
+
+export function remapDesignStyleElements(source: string, ids: ReadonlyMap<string, string>, keepOriginal: boolean): string {
+  if (!ids.size || !/<style\b/i.test(source)) return source;
+  const root = parse(source, { sourceCodeLocationInfo: true });
+  const edits: Array<{ start: number; end: number; text: string }> = [];
+  for (const element of designElements(root)) {
+    if (element.tagName !== "style") continue;
+    const location = element.sourceCodeLocation;
+    if (!location?.startTag || !location.endTag) continue;
+    const start = location.startTag.endOffset, end = location.endTag.startOffset;
+    const css = source.slice(start, end);
+    const text = remapDesignSelectors(css, ids, keepOriginal);
+    if (text !== css) edits.push({ start, end, text });
+  }
+  return applySourceEdits(source, edits);
+}
+
 /** Duplicate one authored subtree immediately after itself. Every identity in
  * the clone is replaced before insertion so the resulting document remains
  * addressable without a follow-up healing pass. */
@@ -498,8 +546,9 @@ export function mutateDesignNodeDuplicateSource(
   nodeId: string,
   rawDuplicateNodeId: string,
 ): string {
-  const { fragment, offset } = designDuplicateReader(source)(nodeId, rawDuplicateNodeId);
-  return source.slice(0, offset) + fragment + source.slice(offset);
+  const { fragment, offset, ids } = designDuplicateReader(source)(nodeId, rawDuplicateNodeId);
+  const updated = source.slice(0, offset) + fragment + source.slice(offset);
+  return remapDesignStyleElements(updated, ids, true);
 }
 
 export function designDuplicateReader(source: string) {
@@ -529,6 +578,7 @@ export function designDuplicateReader(source: string) {
       throw new Error(`Design element cannot be duplicated: ${nodeId}`);
     }
     const used = new Set(existingIds);
+    const ids = new Map<string, string>();
     const edits: Array<{ start: number; end: number; text: string }> = [];
     cloneRecords.forEach((record, index) => {
       const originalId = oid(record);
@@ -538,6 +588,7 @@ export function designDuplicateReader(source: string) {
           ? duplicateNodeId
           : duplicateIdentity(duplicateNodeId, originalId, index, used);
       used.add(nextId);
+      ids.set(originalId, nextId);
       const attribute = record.sourceCodeLocation?.attrs?.["data-oid"];
       if (!attribute) {
         throw new Error(`Design identity has no authored span: ${originalId}`);
@@ -548,7 +599,9 @@ export function designDuplicateReader(source: string) {
         text: copiedDesignOidAttribute(record, originalId, nextId),
       });
     });
-    return { fragment: applySourceEdits(cloneSource, edits), offset: location.endOffset, span: location };
+    const markup = applySourceEdits(cloneSource, edits);
+    return { fragment: remapDesignStyleElements(markup, ids, false),
+      ids, offset: location.endOffset, span: location };
   };
 }
 
