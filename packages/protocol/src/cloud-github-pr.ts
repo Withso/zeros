@@ -1,6 +1,9 @@
 // Keep in sync with the control plane's independently deployed cloud/github-pr-contract.ts.
 import { z } from "zod";
 
+/** X-Zeros-Client-Features opt-in: `gh.prChecks` may answer with a list marked `partial`. */
+export const PARTIAL_CHECKS_FEATURE = "partial-checks-v1";
+
 const sha = z.string().regex(/^[a-f0-9]{40}$/);
 const number = z.number().int().positive().max(2_147_483_647);
 const branch = z

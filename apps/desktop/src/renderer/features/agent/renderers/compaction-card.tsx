@@ -15,14 +15,18 @@
 // streams both states from the `contextCompaction` item lifecycle; Claude's
 // `compact_boundary` arrives at the boundary, so its row appears directly
 // settled. Rendered ON TOP OF EventRow (same 12px icon cell + detail
-// container as every tool row).
+// container as every tool row). The row never opens by itself: what the agent
+// kept is there only for the person who expands it.
 // ──────────────────────────────────────────────────────────
 
-import { memo } from "react";
-import { CircleCheckBig, CircleDot, CircleSlash } from "lucide-react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { Check, CircleCheckBig, CircleDot, CircleSlash, Copy } from "lucide-react";
+import { CLAUDE_COMPACTION_ID_PREFIX } from "@zeros/protocol/claude-compaction";
 
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
-import { Badge } from "@/renderer/shared/ui/primitives";
+import { copyToClipboardWithFallback } from "@/renderer/shared/lib/clipboard";
+import { Badge, IconButton, Tooltip } from "@/renderer/shared/ui/primitives";
+import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { cn } from "@/renderer/shared/ui/cn";
 import { DETAIL_BODY_CLS } from "./tool-detail-surface";
 
@@ -30,6 +34,8 @@ import type { AgentToolMessage } from "../use-agent-session";
 import type { Renderer } from "./types";
 import { EventRow, type EventMeta } from "./event-row";
 import { renderDetail } from "./event-row-renderer";
+import { renderMarkdown } from "../markdown";
+import { LocalLinkHtml } from "../local-links/text";
 
 /** Leading indicator for the live compaction row — Stream-run at
  *  the row-icon size (12px), slotted through EventMeta's Icon. Compaction
@@ -68,57 +74,100 @@ function fmtTokens(n: number): string {
   return n >= 1000 ? `${(n / 1000).toFixed(n >= 100_000 ? 0 : 1)}k` : String(n);
 }
 
+function textBlocks(content: AgentToolMessage["content"]): string[] {
+  return (content ?? []).flatMap((item) =>
+    item.type === "content" && item.content.type === "text" && item.content.text.trim() ? [item.content.text] : []);
+}
+
+/** What the row says, which find reads too. */
+export function readCompaction(message: AgentToolMessage) {
+  const running = message.status === "pending" || message.status === "in_progress";
+  // A failed compaction (Claude compact_result:"failed" — e.g. "Not
+  // enough messages to compact.") settles honestly: "Compaction failed",
+  // no Done chip, the CLI's reason in the expandable detail. Still
+  // neutral-toned — the failure costs nothing and the reason says why.
+  const failed = message.status === "failed";
+  const info = readDetail(message.rawInput);
+  const fallback = !!message.rawOutput && typeof message.rawOutput === "object" &&
+    (message.rawOutput as { fallback?: unknown }).fallback === true;
+  // Another agent's text without a trigger or size keeps the generic detail.
+  const claude = message.toolCallId.startsWith(CLAUDE_COMPACTION_ID_PREFIX);
+  const blocks = message.status === "completed" && !fallback && (claude || info !== null) ? textBlocks(message.content) : [];
+  const facts = running || failed || !info ? [] : [
+    ...(info.trigger ? [{ name: "Trigger", value: info.trigger }] : []),
+    ...(info.preTokens !== undefined ? [{ name: "Context before", value: `${fmtTokens(info.preTokens)} tokens` }] : []),
+  ];
+  return {
+    running,
+    failed,
+    label: running ? "Compacting.." : failed ? "Compaction failed" : "Context compacted",
+    facts,
+    note: failed ? readError(message.rawOutput)
+      : !running && fallback ? "Cursor saved a trimmed transcript because it could not generate a summary." : null,
+    summary: blocks.length > 0 ? { label: claude ? "What Claude kept" : "What the agent kept", blocks } : null,
+  };
+}
+
+export const compactionHtml = (block: string) => renderMarkdown(block, { breaks: true, images: false });
+
+/** What the agent goes on with. Each saved block is its own Markdown. */
+function CompactionSummary({ blocks, label, divided, workspaceCwd }: {
+  blocks: string[];
+  label: string;
+  divided: boolean;
+  workspaceCwd?: string | null;
+}) {
+  const html = useMemo(() => blocks.map(compactionHtml), [blocks]);
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (timer.current) window.clearTimeout(timer.current);
+  }, []);
+  const copy = () => {
+    void copyToClipboardWithFallback(blocks.join("\n\n")).then((ok) => {
+      if (!ok) {
+        toast.error("Couldn’t copy the summary");
+        return;
+      }
+      setCopied(true);
+      if (timer.current) window.clearTimeout(timer.current);
+      timer.current = window.setTimeout(() => setCopied(false), 1500);
+    });
+  };
+  return (
+    <div className={cn(DETAIL_BODY_CLS, divided && "border-border1 border-t")}>
+      <div className="flex items-center gap-2">
+        <span className="text-fg3 min-w-0 flex-1 truncate">{label}</span>
+        <Tooltip label={copied ? "Copied" : "Copy summary"}>
+          <IconButton onClick={copy} label={copied ? "Copied" : "Copy summary"}>
+            {copied ? <Check /> : <Copy />}
+          </IconButton>
+        </Tooltip>
+      </div>
+      {html.map((block, index) => (
+        <LocalLinkHtml key={index} className="zeros-agent-md zeros-agent-md--compact" html={block} workspaceCwd={workspaceCwd} />
+      ))}
+    </div>
+  );
+}
+
 export const CompactionRecordCard: Renderer<AgentToolMessage> = memo(
   function CompactionRecordCard({ message, ctx }) {
-    const running =
-      message.status === "pending" || message.status === "in_progress";
-    // A failed compaction (Claude compact_result:"failed" — e.g. "Not
-    // enough messages to compact.") settles honestly: "Compaction failed",
-    // no Done chip, the CLI's reason in the expandable detail. Still
-    // neutral-toned — the failure costs nothing and the reason says why.
-    const failed = !running && message.status === "failed";
-    const info = readDetail(message.rawInput);
-    const error = failed ? readError(message.rawOutput) : null;
-    const fallback = !!message.rawOutput && typeof message.rawOutput === "object" &&
-      (message.rawOutput as { fallback?: unknown }).fallback === true;
-
-    const meta: EventMeta = running
-      ? {
-          Icon: ctx.offline ? CircleDot : CompactingIcon,
-          label: "Compacting..",
-          expandable: false,
-        }
-      : failed
-        ? {
-            Icon: CircleSlash,
-            label: "Compaction failed",
-            expandable: error !== null,
-          }
-        : {
-            Icon: CircleCheckBig,
-            label: "Context compacted",
-            expandable: info !== null,
-          };
-
-    const detail = running ? undefined : failed ? (
-      error ? (
-        <div className={DETAIL_BODY_CLS}>{error}</div>
-      ) : undefined
-    ) : info || fallback ? (
-      <div className={cn(DETAIL_BODY_CLS, "gap-0.5")}>
-        {info?.trigger ? (
-          <div>
-            <span className="text-fg3">Trigger: </span>
-            {info.trigger}
+    const { running, failed, label, facts, note, summary } = useMemo(() => readCompaction(message), [message]);
+    const meta: EventMeta = {
+      Icon: running ? (ctx.offline ? CircleDot : CompactingIcon) : failed ? CircleSlash : CircleCheckBig,
+      label,
+      expandable: true,
+    };
+    const detail = facts.length > 0 || note ? (
+      <div className={cn(DETAIL_BODY_CLS, !failed && "gap-0.5")}>
+        {facts.map(({ name, value }) => (
+          <div key={name}>
+            <span className="text-fg3">{name}: </span>
+            {value}
           </div>
-        ) : null}
-        {info?.preTokens !== undefined ? (
-          <div>
-            <span className="text-fg3">Context before: </span>
-            {fmtTokens(info.preTokens)} tokens
-          </div>
-        ) : null}
-        {fallback ? <div>Cursor saved a trimmed transcript because it could not generate a summary.</div> : null}
+        ))}
+        {note && <div>{note}</div>}
       </div>
     ) : undefined;
 
@@ -126,8 +175,17 @@ export const CompactionRecordCard: Renderer<AgentToolMessage> = memo(
       <EventRow
         message={message}
         ctx={ctx}
-        meta={{ ...meta, expandable: true }}
-        detail={detail ?? renderDetail(message, ctx)}
+        meta={meta}
+        detail={summary ? (
+          <>
+            {detail}
+            <CompactionSummary
+              {...summary}
+              divided={detail !== undefined}
+              workspaceCwd={ctx.attachmentCwd}
+            />
+          </>
+        ) : detail ?? renderDetail(message, ctx)}
         trailingNode={running || failed ? null : <DoneChip />}
         // Never tint red: a failed compaction costs nothing — the row label
         // + detail carry the reason.

@@ -13,6 +13,7 @@ import {
   ClaudeStreamTranslator,
   mapClaudeTerminalReason,
 } from "../translator";
+import { applyUpdate, type AgentMessage, type AgentToolMessage } from "@zeros/protocol/agent-messages";
 import type { SessionNotification } from "../../../types";
 
 function collect() {
@@ -2482,6 +2483,105 @@ describe("ClaudeStreamTranslator compaction lifecycle (status messages, 2026-07-
     expect(
       (chunk!.update as { content?: { text?: string } }).content?.text ?? "",
     ).toBe("Current usage: 42%");
+  });
+});
+
+describe("ClaudeStreamTranslator compaction summary", () => {
+  // Claude calls PostCompact before it confirms the compaction: compacting →
+  // the hook → compact_result:"success" → compact_boundary.
+  const status = (fields: object) => ({ type: "system", subtype: "status", session_id: "sdk-1", ...fields }) as never;
+  const compacting = status({ status: "compacting" });
+  const succeeded = status({ status: null, compact_result: "success" });
+  const failed = status({ status: null, compact_result: "failed", compact_error: "Not enough messages to compact." });
+  const boundary = { type: "system", subtype: "compact_boundary", session_id: "sdk-1",
+    compact_metadata: { trigger: "auto", pre_tokens: 168_000 } } as never;
+  const raw = (text: string) => `<analysis>\nscratch\n</analysis>\n\n<summary>\n${text}\n</summary>`;
+  const kept = (text: string) => [{ type: "content", content: { type: "text", text } }];
+  const setup = () => {
+    const { t, updates } = collect();
+    t.beginTurn();
+    const rows = () => updates.reduce<AgentMessage[]>((messages, update) => applyUpdate(messages, update), [])
+      .filter((message): message is AgentToolMessage => message.kind === "tool");
+    return { t, updates, rows };
+  };
+
+  it("gives the settled row what Claude kept, and nothing before that", () => {
+    const { t, rows } = setup();
+    t.feed(compacting);
+    t.noteCompactionSummary(raw("1. Goal: ship"));
+    expect(rows()).toEqual([expect.objectContaining({ status: "in_progress", content: undefined })]);
+    t.feed(succeeded);
+    expect(rows()).toEqual([expect.objectContaining({ status: "completed", content: kept("1. Goal: ship") })]);
+    t.feed(boundary);
+    expect(rows()).toEqual([expect.objectContaining({
+      title: "Context compacted", status: "completed", content: kept("1. Goal: ship"),
+      rawInput: { trigger: "auto", preTokens: 168_000 },
+    })]);
+  });
+
+  it.each([
+    ["a boundary without a success status", [compacting], [boundary]],
+    ["a boundary alone", [], [boundary]],
+  ])("settles with the summary on %s", (_name, before, after) => {
+    const { t, rows } = setup();
+    before.forEach((frame) => t.feed(frame));
+    t.noteCompactionSummary(raw("kept"));
+    after.forEach((frame) => t.feed(frame));
+    expect(rows()).toEqual([expect.objectContaining({ status: "completed", content: kept("kept") })]);
+  });
+
+  it.each([
+    ["between the success status and the boundary", [compacting, succeeded], [boundary]],
+    ["after the boundary", [compacting, succeeded, boundary], []],
+    ["after a boundary alone", [boundary], []],
+    ["after the run's result", [compacting, boundary, { type: "result", subtype: "success", is_error: false } as never], []],
+  ])("updates the finished row when the summary comes %s", (_name, before, after) => {
+    const { t, rows } = setup();
+    before.forEach((frame) => t.feed(frame));
+    expect(rows()).toEqual([expect.objectContaining({ status: "completed", content: undefined })]);
+    t.noteCompactionSummary(raw("late"));
+    after.forEach((frame) => t.feed(frame));
+    expect(rows()).toEqual([expect.objectContaining({
+      title: "Context compacted", status: "completed", content: kept("late"),
+      rawInput: { trigger: "auto", preTokens: 168_000 },
+    })]);
+  });
+
+  it("settles as before when no summary comes, and a later compaction keeps its own", () => {
+    const { t, rows } = setup();
+    [compacting, succeeded, boundary, compacting].forEach((frame) => t.feed(frame));
+    t.noteCompactionSummary(raw("second"));
+    [succeeded, boundary, compacting].forEach((frame) => t.feed(frame));
+    t.noteCompactionSummary(raw("third"));
+    [succeeded, boundary].forEach((frame) => t.feed(frame));
+    expect(rows().map((row) => row.content)).toEqual([undefined, kept("second"), kept("third")]);
+  });
+
+  it.each([
+    ["fails", (t: ClaudeStreamTranslator) => t.feed(failed), "Compaction failed"],
+    ["never gets confirmed", (t: ClaudeStreamTranslator) => t.feed({ type: "result", subtype: "success", is_error: false } as never), "Compaction incomplete"],
+    ["is stopped", (t: ClaudeStreamTranslator) => t.endActivity(), "Compaction incomplete"],
+  ])("shows no summary for a compaction that %s, nor on the next one", (_name, end, title) => {
+    const { t, updates, rows } = setup();
+    t.feed(compacting);
+    t.noteCompactionSummary(raw("lost"));
+    end(t);
+    expect(rows()).toEqual([expect.objectContaining({ title, status: "failed", content: undefined })]);
+    t.beginTurn();
+    [compacting, succeeded, boundary].forEach((frame) => t.feed(frame));
+    expect(rows().map((row) => row.content)).toEqual([undefined, undefined]);
+    expect(JSON.stringify(updates)).not.toContain("lost");
+  });
+
+  it("ignores a summary after Stop and one with nothing in it", () => {
+    const { t, updates } = setup();
+    [compacting, boundary].forEach((frame) => t.feed(frame));
+    t.noteCompactionSummary("<summary>\n</summary>");
+    t.noteCompactionSummary(undefined);
+    t.endActivity();
+    const count = updates.length;
+    t.noteCompactionSummary(raw("too late"));
+    expect(updates).toHaveLength(count);
   });
 });
 

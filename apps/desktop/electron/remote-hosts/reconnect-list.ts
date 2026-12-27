@@ -87,7 +87,7 @@ export class ListedPairings {
 }
 
 /**
- * The computers that last answered that they can't tell who may use them.
+ * Computers that couldn't confirm access or reached their limit while offline.
  * What this device keeps of one stays closed until it answers, also after a
  * restart.
  */

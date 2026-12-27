@@ -18,6 +18,7 @@ import build.zeros.core.auth.AuthFailure
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.chat.SavedChats
 import build.zeros.core.chat.Transcript
+import build.zeros.core.composer.SavedDrafts
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -39,7 +40,8 @@ public class AccountStore(
     private val clock: Clock = Clock.systemUTC(),
 ) : AccountData,
     SavedReads,
-    SavedChats {
+    SavedChats,
+    SavedDrafts {
     private val context = context.applicationContext
     private val folder = context.noBackupFilesDir.resolve("accounts")
     private val lane = Mutex()
@@ -62,6 +64,7 @@ public class AccountStore(
             val row = row(SavedReadOwner.Account, ME, WireJson.encodeToString(me), clock.instant())
             ignoringFailure {
                 database(account).chats().eraseOrganizationsExcept(current)
+                database(account).drafts().eraseOrganizationsExcept(current)
                 database(account).savedReads().openAs(row, current)
             }
         }
@@ -176,6 +179,7 @@ public class AccountStore(
             if (account !in admitted) return@inTurn
             ignoringFailure {
                 database(account).chats().eraseWorkspace(placement.wireName, workspaceId.lowercase())
+                database(account).drafts().eraseWorkspace(placement.wireName, workspaceId.lowercase())
             }
         }
 
@@ -191,6 +195,23 @@ public class AccountStore(
             ignoringFailure {
                 database(account).chats().eraseWorkspacesExcept(organizationId.lowercase(), placement.wireName, kept)
             }
+        }
+
+    override suspend fun drafts(account: AccountKey): Map<ChatAddress, String> =
+        inTurn {
+            if (account !in admitted) return@inTurn emptyMap()
+            val all = ignoringFailure { database(account).drafts().read() }
+            all.orEmpty().filterKeys { account.canSee(SavedReadOwner.Workspace(it.workspace)) }
+        }
+
+    override suspend fun save(
+        account: AccountKey,
+        chat: ChatAddress,
+        draft: String?,
+    ): Unit =
+        inTurn {
+            if (!account.canSee(SavedReadOwner.Workspace(chat.workspace))) return@inTurn
+            ignoringFailure { database(account).drafts().save(chat, draft) }
         }
 
     private fun AccountKey.canSee(owner: SavedReadOwner): Boolean {

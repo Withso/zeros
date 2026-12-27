@@ -22,6 +22,8 @@ import { GitError } from "./errors";
 interface Dependencies {
   repository(workspaceId: string): Promise<{ owner: string; repo: string }>;
   withAuth<T>(read: (octokit: Octokit) => Promise<T>): Promise<T>;
+  /** True when GitHub never lets the selected token read checks, so a retry can't help. */
+  refusedToToken(error: unknown): boolean;
 }
 interface PageInfo {
   hasNextPage: boolean;
@@ -31,6 +33,8 @@ interface PageInfo {
 const ANNOTATION_READ_CONCURRENCY = 3;
 const ANNOTATION_READ_ERROR =
   "Some check annotations could not be loaded. Refresh to try again.";
+const ANNOTATION_TOKEN_REFUSAL =
+  "This GitHub token can't read check annotations. Open GitHub to see them.";
 interface ThreadNode {
   id: string;
   path: string;
@@ -387,10 +391,12 @@ export function createGithubInlineReviewService(deps: Dependencies) {
           firstPages.set(nextIndex, readAnnotations(next.id, 1));
         }
       }
-    } catch {
+    } catch (error) {
       // Preserve partial findings and discussions. Do not turn a denied Checks
       // permission or a network failure into a claim of zero findings.
-      snapshot.annotationError = ANNOTATION_READ_ERROR;
+      snapshot.annotationError = deps.refusedToToken(error)
+        ? ANNOTATION_TOKEN_REFUSAL
+        : ANNOTATION_READ_ERROR;
     }
     return snapshot;
   }

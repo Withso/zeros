@@ -37,12 +37,14 @@ export interface BotComposerProps {
   /** ArrowUp in an empty composer selects the newest queued message. */
   onArrowUpEmpty?: () => void;
   disabledReason?: string;
-  placeholder?: string;
+  /** Replaces the field's hint while something else has to happen before a send. */
+  hint?: string;
 }
 
 export const BotComposer = forwardRef<HTMLTextAreaElement, BotComposerProps>(function BotComposer(props, ref) {
   const { value, editing, running } = props;
   const canSubmit = value.trim().length > 0 && !props.disabledReason;
+  const hint = editing ? "Edit queued message" : props.hint ?? `Message ${props.name}`;
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing) return;
     if (event.key === "Enter" && !event.shiftKey) {
@@ -74,8 +76,8 @@ export const BotComposer = forwardRef<HTMLTextAreaElement, BotComposerProps>(fun
           value={value}
           onChange={(event) => props.onChange(event.target.value)}
           onKeyDown={onKeyDown}
-          placeholder={props.placeholder ?? (editing ? "Edit queued message" : `Message ${props.name}`)}
-          aria-label={editing ? "Edit queued message" : `Message ${props.name}`}
+          placeholder={hint}
+          aria-label={hint}
           // The block-end toolbar makes the group a centred column: the field must span it.
           className="max-h-60 w-full self-stretch text-left text-reading"
           data-bot-input=""

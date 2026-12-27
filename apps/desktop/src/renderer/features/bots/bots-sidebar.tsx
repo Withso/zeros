@@ -28,6 +28,7 @@ import { sidebarWord, type BotSessionRef } from "./bots-model";
 import { BotRetryLine } from "./bot-retry-line";
 
 export interface BotsSidebarProps {
+  /** Every Bot, archived ones too: they get no row, but an open one keeps its Sessions. */
   bots: readonly BotSummary[] | undefined;
   /** A first read failed: never shown as an empty list. */
   error: boolean;

@@ -49,7 +49,7 @@ describe("narrow transcript message overflow", () => {
   it("folds a long sent message behind its own Show more, never a reveal overlay", () => {
     const turnContainer = code("../turn-container.tsx");
 
-    expect(turnContainer).toContain("<PromptFold surfaceActive={surfaceActive}>");
+    expect(turnContainer).toContain("<PromptFold messageId={messageId} surfaceActive={surfaceActive}>");
     expect(turnContainer).not.toContain("ClampedUserPrompt");
     expect(turnContainer).not.toContain("max-h-[600px]");
     expect(turnContainer).not.toContain("group/more");
