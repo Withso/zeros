@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
@@ -53,6 +54,7 @@ internal class SampleGithub(
             "gh.prSync" to { workspace, _ -> pulls[workspace]?.document() ?: JsonNull },
             "gh.prGet" to { workspace, request -> pull(workspace, request).wholeDocument() },
             "gh.prChecks" to { workspace, request -> pull(workspace, request).checks(hidden) },
+            "gh.prInlineReview" to { workspace, request -> pull(workspace, request).inlineReview() },
             "gh.prReviews" to { workspace, request -> pull(workspace, request).reviews() },
             "gh.prCheckLog" to { workspace, request -> pull(workspace, request).log(request.checkRun) },
             "gh.prMerge" to ::merge,
@@ -85,13 +87,22 @@ internal class SampleGithub(
         sent: SampleRequest,
     ): JsonObject {
         val request = sent.body
-        if (workspace.isViewOnly) throw SampleRefusal(CONFLICT, "workspace_read_only")
         val name = request.text("op")
+        if (name == "gh.prInlineReview") validateInline(request, workspace)
         val answer = answers[name]
         if (answer == null || request.parameters.keys != PARAMETERS[name].orEmpty()) {
             throw SampleRefusal(UNPROCESSABLE, "invalid_input", "No answer to $name with ${request.parameters.keys}")
         }
+        if (workspace.isViewOnly) throw SampleRefusal(CONFLICT, "workspace_read_only")
+        if (name == "gh.prInlineReview" && "repository" in request &&
+            !workspace.repository.equals(request.text("repository"), ignoreCase = true)
+        ) {
+            throw SampleRefusal(404, "not_found")
+        }
         if (!isConnected) throw SampleRefusal(CONFLICT, "github_connection_required")
+        if (name == "gh.prInlineReview" && "expected" in request && request["expected"] != authority(workspace)) {
+            throw SampleRefusal(CONFLICT, "github_authorization_changed")
+        }
         // An app that doesn't know that some are missing would take the rest for all of them.
         if (name == "gh.prChecks" && hidden.isNotEmpty() && "partial-checks-v1" !in sent.features) {
             throw SampleRefusal(FORBIDDEN, "github_cloud_access_denied")
@@ -101,6 +112,47 @@ internal class SampleGithub(
         return buildJsonObject {
             put("authority", authority(workspace))
             put("result", result)
+        }
+    }
+
+    private fun validateInline(
+        request: JsonObject,
+        workspace: SampleWorkspace,
+    ) {
+        fun invalid(): Nothing = throw SampleRefusal(UNPROCESSABLE, "invalid_input")
+        val number = (request["params"] as? JsonObject)?.get("prNumber") as? JsonPrimitive ?: invalid()
+        val repository = Regex("[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}")
+        if (number.isString || (number.intOrNull ?: 0) < 1 ||
+            request.keys.any { it !in setOf("op", "params", "expected", "repository") } ||
+            ("repository" in request && !repository.matches(request.text("repository").orEmpty()))
+        ) {
+            invalid()
+        }
+        val expected = request["expected"] ?: return
+        if (expected !is JsonObject || expected.keys != authority(workspace).keys) invalid()
+        for ((key, value) in expected) {
+            if (value !is JsonPrimitive || !value.isString) invalid()
+            val text = value.content
+            val valid =
+                when (key) {
+                    "repository" -> {
+                        repository.matches(text)
+                    }
+
+                    "repositoryId" -> {
+                        text.matches(Regex("[1-9][0-9]{0,15}"))
+                    }
+
+                    "branch", "baseBranch" -> {
+                        text.length in 1..255 && !text.startsWith("-") && ".." !in text &&
+                            text.none { it <= ' ' || it in "\u007f~^:?*[\\" }
+                    }
+
+                    else -> {
+                        text.length in 1..128
+                    }
+                }
+            if (!valid) invalid()
         }
     }
 
@@ -181,6 +233,7 @@ internal class SampleGithub(
                 "gh.prList" to setOf("state"),
                 "gh.prGet" to setOf("prNumber"),
                 "gh.prChecks" to setOf("prNumber"),
+                "gh.prInlineReview" to setOf("prNumber"),
                 "gh.prReviews" to setOf("prNumber"),
                 "gh.prCheckLog" to setOf("prNumber", "checkRunId"),
                 "gh.prMerge" to setOf("prNumber", "headSha", "baseSha", "method"),
@@ -215,6 +268,8 @@ internal class SamplePull(
         val author: String,
         val state: String,
         val at: Instant,
+        val body: String,
+        val kind: String,
     )
 
     private val address = "https://github.com/${workspace.repository}"
@@ -222,6 +277,12 @@ internal class SamplePull(
     private val checks = mutableListOf<Check>()
     private val asked = mutableSetOf<String>()
     private val reviews = mutableListOf<Review>()
+    val threads = mutableListOf<JsonObject>()
+    private var threadCount = 0
+    private var latest = createdAt
+
+    /** A clock that stands still in a test still gives successive messages their own times. */
+    private fun nextTime(): Instant = maxOf(Instant.now(), latest.plusMillis(1)).also { latest = it }
 
     /** The last commit of its branch, and the one of its [baseBranch] that it is compared with. */
     var head = commit()
@@ -240,7 +301,12 @@ internal class SamplePull(
     var mergeCommit: String? = null
         private set
 
-    val isReady: Boolean get() = mergedAt == null && !hasConflicts && checks.all { it.conclusion == "success" }
+    val isReady: Boolean get() =
+        mergedAt == null && !hasConflicts && checks.all { it.conclusion == "success" } &&
+            reviews.filter { it.kind == "review" && it.state != "commented" }.associateBy { it.author }.values.none {
+                it.state ==
+                    "changes_requested"
+            }
 
     /** A check that runs since [ago]. */
     fun start(
@@ -279,9 +345,93 @@ internal class SamplePull(
     fun review(
         author: String,
         state: String,
+        body: String = "",
     ) {
         asked -= author
-        reviews += Review(author, state, Instant.now())
+        reviews += Review(author, state, nextTime(), body, "review")
+    }
+
+    fun comment(
+        author: String,
+        body: String,
+    ) {
+        reviews += Review(author, "commented", nextTime(), body, "comment")
+    }
+
+    fun thread(
+        path: String,
+        line: Int?,
+        vararg messages: Pair<String, String>,
+        resolved: Boolean = false,
+        outdated: Boolean = false,
+    ) {
+        if (path.contains('\\') || path.any { it < ' ' } || Regex("^[A-Za-z]:").containsMatchIn(path) ||
+            path.split('/').any { it.isEmpty() || it == "." || it == ".." }
+        ) {
+            return
+        }
+        val first = ++threadCount * 100
+        val now = nextTime().toEpochMilli()
+        var bytes = 0
+        val comments =
+            messages
+                .take(50)
+                .mapIndexed { index, (author, text) ->
+                    val id = first + index
+                    buildJsonObject {
+                        put("id", "comment-$id")
+                        put("databaseId", id)
+                        putJsonObject("author") {
+                            put("login", author)
+                            put("avatarUrl", JsonNull)
+                            put("kind", if (author.endsWith("[bot]")) "bot" else "human")
+                        }
+                        put("body", text.take(60_000))
+                        put("url", "$url#discussion_r$id")
+                        put("createdAt", now + index)
+                        put("updatedAt", now + index)
+                        put("editedAt", JsonNull)
+                        put("commitSha", head)
+                    }
+                }.takeWhile {
+                    bytes += it.toString().encodeToByteArray().size
+                    bytes <= 256 * 1024
+                }
+        threads +=
+            buildJsonObject {
+                put("id", "thread-$first")
+                put("path", path)
+                put("side", "RIGHT")
+                put("startLine", JsonNull)
+                put("line", line)
+                put("originalStartLine", JsonNull)
+                put("originalLine", line)
+                put("isResolved", resolved)
+                put("isOutdated", outdated)
+                put("canResolve", !resolved)
+                put("canUnresolve", resolved)
+                put("comments", JsonArray(comments))
+                put("commentsTruncated", comments.size < messages.size)
+            }
+    }
+
+    fun inlineReview(): JsonObject {
+        var bytes = 0
+        val shown =
+            threads.take(500).takeWhile {
+                bytes += it.toString().encodeToByteArray().size
+                bytes <= 1536 * 1024
+            }
+        return buildJsonObject {
+            put("headSha", head)
+            put("baseSha", base)
+            put("threads", JsonArray(shown))
+            put("threadsTruncated", shown.size < threads.size)
+            putJsonArray("annotations") { }
+            put("annotationsTruncated", false)
+            put("annotationError", JsonNull)
+            put("viewer", JsonNull)
+        }
     }
 
     /** One more commit, for which every check runs again. */
@@ -428,13 +578,14 @@ internal class SamplePull(
         buildJsonArray {
             reviews.forEachIndexed { index, review ->
                 addJsonObject {
-                    put("kind", "review")
+                    put("kind", review.kind)
                     put("id", index + 1)
                     put("author", review.author)
                     put("authorAvatarUrl", JsonNull)
                     put("state", review.state)
-                    put("body", "")
-                    put("url", "$url#pullrequestreview-${index + 1}")
+                    put("body", review.body)
+                    val tag = if (review.kind == "review") "pullrequestreview" else "issuecomment"
+                    put("url", "$url#$tag-${index + 1}")
                     put("createdAt", review.at.toEpochMilli())
                     put("editedAt", JsonNull)
                 }
