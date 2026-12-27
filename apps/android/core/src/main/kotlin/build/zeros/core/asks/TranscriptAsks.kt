@@ -189,6 +189,11 @@ public sealed interface ViewerAsk {
         val items: List<Question.Item>,
     ) : ViewerAsk
 
+    public data class Permission(
+        override val id: String,
+        val action: Approval.Action,
+    ) : ViewerAsk
+
     public data class Review(
         override val id: String,
         val text: String,
@@ -205,6 +210,10 @@ public fun Transcript.viewerAsk(): ViewerAsk? {
             return waiting.takeIf { !needsRunningTurn || row.isRunning }
         }
         if (waiting != null || row.words("parentToolId") != null) continue
+        val result = message.result?.text("reason")
+        if (result != null && result != "parked") continue
+        val permission = message.permission?.text("state")
+        if (permission != null && permission != "waiting") continue
         if (message.kind == "text") {
             if (row.isCodexPlan) {
                 waiting = ViewerAsk.Review(message.id, row.text("text").orEmpty())
@@ -219,7 +228,14 @@ public fun Transcript.viewerAsk(): ViewerAsk? {
             waiting = ViewerAsk.Review(message.id, plan)
             needsRunningTurn = row.child("rawOutput")?.words(AskFrame.PLAN_REVIEW) == null
         }
-        // Until interaction-result-v1 identifies approvals, a pending tool may just be running.
+        // Tool progress alone cannot distinguish a permission from work in progress.
+        if (waiting == null && permission == "waiting" && result == null) {
+            val kind = row["toolKind"] ?: continue
+            val call = JsonObject(row + ("kind" to kind))
+            val reader = PermissionReader(NOTHING, "", { emptyList() }, call)
+            waiting = ViewerAsk.Permission(message.id, reader.action())
+            continue
+        }
         if (status != "in_progress" || row.text("toolKind") != "question") continue
         val specs = row.child("rawInput")?.children("questions").orEmpty()
         if (specs.isEmpty() || specs.any { it.text("presentation") == "one_click_approval" }) continue

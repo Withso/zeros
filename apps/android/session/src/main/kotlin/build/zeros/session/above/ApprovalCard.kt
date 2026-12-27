@@ -106,7 +106,7 @@ public fun ApprovalCard(
             }
         },
     ) {
-        Subject(approval, root, openChanges.takeUnless { hasSeveral })
+        Subject(approval.action, approval.title, approval.extras, root, openChanges.takeUnless { hasSeveral })
         when {
             asked != null -> SmallText(asked.meaning(action))
 
@@ -192,8 +192,23 @@ private class Face(
 )
 
 @Composable
-private fun Approval.face(): Face =
-    when (val action = action) {
+private fun Approval.face(): Face = faceOf(action, title, isExplicit)
+
+@Composable
+internal fun ViewerApproval(action: Action) {
+    val face = faceOf(action, null, false)
+    CardTitle(face.title, icon = face.icon, note = face.note)
+    Subject(action, null, emptyList(), null, null)
+    face.explanation?.let { SmallText(it) }
+}
+
+@Composable
+private fun faceOf(
+    action: Action,
+    title: String?,
+    isExplicit: Boolean,
+): Face =
+    when (action) {
         is Action.Command -> {
             Face(
                 icon = R.drawable.ic_above_terminal,
@@ -219,7 +234,7 @@ private fun Approval.face(): Face =
         }
 
         is Action.Tool -> {
-            tool(action)
+            tool(action, title, isExplicit)
         }
 
         is Action.OutsideWrite -> {
@@ -259,7 +274,11 @@ private fun Approval.face(): Face =
     }
 
 @Composable
-private fun Approval.tool(action: Action.Tool): Face {
+private fun tool(
+    action: Action.Tool,
+    title: String?,
+    isExplicit: Boolean,
+): Face {
     val server = action.server?.let(::serverName)
     val name = action.name?.let(::plainName)
     val words = if (server == null || name == null) null else stringResource(R.string.above_approval_tool, server, name)
@@ -284,11 +303,13 @@ private fun Approval.tool(action: Action.Tool): Face {
 /** All that is allowed with a yes. None of it is ever left out or cut. */
 @Composable
 private fun Subject(
-    approval: Approval,
+    action: Action,
+    title: String?,
+    extras: List<String>,
     root: String?,
     onOpenChanges: (() -> Unit)?,
 ) {
-    when (val action = approval.action) {
+    when (action) {
         is Action.Command -> {
             CodeBox(action.command.asCommand)
         }
@@ -316,7 +337,7 @@ private fun Subject(
         is Action.Network -> {
             val address = listOfNotNull(action.protocol, action.host).joinToString("://")
             // The title names the host only where it is ours.
-            if (approval.title != null || action.protocol !in listOf(null, "https")) CodeBox(address)
+            if (title != null || action.protocol !in listOf(null, "https")) CodeBox(address)
             action.command?.let { CodeBox(it.asCommand) }
         }
 
@@ -325,7 +346,7 @@ private fun Subject(
             Values(action.values)
         }
     }
-    for (extra in approval.extras) SmallText(extra, ALSO)
+    for (extra in extras) SmallText(extra, ALSO)
 }
 
 @Composable

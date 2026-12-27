@@ -34,6 +34,40 @@ class ViewerQuestionTest {
     val rules: TestRule = RuleChain.outerRule(compose).around(app)
 
     @Test
+    fun anApprovalIsVisibleOnlyWhileTheServerSaysItWaits() {
+        val workspace = app.cloud.viewOnly
+        val chat = workspace.chats.first()
+        val title = "Do you want to run this command?"
+
+        fun permission(state: String) =
+            SampleMessage(
+                "tool-shell",
+                "tool",
+                permission = WireJson.parseToJsonElement("""{"state":"$state"}""").jsonObject,
+            ) { at ->
+                WireJson
+                    .parseToJsonElement(
+                        """
+                    {"id":"tool-shell","kind":"tool","title":"Bash","toolKind":"other","toolCallId":"shell",
+                    "status":"pending","createdAt":$at,"rawInput":{"command":"pnpm test","description":"Run tests"}}
+                    """,
+                    ).jsonObject
+            }
+        app.cloud.say(chat, SampleMessages.person("Start checks", "start", "running"), permission("waiting"))
+        app.start()
+        app.waitUntil { compose.onNodeWithText(workspace.name).isDisplayed() }
+        compose.onNodeWithText(workspace.name).performClick()
+        app.waitUntil { compose.onNodeWithText("Start checks").isDisplayed() }
+        compose.onNodeWithText(title).assertIsDisplayed().assertHasNoClickAction()
+        compose.onNodeWithText("Allow once").assertDoesNotExist()
+        Screenshots.save(compose.pictureWithDialogs(), "session-158-permission")
+        app.cloud.say(chat, permission("allowed"), SampleMessages.agent("Started"))
+        app.waitUntil { compose.onNodeWithText("Started").isDisplayed() }
+        compose.onNodeWithText(title).assertDoesNotExist()
+        assertTrue(app.cloud.requests.none { it.path.endsWith("/connect") })
+    }
+
+    @Test
     fun aDraftSurvivesLosingAndRegainingWriteAccess() {
         val workspace = app.cloud.running
         app.start()

@@ -11,9 +11,9 @@ internal class PermissionReader(
     private val frame: JsonObject,
     private val chatId: String,
     private val changesOf: (String) -> List<FileChange>,
+    private val call: JsonObject = frame.child("request")?.child("toolCall") ?: NOTHING,
 ) {
     private val request = frame.child("request") ?: NOTHING
-    private val call = request.child("toolCall") ?: NOTHING
     private val input = call.child("rawInput") ?: NOTHING
     private val name = call.words("title")
     private val toolCallId = call.words("toolCallId")
@@ -81,7 +81,7 @@ internal class PermissionReader(
                 val isAlways = it.kind == ServerValue.Known(Approval.Kind.Always)
                 it != deny && (!isExplicit || it.isOnce || (isAlways && request.flag("offersAlways") == true))
             }
-        val action = tool() ?: outside() ?: network() ?: command() ?: changes() ?: other()
+        val action = action()
         val said =
             when (action) {
                 is Approval.Action.Tool -> extras.toSet()
@@ -102,6 +102,8 @@ internal class PermissionReader(
             isExplicit = isExplicit,
         )
     }
+
+    fun action(): Approval.Action = tool() ?: outside() ?: network() ?: command() ?: changes() ?: other()
 
     private fun choice(option: JsonObject): Approval.Choice? {
         val id = option.text("optionId") ?: return null
