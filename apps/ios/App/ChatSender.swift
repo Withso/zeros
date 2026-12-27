@@ -77,8 +77,8 @@ nonisolated struct SendContent: Sendable {
 
     /// The same message with `preamble` before its words, and only `shown` in the chat.
     func continued(_ preamble: String, shown: String) -> SendContent {
-        var parts = prompt, words = preamble + text
-        if case let .text(first, annotations)? = parts.first {
+        var parts = prompt, words = preamble + (bubble?.retryText ?? text)
+        if parts.count > names.count, case let .text(first, annotations)? = parts.first {
             words = first.hasPrefix(preamble) ? first : preamble + first
             parts[0] = .text(text: words, annotations: annotations)
         } else {
@@ -110,7 +110,7 @@ private nonisolated extension CloudPromptRequest {
 }
 
 nonisolated enum SendError: Error, Equatable {
-    case empty, notSaved
+    case empty, notSaved, missingAttachment
     /// The message and its attachments are over the server's request limit.
     case tooLarge
     /// The message left the queue, or was sent, while it was being changed.
@@ -746,20 +746,28 @@ final class ChatSender {
     /// Sends the last turn's message once more, as a new message: the turn that failed stays in the chat. `continuing`:
     /// the agent had already done something, so it is told to go on and not to repeat it. `original`: the words from the
     /// chat, for a turn whose message this phone doesn't hold. `at`: not before then, for a limit that ends.
-    func tryAgain(continuing: Bool, original: String?, options: SendOptions, at time: Date? = nil) async throws {
+    func tryAgain(continuing: Bool, original: String?, attachments: [PromptAttachment] = [],
+                  options: SendOptions, at time: Date? = nil) async throws {
         guard !submitting else { throw SendError.inProgress }
         if !loaded { await load() }
         let end = queue.lastEnd
         let content: SendContent
-        if let end, let old = end.body.flatMap({ try? JSONDecoder().decode(CloudPromptRequest.self, from: $0) }) {
+        if let end, let body = end.body {
+            let old = try JSONDecoder().decode(CloudPromptRequest.self, from: body)
             content = SendContent(text: end.text, prompt: old.prompt, bubble: old.bubble, names: end.attachments)
         } else {
-            content = SendContent(text: original ?? end?.text ?? "")
+            content = SendContent(text: original ?? end?.text ?? "", attachments: attachments)
         }
+        guard !content.isEmpty else { throw SendError.empty }
         let shown = String(localized: "Continue")
         let retry = continuing ? content.continued(Self.continuation, shown: shown) : content.retried(shown: shown)
         do {
-            try await send(retry, options: options, at: time, first: true)
+            do {
+                try await send(retry, options: options, at: time, first: true)
+            } catch SendError.tooLarge where !continuing {
+                // Adding retryText can put an otherwise valid message over the wire limit, before it is queued.
+                try await send(content, options: options, at: time, first: true)
+            }
         } catch {
             if let end { queue.bringBack(end) }
             throw error

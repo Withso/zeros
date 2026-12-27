@@ -560,16 +560,24 @@ final class SessionDesk {
             defer { acting = false }
             do { try await work() } catch SendError.notSaved {
                 hooks.say(String(localized: "iPhone is full, not saved"))
+            } catch SendError.missingAttachment {
+                hooks.say(String(localized: "Couldn’t load files"))
             } catch SendError.inProgress {} catch { hooks.say(String(localized: "That didn’t work. Try again")) }
         }
     }
+
+    @ObservationIgnored weak var chat: SessionChat?
 
     /// Sends the turn's message once more, or tells the agent to go on with it when it had begun.
     private func goOn(from trouble: SessionTrouble, always: Bool = false, at time: Date? = nil) async throws {
         // The end this phone read can be of an older turn than the one the card is about.
         if let end = sender.queue.lastEnd, trouble.id != "turn-\(end.id)" { await sender.forgetEnd() }
-        let (words, worked) = trouble.again(in: snapshot)
-        try await sender.tryAgain(continuing: always || worked, original: words,
+        let end = sender.queue.lastEnd
+        let retry = try await trouble.again(in: store, chat: chat, always: always)
+        // Loading the opening can change the card's id from the last row to the opening itself.
+        guard let current = self.trouble, current.id == trouble.id || current.id == "turn-\(retry.id)",
+              sender.queue.lastEnd == end else { return }
+        try await sender.tryAgain(continuing: retry.continuing, original: retry.words, attachments: retry.attachments,
                                   options: options ?? SendOptions(continuing: store.metadata), at: time)
     }
 

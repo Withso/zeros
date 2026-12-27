@@ -1011,16 +1011,19 @@ import ZerosCore
 
     /// What waits behind the turn that failed waits for Resume, whatever becomes of the retry.
     @Test(.timeLimit(.minutes(1))) func aRetryThatCanNotBeSavedLeavesThePauseAfterTheError() async throws {
-        let screen = try await screen()
+        let screen = try await screen([.said("Earlier")])
         try await screen.sender.send("one", options: SendOptions())
         try await sessionWait { screen.sender.queue.delivered != nil }
         try await screen.sender.send("two", options: SendOptions())
-        await server.end(try #require(screen.sender.queue.delivered?.id), "failed", ["begun": true])
+        let id = try #require(screen.sender.queue.delivered?.id)
+        await server.end(id, "failed", ["begun": true])
+        await server.append(.said("one", id: id, more: #","turnSummary":{"status":"failed"}"#))
         await screen.sender.refreshDelivered()
         #expect(screen.cards == [.error, .queue] && screen.desk.queue?.wait == .pausedByError)
         await screen.journal.fill(true)
         screen.desk.act(.tryAgain, on: try trouble(screen))
         try await sessionWait { !screen.said.isEmpty }
+        #expect(screen.said == ["iPhone is full, not saved"])
         #expect(screen.desk.queue?.wait == .pausedByError, "The next message goes without your Resume")
     }
 
