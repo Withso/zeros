@@ -288,7 +288,7 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
     if (message.localNote) return <LocalNoteRow note={message.localNote} />;
     const Sign = message.wakeupNotice ? AlarmClock : (message as RemoteWentBack).wentBack ? RotateCcw : null;
     if (Sign) return (
-      <div data-wakeup-notice={message.wakeupNotice ? "" : undefined} role={ctx.isStreaming ? "status" : undefined} className="text-fg3 flex items-start gap-2 py-1 text-reading leading-5">
+      <div data-find-row={message.id} data-wakeup-notice={message.wakeupNotice ? "" : undefined} role={ctx.isStreaming ? "status" : undefined} className="text-fg3 flex items-start gap-2 py-1 text-reading leading-5">
         <Sign aria-hidden="true" className="text-fg2 mt-0.5 size-4 shrink-0" />
         <span>{message.wakeupNotice ? wakeupDisplayText(message.wakeupNotice) : message.text}</span>
       </div>
@@ -304,6 +304,7 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
             text now reads as direct page content rather than a
             chat bubble. */}
           <MessageContent
+            data-find-row={message.id}
             onPointerDownCapture={armSelectedTextDrag}
             variant={role === "system" ? "default" : "flat"}
             // Auto-sent bubbles (PR island / Create PR) read as --accent-on-bg on

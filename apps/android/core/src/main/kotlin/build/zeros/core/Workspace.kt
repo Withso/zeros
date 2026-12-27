@@ -1,5 +1,6 @@
 package build.zeros.core
 
+import build.zeros.core.trouble.LostWork
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -73,6 +74,8 @@ public data class Workspace(
     val canExecute: Boolean?,
     val canManage: Boolean?,
     val capabilities: WorkspaceCapabilities,
+    /** What a restart couldn't bring back. Null for everyone but the creator. */
+    val lostWork: LostWork? = null,
     /** Who made it. Its creator can have become someone else since. */
     val createdByUserId: String? = null,
     /** 1 where sessions can be named, closed and reopened. */
