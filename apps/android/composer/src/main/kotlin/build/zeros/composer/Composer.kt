@@ -113,7 +113,19 @@ public class Composer internal constructor(
                 .distinctUntilChanged()
                 .collectLatest { agent -> agent?.let { follow(desk.agentOf(draft.chat, it)) } }
         }
-        screen.launch { news().collect { mutableLook.value = look() } }
+        screen.launch {
+            news().collect {
+                val shown = look()
+                mutableLook.value = shown
+                // A share or a file-only draft can arrive without a keystroke.
+                val agent = shown.agent.choice
+                if (shown.hint == ComposerHint.NewChat && agent != null && draft.isRestored &&
+                    draft.changing.value == null && !draft.now.isEmpty && draft.now.choice == null
+                ) {
+                    draft.changeOwn { it.copy(choice = agent) }
+                }
+            }
+        }
         screen.launch {
             combine(look, session.news, ::Pair).collect { (look, news) ->
                 suggestions.agent =
@@ -165,6 +177,7 @@ public class Composer internal constructor(
 
     /** A message comes back into the field to be changed. */
     public fun edit(message: MessageToChange) {
+        if (draft.moving.value != null) return
         if (isEarly) return later { edit(message) }
         stopChanging()
         keepWords()
@@ -197,13 +210,14 @@ public class Composer internal constructor(
     // The message
 
     override fun send() {
-        if (hasNoAgent) return
+        if (hasNoAgent || draft.moving.value != null) return
         if (isEarly) return later(::send)
         keepWords()
         val now = draft.now
         val changing = draft.changing.value
         val act = now.act(agent.orEmpty()).takeIf { changing == null }
-        val asked = session.asked
+        val choice = choice()
+        val deliver = session.delivery(choice, session.asked)
         when {
             act != null -> {
                 state.words.show(Words())
@@ -222,11 +236,11 @@ public class Composer internal constructor(
 
             now.sendState == SendState.Waiting -> {
                 val changed = message.changed
-                desk.waitFor(message, draft, session::startWorkspace) { go(changed, asked) }
+                desk.waitFor(message, draft, session::startWorkspace) { go(changed, choice, deliver) }
             }
 
             else -> {
-                go(message.changed, asked)
+                go(message.changed, choice, deliver)
             }
         }
     }
@@ -234,21 +248,20 @@ public class Composer internal constructor(
     /** By then another message can stand in the field, and the agent can ask something else. */
     private fun go(
         changed: String?,
-        asked: String?,
+        choice: AgentChoice?,
+        deliver: suspend (Draft, String?) -> Boolean,
     ) {
-        if (hasNoAgent) return
+        if (hasNoAgent || draft.moving.value != null) return
         val ready = draft.of(changed)?.takeIf { it.sendState == SendState.Ready } ?: return
         val sent = ready.send()
         if (changed == null) {
-            val choice = choice()
-            // First out of the field, because what can't be sent comes back into it.
-            draft.changeOwn { sent.rest }
-            session.send(sent.message, choice, asked)
+            val outgoing = sent.message.copy(choice = choice ?: sent.message.choice)
+            draft.submit(sent.rest) { rest -> deliver(outgoing, rest) }
         } else {
             val message = draft.changing.value?.asked
             draft.begin(null)
             attaching.settle()
-            message?.onSave(sent.message, choice())
+            message?.onSave(sent.message, choice)
         }
         takeWords(draft.now.words)
     }
@@ -256,6 +269,7 @@ public class Composer internal constructor(
     override fun stopAgent(): Unit = session.stopAgent()
 
     override fun stopChanging() {
+        if (draft.moving.value != null) return
         val changing = draft.changing.value ?: return
         desk.stopWaiting(message)
         // What is being said belongs to that message, too.
@@ -296,7 +310,20 @@ public class Composer internal constructor(
         val words = state.words.words
         if (words == known || isEarly) return
         known = words
-        draft.change { it.copy(words = words) }
+        val selected = choice()
+        draft.change {
+            it.copy(
+                words = words,
+                choice =
+                    if (words.isBlank &&
+                        it.tiles.isEmpty()
+                    ) {
+                        null
+                    } else {
+                        selected ?: it.choice
+                    },
+            )
+        }
     }
 
     private fun write(edited: EditedWords) {
@@ -405,36 +432,43 @@ public class Composer internal constructor(
     }
 
     override fun choose(choice: AgentChoice) {
+        if (isEarly) return later { choose(choice) }
+        if (draft.moving.value != null) {
+            draft.moving.value = choice
+            return
+        }
         val keeps = session.news.value.agent
         if (keeps == null || keeps == choice.agent) {
             desk.choices.choose(chatId, choice)
-        } else {
-            if (isEarly) return later { choose(choice) }
-            keepWords()
-            desk.stopWaiting(message)
-            val changing = draft.changing.value
-            val queued = changing?.asked?.takeUnless { it.isInSession }
-            session.switchAgent(choice, changing?.draft, queued?.id) { next ->
-                // Keep the outgoing field drawn as it was until the new one takes its place.
+            if (!draft.now.isEmpty) draft.change { it.copy(choice = choice) }
+            return
+        }
+        keepWords()
+        desk.stopWaiting(message)
+        val changing = draft.changing.value
+        val queued = changing?.asked?.takeUnless { it.isInSession }
+        draft.moving.value = choice
+        // Only StateFlow snapshots are read by the store.
+        val read = { draft.now.copy(choice = draft.moving.value ?: choice) }
+        session.switchAgent(choice, changing != null, read, queued?.id) { next ->
+            val selected = checkNotNull(draft.moving.value)
+            if (next != null) {
                 screen.cancel()
-                if (changing != null) {
-                    val current = draft.changing.value?.takeIf { it.asked === changing.asked }
-                    // A copy or keystroke can arrive during the queue transaction.
-                    if (current != null && current.draft != changing.draft) {
-                        draft.at(next).changeOwn { current.draft.fromChat(chatId) }
-                    }
-                    // The edit's uploader lets go as soon as the change ends.
-                    val tiles = (current ?: changing).draft.tiles
-                    desk.uploads.keep(next.chatId, tiles.filter { it.id !in desk.intake.coming.value })
-                    if (current != null) {
-                        dictation.throwAway()
-                        draft.begin(null)
-                        attaching.settle()
-                        if (queued == null) changing.asked.onStop()
-                    }
+                val current = draft.changing.value
+                val destination = draft.at(next)
+                if (current != null || choice != selected) {
+                    destination.changeOwn { (current?.draft?.fromChat(chatId) ?: it).copy(choice = selected) }
+                }
+                if (current != null) {
+                    desk.uploads.keep(next.chatId, current.draft.tiles.filter { it.id !in desk.intake.coming.value })
+                    dictation.throwAway()
+                    draft.begin(null)
+                    attaching.settle()
+                    if (queued == null) current.asked.onStop()
                 }
                 attaching.moved(next)
             }
+            draft.moving.value = null
         }
     }
 
@@ -478,12 +512,13 @@ public class Composer internal constructor(
     /** What the next message runs with. */
     private fun choice(): AgentChoice? {
         val news = session.news.value
-        val chosen = desk.choices.chats.value[chatId] ?: news.last ?: desk.choices.last.value
+        val pinned = draft.now.choice.takeIf { news.agent == null && draft.changing.value == null }
+        val chosen = pinned ?: desk.choices.chats.value[chatId] ?: news.last ?: desk.choices.last.value
         val options = desk.agents.state.value.options
         return if (options == null) {
             chosen?.takeIf { news.agent == null || it.agent == news.agent }
         } else {
-            options.choice(chosen, news.agent)
+            options.choice(chosen, news.agent ?: pinned?.agent)
         }
     }
 
@@ -491,6 +526,7 @@ public class Composer internal constructor(
         combine(
             draft.all,
             draft.changing,
+            draft.moving,
             desk.uploads.waitsFor,
             desk.waiting,
             desk.agents.state,
@@ -517,7 +553,14 @@ public class Composer internal constructor(
             photos = draft.tiles.mapNotNull { attaching.photos.value[it.id] },
             waitsFor = desk.uploads.waitsFor.value,
             hint = news.hint,
-            send = if (isFull || hasNoAgent) SendLook.Off else draft.copy(words = state.words.words).sendLook,
+            send =
+                if (isFull || hasNoAgent ||
+                    this.draft.moving.value != null
+                ) {
+                    SendLook.Off
+                } else {
+                    draft.copy(words = state.words.words).sendLook
+                },
             stop = news.stop,
             isChanging = this.draft.changing.value != null,
             isSentAgain =
@@ -549,7 +592,9 @@ public class Composer internal constructor(
             }
 
     private val hasNoAgent: Boolean
-        get() = session.news.value.hint == ComposerHint.NewChat && desk.agents.state.value.hasNone
+        get() =
+            session.news.value.hint == ComposerHint.NewChat && desk.agents.state.value.options != null &&
+                choice() == null
 
     private val isFull: Boolean
         get() =

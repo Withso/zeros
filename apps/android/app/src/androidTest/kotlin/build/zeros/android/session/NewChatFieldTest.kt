@@ -119,6 +119,24 @@ class NewChatFieldTest {
     }
 
     @Test
+    fun clearWhileCreatingKeepsADismissedKeyboardClosed() {
+        app.cloud.make(workspace, since = Instant.now())
+        app.start()
+        enter()
+        field.performClick().performTextInput("/clear")
+        app.closeKeyboard()
+        val previous =
+            app.drafts.all.value.keys
+                .single()
+        compose.onNodeWithContentDescription("Send").performClick()
+        compose.waitForIdle()
+        field.assertTextContains("").assertIsNotFocused()
+        assertTrue(previous !in app.drafts.all.value)
+        app.cloud.wake(workspace)
+        newChat()
+    }
+
+    @Test
     fun aFirstChatWaitsForItsWorkspace() {
         app.cloud.make(workspace, since = Instant.now().minusSeconds(34))
         app.start()

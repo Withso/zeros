@@ -31,10 +31,12 @@ import build.zeros.core.composer.SavedDrafts
 import build.zeros.core.composer.SuggestionPlace
 import build.zeros.core.link.WorkspaceLink
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import java.io.File
@@ -77,6 +79,16 @@ public class Composers(
     )
 
     private val open = mutableMapOf<WorkspaceAddress, Open>()
+    private val imports = mutableMapOf<Job, ChatAddress>()
+
+    /** Even a direct share received before the field opened belongs to this draft. */
+    public suspend fun awaitImports(chat: ChatAddress) {
+        while (true) {
+            val job = imports.entries.firstOrNull { it.value == chat.lowercase() }?.key ?: return
+            job.join()
+        }
+    }
+
     private val leftOut = MutableStateFlow<Map<ChatAddress, Int>>(emptyMap())
 
     /** The fields on the screen. While a finger swipes back, there can be two. */
@@ -153,7 +165,11 @@ public class Composers(
         val desk = open[chat.lowercase().workspace]?.desk?.takeIf { it.link.link === link } ?: return null
         val offered = desk.agents.state.value
         val options = offered.options ?: return null
-        return AgentLook(offered, options.choice(choices.chats.value[chat.chatId] ?: choices.last.value))
+        val pinned = drafts[chat].choice
+        return AgentLook(
+            offered,
+            options.choice(pinned ?: choices.chats.value[chat.chatId] ?: choices.last.value, pinned?.agent),
+        )
     }
 
     /** What a new chat runs with, when it was chosen before the chat was there. */
@@ -206,6 +222,14 @@ public class Composers(
                 if (picked == composer.chat) picked = null
             }
         }
+        if (composer.draft.moving.value != null) {
+            rebuilt[composer.chat] = composer.draft
+            scope.launch {
+                composer.draft.moving.first { it == null }
+                if (rebuilt.remove(composer.chat, composer.draft)) composer.stopChanging()
+            }
+            return
+        }
         if (composer.draft.changing.value == null) return
         rebuilt[composer.chat] = composer.draft
         // It goes by itself. If it can't, the person finds it in the field again.
@@ -216,7 +240,7 @@ public class Composers(
         }
     }
 
-    private fun attaching(draft: OpenDraft) = Attaching(draft, intake, scope, leftOut)
+    private fun attaching(draft: OpenDraft) = Attaching(draft, intake, scope, leftOut, imports)
 
     private fun desk(
         address: WorkspaceAddress,

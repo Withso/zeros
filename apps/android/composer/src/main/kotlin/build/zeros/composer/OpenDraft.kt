@@ -1,6 +1,7 @@
 package build.zeros.composer
 
 import build.zeros.core.chat.ChatAddress
+import build.zeros.core.composer.AgentChoice
 import build.zeros.core.composer.Draft
 import build.zeros.core.composer.Drafts
 import build.zeros.core.composer.Placed
@@ -23,6 +24,13 @@ internal class OpenDraft(
         val asked: MessageToChange,
         val draft: Draft = asked.message,
     )
+
+    val moving = MutableStateFlow<AgentChoice?>(null)
+
+    fun submit(
+        rest: Draft,
+        send: suspend (String?) -> Boolean,
+    ) = drafts.submit(chat, rest, send)
 
     private val mutableChanging = MutableStateFlow<Changing?>(null)
     val changing: StateFlow<Changing?> = mutableChanging.asStateFlow()

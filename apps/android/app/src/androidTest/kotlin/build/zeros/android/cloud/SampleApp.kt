@@ -1,11 +1,16 @@
 package build.zeros.android.cloud
 
+import android.content.ContentResolver
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import build.zeros.android.OnPhone
 import build.zeros.android.useAppWindow
+import build.zeros.cloud.AccountStore
+import build.zeros.core.send.SavedSends
 import build.zeros.design.ZerosTheme
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -31,10 +36,43 @@ internal class SampleApp(
 
     private val crashes = mutableListOf<Throwable>()
     private val dispatcher by lazy { StandardTestDispatcher(compose.mainClock.scheduler) }
-    private val scope by lazy {
+    var disk: AccountStore? = null
+    var queue: SavedSends? = null
+    var resolver: ContentResolver? = null
+
+    private fun newScope() =
         CoroutineScope(SupervisorJob() + dispatcher + CoroutineExceptionHandler { _, crash -> crashes += crash })
+
+    private var started: CoroutineScope? = null
+    private var scope: CoroutineScope
+        get() = started ?: newScope().also { started = it }
+        set(value) {
+            started = value
+        }
+
+    private fun create() =
+        SamplePhone(
+            cloud,
+            scope,
+            dispatcher,
+            compose.activity,
+            canSend,
+            disk,
+            queue ?: disk,
+            resolver ?: compose.activity.contentResolver,
+        )
+
+    private val active by lazy { mutableStateOf(create()) }
+    private val phone get() = active.value
+
+    fun restart() {
+        compose.runOnUiThread {
+            scope.cancel()
+            scope = newScope()
+            active.value = create().also { it.start() }
+        }
+        compose.waitForIdle()
     }
-    private val phone by lazy { SamplePhone(cloud, scope, dispatcher, compose.activity, canSend) }
 
     /** What the screens show, for a test of something that no screen shows yet. */
     val home get() = phone.home
@@ -62,7 +100,7 @@ internal class SampleApp(
         phone.start()
         compose.setContent {
             focus = LocalFocusManager.current
-            ZerosTheme { OnPhone { phone.Screen(onLeave = { left++ }) } }
+            ZerosTheme { OnPhone { key(phone) { phone.Screen(onLeave = { left++ }) } } }
         }
     }
 

@@ -274,6 +274,29 @@ class ComposerFlowTest {
     }
 
     @Test
+    fun aWaitingSendKeepsTheAgentModelAndModeOfItsTap() {
+        desk.workspace.isTaking.value = false
+        attach("guide.md")
+        type("Keep these settings")
+        waitFor { tiles.singleOrNull()?.state is TileState.Uploading }
+        onMain { composer.choosePlan(true) }
+        val atSend = checkNotNull(composer.look.value.agent.choice)
+        assertTrue(atSend.isPlan)
+        tap("Send")
+        onMain {
+            composer.choose(atSend.copy(agent = "codex", model = "gpt", permissionMode = "bypass"))
+        }
+        desk.workspace.isTaking.value = true
+        waitFor { desk.session.sent.isNotEmpty() }
+        assertEquals(
+            atSend,
+            desk.session.sent
+                .single()
+                .second,
+        )
+    }
+
+    @Test
     fun whatArrivesIsTheCopy() {
         val photo = photo()
         onMain {
@@ -306,7 +329,12 @@ class ComposerFlowTest {
         waitFor { tiles.size == 1 }
         val id = tiles.single().id
         onMain {
-            desk.composers.drafts.move(desk.chat, next)
+            desk.session.news.value = SessionNews(agent = "claude")
+            val agent = checkNotNull(composer.look.value.agent.choice)
+            composer.choose(agent.copy(agent = "codex", model = "gpt"))
+        }
+        waitFor { next in desk.composers.drafts.all.value }
+        onMain {
             chat = next
         }
         desk.other.gate.countDown()

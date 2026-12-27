@@ -8,6 +8,8 @@ import kotlinx.serialization.Serializable
 public data class Draft(
     val words: Words = Words(),
     val tiles: List<Tile> = emptyList(),
+    /** A saved message never borrows another chat's newer default. */
+    val choice: AgentChoice? = null,
 ) {
     /** Spaces and empty lines alone are no message, as on the Mac. */
     public val isEmpty: Boolean

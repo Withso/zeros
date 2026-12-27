@@ -19,6 +19,7 @@ import build.zeros.core.auth.AuthFailure
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.chat.SavedChats
 import build.zeros.core.chat.Transcript
+import build.zeros.core.composer.DraftMove
 import build.zeros.core.composer.SavedDrafts
 import build.zeros.core.send.SavedSendQueue
 import build.zeros.core.send.SavedSends
@@ -221,6 +222,15 @@ public class AccountStore(
     ) {
         saveDrafts(account, mapOf(chat to draft))
     }
+
+    override suspend fun moveDraft(
+        account: AccountKey,
+        move: DraftMove,
+    ): Boolean =
+        inTurn {
+            if (!account.canSee(SavedReadOwner.Workspace(move.destination.workspace))) return@inTurn false
+            ignoringFailure { database(account).drafts().move(move) } != null
+        }
 
     override suspend fun saveDrafts(
         account: AccountKey,

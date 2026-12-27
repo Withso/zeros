@@ -26,6 +26,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeNotNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.RuleChain
@@ -73,7 +74,6 @@ class AgentAvailabilityTest {
         send.assertIsNotEnabled()
         Screenshots.save(compose.pictureWithDialogs(), "composer-071-none")
         send.performClick()
-        pressReturnIfPresent()
         field.assertTextContains("Use this easing")
         assertTrue(prompts.isEmpty())
         assertEquals(1, reads)
@@ -132,8 +132,32 @@ class AgentAvailabilityTest {
         assertEquals("claude", prompts.single().body.text("agentId"))
     }
 
-    private fun pressReturnIfPresent() {
-        val id = InputDevice.getDeviceIds().firstOrNull { InputDevice.getDevice(it)?.isVirtual == false } ?: return
+    @Test
+    fun returnCannotStartAnUnconnectedAgent() {
+        val keyboard =
+            InputDevice
+                .getDeviceIds()
+                .asSequence()
+                .mapNotNull { InputDevice.getDevice(it) }
+                .firstOrNull { !it.isVirtual && it.supportsSource(InputDevice.SOURCE_KEYBOARD) }
+        assumeNotNull(keyboard)
+        val id = checkNotNull(keyboard).id
+        app.cloud.routes[OPTIONS] = { noAgents(workspace.id) }
+        write()
+        send.assertIsNotEnabled()
+        pressReturn(id)
+        field.assertTextContains("Use this easing")
+        assertTrue(prompts.isEmpty())
+        app.cloud.routes[OPTIONS] = { agentOptions(workspace.id) }
+        compose.mainClock.advanceTimeBy(61000)
+        compose.waitForIdle()
+        send.assertIsEnabled()
+        pressReturn(id)
+        app.waitUntil { prompts.isNotEmpty() }
+        assertEquals(1, prompts.size)
+    }
+
+    private fun pressReturn(id: Int) {
         compose.runOnUiThread {
             for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
                 val now = SystemClock.uptimeMillis()

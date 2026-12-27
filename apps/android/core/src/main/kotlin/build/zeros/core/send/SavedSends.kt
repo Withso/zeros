@@ -23,12 +23,22 @@ public class SendQueueChange(
     public val gone: Set<String>,
     /** Removing the queue row and inserting its new draft must commit together. */
     public val moved: NewDraft? = null,
+    /** A normal Send replaces the source field, including an empty remainder. */
+    public val submitted: SubmittedDraft? = null,
+)
+
+public class SubmittedDraft(
+    public val rest: String?,
 )
 
 public class NewDraft(
     public val chatId: String,
-    public val text: String,
-)
+    read: () -> String?,
+) {
+    public constructor(chatId: String, text: String) : this(chatId, { text })
+
+    public val text: String? by lazy(read)
+}
 
 /**
  * Keeps every message from before it leaves until its turn is over. Unlike the other things an account saves, this one
@@ -133,6 +143,7 @@ private fun <T> decoded(
 internal fun SendQueue.changeFrom(
     last: SendQueue,
     moved: NewDraft? = null,
+    submitted: SubmittedDraft? = null,
 ): SendQueueChange {
     val before = last.messages.associateBy { it.id }
     val order = messages.map { it.id }
@@ -143,5 +154,6 @@ internal fun SendQueue.changeFrom(
             messages.filter { it != before[it.id] }.associate { it.id to WireJson.encodeToString(it) },
         gone = before.keys - messages.mapTo(mutableSetOf()) { it.id },
         moved = moved,
+        submitted = submitted,
     )
 }

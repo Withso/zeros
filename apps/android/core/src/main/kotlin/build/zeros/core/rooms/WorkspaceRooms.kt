@@ -21,6 +21,8 @@ import build.zeros.core.composer.AgentOptions
 import build.zeros.core.live.LiveNotice
 import build.zeros.core.live.LiveState
 import build.zeros.core.send.Cleared
+import build.zeros.core.send.PermissionMode
+import build.zeros.core.send.SendOptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -469,6 +471,7 @@ public class WorkspaceRooms internal constructor(
         chatId: String,
         messageId: String,
         words: String,
+        options: SendOptions? = null,
     ) {
         scope.launch {
             // Else the copy brings the draft back.
@@ -480,7 +483,25 @@ public class WorkspaceRooms internal constructor(
             val isFirst = draft != null || (chatId !in sent && known?.isUntouched != false)
             if (known == null && chatId !in sent) {
                 val now = clock.millis()
-                sent[chatId] = ChatSummary(chatId, title = "", size = null, createdAt = now, updatedAt = now)
+                sent[chatId] =
+                    ChatSummary(
+                        chatId,
+                        title = "",
+                        size = null,
+                        createdAt = now,
+                        updatedAt = now,
+                        agentId = options?.agent?.wireName,
+                        model = options?.model,
+                        effort = options?.effort,
+                        permissionMode =
+                            if (options?.permissionMode ==
+                                PermissionMode.Plan
+                            ) {
+                                AgentChoice.PLAN
+                            } else {
+                                AgentChoice.FULL
+                            },
+                    )
             }
             lines.said(chatId, words, clock.instant())
             if (wasDropped) closeThere(chatId)

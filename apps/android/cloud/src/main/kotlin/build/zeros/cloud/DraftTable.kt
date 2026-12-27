@@ -8,6 +8,7 @@ import androidx.room3.Transaction
 import build.zeros.core.Placement
 import build.zeros.core.WorkspaceAddress
 import build.zeros.core.chat.ChatAddress
+import build.zeros.core.composer.DraftMove
 
 /** A draft, or a part of it: Android can't read a row of more than two megabytes. The ids are as in [SavedReadRow]. */
 @Entity(tableName = "draft", primaryKeys = ["organization", "placement", "workspace", "chat", "part"])
@@ -56,6 +57,11 @@ internal interface DraftDao {
                 if (address != null) put(address, parts.joinToString("") { it.text })
             }
         }
+
+    @Transaction
+    suspend fun move(move: DraftMove) {
+        save(move.changes())
+    }
 
     /** Null erases it. */
     @Transaction

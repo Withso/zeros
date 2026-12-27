@@ -7,8 +7,11 @@ import build.zeros.core.auth.AccountKey
 import build.zeros.core.chat.ChatAddress
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,12 +33,34 @@ public interface SavedDrafts {
         changes: Map<ChatAddress, String?>,
     ): Boolean
 
+    /** Read the revision when the store is ready to write it. */
+    public suspend fun moveDraft(
+        account: AccountKey,
+        move: DraftMove,
+    ): Boolean = saveDrafts(account, move.changes())
+
     /** All of a workspace, in whichever organization it is. */
     public suspend fun eraseWorkspace(
         account: AccountKey,
         placement: Placement,
         workspaceId: String,
     )
+}
+
+/** Both Room transactions take one immutable revision when the write actually starts. */
+public class DraftMove internal constructor(
+    private val source: ChatAddress?,
+    public val destination: ChatAddress,
+    read: () -> Draft,
+) {
+    internal val recorded: Draft? by lazy { read().lasting }
+    public val text: String? by lazy { recorded?.encoded() }
+
+    public fun changes(): Map<ChatAddress, String?> =
+        buildMap {
+            if (source != null) put(source, null)
+            text?.let { put(destination, it) }
+        }
 }
 
 /** What the list of chats shows of a chat with a draft. */
@@ -71,7 +96,7 @@ public class Drafts(
     private var written = emptyMap<ChatAddress, Draft>()
     private val ended = mutableListOf<Pair<Placement, String>>()
     private var saving: Job? = null
-    private var moving = emptySet<ChatAddress>()
+    private val transfers = mutableMapOf<ChatAddress, Job>()
     private var restoredTiles = emptySet<String>()
 
     /** Made before the saved ones were read, to be made on them again. Null from then on. */
@@ -113,26 +138,64 @@ public class Drafts(
         update { it + (address to change(it[address] ?: Draft())) }
     }
 
-    /** Neither half can be saved alone, even behind a save already under way. */
+    /** Only the owner of a transfer can write this draft until the store answers. Other chats keep saving. */
+    private fun transfer(
+        chat: ChatAddress,
+        work: suspend () -> Boolean,
+    ): Deferred<Boolean> {
+        val earlier = transfers[chat]
+        val writing = saving
+        val job =
+            scope.async(start = CoroutineStart.LAZY) {
+                restored()
+                earlier?.join()
+                writing?.join()
+                work()
+            }
+        transfers[chat] = job
+        job.invokeOnCompletion { if (transfers.remove(chat, job)) save() }
+        job.start()
+        return job
+    }
+
+    /** Commit before publishing. An edit leaves the ordinary draft behind it alone. */
     public fun move(
         from: ChatAddress,
         to: ChatAddress,
-    ) {
+        isEdit: Boolean = false,
+        read: () -> Draft = { get(from) },
+        takeFromQueue: (suspend (DraftMove) -> Boolean)? = null,
+    ): Deferred<Boolean> {
         val old = from.lowercase()
         val next = to.lowercase()
-        require(old.workspace == next.workspace)
-        moving = moving + old + next
-        update { drafts -> drafts[old]?.let { drafts - old + (next to it.fromChat(old.chatId)) } ?: drafts }
+        require(old.workspace == next.workspace && old != next)
+        return transfer(old) {
+            fun latest() = read().fromChat(old.chatId)
+            val move = DraftMove(old.takeUnless { isEdit }, next, ::latest)
+            val committed = takeFromQueue?.invoke(move) ?: saved.moveDraft(account, move)
+            if (!committed) return@transfer false
+            if (!isEdit) written = written - old
+            move.recorded?.let { written = written + (next to it) }
+            show((if (isEdit) all.value else all.value - old) + (next to latest()))
+            true
+        }
     }
 
-    /** The queue already saved this draft in the transaction that removed its message. */
-    public fun received(
+    /** The queue writes the remaining field in the same transaction that accepts the outgoing message. */
+    public fun submit(
         chat: ChatAddress,
-        draft: Draft,
+        rest: Draft,
+        enqueue: suspend (String?) -> Boolean,
     ) {
         val address = chat.lowercase()
-        draft.lasting?.let { written = written + (address to it) }
-        change(address) { draft }
+        show(all.value + (address to rest))
+        transfer(address) {
+            val remaining = rest.lasting
+            val text = remaining?.let { withContext(encoding) { it.encoded() } }
+            if (!enqueue(text)) return@transfer false
+            written = if (remaining == null) written - address else written + (address to remaining)
+            true
+        }
     }
 
     /** The access to the workspace ended. */
@@ -142,7 +205,11 @@ public class Drafts(
     ) {
         val id = workspaceId.lowercase()
         ended += placement to id
-        moving = moving.filterNotTo(mutableSetOf()) { it.isIn(placement, id) }
+        transfers
+            .filterKeys { it.isIn(placement, id) }
+            .values
+            .toList()
+            .forEach { it.cancel() }
         update { drafts -> drafts.filterKeys { !it.isIn(placement, id) } }
     }
 
@@ -179,6 +246,7 @@ public class Drafts(
     /** Waits until all is saved. */
     public suspend fun settled() {
         restored()
+        while (transfers.isNotEmpty()) transfers.values.first().join()
         saving?.join()
     }
 
@@ -189,7 +257,7 @@ public class Drafts(
     }
 
     private fun show(drafts: Map<ChatAddress, Draft>) {
-        mutableAll.value = drafts.filterValues { it != Draft() }
+        mutableAll.value = drafts.filterValues { it.words != Words() || it.tiles.isNotEmpty() }
         mutableUnsent.value = drafts.filterValues { !it.isEmpty }.mapValues { it.value.unsent }
     }
 
@@ -204,37 +272,24 @@ public class Drafts(
                         written = written.filterKeys { !it.isIn(placement, workspaceId) }
                     }
                     val snapshot = all.value
-                    val batch = moving.takeIf { it.none(refused::contains) }.orEmpty()
-                    moving -= batch
-                    val chats =
-                        batch.ifEmpty {
-                            val chat =
-                                (snapshot.keys + written.keys).find {
-                                    it !in moving && it !in refused && snapshot[it]?.lasting != written[it]
-                                }
-                            setOfNotNull(chat)
+                    val chat =
+                        (snapshot.keys + written.keys).find {
+                            it !in transfers && it !in refused && snapshot[it]?.lasting != written[it]
                         }
-                    if (chats.isEmpty()) {
+                    if (chat == null) {
                         if (ended.isEmpty()) break
                         continue
                     }
-                    val changes = chats.associateWith { snapshot[it]?.lasting }
-                    val texts = withContext(encoding) { changes.mapValues { it.value?.encoded() } }
-                    if (!saved.saveDrafts(account, texts)) {
-                        moving += batch
-                        refused += chats
+                    val draft = snapshot[chat]?.lasting
+                    val text = withContext(encoding) { draft?.encoded() }
+                    if (!saved.saveDrafts(account, mapOf(chat to text))) {
+                        refused += chat
                         continue
                     }
-                    written = written - chats + changes.mapNotNull { (chat, draft) -> draft?.let { chat to it } }
+                    written = if (draft == null) written - chat else written + (chat to draft)
                 }
             }
     }
-
-    /**
-     * Another app can cut its text in the middle of an emoji. The half that is left would take the next sign with it
-     * when it is saved, and then nothing of the draft could be read. As bytes and back it is a question mark.
-     */
-    private fun Draft.encoded() = WireJson.encodeToString(this).encodeToByteArray().decodeToString()
 
     private fun decoded(text: String): Draft? =
         try {
@@ -293,3 +348,9 @@ private fun ChatAddress.lowercase() = copy(workspace = workspace.lowercase())
 
 private fun WorkspaceAddress.lowercase() =
     copy(organizationId = organizationId.lowercase(), workspaceId = workspaceId.lowercase())
+
+/**
+ * Another app can cut its text in the middle of an emoji. The half that is left would take the next sign with it
+ * when it is saved, and then nothing of the draft could be read. As bytes and back it is a question mark.
+ */
+private fun Draft.encoded() = WireJson.encodeToString(this).encodeToByteArray().decodeToString()

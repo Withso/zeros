@@ -52,7 +52,7 @@ public class ComposerState(
 
     internal val focus = FocusRequester()
     internal val plusMenu = ZerosMenuAnchor()
-    internal val agentMenu = ZerosMenuAnchor()
+    internal val agentMenu = ZerosMenuAnchor(gap = 32.dp)
     internal val modeMenu = ZerosMenuAnchor()
     internal val tileMenu = ZerosMenuAnchor()
     internal val pillMenu = ZerosMenuAnchor()

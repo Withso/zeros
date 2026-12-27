@@ -215,7 +215,10 @@ public class OrganizationHome internal constructor(
             scope = scope,
             clock = clock,
             onArrived = { chat, message ->
-                rooms.open(chat.workspace.workspaceId).accepted(chat.chatId, message.id, message.content.text)
+                rooms
+                    .open(
+                        chat.workspace.workspaceId,
+                    ).accepted(chat.chatId, message.id, message.content.text, message.options)
             },
             onGone = { mutableSettled.tryEmit(it.content) },
             open = { rooms.open(it.workspace.workspaceId).openFor(it.chatId) },
@@ -275,6 +278,8 @@ public class OrganizationHome internal constructor(
         }.distinctUntilChanged()
 
     /** One workspace as it was read last, also once it is archived. Null while no list has it. */
+    public fun currentWorkspace(id: String): Workspace? = lists.state.value.find(id)
+
     public fun workspace(id: String): Flow<Workspace?> = lists.state.map { it.find(id) }.distinctUntilChanged()
 
     /** The other people who wrote in [chat], by the id of the message. Nobody else does where nothing is shared. */

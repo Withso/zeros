@@ -39,6 +39,7 @@ internal class Attaching(
     private val work: CoroutineScope,
     /** For each chat, because something can be shared with it before its field opens. */
     private val allLeftOut: MutableStateFlow<Map<ChatAddress, Int>>,
+    private val imports: MutableMap<Job, ChatAddress>,
 ) {
     private val mutableNotice = MutableStateFlow<ComposerNotice?>(null)
     private val mutablePhotos = MutableStateFlow<Map<String, Uri>>(emptyMap())
@@ -70,9 +71,15 @@ internal class Attaching(
         draft = draft.at(next)
     }
 
+    private fun Job.importing(): Job {
+        imports[this] = draft.chat
+        invokeOnCompletion { imports.remove(this) }
+        return this
+    }
+
     fun add(sources: List<Source>) {
         val held = intake.hold(sources)
-        work.launch { bring(sources) }.invokeOnCompletion { held.close() }
+        work.launch { bring(sources) }.importing().invokeOnCompletion { held.close() }
     }
 
     fun take(
@@ -88,7 +95,7 @@ internal class Attaching(
                     if (tile == null) onWords(text) else attach(listOf(tile))
                 }
                 bring(held.files)
-            }
+            }.importing()
             // Also when the account is gone before this begins.
             .invokeOnCompletion { held.close() }
     }

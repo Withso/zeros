@@ -1,6 +1,7 @@
 package build.zeros.android.session
 
 import android.content.Intent
+import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsFocused
@@ -18,23 +19,30 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.core.graphics.createBitmap
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
 import build.zeros.android.cloud.SampleAccount
 import build.zeros.android.cloud.SampleApp
 import build.zeros.android.cloud.SampleRefusal
 import build.zeros.android.cloud.text
+import build.zeros.android.session.composer.OtherApp
 import build.zeros.android.session.workspace.pictureWithDialogs
 import build.zeros.core.WireJson
 import build.zeros.core.composer.TileState
+import build.zeros.core.live.LiveState
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.RuleChain
 import org.junit.rules.TestRule
 import org.junit.runner.RunWith
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.CountDownLatch
 
 @RunWith(AndroidJUnit4::class)
 class AgentSwitchTest {
@@ -51,7 +59,7 @@ class AgentSwitchTest {
     private fun tap(text: String) {
         val nodes = compose.onAllNodesWithText(text, useUnmergedTree = true)
         app.waitUntil { nodes.fetchSemanticsNodes().any { it.layoutInfo.isPlaced } }
-        nodes[0].performClick()
+        nodes[nodes.fetchSemanticsNodes().indexOfFirst { it.layoutInfo.isPlaced }].performClick()
         compose.waitForIdle()
     }
 
@@ -78,6 +86,23 @@ class AgentSwitchTest {
         tap(workspace.name)
         tap(original.title)
         app.waitUntil { compose.onNodeWithText("zeros · ${original.title}").isDisplayed() }
+    }
+
+    @Test
+    fun theAgentPickerPutsClaudeAboveCodexWhenBothAreConnected() {
+        open()
+        app.cloud.routes[OPTIONS] = { agentOptions(workspace.id, codex = true) }
+        agents()
+
+        fun top(name: String) =
+            compose
+                .onAllNodesWithText(name, useUnmergedTree = true)
+                .fetchSemanticsNodes()
+                .first {
+                    it.layoutInfo.isPlaced
+                }.boundsInRoot.top
+        assertTrue(top("Claude Code") < top("Codex"))
+        assertTrue(top("Codex") < top("Cursor"))
     }
 
     @Test
@@ -122,6 +147,89 @@ class AgentSwitchTest {
     }
 
     @Test
+    fun aSharedPictureBelongsWithItsWordsEvenBeforeItHasAName() {
+        val provider = OtherApp(compose.activity.cacheDir.resolve("picture"))
+        app.resolver = provider.resolver
+        val out = ByteArrayOutputStream()
+        createBitmap(32, 32).compress(Bitmap.CompressFormat.JPEG, 90, out)
+        val photo = provider.offer(out.toByteArray(), "view.jpg", "image/jpeg")
+        val looked = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        provider.beforeQuery = {
+            looked.countDown()
+            release.await()
+        }
+        app.cloud.routes[OPTIONS] = { agentOptions(workspace.id) }
+        app.start()
+        app.waitUntil { compose.onNodeWithText(workspace.name).isDisplayed() }
+        val intent =
+            Intent(Intent.ACTION_SEND)
+                .setType("image/jpeg")
+                .putExtra(Intent.EXTRA_STREAM, photo.uri)
+                .putExtra(
+                    Intent.EXTRA_SHORTCUT_ID,
+                    "cloud/${SampleAccount.ORGANIZATION}/${workspace.id}/${original.id}",
+                )
+        try {
+            compose.runOnUiThread { app.share.take(intent) }
+            app.waitUntil { field.isDisplayed() && looked.count == 0L }
+            field.performTextInput("Use this picture")
+            agents()
+            tap("Cursor")
+        } finally {
+            release.countDown()
+        }
+        app.waitUntil {
+            app.drafts.all.value.values
+                .any { it.tiles.singleOrNull()?.state is TileState.Ready }
+        }
+        val (chat, message) =
+            app.drafts.all.value.entries
+                .single()
+        assertNotEquals(original.id, chat.chatId)
+        assertEquals("Use this picture", message.words.text)
+        assertEquals(1, app.cloud.frames.count { it.text("op") == "attachment.write" })
+    }
+
+    @Test
+    fun aFirstTurnKeepsItsAgentWhileTheChatListIsLate() {
+        workspace.chats = emptyList()
+        open()
+        val history = "POST /v1/cloud-v2/workspaces/{id}/history"
+        val respond = app.cloud.routes.getValue(history)
+        val ready = CompletableDeferred<Unit>()
+        app.cloud.routes[history] = { request ->
+            if (request.body.text("op") == "chats.list") ready.await()
+            respond(request)
+        }
+        val send = compose.onNodeWithContentDescription("Send")
+
+        fun posts() = app.cloud.requests.filter { it.path.endsWith("/prompts") && it.method == "POST" }
+        field.performTextInput("Start here")
+        send.performClick()
+        app.waitUntil {
+            app.cloud.prompts.sent
+                .isNotEmpty()
+        }
+        app.cloud.status(workspace.chats.first(), LiveState.Idle)
+        compose.waitForIdle()
+        field.performClick().performTextInput("Also this")
+        agents()
+        tap("Cursor")
+        assertNotEquals(
+            posts().first().body.text("chatId"),
+            app.drafts.all.value.keys
+                .single()
+                .chatId,
+        )
+        send.performClick()
+        app.waitUntil { posts().size == 2 }
+        ready.complete(Unit)
+        assertEquals(listOf("claude", "cursor"), posts().map { it.body.text("agentId") })
+        assertEquals(2, posts().map { it.body.text("chatId") }.distinct().size)
+    }
+
+    @Test
     fun sharedWordsStayInTheNewChatIfTheLastAgentWasDisconnected() {
         share("Look at the easing")
         app.waitUntil { field.isDisplayed() }
@@ -153,7 +261,8 @@ class AgentSwitchTest {
             app.drafts.all.value.entries
                 .single()
         assertTrue(after.key.chatId != original.id)
-        assertEquals(before, after.value)
+        assertEquals("cursor", after.value.choice?.agent)
+        assertEquals(before.copy(choice = after.value.choice), after.value)
         assertEquals(1, app.cloud.frames.count { it.text("op") == "attachment.write" })
     }
 
@@ -203,17 +312,24 @@ class AgentSwitchTest {
 
 internal const val OPTIONS = "GET /v1/cloud-v2/workspaces/{id}/agent-options"
 
-internal fun agentOptions(workspace: String) =
-    WireJson
+internal fun agentOptions(
+    workspace: String,
+    codex: Boolean = false,
+    cursor: Boolean = true,
+): kotlinx.serialization.json.JsonObject {
+    val none = """null,"models":[]"""
+    val code = if (codex) """"gpt","models":[{"id":"gpt","label":"GPT","effortLevels":[]}]""" else none
+    val auto = if (cursor) """"default","models":[{"id":"default","label":"Auto","effortLevels":[]}]""" else none
+    return WireJson
         .parseToJsonElement(
             """
                 {"workspaceId":"$workspace","agents":[
-                  {"id":"codex","name":"Codex","available":false,"defaultModel":null,"models":[]},
+                  {"id":"codex","name":"Codex","available":$codex,"defaultModel":$code},
                   {"id":"claude","name":"Claude","available":true,"defaultModel":"claude-haiku-4-5",
                    "models":[{"id":"claude-haiku-4-5","label":"Claude Haiku 4.5","effortLevels":[]}]},
-                  {"id":"cursor","name":"Cursor","available":true,"defaultModel":"default",
-                   "models":[{"id":"default","label":"Auto","effortLevels":[]}]}
+                  {"id":"cursor","name":"Cursor","available":$cursor,"defaultModel":$auto}
                 ],"permissionModes":[{"id":"bypass","label":"Full access"},{"id":"plan","label":"Plan"}],
                 "defaultPermissionMode":"bypass"}
                 """,
         ).jsonObject
+}

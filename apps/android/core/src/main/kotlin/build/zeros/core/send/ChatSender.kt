@@ -7,8 +7,7 @@ import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceState
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.chat.ChatAddress
-import build.zeros.core.composer.Draft
-import build.zeros.core.composer.lasting
+import build.zeros.core.composer.DraftMove
 import build.zeros.core.known
 import build.zeros.core.link.LinkProtocol
 import build.zeros.core.live.LiveState
@@ -202,6 +201,7 @@ public class ChatSender internal constructor(
         id: String = newId(),
         /** The message of the session that the person said differently. The session goes on from there. */
         replaces: String? = null,
+        submitted: SubmittedDraft? = null,
     ): SendResult =
         here {
             val message =
@@ -221,7 +221,7 @@ public class ChatSender internal constructor(
             }
             stopNotice = null
             if (stop == StopState.Failed) stop = StopState.Idle
-            if (change { it.with(message, place) }) SendResult.Saved(id) else SendResult.NotSaved
+            if (change(submitted = submitted) { it.with(message, place) }) SendResult.Saved(id) else SendResult.NotSaved
         } ?: SendResult.NotSaved
 
     /** Sends one before all others, and into the turn that runs. */
@@ -272,12 +272,10 @@ public class ChatSender internal constructor(
     /** The new field takes ownership of the files, so this removal has no undo or cleanup. */
     public suspend fun moveEdit(
         id: String,
-        newChat: String,
-        draft: Draft,
+        move: DraftMove,
     ): Boolean =
         here {
-            val lasting = draft.lasting ?: return@here false
-            val moved = NewDraft(newChat, WireJson.encodeToString(lasting))
+            val moved = NewDraft(move.destination.chatId) { move.text }
             change(isLast = false, moved = moved) { now ->
                 if (now.editing != id || now[id]?.isHere != true) now else now.without(id)
             }
@@ -532,13 +530,15 @@ public class ChatSender internal constructor(
         /** What leaves the queue doesn't come back. */
         isLast: Boolean = true,
         moved: NewDraft? = null,
+        submitted: SubmittedDraft? = null,
         change: (SendQueue) -> SendQueue,
     ): Boolean =
         saves.withLock {
             val changed = change(queue)
             if (hasEnded || (moved != null && changed == queue)) return@withLock false
             val next = changed.without(cleared)
-            val isSaved = (next == kept && moved == null) || saved.save(account, chat, next.changeFrom(kept, moved))
+            val isSaved =
+                (next == kept && moved == null) || saved.save(account, chat, next.changeFrom(kept, moved, submitted))
             if (isSaved) kept = next
             isPhoneFull = !isSaved
             val isNew = next != queue && (isSaved || !mustSave)

@@ -80,6 +80,7 @@ public fun Draft.followedBy(rest: Draft): Draft {
     return Draft(
         words = EditedWords(start, start.text.length).insert(rest.words).words,
         tiles = (tiles + rest.tiles).distinctBy { it.id },
+        choice = choice ?: rest.choice,
     )
 }
 

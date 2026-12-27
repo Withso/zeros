@@ -32,7 +32,10 @@ internal class SampleSends(
     ): Boolean {
         if (isStuck) awaitCancellation()
         if (isFull) return false
-        change.moved?.let { store.saveDrafts(account, mapOf(chat.copy(chatId = it.chatId) to it.text)) }
+        change.submitted?.let { if (!store.saveDrafts(account, mapOf(chat to it.rest))) return false }
+        change.moved?.let {
+            if (!store.saveDrafts(account, mapOf(chat.copy(chatId = it.chatId) to it.text))) return false
+        }
         val head = change.head
         val messages = queues[chat]?.messages.orEmpty() - change.gone + change.messages
         if (head == null) queues -= chat else queues[chat] = SavedSendQueue(head, messages)
