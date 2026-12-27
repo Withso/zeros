@@ -15,7 +15,7 @@ function fixture(channel: Channel = "alpha") {
   const current = identity(channel, channel === "alpha"), alpha = identity("alpha");
   const deps = { identity: vi.fn(async (target: Channel): Promise<unknown> => target === channel ? current : alpha),
     ancestor: vi.fn(async () => true), changes: vi.fn(async (): Promise<string[]> => []), published: vi.fn(async () => true),
-    keptContract: vi.fn(async (): Promise<boolean> => false) };
+    alphaReceipt: vi.fn(async () => ({ release, fingerprint: "f".repeat(64) })) };
   const input = { channel, sourceSha: source, cloudEnabled: true };
   return { current, alpha, deps, input, identity, release };
 }
@@ -61,7 +61,7 @@ describe("automatic runtime resolution", () => {
   it.each(["production"] as const)("promotes the qualified Alpha bytes to %s with both destination fences", async channel => {
     const f = fixture(channel);
     expect(await resolveRuntimeRelease(f.input, f.deps)).toEqual({ action: "promote", reason: "promotion", expected_cp_sha: source,
-      expected_runtime_sha256: previousDigest, runtime_sha256: digest, alpha_run_id: "123", alpha_run_attempt: "2" });
+      expected_runtime_sha256: previousDigest, runtime_sha256: digest, alpha_run_id: "123", alpha_run_attempt: "2", alpha_receipt: "f".repeat(64) });
     expect(f.deps.ancestor).toHaveBeenCalledExactlyOnceWith(previousSource, source);
   });
   it("skips only a matching pin with matching qualification metadata", async () => {
@@ -80,12 +80,12 @@ describe("automatic runtime resolution", () => {
     expect(f.deps.published).toHaveBeenCalledExactlyOnceWith(f.release.qualification);
   });
   it.each(["pnpm-lock.yaml", "apps/cloud-worker/src/worker.ts", "apps/control-plane/src/index.ts", "packages/protocol/README.md"])(
-    "falls back to Alpha when the destination pin's qualifying code differs: %s", async path => {
+    "checks the release receipt when the destination pin's qualifying code differs: %s", async path => {
       const f = fixture("production"); Object.assign(f.current, f.identity("production"));
       f.deps.ancestor.mockImplementation(async (before: string) => before === previousSource);
       f.deps.changes.mockResolvedValue([path]);
       await expect(resolveRuntimeRelease(f.input, f.deps)).rejects.toThrow(/differ/);
-      expect(f.deps.identity).toHaveBeenCalledWith("alpha");
+      expect(f.deps.alphaReceipt).toHaveBeenCalledWith(source);
     });
   it("does not keep a destination pin whose Alpha publication failed", async () => {
     const f = fixture("production"); Object.assign(f.current, f.identity("production"));
@@ -98,63 +98,31 @@ describe("automatic runtime resolution", () => {
     await expect(resolveRuntimeRelease(f.input, f.deps)).rejects.toThrow(/newer/);
     expect(f.deps.changes).not.toHaveBeenCalled();
   });
-  describe("when Alpha has moved past this release", () => {
-    // Production's pin is from an older source; Alpha now serves a newer, unrelated one.
-    const moved = (channel: "production") => {
-      const f = fixture(channel); Object.assign(f.current, f.identity(channel));
-      f.deps.ancestor.mockImplementation(async (before: string) => before === previousSource);
-      f.deps.changes.mockResolvedValue(["apps/control-plane/src/index.ts"]);
-      return f;
-    };
-    it.each([undefined, "", "production", previousSource])("stops the release unless this exact one was told to keep the current runtime: %s", async keepFor => {
-      const f = moved("production"); f.deps.keptContract.mockResolvedValue(true);
-      const stopped = resolveRuntimeRelease({ ...f.input, keepFor }, f.deps);
-      await expect(stopped).rejects.toThrow(RuntimeLeftBehindError);
-      await expect(stopped).rejects.toThrow(/ZEROS_RUNTIME_KEEP_FOR/);
-    });
-    it.each(["production"] as const)("keeps %s's current runtime on that word when Alpha's qualifying code differs and CI replays its contract", async channel => {
-      const f = moved(channel); f.deps.keptContract.mockResolvedValue(true);
-      expect(await resolveRuntimeRelease({ ...f.input, keepFor: source }, f.deps)).toEqual({ action: "skip", reason: "kept" });
-      expect(f.deps.keptContract).toHaveBeenCalledExactlyOnceWith(previousSource);
-      expect(f.deps.published).toHaveBeenCalledWith(f.release.qualification);
-    });
-    it("keeps the current runtime when Alpha's pin is newer than or unrelated to this release", async () => {
-      // First the destination's own pin (related, qualifying code changed), then Alpha's (unrelated).
-      const f = moved("production"); f.deps.ancestor.mockReset().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
-      f.deps.keptContract.mockResolvedValue(true);
-      expect(await resolveRuntimeRelease({ ...f.input, keepFor: source }, f.deps)).toEqual({ action: "skip", reason: "kept" });
-    });
-    it("fails when the current runtime's contract is not one this release replays", async () => {
-      const f = moved("production");
-      await expect(resolveRuntimeRelease({ ...f.input, keepFor: source }, f.deps)).rejects.toThrow(/differ/);
-    });
-    it("fails when the current runtime has no qualified provenance", async () => {
-      const f = moved("production"); Object.assign(f.current, f.identity("production", false)); f.deps.keptContract.mockResolvedValue(true);
-      await expect(resolveRuntimeRelease({ ...f.input, keepFor: source }, f.deps)).rejects.toThrow(/differ/);
-      expect(f.deps.keptContract).not.toHaveBeenCalled();
-    });
-    it("fails when the current runtime's Alpha publication failed", async () => {
-      const f = moved("production"); f.deps.keptContract.mockResolvedValue(true); f.deps.published.mockResolvedValue(false);
-      await expect(resolveRuntimeRelease({ ...f.input, keepFor: source }, f.deps)).rejects.toThrow(/differ/);
-    });
-    it("says so before the promotion, while the destination still serves its previous release", async () => {
-      const f = moved("production"); f.deps.keptContract.mockResolvedValue(true); f.current.sourceSha = "3".repeat(40);
-      await expect(resolveRuntimeRelease({ ...f.input, ahead: true }, f.deps)).rejects.toThrow(RuntimeLeftBehindError);
-      f.deps.ancestor.mockReset().mockResolvedValue(true); f.deps.changes.mockResolvedValue([]); Object.assign(f.current, f.identity("production", false), { sourceSha: "3".repeat(40) });
-      expect(await resolveRuntimeRelease({ ...f.input, ahead: true }, f.deps)).toMatchObject({ action: "promote", runtime_sha256: digest });
-    });
-    it("still promotes when Alpha serves this release's code", async () => {
-      const f = fixture("production"); f.deps.keptContract.mockResolvedValue(true);
-      expect(await resolveRuntimeRelease(f.input, f.deps)).toMatchObject({ action: "promote" });
-      expect(f.deps.keptContract).not.toHaveBeenCalled();
-    });
-    it.each(["legacy", "offline", "maintenance"])("does not keep when Alpha itself is %s", async state => {
-      const f = moved("production"); f.deps.keptContract.mockResolvedValue(true);
-      if (state === "legacy") Object.assign(f.alpha, f.identity("alpha", false));
-      if (state === "offline") f.deps.identity.mockImplementation(async (target: Channel) => { if (target === "alpha") throw new Error("offline"); return f.current; });
-      if (state === "maintenance") f.alpha.maintenance = true;
-      await expect(resolveRuntimeRelease(f.input, f.deps)).rejects.toThrow();
-    });
+  it("keeps a qualified current pin for a release-only repair without an Alpha receipt", async () => {
+    const f = fixture("production");
+    Object.assign(f.current, f.identity("production"));
+    f.deps.alphaReceipt.mockRejectedValue(new Error("no receipt"));
+    expect(await resolveRuntimeRelease(f.input, f.deps)).toEqual({ action: "skip", reason: "current" });
+    expect(f.deps.alphaReceipt).not.toHaveBeenCalled();
+  });
+  it("refuses the same repair when one server file changes even with the old override", async () => {
+    const f = fixture("production");
+    Object.assign(f.current, f.identity("production"));
+    f.deps.changes.mockResolvedValue(["apps/control-plane/src/index.ts"]);
+    f.deps.alphaReceipt.mockRejectedValue(new RuntimeLeftBehindError("no receipt"));
+    const input = { ...f.input, keepFor: source };
+    await expect(resolveRuntimeRelease(input, f.deps)).rejects.toThrow(/no receipt/);
+  });
+  it("uses the release receipt before and after hosted changes when live Alpha moves", async () => {
+    const f = fixture("production");
+    f.current.sourceSha = previousSource;
+    const check = await resolveRuntimeRelease({ ...f.input, ahead: true }, f.deps);
+    f.current.sourceSha = source;
+    f.alpha.sourceSha = "3".repeat(40);
+    f.alpha.workerQualified = false;
+    expect(await resolveRuntimeRelease(f.input, f.deps)).toEqual(check);
+    expect(f.deps.identity).not.toHaveBeenCalledWith("alpha");
+    expect(f.deps.alphaReceipt).toHaveBeenCalledTimes(2);
   });
   it.each(["alpha", "production"] as const)("refuses destination drift on %s", async channel => {
     const f = fixture(channel); f.current.sourceSha = "3".repeat(40);
@@ -169,15 +137,6 @@ describe("automatic runtime resolution", () => {
       const f = fixture("production"); f.deps.changes.mockResolvedValue([path]);
       await expect(resolveRuntimeRelease(f.input, f.deps)).rejects.toThrow(/differ/);
     });
-  it.each(["legacy", "offline", "maintenance", "wrong-channel", "missing-worker"])("fails instead of a green skip for %s Alpha", async state => {
-    const f = fixture("production");
-    if (state === "legacy") Object.assign(f.alpha, f.identity("alpha", false));
-    if (state === "offline") f.deps.identity.mockRejectedValue(new Error("offline"));
-    if (state === "maintenance") f.alpha.maintenance = true;
-    if (state === "wrong-channel") f.alpha.channel = "production";
-    if (state === "missing-worker") Object.assign(f.alpha, { worker: null });
-    await expect(resolveRuntimeRelease(f.input, f.deps)).rejects.toThrow();
-  });
 });
 
 describe("full runtime CI barrier", () => {
