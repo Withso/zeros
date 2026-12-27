@@ -81,9 +81,13 @@ export class CloudBotConversations {
     });
   }
 
-  private async checkChoice(bot: CloudBot, choice: BotChoice) {
+  private checkAgent(bot: CloudBot, choice: BotChoice) {
     if (choice.agent !== bot.agent && !this.profiles.trialHandoff)
       throw new HttpError(422, "bot_model_unavailable", "Choose a model for the current agent.");
+  }
+
+  private async checkChoice(bot: CloudBot, choice: BotChoice) {
+    this.checkAgent(bot, choice);
     requireBotModel(await this.profiles.options(bot.organizationId, bot.ownerUserId, choice), choice);
     if (bot.projectId === null) {
       // Check before retiring a waiting message. Assignment checks again before a worker can receive it.
@@ -271,6 +275,8 @@ export class CloudBotConversations {
     const { bot } = selection;
     const head = action === "send" ? await withSystemTx(this.pool, async tx => {
       await this.authorize(tx, selection, false);
+      // A forbidden replacement says nothing about the saved model. Never put the queue on hold for it.
+      if (edit.choice) this.checkAgent(bot, edit.choice);
       return (await pending(tx, id))[0];
     }) : undefined;
     let unavailable: HttpError | undefined;

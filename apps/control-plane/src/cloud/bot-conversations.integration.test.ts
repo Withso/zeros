@@ -10,6 +10,7 @@ import { withSystemTx } from "../db.js";
 import { HttpError } from "../authz.js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { executionFixture, type ExecutionFixture } from "./execution/test-fixture.js";
+import * as handoff from "./bot-handoff.js";
 import { readBotAgents } from "./bot-options.js";
 import { CloudV2PromptOutbox } from "./prompt-outbox.js";
 import { CloudProjects } from "./projects.js";
@@ -142,7 +143,7 @@ database("private Bot conversations", () => {
     const followUp = { deliveryId: next.deliveryId, userMessageId: next.payload.userMessageId };
     expect((await worker("prompts/ack", followUp)).ok).toBe(true);
     expect((await worker("prompts/begin", { ...followUp, dispatchId: randomUUID() })).ok).toBe(true);
-    const summarize = () => worker("bot-reply", { ...followUp, chatId, text: "Summary" });
+    const summarize = () => worker("bot-reply", { ...followUp, chatId, text: "Summary", file: { name: "summary.md", markdown: "Notes" } });
     auth.mockRejectedValue(new HttpError(403, "access_denied", "Access denied"));
     expect((await f.call(link)).ok).toBe(false);
     const configuration = () => f.worker("config", undefined, { token, boot, features: features + ",bot-projects-v1", method: "GET" });
@@ -154,6 +155,16 @@ database("private Bot conversations", () => {
     expect((await configuration()).status).toBe(200);
     expect((await summarize()).ok).toBe(true);
     expect((await f.call(path)).ok).toBe(true);
+
+    // A report in a replacement chat can quote the previous machine only when context travels with it.
+    await pool.query("UPDATE cloud_v2_bot_turns SET workspace_id=gen_random_uuid(),chat_id=gen_random_uuid() WHERE id=$1", [followUp.userMessageId]);
+    const summary = path + "/" + followUp.userMessageId + "/file";
+    auth.mockRejectedValue(new HttpError(403, "access_denied", "Access denied"));
+    expect((await f.call(summary)).status).toBe(200);
+    Object.assign(f.cp.routes.bots!, { trialHandoff: true });
+    expect((await f.call(summary)).status).toBe(403);
+    auth.mockImplementation(permitted);
+    expect((await f.call(summary)).status).toBe(200);
   });
 
   it("creates one private parent, session and prompt under simultaneous first sends", async () => {
@@ -345,6 +356,51 @@ database("private Bot conversations", () => {
     expect(await parent()).toEqual([]);
   });
 
+  it.each([false, true])("keeps the same agent's chat and exact prompt (handoff enabled %s)", async enabled => {
+    if (enabled) await allowTrial();
+    const earlier = vi.spyOn(handoff, "earlierAgent"), build = vi.spyOn(handoff, "previousTurns");
+    const { worker, config, answer, finish } = await running();
+    const message = 'Check "again"\n<unchanged>';
+    const { queued } = await (await chosen(message, normal)).json();
+    expect((await answer()).status).toBe(200);
+    expect((await finish()).status).toBe(200);
+    const { prompts } = await (await worker("prompts/pull", { waitMs: 0 })).json();
+    expect(prompts).toMatchObject([{ payload: { userMessageId: queued.id, chatId: config.botParent.chatId, agentId: normal.agent } }]);
+    expect(prompts[0].payload.prompt).toEqual([{ type: "text", text: JSON.stringify({ instructions: "Cite line numbers", message }) }]);
+    expect(build).not.toHaveBeenCalled();
+    if (!enabled) expect(earlier).not.toHaveBeenCalled();
+  });
+
+  it("checks access before handing a held message to a replacement agent with Send now", async () => {
+    await allowTrial();
+    await models();
+    const { id, answer, finish } = await running();
+    const { queued } = await (await chosen("Next", other)).json();
+    await models(["default"]);
+    await answer();
+    await finish();
+    const [held] = (await history()).queue;
+    expect(held).toMatchObject({ id: queued.id, blockedReason: "model_unavailable" });
+    const build = vi.spyOn(handoff, "previousTurns");
+    const verify = vi.spyOn(f.cp.routes.bots!, "authorize");
+    verify.mockRejectedValueOnce(new HttpError(403, "access_denied", "Access denied"));
+    expect((await queue(held, "send", { choice: haiku })).status).toBe(403);
+    expect(build).not.toHaveBeenCalled();
+    expect((await history()).queue).toEqual([held]);
+    expect((await queue(held, "send", { choice: haiku })).status).toBe(200);
+    expect(build).toHaveBeenCalledTimes(1);
+    await completeStop(id);
+    const { worker } = await bootParent(id);
+    build.mockClear();
+    verify.mockRejectedValueOnce(new HttpError(503, "github_unavailable", "Try again"));
+    expect((await worker("prompts/pull", { waitMs: 0 })).status).toBe(503);
+    expect(build).not.toHaveBeenCalled();
+    const { prompts } = await (await worker("prompts/pull", { waitMs: 0, held: [] })).json();
+    expect(prompts).toMatchObject([{ payload: { agentId: "claude", userMessageId: held.id } }]);
+    expect(build).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(prompts[0].payload.prompt[0].text).message).toContain('"bot":"Verified"');
+  });
+
   it("hands a queued conversation there and back on one machine with private fresh sessions", async () => {
     await allowTrial();
     const { id, worker, finish, answer, config, delivery, boot, token } = await running();
@@ -497,7 +553,13 @@ database("private Bot conversations", () => {
     await allowTrial();
     const { id, receipt, revision, waiting } = await failedWake();
     const retry = () => f.call(root() + "/recover", "POST", { retryMessageId: receipt.id, expectedRevision: revision, choice: haiku });
+    const build = vi.spyOn(handoff, "previousTurns");
+    vi.spyOn(f.cp.routes.bots!, "authorize").mockRejectedValueOnce(new HttpError(403, "access_denied", "Access denied"));
+    expect((await retry()).status).toBe(403);
+    expect(build).not.toHaveBeenCalled();
+    expect((await history()).queue).toEqual(waiting);
     expect((await retry()).status).toBe(200);
+    expect(build).toHaveBeenCalledTimes(1);
     expect((await retry()).status).toBe(409);
     const { worker } = await bootParent(id);
     const { prompts } = await (await worker("prompts/pull", { waitMs: 0 })).json();
