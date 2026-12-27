@@ -1,3 +1,4 @@
+import type { CloudV2TargetedStopReply } from "./prompt-contract.js";
 import type { BotCompletion } from "./bot-conversations.js";
 import { createHash } from "node:crypto";
 import { workspaceRootPath } from "./workspace-layout.js";
@@ -405,14 +406,29 @@ export class CloudV2PromptOutbox {
   /** `by`: an agent's own stop leaves the chat open to agents, and isn't shown as the person's. */
   async stop(id: string, userId: string, chatId: string, throughEpoch: string, authority?: AuthedUser, by: "person" | "agent" = "person",
     /** Runs under the workspace's lock: no message can come between it and the stop. */
-    first?: (tx: Tx) => Promise<void>): Promise<{ chatId: string; epoch: string }> {
-    return withSystemTx(this.pool, async tx => {
+    first?: (tx: Tx) => Promise<void>, expectedSequence?: string): Promise<{ chatId: string; epoch: string; result?: CloudV2TargetedStopReply["result"] }> {
+    const reply = await withSystemTx(this.pool, async tx => {
       await this.owned(tx, id, userId, true);
+      if (expectedSequence !== undefined) {
+        // Enqueue takes the same workspace lock. A pending successor, even one still queued, must survive this tap.
+        const current = (await tx.query<{ epoch: string; sequence: string | null }>(`SELECT c.epoch::text,
+          (SELECT p.sequence::text FROM cloud_v2_prompt_outbox p
+           WHERE p.workspace_id=c.workspace_id AND p.chat_id=c.chat_id AND p.epoch=c.epoch
+             AND p.state IN ${PENDING} AND NOT p.cancel_requested
+           ORDER BY p.sequence DESC LIMIT 1) AS sequence
+          FROM cloud_v2_prompt_chats c WHERE c.workspace_id=$1 AND c.chat_id=$2`, [id, chatId])).rows[0];
+        const epoch = current?.epoch ?? "0";
+        if (current?.sequence && BigInt(current.sequence) > BigInt(expectedSequence))
+          return { chatId, epoch, result: "newer_turn" as const };
+        if (throughEpoch !== epoch || current?.sequence !== expectedSequence)
+          return { chatId, epoch, result: "already_finished" as const };
+      }
       await first?.(tx);
       if (authority?.authentication && !await securityStreamAuthority(tx, authority))
         throw new HttpError(401, "session_revoked", "Authentication is no longer current");
       return this.stopChat(tx, id, chatId, throughEpoch, by === "person" ? "user" : null);
     });
+    return expectedSequence === undefined || "result" in reply ? reply : { ...reply, result: "stopped" };
   }
 
   /** `byPerson`: the person's Stop reached the machine; it also stops chats by itself. */

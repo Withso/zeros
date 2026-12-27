@@ -258,6 +258,22 @@ it("keeps negotiated worker push frames strict and excludes caller-supplied auth
   expect(legacyWorkerFrame.safeParse(controls[0]).success).toBe(false);
 });
 
+it("keeps targeted Stop separate from worker Stops and acknowledgements in both contracts", () => {
+  const stop = { chatId: "chat", throughEpoch: "0" }, reply = { chatId: "chat", epoch: "1" };
+  const target = { ...stop, expectedSequence: "9007199254740993" };
+  for (const schemas of [sharedPrompts, controlPrompts]) {
+    expect(schemas.CLOUD_PROMPT_STOP_TARGET_FEATURE).toBe("prompt-stop-target-v1");
+    expect(schemas.CloudV2TargetedStopSchema.parse(target)).toEqual(target);
+    expect(schemas.CloudV2PromptStopSchema.safeParse(target).success).toBe(false);
+    expect(schemas.CloudV2TargetedStopSchema.safeParse(stop).success).toBe(false);
+    expect(schemas.CloudV2TargetedStopReplySchema.safeParse(reply).success).toBe(false);
+    for (const result of ["stopped", "already_finished", "newer_turn"]) {
+      expect(schemas.CloudV2TargetedStopReplySchema.parse({ ...reply, result })).toEqual({ ...reply, result });
+      expect(schemas.CloudV2PromptStopReplySchema.safeParse({ ...reply, result }).success).toBe(false);
+    }
+  }
+});
+
 it("preserves optional attachment groups through both durable prompt contracts without weakening bounds", () => {
   const segment = { type: "attachment", name: "frame.jpg", mimeType: "image/jpeg", kind: "image",
     delivery: "reference", diskPath: ".context/local/attachments/att-1/frame.jpg", attachmentId: "att-1" };
