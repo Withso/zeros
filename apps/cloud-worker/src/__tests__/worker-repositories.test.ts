@@ -32,11 +32,20 @@ const exec = promisify(execFile);
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
-async function fixture(options: { rerun?: boolean; setup?: boolean; unborn?: boolean; environment?: boolean; acting?: boolean; terminal?: boolean; woken?: boolean; chat?: string; design?: (host: DesignEngineHost) => void } = {}) {
+async function fixture(options: {
+  startup?: SetupRunner; savedWeb?: "succeeded" | "running"; runtimeClock?: () => number;
+  rerun?: boolean; setup?: boolean; unborn?: boolean; environment?: boolean; acting?: boolean; terminal?: boolean; woken?: boolean; chat?: string; design?: (host: DesignEngineHost) => void } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "worker-repositories-"));
   cleanups.push(() => rm(directory, { recursive: true, force: true }));
   const root = join(directory, "zeros-app"), state = join(directory, "state");
   await mkdir(state);
+  if (options.savedWeb) {
+    const setup = join(state, "repositories", "1", "workspace-setup");
+    await mkdir(setup, { recursive: true });
+    await writeFile(join(setup, `${config.workspace.id}.json`), JSON.stringify({
+      workspaceId: config.workspace.id, state: options.savedWeb, startedAt: new Date(1000).toISOString(), rerunOf: 500,
+    }));
+  }
   // A wake: the second repository's own saved state from an earlier boot of this workspace.
   if (options.woken) {
     await mkdir(join(state, "repositories", "1"), { recursive: true });
@@ -49,7 +58,8 @@ async function fixture(options: { rerun?: boolean; setup?: boolean; unborn?: boo
     await store.upsert({ id: options.chat, folder: join(root, "api"), agentId: "claude", createdAt: 1, updatedAt: 2 });
     await store.flush();
   }
-  for (const name of ["api", "web"]) {
+  const names = options.startup ? ["api", "web", "docs"] : ["api", "web"];
+  for (const name of names) {
     const checkout = join(root, name);
     await mkdir(checkout, { recursive: true });
     const git = (...args: string[]) => exec("git", args, { cwd: checkout, env: workerChildEnvironment(), timeout: 10_000 });
@@ -71,24 +81,24 @@ async function fixture(options: { rerun?: boolean; setup?: boolean; unborn?: boo
   }
   const repository = (name: string, owner = "withso"): NonNullable<typeof config.workspace.repositories>[number] => ({
     repository: `${owner}/${name}`, checkoutPath: join(root, name), branch: "zeros/app", baseBranch: "main",
-    ...((options.setup || options.unborn) && name === "web" ? { setup: "true" } : {}),
+    ...(options.startup || ((options.setup || options.unborn || options.savedWeb) && name === "web") ? { setup: "true" } : {}),
     ...((options.terminal || options.unborn) && name === "web" ? { environment: { versionId: "88888888-8888-4888-8888-888888888888", repositoryId: "43",
       variables: { WEB_ONLY: "yes" }, files: [] } } : {}),
     ...(options.environment && name === "web" ? { environment: { versionId: "88888888-8888-4888-8888-888888888888", repositoryId: "43",
       variables: {}, files: [{ path: ".env.local", content: "WEB_VALUE=synthetic-web\n" }] } } : {}) });
   const workspace = { ...config.workspace, repository: "withso/api", checkoutPath: join(root, "api"), branch: "zeros/app", baseBranch: "main",
-    root, repositories: [repository("api"), repository("web")] };
+    root, ...(options.startup ? { setup: "true" } : {}), repositories: names.map(name => repository(name)) };
   const relay = Object.assign(new FakeRelay(), {
     ...(options.design ? { setDesignEngine: options.design } : {}),
     reportSetup: vi.fn(async (_status: unknown) => {}), reportRepositorySetup: vi.fn(async (_repository: string, _status: unknown) => {}),
     ...(!options.unborn ? { reportRepositoryEnvironment: vi.fn(async (_repository: string, _report: unknown) => {}) } : {}) });
   const prepareCheckout = vi.fn(async (repo: typeof config.workspace) => {
     const unborn = options.unborn === true && repo.repository === "withso/web";
-    return { createdBranch: options.setup === true || unborn, unborn };
+    return { createdBranch: options.setup === true || unborn || (!!options.startup && repo.repository !== "withso/web"), unborn };
   });
   const cloneCheckout = vi.fn(async () => false);
-  const setupRunner = vi.fn<SetupRunner>(async () => 0);
-  const worker = new CloudWorker({ directory: state, homeDirectory: directory, transport: relay, prepareCheckout, cloneCheckout, setupRunner, drivers: {}, workspaceServices: { watch: false } });
+  const setupRunner = vi.fn<SetupRunner>(options.startup ?? (async () => 0));
+  const worker = new CloudWorker({ directory: state, homeDirectory: directory, transport: relay, prepareCheckout, cloneCheckout, setupRunner, runtimeClock: options.runtimeClock, drivers: {}, workspaceServices: { watch: false } });
   cleanups.push(() => worker.dispose());
   worker.start();
   await relay.receive({ ...config, agents: {}, workspace });
@@ -282,7 +292,7 @@ it("reports a later repository's setup under its own name, never as the workspac
 });
 
 it("resumes a later repository's deferred setup with its own application variables", async () => {
-  const f = await fixture({ unborn: true });
+  const f = await fixture({ unborn: true, rerun: true });
   await expect.poll(() => f.relay.reportRepositorySetup.mock.calls).toContainEqual(["withso/web", expect.objectContaining({ state: "succeeded" })]);
   expect(f.setupRunner.mock.calls).toHaveLength(0);
 
@@ -294,6 +304,11 @@ it("resumes a later repository's deferred setup with its own application variabl
   expect(await f.request("git.rebase", { repository: "withso/web", ontoBranch: "origin/main" })).toMatchObject({ result: { conflicts: [] } });
 
   await expect.poll(() => f.setupRunner.mock.calls.map(([, , { cwd, env }]) => [cwd, env.WEB_ONLY])).toEqual([[web, "yes"]]);
+  await expect.poll(() => f.relay.reportRepositorySetup.mock.calls.at(-1)?.[1]).toMatchObject({ state: "succeeded" });
+  const { startedAt } = f.relay.reportRepositorySetup.mock.calls.at(-1)![1] as { startedAt: number };
+  expect(await f.request("workspace.rerunSetup", { repository: "withso/web", expectedStartedAt: startedAt }))
+    .toMatchObject({ type: "WORKSPACE_RESPONSE" });
+  await expect.poll(() => f.setupRunner.mock.calls.length).toBe(2);
 });
 
 it("seeds a later repository's own environment into its own checkout, reported under its name", async () => {
@@ -444,10 +459,64 @@ it("refuses a setup rerun while that repository still has a Run action", async (
   const f = await fixture({ setup: true, rerun: true });
   const report = () => f.relay.reportRepositorySetup.mock.calls.at(-1)?.[1] as { state: string; startedAt: number } | undefined;
   await expect.poll(() => report()?.state).toBe("succeeded");
-  const busy = vi.spyOn(f.worker["terminals"]!, "runBusy").mockReturnValue(true);
+  await f.worker["terminals"]!.startRun(join(f.root, "web"), { id: "dev", name: "Dev", command: "exec sleep 60" });
+  expect(f.worker.runtimeCensus.terminals).toBe(true);
   const params = { repository: "withso/web", expectedStartedAt: report()!.startedAt };
   expect(await f.request("workspace.rerunSetup", params)).toMatchObject({ type: "WORKSPACE_ERROR", code: "SETUP_BUSY",
     message: expect.stringContaining("Stop this repository's Run action") });
-  expect(busy).toHaveBeenCalledWith(join(f.root, "web"));
   expect(f.setupRunner).toHaveBeenCalledTimes(1);
+});
+
+function heldSetup() {
+  let release!: () => void;
+  const result = new Promise<number>(resolve => { release = () => resolve(0); });
+  return { result, release };
+}
+
+it("continues startup at the third repository during a manual rerun of the second", async () => {
+  const first = heldSetup(), manual = heldSetup();
+  try {
+    const f = await fixture({ savedWeb: "succeeded", rerun: true, startup: async (_, __, { cwd }) =>
+      cwd.endsWith("/api") ? first.result : cwd.endsWith("/web") ? manual.result : 0 });
+    const calls = () => f.setupRunner.mock.calls.map(([, , { cwd }]) => cwd);
+    await expect.poll(calls).toEqual([join(f.root, "api")]);
+    expect(await f.request("workspace.rerunSetup", { repository: "withso/web", expectedStartedAt: 1000 }))
+      .toMatchObject({ type: "WORKSPACE_RESPONSE" });
+    await expect.poll(calls).toHaveLength(2);
+    first.release();
+    await expect.poll(calls).toEqual(["api", "web", "docs"].map(name => join(f.root, name)));
+  } finally { first.release(); manual.release(); }
+});
+
+it("blocks both runtime and recovery handoffs during a secondary setup rerun", async () => {
+  let now = 0;
+  const f = await fixture({ savedWeb: "succeeded", rerun: true, runtimeClock: () => now });
+  const manual = heldSetup();
+  try {
+    f.setupRunner.mockImplementationOnce(() => manual.result);
+    expect(await f.request("workspace.rerunSetup", { repository: "withso/web", expectedStartedAt: 1000 }))
+      .toMatchObject({ type: "WORKSPACE_RESPONSE" });
+    await expect.poll(() => f.setupRunner.mock.calls.length).toBe(1);
+    await f.relay.receive({ t: "close", clientId: CLIENT_A });
+    const tickets = () => (["runtime", "recovery"] as const).map(scope => f.worker["runtimeGate"].ticket(scope));
+    await expect.poll(() => Object.entries(f.worker.runtimeCensus).filter(([key, busy]) => key !== "setup" && busy !== false)).toEqual([]);
+    tickets();
+    now += 31_000;
+    expect(tickets()).toEqual([null, null]);
+    expect(f.worker.runtimeCensus.setup).toBe(true);
+    manual.release();
+    await expect.poll(() => f.worker.runtimeCensus.setup).toBe(false);
+    tickets();
+    now += 31_000;
+    expect(tickets()).toEqual([expect.any(Object), expect.any(Object)]);
+  } finally { manual.release(); }
+});
+
+it("reports an interrupted secondary rerun on first configuration and retains its receipt", async () => {
+  const f = await fixture({ savedWeb: "running", rerun: true });
+  await expect.poll(() => f.relay.reportRepositorySetup.mock.calls)
+    .toContainEqual(["withso/web", { state: "interrupted", startedAt: 1000 }]);
+  expect(await f.request("workspace.rerunSetup", { repository: "withso/web", expectedStartedAt: 500 }))
+    .toMatchObject({ result: { startedAt: 1000 } });
+  expect(f.setupRunner).not.toHaveBeenCalled();
 });
