@@ -17,9 +17,9 @@ export function promptStatusQuery(input: unknown, cache: boolean): {
 }
 
 /** The optional status fields a reader opted in to (X-Zeros-Client-Features); released strict decoders refuse them. */
-export type PromptStatusFields = { startFailed?: boolean; cancelCause?: boolean; begun?: boolean; modelOverloaded?: boolean };
+export type PromptStatusFields = { startFailed?: boolean; cancelCause?: boolean; begun?: boolean; modelOverloaded?: boolean; features?: ReadonlySet<string> };
 export function promptStatusFields(header: string | undefined): PromptStatusFields {
   const features = new Set((header ?? "").split(",").map(value => value.trim()));
-  return { startFailed: features.has(CLOUD_PROMPT_START_FAILED_FEATURE), cancelCause: features.has(CLOUD_PROMPT_CANCEL_CAUSE_FEATURE),
+  return { features, startFailed: features.has(CLOUD_PROMPT_START_FAILED_FEATURE), cancelCause: features.has(CLOUD_PROMPT_CANCEL_CAUSE_FEATURE),
     begun: features.has(CLOUD_PROMPT_BEGUN_FEATURE), modelOverloaded: features.has(CLOUD_MODEL_OVERLOAD_FEATURE) };
 }

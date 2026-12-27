@@ -43,6 +43,8 @@ export interface PromptInput {
   bubble?: AgentPromptBubble;
   startedAt: number;
   promptId?: string;
+  // Keep speed beside outbox. The previous runtime rejects unknown keys inside outbox on restart.
+  speed?: CloudV2Prompt["speed"];
   planReview?: CloudV2Prompt["planReview"];
   reviewerUserId?: string;
   senderUserId?: string;
@@ -199,7 +201,17 @@ async function readSavedSession(path: string): Promise<SessionData | null> {
     const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       if (!(await file.stat()).isFile()) return null;
-      return JSON.parse(await file.readFile("utf8")) as SessionData | null;
+      const saved = JSON.parse(await file.readFile("utf8")) as (SessionData & { awaitingRedelivery?: InboxEntry[] }) | null;
+      if (saved?.awaitingRedelivery) {
+        // A fallback boot may have handled later deliveries while ignoring this field.
+        for (const entry of saved.awaitingRedelivery) {
+          if (!entry.outbox || !entry.speed || entry.state !== "queued" || entry.outbox.dispatchId) return null;
+          if (!saved.inbox.some(item => item.outbox && BigInt(item.outbox.sequence) >= BigInt(entry.outbox!.sequence)))
+            saved.inbox.push(entry);
+        }
+        delete saved.awaitingRedelivery;
+      }
+      return saved;
     } finally {
       await file.close();
     }
@@ -503,7 +515,8 @@ export class SessionStore {
           (value.appliedChatEdit !== undefined && !CloudV2PromptCounterSchema.safeParse(value.appliedChatEdit).success) ||
           (value.resets !== undefined && (!Array.isArray(value.resets) || value.resets.length > 5 || value.resets.some(reset =>
             !reset || typeof reset.resetId !== "string" || !Array.isArray(reset.paths) || !Array.isArray(reset.rows) || !Array.isArray(reset.turns)))) ||
-          value.inbox.some(entry => !entry || entry.outbox !== undefined && !outboxInputSchema.safeParse(entry.outbox).success) ||
+          value.inbox.some(entry => !entry || entry.outbox !== undefined && !outboxInputSchema.safeParse(entry.outbox).success ||
+            entry.speed !== undefined && (!entry.outbox || entry.speed !== "off" && entry.speed !== "fast")) ||
           value.steers.some(entry => !entry) ||
           (value.chat !== null && (!coerceChat(value.chat) || value.chat.id !== value.chatId)) ||
           (value.pendingInteractions !== undefined && (!Array.isArray(value.pendingInteractions) || value.pendingInteractions.some(item =>
@@ -1227,7 +1240,7 @@ export class SessionStore {
       if (existing) {
         if (JSON.stringify(existing.prompt) !== JSON.stringify(input.prompt) || JSON.stringify(existing.bubble) !== JSON.stringify(input.bubble) ||
             existing.planReview?.id !== input.planReview?.id || existing.planReview?.decision !== input.planReview?.decision ||
-            existing.reviewerUserId !== input.reviewerUserId ||
+            existing.reviewerUserId !== input.reviewerUserId || existing.speed !== input.speed ||
             existing.senderUserId !== undefined && input.senderUserId !== undefined && existing.senderUserId !== input.senderUserId)
           throw new Error("That message was already submitted with different content.");
         if (!input.planReview && input.outbox) this.numbered(draft, input.outbox.epoch);
@@ -1244,6 +1257,11 @@ export class SessionStore {
         if (draft.inbox.some(entry => entry.planReview?.id === waiting.id && (entry.state === "queued" || entry.state === "running")))
           throw new WorkspaceError("session-expired", "A decision for this plan is already awaiting confirmation.");
       } else if (input.outbox) this.numbered(draft, input.outbox.epoch);
+      // The server offers a later sequence only once earlier queued deliveries
+      // have settled. A refused speed delivery can therefore never hold the head.
+      if (input.outbox) draft.inbox = draft.inbox.filter(item =>
+        !item.speed || item.state !== "queued" || !item.outbox || item.outbox.acknowledged || item.outbox.dispatchId ||
+        BigInt(item.outbox.sequence) >= BigInt(input.outbox!.sequence));
       const entry: InboxEntry = { ...input, state: "queued" };
       draft.continuation = (draft.continuation ?? 0) + 1;
       // A new explicit Send resumes Stop's pause and takes precedence over
@@ -1302,6 +1320,7 @@ export class SessionStore {
       ...(item.senderUserId ? { senderUserId: item.senderUserId } : {}),
       ...(item.senderUserId && item.senderName ? { senderName: item.senderName } : {}),
       ...(payload.planReview ? { planReview: payload.planReview, reviewerUserId } : {}),
+      ...(payload.speed !== undefined ? { speed: payload.speed } : {}),
       outbox: { deliveryId, epoch: receipt.epoch, sequence: receipt.sequence, model: payload.model, effort: payload.effort, mode: payload.mode, permissionMode: payload.permissionMode, acknowledged: false } }, admit);
     return entry;
   }
@@ -1507,7 +1526,13 @@ export class SessionStore {
     try {
       const file = await open(temporary, "wx", 0o600);
       const { messages: _liveMessages, ...saved } = data;
-      try { await file.writeFile(JSON.stringify(saved)); await file.sync(); } finally { await file.close(); }
+      // Before the dispatch fsync, only a fresh server delivery can authorize
+      // this message. Keep it off a previous worker's FIFO: that worker cannot
+      // receive the speed choice and would wait forever for its ACK.
+      const awaitingRedelivery = saved.inbox.filter(item => item.speed && item.state === "queued" && !item.outbox?.dispatchId);
+      const disk = awaitingRedelivery.length ? { ...saved, awaitingRedelivery,
+        inbox: saved.inbox.filter(item => !awaitingRedelivery.includes(item)) } : saved;
+      try { await file.writeFile(JSON.stringify(disk)); await file.sync(); } finally { await file.close(); }
       await rename(temporary, destination);
       onReplace?.();
       const directory = await open(this.directory, constants.O_RDONLY);

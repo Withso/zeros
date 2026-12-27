@@ -2,7 +2,6 @@ package build.zeros.android.session.composer
 
 import android.content.ClipData
 import android.content.ClipDescription
-import android.os.Build
 import android.os.Parcel
 import android.view.DragEvent
 import android.view.View
@@ -49,15 +48,7 @@ internal class ForeignDrag(
         parcel.writeInt(action)
         parcel.writeFloat(x)
         parcel.writeFloat(y)
-        // How far the finger is from the middle of what it holds.
-        parcel.writeFloat(0f)
-        parcel.writeFloat(0f)
-        if (Build.VERSION.SDK_INT > Build.VERSION_CODES.S) {
-            // The display and the flags.
-            parcel.writeInt(0)
-            parcel.writeInt(0)
-        }
-        parcel.writeInt(0)
+        repeat(numbersBehindThePlace) { parcel.writeInt(0) }
         parcel.write(clip.takeIf { action == DragEvent.ACTION_DROP })
         parcel.write(clip.description.takeUnless { action == DragEvent.ACTION_DRAG_ENDED })
         // No picture and no permissions.
@@ -65,6 +56,22 @@ internal class ForeignDrag(
         parcel.writeInt(0)
         parcel.setDataPosition(0)
         return DragEvent.CREATOR.createFromParcel(parcel).also { parcel.recycle() }
+    }
+
+    /**
+     * How far the finger is from the middle of what it holds, the display, the result and more: nearly every Android has
+     * other ones. All are 0 here, so only their count matters, and Android tells it with an event that holds nothing.
+     */
+    private val numbersBehindThePlace by lazy {
+        val parcel = Parcel.obtain()
+        repeat(MORE_THAN_AN_EVENT) { parcel.writeInt(0) }
+        parcel.setDataPosition(0)
+        val nothing = DragEvent.CREATOR.createFromParcel(parcel)
+        parcel.setDataSize(0)
+        nothing.writeToParcel(parcel, 0)
+        val all = parcel.dataSize() / Int.SIZE_BYTES
+        parcel.recycle()
+        all - ACTION_AND_PLACE - WHAT_IS_HELD
     }
 
     private fun Parcel.write(value: ClipData?) {
@@ -75,5 +82,13 @@ internal class ForeignDrag(
     private fun Parcel.write(value: ClipDescription?) {
         writeInt(if (value == null) 0 else 1)
         value?.writeToParcel(this, 0)
+    }
+
+    private companion object {
+        const val MORE_THAN_AN_EVENT = 64
+        const val ACTION_AND_PLACE = 3
+
+        /** Whether there is a clip, a description, a picture and permissions. */
+        const val WHAT_IS_HELD = 4
     }
 }
