@@ -20,6 +20,9 @@ nonisolated enum SessionBlock: Equatable, Sendable {
     /// The first row is the head.
     case table([[AttributedString]])
     case picture(SessionPicture)
+    /// What an agent shows with a tool of Zeros.
+    case chart(SessionChart)
+    case page(SessionShownPage)
     case divider
 }
 
