@@ -209,6 +209,7 @@ private fun rememberStepLook(chat: OpenedChat): StepLook {
     val pictures = chat.pictures
     return remember(chat, pictures) {
         StepLook(
+            openChange = { step, number -> chat.open(Opened.Kind.Change, step, number) },
             words = { step, blocks -> Answer(step, blocks, chat) },
             picture = { step, picture ->
                 val seen = picture.asSeen()

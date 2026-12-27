@@ -27,10 +27,12 @@ import build.zeros.core.turns.ChatItem
 import build.zeros.core.turns.ChatPage
 import build.zeros.core.turns.Said
 import build.zeros.session.above.DecidedPlanScreen
+import build.zeros.session.workspace.StepChange
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.Date
+import build.zeros.core.turns.Box as StepBox
 
 /** What an agent wrote, with everything that can be opened from it. */
 @Composable
@@ -100,6 +102,12 @@ internal fun OpenedPage(
                     Box(modifier) { Answer(opened.id, remember(plan) { blocksOf(plan.text) }, chat) }
                 }
             }
+        }
+
+        Opened.Kind.Change -> {
+            val step = page?.step(opened.id) ?: return
+            val change = step.boxes.getOrNull(opened.number) as? StepBox.Change ?: return
+            StepChange(change, step.subject, close)
         }
 
         Opened.Kind.Wide -> {
