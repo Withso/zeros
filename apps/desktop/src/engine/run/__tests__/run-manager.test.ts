@@ -911,6 +911,24 @@ describe("RunManager", () => {
     expect(mgr.log(SID).log).toBe("");
   });
 
+  it("forgets a run's output when its terminal is cleared, during the run and after it ended", async () => {
+    const { svc, live } = fakePty();
+    const mgr = make(svc);
+    await mgr.start(startArgs());
+    mgr.appendData(SID, "x".repeat(300 * 1024));
+    mgr.appendData(SID, "\r\nbuilding 40%");
+    mgr.clearData(SID);
+    expect(mgr.log(SID)).toEqual({ log: "building 40%", truncated: false });
+
+    mgr.appendData(SID, "\rbuilding 90%\r\nfailed\r\n");
+    expect(mgr.log(SID).log).toBe("building 40%\rbuilding 90%\r\nfailed\r\n");
+    live.delete(SID);
+    mgr.handleExit(SID, 1);
+    mgr.clearData(SID);
+    expect(mgr.log(SID).log).toBe("");
+    mgr.clearData("pty-123");
+  });
+
   it("appendData ignores non-run / untracked sessions and bounds the buffer", async () => {
     const { svc } = fakePty();
     const mgr = make(svc);

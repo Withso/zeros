@@ -1,0 +1,397 @@
+import XCTest
+
+/// The message field in a chat, frame by frame: `composer-NN` is the approved frame's number.
+final class SessionComposerTests: SessionCase {
+    override func setUp() { continueAfterFailure = false }
+
+    // MARK: Finding things
+
+    @MainActor private func open(_ number: Int, _ arguments: String...) -> XCUIApplication {
+        let app = launch("composer-\(number)", arguments)
+        XCTAssertTrue(composer(app).waitForExistence(timeout: 15), "No message field")
+        return app
+    }
+
+    @MainActor private func composer(_ app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any)["composer"].firstMatch
+    }
+
+    @MainActor private func closed(_ app: XCUIApplication) -> XCUIElement { app.buttons["composer-field"] }
+    @MainActor private func text(_ app: XCUIApplication) -> XCUIElement { app.textViews["composer-text"] }
+    @MainActor private func words(_ app: XCUIApplication) -> String { text(app).value as? String ?? "" }
+    @MainActor private func send(_ app: XCUIApplication) -> XCUIElement { app.buttons["composer-send"] }
+
+    @MainActor private func tiles(_ app: XCUIApplication) -> XCUIElementQuery {
+        app.descendants(matching: .any).matching(identifier: "composer-tile")
+    }
+
+    @MainActor private func tile(_ app: XCUIApplication, _ name: String) -> XCUIElement {
+        tiles(app).matching(NSPredicate(format: "label == %@", name)).firstMatch
+    }
+
+    @MainActor private func rows(_ app: XCUIApplication) -> XCUIElementQuery {
+        app.buttons.matching(identifier: "composer-list-row")
+    }
+
+    /// A row of an open menu, by its words alone.
+    @MainActor private func item(_ app: XCUIApplication, _ words: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label == %@", words)).firstMatch
+    }
+
+    @MainActor private func waitFor(_ what: String, seconds: Double = 10, line: UInt = #line, _ happened: () -> Bool) {
+        let end = Date().addingTimeInterval(seconds)
+        while !happened(), Date() < end { RunLoop.current.run(until: Date().addingTimeInterval(0.2)) }
+        XCTAssertTrue(happened(), what, line: line)
+    }
+
+    @MainActor private func choose(_ app: XCUIApplication, from menu: XCUIElement, _ words: String) {
+        menu.tap()
+        XCTAssertTrue(item(app, words).waitForExistence(timeout: 5), words)
+        item(app, words).tap()
+    }
+
+    // MARK: The field
+
+    @MainActor func testTheFieldOpensAndClosesAgain() {
+        let app = open(1)
+        XCTAssertTrue(closed(app).waitForExistence(timeout: 5))
+        XCTAssertEqual(closed(app).frame.height, 60, accuracy: 1)
+        // VoiceOver looks for the words only where the whole field says it is.
+        XCTAssertEqual(composer(app).frame.minX, 14, accuracy: 1)
+        XCTAssertEqual(composer(app).frame.width, app.frame.width - 28, accuracy: 1)
+        XCTAssertEqual(composer(app).frame.height, 60, accuracy: 1)
+        XCTAssertTrue(closed(app).isHittable)
+        XCTAssertEqual(app.buttons["composer-add"].frame.midX, 14 + 10 + 20, accuracy: 1)
+        XCTAssertFalse(send(app).exists)
+        shoot(app, "composer-01-at-rest")
+
+        closed(app).tap()
+        XCTAssertTrue(text(app).waitForExistence(timeout: 5))
+        shoot(app, "composer-02-open", settled: composer(app))
+        XCTAssertEqual(app.buttons["composer-add"].frame.midX, 10 + 10 + 19, accuracy: 1)
+        XCTAssertFalse(send(app).isEnabled)
+        XCTAssertTrue(app.buttons["model-menu"].exists)
+
+        text(app).typeText("use the run stream")
+        waitFor("Send is on") { send(app).isEnabled }
+        shoot(app, "composer-03-typing", settled: composer(app))
+        // A pull down on the chat puts the keyboard away, and the words stay.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+            .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)))
+        waitFor("the field is one line again") { closed(app).exists }
+        XCTAssertEqual(closed(app).value as? String, "use the run stream")
+        XCTAssertTrue(send(app).isEnabled)
+        shoot(app, "composer-07-a-draft", settled: composer(app))
+    }
+
+    @MainActor func testAMessageLeavesTheField() {
+        let app = open(1)
+        closed(app).tap()
+        XCTAssertTrue(text(app).waitForExistence(timeout: 5))
+        text(app).typeText("match the timing")
+        waitFor("Send is on") { send(app).isEnabled }
+        send(app).tap()
+        waitFor("the field is empty") { words(app).isEmpty && !send(app).isEnabled }
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'match the timing'")).firstMatch
+            .waitForExistence(timeout: 10), "The message stands in the chat")
+        shoot(app, "composer-02-sent", settled: composer(app))
+    }
+
+    @MainActor func testTheFieldsOwnFrames() {
+        for (number, name) in [(4, "six-lines"), (6, "a-new-chat"), (7, "a-draft"), (8, "the-agent-works"),
+                               (9, "writing-while-it-works"), (12, "words-selected"), (22, "a-quote"), (23, "a-comment"),
+                               (30, "a-long-text")] {
+            let app = open(number)
+            // A tap on the selected words brings Apple's menu.
+            if number == 12 {
+                text(app).coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 230, dy: 12)).tap()
+                _ = app.menuItems.firstMatch.waitForExistence(timeout: 3)
+            }
+            shoot(app, String(format: "composer-%02d-%@", number, name), settled: composer(app))
+            switch number {
+            case 4: XCTAssertEqual(text(app).frame.height, 144, accuracy: 1)
+            case 6: XCTAssertTrue(app.buttons["model-menu"].exists)
+            case 7: XCTAssertTrue(closed(app).exists && send(app).isEnabled)
+            case 8: XCTAssertTrue(app.buttons["stop"].exists && app.buttons["composer-dictate"].exists)
+            case 9: XCTAssertTrue(app.buttons["stop"].exists && send(app).isEnabled)
+            case 22: XCTAssertTrue(tile(app, "“I would switch them too”").exists)
+            case 23: XCTAssertTrue(tile(app, "Maya: use the shared timing").exists)
+            case 30: XCTAssertTrue(tile(app, "Pasted text").exists)
+            default: break
+            }
+        }
+    }
+
+    @MainActor func testTheWholeHeight() {
+        let app = open(5)
+        let size = app.buttons["composer-size"]
+        XCTAssertTrue(size.waitForExistence(timeout: 5))
+        let small = composer(app).frame
+        size.tap()
+        waitFor("the field is as high as the chat") { composer(app).frame.height > small.height + 80 }
+        shoot(app, "composer-05-whole-height", settled: composer(app))
+        // Right under the title: 4 to the field, and 14 to its words.
+        XCTAssertEqual(text(app).frame.minY, app.navigationBars.firstMatch.frame.maxY + 18, accuracy: 3)
+        XCTAssertEqual(composer(app).frame.maxY, small.maxY, accuracy: 1)
+        // It stays there while you write, also with the list of "@" above it.
+        let full = composer(app).frame
+        app.typeText(" and ")
+        XCTAssertEqual(composer(app).frame, full)
+        app.typeText("@act")
+        XCTAssertTrue(app.descendants(matching: .any)["composer-list"].firstMatch.waitForExistence(timeout: 10))
+        waitFor("the list and the field share the room") { composer(app).frame.minY > full.minY + 40 }
+        shoot(app, "composer-05-whole-height-with-a-list", settled: composer(app))
+        XCTAssertEqual(composer(app).frame.maxY, full.maxY, accuracy: 1)
+        for _ in 0..<9 { app.typeText(XCUIKeyboardKey.delete.rawValue) }
+        waitFor("the field has the whole room again") { abs(composer(app).frame.minY - full.minY) < 1 }
+        size.tap()
+        waitFor("and six lines again") { abs(composer(app).frame.height - small.height) < 1 }
+    }
+
+    @MainActor func testTheLargestText() {
+        for (size, name) in [("M", "large-text"), ("XXXL", "largest-text")] {
+            let app = open(14, "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibility" + size)
+            XCTAssertTrue(text(app).waitForExistence(timeout: 5))
+            shoot(app, "composer-14-" + name, settled: composer(app))
+            XCTAssertGreaterThan(text(app).frame.height, 60, "The words grow")
+            XCTAssertTrue(send(app).isHittable)
+            XCTAssertLessThanOrEqual(composer(app).frame.height, app.frame.height / 2)
+        }
+    }
+
+    @MainActor func testChangingAWaitingMessage() {
+        let app = open(11)
+        XCTAssertTrue(app.staticTexts["Editing queued message"].waitForExistence(timeout: 5))
+        XCTAssertEqual(words(app), "then open a pull request as a draft")
+        XCTAssertTrue(tile(app, "Screenshot").exists)
+        XCTAssertEqual(send(app).label, "Save the change")
+        XCTAssertFalse(app.buttons["composer-dictate"].exists)
+        shoot(app, "composer-11-changing", settled: composer(app))
+        app.buttons["composer-stop-editing"].tap()
+        waitFor("the field is empty again") { tiles(app).count == 0 }
+    }
+
+    // MARK: What is attached
+
+    @MainActor func testTilesInTheField() {
+        for (number, name, sends) in [
+            (34, "one-picture", true), (35, "pictures-and-files", true), (36, "more-than-fit", true),
+            (38, "a-video", true), (39, "uploading", true), (40, "a-big-file", true), (43, "only-a-picture", true),
+            (44, "too-large", true), (45, "not-allowed", true), (46, "couldnt-upload", false), (47, "not-found", true),
+            (48, "offline", true), (49, "asleep", true), (50, "too-many", true), (51, "without-the-faulty-one", false),
+        ] {
+            let app = open(number)
+            XCTAssertTrue(tiles(app).firstMatch.waitForExistence(timeout: 10), name)
+            // The frame shows the video's menu, or why the zip can't go.
+            if number == 38 { tile(app, "Loader").press(forDuration: 1.2) }
+            if number == 45 { tile(app, "old-assets").tap() }
+            shoot(app, String(format: "composer-%02d-%@", number, name), settled: composer(app))
+            if number == 38 {
+                XCTAssertTrue(item(app, "Use as pictures").exists)
+                continue
+            }
+            XCTAssertEqual(send(app).isEnabled, sends, name)
+            XCTAssertLessThanOrEqual(composer(app).frame.maxX, app.frame.width - 9, name)
+        }
+    }
+
+    @MainActor func testSendWaitsForAnUpload() {
+        let app = open(10)
+        waitFor("Send is the loader") { send(app).label.hasPrefix("Waiting for your files") }
+        shoot(app, "composer-10-send-waits", settled: composer(app))
+        send(app).tap()
+        waitFor("a tap stops the waiting") { send(app).label == "Send" }
+    }
+
+    @MainActor func testTakingOneAwayAndBack() {
+        let app = open(42)
+        XCTAssertTrue(app.buttons["Remove Screenshot"].waitForExistence(timeout: 10))
+        let before = tiles(app).count
+        app.buttons["Remove Screenshot"].tap()
+        waitFor("it is gone") { tiles(app).count == before - 1 }
+        XCTAssertTrue(app.staticTexts["Removed"].waitForExistence(timeout: 3) || app.buttons["Undo"].exists)
+        shoot(app, "composer-42-taken-away")
+        app.buttons["Undo"].tap()
+        waitFor("it is back") { tiles(app).count == before && tile(app, "Screenshot").exists }
+        shoot(app, "composer-42-back")
+    }
+
+    @MainActor func testAPictureOpens() {
+        let app = open(41)
+        XCTAssertTrue(tile(app, "Screenshot").waitForExistence(timeout: 10))
+        tile(app, "Screenshot").coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.8)).tap()
+        waitFor("Apple's viewer covers the chat") { !composer(app).isHittable }
+        app.waitForTheViewersPicture()
+        XCTAssertNotNil(app.closeOfTheViewer())
+        shoot(app, "composer-41-a-picture-opened")
+    }
+
+    // MARK: Adding something
+
+    @MainActor func testTheAddMenuAndThePhotos() {
+        let app = open(1)
+        app.buttons["composer-add"].tap()
+        XCTAssertTrue(item(app, "Photos").waitForExistence(timeout: 5))
+        for row in ["Files", "Another chat", "File from the repository", "Pull request", "Commands and skills"] {
+            XCTAssertTrue(item(app, row).exists, row)
+        }
+        shoot(app, "composer-15-add-menu")
+        item(app, "Photos").tap()
+        XCTAssertTrue(app.buttons["photos-close"].waitForExistence(timeout: 10))
+        // Apple says once on every iPhone that the app sees only what you pick.
+        if app.buttons["OK"].waitForExistence(timeout: 4) { app.buttons["OK"].tap() }
+        let pictures = app.scrollViews.images
+        waitFor("the pictures are there", seconds: 20) { pictures.count > 2 }
+        shoot(app, "composer-16-photos", settled: composer(app))
+        // The × stands in the panel's corner, also once the pictures are there.
+        let close = app.buttons["photos-close"].frame
+        XCTAssertEqual(close.minY, composer(app).frame.maxY + 8 + 14, accuracy: 2)
+        XCTAssertGreaterThan(close.minX, 14)
+
+        // Dragged up into the chat.
+        let first = pictures.element(boundBy: 1).frame, origin = app.coordinate(withNormalizedOffset: .zero)
+        origin.withOffset(CGVector(dx: first.midX, dy: first.midY)).press(
+            forDuration: 1, thenDragTo: origin.withOffset(CGVector(dx: 200, dy: 300)), withVelocity: 250, thenHoldForDuration: 1)
+        waitFor("the picture became a tile") { tiles(app).count == 1 }
+        shoot(app, "composer-26-dropped", settled: composer(app))
+        // Tapped: they come in the order of the taps.
+        for index in [2, 3] {
+            let place = pictures.element(boundBy: index).frame
+            origin.withOffset(CGVector(dx: place.midX, dy: place.midY)).tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        }
+        waitFor("two more tiles") { tiles(app).count == 3 }
+        shoot(app, "composer-17-several-photos", settled: composer(app))
+        app.buttons["photos-close"].tap()
+        waitFor("the panel is closed") { !app.buttons["photos-close"].exists }
+        XCTAssertEqual(tiles(app).count, 3)
+    }
+
+    @MainActor func testFilesAndAnotherChat() {
+        let app = open(1)
+        choose(app, from: app.buttons["composer-add"], "Another chat")
+        let chat = app.buttons["chat-bottom-bar"]
+        XCTAssertTrue(chat.waitForExistence(timeout: 10))
+        shoot(app, "composer-21-another-chat")
+        chat.tap()
+        app.buttons["chats-done"].tap()
+        waitFor("the chat is a tile") { tile(app, "Bottom bar").exists }
+        shoot(app, "composer-21-added", settled: composer(app))
+        choose(app, from: app.buttons["composer-add"], "Files")
+        waitFor("Apple's files are open") { app.navigationBars.buttons["Cancel"].exists || app.buttons["Cancel"].exists }
+        shoot(app, "composer-20-files")
+    }
+
+    // MARK: Pills
+
+    @MainActor func testFilesCommandsAndPullRequestsByTyping() {
+        let app = open(1)
+        closed(app).tap()
+        XCTAssertTrue(text(app).waitForExistence(timeout: 5))
+        text(app).typeText("change @puz")
+        waitFor("the files are listed") { rows(app).count == 4 }
+        shoot(app, "composer-52-files", settled: rows(app).firstMatch)
+        // The keyboard may still come up between the two questions.
+        waitFor("the list stands on the field") {
+            rows(app).element(boundBy: 3).frame.maxY <= composer(app).frame.minY
+        }
+        rows(app).element(boundBy: 3).tap()
+        waitFor("the list is closed") { rows(app).count == 0 }
+        text(app).typeText("like #16")
+        waitFor("the pull requests are listed") { rows(app).count == 3 }
+        shoot(app, "composer-59-pull-requests", settled: rows(app).firstMatch)
+        rows(app).element(boundBy: 2).tap()
+        waitFor("the list is closed") { rows(app).count == 0 }
+        text(app).typeText("then /zer")
+        waitFor("the skills are listed") { rows(app).count == 2 }
+        shoot(app, "composer-58-skills", settled: rows(app).firstMatch)
+        rows(app).element(boundBy: 1).tap()
+        waitFor("three pills") { words(app).contains("#1611") && words(app).contains("zeros-ui") }
+        shoot(app, "composer-60-pills", settled: composer(app))
+    }
+
+    @MainActor func testPillsInTheField() {
+        for (number, name) in [(56, "a-folder"), (60, "all-pills"), (61, "a-pill-selected"), (63, "a-long-name"),
+                               (64, "copying")] {
+            let app = open(number)
+            XCTAssertTrue(text(app).waitForExistence(timeout: 5))
+            shoot(app, String(format: "composer-%02d-%@", number, name), settled: composer(app))
+        }
+        let app = open(62)
+        text(app).coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 150, dy: 12)).press(forDuration: 1.2)
+        XCTAssertTrue(item(app, "Copy path").waitForExistence(timeout: 5))
+        shoot(app, "composer-62-pill-menu")
+        item(app, "Open").tap()
+        // A text view has its words as its value.
+        let label = NSPredicate(format: "label CONTAINS 'struct ActivityLead'")
+        let value = NSPredicate(format: "value CONTAINS 'struct ActivityLead'")
+        waitFor("the file is open") {
+            app.staticTexts.matching(label).firstMatch.exists || app.textViews.matching(value).firstMatch.exists
+        }
+        shoot(app, "composer-62-a-pill-opened")
+    }
+
+    // MARK: Agent, model and mode
+
+    @MainActor func testPlan() {
+        let app = open(1)
+        closed(app).tap()
+        let menu = app.buttons["model-menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        menu.tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+        shoot(app, "composer-65-agent-and-model")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+        // Claude's list has no row for it, as on the Mac; the words do it.
+        text(app).typeText("/plan")
+        waitFor("Send is on") { send(app).isEnabled }
+        send(app).tap()
+        let chip = app.buttons["plan-chip"]
+        XCTAssertTrue(chip.waitForExistence(timeout: 5))
+        shoot(app, "composer-69-plan-is-on", settled: composer(app))
+        chip.tap()
+        waitFor("Plan is off") { !chip.exists }
+    }
+
+    @MainActor func testModelsThatCannotLoad() {
+        let app = open(72)
+        closed(app).tap()
+        XCTAssertTrue(text(app).waitForExistence(timeout: 5))
+        app.buttons["model-menu"].tap()
+        XCTAssertTrue(item(app, "Try again").waitForExistence(timeout: 10))
+        shoot(app, "composer-72-models-cannot-load")
+    }
+
+    // MARK: Speaking
+
+    @MainActor func testSpeaking() {
+        let app = open(1, "-fixture-voice")
+        app.buttons["composer-dictate"].tap()
+        let said = app.staticTexts["dictation-words"]
+        waitFor("the words come") { said.exists && said.label.hasPrefix("Yes, switch") }
+        shoot(app, "composer-76-dictation")
+        app.buttons["dictation-done"].tap()
+        waitFor("they stand in the field") {
+            (closed(app).exists ? closed(app).value as? String ?? "" : words(app)).hasPrefix("Yes, switch")
+        }
+        shoot(app, "composer-77-your-words", settled: composer(app))
+    }
+
+    // MARK: Kept
+
+    @MainActor func testWordsAndTilesStayWhenYouLeaveTheChat() {
+        let app = open(1)
+        choose(app, from: app.buttons["composer-add"], "Another chat")
+        XCTAssertTrue(app.buttons["chat-bottom-bar"].waitForExistence(timeout: 10))
+        app.buttons["chat-bottom-bar"].tap()
+        app.buttons["chats-done"].tap()
+        waitFor("the chat is a tile") { tile(app, "Bottom bar").exists }
+        text(app).tap()
+        text(app).typeText("keep this")
+        app.navigationBars.buttons.firstMatch.tap()
+        waitFor("the chat is left") { !composer(app).exists }
+        app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'iOS native redesign'")).firstMatch.tap()
+        waitFor("both are there again") { tile(app, "Bottom bar").exists && words(app).contains("keep this") }
+        shoot(app, "composer-07-kept", settled: composer(app))
+    }
+}

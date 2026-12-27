@@ -61,6 +61,23 @@ class OpenChatsTest {
     }
 
     @Test
+    fun `very long sessions that were left make room, and the ones on screen stay`() =
+        home { phone ->
+            val long = "x".repeat(1_000_000)
+            repeat(17) { phone.history.add() }
+            repeat(17) { phone.history.edit(it, long) }
+            val shown = show(phone, "a")
+            val chats = phone.home.chats
+            val left = chats.open(id("b"), "chat")
+            left.refresh()
+            assertSame(left, chats.open(id("b"), "chat"))
+            chats.open(id("b"), "other").refresh()
+            chats.open(id("b"), "third")
+            assertNotSame(left, chats.open(id("b"), "chat"))
+            assertSame(shown, chats.open(id("a"), "chat"))
+        }
+
+    @Test
     fun `an open session follows the live connection`() =
         home { phone ->
             val chat = show(phone, "a")

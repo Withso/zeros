@@ -28,6 +28,9 @@ public class HttpResponse(
     override fun toString(): String = "reply $status"
 }
 
+/** The reply is longer than what a phone can hold at once. */
+public class ReplyTooLong : IOException("reply too long")
+
 /** Sends one request without following redirects, keeping cookies or caching. */
 public fun interface HttpTransport {
     /** Throws [IOException] when no complete reply arrived. */

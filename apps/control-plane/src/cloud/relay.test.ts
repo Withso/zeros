@@ -1608,6 +1608,19 @@ describe("cloud v2 relay", () => {
     expect(JSON.stringify(window)).not.toMatch(/terminal"|語/);
   });
 
+  it("passes a terminal clear on by itself, in turn with what is typed before and after it", async () => {
+    const w = await worker();
+    await vi.waitFor(() => expect(deps.config).toHaveBeenCalledTimes(1));
+    const received: Array<{ data: string; clear?: true }> = [];
+    w.on("message", data => { const { frame } = JSON.parse(String(data)); if (frame?.type === "PTY_WRITE") received.push(frame); });
+    for (const fields of [{ data: "l", inputSource: "user" }, { data: "s\r", inputSource: "user" }, { data: "", clear: true }, { data: "p", inputSource: "user" }, { data: "wd", inputSource: "user" }])
+      sockets[0]!.send(JSON.stringify({ type: "PTY_WRITE", sessionId: "terminal", ...fields, source: "browser", timestamp: 1 }));
+    await vi.waitFor(() => expect(received.map(frame => frame.data).join("")).toBe("ls\rpwd"));
+    const at = received.findIndex(frame => frame.clear);
+    expect(received.filter(frame => frame.clear)).toEqual([expect.objectContaining({ data: "", clear: true })]);
+    expect(received.slice(0, at).map(frame => frame.data).join("")).toBe("ls\r");
+  });
+
   it("counts a write the worker socket's buffer guard drops as dropped, not forwarded", async () => {
     const timing = vi.fn(); deps.timing = timing;
     const w = await worker();
@@ -2403,6 +2416,119 @@ describe("cloud v2 relay", () => {
     await Promise.all([first, second]);
     await vi.waitFor(() => expect(frames).toHaveLength(1));
     expect(frames[0]).toEqual({ ...base, loginRevision: "2", agents: {} });
+  });
+
+  // The two desktop releases put the same greeting on the wire. Only the envelope ID and time vary.
+  const desktopGreeting = (id: string) => ({
+    id, timestamp: 1, type: "CONNECTED", source: "browser", capabilities: ["element-select"], protocolVersion: 22,
+  });
+  const greetings = [
+    { client: "desktop 0.1.32", greeting: desktopGreeting("first") },
+    { client: "desktop 0.1.33", greeting: desktopGreeting("next") },
+  ];
+  const cases = greetings.flatMap(client => [21, 23].flatMap(max =>
+    ["cold", "second", "reconnect"].map(connection => ({ ...client, max, connection }))));
+  cases.push({ client: "iPhone", greeting: { ...desktopGreeting("phone"), capabilities: [] }, max: 21, connection: "second" });
+
+  it.each(cases)("ends the $client greeting at the relay on a $connection connection to worker v$max", async ({ connection, greeting, max }) => {
+    const opened: string[] = [], received: unknown[] = [], replies: unknown[] = [];
+    const detached = Promise.withResolvers<void>();
+    const timing = vi.fn();
+    deps.timing = timing;
+    delete deps.idleMs; // Exercise the normal 30 s retention window.
+    const activity = vi.fn(async () => {});
+    deps.store.markMachinePersonActivity = activity;
+    workerServer.on("connection", socket => {
+      // Like the worker, open establishes the client. A rejected client ignores every subsequent request.
+      const rejected = new Set<string>();
+      socket.on("message", raw => {
+        const { t, clientId, frame } = JSON.parse(String(raw));
+        const reply = (body: object) => socket.send(JSON.stringify({ t: "frame", clientId, frame: body }));
+        if (t === "open") {
+          opened.push(clientId);
+          reply({ type: "ENGINE_READY", protocolVersion: max });
+        }
+        if (t === "close") detached.resolve();
+        if (t !== "frame") return;
+        received.push({ clientId, frame });
+        if (!opened.includes(clientId) || rejected.has(clientId)) return;
+        if (frame.type === "CONNECTED") {
+          if (frame.protocolVersion > max) {
+            reply({ type: "CONNECTION_REJECTED", reason: "protocol-too-new", engineProtocolVersion: max, minProtocolVersion: 2 });
+            rejected.add(clientId);
+          }
+        } else if (frame.type === "WORKSPACE_REQUEST") {
+          reply({ type: "WORKSPACE_RESPONSE", requestId: frame.id, op: frame.op, result: {} });
+        } else if (frame.type === "AGENT_PROMPT") {
+          reply({ type: "AGENT_PROMPT_COMPLETE", requestId: frame.id });
+        }
+      });
+    });
+
+    if (connection === "cold") {
+      // Don't finish the dial until the app's first read has followed its greeting through the offline path.
+      const dial = Promise.withResolvers<void>(), config = deps.config;
+      deps.config = async (...args) => { await dial.promise; return config(...args); };
+      vi.mocked(deps.answerOffline).mockImplementationOnce(async () => { dial.resolve(); return null; });
+    } else {
+      const first = await app(true);
+      await expect.poll(() => opened.length).toBe(1);
+      if (connection === "reconnect") {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        try {
+          first.close();
+          await detached.promise;
+          vi.advanceTimersByTime(29_999);
+        } finally { vi.useRealTimers(); }
+      }
+    }
+
+    const client = await app(true);
+    client.on("message", raw => replies.push(JSON.parse(String(raw))));
+    const envelope = { source: "browser", timestamp: 2 };
+    const list = { ...envelope, type: "WORKSPACE_REQUEST", id: "list", op: "workspace.list", params: {} };
+    const read = { ...envelope, type: "WORKSPACE_REQUEST", id: "read", op: "messages.window", params: { chatId: "chat" } };
+    const prompt = { ...envelope, type: "AGENT_PROMPT", id: "send", agentId: "codex", sessionId: "session",
+      userMessageId: "message", prompt: [{ type: "text", text: "Hello" }] };
+    client.send(JSON.stringify(greeting));
+    client.send(JSON.stringify(list));
+    await expect.poll(() => replies.length).toBe(2);
+    expect(activity).not.toHaveBeenCalled();
+    client.send(JSON.stringify(read));
+    client.send(JSON.stringify(prompt));
+    await expect.poll(() => received.at(-1)).toMatchObject({ frame: prompt });
+    await expect.poll(() => replies.at(-1)).toMatchObject({ type: expect.stringMatching(/^(CONNECTION_REJECTED|AGENT_PROMPT_COMPLETE)$/) });
+    if (connection === "cold") expect(deps.answerOffline).toHaveBeenNthCalledWith(1, expect.anything(), list);
+    else expect(deps.answerOffline).not.toHaveBeenCalled();
+    expect(connectedWorkers).toHaveLength(1);
+    expect(new Set(opened).size).toBe(connection === "cold" ? 1 : 2);
+    expect.soft(received).toEqual([list, read, prompt].map(frame => ({ clientId: opened.at(-1), frame })));
+    expect(replies).toMatchObject([
+      { type: "ENGINE_READY" }, { type: "WORKSPACE_RESPONSE", requestId: "list" },
+      { type: "WORKSPACE_RESPONSE", requestId: "read" }, { type: "AGENT_PROMPT_COMPLETE", requestId: "send" },
+    ]);
+    expect(activity).toHaveBeenCalledOnce();
+    relay.close();
+    const window = timing.mock.calls.map(([record]) => record).find(record => record.phase === "relay_window");
+    expect(window.counters).toMatchObject({ frames: 4, frameCount: 4, queueWaitCount: 4, appWrite: 1, appChat: 1 });
+  });
+
+  it("checks a revoked session on the first greeting before any other app frame", async () => {
+    const w = await worker(), open = nextMessage(w);
+    ticketSession = "session-b";
+    const client = await app(true);
+    const { clientId } = await open;
+    const activity = vi.fn(async () => {});
+    deps.store.markMachinePersonActivity = activity;
+    const closed = new Promise<number>(resolve => client.once("close", resolve));
+    const detached = nextMessage(w);
+    vi.mocked(deps.store.appAccessSnapshot).mockClear();
+    revokedSessions.add(ticketSession);
+    client.send(JSON.stringify(desktopGreeting("revoked")));
+    await expect(closed).resolves.toBe(4001);
+    expect(deps.store.appAccessSnapshot).toHaveBeenCalledOnce();
+    await expect(detached).resolves.toEqual({ t: "close", clientId });
+    expect(activity).not.toHaveBeenCalled();
   });
 
   it("relays app frames to the worker verbatim and worker frames back", async () => {

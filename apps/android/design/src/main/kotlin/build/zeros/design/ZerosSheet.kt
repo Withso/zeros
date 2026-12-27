@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -30,6 +31,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.BottomSheet
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.SheetState
@@ -39,9 +41,11 @@ import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -66,6 +70,8 @@ import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -87,24 +93,44 @@ import kotlinx.coroutines.launch
  * without anything [shown]. It isn't a window of its own, so the screen takes what lies behind out of reach while it is
  * open.
  */
+@Suppress(
+    // The list belongs behind the call, as with a LazyColumn, though what takes its lines isn't composable itself.
+    "ComposableLambdaParameterPosition",
+)
 @Composable
 public fun <T : Any> ZerosSheet(
     shown: T?,
     title: Resources.(T) -> String,
     onClose: () -> Unit,
     list: LazyListState = rememberLazyListState(),
+    /** How much of the screen it takes when it comes. */
+    opensAt: Float = HALF,
+    /** Each time this grows the sheet is pulled up, because what the person asked for needs the room. */
+    raises: Int = 0,
+    /** Stays at the end of the screen, such as the button that ends a choice. */
+    foot: (@Composable (T) -> Unit)? = null,
     content: LazyListScope.(T) -> Unit,
 ) {
-    SheetLayer(shown, title, onClose, canGrow = true) { item ->
+    var footHeight by remember { mutableIntStateOf(0) }
+    SheetLayer(
+        shown = shown,
+        title = title,
+        onClose = onClose,
+        canGrow = true,
+        opensAt = opensAt,
+        raises = raises,
+        foot = foot?.let { { item -> Box(Modifier.onSizeChanged { footHeight = it.height }) { it(item) } } },
+    ) { item ->
         val behind = rememberGraphicsLayer()
         val room = WindowInsets.navigationBars.union(WindowInsets.ime).asPaddingValues()
+        val below = if (foot == null) 16.dp else with(LocalDensity.current) { footHeight.toDp() }
         LazyColumn(
             Modifier.fillMaxSize().drawWithContent {
                 behind.record { this@drawWithContent.drawContent() }
                 drawLayer(behind)
             },
             list,
-            PaddingValues(16.dp, TITLE + 14.dp, 16.dp, room.calculateBottomPadding() + 16.dp),
+            PaddingValues(16.dp, TITLE + 14.dp, 16.dp, room.calculateBottomPadding() + below),
         ) { content(item) }
         TitleGlass(behind, list)
     }
@@ -135,6 +161,9 @@ private fun <T : Any> SheetLayer(
     title: Resources.(T) -> String,
     onClose: () -> Unit,
     canGrow: Boolean,
+    opensAt: Float = HALF,
+    raises: Int = 0,
+    foot: (@Composable (T) -> Unit)? = null,
     content: @Composable (T) -> Unit,
 ) {
     val state = rememberBottomSheetState(SheetValue.Hidden, if (canGrow) GROWING else FIXED)
@@ -151,6 +180,13 @@ private fun <T : Any> SheetLayer(
             last = null
         }
     }
+    var raised by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(raises) {
+        if (isOpen && raises > raised) {
+            raised = raises
+            state.expand()
+        }
+    }
     val item = last ?: return
     val name = LocalResources.current.title(item)
 
@@ -163,19 +199,20 @@ private fun <T : Any> SheetLayer(
     )
     BoxWithConstraints(Modifier.fillMaxSize(), Alignment.TopCenter) {
         val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-        val height = maxHeight - top
+        val height = maxHeight - top - 8.dp
         BottomSheet(
             modifier =
                 Modifier
                     // Google's sheet opens at half of the height it is given. A little more than the screen makes that
                     // the height of the design.
                     .layout { measurable, constraints ->
-                        val given = (constraints.maxHeight * HALF * 2).toInt()
+                        val given = (constraints.maxHeight * opensAt * 2).toInt()
                         val sheet = measurable.measure(constraints.copy(minHeight = 0, maxHeight = given))
                         layout(sheet.width, constraints.maxHeight) { sheet.place(0, constraints.maxHeight - given) }
                     }.semantics { paneTitle = name },
             state = state,
             onDismissRequest = onClose,
+            gesturesEnabled = isOpen,
             dragHandle = null,
             contentWindowInsets = { WindowInsets() },
             shape = SHAPE,
@@ -187,8 +224,30 @@ private fun <T : Any> SheetLayer(
                 SheetTitle(name, state, onClose)
             }
         }
+        if (foot != null) {
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .widthIn(max = BottomSheetDefaults.SheetMaxWidth)
+                    .graphicsLayer {
+                        // It comes and goes with the sheet, and stays while that is pulled up.
+                        val half = this@BoxWithConstraints.maxHeight.toPx() * opensAt
+                        translationY = maxOf(state.offset(half) - half, 0f)
+                    }.background(ZerosColors.bg3)
+                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
+            ) { foot(item) }
+        }
     }
 }
+
+/** Not known before the sheet has its size. */
+@OptIn(ExperimentalMaterial3Api::class)
+private fun SheetState.offset(unknown: Float): Float =
+    try {
+        requireOffset()
+    } catch (_: IllegalStateException) {
+        unknown
+    }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -226,7 +285,9 @@ private fun TitleRow(
         val start = buttons.single().measure(loose)
         val side = start.width + 12.dp.roundToPx()
         val text = titles.single().measure(loose.copy(maxWidth = maxOf(constraints.maxWidth - side, 0)))
-        val middle = (constraints.maxWidth - text.width) / 2
+        // A long one begins beside the button, and only a short one stands in the middle.
+        val isLong = text.width > constraints.maxWidth * .55f
+        val middle = if (isLong) 0 else (constraints.maxWidth - text.width) / 2
         layout(constraints.maxWidth, constraints.maxHeight) {
             start.placeRelative(0, (constraints.maxHeight - start.height) / 2)
             text.placeRelative(maxOf(side, middle), (constraints.maxHeight - text.height) / 2)

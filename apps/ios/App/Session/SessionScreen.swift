@@ -36,6 +36,7 @@ struct SessionScreen: View {
                 ToolbarItem(placement: .principal) { SessionTitleMenu(model: model) }
                 ToolbarItem(placement: .topBarTrailing) { SessionMoreMenu(model: model) }
             }
+            .sessionWorkspace(model)
             .sheet(item: $model.sheet) { $0.content() }
             .navigationDestination(item: $model.pushed) { $0.content() }
             // Live questions, while a turn runs. Going to the background closes the connection, and coming back opens it
@@ -54,13 +55,15 @@ struct SessionScreen: View {
 
     private var bottom: some View {
         VStack(spacing: SessionMetrics.dockGap) {
-            SessionDock(model: model)
+            // The field takes the whole height while it is large.
+            if !model.field.isFull { SessionDock(model: model) }
             if model.canWrite { SessionComposer(model: model) }
         }
-        .padding(.horizontal, model.fieldFocused ? SessionMetrics.dockMarginWriting : SessionMetrics.dockMargin)
-        .padding(.top, SessionMetrics.dockGap)
-        .padding(.bottom, BottomGap.of(safeBottom))
-        .animation(.snappy(duration: 0.25), value: model.fieldFocused)
+        .padding(.horizontal, model.fieldIsOpen ? SessionMetrics.dockMarginWriting : SessionMetrics.dockMargin)
+        .padding(.top, model.field.isFull ? SessionField.edge : SessionMetrics.dockGap)
+        .padding(.bottom, model.field.gap(safeBottom))
+        .animation(.snappy(duration: 0.25), value: model.fieldIsOpen)
+        .animation(.snappy(duration: 0.3), value: model.field.gap(safeBottom))
     }
     /// The chat fades out behind the message field, from a little above it. It goes on past the screen's edges: with the
     /// iPhone on its side the safe area leaves the sides open.

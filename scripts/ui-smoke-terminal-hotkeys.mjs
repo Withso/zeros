@@ -14,8 +14,50 @@ function kills(page) {
   );
 }
 
-/** ⌃`, ⌘J, ⇧⌘1–9, and ⌘W/⌘T inside workbench terminals, pressed while xterm
- * holds focus, in the main tab area and the bottom panel. */
+/** ⌘K in a terminal clears it; anywhere else it opens the command palette. */
+async function checkClear({ page, check, main }) {
+  const palette = page.locator("[data-command-palette]");
+  const rows = main.locator(".xterm-rows");
+  const shown = async () => (await rows.innerText()).replace(/\u00a0/g, " ").trim();
+  const id = await page.evaluate(() => {
+    const { state } = window.__zerosTerminalSmoke;
+    return state().tabs.find((tab) => tab.id === state().activeId)?.terminalId;
+  });
+  const print = (data) =>
+    page.evaluate(([id, data]) => window.__zerosTerminalSmoke.output(id, data), [id, data]);
+  await print(Array.from({ length: 200 }, (_, line) => `old ${line}\r\n`).join("") + "$ git st");
+  await expect.poll(shown).toContain("$ git st");
+  await page.keyboard.press("Shift+PageUp");
+  await expect.poll(shown).not.toContain("$ git st");
+
+  await page.keyboard.press("Meta+k");
+  await expect.poll(shown).toBe("$ git st");
+  await page.keyboard.press("Shift+PageUp");
+  const cleared = await page.evaluate(
+    (id) => window.__zerosTerminalSmoke.messages.filter((m) => m.type === "PTY_WRITE" && m.sessionId === id && m.clear).length,
+    id,
+  );
+  check(
+    "⌘K in a terminal leaves only the line being typed, and tells the machine",
+    (await shown()) === "$ git st" && cleared === 1 && (await palette.count()) === 0 &&
+      (await focusIn(page, "[data-terminal-workbench]")),
+  );
+  await print("atus\r\n" + Array.from({ length: 200 }, (_, line) => `new ${line}\r\n`).join("") + "$ ");
+  await expect.poll(shown).toContain("new 199");
+  check("a cleared terminal follows new output", true);
+
+  await page.getByRole("button", { name: "New File, Browser, or Terminal tab" }).focus();
+  await page.keyboard.press("Meta+k");
+  await expect(palette).toBeVisible();
+  await page.keyboard.press("Meta+k");
+  await expect(palette).toHaveCount(0);
+  check("⌘K outside a terminal opens and closes the command palette", (await shown()).includes("new 199"));
+  await main.locator(".xterm").click();
+  await expect.poll(() => focusIn(page, "[data-terminal-workbench]")).toBe(true);
+}
+
+/** ⌃`, ⌘J, ⇧⌘1–9, ⌘K, and ⌘W/⌘T inside workbench terminals, pressed while
+ * xterm holds focus, in the main tab area and the bottom panel. */
 export async function runTerminalHotkeysSmoke({ page, check }) {
   const base = new URL(page.url()).origin;
   await page.goto(`${base}/apps/desktop/src/renderer/harnesses/harness-terminal-workbench.html`);
@@ -55,6 +97,8 @@ export async function runTerminalHotkeysSmoke({ page, check }) {
   await expect.poll(shells).toBe(1);
   await main.locator(".xterm").click();
   await expect.poll(() => focusIn(page, "[data-terminal-workbench]")).toBe(true);
+
+  await checkClear({ page, check, main });
 
   const shellsBefore = await shells();
   const terminalTabsBefore = await workbenchTabs.getByRole("tab").count();

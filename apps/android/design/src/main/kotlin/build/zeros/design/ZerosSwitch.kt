@@ -26,9 +26,9 @@ public fun ZerosSwitch(
 
 /** Only the picture of a switch, for a row that is the switch itself. */
 @Composable
-internal fun SwitchPicture(
+public fun SwitchPicture(
     isOn: Boolean,
-    isEnabled: Boolean,
+    isEnabled: Boolean = true,
 ) {
     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
         Switch(isOn, null, Modifier.clearAndSetSemantics {}.smaller(), enabled = isEnabled, colors = colors())

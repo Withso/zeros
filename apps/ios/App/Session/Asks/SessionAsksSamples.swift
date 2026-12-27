@@ -106,7 +106,6 @@ extension SessionSample {
 
 /// What the cards' buttons ask the server for.
 extension SessionSampleTransport {
-    func startWorkspace(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse { try await detail(key) }
     func recoverWorkspace(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse { try await detail(key) }
     func dismissLostWork(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse { try await detail(key) }
     func toolSignIn(_ owner: OrganizationKey, server: String) async throws -> URL {

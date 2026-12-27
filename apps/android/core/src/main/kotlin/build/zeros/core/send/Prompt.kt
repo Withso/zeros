@@ -60,6 +60,8 @@ public data class PromptBubble(
     val displayText: String? = null,
     val attachments: List<PromptAttachment>? = null,
     val segments: List<PromptSegment>? = null,
+    /** The button that wrote the message, such as `create-pr`. The chat shows a short name in place of the words then. */
+    val autoAction: String? = null,
 )
 
 @Serializable

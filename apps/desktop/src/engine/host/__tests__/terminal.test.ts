@@ -6,7 +6,9 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { HostTerminals, type HostTerminalScope, type IsolatedPty } from "../terminals";
 import { HOST_SIGN_IN_LIFETIME_MS } from "../agent-sign-in";
 import { linuxWorkspaceShell } from "../linux-workspace-shell";
-import { terminalView } from "../../../../shared/remote-terminal-contract";
+import { terminalChanges, terminalView } from "../../../../shared/remote-terminal-contract";
+
+const terminalChange = (params: unknown) => ({ operation: "PTY_WRITE" as const, params: terminalChanges.PTY_WRITE.parse(params) });
 
 function scope(): HostTerminalScope {
   return { controllerId: randomUUID(), grantEpoch: 1, workspaceId: randomUUID(), bindingGeneration: 1 };
@@ -143,6 +145,41 @@ it("isolates output and control by controller, grant and binding and stops on lo
   emit("withheld");
   expect(pty.kill).toHaveBeenCalledTimes(1);
   expect(pool.list(owner, {})).toEqual({ terminals: [] });
+});
+
+it("forgets what was printed before a clear, but not the line being typed, the modes, or what came after", async () => {
+  let emit!: (output: string) => void;
+  const pty: IsolatedPty = { write: vi.fn(), resize: vi.fn(), kill: vi.fn(), onData: callback => { emit = callback; }, onExit: () => {} };
+  const pool = new HostTerminals(() => pty);
+  onTestFinished(() => pool.stop().catch(() => {}));
+  const owner = scope();
+  const { terminalId } = await pool.open(owner, "checkout", { cols: 80, rows: 24 }, () => true);
+  const next = () => pool.list(owner, { terminalId }).next!;
+  const clear = (to: number) => pool.control(owner, terminalChange({ terminalId, clear: to }));
+  const kept = () => pool.list(owner, { terminalId }).output;
+
+  emit("secret\r\n\x1b[?2004h\x1b[?25l~/web\r\n$ git \x1b[3");
+  const shown = next();
+  emit("1mst\x1b[0m");
+  expect(clear(shown)).toEqual({ terminalId });
+  expect(kept()).toBe("\x1b[?2004h\x1b[?25l$ git \x1b[31mst\x1b[0m");
+  expect(pool.list(owner, { terminalId, after: shown })).toEqual({ terminalId, output: "1mst\x1b[0m", next: next(), gap: false });
+  expect(pty.write).not.toHaveBeenCalled();
+  expect(() => clear(next() + 1)).toThrow();
+  expect(() => pool.control(scope(), terminalChange({ terminalId, clear: 0 }))).toThrow();
+
+  // A full-screen program still shows, without what is behind it.
+  emit("\r\n\x1b[?1049h\x1b[Hpage one\r\npage two");
+  clear(next());
+  expect(kept()).toBe("\x1b[?2004h\x1b[?25l\x1b[?1049h\x1b[Hpage one\r\npage two");
+  emit("\x1b[?1049l\r\n");
+  clear(next());
+  expect(kept()).not.toContain("page");
+  // A clear that arrives after newer output already pushed the old out.
+  const old = next();
+  emit("z".repeat(300_000));
+  clear(old);
+  expect(pool.list(owner, { terminalId, after: old }).output).toMatch(/^z+$/);
 });
 
 it("counts a shell as using its folder until its process exits, after it was closed too", async () => {

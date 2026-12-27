@@ -25,7 +25,7 @@
 
 import type { Workspace } from "../platform/git";
 import type { MachineWorkspace } from "./sidebar-machine-workspace";
-import { workspaceCreatedAt } from "./sidebar-view-model";
+import { orderSidebarGroups, workspaceCreatedAt } from "./sidebar-view-model";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import type { PendingWorkspaceCreate } from "../state/pending-workspaces";
 import type { Project } from "../state/projects-store";
@@ -311,15 +311,11 @@ export function sidebarEntryGroupKey(entry: SidebarWorkspaceEntry): string | nul
   return entry.kind === "repository" ? entry.project.id : entry.kind === "group" ? entry.groupKey : null;
 }
 
+/** An order names no plain folders or rows without a group, so those keep their places among the groups. */
 function orderSidebarEntries(entries: SidebarWorkspaceEntry[], order: readonly string[]): SidebarWorkspaceEntry[] {
-  const rank = new Map(order.map((key, index) => [key, index]));
-  return entries
-    .map((entry, index) => {
-      const key = sidebarEntryGroupKey(entry);
-      return { entry, index, rank: key === null ? undefined : rank.get(key) };
-    })
-    .sort((a, b) => (a.rank ?? order.length + a.index) - (b.rank ?? order.length + b.index))
-    .map(({ entry }) => entry);
+  const grouped = (entry: SidebarWorkspaceEntry) => sidebarEntryGroupKey(entry) !== null;
+  const groups = orderSidebarGroups(entries.filter(grouped), (entry) => sidebarEntryGroupKey(entry)!, order).values();
+  return entries.map((entry) => (grouped(entry) ? groups.next().value! : entry));
 }
 
 function buildEntries(args: Parameters<typeof buildSidebarWorkspaceEntries>[0]): SidebarWorkspaceEntry[] {

@@ -56,6 +56,9 @@ public class Intake(
     private val inputs = ConcurrentHashMap<String, InputStream>()
     private val mutableComing = MutableStateFlow<Set<String>>(emptySet())
 
+    /** All tiles since the app was opened. */
+    private val ofThisLaunch: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
     /** The tiles whose copy isn't there yet. Name, kind and size can still change, so only then an upload can start. */
     public val coming: StateFlow<Set<String>> = mutableComing.asStateFlow()
 
@@ -122,7 +125,7 @@ public class Intake(
         }
     }
 
-    /** Files of tiles that were taken away shortly before the app was closed. Best called before anything is added. */
+    /** Files of tiles that were taken away shortly before the app was closed. What was added since then always stays. */
     public suspend fun forgetAllBut(tileIds: Set<String>) {
         withContext(io) {
             val old =
@@ -131,8 +134,8 @@ public class Intake(
                     .orEmpty()
                     .map { it.name.removeSuffix(PREVIEW) }
                     .toSet()
-            (old - tileIds - coming.value).forEach(::erase)
-            // One of today can belong to a camera that is still open.
+            (old - tileIds - ofThisLaunch).forEach(::erase)
+            // A new one can belong to a camera that is still open.
             val yesterday = System.currentTimeMillis() - 1.days.inWholeMilliseconds
             cameraFolder(context)
                 .listFiles()
@@ -321,6 +324,9 @@ public class Intake(
         name: String,
     ): File = File(folder, id).apply { mkdirs() }.resolve(name)
 
+    /** The way the workspace knows files, too. */
+    private fun newId() = UUID.randomUUID().toString().also(ofThisLaunch::add)
+
     private fun erase(id: String) {
         File(folder, id).deleteRecursively()
         File(folder, id + PREVIEW).delete()
@@ -334,9 +340,6 @@ public class Intake(
         const val BUFFER = 256 * 1024
         const val PREVIEW_QUALITY = 80
         const val FILM_PICTURE_QUALITY = 85
-
-        /** The way the workspace knows files, too. */
-        fun newId() = UUID.randomUUID().toString()
     }
 }
 

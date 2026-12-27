@@ -45,6 +45,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosIconButton
 import build.zeros.design.ZerosType
@@ -52,8 +53,9 @@ import build.zeros.design.ZerosWorkingMark
 import build.zeros.design.R as DesignR
 
 public data class SessionTitle(
+    /** The workspace. */
     val name: String,
-    /** The repository and the workspace. */
+    /** The repository and the session. */
     val place: String,
     val mark: SessionMark? = null,
 )
@@ -151,6 +153,8 @@ private fun TitleBlock(
     onSessions: (() -> Unit)?,
     modifier: Modifier,
 ) {
+    // With the largest text the name keeps the room, and is a step smaller, or little of it would be left.
+    val isLarge = LocalDensity.current.fontScale >= 1.5f
     val label = stringResource(R.string.session_chats)
     val mark =
         when (title.mark) {
@@ -181,9 +185,9 @@ private fun TitleBlock(
                 ZerosColors.fg1,
                 overflow = TextOverflow.Ellipsis,
                 maxLines = 1,
-                style = ZerosType.barTitle,
+                style = if (isLarge) LARGE_NAME else ZerosType.barTitle,
             )
-            if (onSessions != null) {
+            if (onSessions != null && !isLarge) {
                 Icon(painterResource(DesignR.drawable.ic_chevron_down), null, Modifier.size(15.dp), ZerosColors.fg3)
             }
             when (title.mark) {
@@ -197,10 +201,13 @@ private fun TitleBlock(
             color = ZerosColors.fg3,
             overflow = TextOverflow.Ellipsis,
             maxLines = 1,
-            style = ZerosType.note,
+            style = if (isLarge) LARGE_PLACE else ZerosType.note,
         )
     }
 }
+
+private val LARGE_NAME = ZerosType.barTitle.copy(fontSize = 15.sp, lineHeight = 20.sp)
+private val LARGE_PLACE = ZerosType.note.copy(fontSize = 12.sp, lineHeight = 17.sp)
 
 /** On a tablet a line that goes from one edge to the other is hard to read. */
 private fun Modifier.readable(): Modifier =
