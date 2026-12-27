@@ -1,6 +1,7 @@
 package build.zeros.android
 
 import android.content.Intent
+import android.os.Build
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.KeyboardShortcutGroup
@@ -21,6 +22,7 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pinch
 import androidx.compose.ui.unit.height
+import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
@@ -46,6 +48,16 @@ class SampleActivityTest {
             compose.waitForIdle()
             compose.onAllNodes(what).fetchSemanticsNodes().isNotEmpty()
         }
+
+    /** Whoever closes what was shared stands in the app that shared it. Robolectric has only this one. */
+    private fun comeBackFromTheOtherApp() {
+        if (Build.FINGERPRINT == "robolectric") return
+        val activity = compose.activity
+        compose.waitUntil(WAIT) { !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) }
+        val intent = Intent(activity, SampleActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        InstrumentationRegistry.getInstrumentation().targetContext.startActivity(intent)
+        compose.waitUntil(WAIT) { activity.lifecycle.currentState == Lifecycle.State.RESUMED }
+    }
 
     private fun keys(): List<KeyboardShortcutGroup> {
         val groups = mutableListOf<KeyboardShortcutGroup>()
@@ -84,6 +96,7 @@ class SampleActivityTest {
         waitFor(hasText("Add to a chat"))
         waitFor(hasText("Look at this"))
         compose.onNodeWithContentDescription("Close").performClick()
+        comeBackFromTheOtherApp()
         compose.activityRule.scenario.recreate()
         waitFor(hasText(WORKSPACE))
         compose.onNodeWithText("Add to a chat").assertDoesNotExist()

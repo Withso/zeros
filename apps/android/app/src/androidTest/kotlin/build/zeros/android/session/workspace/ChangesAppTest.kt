@@ -351,6 +351,7 @@ class ChangesAppTest {
         waitFor(BRANCH)
         app.cloud.isOnline = false
         tap(LEAD)
+        compose.mainClock.advanceTimeBy(PATIENCE)
         waitFor("Couldn’t load the file")
         save("offline")
         app.cloud.isOnline = true
@@ -366,6 +367,7 @@ class ChangesAppTest {
         app.waitUntil { app.cloud.isConnected(running) }
         app.cloud.isOnline = false
         openChanges(row = "Changes")
+        compose.mainClock.advanceTimeBy(PATIENCE)
         waitFor("Couldn’t load the changes")
         app.cloud.isOnline = true
         waitFor(BRANCH)
@@ -581,5 +583,8 @@ class ChangesAppTest {
 
     private companion object {
         const val GITHUB = "POST /v1/cloud-v2/workspaces/{id}/github"
+
+        /** In milliseconds, longer than the app waits for a connection. */
+        const val PATIENCE = 11_000L
     }
 }

@@ -271,6 +271,8 @@ class ChatsAppTest {
         app.cloud.status(easing, LiveState.Working)
         compose.mainClock.advanceTimeBy(A_MOMENT)
         app.cloud.status(easing, LiveState.Idle)
+        // But not often.
+        compose.mainClock.advanceTimeBy(A_WHILE)
         waitWithout("Rename chat")
         // One that finished comes before the others.
         waitForChat(easing.title)
@@ -587,7 +589,7 @@ class ChatsAppTest {
         /** In milliseconds, until the app surely heard what was said. */
         const val A_MOMENT = 1_000L
 
-        /** In milliseconds, longer than a notice stays. */
+        /** In milliseconds, longer than a notice stays and than the list rests. */
         const val A_WHILE = 20_000L
 
         /** In milliseconds, nearly all of what an agent has to end its turn. */

@@ -677,13 +677,20 @@ class DetailsAppTest {
         text("Too long to copy or share").assertDoesNotExist()
     }
 
-    @Test
-    fun shareOpensAndroidsSheetAndTheLinkLeadsToTheSession() {
+    /** What Android would open for sharing. A test needs the other windows itself, to send the app to the back. */
+    private fun keepShareWindowsAway(): List<Intent> {
         val opened = mutableListOf<Intent>()
-        IntentStubberRegistry.load {
-            opened += it
+        IntentStubberRegistry.load { intent ->
+            if (intent.action != Intent.ACTION_CHOOSER) return@load null
+            opened += intent
             ActivityResult(Activity.RESULT_CANCELED, null)
         }
+        return opened
+    }
+
+    @Test
+    fun shareOpensAndroidsSheetAndTheLinkLeadsToTheSession() {
+        val opened = keepShareWindowsAway()
         emptyClipboard()
         open()
         openShare()
@@ -738,11 +745,7 @@ class DetailsAppTest {
 
     @Test
     fun whatIsSharedWaitsForTheAppAndIsForgottenWithTheSession() {
-        val opened = mutableListOf<Intent>()
-        IntentStubberRegistry.load {
-            opened += it
-            ActivityResult(Activity.RESULT_CANCELED, null)
-        }
+        val opened = keepShareWindowsAway()
         makeLong()
         open()
         app.waitUntil { pages() > 0 && app.cloud.isConnected(running) }
