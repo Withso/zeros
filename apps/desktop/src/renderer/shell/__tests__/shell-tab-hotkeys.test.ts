@@ -92,6 +92,11 @@ describe("Control+Tab workspace tab cycling", () => {
     expect(store.showAdjacentShellTab).not.toHaveBeenCalled();
   });
 
+  it("leaves Command+W in a workbench terminal to Close terminal", () => {
+    press(terminalInput({ "data-terminal-session": "pty-1" }), { key: "w", code: "KeyW", metaKey: true });
+    expect(store.closeActiveShellTab).not.toHaveBeenCalled();
+  });
+
   it("still closes the workspace tab with Command+W from a conversation terminal", () => {
     press(terminalInput(), { key: "w", code: "KeyW", metaKey: true });
     expect(store.closeActiveShellTab).toHaveBeenCalledTimes(1);

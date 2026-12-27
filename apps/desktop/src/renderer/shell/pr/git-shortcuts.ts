@@ -7,7 +7,6 @@
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import type { Workspace } from "../../platform/git";
 import { shellOpenUrl } from "../../platform/app";
-import { matchesShortcutLetter } from "../../shared/lib/shortcut-letter";
 import { toast } from "../../shared/ui/primitives/elements";
 import { isLocalMainWorkspace } from "../../state/local-main-workspace";
 import { isRemoteDestinationValue } from "../../state/remote-destination";
@@ -17,41 +16,18 @@ import { requestWorkbenchReveal } from "../workbench/workbench-visibility-contro
 import { createChangesTab, type ReviewSubtab } from "../workbench/tab-model";
 import { isGithubDotComRemote, remoteWebUrl } from "./github-url";
 
+/** Their names. Their keys are the shortcuts `git-…` of shared/shortcut-table.ts. */
 export const GIT_SHORTCUTS = {
-  "create-pr": { label: "Create pull request", keys: "⇧⌘P" },
-  "commit-and-push": { label: "Commit and push", keys: "⇧⌘K" },
-  pull: { label: "Pull", keys: "⌥⌘L" },
-  merge: { label: "Merge pull request", keys: "⇧⌘M" },
-  "fix-checks": { label: "Fix failing checks", keys: "⇧⌘X" },
-  "open-on-github": { label: "Open on GitHub", keys: "⇧⌘G" },
-  "show-uncommitted": { label: "Show uncommitted changes", keys: "⇧⌘C" },
+  "create-pr": "Create pull request",
+  "commit-and-push": "Commit and push",
+  pull: "Pull",
+  merge: "Merge pull request",
+  "fix-checks": "Fix failing checks",
+  "open-on-github": "Open on GitHub",
+  "show-uncommitted": "Show uncommitted changes",
 } as const;
 export type GitShortcut = keyof typeof GIT_SHORTCUTS;
 export type SurfaceGitShortcut = Exclude<GitShortcut, "open-on-github">;
-
-const SHIFT_LETTERS: Record<string, GitShortcut> = {
-  p: "create-pr",
-  k: "commit-and-push",
-  m: "merge",
-  x: "fix-checks",
-  g: "open-on-github",
-  c: "show-uncommitted",
-};
-
-/** Command chords only: Control+Shift letters belong to terminals. */
-export function matchGitShortcut(event: KeyboardEvent): GitShortcut | null {
-  if (!event.metaKey || event.ctrlKey) return null;
-  if (event.altKey) {
-    // Option turns L into a symbol (¬ on a US layout); fall back to the key's place.
-    const l = matchesShortcutLetter(event, "l") || (!/^\p{L}$/u.test(event.key) && event.code === "KeyL");
-    return !event.shiftKey && l ? "pull" : null;
-  }
-  if (!event.shiftKey) return null;
-  for (const [letter, shortcut] of Object.entries(SHIFT_LETTERS)) {
-    if (matchesShortcutLetter(event, letter)) return shortcut;
-  }
-  return null;
-}
 
 // ── Requests handed to the owning surface ──
 
@@ -90,7 +66,7 @@ export function requestGitShortcut(kind: SurfaceGitShortcut): void {
   setTimeout(() => {
     if (pending !== request) return;
     publish(null);
-    toast.error(`${GIT_SHORTCUTS[kind].label} isn't available right now`);
+    toast.error(`${GIT_SHORTCUTS[kind]} isn't available right now`);
   }, GIT_SHORTCUT_REQUEST_MS);
 }
 

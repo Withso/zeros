@@ -4,7 +4,7 @@
 
 import { shortcutAnswers, shortcutPress, type ShortcutKeys } from "./shortcut-keys";
 import { shortcutProblem } from "./shortcut-rules";
-import { SHORTCUT_CATEGORIES, shortcutFixedReason, type ShortcutDef } from "./shortcut-table";
+import { SHORTCUT_CATEGORIES, type ShortcutDef } from "./shortcut-table";
 
 /** The person's own keys, or off. Off keeps the keys that Turn on gives back. */
 export interface ShortcutChange extends Partial<ShortcutKeys> {
@@ -44,7 +44,7 @@ export function resolveShortcuts(changes: ShortcutChanges): ShortcutStates {
   const chosen: ShortcutState[] = [];
   const taken = (slot: ShortcutSlot, keys?: ShortcutKeys) =>
     chosen.some((other) => other.row.place === slot.row.place && sameShortcutKeys(other.now!, slot, keys));
-  const changeOf = ({ id, row }: ShortcutSlot) => (!shortcutFixedReason(row) && Object.hasOwn(changes, id) ? changes[id] : null);
+  const changeOf = ({ id, row }: ShortcutSlot) => (!row.fixed && Object.hasOwn(changes, id) ? changes[id] : null);
   for (const slot of SLOTS) {
     const change = changeOf(slot);
     if (!change?.keys || change.off) continue;
@@ -55,7 +55,7 @@ export function resolveShortcuts(changes: ShortcutChanges): ShortcutStates {
   }
   return new Map(SLOTS.map((slot) => {
     const change = changeOf(slot);
-    const off = change?.off || (!shortcutFixedReason(slot.row) && taken(slot));
+    const off = change?.off || (!slot.row.fixed && taken(slot));
     return [slot.id, states.get(slot.id) ?? { ...slot, change, now: off ? null : { keys: slot.standard } }];
   }));
 }

@@ -12,7 +12,7 @@ import { Button } from "../../shared/ui";
 import { toast } from "../../shared/ui/primitives/elements";
 import { Kbd, Pill, Tooltip } from "@/renderer/shared/ui/primitives";
 import { branchDisplayName } from "../../shared/lib/branch-name";
-import { matchesShortcutLetter } from "../../shared/lib/shortcut-letter";
+import { useShortcut, useShortcutText } from "../../state/shortcuts";
 import { WorkbenchToggleButton } from "../workbench/toggle-button";
 import {
   DropdownMenu,
@@ -213,8 +213,9 @@ function OpenInMenuRows({ menu, shortcuts = true }: { menu: OpenInMenu; shortcut
     selectApp,
     handleCopyPath,
   } = menu;
+  const openKeys = useShortcutText("open-worktree");
   const shortcutHint = (appId: string) =>
-    shortcuts && defaultApp.id === appId ? <Kbd className="ml-auto">⌘O</Kbd> : null;
+    shortcuts && openKeys && defaultApp.id === appId ? <Kbd className="ml-auto">{openKeys}</Kbd> : null;
 
   return (
     <>
@@ -273,24 +274,14 @@ export function OpenInDropdown({ path, sidePanelOpen }: OpenInDropdownProps & { 
   );
 
   // ⌘O — open in the current default app: the file the side panel shows,
-  // else the workspace. Reaches the renderer because the native menu's
-  // Open Folder… accelerator moved to ⌘⇧O (menu.ts).
-  useEffect(() => {
-    if (!menu.canOpenLocally) return;
-    const handler = (e: KeyboardEvent) => {
-      if (!workspacePageActive) return;
-      if (e.defaultPrevented) return;
-      if (!e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-      if (!matchesShortcutLetter(e, "o")) return;
-      e.preventDefault();
-      const app = resolveOpenInDefault(getDetectedOpenApps(), defaultId);
-      const file = sidePanelOpen ? shownWorkbenchFile(useWorkspaceStore.getState()) : null;
-      if (file && canOpenPathLocally(file.folder)) void openShownFileWith(app, file);
-      else void openWith(app);
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, [defaultId, openWith, workspacePageActive, menu.canOpenLocally, sidePanelOpen]);
+  // else the workspace.
+  const openKeys = useShortcutText("open-worktree");
+  useShortcut("open-worktree", () => {
+    const app = resolveOpenInDefault(getDetectedOpenApps(), defaultId);
+    const file = sidePanelOpen ? shownWorkbenchFile(useWorkspaceStore.getState()) : null;
+    if (file && canOpenPathLocally(file.folder)) void openShownFileWith(app, file);
+    else void openWith(app);
+  }, { enabled: menu.canOpenLocally && workspacePageActive });
 
   // ⌘C — copy the worktree path, but ONLY when it can't be a real copy.
   // A folder on another computer has no path to give here.
@@ -312,7 +303,7 @@ export function OpenInDropdown({ path, sidePanelOpen }: OpenInDropdownProps & { 
 
   return (
     <div className="flex shrink-0 items-center">
-      <Tooltip label={`Open in ${defaultApp.name}`} shortcut="⌘O">
+      <Tooltip label={`Open in ${defaultApp.name}`} shortcut={openKeys}>
         <IconButton
           size="standard"
           className="shrink-0"

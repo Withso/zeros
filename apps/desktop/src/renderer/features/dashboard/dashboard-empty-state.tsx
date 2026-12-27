@@ -1,6 +1,7 @@
 import { Folder } from "lucide-react";
 import { Button } from "../../shared/ui/primitives/button";
 import { ButtonShortcut } from "../../shared/ui/primitives/kbd";
+import { useShortcutAriaKeys, useShortcutText } from "../../state/shortcuts";
 
 export type DashboardArchiveFilter = "active" | "all" | "archived";
 
@@ -35,6 +36,7 @@ export function DashboardEmptyState({
   onCreate,
   onClearFilters,
 }: DashboardEmptyStateProps) {
+  const createKeys = useShortcutText("create-workspace"), createAriaKeys = useShortcutAriaKeys("create-workspace");
   const archivesPending = includesArchives && !archivesComplete;
   if ((archivesPending || loadingVisibleWorkspaces) && !archiveError) {
     return (
@@ -77,9 +79,9 @@ export function DashboardEmptyState({
         </Button>
       )}
       {onCreate && !archiveError && !filtered && archive !== "archived" && (
-        <Button variant="primary" onClick={onCreate} aria-keyshortcuts="Meta+N">
+        <Button variant="primary" onClick={onCreate} aria-keyshortcuts={createAriaKeys}>
           Create workspace
-          <ButtonShortcut keys="⌘N" />
+          {createKeys && <ButtonShortcut keys={createKeys} />}
         </Button>
       )}
       {(query || repoFilter) && (

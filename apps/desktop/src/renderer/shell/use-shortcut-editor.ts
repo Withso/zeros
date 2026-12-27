@@ -5,10 +5,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { sameShortcutKeys, type ShortcutChange, type ShortcutPatch, type ShortcutState } from "../../../shared/shortcut-changes";
 import { shortcutProblem } from "../../../shared/shortcut-rules";
 import { pressedShortcut, shortcutWords, writeShortcut, type ShortcutKeys, type ShortcutPress } from "../../../shared/shortcut-keys";
-import { nativeInvoke, nativeListen } from "../platform/runtime";
+import { nativeInvoke } from "../platform/runtime";
 import { readLayoutKey } from "../shared/lib/shortcut-letter";
 import { pressOf, readKeysFirst, saveShortcuts, useShortcutStates } from "../state/shortcuts";
-import { shortcutName, shortcutOwner, takenText } from "./shortcut-check";
+import { lostText, shortcutName, shortcutOwner, takenText } from "./shortcut-check";
 
 export interface ShortcutWait {
   id: string;
@@ -74,7 +74,8 @@ export function useShortcutEditor({ onStop }: { onStop: () => void }) {
 
   const turnOff = useCallback((id: string) => {
     const state = latest.current.states.get(id)!;
-    void save({ [id]: turnedOff(state) }, `${shortcutName(state.row)}, off`);
+    const keys = state.row.keys.length > 1 && state.now ? `, ${shortcutWords(state.now.keys)}` : "";
+    void save({ [id]: turnedOff(state) }, `${shortcutName(state.row)}${keys}, off`);
   }, [save]);
 
   /** Gives a row these keys, or asks first when another one has them. */
@@ -105,7 +106,7 @@ export function useShortcutEditor({ onStop }: { onStop: () => void }) {
     void save(
       { [state.id]: changeTo(state, keys), [owner.id]: turnedOff(owner) },
       `${shortcutName(state.row)} is now ${shortcutWords(keys.keys)}.`,
-      { tone: "neutral", text: `${shortcutName(owner.row)} has no keys now.`, undo: { [state.id]: state.change, [owner.id]: owner.change } },
+      { tone: "neutral", text: lostText(owner), undo: { [state.id]: state.change, [owner.id]: owner.change } },
     );
   }, [save]);
 
@@ -125,7 +126,7 @@ export function useShortcutEditor({ onStop }: { onStop: () => void }) {
       if (!keys) return;
       if (keys.keys === "⌫") return turnOff(waitingId);
       if (state.now && sameShortcutKeys(keys, state, state.now)) return void stop();
-      const text = shortcutProblem(keys, pressed);
+      const text = shortcutProblem(keys, pressed, state.row.place);
       if (text) {
         const next = { id: waitingId, held: "", asked: { keys, text } };
         latest.current.wait = next;
@@ -155,9 +156,8 @@ export function useShortcutEditor({ onStop }: { onStop: () => void }) {
       else if (!event.repeat) void press(pressOf(event));
       return true;
     });
-    // The menu bar lets go of its keys, and main hands over the ones it swallows.
+    // The menu bar lets go of its keys, and main passes on the ones it swallows.
     void nativeInvoke("shortcuts_record", { on: true }).catch(() => {});
-    const swallowed = nativeListen<ShortcutPress>("shortcut-pressed", (pressed) => void press(pressed));
     const onBlur = () => stop();
     window.addEventListener("blur", onBlur);
     // A dialog that opened over the list has the keyboard now.
@@ -170,7 +170,6 @@ export function useShortcutEditor({ onStop }: { onStop: () => void }) {
       release();
       window.removeEventListener("blur", onBlur);
       document.removeEventListener("focusin", onFocus);
-      void swallowed.then((unlisten) => unlisten());
       void nativeInvoke("shortcuts_record", { on: false }).catch(() => {});
     };
   }, [waitingId, give, stop, turnOff]);

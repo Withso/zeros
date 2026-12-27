@@ -115,7 +115,8 @@ import { RUN_ADD_SUBTAB } from "../../terminal/terminal-tab-selection";
 import { selectTerminalPanelLayout, useTerminalPanelLayoutStore } from "../../terminal/terminal-panel-layout";
 import {
   focusTerminalSurface,
-  resolveTerminalHotkey,
+  terminalPanelTabIndex,
+  inWorkbenchTerminal,
   terminalKeysAllowed,
   terminalPanelStripIds,
   workbenchTerminalTarget,
@@ -580,18 +581,19 @@ export function TerminalPanel({
   const hotkeyRef = useRef<(event: KeyboardEvent) => void>(() => {});
   hotkeyRef.current = (event) => {
     if (event.defaultPrevented || !terminalKeysAllowed(event)) return;
-    const terminalId = workbenchTerminalTarget(event.target);
-    const hotkey = resolveTerminalHotkey(event, terminalId !== null);
-    if (!hotkey) return;
-    if (hotkey.kind === "select" && !stripIds()[hotkey.index]) return;
+    const index = terminalPanelTabIndex(event);
+    if (index === null || !stripIds()[index]) return;
     event.preventDefault();
     event.stopPropagation();
-    if (!event.repeat) runHotkey(hotkey, terminalId);
+    if (!event.repeat) runHotkey({ kind: "select", index }, workbenchTerminalTarget(event.target));
   };
   // A held key is taken too, or the terminal would type it.
-  const runKey = (kind: "focus" | "toggle-panel") => (event: KeyboardEvent) => {
+  const runKey = (kind: Exclude<TerminalHotkey["kind"], "select">) => (event: KeyboardEvent) => {
     if (!event.repeat) runHotkey({ kind }, workbenchTerminalTarget(event.target));
   };
+  const inTerminal = { enabled: hotkeysActive, capture: true, when: inWorkbenchTerminal };
+  useShortcut("close-terminal", runKey("close"), inTerminal);
+  useShortcut("new-terminal", runKey("new"), inTerminal);
   useShortcut("focus-terminal", runKey("focus"), { enabled: hotkeysActive, capture: true, when: terminalKeysAllowed });
   useShortcut("toggle-terminal-panel", runKey("toggle-panel"), { enabled: hotkeysActive && hasPanel, capture: true, when: terminalKeysAllowed });
   function stripIds() {

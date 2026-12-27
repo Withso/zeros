@@ -9,12 +9,9 @@ import {
 } from "react";
 import type { Terminal } from "@xterm/xterm";
 import { cn } from "@/renderer/shared/ui/cn";
-import {
-  FindBar,
-  NO_FIND_RESULT,
-  findStepShortcut,
-  isFindShortcut,
-} from "@/renderer/shared/ui/find-bar";
+import { FindBar, NO_FIND_RESULT, findStepShortcut } from "@/renderer/shared/ui/find-bar";
+import { findBarKey } from "../../state/find-bar-key";
+import { useShortcut } from "../../state/shortcuts";
 import { isEditableHotkeyTarget } from "../editable-target";
 import { TerminalSearch } from "./terminal-search";
 import "./terminal-find.css";
@@ -48,20 +45,25 @@ export function useTerminalFind(terminal: RefObject<Terminal | null>, active: bo
   if (!active && request) setRequest(0);
   const open = active && request > 0;
   const usable = active && (open || !empty);
+  // Before the shell.
+  useShortcut("find", () => setRequest((count) => count + 1), {
+    enabled: usable,
+    capture: true,
+    when: (event) => ownsKey(event.target, terminal.current),
+  });
   useEffect(() => {
-    if (!usable) return;
+    if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      const step = open ? findStepShortcut(event) : null;
-      if ((!step && !isFindShortcut(event)) || !ownsKey(event.target, terminal.current)) return;
+      const step = findStepShortcut(event);
+      if (!step || !ownsKey(event.target, terminal.current)) return;
       event.preventDefault();
       event.stopPropagation();
-      if (step) search.current?.step(step);
-      else setRequest((count) => count + 1);
+      search.current?.step(step);
     };
     // Before ⇧⌘G reaches Git, and before the shell.
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [usable, open, terminal]);
+  }, [open, terminal]);
   return {
     open,
     bar: open && terminal.current && (
@@ -138,6 +140,7 @@ function TerminalFindBar({ terminal, search, focusRequest, onClose }: {
         result={result}
         onStep={(direction) => search.current?.step(direction)}
         onClose={onClose}
+        keyAction={findBarKey}
         focusRequest={focusRequest}
       />
     </div>
