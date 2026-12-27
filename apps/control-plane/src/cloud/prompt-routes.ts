@@ -12,7 +12,7 @@ import { promptStatusFields, promptStatusQuery } from "./prompt-status-query.js"
 /** executionActive: the request's memoized mode read (routes.ts), shared with the team-sharing middleware, so one
  * request reads it once. */
 export function createCloudV2PromptRoutes(outbox: CloudV2PromptOutbox, authorizeSource?: (id: string, userId: string) => Promise<void>,
-  executionActive?: (c: Context, workspaceId: string) => Promise<boolean>): Hono {
+  executionActive?: (c: Context, workspaceId: string) => Promise<boolean>, promptSpeedReady?: () => Promise<boolean | undefined>): Hono {
   const app = new Hono(), path = "/v1/cloud-v2/workspaces/:id/prompts";
   const body = bodyLimit({ maxSize: CLOUD_V2_MAX_PROMPT_BYTES, onError: c => c.json({ error: { code: "payload_too_large" } }, 413) });
   const id = (input: string) => {
@@ -32,6 +32,8 @@ export function createCloudV2PromptRoutes(outbox: CloudV2PromptOutbox, authorize
     if (!parsed.success || !lastStop.success || parsed.data.speed !== undefined &&
         (parsed.data.planReview || !promptStatusFields(c.req.header("X-Zeros-Client-Features")).features?.has(CLOUD_PROMPT_SPEED_FEATURE)))
       throw new HttpError(400, "invalid_request", "Invalid cloud prompt");
+    if (parsed.data.speed !== undefined && !await promptSpeedReady?.())
+      throw new HttpError(503, "prompt_speed_unavailable", "Speed selection is unavailable. Try again after the worker update.");
     const { receipt, replay } = await outbox.enqueue(id(c.req.param("id")), c.get("user").id, parsed.data, c.get("user"), { device: localDeviceHeaders(c, true),
       lastStop: lastStop.data === "none" ? null : lastStop.data });
     return c.json({ receipt }, replay ? 200 : 201);

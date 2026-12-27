@@ -124,7 +124,7 @@ describe("cloud Codex active-turn settings", () => {
     const turn = await start("turn-1", true, speed);
     await driver.updateConfig({ fast: speed !== "fast" });
     expect(settings()).toEqual([]);
-    native.request.mockResolvedValueOnce({ turn: { id: "retry", status: "inProgress" } });
+    native.request.mockResolvedValueOnce({}).mockResolvedValueOnce({ turn: { id: "retry", status: "inProgress" } });
     const error = { message: "rate limit exceeded", codexErrorInfo: "usageLimitExceeded" };
     for (const willRetry of [true, false]) notify("error", { threadId: "thread-settings", turnId: "turn-1", error, willRetry });
     await vi.waitFor(() => expect(native.request.mock.calls.filter(([method]) => method === "turn/start")).toHaveLength(2), { timeout: 2000 });

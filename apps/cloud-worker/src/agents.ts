@@ -64,6 +64,7 @@ interface Runtime {
   commitCredit?: boolean;
   driver?: Driver; unsubscribe?: () => void; login?: string; opening?: Promise<void>;
   configRevision?: number;
+  deferredConfig?: boolean;
   stopInFlight?: number; idleInputStop?: boolean; blockedInputTools?: Set<string>;
   permissionMode?: CloudPermissionMode; activePermissionMode?: CloudPermissionMode; modeRevision?: number;
   modeChanges?: Promise<void>;
@@ -535,7 +536,7 @@ export class Agents {
     if (!route || route.closed || route.cancelling || route.stopInFlight || route.outboxSteering) return;
     const next = this.store.outboxEntries(chatId).find(({ entry }) => entry.state === "queued" && entry.outbox?.acknowledged)?.entry;
     const matchesActiveSettings = () => !!next?.outbox && next.outbox.model === route.model && next.outbox.effort === route.effort &&
-      (next.speed === undefined || next.speed === route.activeSpeed && matchesSpeed(route, next)) &&
+      (next.speed === undefined || next.speed === route.active?.speed && next.speed === route.activeSpeed && matchesSpeed(route, next)) &&
       (next.outbox.permissionMode === undefined || next.outbox.permissionMode === route.activePermissionMode);
     if (!this.config.botParent && route.active && route.nativeRunning && next?.outbox?.mode === "steer" && !next.outbox.steerDeclined &&
         matchesActiveSettings() && !route.interactions?.blocking) {
@@ -748,6 +749,9 @@ export class Agents {
           while (route.opening) await route.opening;
           this.assertCurrent(route);
           if (route.configRevision !== revision) return;
+          // The picker is already saved for the next message. Keep the current
+          // driver unchanged through begin, adapter startup and native retries.
+          if (route.active?.speed !== undefined) { route.deferredConfig = true; return; }
           // Apply the latest snapshot after any opening driver is ready.
           // Only typed selections cross; credentials and arbitrary caller
           // environment never replace worker configuration. Each driver owns
@@ -1244,7 +1248,7 @@ export class Agents {
             route.driver === driver && !this.lifetime.signal.aborted && !route.turnFailureNotice
               ? route.botTools?.takeReminder() : undefined } : {}),
         } : { ...(instructions ? { instructions } : {}), reviewModel: this.config.workspace.behavior?.review,
-          ...reviewOptions(this.config.workspace.behavior), sessionId: route.id, cwd: this.scope.root, model: route.model, effort: route.effort, fast: route.fast, speed: route.speed, ...(route.modelContext ? { context: route.modelContext } : {}), ...(route.outputStyle ? { outputStyle: route.outputStyle } : {}), ...(route.autoCompactWindow !== undefined ? { autoCompactWindow: route.autoCompactWindow } : {}),
+          ...reviewOptions(this.config.workspace.behavior), sessionId: route.id, cwd: this.scope.root, model: route.model, effort: route.effort, fast: route.active?.speed ? route.active.speed === "fast" : route.fast, speed: route.active?.speed ?? route.speed, ...(route.modelContext ? { context: route.modelContext } : {}), ...(route.outputStyle ? { outputStyle: route.outputStyle } : {}), ...(route.autoCompactWindow !== undefined ? { autoCompactWindow: route.autoCompactWindow } : {}),
           ...(route.commitCredit !== undefined ? { commitCredit: route.commitCredit } : {}),
           onLog,
           onCodexCatalog: models => {
@@ -1734,9 +1738,9 @@ export class Agents {
                   if (route.closed || stopping !== route.stopping || reusedContext && (route.context !== reusedContext ||
                       route.driver !== reusedDriver || route.modeRevision !== modeRevision || !this.canReuseTurnContext(route, admittedEntry)))
                     return { completion: Promise.resolve<PromptResponse>({ stopReason: "cancelled" }) };
-                  if (!matchesSpeed(route, admittedEntry)) throw new WorkspaceError("invalid-params", "The chat speed changed before this message could run.");
-                  route.nativeRunning = true; route.activePermissionMode = route.permissionMode ?? "bypass"; route.activeSpeed = chatSpeed(route.speed, route.fast);
-                  const completion = route.driver!.prompt(this.config.botParent ? content : this.withEnvNotice(route, this.withSender(admittedEntry, content))); void completion.catch(() => {});
+                  route.nativeRunning = true; route.activePermissionMode = route.permissionMode ?? "bypass";
+                  route.activeSpeed = admittedEntry.speed ?? chatSpeed(route.speed, route.fast);
+                  const completion = route.driver!.prompt(this.config.botParent ? content : this.withEnvNotice(route, this.withSender(admittedEntry, content)), admittedEntry.speed); void completion.catch(() => {});
                   // Release mode admission immediately; a live turn still accepts mode controls.
                   return { completion };
                 });
@@ -1827,6 +1831,7 @@ export class Agents {
           route.turnTiming?.mark("turn_done"); route.turnTiming = undefined;
           await this.turnState(route, entry, ended, stopReason ?? undefined);
           for (const waiter of route.waiters.get(entry.requestId) ?? []) await this.receipt(route, receipt, waiter);
+          if (route.deferredConfig) { route.login = undefined; route.deferredConfig = false; }
           route.waiters.delete(entry.requestId); route.active = undefined; this.activity();
         })();
         await route.settling; route.settling = undefined;
@@ -2001,7 +2006,7 @@ export class Agents {
         route.workflowRunning || route.background?.activity && route.background.activity.state !== "idle") return false;
     return !entry || !!entry.outbox && !entry.planReview && entry.senderUserId === context.lease.userId &&
       entry.outbox.model === route.model && entry.outbox.effort === route.effort &&
-      (entry.speed === undefined || entry.speed === context.speed && matchesSpeed(route, entry)) &&
+      (entry.speed === undefined ? !!route.login && !route.deferredConfig : entry.speed === context.speed && (route.active === entry || matchesSpeed(route, entry))) &&
       (entry.outbox.permissionMode === undefined || entry.outbox.permissionMode === (route.permissionMode ?? "bypass"));
   }
 

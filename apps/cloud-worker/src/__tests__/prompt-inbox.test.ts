@@ -342,6 +342,9 @@ it.each(["fast", "off"] as const)("leaves no blocking %s head when a fallback bo
   await store.selectAgent({ id: "chat", folder: directory, agentId: "codex", agentName: "Codex", executionId: "run" }, () => {});
   await store.receiveOutbox({ ...first, payload: { ...first.payload, speed } });
   // Crash before ACK. A released worker has no speed support and never receives this delivery again.
+  const disk = JSON.parse(await readFile(join(directory, (await readdir(directory)).find(name => name.endsWith(".json"))!), "utf8"));
+  expect(disk.inbox).toEqual([]);
+  expect(disk.awaitingRedelivery).toMatchObject([{ speed }]);
   const reopened = await SessionStore.open(directory, WORKSPACE_KEY);
   const next = await reopened.receiveOutbox(delivery(randomUUID(), "chat", "0", "2"));
   await reopened.acknowledgeOutbox("chat", next.requestId, "inboxed");
@@ -442,7 +445,7 @@ it("steers only at the running speed and runs the queued Off choice on the next 
   f.relay.enqueue({ prompts: [same], stops: [] });
   await until(() => drivers[0]!.steers.length).toBe(1);
   f.relay.enqueue({ prompts: [changed], stops: [] });
-  await until(async () => (await persisted(f.directory))[0].inbox[2]?.outbox?.acknowledged).toBe(true);
+  await until(async () => (await persisted(f.directory))[0].awaitingRedelivery?.[0]?.outbox?.acknowledged).toBe(true);
   expect((await persisted(f.directory))[0].chat).toMatchObject({ fast: true, speed: "fast" });
   drivers[0]!.complete();
   await until(() => drivers[1]!.prompts.length).toBe(1);
