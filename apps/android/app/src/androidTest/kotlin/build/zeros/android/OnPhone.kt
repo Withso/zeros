@@ -24,6 +24,7 @@ import androidx.core.view.WindowInsetsCompat.Type
 internal fun OnPhone(
     /** How far the keyboard reaches up from the end of the screen. */
     keyboard: Dp = 0.dp,
+    fontScale: Float = SMALL_TEXT,
     content: @Composable () -> Unit,
 ) {
     val insets =
@@ -41,7 +42,7 @@ internal fun OnPhone(
         onDispose { window.setWindowInsetsAnimationCallback(null) }
     }
     DeviceConfigurationOverride(
-        DeviceConfigurationOverride.WindowInsets(insets) then DeviceConfigurationOverride.FontScale(SMALL_TEXT),
+        DeviceConfigurationOverride.WindowInsets(insets) then DeviceConfigurationOverride.FontScale(fontScale),
         content,
     )
 }

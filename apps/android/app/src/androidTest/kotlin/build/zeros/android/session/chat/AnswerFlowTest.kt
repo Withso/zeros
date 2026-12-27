@@ -729,4 +729,25 @@ class AnswerFlowTest : AboveFlow() {
     }
 
 
+
+    @Test fun bigFont() {
+        app.cloud.say(chat,SampleMessages.person("Size"),SampleMessages.agent("Review words"))
+        compose.runOnIdle { app.scale=2f }
+        open()
+        hold("Review words")
+        picture("session-024-big")
+        compose.onNodeWithText("Side chat from here").assertIsDisplayed()
+        addToChat()
+        write("Can this still be read?")
+        compose.runOnIdle { app.keyboard=281 }
+        picture("composer-022-big")
+        val quote = compose.onNodeWithText("Quote from this chat").getUnclippedBoundsInRoot()
+        assertTrue("Both lines must fit inside the tile", quote.bottom - quote.top > 64.dp)
+        compose.onNodeWithText("Full access").assertIsDisplayed()
+        compose.onNodeWithText("Quote from this chat").assertIsDisplayed()
+        press("Send")
+        app.waitUntil { prompts.isNotEmpty() }
+        assertEquals("Can this still be read?",prompts.single().shown)
+    }
+
 }

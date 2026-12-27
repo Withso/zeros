@@ -1,5 +1,7 @@
 package build.zeros.composer.field
 
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.layout.heightIn
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -62,7 +64,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import build.zeros.design.R as DesignR
 
-/** One thing a person brings, 64 high. It says itself how far it is and what is wrong with it. */
+/** One thing a person brings. It says itself how far it is and what is wrong with it. */
 @Composable
 internal fun TileCard(
     tile: Tile,
@@ -199,10 +201,14 @@ private fun WordsTile(
     val percent = tile.percent
     val edge = if (words.isRed) ZerosColors.redText else ZerosColors.composerBorder
     val isSaid = tile.content is TileContent.Quote || tile.content is TileContent.Comment
-    val mostWidth = if (isSaid) 250.dp else 200.dp
+    val mostWidth = when {
+        isSaid && LocalDensity.current.fontScale > 1f -> 360.dp
+        isSaid -> 250.dp
+        else -> 200.dp
+    }
     Row(
         Modifier
-            .height(64.dp)
+            .heightIn(min = 64.dp)
             .widthIn(max = if (picture != null) 240.dp else mostWidth)
             .clip(TileShape)
             .background(ZerosColors.bg3)
@@ -216,7 +222,7 @@ private fun WordsTile(
                     )
                 }
             }.border(1.dp, edge, TileShape)
-            .padding(start = 10.dp, end = if (picture != null) 44.dp else 33.dp),
+            .padding(start = 10.dp, end = if (picture != null) 44.dp else 33.dp, top = 6.dp, bottom = 6.dp),
         Arrangement.spacedBy(10.dp),
         Alignment.CenterVertically,
     ) {

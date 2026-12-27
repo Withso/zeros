@@ -1,5 +1,7 @@
 package build.zeros.android.cloud
 
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.unit.dp
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -93,12 +95,15 @@ internal class SampleApp(
     var left = 0
         private set
 
+    var keyboard by mutableIntStateOf(0)
+    var scale by mutableFloatStateOf(0.888f)
+
     fun start() {
         compose.useAppWindow()
         phone.start()
         compose.setContent {
             focus = LocalFocusManager.current
-            key(generation) { ZerosTheme { OnPhone { phone.Screen(onLeave = { left++ }) } } }
+            key(generation) { ZerosTheme { OnPhone(keyboard.dp, scale) { phone.Screen(onLeave = { left++ }) } } }
         }
     }
 
