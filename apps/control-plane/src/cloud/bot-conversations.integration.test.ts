@@ -250,6 +250,20 @@ database("private Bot conversations", () => {
     expect(await choose(bot.revision + 2, "cursor", "default")).toBe(1);
   });
 
+  it.each(["user", "idle_stop", "worker_silent", null])("only treats an owner's Stop as closed for selection (%s)", async cause => {
+    const { id } = await running();
+    expect((await control("stop")).status).toBe(200);
+    if (cause !== "user") await pool.query("UPDATE cloud_v2_prompt_outbox SET cancel_cause=$2 WHERE workspace_id=$1", [id, cause]);
+    const bot = await profile();
+    const change = withSystemTx(pool, async tx => {
+      await tx.query("SELECT set_config('app.user_id',$1,true),set_config('app.bot_org_id',$2,true),set_config('app.bot_model_change',$3,true)",
+        [f.creator.id, f.organizationId, bot.id + ":" + bot.revision]);
+      return (await tx.query("UPDATE cloud_v2_bots SET fast=false,revision=revision+1 WHERE id=$1", [bot.id])).rowCount;
+    });
+    if (cause === "user") expect(await change).toBe(1);
+    else await expect(change).rejects.toMatchObject({ code: "42501" });
+  });
+
   it.each([
     ...["missing", "deleted", "failed", "foreign", "deleting", "archived"].map(state => ({ state, change: "agent" })),
     ...["creating", "starting", "stopping", "pending"].flatMap(state =>
