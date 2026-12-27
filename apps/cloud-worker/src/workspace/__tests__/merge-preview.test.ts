@@ -5,9 +5,9 @@ import { mergePreview } from "../merge-preview";
 import { GitService } from "../git";
 import { repositoryFixture } from "./repository-fixture";
 
-async function divergence(count = 1) {
+async function divergence(count = 1, extra: string[] = []) {
   const { scope, git, root } = await repositoryFixture();
-  const files = Array.from({ length: count }, (_, i) => `both ${i}.txt`);
+  const files = Array.from({ length: count }, (_, i) => `both ${i}.txt`).concat(extra);
   const commit = async (text: string) => {
     await Promise.all(files.map(file => writeFile(join(root, file), text)));
     await git("add", ".");
@@ -77,6 +77,17 @@ it("reports unknown for a missing object, a tree, a tag or a symbolic revision",
   await git("tag", "-a", "release", "-m", "release");
   for (const headSha of ["f".repeat(40), await git("rev-parse", "HEAD^{tree}"), await git("rev-parse", "release"), "HEAD"])
     expect(await preview({ headSha })).toEqual({ state: "unknown" });
+});
+
+it("keeps actual names that look like conflict descriptions", async () => {
+  const name = "CONFLICT (contents)";
+  const { preview } = await divergence(0, [name]);
+  expect(await preview()).toMatchObject({ state: "conflicts", files: [name] });
+});
+
+it.each(["line\nbreak", "back\\slash"])("reports unknown for a list containing %j", async name => {
+  const { preview } = await divergence(1, [name]);
+  expect(await preview()).toEqual({ state: "unknown" });
 });
 
 it("reports a bounded list of conflict names", async () => {

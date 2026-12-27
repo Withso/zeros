@@ -7,6 +7,32 @@ const SHA = /^[0-9a-f]{40}$/;
 const MAX_NAMES = 100;
 const unknown = { state: "unknown" } as const;
 
+// Only accept conflict kinds whose unmerged paths Git does not invent or
+// relocate. In particular, a file/directory collision can produce path~<sha>.
+const pathPreserving = new Set([
+  "Auto-merging", "CONFLICT (contents)", "CONFLICT (binary)", "CONFLICT (modify/delete)",
+  "CONFLICT (rename/delete)", "CONFLICT (rename/rename)",
+]);
+
+function previewPaths(output: string, conflicts: boolean) {
+  const fields = output.split("\0");
+  if (fields.pop() !== "" || !SHA.test(fields[0] ?? "")) return null;
+  const end = fields.indexOf("", 1);
+  if (end < 1 || conflicts !== (end > 1)) return null;
+  // With --messages -z, records after the empty separator contain a path
+  // count, that many paths, a stable type and free text. Never parse prose.
+  let sawConflict = false;
+  for (let i = end + 1; i < fields.length;) {
+    const count = Number(fields[i]);
+    if (!Number.isSafeInteger(count) || count < 1 || i + count + 2 >= fields.length) return null;
+    const type = fields[i + count + 1]!;
+    if (!pathPreserving.has(type)) return null;
+    if (type !== "Auto-merging") sawConflict = true;
+    i += count + 3;
+  }
+  return conflicts === sawConflict ? [...new Set(fields.slice(1, end))] : null;
+}
+
 // One private object store per preview. Only the selected repository's objects
 // are inputs: no checkout config, hooks, refs, index, replace refs or lazy fetch.
 export async function mergePreview(root: string, { baseSha, headSha }: Record<string, unknown>, budgetMs = 5000) {
@@ -34,11 +60,12 @@ export async function mergePreview(root: string, { baseSha, headSha }: Record<st
     });
     await run(["init", "--bare", "--quiet", "--template=", "."]);
     for (const sha of [baseSha, headSha]) if ((await run(["cat-file", "-t", sha])).output !== "commit\n") return unknown;
-    const { code, output } = await run(["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", baseSha, headSha], true);
-    const [tree, ...paths] = output.split("\0");
-    if (!tree || !SHA.test(tree) || paths.pop() !== "") return unknown;
-    const files = [...new Set(paths)];
-    if ((code === 1) !== (files.length > 0) || files.some(path => !path || path.length > 4096 ||
+    // The command-line form of GIT_ATTR_SOURCE also fails closed on Git
+    // versions that would silently ignore an unsupported environment variable.
+    const { code, output } = await run([`--attr-source=${baseSha}`, "merge-tree", "--write-tree",
+      "--name-only", "--messages", "-z", baseSha, headSha], true);
+    const files = previewPaths(output, code === 1);
+    if (!files || files.some(path => !path || path.length > 4096 ||
       /[\p{Cc}\\]/u.test(path) || path.split("/").some(part => !part || part === ".." || part === "."))) return unknown;
     return { state: code ? "conflicts" : "clean", baseSha, headSha, files: files.slice(0, MAX_NAMES), truncated: files.length > MAX_NAMES };
   } catch { return unknown; }
