@@ -42,7 +42,7 @@ import {
 import { cn } from "@/renderer/shared/ui/cn";
 import { buildFixCheckPrompt } from "../../pr/pr-action-prompts";
 import { GIT_SHORTCUTS, useGitShortcutRequests, type SurfaceGitShortcut } from "../../pr/git-shortcuts";
-import { bucketChecks, checkOutcome, deploymentState, formatDuration } from "./review-model";
+import { bucketChecks, checkOutcome, deploymentState, formatDuration, hasUnseenCheckTrouble, partialChecksNote } from "./review-model";
 import { toast } from "../../../shared/ui/primitives/elements";
 import {
   CheckGlyph,
@@ -75,10 +75,12 @@ export function ReviewChecksSection({
   onAddToChat,
   onRetry,
   onRerunFailed,
-  checkAnnotations,
+  checkAnnotations: annotationsReader,
   fixInstructions,
   active = false,
   checkLogs,
+  mergeableState,
+  checksUrl,
 }: {
   data: PrChecksResult | null;
   loading: boolean;
@@ -98,7 +100,13 @@ export function ReviewChecksSection({
   active?: boolean;
   /** Reads a finished GitHub Actions run's job log when it opens. */
   checkLogs?: CheckLogReader;
+  /** GitHub's `mergeable_state`, which knows about checks a partial list can't show. */
+  mergeableState?: string;
+  /** The pull request's checks on GitHub, offered beside a partial list. */
+  checksUrl?: string;
 }) {
+  // GitHub refuses annotations to a token it refuses checks.
+  const checkAnnotations = data?.partial ? undefined : annotationsReader;
   // Groups with failures open failed+running and tuck passed away; an
   // all-green run shows everything.
   const [closedGroups, setClosedGroups] = useState<Set<string>>(
@@ -159,7 +167,7 @@ export function ReviewChecksSection({
   useGitShortcutRequests(FIX_CHECKS_SHORTCUT, active && !!data, () => {
     const failed = bucketChecks(data?.checks ?? []).failed;
     if (failed.length === 0) {
-      toast.error(`${GIT_SHORTCUTS["fix-checks"].label} isn't available`, { description: "No checks are failing." });
+      toast.error(`${GIT_SHORTCUTS["fix-checks"]} isn't available`, { description: "No checks are failing." });
       return;
     }
     onAddToChat(fixPrompt(failed));
@@ -169,7 +177,22 @@ export function ReviewChecksSection({
   if (error && !data) return <ErrorCallout text={error} onRetry={onRetry} />;
   if (!data) return null;
   const expected = data.expected ?? [];
-  if (data.checks.length === 0 && data.deployments.length === 0 && expected.length === 0)
+  const partialNote = data.partial ? (
+    <div data-review-checks-partial="" className="flex min-w-0 flex-col items-start gap-1">
+      <p className="text-fg3 m-0 min-w-0 text-xs">
+        {partialChecksNote(data.partial, hasUnseenCheckTrouble(data, mergeableState))}
+      </p>
+      {checksUrl && (
+        <Button asChild variant="ghost" size="compact" className="text-fg2 -ml-1.5">
+          <a href={checksUrl} target="_blank" rel="noreferrer">
+            <ArrowUpRight aria-hidden />
+            Open on GitHub
+          </a>
+        </Button>
+      )}
+    </div>
+  ) : null;
+  if (!partialNote && data.checks.length === 0 && data.deployments.length === 0 && expected.length === 0)
     return (
       <p className="text-fg3 m-0 text-xs">
         No checks reported yet. Results appear here as the provider reports
@@ -411,6 +434,7 @@ export function ReviewChecksSection({
           )}
         </div>
       )}
+      {partialNote}
       {data.deployments.length > 0 && (
         <ReviewSection title="Deployments" count={data.deployments.length}>
           <div className="flex min-w-0 flex-col gap-2">

@@ -1,0 +1,120 @@
+package build.zeros.composer
+
+import androidx.compose.animation.core.Animatable
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import build.zeros.composer.intake.DropState
+import build.zeros.core.composer.Words
+import build.zeros.design.ZerosMenuAnchor
+
+/** What a person does with the field right now: the words, the cursor, and the menu or sheet that is open. */
+@Stable
+public class ComposerState(
+    words: Words = Words(),
+) {
+    public val words: WrittenWords = WrittenWords(words)
+
+    /** What another app holds over the chat. */
+    public val drop: DropState = DropState()
+
+    /** What lies over the screen. */
+    internal var over: Over? by mutableStateOf(null)
+
+    /** A menu, a sheet or an opened picture is there, so nothing below it can be reached. */
+    public val isCovered: Boolean
+        get() = over != null && over !is Over.Photos
+
+    /** The photos of the phone stand where the keyboard was, and the field stays in reach above them. */
+    public val hasPhotos: Boolean
+        get() = over is Over.Photos
+
+    /** How far the photos reach up from the end of the screen now, also on their way up and down, in dp. */
+    internal val rise = Animatable(0f)
+
+    /** The room that the photos take at the end of the screen. The field stands on it. */
+    public val photosHeight: Dp
+        get() = rise.value.dp
+
+    /** The cursor is in the field. */
+    public var isFocused: Boolean by mutableStateOf(false)
+        internal set
+
+    /** The field has the whole height above the keyboard. */
+    internal var isTall by mutableStateOf(false)
+
+    /** The row of buttons has no room for the mode, so the + menu has it. */
+    internal var isModeInMenu by mutableStateOf(false)
+
+    internal val focus = FocusRequester()
+    internal val plusMenu = ZerosMenuAnchor()
+    internal val agentMenu = ZerosMenuAnchor()
+    internal val modeMenu = ZerosMenuAnchor()
+    internal val tileMenu = ZerosMenuAnchor()
+    internal val pillMenu = ZerosMenuAnchor()
+
+    /** The cursor goes into the field, and the keyboard comes. */
+    public fun write() {
+        over = null
+        isWanted = true
+    }
+
+    /** The field takes the cursor as soon as it is on the screen. */
+    internal var isWanted by mutableStateOf(false)
+
+    /** The person was writing when the screen went away. Before Android closes a screen, it takes the cursor out. */
+    internal var wasWriting = false
+        private set
+
+    internal fun pause() {
+        wasWriting = isFocused && over == null
+    }
+}
+
+/** One at a time. */
+internal sealed interface Over {
+    data object Plus : Over
+
+    data class Agent(
+        val page: AgentPage = AgentPage.Models,
+    ) : Over
+
+    data object Mode : Over
+
+    data class OnTile(
+        val id: String,
+    ) : Over
+
+    data class OnPill(
+        val index: Int,
+    ) : Over
+
+    data class Photos(
+        /** Up to the top of the screen. */
+        val isWhole: Boolean = false,
+    ) : Over
+
+    data object Chats : Over
+
+    /** What the agent may use besides the files. */
+    data object Tools : Over
+
+    /** How full the chat is. */
+    data object Context : Over
+
+    /** A picture or a film, large. */
+    data class Picture(
+        val id: String,
+    ) : Over
+
+    /** The words of a tile. */
+    data class Text(
+        val id: String,
+    ) : Over
+}
+
+internal enum class AgentPage { Models, Agents, Efforts }

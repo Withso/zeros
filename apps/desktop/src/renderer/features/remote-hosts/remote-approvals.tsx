@@ -84,6 +84,7 @@ export function useRemoteAsk(chatId: string) {
   const target = useMemo(() => parseRemoteScopedId(chatId), [chatId]);
   const prompts = useSyncExternalStore(watchRemotePrompts, () => (target && activeRemoteHostBridge()?.content(target.hostId)?.prompts) || NONE);
   const [sending, setSending] = useState<ReadonlySet<string>>(new Set());
+  const showAgain = useCallback((requestId: string) => setSending(current => new Set([...current].filter(id => id !== requestId))), []);
   const prompt = target && Object.values(prompts).find(asked => asked.workspaceId === target.workspaceId && asked.chatId === target.id && !sending.has(asked.requestId));
 
   /** Says whether that computer took it. Everything else is said here. */
@@ -92,7 +93,7 @@ export function useRemoteAsk(chatId: string) {
     const { requestId, resolverEpoch, turnId, kind, workspaceId } = asked, { hostId } = target;
     setSending(current => new Set(current).add(requestId));
     const again = (description: string) => {
-      setSending(current => new Set([...current].filter(id => id !== requestId)));
+      showAgain(requestId);
       toast.error("Couldn't send your answer", { description, id: `remote-answer-${requestId}` });
       return false;
     };
@@ -109,18 +110,23 @@ export function useRemoteAsk(chatId: string) {
       else if (asked.kind === "permission" && asked.publish) {
         const failure = panelFailure(result.reason ?? "");
         // Declined in the question about GitHub: the card is back, and says enough.
-        if (failure instanceof GithubDeclined) setSending(current => new Set([...current].filter(id => id !== requestId)));
+        if (failure instanceof GithubDeclined) showAgain(requestId);
         else again(failure.message);
       }
       else again("The other computer couldn't confirm your answer. Try again.");
       return false;
     }, () => again(NOT_CONNECTED));
-  }, [target]);
-  return useMemo(() => ({ prompt, answer }), [prompt, answer]);
+  }, [showAgain, target]);
+  /** The agent is stopped instead of answered. The request is gone at once, and back if that fails. */
+  const stopAt = useCallback(async ({ requestId }: RemoteHostPromptView, stop: () => Promise<boolean>) => {
+    setSending(current => new Set(current).add(requestId));
+    if (!await stop()) showAgain(requestId);
+  }, [showAgain]);
+  return useMemo(() => ({ prompt, answer, stopAt }), [prompt, answer, stopAt]);
 }
 
-/** `onNote`: approves the plan and takes along what is written in the message box. */
-export function RemoteApprovals({ chatId, surfaceActive, plan, onNote, ask: { prompt, answer } }: { chatId: string; surfaceActive: boolean; plan: string | null; onNote?: () => void; ask: ReturnType<typeof useRemoteAsk> }) {
+/** `onNote`: approves the plan and takes along what is written in the message box. `stop`: the box's own Stop, while it has one; says whether it worked. */
+export function RemoteApprovals({ chatId, surfaceActive, plan, onNote, stop, ask: { prompt, answer, stopAt } }: { chatId: string; surfaceActive: boolean; plan: string | null; onNote?: () => void; stop?: () => Promise<boolean>; ask: ReturnType<typeof useRemoteAsk> }) {
   const target = useMemo(() => parseRemoteScopedId(chatId), [chatId]);
   const permission = prompt?.kind === "permission" ? prompt : null, question = prompt?.kind === "question" ? prompt : null;
   const permissionRequest = useMemo(() => permission && remotePermissionRequest(chatId, permission), [chatId, permission]);
@@ -133,7 +139,7 @@ export function RemoteApprovals({ chatId, surfaceActive, plan, onNote, ask: { pr
     <PermissionCard key={permission.requestId} request={permissionRequest} disabledReason={disabledReason} onRespond={({ outcome }: RequestPermissionResponse) => void
       answer(permission, permission.options && outcome.outcome === "selected" ? { optionId: outcome.optionId } : { decision: outcome.outcome === "selected" && outcome.optionId === ALLOW ? "allow" : "deny" })} />
   ) : question && questionCard ? (
-    <QuestionCard key={question.requestId} request={questionCard} disabledReason={disabledReason} onRespond={(response: QuestionResponse) => void answer(question, questionReply(question, response))} />
+    <QuestionCard key={question.requestId} request={questionCard} disabledReason={disabledReason} onStop={stop && (() => void stopAt(question, stop))} onRespond={(response: QuestionResponse) => void answer(question, questionReply(question, response))} />
   ) : null;
   return <>{card}<HandoutApproval chatId={chatId} active={surfaceActive && !card} disabledReason={disabledReason} /></>;
 }

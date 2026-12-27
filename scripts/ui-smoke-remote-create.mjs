@@ -95,7 +95,7 @@ export async function runRemoteCreateSmoke({ page, check, harnessBase }) {
     await expect(from).toHaveText("main");
     await expect(into).toHaveText("Merge intomain");
     await from.click();
-    await expect(menu.getByRole("tab")).toHaveText(["Branches", "Pull requests"]);
+    await expect(menu.getByRole("tab")).toHaveText(["Branches", "Pull requests", "Issues"]);
     // It opens where the person was last.
     await menu.getByRole("tab", { name: "Branches" }).click();
     await expect(menu.getByRole("button", { name: "fix/login" })).toBeVisible();
@@ -114,6 +114,23 @@ export async function runRemoteCreateSmoke({ page, check, harnessBase }) {
     const begins = (await calls()).find(call => call.startsWith("begins: "));
     check(`It goes on with a pull request of GitHub's and merges where the person picked${theme && ", also in light"}`, begins === 'begins: {"continues":{"branch":"faster-start","target":"release/2.4","pullRequest":12}}', begins);
   }
+
+  await open();
+  await box.fill("");
+  const menu = page.getByRole("dialog", { name: "Create from source" });
+  for (const number of [128, 121]) {
+    await page.locator("[data-create-source-trigger]").click();
+    await menu.getByRole("tab", { name: "Issues" }).click();
+    await menu.getByRole("button", { name: new RegExp(`^#${number} · `) }).click();
+    await expect(menu).toHaveCount(0);
+    await expect(card.locator("[data-attachment-pill]")).toHaveText(`issue-${number}.md`);
+    await expect(box).toContainText(`Work on issue #${number}`);
+  }
+  await shot("issue");
+  await box.press("Enter");
+  await expect.poll(async () => (await calls()).at(-1)).toMatch(/^save: /);
+  const issue = (await calls()).slice(-2);
+  check("An issue takes the place of the one picked before and goes along as a file", issue[0] === "attach: issue-121.md" && issue[1].startsWith("save: Work on issue #121 (") && issue[1].endsWith(" + issue-121.md"), JSON.stringify(issue));
 
   await page.goto(`${harnessBase}/harness-remote-chat-dock.html?create&before`);
   await expect(create).toHaveText("Create");

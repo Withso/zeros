@@ -1,6 +1,11 @@
 package build.zeros.android.home
 
+import android.graphics.Color
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.Text
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toPixelMap
@@ -50,6 +55,7 @@ import build.zeros.core.home.HomeContent
 import build.zeros.core.home.HomeGrouping
 import build.zeros.core.home.HomeSort
 import build.zeros.core.home.HomeView
+import build.zeros.design.ZerosColors
 import build.zeros.home.HomePlace
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
@@ -60,6 +66,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import kotlin.math.abs
 
 /** What taps, gestures, Back and a screen reader do on Home. */
 @RunWith(AndroidJUnit4::class)
@@ -112,6 +119,103 @@ class HomeTest {
     }
 
     @Test
+    fun aWorkspaceOpensOverHomeAndBackLeadsThere() {
+        home.workspace = { id, onBack -> Text("open $id", Modifier.fillMaxSize().clickable(onClick = onBack)) }
+        val opened = "open ios-app-coordinator"
+        tap(COORDINATOR)
+        seen(opened)
+        gone("Not on Android yet")
+        screens.emulateSavedInstanceStateRestore()
+        seen(opened)
+        compose.swipeBack(.6f)
+        compose.endSwipe()
+        gone(opened)
+        press("Search")
+        tap(COORDINATOR)
+        tap(opened)
+        compose.onNodeWithContentDescription("Search").assertIsSelected()
+    }
+
+    @Test
+    fun aWorkspaceIsOnlyOpenInItsOrganization() {
+        home.workspace = { id, onBack -> Text("open $id", Modifier.fillMaxSize().clickable(onClick = onBack)) }
+        val opened = "open ios-app-coordinator"
+        val first = home.place as HomePlace.Inside
+        tap(COORDINATOR)
+        seen(opened)
+        home.place = HomePlace.Opening
+        seen(opened)
+        home.open(HomeSamples.organization("Withso"), HomeSamples.state())
+        gone(opened)
+        seen(COORDINATOR)
+        home.open(first.organization, first.state)
+        gone(opened)
+        seen(COORDINATOR)
+    }
+
+    @Test
+    fun aWorkspaceComesFromTheSideAndLeavesThere() {
+        home.workspace = { _, onBack -> Text("open", Modifier.clickable(onClick = onBack)) }
+        val open = compose.onNodeWithText("open", useUnmergedTree = true)
+        compose.mainClock.autoAdvance = false
+        compose.onNodeWithText(COORDINATOR).performClick()
+        compose.mainClock.advanceTimeBy(100)
+        assertTrue(open.fetchSemanticsNode().boundsInRoot.left > 0f)
+        compose.mainClock.advanceTimeBy(600)
+        assertEquals(0f, open.fetchSemanticsNode().boundsInRoot.left)
+        compose.onNodeWithText(COORDINATOR).assertDoesNotExist()
+
+        open.performClick()
+        compose.mainClock.advanceTimeBy(100)
+        assertTrue(
+            compose
+                .onNodeWithText(COORDINATOR)
+                .fetchSemanticsNode()
+                .boundsInRoot.left < 0f,
+        )
+        compose.mainClock.advanceTimeBy(600)
+        open.assertDoesNotExist()
+    }
+
+    /** A person taps on what they see: neither on what has just faded, nor on what a new screen covers. */
+    @Test
+    fun onlyTheCurrentScreenTakesTouches() {
+        press(ACCOUNT)
+        tap("Settings")
+        val signOut =
+            compose
+                .onNodeWithText("Sign out")
+                .fetchSemanticsNode()
+                .boundsInRoot.center
+        compose.mainClock.autoAdvance = false
+        compose.pressBack()
+        compose.mainClock.advanceTimeBy(64)
+        compose.onRoot().performTouchInput { click(signOut) }
+        compose.mainClock.advanceTimeBy(100)
+        assertEquals(emptyList<String>(), home.done)
+        // The list needn't wait until everything stands still.
+        compose.onNodeWithText(COORDINATOR).performClick()
+        compose.mainClock.advanceTimeBy(64)
+        assertEquals(listOf("open ios-app-coordinator"), home.done)
+    }
+
+    @Test
+    fun aSecondTapDoesNotReachTheListBelow() {
+        home.workspace = { _, _ -> Text("open") }
+        val row =
+            compose
+                .onNodeWithText(COORDINATOR)
+                .fetchSemanticsNode()
+                .boundsInRoot.center
+        compose.mainClock.autoAdvance = false
+        repeat(2) {
+            compose.onRoot().performTouchInput { click(row) }
+            compose.mainClock.advanceTimeBy(100)
+        }
+        assertEquals(listOf("open ios-app-coordinator"), home.done)
+    }
+
+    @Test
     fun backLeadsOneLevelUpAndLeavesHomeToTheSystem() {
         press(VIEW)
         tap("Filter")
@@ -150,7 +254,15 @@ class HomeTest {
         press("Search")
         assertNotEquals(before, side())
         compose.swipeBack(1f)
-        assertEquals(before, side())
+        // Darker than usual, since the finger still holds the other screen.
+        val ground = ZerosColors.bg1.toArgb()
+        val differences =
+            side().zip(before) { now, usual ->
+                listOf(Color::red, Color::green, Color::blue).maxOf { part ->
+                    abs(part(now) - part(ground) - .55f * (part(usual) - part(ground)))
+                }
+            }
+        assertEquals(0f, differences.max(), 2f)
         seen("Agents and workspaces…")
     }
 
@@ -449,14 +561,20 @@ class HomeTest {
         seen("Palette export")
         press("Home")
         compose.onNodeWithText(COORDINATOR).performTouchInput { swipeUp(centerY, centerY - 300.dp.toPx()) }
-        gone(COORDINATOR)
+        compose.waitForIdle()
+
+        fun place() = compose.onNodeWithText(REMOTE).getUnclippedBoundsInRoot().top
+        val place = place()
         press(VIEW)
         tap("Sort")
         screens.emulateSavedInstanceStateRestore()
         seen("Newest first")
         repeat(2) { compose.pressBack() }
-        gone(COORDINATOR)
         seen(REMOTE)
+        assertEquals(place, place())
+        compose.onNodeWithText(REMOTE).performTouchInput { swipeDown(centerY, centerY + 300.dp.toPx()) }
+        compose.waitForIdle()
+        assertNotEquals(place, place())
     }
 
     @Test

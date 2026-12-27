@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { ExecFileOptions, ExecFileSyncOptions } from "node:child_process";
+import { execFileSync, type ExecFileOptions, type ExecFileSyncOptions } from "node:child_process";
 
 const state = vi.hoisted(() => ({
   command: "",
@@ -119,7 +119,7 @@ describe(
           path.join(tmpdir(), "zeros-design-git-failure-"),
         );
         temporary.push(root);
-        mkdirSync(path.join(root, ".git"));
+        execFileSync("git", ["init", "-q"], { cwd: root });
         let cause: unknown;
         try {
           if (command === "config") {
@@ -176,7 +176,7 @@ describe(
         path.join(tmpdir(), "zeros-design-git-no-match-"),
       );
       temporary.push(root);
-      mkdirSync(path.join(root, ".git"));
+      execFileSync("git", ["init", "-q"], { cwd: root });
       const { assertDesignFilesNotIgnored } = await import("../gitignore");
       expect(() =>
         assertDesignFilesNotIgnored(root, ["Brand/meta/design.toml"]),

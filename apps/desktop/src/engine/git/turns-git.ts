@@ -139,6 +139,17 @@ export function archiveSnapshotRef(workspaceId: string): string {
   return `refs/zeros/archive/${sanitize(workspaceId)}`;
 }
 
+/** Holds the files of a workspace being forked while the new one, `workspaceId`,
+ *  is created. It lives only until they are laid out there. */
+export function forkSnapshotRef(workspaceId: string): string {
+  return `refs/zeros/fork/${sanitize(workspaceId)}`;
+}
+
+/** Drop a fork's saved files once they are laid out, or its creation was undone. Best-effort. */
+export async function deleteForkSnapshotRef(cwd: string, workspaceId: string): Promise<void> {
+  await runGit(cwd, ["update-ref", "-d", forkSnapshotRef(workspaceId)]).catch(() => {});
+}
+
 // ── Snapshot ─────────────────────────────────────────────
 
 export interface SnapshotTimings {
@@ -158,7 +169,8 @@ export interface SnapshotTimings {
  *  that an archive must preserve without pulling node_modules/all ignored
  *  content into the object store. Untracked files in the .context folder are
  *  left out unless `keepContext` is set (archives keep them). Returns the
- *  commit OID, or null on any failure / non-git folder (best-effort). */
+ *  commit OID, or null on any failure / non-git folder (best-effort);
+ *  `onError` then gets the reason. */
 export async function snapshotWorkingTree(
   cwd: string,
   ref: string,
@@ -167,6 +179,13 @@ export async function snapshotWorkingTree(
     forceAddPaths?: string[];
     excludePaths?: string[];
     keepContext?: boolean;
+    /** The exact files to add to HEAD's, instead of every file Git doesn't ignore. A caller that must leave out a Git
+     *  repository inside the folder lists them: one without a commit fails `add -A`, and Git can silently skip files
+     *  when it is told to exclude several paths. */
+    newFiles?: readonly string[];
+    /** Tracked files recorded as HEAD has them, without reading them. */
+    unchangedPaths?: readonly string[];
+    onError?: (error: unknown) => void;
     onTiming?: (timings: SnapshotTimings) => void;
     /** Hash the checkout into the engine's snapshot cache only; returns the tree. */
     warmOnly?: boolean;
@@ -182,6 +201,8 @@ export async function snapshotWorkingTree(
     reusedIndex: false,
   };
   const seedStartedAt = Date.now();
+  // Neither rule is part of the snapshot cache's key, so such a capture starts from HEAD and is never reused.
+  const cached = !opts.newFiles && !opts.unchangedPaths?.length;
   try {
     const dir = await gitDir(cwd);
     if (!dir) return null;
@@ -227,7 +248,7 @@ export async function snapshotWorkingTree(
       // Otherwise reset to HEAD, retaining only unchanged committed entries.
       // The final add always discovers and verifies current disk state.
       try {
-        await runGit(cwd, ["read-tree", "--reset", indexCache.tree ?? "HEAD"], {
+        await runGit(cwd, ["read-tree", "--reset", (cached && indexCache.tree) || "HEAD"], {
           env,
           signal: opts.signal,
         });
@@ -244,7 +265,13 @@ export async function snapshotWorkingTree(
       // index, then write it as a tree. `add -A` respects .gitignore, so
       // node_modules/dist/etc. are excluded for free.
       const stageStartedAt = Date.now();
-      await runGit(cwd, ["add", "-A"], { env, signal: opts.signal });
+      const updateIndex = async (flags: string[], paths: readonly string[] = []) => {
+        if (paths.length > 0)
+          await runGit(cwd, ["update-index", ...flags, "-z", "--stdin"], { env, signal: opts.signal, input: `${paths.join("\0")}\0` });
+      };
+      await updateIndex(["--assume-unchanged"], opts.unchangedPaths);
+      await runGit(cwd, ["add", opts.newFiles ? "-u" : "-A"], { env, signal: opts.signal });
+      await updateIndex(["--add", "--remove", "--replace"], opts.newFiles);
       timings.stageMs = Date.now() - stageStartedAt;
       const forceStartedAt = Date.now();
       const forcedPathspecs: string[] = [];
@@ -319,7 +346,7 @@ export async function snapshotWorkingTree(
       await runGit(cwd, ["update-ref", ref, commit]);
       // A failed publication never becomes the source of another snapshot.
       // Cache allocation is optional; the durable ref already owns the tree.
-      await indexCache.publish(tree).catch(() => {});
+      if (cached) await indexCache.publish(tree).catch(() => {});
       timings.writeMs = Date.now() - writeStartedAt;
       return commit;
     } finally {
@@ -327,7 +354,8 @@ export async function snapshotWorkingTree(
       // An aborted capture's Git was killed before it could drop its lock.
       await fs.rm(`${scratch}.lock`, { force: true }).catch(() => {});
     }
-  } catch {
+  } catch (error) {
+    opts.onError?.(error);
     return null;
   } finally {
     opts.onTiming?.(timings);
@@ -480,10 +508,11 @@ export async function listArchiveSnapshotWorkspaceIds(
  *  left it (modified / added / deleted / untracked). `cwd` must be the worktree
  *  top, freshly `worktree add`ed and clean. Returns true when applied; false
  *  (best-effort) leaves the worktree at its branch tip — committed work is still
- *  safe. */
+ *  safe — and `onError` gets the reason. */
 export async function restoreWorktreeFromSnapshot(
   cwd: string,
   snapshotCommit: string,
+  onError?: (error: unknown) => void,
 ): Promise<boolean> {
   try {
     assertSafeGitRef(snapshotCommit, "archive snapshot");
@@ -495,7 +524,8 @@ export async function restoreWorktreeFromSnapshot(
     // With no explicit ref, Git also resets an unborn branch to an empty index.
     await runGit(cwd, ["reset", "--mixed"]);
     return true;
-  } catch {
+  } catch (error) {
+    onError?.(error);
     return false;
   }
 }

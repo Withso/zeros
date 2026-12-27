@@ -34,7 +34,13 @@ vi.mock("../../../features/settings/cloud-repository-picker", () => ({
       id: "73", owner: "zeros-dev-tester-1", name: "zd-fixture-1", private: true,
     }], true) }, "Select assigned fixture"),
 }));
+const inspectFolder = vi.hoisted(() => vi.fn(async () => ({ isRepo: false })));
+vi.mock("../../../platform/git", async (original) => ({
+  ...(await original<typeof import("../../../platform/git")>()),
+  workspaceInspectFolder: inspectFolder,
+}));
 
+import { setSetting } from "../../../platform/settings";
 import { OpenGithubProjectDialog } from "../open-github-project";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 
@@ -50,6 +56,7 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
   document.body.replaceChildren();
+  localStorage.clear();
 });
 
 const render = (local: boolean) =>
@@ -68,6 +75,15 @@ describe("Open GitHub project from Create's This Mac side", () => {
   it("keeps the organization's cloud flow otherwise", () => {
     render(false);
     expect(document.body.textContent).toContain("Create a cloud workspace in Withso");
+  });
+
+  it("fills in the last parent folder on this Mac only", () => {
+    setSetting("project-parent-folder-v1", "/code");
+    render(false);
+    expect(document.getElementById("og-parent")).toBeNull();
+    expect(inspectFolder).not.toHaveBeenCalled();
+    render(true);
+    expect((document.getElementById("og-parent") as HTMLInputElement).value).toBe("/code");
   });
 
   it("creates a Cloud workspace from an assigned fixture without a Cloud Computer", () => {

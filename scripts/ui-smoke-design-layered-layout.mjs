@@ -111,11 +111,35 @@ export async function runDesignLayeredLayoutSmoke({ page, check }) {
     .toBe("grid");
   await composition();
 
+  // Two quick steps of history: the first one lands while the second is only
+  // painted. The panel stays usable all the while, and a click in it counts.
+  await showPropertiesTab(page);
+  const none = layout.getByRole("button", { name: "Auto layout: None", exact: true });
+  await expect(none).toBeEnabled();
+  await page.waitForTimeout(800);
+  await page.evaluate(() => {
+    window.__layoutButtonLost = 0;
+    new MutationObserver(() => {
+      const button = document.querySelector('[aria-label="Auto layout: None"]');
+      if (!button || button.disabled) window.__layoutButtonLost++;
+    }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["disabled"] });
+  });
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect
+    .poll(() => root.evaluate((element) => getComputedStyle(element).display))
+    .toBe("block");
+  await page.keyboard.press("ControlOrMeta+Shift+z");
+  await expect
+    .poll(() => root.evaluate((element) => getComputedStyle(element).display))
+    .toBe("grid");
+  await page.waitForTimeout(1_200);
+  check("the style panel stays usable between two quick steps of Undo and Redo",
+    (await page.evaluate(() => window.__layoutButtonLost)) === 0);
+
   // Undo pressed while the latest layout edit is still saving must not paint
   // a predicted inverse under that edit: the edit would record the predicted
   // pixels as its baseline and Undo would land on an older layout.
-  await showPropertiesTab(page);
-  await layout.getByRole("button", { name: "Auto layout: None", exact: true }).click();
+  await none.click();
   await expect
     .poll(() => root.evaluate((element) => getComputedStyle(element).display))
     .toBe("block");

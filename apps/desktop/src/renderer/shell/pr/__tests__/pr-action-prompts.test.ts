@@ -4,6 +4,7 @@ import {
   buildActionPrompt,
   buildFixCheckPrompt,
   buildReviewCommentContext,
+  isButtonRequest,
   promptActionBubble,
 } from "../pr-action-prompts";
 import type { PrIslandActionKind } from "../pr-status";
@@ -24,6 +25,14 @@ describe("buildActionPrompt", () => {
     expect(buildActionPrompt("update-from-base", ctx)).toBe(
       "Merge origin/main into this branch and resolve conflicts if any. Then push.",
     );
+  });
+
+  it("is told from what somebody wrote by its words alone", () => {
+    const publish = { remote: "origin", branch: "feature" }, fork = { repository: "someone/app", branch: "fix" };
+    const requests = (["resolve", "commit-and-push", "update-from-base"] as const).flatMap(kind =>
+      [ctx, { ...ctx, commitOnly: true }, { ...ctx, publish }, { ...ctx, fork }].map(context => buildActionPrompt(kind, context)!));
+    for (const request of [...requests, `${requests[0]}\n\nKeep our lockfile.`, "Open a pull request.", "Open a draft pull request."]) expect(isButtonRequest(request), request).toBe(true);
+    for (const own of ["Commit and push all changes to the docs", "Open a pull request. Name it Search", "Merge main into this branch", "Resolve the merge conflicts"]) expect(isButtonRequest(own), own).toBe(false);
   });
 
   it("direct actions and navigation have no prompt", () => {

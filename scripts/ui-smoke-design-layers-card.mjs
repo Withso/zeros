@@ -1,5 +1,7 @@
 /* global document, window */
 import { expect } from "@playwright/test";
+import { runDesignCardsAlongSmoke } from "./ui-smoke-design-cards-along.mjs";
+import { runDesignMovedCardsSmoke } from "./ui-smoke-design-moved-cards.mjs";
 
 // Layers of the new Design tab (a staff switch, off by default): a card at the
 // left side of the frame it was opened on, or the whole page at the left edge.
@@ -110,11 +112,7 @@ export async function runDesignLayersCardSmoke({ page, check }) {
   const placed = await surface(page, "read");
   await surface(page, "view", { zoom: placed.zoom, panX: placed.panX - 3000, panY: placed.panY });
   await page.waitForTimeout(400);
-  check("it leaves the view with its frame", await card.getAttribute("data-aside") === "");
-  await canvas.focus();
-  await page.keyboard.press("l");
-  await shown();
-  check("and L brings it to the edge", (await box(card)).x < 60);
+  check("it waits at the edge when its frame leaves the view", await card.isVisible() && await card.getAttribute("data-aside") === null && (await box(card)).x < 60);
   await surface(page, "view", { zoom: placed.zoom, panX: placed.panX, panY: placed.panY });
   await shown();
   await page.waitForTimeout(400);
@@ -215,4 +213,7 @@ export async function runDesignLayersCardSmoke({ page, check }) {
   await page.keyboard.press("l");
   await page.waitForTimeout(300);
   check("without the switch there is no card, and Layers is a tab of the panel", await card.count() === 0);
+
+  await runDesignMovedCardsSmoke({ page, check });
+  await runDesignCardsAlongSmoke({ page, check });
 }

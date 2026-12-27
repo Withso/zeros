@@ -55,6 +55,7 @@ import {
 
 import type { AgentControlPresenter } from "../agent-control/overlay";
 import { rendererProcessOwners } from "../renderer-process-owners";
+import { sideKey, type SideCommand } from "../side-key";
 import {
   LocalCertificateAllowance,
   NoticeThrottle,
@@ -102,6 +103,7 @@ import {
   browserActionLabel,
   browserControlBarDisposition,
   browserInputStopsAgent,
+  browserSideKeyDisposition,
   browserSurfaceIsPictureInPicture,
   browserAgentGlowPhase,
   commitBrowserTitleCandidate,
@@ -337,6 +339,8 @@ export interface ZerosBrowserServiceOptions {
     browserSessionId: string;
     conversationId: string;
   }) => void;
+  /** ⌘B, ⌥⌘B or ⌘. pressed on a page that an agent works on, whose keys are locked, and ⇧⌘F on any page. */
+  onSideKey?: (command: SideCommand) => void;
   maxSessions?: number;
   idleSessionMs?: number;
 }
@@ -2795,6 +2799,15 @@ function createLease(
     }
   };
   const guardDirectPageKeys = (event: Electron.Event, input: Electron.Input) => {
+    const side = sideKey(input);
+    const forSide = side && record.lease === lease && lease.attachedTo !== lease.parkingWindow
+      ? browserSideKeyDisposition({ actor: lease.actor, agentDispatched: lease.agentInputDepth > 0, held: side.held, inMenuBar: side.inMenuBar })
+      : "pass";
+    if (side && forSide !== "pass") {
+      event.preventDefault();
+      if (forSide === "toggle") context.options.onSideKey?.(side.command);
+      return;
+    }
     if (
       record.lease === lease &&
       lease.attachedTo !== lease.parkingWindow &&

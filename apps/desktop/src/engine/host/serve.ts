@@ -451,6 +451,7 @@ export function composeHostServices(
   const transport = sink.transport = new RemoteHostTransport({
     hostId: options.hostId, profileId: options.profileId, bootId: profile.bootId,
     runtimeDir: profile.layout.runtimeDir,
+    connectionChanged: (id, connected) => port.terminalConnection?.(id, connected),
     authority: controllerAuthority(controllers), directory: directory ?? undefined,
     adapter,
     repositoryApproved: repositoryId => port.repositoryApproved(repositoryId),

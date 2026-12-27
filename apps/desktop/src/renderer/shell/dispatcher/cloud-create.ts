@@ -157,6 +157,7 @@ export function useCloudCreate(
       if (branch) bases[repository.toLowerCase()] = branch; else delete bases[repository.toLowerCase()];
       setOtherBases({ projectId: project.id, bases });
     },
+    restoreProjectBases: setOtherBases,
     selectProject: projectSelection.select,
     rememberedProjectId: projectSelection.rememberedId,
     warmProject,
@@ -177,6 +178,8 @@ export function useCloudCreate(
     computerRepository,
     rememberedRepositoryId: selection.rememberedId,
     computerRepositories: computer.repositories ?? undefined,
+    /** The whole list was really read just now, so what isn't in it is gone. */
+    listRead: levels.fresh.connections && (levels.connections === null ? computer.fresh : levels.fresh.projects && levels.projects !== null),
     selectComputerRepository: selection.select,
     sourceOwner,
     computerBase,

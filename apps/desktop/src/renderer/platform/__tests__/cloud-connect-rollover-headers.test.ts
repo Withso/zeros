@@ -61,6 +61,36 @@ describe("§14.7: POST connect for a rolling-over peer", () => {
     expect(fetch.mock.calls.slice(4).map(([, init]) => rolloverHeaders(init))).toEqual([instance, null]);
   });
 
+  it("one lost request to a control plane that took the headers is sent again with them, and nothing is remembered", async () => {
+    auth.getSession.mockResolvedValue({ access_token: "opaque", user: { sub: "u" } });
+    const fetch = vi.fn(async (_url: string, _init: RequestInit) => Response.json(reply)); vi.stubGlobal("fetch", fetch);
+    const connect = () => connectCloudV2Workspace(target, { wake: false, clientInstance: instance });
+    await connect();
+    fetch.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    await connect();
+    expect(fetch.mock.calls.map(([, init]) => rolloverHeaders(init))).toEqual([instance, instance, instance]);
+    // Rolled back to a version that refuses them: each request still gets through, and the next one offers them again.
+    fetch.mockRejectedValueOnce(new TypeError("Failed to fetch")).mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    await connect();
+    await connect();
+    expect(fetch.mock.calls.slice(3).map(([, init]) => rolloverHeaders(init))).toEqual([instance, instance, null, instance]);
+  });
+
+  it("forgets a refusal once a request sent beside it is answered with the headers", async () => {
+    auth.getSession.mockResolvedValue({ access_token: "opaque", user: { sub: "u" } });
+    let answer!: (response: Response) => void;
+    const fetch = vi.fn(async (_url: string, _init: RequestInit) => Response.json(reply)); vi.stubGlobal("fetch", fetch);
+    fetch.mockReturnValueOnce(new Promise(resolve => { answer = resolve; })).mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    const connect = () => connectCloudV2Workspace(target, { wake: false, clientInstance: instance });
+    const first = connect();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+    await connect();
+    answer(Response.json(reply));
+    await first;
+    await connect();
+    expect(fetch.mock.calls.map(([, init]) => rolloverHeaders(init))).toEqual([instance, instance, null, instance]);
+  });
+
   it("never loops: offline fails after one header-less retry and is not remembered; an HTTP refusal is not retried", async () => {
     auth.getSession.mockResolvedValue({ access_token: "opaque", user: { sub: "u" } });
     const offline = vi.fn(async (_url: string, _init: RequestInit) => { throw new TypeError("Failed to fetch"); });

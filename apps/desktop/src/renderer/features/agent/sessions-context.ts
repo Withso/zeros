@@ -90,6 +90,10 @@ export type CloudQueuedDraft = import("./composer-editor").ComposerInitialConten
   prepareAdditional?: () => Promise<import("./composer-attachments").ComposerAttachment[]>;
 };
 
+/** "failed" already shows in the chat. "cancelled": the chat was closed or
+ * stopped meanwhile, or its agent isn't Zeros' to restart. */
+export type AgentRestartResult = "restarted" | "busy" | "failed" | "cancelled";
+
 /** Bridge-connected actions. The context value contains ONLY these —
  *  no session data — so the value is stable and downstream consumers
  *  using `useContext(ActionsCtx)` don't re-render on every token. */
@@ -261,6 +265,10 @@ export interface SessionsActions {
    * active so the caller can retry after the slot settles. */
   /** Null when there is no bridge to refresh through. */
   refreshProviderCapabilities(chatId: string): Promise<boolean | null>;
+  /** End this chat's Local agent process and resume the same conversation in a
+   * new one. Messages queued before or sent meanwhile go out afterwards. Work
+   * that is running makes it "busy" and ends nothing, unless `stop` is set. */
+  restartAgent(chatId: string, options?: { stop?: boolean }): Promise<AgentRestartResult>;
   /** Load an explicitly cold transcript from disk. Idempotent and shared per
    *  exact chat; resident slots only receive a background reconcile, while a
    *  retained cold slot publishes `loading` until its authoritative window is

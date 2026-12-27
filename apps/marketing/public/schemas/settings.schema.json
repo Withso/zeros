@@ -290,6 +290,13 @@
             "steer"
           ]
         },
+        "send_key": {
+          "type": "string",
+          "enum": [
+            "enter",
+            "mod-enter"
+          ]
+        },
         "restart_automatically_on_update": {
           "type": "boolean"
         },
@@ -1369,6 +1376,18 @@
             "minLength": 1,
             "maxLength": 128,
             "pattern": "^[\\w+=,.@ -]+$"
+          },
+          "vertex": {
+            "type": "boolean",
+            "description": "Use Google Cloud Vertex AI for Local Claude chats."
+          },
+          "vertex_project": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{4,28}[a-z0-9]$"
+          },
+          "vertex_region": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{1,62}$"
           }
         }
       }

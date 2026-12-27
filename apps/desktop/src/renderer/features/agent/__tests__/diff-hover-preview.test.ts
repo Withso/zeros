@@ -57,4 +57,14 @@ describe("DiffHoverPreview layout contract", () => {
     expect(html).toContain("overflow-x-hidden");
     expect(html).toContain("overflow-y-auto");
   });
+
+  it("wraps a long path in its header, so the file name is never cut off", () => {
+    const path = "apps/storefront/src/features/checkout/components/payment/CardNumberField.tsx";
+    const html = renderToStaticMarkup(createElement(DiffHoverPreview, { path, patch: "", showPath: true, compact: true }));
+    const [, names, shown] = html.match(/<div class="([^"]*)">(.*?)<\/div>/)!;
+    expect(shown).toBe(path.replaceAll("/", "/<wbr/>"));
+    const classes = names!.split(" ");
+    expect(classes).toContain("wrap-anywhere");
+    expect(classes).not.toContain("truncate");
+  });
 });

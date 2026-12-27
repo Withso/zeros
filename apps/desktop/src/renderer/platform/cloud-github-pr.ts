@@ -5,6 +5,7 @@ import {
   CLOUD_GITHUB_PR_WRITES,
   CloudGithubPrRequestSchema,
   CloudGithubPrResponseSchema,
+  PARTIAL_CHECKS_FEATURE,
   type CloudGithubPrAuthority,
 } from "@zeros/protocol/cloud-github-pr";
 import { sharingFor } from "./team-sharing-registry";
@@ -380,6 +381,7 @@ export function requestCloudGithubPr(
         {
           ...sharingFor(target.workspaceId),
           githubPullRequest: true,
+          ...(op === "gh.prChecks" ? { clientFeatures: [PARTIAL_CHECKS_FEATURE] } : {}),
           ...(write ? { mutationReceipt: true } : {}),
         },
       );
@@ -458,7 +460,9 @@ export function requestCloudGithubPr(
           "github_repository_unavailable",
           "github_cloud_access_denied",
           "not_found",
-        ].includes(String(error.code))
+        ].includes(String(error.code)) &&
+        // A token GitHub refuses the check list to still reads the pull request.
+        !(op === "gh.prChecks" && error.code === "github_cloud_access_denied")
       ) {
         snapshots.delete(key);
         forgetPresentation(key);

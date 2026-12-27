@@ -1,5 +1,7 @@
 import type { ChangesHistory } from "@zeros/protocol/changes-history";
 import type { GitBlameResult } from "@zeros/protocol/git-review-actions";
+import type { FileSearchPage, FileSearchParams } from "@zeros/protocol/file-search";
+import type { GithubIssue, GithubIssueList } from "@zeros/protocol/github-issues";
 import type { RemotePullRequestAction } from "@zeros/protocol/remote-github";
 import { parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
 
@@ -24,6 +26,7 @@ import type {
   WorkspaceFileListing,
 } from "./bridge/workspace-bridge";
 import {
+  bridgeFileSearch,
   bridgeFileTree,
   bridgeWorkspaceFileListing,
   bridgeIgnoredEntries,
@@ -78,10 +81,14 @@ import {
   bridgeGhPrMerge,
   bridgeGhPrAutoMerge,
   bridgeGhPrComment,
+  bridgeGhIssueGet,
+  bridgeGhIssueList,
   bridgeGhPrList,
   bridgeGhBranchList,
   bridgeGhRepoList,
   bridgeWorkspaceCreate,
+  bridgeWorkspaceForkCheck,
+  type WorkspaceForkCheckWire,
   bridgeWorkspaceGet,
   bridgeWorkspaceRename,
   bridgeWorkspaceLifecycleStatus,
@@ -496,6 +503,9 @@ export type CreateWorkspaceArgs = {
   preparedBranch?: string;
   /** Local rollback removes only this optimistic chat if creation never publishes. */
   optimisticChatId?: string;
+  /** Copy this Local workspace: its commit, base branch and uncommitted files.
+   *  `leaveBehind` names the repositories inside it the person agreed to do without. */
+  fork?: { workspaceId: string; leaveBehind: string[] };
 };
 
 export interface AuthStatusResult {
@@ -548,6 +558,14 @@ export async function workspaceCreate(
   // Refresh detected apps after creation without delaying navigation.
   void refreshDetectedOpenApps();
   return created;
+}
+
+/** What a fork of this workspace leaves behind; rejects when it can't be forked now. */
+export async function workspaceForkCheck(
+  workspaceId: string,
+  options: { agentsOnly?: true } = {},
+): Promise<WorkspaceForkCheckWire> {
+  return bridgeWorkspaceForkCheck(requireBridge("fork the workspace"), { workspaceId, ...options });
 }
 
 export async function workspaceReassignLocalOrganization(args: {
@@ -1583,6 +1601,15 @@ export async function listWorkspaceFileListing(
   return readWorkspaceFileListing(cwd, limit, true);
 }
 
+/** The next page of a search in the text of a workspace's files, or its first without a cursor. */
+export async function searchWorkspaceText(
+  cwd: string,
+  search: Omit<FileSearchParams, "workspaceId">,
+): Promise<FileSearchPage> {
+  const bridge = requireBridge("search the files");
+  return bridgeFileSearch(bridge, { ...search, workspaceId: await bridgeWorkspaceIdFor(bridge, cwd) });
+}
+
 async function readWorkspaceFileListing(
   cwd: string,
   limit: number | undefined,
@@ -2231,6 +2258,13 @@ export async function ghBranchList(args: { owner: string; repo: string }): Promi
   return bridgeGhBranchList(requireBridge("list GitHub branches"), args);
 }
 
+export async function ghIssueList(args: { originUrl: string; search?: string }): Promise<GithubIssueList> {
+  return bridgeGhIssueList(requireBridge("list GitHub issues"), args);
+}
+export async function ghIssueGet(args: { originUrl: string; number: number }): Promise<GithubIssue> {
+  return bridgeGhIssueGet(requireBridge("read a GitHub issue"), args);
+}
+
 export async function ghPrList(args: {
   workspaceId?: string;
   owner?: string;
@@ -2342,6 +2376,14 @@ export interface PrDeployment {
   url: string | null;
 }
 
+/** A check list read without GitHub's Checks API: GitHub Actions jobs and commit statuses only. */
+export interface PrChecksPartial {
+  /** Permissions the token is missing; each would add checks to the list. */
+  refused: Array<"actions" | "statuses">;
+  /** Required checks missing from the list: not reported yet, or not readable with this token. */
+  unseen: string[];
+}
+
 export interface PrChecksResult {
   checks: PrCheck[];
   deployments: PrDeployment[];
@@ -2349,8 +2391,10 @@ export interface PrChecksResult {
   passed: number;
   failed: number;
   pending: number;
-  /** Required checks that have not reported for the head commit yet. */
+  /** Required checks that have not reported for the head commit yet. Absent from a partial list, which cannot tell. */
   expected?: Array<{ name: string }>;
+  /** Present when the token cannot read every check. */
+  partial?: PrChecksPartial;
 }
 
 export interface PrCommitAuthor {

@@ -28,6 +28,24 @@ describe("remote Create drafts", () => {
     expect(drafts.size()).toBe(1);
   });
 
+  it("reads what an older version wrote, and writes what an older version reads", () => {
+    const disk = new Map<string, string>(), storage = { getItem: (key: string) => disk.get(key) ?? null, setItem: (key: string, value: string) => { disk.set(key, value); } };
+    const web = scope("a", "mac1", "web"), key = JSON.stringify(["a", "mac1", "web"]);
+    disk.set(REMOTE_CREATE_DRAFTS_KEY, JSON.stringify([[key, "Fix it"]]));
+    const drafts = new RemoteCreateDrafts(storage), choice = { agent: "codex", modelId: "deep", effort: "high" };
+    expect(drafts.get(web)).toEqual({ text: "Fix it" });
+    expect(drafts.hasDraft("a", id => id === "mac1")).toBe(true);
+    expect(drafts.hasDraft("a", id => id === "mac2")).toBe(false);
+    expect(drafts.hasDraft("b", id => id === "mac1")).toBe(false);
+    drafts.set(web, { text: "Fix it", choice });
+    drafts.flush();
+    // It takes the first four of a row: name, text, files, and since when they wait. The last one only as a number.
+    expect(JSON.parse(disk.get(REMOTE_CREATE_DRAFTS_KEY)!)).toEqual([[key, "Fix it", [], null, choice]]);
+    expect(new RemoteCreateDrafts(storage).get(web)).toEqual({ text: "Fix it", choice });
+    disk.set(REMOTE_CREATE_DRAFTS_KEY, JSON.stringify([[key, "Fix it", [], null, { agent: 3 }]]));
+    expect(new RemoteCreateDrafts(storage).get(web)).toEqual({ text: "Fix it" });
+  });
+
   it("has the text again after a restart, until its Mac is forgotten", () => {
     vi.useFakeTimers();
     const disk = new Map<string, string>(), storage = { getItem: (key: string) => disk.get(key) ?? null, setItem: vi.fn((key: string, value: string) => { disk.set(key, value); }) };
@@ -93,4 +111,23 @@ describe("remote Create drafts", () => {
     expect(set).not.toHaveBeenCalled();
     expect(carry).not.toHaveBeenCalled();
   });
+});
+
+it("moves words with their files and model after a text that waits there, never to another account or computer", () => {
+  const drafts = new RemoteCreateDrafts(), file = (attachmentId: string) => ({ attachmentId, sourceRecoveryId: attachmentId }) as never;
+  const from = { account: "me", hostId: "mac", repositoryId: "tools" }, to = { ...from, repositoryId: "web" }, choice = { agent: "codex", modelId: "deep" };
+  drafts.set(from, { text: "Plan it", files: [file("plan")], choice });
+  for (const elsewhere of [{ ...to, hostId: "studio" }, { ...to, account: "you" }, from]) expect(drafts.moveInto(from, elsewhere)).toBe(false);
+  expect([drafts.size(), drafts.get(from)?.text]).toEqual([1, "Plan it"]);
+  drafts.set(to, { text: "Fix the menu", files: [file("menu")] });
+  expect(drafts.moveInto(from, to)).toBe(true);
+  expect(drafts.all()).toEqual([{ text: "Fix the menu\n\nPlan it", files: [file("menu"), file("plan")], choice }]);
+  expect(drafts.moveInto(from, to)).toBe(false);
+});
+
+it("pushes out nobody's text while it moves one", () => {
+  const drafts = new RemoteCreateDrafts();
+  for (let n = 0; n < 64; n++) drafts.set({ account: "me", hostId: "mac", repositoryId: `r${n}` }, { text: `Text ${n}` });
+  expect(drafts.moveInto({ account: "me", hostId: "mac", repositoryId: "r9" }, { account: "me", hostId: "mac", repositoryId: "new" })).toBe(true);
+  expect([drafts.size(), drafts.get({ account: "me", hostId: "mac", repositoryId: "r0" })?.text]).toEqual([64, "Text 0"]);
 });

@@ -3,7 +3,7 @@
 import { createCloudAgentHandoverRoutes, type CloudAgentHandovers } from "./agent-handovers.js";
 import { createCloudAgentHandoverReadRoutes, type CloudAgentHandoverReads } from "./agent-handover-reads.js";
 import { CLOUD_V2_AGENTS } from "./agent-providers.js";
-import { CLOUD_GITHUB_PR_OPERATIONS } from "./github-pr-contract.js";
+import { CLOUD_GITHUB_PR_OPERATIONS, PARTIAL_CHECKS_FEATURE } from "./github-pr-contract.js";
 import { labelRequestOperation } from "../request-timing.js";
 import type { CloudV2SetupStatus } from "./setup-status-contract.js";
 import type { WorkspaceSubmoduleRepositoryInput, WorkspaceSubmoduleRow } from "./workspace-submodules.js";
@@ -80,6 +80,8 @@ export type CloudGithubWorkspaceDocument = CloudV2Workspace & {
     environment?: { state: "ready" | "failed" | "unavailable"; errorCode?: string } }[];
   /** The project the workspace was created from, by its current name. */
   project?: { id: string; name: string };
+  /** The caller's own pin. An app offers Pin only where a document says this, so an older server offers none. */
+  pinned?: boolean;
 };
 export type CloudGithubRepositoryState = { repositoryId: string; branch: string | null; baseBranch: string; headSha: string | null;
   prNumber: number | null; prState: "draft" | "ready" | "merged" | "closed" | null; prUrl: string | null;
@@ -130,7 +132,7 @@ export type CloudV2RouteDeps = {
   deviceApprovals?: { requests: CloudLocalCommands; machines: CloudDeviceMachines; workspaces?: CloudWorkspaceCommands };
   /** CLOUD_V2_FILE_LINKS: server-side file links (file-links/store.ts). */
   fileLinks?: CloudFileLinks;
-  store: Pick<CloudV2Store, "activeComputer" | "legacyComputer" | "createWorkspace" | "createWorkspaceOnce" | "readCreateReceipt" | "get" | "assertHistoryAccess" | "promptContext" | "list" | "requestLifecycle" | "transition" | "issueToken" | "listChats" | "messageWindow" | "searchMessages" | "messageRange" | "messageSince" | "markMachinePersonActivity" | "rename"> & Partial<Pick<CloudV2Store, "messageTail" | "promptIndex" | "promptGate" | "prompts" | "getByNumber" | "chatEdits" | "requestExecutionLifecycle" | "dismissLostWork" | "personActivity" | "setKeep" | "recoverFailedWorkspace">>;
+  store: Pick<CloudV2Store, "activeComputer" | "legacyComputer" | "createWorkspace" | "createWorkspaceOnce" | "readCreateReceipt" | "get" | "assertHistoryAccess" | "promptContext" | "list" | "requestLifecycle" | "transition" | "issueToken" | "listChats" | "messageWindow" | "searchMessages" | "messageRange" | "messageSince" | "markMachinePersonActivity" | "rename"> & Partial<Pick<CloudV2Store, "messageTail" | "promptIndex" | "promptGate" | "prompts" | "getByNumber" | "chatEdits" | "requestExecutionLifecycle" | "dismissLostWork" | "personActivity" | "setKeep" | "setPinned" | "recoverFailedWorkspace">>;
   /** Roll out only with a runtime that advertises durable prompt delivery. */
   promptOutbox?: boolean;
   /** CLOUD_V2_AGENT_HANDOVERS: work from an agent on one of the person's computers (agent-handovers.ts). */
@@ -189,7 +191,7 @@ export type CloudV2RouteDeps = {
   bridgeBaseUrl: string;
   /** Default branch names start with this, e.g. "zeros/". */
   branchPrefix?: string;
-  github?: { service: Pick<CloudGithubPrService, "execute">; documents(workspaces: readonly CloudV2Workspace[]): Promise<CloudGithubWorkspaceDocument[]> };
+  github?: { service: Pick<CloudGithubPrService, "execute">; documents(workspaces: readonly CloudV2Workspace[], viewerUserId: string): Promise<CloudGithubWorkspaceDocument[]> };
   githubConnections?: CloudGithubConnections;
   environments?: CloudEnvironments;
   repositoryBehavior?: Hono;
@@ -298,7 +300,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
   if (deps.bots) app.route("/", createBotRoutes(deps.bots));
   if (deps.botEvents && deps.bots?.conversations) app.route("/", createBotEventRoutes(deps.botEvents, deps.bots.conversations));
   const documents = async (c: Context, workspaces: readonly CloudV2Workspace[]) =>
-    (deps.github ? await deps.github.documents(workspaces) : workspaces).map(workspace => toWorkspaceDocument(c, workspace));
+    (deps.github ? await deps.github.documents(workspaces, c.get("user").id) : workspaces).map(workspace => toWorkspaceDocument(c, workspace));
   const document = async (c: Context, workspace: CloudV2Workspace) => {
     const value = (await documents(c, [workspace]))[0];
     if (!value) throw new HttpError(404, "not_found", "Cloud workspace not found");
@@ -351,7 +353,8 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     // Attribute this request's database cost to its fixed operation (`gh.prSync`, `gh.prChecks`, …).
     labelRequestOperation(body?.op, CLOUD_GITHUB_PR_OPERATIONS);
     const userId = c.get("user").id;
-    const result = await deps.devFixturePr?.(id.data, userId, body) ?? await deps.github.service.execute(id.data, userId, body);
+    const partialChecks = c.req.header("X-Zeros-Client-Features")?.split(",").some(value => value.trim() === PARTIAL_CHECKS_FEATURE) === true;
+    const result = await deps.devFixturePr?.(id.data, userId, body) ?? await deps.github.service.execute(id.data, userId, body, { partialChecks });
     // A person's pull request write is activity, and may happen while the workspace sleeps; reads and syncs are not.
     if (GITHUB_WRITES.has((body as { op?: unknown } | null)?.op as string)) await personActivity(id.data);
     return c.json(result);
@@ -371,7 +374,8 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     if (!parsed.success) throw new HttpError(400, "invalid_request", "Invalid cloud workspace request");
     const result = await createWorkspace(c.get("user").id, parsed.data, {
       key: c.req.header("Idempotency-Key"), canary: c.req.header(RUNTIME_CANARY_HEADER), authorization: c.req.header("Authorization"),
-      receiptDocument: workspace => ({ workspace: toWorkspaceDocument(c, workspace) }),
+      // Nobody can have pinned it yet, and an app reads no `pinned` as a server without pins.
+      receiptDocument: workspace => ({ workspace: toWorkspaceDocument(c, { ...workspace, pinned: false }) }),
       document: async workspace => ({ workspace: await document(c, workspace) }),
     });
     return c.json(result.response, result.status);
@@ -507,6 +511,16 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
       const id = uuid.safeParse(c.req.param("id"));
       if (!id.success) throw new HttpError(404, "not_found", "Cloud workspace not found");
       return c.json({ workspace: await document(c, await deps.store.setKeep!(id.data, c.get("user").id, keep)) });
+    });
+
+  /** The creator's own pin, where the team routes answered nothing (team-sharing/routes.ts): a Personal organization,
+   * or a server without team sharing. */
+  if (deps.store.setPinned) for (const [verb, pinned] of [["pin", true], ["unpin", false]] as const)
+    app.post(`/v1/cloud-v2/workspaces/:id/${verb}`, json, rateLimit("cloud-workspace-pin", 60, 60_000), async c => {
+      const id = uuid.safeParse(c.req.param("id"));
+      if (!id.success) throw new HttpError(404, "not_found", "Cloud workspace not found");
+      await deps.store.setPinned!(id.data, c.get("user").id, pinned);
+      return c.json({ pinned });
     });
 
   /** History reads from the control plane's mirror; never wakes the VM. */

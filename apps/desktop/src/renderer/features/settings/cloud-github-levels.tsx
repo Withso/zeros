@@ -7,7 +7,7 @@ import { Switch } from "../../shared/ui/primitives/switch";
 import { MessageRow } from "../../shared/ui/primitives/message-row";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "../../shared/ui/primitives/sheet";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
-import { useRecoveringRead } from "../../state/use-recovering-read";
+import { isFreshRead, useRecoveringRead } from "../../state/use-recovering-read";
 import { changeCloudGithubConnection } from "../../platform/cloud-github-connection";
 import { shellOpenUrl } from "../../platform/app";
 import { ControlPlaneError } from "../team/control-plane";
@@ -17,6 +17,7 @@ import {
   type CloudGithubLevelConnection, type CloudGithubLevelConnections, type CloudGithubVisibleInstallation, type CloudProject, type CloudProjects,
 } from "../../platform/cloud-github-levels";
 import { message } from "./cloud-computer-store";
+import { projectListRead } from "./saved-project";
 import { SettingsAddRow, SettingsGroup, SettingsLinkRow, SettingsRow } from "./settings-ui";
 
 /** Null: this control plane has no GitHub levels (ready copies off or older). */
@@ -26,13 +27,17 @@ const installations = new KeyedAsyncCache<CloudGithubVisibleInstallation[]>({ ma
 const absent = (error: unknown) => { if (error instanceof ControlPlaneError && error.status === 404) return null; throw error; };
 export const githubLevelsKey = (userId: string, organizationId: string) => JSON.stringify([userId, organizationId]);
 
+const LEVELS_MAX_AGE_MS = 30_000;
 export function useGithubLevels(userId: string, organizationId: string, active: boolean) {
   const key = githubLevelsKey(userId, organizationId);
   const connections = useRecoveringRead(githubLevelConnections, key, () => getCloudGithubLevelConnections(organizationId).catch(absent),
-    { enabled: active, maxAgeMs: 30_000 });
+    { enabled: active, maxAgeMs: LEVELS_MAX_AGE_MS });
   const projects = useRecoveringRead(cloudProjects, key, () => getCloudProjects(organizationId).catch(absent),
-    { enabled: active && connections.data !== null, maxAgeMs: 30_000 });
+    { enabled: active && connections.data !== null, maxAgeMs: LEVELS_MAX_AGE_MS });
   return { key, connections: connections.data, projects: projects.data,
+    projectList: projectListRead(projects, LEVELS_MAX_AGE_MS),
+    /** Which of them were really read just now. */
+    fresh: { connections: isFreshRead(connections, LEVELS_MAX_AGE_MS), projects: isFreshRead(projects, LEVELS_MAX_AGE_MS) },
     refresh: () => { connections.refresh(); projects.refresh(); } };
 }
 

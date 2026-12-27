@@ -48,3 +48,25 @@ for (const fixture of streams) it(`native SDK → driver → persisted rows: ${f
     expect(reopened.window("chat").messages).toEqual(folded.map(message => ({ msgId: message.id, kind: message.kind, payload: JSON.stringify(message), createdAt: message.createdAt })));
   } finally { await driver.dispose(); await rm(directory, { recursive: true, force: true }); }
 });
+
+it("places Claude's compaction summary like Local: held, on a settled row, dropped with a failure", () => {
+  vi.spyOn(Date, "now").mockReturnValue(1000);
+  const status = (fields: object) => ({ type: "system", subtype: "status", ...fields });
+  const compacting = status({ status: "compacting" }), succeeded = status({ status: null, compact_result: "success" });
+  const failed = status({ status: null, compact_result: "failed" });
+  const boundary = { type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "auto", pre_tokens: 168_000 } };
+  const steps = [compacting, "held", succeeded, boundary, compacting, succeeded, "early", boundary, compacting, boundary, "late",
+    boundary, "alone", "next", boundary, compacting, "dropped", failed, compacting, boundary, "last"];
+  const run = (Translator: typeof ClaudeStreamTranslator) => {
+    const events: SessionNotification[] = []; ids.next = 0;
+    const translator = new Translator({ sessionId: input.sessionId, emit: event => events.push(event) });
+    translator.beginTurn();
+    for (const step of steps) if (typeof step === "string") translator.noteCompactionSummary(`<summary>${step}</summary>`); else translator.feed(step);
+    return events;
+  };
+  const actual = run(ClaudeStreamTranslator);
+  expect(actual).toEqual(run(LocalTranslator));
+  const rows = actual.reduce<AgentMessage[]>((messages, event) => applyUpdate(messages, event), []);
+  expect(rows.map(row => row.kind === "tool" && row.content?.map(item => item.type === "content" && item.content.type === "text" && item.content.text)))
+    .toEqual([["held"], ["early"], ["late"], ["alone"], ["next"], undefined, ["last"]]);
+});

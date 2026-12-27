@@ -145,6 +145,31 @@ describe("the desktop Design engine on a VM checkout", () => {
     }
   });
 
+  it("takes back and brings back one change in each of more frames than it holds open", async () => {
+    type Reply = { snapshot: { directory: string }; frame: { file: string }; summary: { documentId: string; revision: string } };
+    const call = (op: string, params: Record<string, unknown> = {}) =>
+      engine.handle(op, { workspaceId: KEY, snapshotMode: "scoped", ...params }, admission) as Promise<Reply>;
+    const { directory } = (await call("design.initialize")).snapshot;
+    const files: string[] = [];
+    for (let index = 0; index < 20; index += 1) {
+      const { file } = (await call("design.frame.create", { title: `Screen ${index}` })).frame;
+      files.push(file);
+      await writeFile(join(root, directory, file), '<!doctype html>\n<html><head></head><body><h1 data-oid="title">Hello</h1></body></html>\n');
+    }
+    for (const [index, frame] of files.entries()) {
+      const { summary } = await call("design.foundation.open", { frame });
+      await call("design.transaction.apply", { frame, transaction: { schemaVersion: 1, transactionId: `change-${index}`,
+        documentId: summary.documentId, baseRevision: summary.revision, actor: { kind: "human", id: "person" }, intent: "Color", createdAt: 1,
+        operations: [{ operationId: `color-${index}`, type: "node.set-styles", nodeId: "title", styles: { color: "red" } }] } });
+    }
+    const changed = async () => (await Promise.all(files.map(file => readFile(join(root, directory, file), "utf8")))).filter(source => source.includes("red")).length;
+    expect(await changed()).toBe(20);
+    for (let index = 0; index < 20; index += 1) await call("design.history.undo");
+    expect(await changed()).toBe(0);
+    for (let index = 0; index < 20; index += 1) await call("design.history.redo");
+    expect(await changed()).toBe(20);
+  });
+
   it("switches the active Design directory from the directory menu, keeping the pointer out of the checkout", async () => {
     const git = (...args: string[]) => execFileSync("git", args, { cwd: root, stdio: "pipe" }).toString();
     const first = (await engine.handle("design.initialize", { workspaceId: KEY }, admission) as { snapshot: { directory: string } }).snapshot.directory;

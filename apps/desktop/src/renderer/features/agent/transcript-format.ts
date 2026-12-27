@@ -14,6 +14,7 @@ import {
   type AgentMessage,
   type AgentTextMessage,
   type AgentToolMessage,
+  type QuestionRecordStamp,
 } from "@zeros/protocol/agent-messages";
 import type { ContentBlock, ToolCallContent } from "@zeros/protocol/agent-events";
 import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
@@ -148,6 +149,10 @@ function clipField(s: string): string {
   if (s.length <= TRANSCRIPT_TEXT_MAX) return s;
   const head = sliceSafe(s, TRANSCRIPT_TEXT_MAX);
   return `${head}\n… (${s.length - head.length} more characters)`;
+}
+
+function questionOutcome(stamp: QuestionRecordStamp): string {
+  return stamp.stopped ? "Question not answered: the agent was stopped." : `Question ${stamp.outcome}.`;
 }
 
 /** Cap one TOOL PAYLOAD: first N lines or M chars, whichever trips first,
@@ -308,6 +313,8 @@ function stripInternalNoise(s: string): string {
  *  blocks first, then rawOutput. Terminal blocks carry no inline text, so
  *  they fall through to rawOutput exactly as the card does. */
 function toolOutputText(tool: AgentToolMessage): string {
+  // The summary an agent wrote while compacting repeats the chat above it.
+  if (tool.toolKind === "compaction" && tool.status === "completed" && !tool.rawOutput) return "";
   const parts: string[] = [];
   for (const c of (tool.content ?? []) as ToolCallContent[]) {
     if (c.type === "content") {
@@ -439,7 +446,7 @@ function renderTool(tool: AgentToolMessage, ctx: Ctx, depth: Depth): string {
   // Q&A entirely.
   const stamp = readQuestionStamp(tool.rawOutput);
   if (stamp) {
-    out.push("", `Question ${stamp.outcome}.`);
+    out.push("", questionOutcome(stamp));
     for (const a of stamp.answers ?? []) {
       out.push(`- ${clipField(a.prompt)} → ${clipField(a.value)}`);
     }
@@ -621,7 +628,7 @@ function handoffTurn(
       // A native ask-tool's answers exist only on its stamp.
       const stamp = readQuestionStamp(m.rawOutput);
       if (stamp) {
-        parts.push(["### Question", "", `Question ${stamp.outcome}.`,
+        parts.push(["### Question", "", questionOutcome(stamp),
           ...(stamp.answers ?? []).map((a) => `- ${clipField(a.prompt)} → ${clipField(a.value)}`)].join("\n"));
       }
     } else if (m.kind === "question" || handoffProse(m)) {

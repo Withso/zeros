@@ -34,6 +34,7 @@ import {
 } from "../platform/git";
 import { clearChangesFilters } from "../shell/workbench/tabs/changes-filter-store";
 import { forgetChangesSnapshots } from "../shell/workbench/tabs/changes-snapshot-cache";
+import { forgetFileSearches } from "../shell/file-search/file-search-memory";
 import { forgetPrCachesForWorkspace } from "../shell/pr/pr-cache-forget";
 import { forgetReviewCachesForFolders } from "../features/code-review/review-cache-forget";
 import { clearTerminalFolders } from "../shell/terminal/terminal-store";
@@ -45,6 +46,7 @@ import { plainGitFailure } from "../platform/plain-git-failure";
 import { copyToClipboard } from "../shared/lib/clipboard";
 import { getInAppInteractionVersion } from "../shared/ui/focus-navigation";
 import { toast } from "../shared/ui/primitives/elements";
+import { openCreateSection } from "../shell/dispatcher/create-section";
 import { closeShellTabsForWorkspace, openShellWorkspace, type ReopenTabs } from "../shell/shell-tabs-actions";
 import { clearChatPaneFolders, moveChatPaneFolder } from "./chat-panes-store";
 import { forgetDesignWorkspaceView } from "../features/design-workspace/state/design-workspace-ui";
@@ -73,6 +75,7 @@ import { isRemoteDestinationValue } from "./remote-destination";
 import { openRemoteWorkspaceKeys } from "./remote-workspace-catalog";
 import {
   cloudWorkspaceLifecycleTask,
+  getCloudWorkspaceDocuments,
   isCloudWorkspaceArchiveUndone,
   manageCloudWorkspace,
 } from "./cloud-workspace-catalog";
@@ -98,7 +101,7 @@ import {
 } from "./workspace-resolution";
 import { getActiveOrganizationSnapshot, getActiveOrganizationIdSnapshot, getTeamStoreState } from "../features/team/team-store";
 import { filterRowsForOrganization, filterProjectsForOrganization, localWorkShowsEverywhere } from "../features/team/organization-capabilities";
-import { buildSidebarWorkspaceEntries, rowsShownForPlacements, sidebarNeighborAfterRemoval, sidebarWorkspaceListFilter } from "../shell/sidebar-workspace-model";
+import { buildSidebarSections, rowsShownForPlacements, sidebarNeighborAfterRemoval, sidebarWorkspaceListFilter, withoutHiddenSections } from "../shell/sidebar-workspace-model";
 import { sidebarGroupingId, sidebarProjectionArgs } from "../shell/sidebar-projection";
 import { filterSidebarWorkspaces, type SidebarWorkspaceSignal } from "../shell/sidebar-view-model";
 import { agentSignalOfChats, readSidebarWorkspaceSignals, sidebarChatIdsByWorkspace } from "../shell/use-sidebar-workspace-signals";
@@ -109,6 +112,12 @@ import { pullRequestTarget } from "./workspace-repositories";
 import { draftChatIdsByWorkspace } from "./composer-draft-presence";
 import { setupFailureAcknowledged, setupFailureShown } from "./setup-failure-acknowledgements";
 import { sidebarWorkspaceActivity } from "../shell/sidebar-workspace-activity";
+import { myUserId, sharingOrganization } from "../platform/team-sharing-state";
+import { sidebarSectionLookup } from "./cloud-workspace-creators";
+import { pinnedWorkspaceIds } from "./pinned-workspaces";
+import { shownSections } from "./sidebar-section-actions";
+import { sectionLayout } from "./sidebar-section-layout";
+import { ownSections } from "./sidebar-sections";
 import { getSidebarListPreferences, sidebarHiddenPlacements, sidebarRepositoryFilterOwner, sidebarRepositoryIds } from "./sidebar-list-preferences";
 import {
   dedupePendingCreates,
@@ -190,8 +199,9 @@ function pickRepointTarget(leaving: Workspace): {
   const filter = sidebarWorkspaceListFilter(state.workspaceListFilter);
   const preferences = getSidebarListPreferences();
   const view = preferences.view;
-  // Removal lands only where the sidebar lists rows: its View filters and its
-  // grouping's order and hidden groups, from the same projection it renders.
+  // Removal lands only where the sidebar lists rows: its View filters, its
+  // sections and its grouping's order and hidden groups, from the same
+  // projection it renders.
   // The departing row stays as the anchor even when the filters drop it.
   const chatIds = sidebarChatIdsByWorkspace(state.chats, cached);
   const activityIds = sidebarChatIdsByWorkspace(state.chats, cached, { includeClosedSideChats: true });
@@ -203,9 +213,15 @@ function pickRepointTarget(leaving: Workspace): {
   });
   const islandOf = (workspace: Workspace) => getPrIslandKind(pullRequestTarget(workspace), workspace.prNumber);
   const activeAtByWorkspaceId = sidebarWorkspaceActivity(cached, state.chats, state.workspaceActivityByFolder);
+  const { owner: sectionOwner } = shownSections();
+  const layout = sectionLayout(sectionOwner), own = layout.off ? [] : ownSections(sectionOwner);
   const shown = filterSidebarWorkspaces(rowsShownForPlacements(cached, hidden), view, signalOf, undefined, islandOf);
   const listed = shown.some((workspace) => workspace.id === leaving.id) ? shown : [...shown, leaving];
-  const entries = buildSidebarWorkspaceEntries({
+  const sections = buildSidebarSections({
+    sectionOf: sidebarSectionLookup(getCloudWorkspaceDocuments(), myUserId(), pinnedWorkspaceIds(), own),
+    ownSections: own,
+    sectionOrder: layout.order,
+    sharing: sharingOrganization(organizationId),
     filter,
     sort: preferences.sort,
     ...sidebarProjectionArgs({
@@ -227,7 +243,7 @@ function pickRepointTarget(leaving: Workspace): {
     projects,
     activity: { activeAtByWorkspaceId },
   });
-  const next = sidebarNeighborAfterRemoval(entries, leaving, archivingIds);
+  const next = sidebarNeighborAfterRemoval(withoutHiddenSections(sections, layout.hidden, leaving.id).flatMap(section => section.entries), leaving, archivingIds);
   if (next?.kind === "pending" && next.pending.path) {
     return {
       folder: next.pending.path,
@@ -307,6 +323,7 @@ function repointViewIfActive(workspace: Workspace, dispatch: Dispatch): void {
   if (!target) {
     if (state.activePage === "workspace") {
       const project = findProjectForFolder(workspace.repoRoot, loadProjects());
+      openCreateSection();
       dispatch({
         type: "OPEN_CREATE_PAGE",
         projectId: project?.id ?? null,
@@ -361,6 +378,7 @@ function commitConfirmedDeletion(
   forgetReviewCachesForFolders((folder) =>
     workspaceOwnsFolder(workspace, folder, projects),
   );
+  forgetFileSearches((folder) => folder === workspace.path);
   forgetDesignWorkspaceBootSnapshot(workspace.id);
   forgetDesignWorkspaceView(workspace.id);
   const project = findProjectForFolder(workspace.repoRoot, projects);
@@ -798,7 +816,7 @@ function askAboutSubmodules(workspace: Workspace, first: string, more: number, y
     workspace,
     "submodules",
     `Archive workspace with unsaved work in ${first}${more ? ` and ${more} more` : ""}?`,
-    "An archive can't keep files or commits that exist only in a submodule.",
+    `An archive of "${workspaceDisplayLabel(workspace)}" can't keep files or commits that exist only in a submodule.`,
     (again) => createElement(Button, { variant: "primary", onClick: () => again(yes) }, "Archive anyway"),
   );
 }
@@ -808,7 +826,7 @@ function askAboutBranch(workspace: Workspace, kept: string, yes: ArchiveFeedback
     workspace,
     "branch",
     "Archive workspace with unpushed commits?",
-    `This branch has unpushed commits. ${kept}`,
+    `"${workspaceDisplayLabel(workspace)}" has unpushed commits. ${kept}`,
     (again) => createElement(Fragment, null,
       createElement(Button, { variant: "secondary", onClick: () => again({ ...yes, keepBranch: true }) }, "Archive and keep branch"),
       createElement(Button, { variant: "primary", onClick: () => again({ ...yes, keepBranch: false }) }, "Archive and delete branch")),

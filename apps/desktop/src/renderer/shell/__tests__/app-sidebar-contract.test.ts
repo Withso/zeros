@@ -21,6 +21,7 @@ const MODEL = source(
 );
 const MENU = source("apps/desktop/src/renderer/shell/sidebar-workspace-menu.tsx");
 const GROUP_HEADER = source("apps/desktop/src/renderer/shell/sidebar-group-header.tsx");
+const REORDER_LIST = source("apps/desktop/src/renderer/shell/sidebar-reorder-list.tsx");
 
 /** The literal class string assigned to a top-level `const NAME = "…"`. */
 function classConstant(src: string, name: string): string {
@@ -103,7 +104,8 @@ describe("app shell navigation", () => {
     const createItem = RAIL.slice(create, RAIL.indexOf("</RailItem>", create));
     expect(createItem).not.toContain("selected=");
     expect(SIDEBAR).toContain("onCreate={handleCreateWorkspace}");
-    expect(SIDEBAR).toContain("() => openDispatcher(contextProject?.id)");
+    expect(SIDEBAR).toContain("openDispatcher(createProject() ?? undefined)");
+    expect(SIDEBAR).toContain("openNewShellTab(createProject())");
     // The sidebar keeps only the workspace list.
     expect(SIDEBAR).not.toContain("<House");
     expect(SIDEBAR).not.toContain('label="Open settings"');
@@ -403,10 +405,10 @@ describe("sidebar collapse and geometry", () => {
     // Every header (section, group, sub-group, repository) is one 28px row.
     expect(classConstant(HEADER, "REPOSITORY_HEADER_CLS")).toMatch(/\bh-7\b/);
     expect(classConstant(GROUP_HEADER, "SIDEBAR_GROUP_HEADER_CLS")).toMatch(/\bh-7\b/);
-    expect(SIDEBAR).toContain('<div className="flex flex-col gap-0.5">');
+    expect(classConstant(REORDER_LIST, "LIST_CLS")).toMatch(/\bflex flex-col gap-0\.5\b/);
     expect(SIDEBAR).toContain('className="flex flex-col gap-0.5 empty:hidden"');
-    expect(SIDEBAR).toContain('{section.id === null ? "My workspaces" : section.label}');
-    expect(SIDEBAR).toContain("setSidebarSectionCollapsed(id, !collapsed)");
+    expect(SIDEBAR).toContain("label={section.label}");
+    expect(SIDEBAR).toContain("setSidebarSectionCollapsed(id, !section.concealed && !collapsed)");
     expect(SIDEBAR).toContain('level="section"');
     const header = classConstant(GROUP_HEADER, "SIDEBAR_GROUP_HEADER_CLS").split(/\s+/);
     for (const cls of ["text-3xxs", "leading-4", "font-medium", "hover:bg-(--surface-hover)"]) expect(header, cls).toContain(cls);

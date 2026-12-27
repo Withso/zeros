@@ -38,6 +38,8 @@ const sideChatsInView = new Map<symbol, string>();
 // Chats marked unread by hand while on screen. Showing a chat reads it, so the
 // mark holds until the chat leaves the screen and is shown again.
 const markedInView = new Set<string>();
+// Every chat marked unread by hand, on screen or not: its dot reports no turn.
+const markedByHand = new Set<string>();
 
 const validId = (id: unknown): id is string =>
   typeof id === "string" && id.length > 0 && id.length <= MAX_ID_LENGTH;
@@ -57,6 +59,7 @@ function current(): ReadonlySet<string> {
 function write(next: string[]): void {
   const bounded = next.slice(-CHAT_UNREAD_LIMIT);
   snapshot = bounded.length === 0 ? EMPTY : new Set(bounded);
+  for (const id of markedByHand) if (!snapshot.has(id)) markedByHand.delete(id);
   setSetting(KEY, bounded);
   for (const listener of listeners) listener();
 }
@@ -93,6 +96,11 @@ export function chatUnread(chatId: string): boolean {
   return current().has(chatId);
 }
 
+/** Unread because its agent finished, not because someone marked it. */
+export function chatFinishedUnread(chatId: string): boolean {
+  return chatUnread(chatId) && !markedByHand.has(chatId);
+}
+
 /** Replace the visible conversation pane chats. Workbench reports its view separately. */
 export function setChatsInView(chatIds: readonly string[]): void {
   deckChatIds = chatIds;
@@ -125,6 +133,7 @@ function updateChatsInView(): void {
 export function markChatUnread(chatId: string): void {
   if (!validId(chatId)) return;
   if (inView.has(chatId)) markedInView.add(chatId);
+  markedByHand.add(chatId);
   write([...[...current()].filter((id) => id !== chatId), chatId]);
 }
 
@@ -132,6 +141,7 @@ export function markChatUnread(chatId: string): void {
 export function noteChatsFinished(chatIds: readonly string[]): void {
   const fresh = new Set(chatIds.filter((id) => validId(id) && !inView.has(id)));
   if (fresh.size === 0) return;
+  for (const id of fresh) markedByHand.delete(id);
   // Re-appended, so the most recent finishes survive the bound.
   write([...[...current()].filter((id) => !fresh.has(id)), ...fresh]);
 }
@@ -302,6 +312,7 @@ export function resetChatUnreadForTests(): void {
   deckChatIds = [];
   sideChatsInView.clear();
   markedInView.clear();
+  markedByHand.clear();
   listeners.clear();
   viewListeners.clear();
 }

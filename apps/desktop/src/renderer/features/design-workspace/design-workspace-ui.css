@@ -1188,6 +1188,31 @@
     translate var(--duration-base) var(--ease-standard);
 }
 
+/* Its head moves it. Where a person put it, it is above everything on the
+ * canvas, so that the head can always be reached. */
+.zd-design-card[data-movable] [data-design-card-head] {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.zd-design-card[data-dragging] [data-design-card-head] {
+  cursor: grabbing;
+}
+
+.zd-design-card[data-moved] {
+  z-index: calc(var(--z-chrome) + 1);
+}
+
+.zd-design-card[data-front] {
+  z-index: calc(var(--z-chrome) + 2);
+}
+
+/* The words that are marked have its place meanwhile. */
+.zd-design-card[data-covered] {
+  visibility: hidden;
+}
+
 /* Marked words keep their own color, so that a new one can be seen on them.
  * While the card of the words has the keyboard, the browser marks none itself. */
 .zd-design-inline-text-editor[data-design-word-styles]::selection,
@@ -1221,8 +1246,21 @@
   translate: 8px;
 }
 
+/* The canvas under it is on the move and has the pointer. */
+.zd-design-card[data-moving-along] {
+  pointer-events: none;
+}
+
 .zd-design-card[data-instant] {
   transition: none;
+}
+
+/* After the canvas was moved, to where it covers nothing that is selected. */
+.zd-design-card[data-gliding],
+[data-design-selection-tools][data-gliding] {
+  transition:
+    transform var(--duration-base) var(--ease-move),
+    opacity var(--duration-fast) var(--ease-standard);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1688,6 +1726,17 @@
     [data-design-resize-handle]
   ) {
   cursor: var(--design-tool-cursor, crosshair) !important;
+}
+
+/* A drawing tool draws there too: a press never takes the selection's handles. */
+[data-design-canvas-viewport]:where([data-design-active-tool="frame"], [data-design-active-tool="rectangle"], [data-design-active-tool="text"])
+  :where(
+    [data-design-resize-edge],
+    [data-design-resize-handle],
+    [data-design-radius-handle],
+    [data-design-inline-spacing]
+  ) {
+  pointer-events: none !important;
 }
 
 /* While the canvas pans (Hand tool or a held Space), handles show the hand

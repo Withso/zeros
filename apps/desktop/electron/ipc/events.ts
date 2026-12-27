@@ -14,10 +14,12 @@
 //   project-opening    { root: string } (early "folder picked" signal, pre-respawn)
 //   menu-open-project  {} (File → Open Folder / Cmd+O → renderer openProject)
 //   menu-edit-history  { direction: "undo" | "redo" } (focused app surface)
-//   menu-app-command   { command, fromKey } (Settings…, View sidebar toggles; renderer shell/menu-app-commands.ts)
+//   menu-app-command   { command } (Settings…, View panel toggles; renderer shell/menu-app-commands.ts)
 //   menu-help          { item: "shortcuts" | "feedback" | "whats-new" } (Help menu)
 //   deep-link          string
 //   local-navigation   string (validated Local chat/workspace, cloud workspace or Create link; navigation only)
+//   app-zoom-changed   number (window zoom factor from View or Settings)
+//   shortcut-pressed   { key, code, control, alt, shift, meta } (a press the window never sees: ⌘R, and any reload key while a shortcut row waits)
 //   engine-restarted   { port: number }
 //   engine-crash       { ... } (watchdog could not respawn)
 //   data-problem       DataProblem | null (shared/data-problem.ts: this Mac's data can't be opened, or can again)

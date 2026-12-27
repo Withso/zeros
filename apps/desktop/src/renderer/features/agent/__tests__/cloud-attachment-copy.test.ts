@@ -148,6 +148,8 @@ describe("reading the source file", () => {
     await expect(readCloudAttachmentFile(image, signal)).rejects.toThrow("access has not been confirmed");
     files.read.mockResolvedValue({ kind: "binary", path: diskPath, bytes: 9 });
     await expect(readCloudAttachmentFile(image, signal)).rejects.toThrow("can't be copied");
+    files.read.mockResolvedValue({ kind: "error", path: diskPath, bytes: 0, error: "file no longer exists on disk" });
+    await expect(readCloudAttachmentFile(image, signal)).rejects.toThrow("This file no longer exists on disk.");
   });
 
   it("never reads a forged path outside the attachment records", async () => {

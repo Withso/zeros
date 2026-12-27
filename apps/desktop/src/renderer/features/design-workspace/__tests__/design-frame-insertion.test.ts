@@ -7,6 +7,7 @@ import {
   designWrapSelectionOperations,
   designShiftAConvertsInPlace,
   designDrawnFrameWrapOperations,
+  designFrameInsertion,
   designFrameInsertionOperations,
   designTreeChildIds,
   designSizeInChildCoordinateSpace,
@@ -316,6 +317,18 @@ describe("child frame insertion", () => {
       expect(insertion.html).not.toContain("left:");
     },
   );
+
+  it("writes a drawn layer's name and moves it to its place in the flow", () => {
+    const { operations, insert } = designFrameInsertion({ ...parent, styles: { ...parent.styles, display: "flex" } }, "child",
+      { x: 10, y: 20 }, { x: 210, y: 220 }, { name: "Rectangle", place: { beforeId: "second", order: 2 } });
+    expect(operations).toHaveLength(2);
+    expect(operations[0]).toMatchObject({ type: "node.set-html", mode: "append" });
+    expect(operations[0]?.type === "node.set-html" && operations[0].html).toBe(
+      `<div data-oid="child" data-name="Rectangle" style="${insert.style}"></div>`);
+    expect(insert.style.endsWith("order:2;")).toBe(true);
+    expect(operations[1]).toMatchObject({ type: "node.move", nodeId: "child", parentId: "parent", beforeId: "second" });
+    expect(insert).toMatchObject({ parentId: "parent", beforeId: "second" });
+  });
 
   it("places a drawn frame absolutely inside an ordinary block parent", () => {
     const operations = designFrameInsertionOperations(

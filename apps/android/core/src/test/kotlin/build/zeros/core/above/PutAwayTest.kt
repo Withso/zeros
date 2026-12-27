@@ -1,0 +1,101 @@
+package build.zeros.core.above
+
+import build.zeros.core.FakeSavedReads
+import build.zeros.core.Fixtures
+import build.zeros.core.OrderedSaves
+import build.zeros.core.Placement
+import build.zeros.core.SavedReadChange
+import build.zeros.core.SavedReadOwner
+import build.zeros.core.ServerValue
+import build.zeros.core.WireJson
+import build.zeros.core.Workspace
+import build.zeros.core.WorkspaceAddress
+import build.zeros.core.WorkspaceListResponse
+import build.zeros.core.auth.AccountKey
+import build.zeros.core.trouble.LostWork
+import build.zeros.core.trouble.Trouble
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import java.time.Clock
+import java.time.Instant
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
+
+/** What was put away, and the two fields of a workspace that tell of something to put away. */
+class PutAwayTest {
+    private val account = AccountKey("alpha", "me")
+    private val address = WorkspaceAddress(Placement.Cloud, "o", "w")
+    private val owner = SavedReadOwner.Workspace(address)
+    private val saved = FakeSavedReads()
+
+    private fun TestScope.kept() =
+        KeptPutAway(
+            account,
+            address,
+            saved,
+            OrderedSaves(account, saved, backgroundScope, Clock.systemUTC()),
+            backgroundScope,
+        )
+
+    private fun tool(key: String) = Trouble.ToolSignIn("s", null, isWaiting = false, key, emptyList())
+
+    @Test
+    fun `a trouble of the workspace counts everywhere, and one of a tool in its turn`() {
+        val lost = Trouble.WorkLost(ServerValue.Known(LostWork.Restored.Nothing), null, "lost:1", emptyList())
+        val away =
+            PutAway()
+                .with(lost, "a", "u1")
+                .with(tool("tool:s"), "a", "u1")
+                .with(tool("tool:s"), "b", null)
+        assertEquals(setOf("lost:1", "tool:s"), away.keys("a", "u1"))
+        assertEquals(setOf("lost:1"), away.keys("a", "u2"))
+        assertEquals(setOf("lost:1"), away.keys("b", null))
+    }
+
+    @Test
+    fun `only the last ones are kept`() {
+        val away = (1..80).fold(PutAway()) { all, n -> all.withNote("chat-$n", "note").withNote("same", "note-$n") }
+        assertEquals(50, away.chats.size)
+        assertEquals("note-80", away.of("same").notes.last())
+        assertEquals(50, away.of("same").notes.size)
+        assertEquals(emptyList(), away.of("chat-1").notes)
+    }
+
+    @Test
+    fun `it is there after a restart, and gone with the access`() =
+        runTest {
+            kept().change { it.withPlans("a", setOf("plan:1")) }
+            testScheduler.advanceUntilIdle()
+            assertEquals(listOf("plan:1"), kept().restored().of("a").plans)
+            kept().erase()
+            testScheduler.advanceUntilIdle()
+            assertEquals(PutAway(), kept().restored())
+        }
+
+    @Test
+    fun `a copy that can't be read is none`() =
+        runTest {
+            for (value in listOf("", "[]", """{"troubles":7}""")) {
+                saved.save(account, listOf(SavedReadChange(owner, "desk", value)), Instant.EPOCH)
+                assertEquals(PutAway(), kept().restored())
+            }
+        }
+
+    @Test
+    fun `a workspace says what it lost and when its setup ended`() {
+        val workspace = Fixtures.read<WorkspaceListResponse>("workspaces-list-shared-page").workspaces.first()
+        assertNull(workspace.lostWork)
+        val fields = WireJson.encodeToJsonElement(Workspace.serializer(), workspace.copy(setup = null)).jsonObject
+        val more =
+            """{"lostWork":{"restored":"earlier","stoppedAt":"2026-12-24T18:20:00.000Z"},
+            "setup":{"state":"failed","startedAt":1798293731000,"finishedAt":1798293732000,"exitCode":1}}"""
+        val told = JsonObject(fields + WireJson.parseToJsonElement(more).jsonObject)
+        val read = WireJson.decodeFromJsonElement(Workspace.serializer(), told)
+        val lost = LostWork(ServerValue.Known(LostWork.Restored.Earlier), "2026-12-24T18:20:00.000Z")
+        assertEquals(lost, read.lostWork)
+        assertEquals(1_798_293_732_000, read.setup?.finishedAt)
+    }
+}

@@ -638,6 +638,15 @@ export class CursorHostClient {
 
   get pid(): number | undefined { return this.transport?.pid; }
 
+  idle(): boolean {
+    return !!this.transport && !this.pending.size && !this.queues.size && !this.runCallbacks.size &&
+      !this.toolApprovals.size && !this.hostCalls.size;
+  }
+
+  checkpoint(cwd: string, agentId: string, runId: string): Promise<string | null> {
+    return this.request("store.checkpoint", { cwd, agentId, runId });
+  }
+
   async dispose(): Promise<void> {
     const t = this.transport;
     this.transport = null;
@@ -1111,6 +1120,8 @@ export function spawnSubprocessTransport(
 }
 
 export interface CursorHostRuntime {
+  idle(): boolean;
+  checkpoint(cwd: string, agentId: string, runId: string): Promise<string | null>;
   module: CursorSdkModule;
   dispose(): Promise<void>;
   pid(): number | undefined;
@@ -1122,7 +1133,8 @@ export function createCursorHostRuntime(
   options: CursorHostSpawnOptions,
 ): CursorHostRuntime {
   const client = new CursorHostClient(() => spawnSubprocessTransport(options));
-  return { module: client.module(), dispose: () => client.dispose(), pid: () => client.pid };
+  return { module: client.module(), dispose: () => client.dispose(), pid: () => client.pid,
+    idle: () => client.idle(), checkpoint: (cwd, agentId, runId) => client.checkpoint(cwd, agentId, runId) };
 }
 
 let singleton: CursorHostClient | null = null;

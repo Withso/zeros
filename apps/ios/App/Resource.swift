@@ -8,6 +8,9 @@ final class Resource<Value: Sendable> {
     /// The last read that ended brought no value. Unlike `failed` it holds until one does, also while that is read.
     private(set) var missed = false
     private(set) var loading = false
+    /// How many reads have ended, with a value or without. A read can begin and end before a view looks at `loading` again,
+    /// so one that waits for its end watches this.
+    private(set) var ended = 0
     @ObservationIgnored private var flight: Task<Void, Never>?
     @ObservationIgnored private var valid = true
     /// How many reads have ended with a value.
@@ -52,6 +55,7 @@ final class Resource<Value: Sendable> {
             defer {
                 flight = nil
                 loading = false
+                ended += 1
             }
             guard valid, !Task.isCancelled else { return }
             do {

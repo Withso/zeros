@@ -94,7 +94,7 @@ describe("changing a workspace's Design folders", () => {
   it("refuses a name no Design folder can have, one that is taken and one Git ignores", async () => {
     await writeFile(file("dist"), "a file\n");
     await symlink(root, file("linked"));
-    await writeFile(file(".gitignore"), `${readFileSync(file(".gitignore"), "utf8")}\nbuild/\n/Kept/*.css\n`);
+    await writeFile(file(".gitignore"), "build/\n/Kept/*.css\n");
     const status = git("status", "--porcelain");
     for (const directory of ["", "..", "../Out", ".hidden", "node_modules/Brand", `${first}/Inside`, "linked/Brand", "a".repeat(256)])
       expect(await change({ kind: "create", directory }), directory).toMatchObject({ refused: "name" });
@@ -346,7 +346,7 @@ describe("changing a workspace's Design folders", () => {
   });
 
   it("archives a workspace with both a folder and an ignored copy of it", async () => {
-    await writeFile(file(".gitignore"), `${readFileSync(file(".gitignore"), "utf8")}/Copy/\n`);
+    await writeFile(file(".gitignore"), "/Copy/\n");
     execFileSync("cp", ["-R", file(first), file("Copy")]);
     await archiveWorkspace({ workspaceId, stashUncommitted: true });
     checkout = repo;

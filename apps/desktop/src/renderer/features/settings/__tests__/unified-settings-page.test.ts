@@ -3,7 +3,7 @@ import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OrganizationSummary } from "../../team/control-plane";
-import { removeCloudProject, type CloudProjects } from "../../../platform/cloud-github-levels";
+import { getCloudReadyCopy, removeCloudProject, type CloudProjects } from "../../../platform/cloud-github-levels";
 import { notifyCloudWorkspaceRefresh } from "../../../state/cloud-workspace-catalog";
 
 const state = vi.hoisted(() => ({
@@ -31,6 +31,7 @@ vi.mock("../../../platform/app", async (original) => ({
 vi.mock("../../../platform/cloud-github-levels", async (original) => ({
   ...(await original<typeof import("../../../platform/cloud-github-levels")>()),
   removeCloudProject: vi.fn(async () => {}),
+  getCloudReadyCopy: vi.fn(async () => null),
 }));
 vi.mock("../../../state/cloud-workspace-catalog", async (original) => ({
   ...(await original<typeof import("../../../state/cloud-workspace-catalog")>()),
@@ -87,7 +88,7 @@ vi.mock("../cloud-computer-store", () => ({
   computerKey: (userId: string, organizationId: string) => JSON.stringify([userId, organizationId]),
   prefetchCloudComputer: () => {},
   refreshCloudComputerRecipe: () => {},
-  useCloudComputerRepositories: () => state.cloudRepositories,
+  useCloudComputerRepositories: () => ({ repositories: state.cloudRepositories, list: null }),
 }));
 vi.mock("../cloud-computer-v2-create-gate", async (original) => ({
   ...(await original<typeof import("../cloud-computer-v2-create-gate")>()),
@@ -132,7 +133,8 @@ vi.mock("../../team/members-panel", () => ({
 vi.mock("../cloud-github-levels", () => ({
   evictCloudProject: () => {},
   useGithubLevels: () => ({ connections: state.githubLevels && { organization: [], personal: [], solo: state.githubLevels.solo },
-    repositories: state.githubLevels && { shared: [], private: [], personalAllowed: true }, projects: state.cloudProjects, refresh: () => {} }),
+    repositories: state.githubLevels && { shared: [], private: [], personalAllowed: true }, projects: state.cloudProjects,
+    projectList: { fresh: !!state.cloudProjects, failed: false, reading: !state.cloudProjects, idle: false, refresh: () => {} }, refresh: () => {} }),
   GithubConnectionGroups: ({ organizationName, personal, onConfigureIdentity }: { organizationName: string; personal?: boolean; onConfigureIdentity?: () => void }) =>
     `github-levels-fixture:organization:${personal ? "Projects" : organizationName} github-levels-fixture:personal:Only you identity:${typeof onConfigureIdentity}`,
   PersonalProjectsSetting: () => "personal-repositories-fixture",
@@ -148,11 +150,13 @@ vi.mock("../project-page", async (original) => ({
 }));
 vi.mock("../../../shell/add-project-provider", () => ({
   useAddProject: () => ({ openProject: vi.fn(), openGithubProject: vi.fn(), quickStart: vi.fn() }),
+  useOptionalAddProject: () => null,
 }));
 
 import { ShellFrame } from "../../../shell/shell-frame";
 import { setInternalFeatureEnabled } from "../internal-features";
 import { SettingsPage } from "../settings-page";
+import { clearScrollOffsets } from "../../../shell/scroll-memory";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 
 const ORGANIZATION = {
@@ -321,6 +325,24 @@ describe("unified Settings rail", () => {
     render();
     expect(container.textContent).toContain("project-page-fixture:github:withso/zeros");
     expect([...container.querySelectorAll("button")].some(button => button.textContent === "Delete cloud project")).toBe(canEdit);
+  });
+
+  it("warms only the intended Cloud builds on pointer or focus, skipping local-only projects", async () => {
+    matchedMacProject("member", false);
+    state.projects.push({ id: "mac", name: "Local only", repoRoot: "/fixture/mac" });
+    const cloud = state.cloudProjects!.projects[0]!;
+    state.cloudProjects!.projects.push({ ...cloud, id: "pair", name: "Pair", repositories: [
+      ...cloud.repositories, { ...cloud.repositories[0]!, repository: "withso/api", position: 1 },
+    ] });
+    render();
+    expect(getCloudReadyCopy).not.toHaveBeenCalled();
+    await act(async () => { section("Local only")!.focus(); });
+    expect(getCloudReadyCopy).not.toHaveBeenCalled();
+    await act(async () => { section("Zeros")!.dispatchEvent(new MouseEvent("pointerover", { bubbles: true })); });
+    expect(getCloudReadyCopy).toHaveBeenCalledWith("org-a", "cloud-zeros");
+    await act(async () => { section("Pair")!.focus(); });
+    expect(getCloudReadyCopy).toHaveBeenCalledWith("org-a", "pair");
+    expect(getCloudReadyCopy).toHaveBeenCalledTimes(2);
   });
 
   it("notifies the workspace catalog for the organization after a Cloud project is deleted", async () => {
@@ -582,6 +604,7 @@ describe("unified Settings rail", () => {
     const page = container.textContent!;
     expect([...container.querySelectorAll("h2")].map(h => h.textContent)).toEqual(expect.arrayContaining(["Chat", "Dashboard", "System"]));
     expect(page).toContain("Follow-up messages");
+    expect(page).toContain("Send messages with");
     expect(page).toContain("Hidden workspaces");
     expect(page).not.toContain("This Mac");
     expect(page).toContain("Restart on update");
@@ -595,6 +618,7 @@ describe("unified Settings rail", () => {
     expect(container.textContent).toContain("workspace-api-access-fixture");
     expect(container.textContent).toContain("local-commands-fixture");
     expect(container.textContent).not.toContain("Follow-up messages");
+    expect(container.textContent).not.toContain("Send messages with");
 
     state.saved.set(`${ORGANIZATION_OWNER}:section`, "user:computer-use");
     render();
@@ -698,5 +722,110 @@ describe("saved selections across the unified-workspaces flag", () => {
     expect(text).not.toMatch(/Personal|Withso|Projects|Computer use|GitHub/);
     expect(text).toContain("Integrations");
     expect(heading()).toBe("Agents");
+  });
+});
+
+describe("the scroll position of a project's page", () => {
+  const entry = (label: string) => [...container.querySelectorAll<HTMLButtonElement>('nav [role="tab"]')].find(el => el.textContent === label)!;
+  const open = (label: string) => act(() => entry(label).click());
+  const scroller = () => container.querySelector<HTMLElement>(".settings-type-scale")!.parentElement!;
+  const scroll = (top: number) => act(() => {
+    // jsdom has no layout, and a scroller without a height counts as hidden.
+    Object.defineProperty(scroller(), "clientHeight", { configurable: true, value: 600 });
+    scroller().scrollTop = top;
+    scroller().dispatchEvent(new Event("scroll"));
+  });
+  const cloudProject = (id: string, name: string, ...repositories: string[]) => ({ id, name, level: "organization", ownerUserId: null, canEdit: true, canShare: false,
+    repositories: repositories.map((repository, position) => ({ repository, repositoryId: repository, connectionId: null, defaultBranch: null, setup: null, setupScript: null, position })) });
+  const cloudProjects = () => ({ projects: [cloudProject("shop", "Harbor Shop", "harbor/shop", "harbor/api"), cloudProject("site", "Harbor Site", "harbor/site", "harbor/docs")],
+    personalAllowed: true, canCreateOrganization: true, limits: { personal: 20, repositories: 10 } }) as never;
+  beforeEach(() => {
+    clearScrollOffsets();
+    state.organization = ORGANIZATION;
+    state.projects = [
+      { id: "tokens", name: "design-tokens", repoRoot: "/fixture/tokens", originUrl: "https://github.com/harbor/tokens.git" },
+      { id: "tokens-2", name: "design-tokens-2", repoRoot: "/fixture/tokens-2", originUrl: "https://github.com/harbor/tokens.git" },
+      { id: "notes", name: "notes", repoRoot: "/fixture/notes" },
+    ] as never;
+    state.cloudProjects = cloudProjects();
+  });
+
+  it("belongs to the project, on this Mac and in the cloud, and leaves the sections' own", () => {
+    render();
+    open("Environment");
+    scroll(288);
+    open("Harbor Shop");
+    expect(heading()).toBe("Harbor Shop");
+    expect(scroller().scrollTop).toBe(0);
+    scroll(221);
+    const page = scroller();
+    open("design-tokens");
+    expect(scroller().scrollTop).toBe(0);
+    scroll(377);
+    for (const [label, top] of [["Harbor Site", 0], ["notes", 0], ["Harbor Shop", 221], ["design-tokens", 377], ["Environment", 288]] as const) {
+      open(label);
+      expect([label, scroller().scrollTop]).toEqual([label, top]);
+    }
+    expect(scroller()).toBe(page);
+  });
+
+  it("belongs to the owner, and Back and a return keep it", () => {
+    render();
+    open("notes");
+    scroll(150);
+    state.organization = null;
+    render();
+    open("notes");
+    expect(scroller().scrollTop).toBe(0);
+    scroll(90);
+    state.organization = ORGANIZATION;
+    render();
+    expect(heading()).toBe("notes");
+    expect(scroller().scrollTop).toBe(150);
+  });
+
+  it("is each folder's own when a repository has two", () => {
+    render();
+    open("design-tokens");
+    scroll(200);
+    state.saved.set(`${ORGANIZATION_OWNER}:section`, "repo:tokens-2:overview");
+    render();
+    expect(heading()).toBe("design-tokens");
+    expect(scroller().scrollTop).toBe(0);
+    scroll(60);
+    // The default folder is the project's page, by either route.
+    for (const [selection, top] of [["repo:tokens:overview", 200], ["project:github:harbor/tokens", 200], ["repo:tokens-2:overview", 60]] as const) {
+      state.saved.set(`${ORGANIZATION_OWNER}:section`, selection);
+      render();
+      expect([selection, scroller().scrollTop]).toEqual([selection, top]);
+    }
+  });
+
+  it("stays put while a project's page fills in, until the person scrolls", () => {
+    render();
+    open("Harbor Shop");
+    expect(scroller().style.getPropertyValue("overflow-anchor")).toBe("none");
+    act(() => { scroller().dispatchEvent(new Event("wheel")); });
+    expect(scroller().style.getPropertyValue("overflow-anchor")).toBe("");
+    open("Harbor Site");
+    open("Environment");
+    expect(scroller().style.getPropertyValue("overflow-anchor")).toBe("");
+  });
+
+  it("waits for a late list of projects without saving a position meanwhile", () => {
+    render();
+    open("Harbor Shop");
+    scroll(221);
+    state.githubLevels = { solo: false };
+    state.cloudProjects = undefined;
+    render();
+    expect(heading()).toBeUndefined();
+    scroll(40);
+    state.cloudProjects = cloudProjects();
+    render();
+    expect(heading()).toBe("Harbor Shop");
+    expect(scroller().scrollTop).toBe(221);
+    open("Agents");
+    expect(scroller().scrollTop).toBe(0);
   });
 });

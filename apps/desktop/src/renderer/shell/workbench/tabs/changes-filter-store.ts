@@ -17,11 +17,11 @@
 // is stored as an IDENTITY ({chatId, turnId}); callers resolve it against
 // their freshly-loaded turns list (see useChangesModel).
 
-import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import { useSyncExternalStore } from "react";
 
 import {
   DEFAULT_SCOPE,
+  canChooseChangesScope,
   scopeIdentity,
   clearChangesScopes,
   loadChangesScope,
@@ -70,18 +70,16 @@ function turnEquals(a: TurnFilterId | null, b: TurnFilterId | null): boolean {
   return a.chatId === b.chatId && a.turnId === b.turnId;
 }
 
-/** A paired host compares only the working tree so far. */
-function defaultScopeFor(target: string): Scope {
-  return isRemoteDestinationValue(target) ? { kind: "uncommitted" } : DEFAULT_SCOPE;
-}
+const uncommittedOnly: ChangesFilter = { scope: { kind: "uncommitted" }, turn: null };
 
 /** The current filter for `target` — seeded from the persisted scope/turn on
  *  first read, then a stable cached reference until a set replaces it. */
 export function getChangesFilter(target: string): ChangesFilter {
+  if (!canChooseChangesScope(target)) return uncommittedOnly;
   let state = cache.get(target);
   if (!state) {
     state = {
-      scope: loadChangesScope(target) ?? defaultScopeFor(target),
+      scope: loadChangesScope(target) ?? DEFAULT_SCOPE,
       turn: loadTurnFilterId(target),
     };
     cacheFilter(target, state);
@@ -92,6 +90,7 @@ export function getChangesFilter(target: string): ChangesFilter {
 /** Pick a scope. Clears the turn filter (they're mutually exclusive) and
  *  persists both, exactly like the old per-view setScope. */
 export function setChangesScope(target: string, scope: Scope): void {
+  if (!canChooseChangesScope(target)) return;
   const cur = getChangesFilter(target);
   if (scopeEquals(cur.scope, scope) && cur.turn === null) return;
   cacheFilter(target, { scope, turn: null });
@@ -105,6 +104,7 @@ export function setChangesTurnFilter(
   target: string,
   turn: TurnFilterId | null,
 ): void {
+  if (!canChooseChangesScope(target)) return;
   const cur = getChangesFilter(target);
   if (turnEquals(cur.turn, turn)) return;
   cacheFilter(target, { scope: cur.scope, turn });

@@ -1,0 +1,329 @@
+package build.zeros.android.session.above
+
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import build.zeros.android.session.SessionSamples
+import build.zeros.core.AgentId
+import build.zeros.core.ServerValue
+import build.zeros.core.asks.Answer
+import build.zeros.core.asks.Delivery
+import build.zeros.core.asks.FieldValue
+import build.zeros.core.asks.FieldValue.Chosen
+import build.zeros.core.asks.FieldValue.Words
+import build.zeros.core.asks.FieldValue.Yes
+import build.zeros.core.asks.Form
+import build.zeros.core.asks.Form.Field
+import build.zeros.core.asks.Form.Input
+import build.zeros.core.asks.WaitingAsk
+import build.zeros.core.turns.Working
+import build.zeros.session.above.AboveMenu
+import build.zeros.session.above.AskDrafts
+import build.zeros.session.above.FormCard
+import build.zeros.session.above.FormDraft
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.time.Instant
+
+/** The form of a connected tool, Session 50, and every kind of field. */
+@RunWith(AndroidJUnit4::class)
+class FormCardTest {
+    @get:Rule
+    val compose = createAndroidComposeRule<ComponentActivity>()
+
+    private val stage by lazy { AboveStage(compose, SessionSamples.writing) }
+    private val answers = mutableListOf<Answer>()
+    private var retries = 0
+    private var delivery by mutableStateOf<Delivery>(Delivery.Waiting)
+
+    @Before
+    fun open() = stage.open()
+
+    private fun show(
+        ask: Form,
+        draft: FormDraft = FormDraft(ask),
+        count: Int = 1,
+        delivery: Delivery = Delivery.Waiting,
+    ): FormDraft {
+        answers.clear()
+        retries = 0
+        this.delivery = delivery
+        val menu = AboveMenu()
+        stage.show(menu = menu) {
+            val waiting = WaitingAsk(ask, this@FormCardTest.delivery, NOW)
+            FormCard(waiting, count, draft, { answers += it }, { retries++ }, menu)
+        }
+        return draft
+    }
+
+    private fun send(vararg values: Pair<String, FieldValue>) {
+        stage.press("Send")
+        assertEquals(listOf(Answer.Values(values.toMap())), answers)
+    }
+
+    private fun field(name: String) =
+        compose.onNode(hasSetTextAction() and SemanticsMatcher.expectValue(SemanticsProperties.HintText, name))
+
+    @Test
+    fun aForm() {
+        show(ISSUE)
+        for (word in listOf("Linear needs a few details", "Phone apps", "Tell the team", "Decline")) {
+            compose.onNodeWithText(word).assertIsDisplayed()
+        }
+        stage.screenshot("session-050")
+        send(
+            "team" to Chosen(setOf("phone")),
+            "tell" to Yes(true),
+            "title" to Words("Working rows: match the easing"),
+            "due" to Words(""),
+        )
+    }
+
+    @Test
+    fun aChoiceFromTheMenu() {
+        show(ISSUE)
+        compose.onNode(hasContentDescription("Team, Phone apps") and hasClickAction()).performClick()
+        compose.waitForIdle()
+        stage.screenshot("session-050-menu")
+        compose.onNodeWithText("Leave empty").assertDoesNotExist()
+        stage.press("Desktop, The Mac and Windows")
+        compose.onNodeWithText("Desktop").assertIsDisplayed()
+        compose.onNodeWithText("Tell the team").performClick().assertIsOff()
+        field("Title").performTextReplacement("Another title")
+        field("Due date, not needed").performTextReplacement("2026-12-31")
+        send(
+            "team" to Chosen(setOf("desktop")),
+            "tell" to Yes(false),
+            "title" to Words("Another title"),
+            "due" to Words("2026-12-31"),
+        )
+    }
+
+    @Test
+    fun aNoAndTheCross() {
+        show(ISSUE, count = 2)
+        compose.onNodeWithText("1 of 2").assertIsDisplayed()
+        stage.press("Decline")
+        stage.icon("Skip the form").performClick()
+        assertEquals(listOf(Answer.Decline, Answer.Dismiss), answers)
+    }
+
+    @Test
+    fun whatIsMissingOrWrong() {
+        val points = Field("points", "Points", "From 0 to 13", isRequired = true, Input.Number(null))
+        val labels = Field("labels", "Labels", null, isRequired = true, Input.SomeOf(LABELS, emptySet(), false))
+        val team = ISSUE.fields[0].copy(input = Input.OneOf(TEAMS, null))
+        val title = ISSUE.fields[1].copy(input = Input.Text(null, takesEmpty = false, keepsBlanks = true))
+        show(ISSUE.copy(message = "Fill in the issue", fields = listOf(team, title, points, labels)))
+        compose.onNodeWithText("Choose…").assertIsDisplayed()
+        compose.onNodeWithText("This is needed").assertDoesNotExist()
+        field("Points").performScrollTo().performTextReplacement("many")
+        stage.press("Send")
+        assertEquals(emptyList<Answer>(), answers)
+        // The first one is in sight again.
+        compose.onNodeWithText("Choose…").assertIsDisplayed()
+        stage.screenshot("session-050-missing")
+        assertEquals(3, compose.onAllNodes(hasText("This is needed")).fetchSemanticsNodes().size)
+        compose.onNodeWithText("Write a number, such as 12 or 3.5").performScrollTo().assertIsDisplayed()
+        stage.screenshot("session-050-not-a-number")
+
+        field("Points").performTextReplacement(" 5 ")
+        compose.onNodeWithText("Write a number, such as 12 or 3.5").assertDoesNotExist()
+        field("Title").performScrollTo().performTextReplacement("Rows")
+        compose
+            .onNodeWithText("Bug")
+            .performScrollTo()
+            .performClick()
+            .assertIsOn()
+        compose.onNodeWithText("Choose…").performScrollTo().performClick()
+        compose.waitForIdle()
+        stage.press("Phone apps")
+        send(
+            "team" to Chosen(setOf("phone")),
+            "labels" to Chosen(setOf("bug")),
+            "title" to Words("Rows"),
+            "points" to Words(" 5 "),
+        )
+    }
+
+    @Test
+    fun nothingMovesWhileItIsPutRight() {
+        val text = Input.Text(null, takesEmpty = false, keepsBlanks = true)
+        val first = Field("first", "First", null, isRequired = true, text)
+        val between = List(8) { Field("$it", "Field $it", null, isRequired = false, text) }
+        show(ISSUE.copy(fields = listOf(first) + between + first.copy(id = "last", label = "Last")))
+        field("Last").performScrollTo()
+        stage.press("Send")
+        field("First").assertIsDisplayed().performTextInput("a")
+        compose.waitForIdle()
+        field("First").assertIsDisplayed()
+        // The next try leads on to the next one.
+        stage.press("Send")
+        field("Last").assertIsDisplayed()
+        field("First").assertIsNotDisplayed()
+    }
+
+    @Test
+    fun whatNobodyTouched() {
+        val fields =
+            listOf(
+                Field("sure", "Make it public", null, isRequired = true, Input.YesOrNo(null)),
+                Field("tell", "Tell the team", null, isRequired = false, Input.YesOrNo(null)),
+                Field("all", "Labels", null, isRequired = true, Input.SomeOf(LABELS, emptySet(), takesNone = true)),
+                Field("some", "Areas", null, isRequired = false, Input.SomeOf(TEAMS, emptySet(), takesNone = true)),
+                Field("team", "Team", null, isRequired = false, Input.OneOf(TEAMS, "phone")),
+                Field("new", "Something new", null, isRequired = false, Input.Unknown),
+            )
+        val ask = ISSUE.copy(server = null, fields = fields)
+        show(ask)
+        compose.onNodeWithText("A tool needs a few details").assertIsDisplayed()
+        compose.onNodeWithText("This can’t be filled in here").performScrollTo().assertIsDisplayed()
+        stage.screenshot("session-050-kinds")
+        // A switch that is off says no. One that isn't needed says nothing until somebody touches it.
+        send("sure" to Yes(false), "all" to Chosen(emptySet()), "team" to Chosen(setOf("phone")))
+
+        show(ask)
+        compose
+            .onNodeWithText("Tell the team, not needed")
+            .performScrollTo()
+            .performClick()
+            .performClick()
+        val area = compose.onNode(hasText("Desktop") and hasClickAction())
+        area
+            .performScrollTo()
+            .performClick()
+            .assertIsOn()
+            .performClick()
+            .assertIsOff()
+        compose.onNode(hasContentDescription("Team, not needed, Phone apps")).performScrollTo().performClick()
+        compose.waitForIdle()
+        stage.press("Leave empty")
+        send("sure" to Yes(false), "tell" to Yes(false), "all" to Chosen(emptySet()), "some" to Chosen(emptySet()))
+    }
+
+    @Test
+    fun onItsWayAndNotArrived() {
+        val draft = FormDraft(ISSUE)
+        show(ISSUE, draft)
+        stage.press("Send")
+        val answer = answers.single()
+        delivery = Delivery.Answering(answer)
+        compose.waitForIdle()
+        stage.screenshot("session-063-form")
+        stage.press("Decline")
+        stage.press("Tell the team")
+        assertEquals(listOf(answer), answers)
+        for (word in listOf("Decline", "Send", "Tell the team")) compose.onNodeWithText(word).assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Team, Phone apps").assertIsNotEnabled()
+        delivery = Delivery.NotDelivered(answer)
+        compose.waitForIdle()
+        compose.onNodeWithText("Your answer didn’t arrive.").assertIsDisplayed()
+        stage.screenshot("session-064-form")
+        stage.press("Try again")
+        assertEquals(1, retries)
+        stage.press("Tell the team")
+        stage.press("Send")
+        assertEquals(2, answers.size)
+        assertEquals(1, retries)
+    }
+
+    @Test
+    fun aHugeWordIsBroken() {
+        val text = Input.Text(null, takesEmpty = false, keepsBlanks = true)
+        show(ISSUE.copy(message = HUGE_WORD, fields = listOf(Field("a", "Title", HUGE_WORD, isRequired = true, text))))
+        field("Title").performTextInput(HUGE_WORD)
+        compose.assertHugeWordIsBroken()
+        send("a" to Words(HUGE_WORD))
+    }
+
+    @Test
+    fun theDraftStaysAsLongAsTheForm() {
+        val drafts = AskDrafts()
+        val draft = drafts.of(ISSUE)
+        show(ISSUE, draft)
+        field("Title").performTextReplacement("hunter2")
+        assertFalse("a tool can ask for a password", "hunter2" in draft.toString())
+        show(ISSUE, drafts.of(ISSUE.copy(stopsAt = NOW)))
+        compose.onNodeWithText("hunter2").assertIsDisplayed()
+        assertSame(draft, drafts.of(ISSUE))
+        assertNotSame(draft, drafts.of(ISSUE.copy(fields = ISSUE.fields.take(2))))
+        drafts.keep(emptyList())
+        assertNotSame(draft, drafts.of(ISSUE))
+    }
+
+    @Test
+    fun largeType() {
+        stage.fontScale = 2f
+        show(ISSUE.copy(message = "Fill in the issue. ".repeat(6).trim()))
+        stage.screenshot("session-050-large")
+        for (word in listOf("Decline", "Send")) compose.onNodeWithText(word).assertIsDisplayed()
+        compose
+            .onNodeWithText("Tell the team")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertIsOn()
+        stage.screenshot("session-050-large-end")
+        assertTrue(answers.isEmpty())
+    }
+
+    private companion object {
+        val NOW: Instant = Instant.parse("2026-12-26T09:41:00Z")
+        val TEAMS =
+            listOf(
+                Form.Option("phone", "Phone apps", "phone apps"),
+                Form.Option("desktop", "Desktop", "The Mac and Windows"),
+            )
+        val LABELS = listOf(Form.Option("bug", "Bug", null), Form.Option("ui", "Design", null))
+        val ISSUE =
+            Form(
+                id = "form",
+                chatId = "chat",
+                agent = ServerValue.Known(AgentId.Claude),
+                executionId = "run",
+                server = "Linear",
+                host = "linear.app",
+                message = null,
+                fields =
+                    listOf(
+                        Field("team", "Team", null, isRequired = true, Input.OneOf(TEAMS, "phone")),
+                        Field(
+                            "title",
+                            "Title",
+                            null,
+                            isRequired = true,
+                            Input.Text("Working rows: match the easing", takesEmpty = false, keepsBlanks = true),
+                        ),
+                        Field("due", "Due date", null, isRequired = false, Input.Text(null, false, true)),
+                        Field("tell", "Tell the team", null, isRequired = true, Input.YesOrNo(true)),
+                    ),
+                stopsAt = null,
+            )
+    }
+}

@@ -1204,12 +1204,11 @@ printf ran > '${sentinel}'
     expect(existsSync(path.join(repoRoot, ".zeros", "settings.local.toml"))).toBe(false);
     const registry = readDesignDirectoryRegistry(repoRoot)!;
     expect(Object.values(registry.directories)).toEqual([{ path: "Brand" }]);
-    // Design is fully committed. The generated repository ignore block is
-    // ordinary configuration, left for review through the Code Git surface.
+    // Design is fully committed, and nothing else in the repository changed.
     const dirty = await execFileAsync("git", ["status", "--porcelain"], {
       cwd: repoRoot,
     });
-    expect(dirty.stdout).toBe("?? .gitignore\n");
+    expect(dirty.stdout).toBe("");
     // A subsequent rename uses the same ID, including when the private file
     // already selects that ID instead of the legacy directory path.
     const id = Object.keys(registry.directories)[0]!;
@@ -1223,7 +1222,7 @@ printf ran > '${sentinel}'
     const folder = "Shared Design";
     await mkdir(path.join(repoRoot, folder));
     commitDesignMetadata(repoRoot, folder, '{"version":3,"frames":{}}');
-    await execFileAsync("git", ["add", folder, ".gitignore"], { cwd: repoRoot });
+    await execFileAsync("git", ["add", folder], { cwd: repoRoot });
     await execFileAsync("git", ["commit", "-qm", "Design metadata"], { cwd: repoRoot });
     const live = await createWorkspace({ repoRoot, kind: "design", baseBranch: "main" });
     const before = await readFile(path.join(live.path, folder, "meta/design.toml"), "utf8");
@@ -1241,7 +1240,7 @@ printf ran > '${sentinel}'
     }
     await execFileAsync(
       "git",
-      ["add", "First Design", "Second Design", ".gitignore"],
+      ["add", "First Design", "Second Design"],
       { cwd: repoRoot },
     );
     await execFileAsync("git", ["commit", "-m", "two Design folders"], {
@@ -1310,7 +1309,7 @@ printf ran > '${sentinel}'
       useLegacyDesignStorage(repoRoot, "Old Design", legacyFile);
       await execFileAsync(
         "git",
-        ["add", "-f", "Old Design", legacyFile, ".zeros/design", ".gitignore"],
+        ["add", "-f", "Old Design", legacyFile, ".zeros/design"],
         { cwd: repoRoot },
       );
       await execFileAsync("git", ["commit", "-m", "legacy registry"], {
@@ -1434,7 +1433,7 @@ printf ran > '${sentinel}'
           cwd: repoRoot,
         })
       ).stdout,
-    ).toBe("?? .gitignore\n");
+    ).toBe("");
   });
 
   it("checks a literal Design folder for edits instead of a pathspec decoy", async () => {

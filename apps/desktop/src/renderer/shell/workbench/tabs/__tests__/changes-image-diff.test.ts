@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readWorkspaceBlobImage, readWorkspaceFile } from "@/renderer/platform/files";
-import { isChangesImage, loadChangesImages, patchBlobIds } from "../changes-image-diff";
+import { isChangesImage, loadChangesImages, patchBlobIds, svgPicture } from "../changes-image-diff";
 import type { ChangedFile } from "../changes-parse";
 
 vi.mock("@/renderer/platform/files", () => ({ readWorkspaceBlobImage: vi.fn(), readWorkspaceFile: vi.fn() }));
@@ -23,10 +23,20 @@ describe("patchBlobIds", () => {
     expect(patchBlobIds("Binary files differ\n")).toBeNull();
   });
 
-  it("treats raster images as pictures and leaves SVG a text diff", () => {
+  it("treats raster images as pictures and leaves SVG its text diff", () => {
     expect(isChangesImage("a/b.PNG")).toBe(true);
     expect(isChangesImage("icon.webp")).toBe(true);
     expect(isChangesImage("icon.svg")).toBe(false);
+  });
+});
+
+describe("svgPicture", () => {
+  it("draws the source as it is, with its size in bytes", () => {
+    const source = "<svg><text>Größe #1 100%</text></svg>";
+    const picture = svgPicture(source) as { src: string; bytes: number };
+    expect(picture.bytes).toBe(Buffer.byteLength(source));
+    expect(picture.src).toMatch(/^data:image\/svg\+xml;charset=utf-8;base64,/);
+    expect(Buffer.from(picture.src.split(",")[1]!, "base64").toString()).toBe(source);
   });
 });
 
@@ -63,6 +73,9 @@ describe("loadChangesImages", () => {
     vi.mocked(readWorkspaceFile).mockResolvedValue({ kind: "too-large", path: "assets/logo.png", bytes: 9e6 });
     expect(await loadChangesImages("/repo", file({ status: "untracked", binary: false }), { workspaceId: "w", path: "assets/logo.png" }, ""))
       .toEqual({ after: { unavailable: "This image is too large to show." } });
+    vi.mocked(readWorkspaceFile).mockResolvedValue({ kind: "error", path: "assets/logo.png", bytes: 0, error: "file no longer exists on disk" });
+    expect(await loadChangesImages("/repo", file({ status: "untracked", binary: false }), { workspaceId: "w", path: "assets/logo.png" }, ""))
+      .toEqual({ after: { unavailable: "This file no longer exists on disk." } });
     expect(readWorkspaceBlobImage).not.toHaveBeenCalled();
   });
 });

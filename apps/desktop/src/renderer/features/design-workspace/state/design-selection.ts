@@ -703,6 +703,10 @@ export function settleDesignHistorySelection(workspaceId: string, frame: string 
     return;
   }
   historySelectionByWorkspace.set(workspaceId, { ...asked, until: performance.now() + HISTORY_SELECTION_MS, frame });
+  afterPresses(workspaceId, "history", () => restoreHistorySelection(workspaceId, frame));
+}
+
+function restoreHistorySelection(workspaceId: string, frame: string): void {
   // A frame that shows only its picture sends no snapshot. What was selected in exactly this source is in it.
   const runtime = designFrameRuntime(workspaceId, frame);
   const sourceVersion = runtime && runtime.isActive?.() !== false ? undefined : readSelectionSnapshot(workspaceId)?.frames.find(({ file }) => file === frame)?.sourceVersion;
@@ -1437,6 +1441,14 @@ export async function selectDesignNodeAtLocation(input: {
 const pressesLooking = new Map<string, number>();
 /** What settles by itself leaves the selection to such a press. */
 export const designPressIsLooking = (workspaceId: string): boolean => pressesLooking.has(workspaceId);
+const waitingForPresses = new Map<string, Map<string, () => void>>();
+/** Runs `settle` once no press is looking any more. Only the newest one of
+ * `about` still counts then. */
+function afterPresses(workspaceId: string, about: string, settle: () => void): void {
+  if (!designPressIsLooking(workspaceId)) return settle();
+  const waiting = waitingForPresses.get(workspaceId) ?? new Map<string, () => void>();
+  waitingForPresses.set(workspaceId, waiting.set(about, settle));
+}
 
 /** Canvas body selection shares the generation used by Layers, frame labels,
  * and outside clicks. A late hit can never reopen a selection they replaced.
@@ -1451,7 +1463,12 @@ export async function selectDesignFrameBodyAtLocation(
   } finally {
     const left = pressesLooking.get(workspaceId)! - 1;
     if (left) pressesLooking.set(workspaceId, left);
-    else pressesLooking.delete(workspaceId);
+    else {
+      pressesLooking.delete(workspaceId);
+      const waiting = waitingForPresses.get(workspaceId);
+      waitingForPresses.delete(workspaceId);
+      waiting?.forEach((settle) => settle());
+    }
   }
 }
 
@@ -1471,6 +1488,17 @@ interface DesignFrameBodyPress {
   owner?: DesignPageOwner;
 }
 
+/** The layer a press starts from. One that an undo took away stays selected
+ * until the press is over, so the one it brings back counts by then. */
+function selectedLayerIn(workspaceId: string, frame: string, nodeId: string | null): string | null {
+  const snapshot = designRuntimeFrameState(workspaceId, frame)?.snapshot;
+  if (!nodeId || !snapshot || !holdsEveryLayer(snapshot)) return nodeId;
+  const there = (id: string | null) => id !== null && treeContainsOid(snapshot.tree, designComponentPartHost(id));
+  if (there(nodeId)) return nodeId;
+  const remembered = selectionByGeneration.get(`${workspaceId}\u0000${frame}`)?.get(snapshot.sourceVersion);
+  return remembered?.find((target) => there(target.nodeId ?? null))?.nodeId ?? nodeId;
+}
+
 async function selectFrameBodyAt(
   input: DesignFrameBodyPress,
   retries = 2,
@@ -1480,7 +1508,7 @@ async function selectFrameBodyAt(
   if (!selectionPageOwnerIsCurrent(owner)) return null;
   const current = designWorkspaceView(workspaceId);
   const selectedId =
-    current.selectedFrame === frame.file ? current.selectedNodeId : null;
+    current.selectedFrame === frame.file ? selectedLayerIn(workspaceId, frame.file, current.selectedNodeId) : null;
   // Inside an entered instance (a part selected) a click picks another part;
   // a double-click on a selected instance enters it. Only a frame that
   // places instances ever asks for a part.
@@ -2557,6 +2585,15 @@ export function reconcileDesignRuntimeSnapshot(input: {
     sourceVersion: frame.sourceVersion,
     warnings: snapshot.warnings,
   });
+  afterPresses(workspaceId, `frame:${frame.file}`, () => {
+    const shown = designRuntimeFrameState(workspaceId, frame.file)?.snapshot;
+    if (shown?.revision === snapshot.revision && shown.sourceVersion === snapshot.sourceVersion)
+      reconcileSelection(input, previousRuntimeRevision);
+  });
+}
+
+/** What a frame shows now decides which of its layers can stay selected. */
+function reconcileSelection({ workspaceId, folder, frame, snapshot }: Parameters<typeof reconcileDesignRuntimeSnapshot>[0], previousRuntimeRevision: number | undefined): void {
   const view = designWorkspaceView(workspaceId);
   const completeTree = holdsEveryLayer(snapshot);
   const restored = completeTree ? historySelectionFor(workspaceId, frame.file, snapshot, view.selectedTargets) : null;
@@ -2642,6 +2679,7 @@ export function resetDesignSelectionWorkflowsForTests(): void {
     clearSelectionDetailDemand(workspaceId);
   }
   selectionGenerationByWorkspace.clear();
+  waitingForPresses.clear();
   hoverGenerationByWorkspace.clear();
   for (const queue of hoverReadQueueByWorkspace.values()) {
     queue.pending?.resolve();

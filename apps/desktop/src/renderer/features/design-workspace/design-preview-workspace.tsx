@@ -77,17 +77,27 @@ function usePreviewRead<T>(active: boolean, key: string | null, refresh: number,
   return { value: current?.value, confirmedRefresh: current?.refresh, busy: !!key && current?.refresh !== refresh, error: current?.error && current.refresh === refresh };
 }
 
+/** Where a repository was left, with the steps its canvas can undo. */
+interface RepositoryPlace {
+  selection: { directory?: string; page?: string; frame?: string };
+  history: React.MutableRefObject<BoardHistory | undefined>;
+}
+
 export function DesignPreviewWorkspace({ host, active }: { host: DesignPreviewHost; active: boolean }) {
   const [selected, select] = useState<string>();
+  const places = useRef(new Map<string, RepositoryPlace>());
   const { repositories } = host;
   const repository = selected && repositories.includes(selected) ? selected : repositories[0];
   if (!repository) return null;
+  let place = places.current.get(repository);
+  if (!place) places.current.set(repository, place = { selection: {}, history: { current: undefined } });
   return <PreviewRepository key={repository} host={host} tabActive={active}
-    repository={repository} onRepository={select} />;
+    repository={repository} onRepository={select} place={place} />;
 }
 
-function PreviewRepository({ host, repository, onRepository, tabActive }: {
+function PreviewRepository({ host, repository, onRepository, tabActive, place }: {
   host: DesignPreviewHost;
+  place: RepositoryPlace;
   tabActive: boolean;
   repository: string;
   onRepository: (repository: string) => void;
@@ -96,8 +106,8 @@ function PreviewRepository({ host, repository, onRepository, tabActive }: {
   // Metadata-only replacements must not restart reads or evict the picture cache.
   const [client] = useState(() => host.open(repository));
   const { folder, repositories } = host;
-  const history = useRef<BoardHistory>();
-  const [selection, select] = useState<{ directory?: string; page?: string; frame?: string }>({});
+  const [selection, setSelection] = useState(place.selection);
+  const select = (next: RepositoryPlace["selection"]) => setSelection(place.selection = next);
   const [directoryMenu, setDirectoryMenu] = useState(false);
   const [pageMenu, setPageMenu] = useState(false);
   const [actualSize, setActualSize] = useState(false);
@@ -168,7 +178,7 @@ function PreviewRepository({ host, repository, onRepository, tabActive }: {
     <>
     {pause}
     <div className={conflicts ? "hidden" : "contents"}>
-    <DesignPictureCanvas advanced={catalog.value?.editing} liveApp={catalog.value?.liveApp} history={history} visitPage={page => select({ directory: name, page })} interaction={catalog.value?.interaction} board={catalog.value?.board} active={active && !conflicts} opening={opening} onReveal={reveal} key={JSON.stringify([folder, repository, name, directoryId, page.id])}
+    <DesignPictureCanvas advanced={catalog.value?.editing} liveApp={catalog.value?.liveApp} history={place.history} visitPage={page => select({ directory: name, page })} interaction={catalog.value?.interaction} board={catalog.value?.board} active={active && !conflicts} opening={opening} onReveal={reveal} key={JSON.stringify([folder, repository, name, directoryId, page.id])}
       workspaceId={folder} client={client} pageMenu={pagePicker} directory={directory} page={page} sheets={!!catalog.value?.sheets} navigation={navigation}
       editable={catalog.value?.layers === true} confirmedRefresh={catalog.confirmedRefresh!} refreshing={catalog.busy} catalogError={!!catalog.error} onRefresh={() => setRetry(value => value + 1)} />
     </div>

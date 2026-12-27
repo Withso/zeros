@@ -84,7 +84,7 @@ import {
   resolveModelOption,
   type ModelOption,
 } from "./model-catalog";
-import { effectiveFavoriteModel, getFavoriteModel, useFavoritesVersion } from "./model-favorites";
+import { effectiveFavoriteModel, getFavoriteModel, getFavoriteSelection, useFavoritesVersion } from "./model-favorites";
 import {
   rememberModelConfiguration,
   modelForNewChat,
@@ -98,10 +98,11 @@ import {
   type ModelConfiguration,
 } from "./model-preferences";
 import { claimShortcutPriority } from "./shortcut-priority";
-import { resolveModelPickerShortcut } from "../../shared/lib/navigation-shortcuts";
+import { favoriteModelIndex } from "../../shared/lib/navigation-shortcuts";
+import { useShortcut, useShortcutText } from "../../state/shortcuts";
 import { useSelectedOpenCodeModels } from "./opencode-model-selection";
 import { AgentIcon } from "./agent-icon";
-import { useAgentsSnapshot } from "./agents-cache";
+import { hasConfirmedAgents, useAgentsSnapshot } from "./agents-cache";
 import { isSelectableAgent } from "./agent-runnable";
 import { cloudFailureMessage } from "@zeros/protocol/cloud-v2-relay";
 import { modelContextOptions, type ContextSizeOption } from "@zeros/protocol/model-context";
@@ -200,11 +201,21 @@ function groupTitle(agent: BridgeRegistryAgent, family: string): string {
   return familyTitle(family) || agentTitle(agent, family);
 }
 
+/** Four rows still on their way. */
+const MODEL_BARS = [96, 120, 80, 108].map((width) => (
+  <div key={width} className={cn("flex items-center px-3", MODEL_ROW_HEIGHT)}>
+    <SkeletonLine className="h-3" style={{ width }} />
+  </div>
+));
+
 export function AgentModelMenu({
   agents: agentsProp,
   offered,
   onManageOffered,
   agentsPending = false,
+  agentsFailed = false,
+  onReadAgents,
+  place,
   organizationLocal = false,
   initialize = null,
   value,
@@ -232,6 +243,12 @@ export function AgentModelMenu({
   onManageOffered?: () => void;
   /** The workspace's registry has not answered yet (a cloud workspace still waking). */
   agentsPending?: boolean;
+  /** `agents` could not be read and nothing is known. This Mac's own registry says so itself. */
+  agentsFailed?: boolean;
+  /** Reads them again after a failure, for a favorite chosen meanwhile. */
+  onReadAgents?: () => void;
+  /** The chat and its workspace. A favorite that waits for the agents is forgotten when it changes. */
+  place?: string;
   organizationLocal?: boolean;
   /** Live capability snapshot for the active chat's agent. Other agent groups
    *  have no active session here and intentionally use the curated fallback. */
@@ -274,6 +291,7 @@ export function AgentModelMenu({
   const snapshot = useAgentsSnapshot();
   const { isEnabled } = useEnabledAgents();
   const registry: BridgeRegistryAgent[] | null = offered ? NO_AGENTS : agentsProp !== undefined ? agentsProp : snapshot;
+  const failed = !offered && (agentsFailed || !!registry && registry === snapshot && registry.length === 0 && !hasConfirmedAgents());
   const hasOpenCode = registry?.some(agent => agent.id === "opencode") ?? false;
   const selectedOpenCodeModels = useSelectedOpenCodeModels(hasOpenCode);
   const selectedModelsByAgent = useMemo(() => hasOpenCode
@@ -510,6 +528,16 @@ export function AgentModelMenu({
       agentSupportsFast(value.agentId, activeModel, speedCatalog) || !!activeRow?.model.supportsUltrafast ||
       !!modelContextOptions(activeRow?.model));
 
+  // The favorites show before the agents answer. Effort and Fast can't be set until then, but keep their place, so
+  // the models don't move when they come. While nothing is chosen on Create, the default model decides.
+  // On the very first start nothing names a model yet; most have both.
+  const waiting = registry === null && !failed;
+  const awaited = waiting && (dock.entries.length > 0 || !agentsPending) ? value?.agentId ? value : getFavoriteSelection() : null;
+  const awaitedModel = awaited && (awaited.model ?? effectiveFavoriteModel(awaited.agentId));
+  const awaitedOptions = awaited
+    ? +agentSupportsEffort(awaited.agentId, awaitedModel, initialize) + +agentSupportsFast(awaited.agentId, awaitedModel, initialize)
+    : waiting && !agentsPending && dock.entries.length === 0 ? 2 : 0;
+
   /** What this app remembers a model's effort and speed under. */
   const rememberedAs = (agentId: string, model: string) => offered ? catalogModelId(agentId, model) : model;
   const configureActive = (next: Partial<ModelConfiguration>) => {
@@ -566,6 +594,12 @@ export function AgentModelMenu({
     setHlMode("idle");
   };
 
+  /** In place of the list, or of "none", while the agents have not answered. */
+  const unanswered = failed ? <div role="status" className="text-fg2 px-3 py-2 text-xs">Couldn’t load agents.</div>
+    : registry !== null ? null
+    : agentsPending ? <div role="status" className="text-fg2 px-3 py-2 text-xs">Agents appear when the workspace is ready.</div>
+    : <div aria-busy="true" className="flex flex-col py-1">{MODEL_BARS}</div>;
+
   const hasFooter = !offered || !!onManageOffered || !showsAll;
   const openSettings = (section: string) => {
     requestUserSettingsSection(section);
@@ -615,10 +649,40 @@ export function AgentModelMenu({
     }
     return null;
   };
-  const pickFavorite = (favorite: (typeof favoriteRows)[number]) => {
-    if (favorite.row && !favorite.row.unavailable) pick(favorite.row);
-    else signInFor(favorite);
+  // Before the agents answer nobody knows whether one is signed in, so a choice waits for that. The last one counts.
+  const known = !!offered || (registry !== null && !failed);
+  const [kept, setKept] = useState<{ agentId: string; model: string; byKey: boolean } | null>(null);
+  const chooseFavorite = (favorite: (typeof favoriteRows)[number], byKey = false) => {
+    const { row, entry } = favorite;
+    if (!known) {
+      setKept({ agentId: entry.agentId, model: entry.model, byKey });
+      if (failed) onReadAgents?.();
+    } else if (!row || row.unavailable) signInFor(favorite);
+    else if (byKey) onSelect({ agentId: row.agent.id, agentName: agentTitle(row.agent, row.family), model: row.model.value });
+    else pick(row);
   };
+  const isKept = ({ entry }: (typeof favoriteRows)[number], choice = kept) => entry.agentId === choice?.agentId && entry.model === choice.model;
+  const chooseKept = useRef((_choice: NonNullable<typeof kept>) => {});
+  chooseKept.current = (choice) => {
+    const favorite = favoriteRows.find((candidate) => isKept(candidate, choice));
+    if (favorite) chooseFavorite(favorite, choice.byKey);
+  };
+  const valueKey = JSON.stringify([value?.agentId, value?.model]);
+  const keptFor = useRef({ open, dockShortcuts, place, valueKey });
+  // One choice is dealt with once: those same changes can render again before the state is cleared.
+  const settled = useRef<typeof kept>(null);
+  useEffect(() => {
+    const last = keptFor.current;
+    keptFor.current = { open, dockShortcuts, place, valueKey };
+    if (!kept || settled.current === kept) return;
+    const left = (last.open && !open) || (last.dockShortcuts && !dockShortcuts) || last.place !== place;
+    // The answer itself may change the value: Create sets its default, a new chat repairs its agent.
+    if (!left && !known && last.valueKey === valueKey) return;
+    settled.current = kept;
+    setKept(null);
+    // After those changes, which other effects of this same answer make.
+    if (known && !left) queueMicrotask(() => chooseKept.current(kept));
+  }, [kept, known, open, dockShortcuts, place, valueKey]);
 
   // Claims global shortcut priority while open so bare digits type into
   // search instead of toggling a background question card.
@@ -642,56 +706,44 @@ export function AgentModelMenu({
   // ⌘/ opens the picker, ⇧⌘/ cycles effort, ⇧⌘E toggles Fast, ⌃⌘1–7 switch
   // to a favorite.
   const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const shortcutRef = useRef<(event: KeyboardEvent) => boolean>(() => false);
-  shortcutRef.current = (event) => {
-    const shortcut = resolveModelPickerShortcut(event);
-    if (!shortcut) return false;
-    if (shortcut.kind === "model-favorite") {
-      if (shortcut.index >= FAVORITES_SIZE) return false;
-      // One that a computer doesn't offer keeps its number, so that a key is the same model everywhere.
-      const favorite = favoriteRows.find(({ index }) => index === shortcut.index);
-      if (!favorite) return false;
-      if (favorite.row && !favorite.row.unavailable) {
-        onSelect({ agentId: favorite.row.agent.id, agentName: agentTitle(favorite.row.agent, favorite.row.family), model: favorite.row.model.value });
-      } else {
-        signInFor(favorite);
-      }
-      return true;
-    }
-    if (shortcut.kind === "model-picker") {
-      if (open) returnFocusOnCloseRef.current = true;
-      onOpenChange(!open);
-      return true;
-    }
-    if (!canConfigureActive || !activeRow || !activeConfiguration) return false;
-    if (shortcut.kind === "model-effort") {
-      const levels = effortLevelsForRow(activeRow);
-      if (levels.length === 0) return false;
-      const index = value?.effort === null ? -1 : levels.indexOf(activeConfiguration.effort as (typeof levels)[number]);
-      configureActive({ effort: levels[(index + 1) % levels.length] });
-      return true;
-    }
-    if (!rowSupportsFast(activeRow)) return false;
+  const hasKeyboard = useCallback(() => {
+    const focus = document.activeElement;
+    return !!focus && (!!triggerRef.current?.closest("[data-composer-ask]")?.contains(focus) || !!contentRef.current?.contains(focus));
+  }, []);
+  const composerKeys = { enabled: dockShortcuts, capture: true, once: true, when: hasKeyboard };
+  useShortcut("open-model-picker", () => {
+    if (open) returnFocusOnCloseRef.current = true;
+    onOpenChange(!open);
+  }, composerKeys);
+  useShortcut("cycle-model-effort", () => {
+    const levels = canConfigureActive && activeRow && activeConfiguration ? effortLevelsForRow(activeRow) : [];
+    if (levels.length === 0) return false;
+    const index = value?.effort === null ? -1 : levels.indexOf(activeConfiguration!.effort as (typeof levels)[number]);
+    configureActive({ effort: levels[(index + 1) % levels.length] });
+  }, composerKeys);
+  useShortcut("toggle-model-fast", () => {
+    if (!canConfigureActive || !activeRow || !activeConfiguration || !rowSupportsFast(activeRow)) return false;
     configureActive({ speed: activeSpeed === "off" ? "fast" : "off" });
+  }, composerKeys);
+  const favoriteKeyRef = useRef<(index: number) => boolean>(() => false);
+  favoriteKeyRef.current = (wanted) => {
+    // One that a computer doesn't offer keeps its number, so that a key is the same model everywhere.
+    const favorite = wanted < FAVORITES_SIZE && favoriteRows.find(({ index }) => index === wanted);
+    if (!favorite) return false;
+    chooseFavorite(favorite, true);
     return true;
   };
   useEffect(() => {
     if (!dockShortcuts) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.repeat || !event.metaKey) return;
-      const composer = triggerRef.current?.closest("[data-composer-ask]");
-      const focus = document.activeElement;
-      const inComposer = !!composer && !!focus && composer.contains(focus);
-      const inPicker = !!focus && !!contentRef.current?.contains(focus);
-      if (!inComposer && !inPicker) return;
-      if (shortcutRef.current(event)) {
-        event.preventDefault();
-        event.stopPropagation();
-      }
+      const index = favoriteModelIndex(event);
+      if (event.repeat || index === null || !hasKeyboard() || !favoriteKeyRef.current(index)) return;
+      event.preventDefault();
+      event.stopPropagation();
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [dockShortcuts]);
+  }, [dockShortcuts, hasKeyboard]);
 
   const configurationFor = (row: Row, isActive: boolean) =>
     isActive && activeConfiguration
@@ -783,7 +835,7 @@ export function AgentModelMenu({
                 if (hlMode === "kb") setHlMode("pointer");
               }}
             >
-              {searching && <CommandEmpty>No models match “{search.trim()}”</CommandEmpty>}
+              {searching && (unanswered ?? <CommandEmpty>No models match “{search.trim()}”</CommandEmpty>)}
               {searching || showsAll ? rows.map((row, index) => {
                 const isActive = currentFamily === row.family && activeModel === row.model.value;
                 const key = `${row.agent.id}:${row.model.value}`;
@@ -822,11 +874,7 @@ export function AgentModelMenu({
                     role={pageLoading ? undefined : "status"}
                     className="flex flex-col"
                   >
-                    {[96, 120, 80, 108].map((width) => (
-                      <div key={width} className={cn("flex items-center px-3", MODEL_ROW_HEIGHT)}>
-                        <SkeletonLine className="h-3" style={{ width }} />
-                      </div>
-                    ))}
+                    {MODEL_BARS}
                   </div>
                 ) : pageRows.map((row) => {
                   const isActive = currentFamily === row.family && activeModel === row.model.value;
@@ -878,9 +926,10 @@ export function AgentModelMenu({
                         metadata={metadata}
                         isActive={favorite.active}
                         favorite
+                        pressed={isKept(favorite)}
                         highlightMode={hlMode}
                         showCmdkSelection={showCmdkSelection}
-                        onPick={() => pickFavorite(favorite)}
+                        onPick={() => chooseFavorite(favorite)}
                       />
                     );
                   })}
@@ -900,11 +949,7 @@ export function AgentModelMenu({
                 </>
               )}
             </CommandList>
-          ) : agentsPending ? (
-            <div role="status" className="text-fg2 px-3 py-2 text-xs">
-              Agents appear when the workspace is ready.
-            </div>
-          ) : (
+          ) : unanswered ?? (
             <div className="text-fg2 px-3 py-2 text-xs">
               No connected agents.
             </div>
@@ -924,6 +969,17 @@ export function AgentModelMenu({
               />
             </div>
           )}
+        {!searching && awaitedOptions > 0 && (
+          <div className="border-border2 border-t">
+            <div data-model-options-waiting="" aria-hidden="true" className={MENU_SURFACE_INSET}>
+              {[40, 28].slice(0, awaitedOptions).map((width) => (
+                <div key={width} className={cn("flex items-center px-2", MODEL_ROW_HEIGHT)}>
+                  <SkeletonLine className="h-3" style={{ width }} />
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
         </div>
         {hasFooter && <div data-model-picker-footer className="text-fg3 flex h-8.5 shrink-0 items-center gap-2 pr-1 text-3xxs leading-4">
           <Button type="button" variant="ghost" size="compact" className="text-fg2 gap-1.5 px-2" onClick={() => { if (!onManageOffered) return openSettings("models"); onOpenChange(false); onManageOffered(); }}>
@@ -1057,6 +1113,7 @@ function ListItem({
   disabled = false,
   title,
   favorite = false,
+  pressed = false,
   showIcon = true,
   showCheck = true,
   ariaLabel,
@@ -1076,6 +1133,8 @@ function ListItem({
   disabled?: boolean;
   title?: string;
   favorite?: boolean;
+  /** Chosen, and waiting for the agents: it keeps the fill it has under the pointer. */
+  pressed?: boolean;
   /** Favorites and the outside-favorites row carry the logo; agent pages and
    *  search rows don't (their agent is the page or the group heading). */
   showIcon?: boolean;
@@ -1093,6 +1152,7 @@ function ListItem({
       value={value}
       data-model-key={value}
       data-model-favorite={favorite ? "" : undefined}
+      data-pressed={pressed ? "" : undefined}
       data-model-unavailable={disabled ? "" : undefined}
       aria-current={isActive ? "true" : undefined}
       disabled={disabled}
@@ -1102,6 +1162,7 @@ function ListItem({
         MODEL_ROW_HEIGHT,
         !showCmdkSelection && "data-[selected=true]:bg-bg3",
         showCmdkSelection && highlightMode === "pointer" && "data-[selected=true]:hover:bg-bg3-hover",
+        pressed && "bg-bg3-hover data-[selected=true]:bg-bg3-hover",
       )}
       onSelect={onPick}
     >
@@ -1215,6 +1276,7 @@ function ModelOptions({
   onChange: (next: Partial<ModelConfiguration>) => void;
   submenuProps: SubmenuProps;
 }) {
+  const effortKeys = useShortcutText("cycle-model-effort"), fastKeys = useShortcutText("toggle-model-fast");
   const levels = effortLevelsForRow(row);
   const agentId = row.agent.id;
   const model = row.model.value;
@@ -1233,7 +1295,7 @@ function ModelOptions({
             className={cn(OPTION_ROW, MENU_ITEM_RADIUS, MODEL_ROW_HEIGHT)}
           >
             <span className="min-w-0 flex-1">Effort</span>
-            <Kbd aria-hidden="true" className="gap-0 border-transparent bg-transparent">⇧⌘/</Kbd>
+            {effortKeys && <Kbd aria-hidden="true" className="gap-0 border-transparent bg-transparent">{effortKeys}</Kbd>}
             <span className="text-fg3">{effortUnset ? "Default" : effortLabel(agentId, configuration.effort)}</span>
             <ChevronRight className="text-fg3 size-3.5 shrink-0" aria-hidden="true" />
           </DropdownMenuTrigger>
@@ -1255,7 +1317,7 @@ function ModelOptions({
             className={cn(OPTION_ROW, MENU_ITEM_RADIUS, MODEL_ROW_HEIGHT)}
           >
             <span className="min-w-0 flex-1">Fast</span>
-            <Kbd aria-hidden="true" className="gap-0 border-transparent bg-transparent">⇧⌘E</Kbd>
+            {fastKeys && <Kbd aria-hidden="true" className="gap-0 border-transparent bg-transparent">{fastKeys}</Kbd>}
             <span className="text-fg3">{speed === "ultrafast" ? "Ultrafast" : speed === "fast" ? "On" : "Off"}</span>
             <ChevronRight className="text-fg3 size-3.5 shrink-0" aria-hidden="true" />
           </DropdownMenuTrigger>
@@ -1271,7 +1333,7 @@ function ModelOptions({
       ) : fast && (
         <label className={cn("text-fg1 flex cursor-pointer items-center gap-2 px-2 text-xs", MENU_ITEM_RADIUS, MODEL_ROW_HEIGHT)}>
           <span className="min-w-0 flex-1">Fast</span>
-          <Kbd aria-hidden="true" className="gap-0 border-transparent bg-transparent">⇧⌘E</Kbd>
+          {fastKeys && <Kbd aria-hidden="true" className="gap-0 border-transparent bg-transparent">{fastKeys}</Kbd>}
           <Switch
             aria-label={`Fast mode for ${model}`}
             data-model-fast-switch

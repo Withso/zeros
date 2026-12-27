@@ -1,6 +1,7 @@
 import { gitLog, type Commit } from "@/renderer/platform/git";
 import { turnsList, type TurnInfo } from "@/renderer/platform/turns";
 import type { TurnHistoryCursor } from "@zeros/protocol/changes-history";
+import { canChooseChangesScope } from "./changes-scope";
 
 const PAGE_SIZE = 500;
 
@@ -10,6 +11,7 @@ export async function loadChangesCommits(
   workspaceId: string,
   base: string,
 ): Promise<Commit[]> {
+  if (!canChooseChangesScope(workspaceId)) return [];
   const commits: Commit[] = [];
   let ref: string | undefined;
   for (let skip = 0; ; skip += PAGE_SIZE) {
@@ -30,6 +32,7 @@ export async function loadChangesTurns(
   workspaceId: string,
   _folder?: string,
 ): Promise<TurnInfo[]> {
+  if (!canChooseChangesScope(workspaceId)) return [];
   try {
     return await readChangesTurns(workspaceId);
   } catch (error) {

@@ -117,6 +117,7 @@ vi.mock("@/renderer/shared/ui/primitives", async () => {
     Button: ({ children, ...props }: any) =>
       React.createElement("button", props, children),
     Checkbox: () => null,
+    TruncateStart: ({ children }: any) => React.createElement("span", null, children),
     Tooltip: ({ children }: any) =>
       React.createElement(React.Fragment, null, children),
   };
@@ -180,13 +181,10 @@ afterEach(() => {
 
 describe("ChangesDiffViewer cold output-limit placeholder", () => {
   it.each([
-    ["Local", "/tmp/zeros", "diff is larger than 64 MB — too big to display"],
-    [
-      "Cloud",
-      "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222",
-      "This result is too large. Select a file to view its changes.",
-    ],
-  ])("shows the %s size explanation after a cold expanded no-patch load", async (_placement, workspaceId, message) => {
+    ["Local", "/tmp/zeros"],
+    ["Cloud", "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222"],
+  ])("shows the %s size explanation after a cold expanded no-patch load", async (_placement, workspaceId) => {
+    const message = "This change is too large to show.";
     doubles.result = { message };
     const file = {
       path: "rewrite.txt",

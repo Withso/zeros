@@ -3,6 +3,7 @@ import { FileText } from "lucide-react";
 import type { ContentBlock, TextResourceContents } from "@zeros/protocol/agent-events";
 import { Button } from "@/renderer/shared/ui/primitives/button";
 import { Dialog, DialogBody, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/renderer/shared/ui/primitives/dialog";
+import { LocalLinkHtml } from "../local-links/text";
 import { renderMarkdown } from "../markdown";
 
 export function embeddedMarkdownResource(block: ContentBlock): TextResourceContents | undefined {
@@ -29,7 +30,7 @@ export function ToolMarkdownResource({ label, text, active }: { label: string; t
         <DialogHeader><DialogTitle>{label}</DialogTitle></DialogHeader>
         <DialogBody className="overflow-y-auto">
           {/* The payload is already in the transcript; previewing it has no filesystem or media request. */}
-          <div className="zeros-agent-md zeros-agent-md--document select-text text-reading" dangerouslySetInnerHTML={{ __html: html }} />
+          <LocalLinkHtml className="zeros-agent-md zeros-agent-md--document select-text text-reading" html={html} links={false} />
         </DialogBody>
       </DialogContent>
     </Dialog>

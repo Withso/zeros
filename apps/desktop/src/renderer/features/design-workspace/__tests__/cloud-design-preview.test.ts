@@ -5,7 +5,7 @@ import { registerLiveChatFileStager, type ComposerFileDelivery } from "../../age
 import { useWorkspaceStore } from "../../../state/workspace-store";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { handleCopyPathKey } from "../../../shell/conversation/copy-path-shortcut";
 import { TooltipProvider } from "../../../shared/ui/primitives";
 import { refreshGitAfterAgentTurns, resetGitRefreshKeysForTests } from "../../../shell/use-git-refresh-key";
@@ -15,7 +15,7 @@ import { DesignFrameList } from "../design-frame-picker";
 import { DesignScene } from "../design-scene";
 import { attachDesignScene, type SceneView } from "../design-scene-viewport";
 
-const vm = vi.hoisted(() => ({ live: vi.fn(), board: vi.fn(), layers: vi.fn(), catalog: vi.fn(), preview: vi.fn(), active: true }));
+const vm = vi.hoisted(() => ({ live: vi.fn(), board: vi.fn(), layers: vi.fn(), catalog: vi.fn(), preview: vi.fn(), active: true, repositories: ["org/app"] }));
 const firstWorkspace = "cloud://4e9321a6-0f77-4c61-8a47-adcba781f634/ab0a21ca-f72f-4ec8-9065-39577c029f44";
 const agentFinished = (folder = firstWorkspace) => act(async () => { refreshGitAfterAgentTurns([folder]); });
 vi.mock("../design-workspace", () => ({
@@ -30,7 +30,7 @@ vi.mock("../../../platform/bridge/direct-design-engine", () => ({
   cloudDesignEngineState: () => "unavailable", connectCloudDesignEngine: async () => {}, subscribeCloudDesignEngine: () => () => {},
 }));
 vi.mock("../../../platform/bridge/direct-design", () => ({
-  cloudDesignTarget: (folder: string) => ({ key: folder, repositories: ["org/app"] }),
+  cloudDesignTarget: (folder: string) => ({ key: folder, repositories: vm.repositories }),
   cloudDesignAgentDirectory: (_workspace: string, repository: string, directory: string) => `folder of ${repository}/${directory}`,
   directDesignLive: vm.live, directDesignBoard: vm.board, directDesignLayers: vm.layers, directDesignCatalog: vm.catalog, directDesignPreview: vm.preview, directDesignPicture: vm.preview,
 }));
@@ -52,6 +52,7 @@ beforeEach(() => {
   document.body.appendChild(container);
   root = createRoot(container);
   vm.active = true;
+  vm.repositories = ["org/app"];
   resetGitRefreshKeysForTests();
   vm.layers.mockReset();
   vm.catalog.mockReset().mockResolvedValue(scene);
@@ -377,7 +378,7 @@ it("shares the Local inspector shortcuts and limits Cloud layers to available fr
   }));
   vm.catalog.mockResolvedValue({ directories: [{ ...dir, pages: [{ ...page, frames }] }] });
   const toggle = () => act(() => {
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "\\", metaKey: true }));
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "\\", metaKey: true, bubbles: true }));
   });
   await render();
   const outside = document.createElement("input");
@@ -457,7 +458,7 @@ it("uses the workspace controls and restores canvas focus when hiding a focused 
   expect(container.querySelector("[data-design-workspace-surface]")?.getAttribute("data-design-workspace-id")).toBe(firstWorkspace);
   expect(container.querySelector('[data-design-directory-header][aria-label="Design directory"]')).toBeTruthy();
   const toggle = () => act(() => {
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "\\", ctrlKey: true }));
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "\\", ctrlKey: true, bubbles: true }));
   });
   toggle();
   const tab = container.querySelector<HTMLElement>('[role="tab"]')!;
@@ -1277,6 +1278,78 @@ it("follows undo to the owning page and keeps redo through a page switch", async
   expect(vm.layers.mock.calls[2]?.[3].patch).toEqual({ restore });
   expect(control("Page: Home")).toBeTruthy();
   expect(control("Redo edit")).toBeTruthy();
+});
+
+async function chooseRepository(name: string) {
+  Element.prototype.scrollIntoView ??= () => {};
+  const press = (target: HTMLElement) => act(async () => { target.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+  await press(control("Repository"));
+  await press([...document.querySelectorAll<HTMLElement>('[role="option"]')].find(item => item.textContent === name)!);
+  expect(control("Repository").textContent).toBe(name);
+}
+
+describe("undo in a workspace of several repositories", () => {
+  const scenes = (revision = "a") => async (_folder: string, repository: string) => ({ layers: true, board: true, directories: ["Design", "Shop"].map(name => ({
+    directory: name, directoryId: `${repository}/${name}`, revision: revision.repeat(64), pages: ["Home", "Other"].map(title => ({ id: title.toLowerCase(), title,
+      frames: [{ id: "one", title: "First", width: 800, height: 600, placement: { x: 0, y: 0, z: 0 } }] })) })) });
+  /** Saves words in the frame shown and answers with the way back. */
+  async function edit(words: string) {
+    const canvas = container.querySelector("canvas")!;
+    Object.assign(canvas, { setPointerCapture() {}, hasPointerCapture: () => false });
+    for (const type of ["pointerdown", "pointerup"]) act(() => { canvas.dispatchEvent(new MouseEvent(type, { clientX: 400, clientY: 300 })); });
+    vm.layers.mockResolvedValueOnce(editableDoc);
+    await act(async () => control("Edit frame").click());
+    await pickEditableLayer("Title");
+    act(() => changeField(control("Text content"), words));
+    const restore = crypto.randomUUID();
+    vm.layers.mockResolvedValueOnce({ ...editableDoc, revision: "d".repeat(64), restore });
+    await act(async () => control("Save changes").click());
+    await act(async () => control("Finish editing").click());
+    return restore;
+  }
+  async function choose(trigger: string, role: string, name: string) {
+    await act(async () => { container.querySelector(trigger)!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    await act(async () => [...document.querySelectorAll<HTMLElement>(`[role="${role}"]`)].find(item => item.textContent === name)!.click());
+  }
+
+  beforeEach(async () => {
+    vm.repositories = ["org/app", "org/web"];
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    vi.spyOn(HTMLCanvasElement.prototype, "clientWidth", "get").mockReturnValue(800);
+    vi.spyOn(HTMLCanvasElement.prototype, "clientHeight", "get").mockReturnValue(600);
+    vm.catalog.mockImplementation(scenes());
+    vm.preview.mockImplementation(() => new Promise(() => {}));
+    await render();
+  });
+
+  it("keeps each repository's steps, and opens it where it was left", async () => {
+    await choose("[data-design-directory-trigger]", "menuitem", "Shop");
+    await choose("[data-design-page-trigger]", "menuitemradio", "Other");
+    const app = await edit("In the app");
+    await chooseRepository("org/web");
+    expect(control("Undo edit")).toBeNull();
+    const web = await edit("On the web");
+    for (const [repository, token, directory, page] of [["org/app", app, "Shop", "Other"], ["org/web", web, "Design", "Home"]] as const) {
+      await chooseRepository(repository);
+      expect(container.querySelector("[data-design-directory-trigger]")!.textContent).toBe(directory);
+      expect(control(`Page: ${page}`)).toBeTruthy();
+      vm.layers.mockResolvedValueOnce({ ...editableDoc, restore: crypto.randomUUID() });
+      await act(async () => control("Undo edit").click());
+      expect(vm.layers.mock.calls.at(-1)![1]).toMatchObject({ repository, directory });
+      expect(vm.layers.mock.calls.at(-1)![3].patch).toEqual({ restore: token });
+      expect((control("Undo edit") as HTMLButtonElement).disabled).toBe(true);
+      expect((control("Redo edit") as HTMLButtonElement).disabled).toBe(false);
+    }
+  });
+
+  it("drops the steps of a canvas that changed while another repository was open", async () => {
+    await edit("In the app");
+    await chooseRepository("org/web");
+    vm.catalog.mockImplementation(scenes("c"));
+    await chooseRepository("org/app");
+    expect(control("Page: Home")).toBeTruthy();
+    expect(control("Undo edit")).toBeNull();
+  });
 });
 
 it("focuses a VM page on open, keeps Backspace inside it, and retires input on hide", async () => {

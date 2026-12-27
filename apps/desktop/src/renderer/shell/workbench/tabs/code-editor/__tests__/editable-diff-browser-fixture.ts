@@ -58,7 +58,8 @@ export async function buildEditableDiffFixture(
             ? `const snapshot = { data: ${JSON.stringify(patch)}, updatedAt: 1, loading: false, refreshing: false, error: null };
                export const useWorkspaceFileDiffSnapshot = () => snapshot;
                export const loadWorkspaceFileDiff = async () => snapshot.data;
-               export const workspaceFileDiffKey = query => JSON.stringify(query);`
+               export const workspaceFileDiffKey = query => JSON.stringify(query);
+               export const prefetchWorkspaceFileRead = () => {}, prefetchWorkspaceFileDiff = () => {};`
             : args.path.endsWith("tab-status") ? "export const useWorkbenchStatusSource = () => {};"
               : args.path.endsWith("scroll-memory") ? "export const useScrollMemory = () => {};"
                 : 'export const useCodeTheme = () => "default";',

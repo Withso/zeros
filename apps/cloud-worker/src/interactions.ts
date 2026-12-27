@@ -70,7 +70,7 @@ export class AgentInteractions {
       this.pending.delete(value.id); clearTimeout(pending.timer); pending.detach?.(); pending.resolve(cancelledInteraction(value));
       this.owner.timeout(INPUT_CANCELLED);
     });
-    const abort = () => { void this.finish(pending, cancelledInteraction(value), INPUT_CANCELLED).catch(() => {}); };
+    const abort = () => { void this.finish(pending, cancelledInteraction(value, true), INPUT_CANCELLED).catch(() => {}); };
     signal?.addEventListener("abort", abort, { once: true });
     pending.detach = () => signal?.removeEventListener("abort", abort);
     this.armTimeout(pending);
@@ -123,7 +123,7 @@ export class AgentInteractions {
 
   async dismiss(reason: string): Promise<void> {
     const parkPlan = this.owner.agentId === "claude" && (reason === INPUT_STOPPED || reason === INPUT_TIMEOUT);
-    await Promise.all([...this.pending.values()].map(pending => this.finish(pending, cancelledInteraction(pending.value), reason, parkPlan)));
+    await Promise.all([...this.pending.values()].map(pending => this.finish(pending, cancelledInteraction(pending.value, true), reason, parkPlan)));
   }
 
   private finish(pending: Pending, response: InteractionResponse, reason?: string, parkPlan = false, directReply = false): Promise<void> {

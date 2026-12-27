@@ -25,6 +25,7 @@ import {
   AvatarFallback,
   AvatarImage,
   Button,
+  TruncateStart,
 } from "@/renderer/shared/ui/primitives";
 import { cn } from "@/renderer/shared/ui/cn";
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
@@ -209,15 +210,36 @@ export function ViewedToggle({
 
 // ── misc ─────────────────────────────────────────────────────
 
-/** Directory-muted path: "apps/desktop/src/renderer/shell/" in fg2 + "file.tsx" in fg1. */
-export function FilePathLabel({ path }: { path: string }) {
-  const idx = path.lastIndexOf("/");
-  const dir = idx >= 0 ? path.slice(0, idx + 1) : "";
-  const name = idx >= 0 ? path.slice(idx + 1) : path;
+const splitPath = (path: string) => {
+  const nameStart = path.lastIndexOf("/") + 1;
+  return { folder: path.slice(0, nameStart), name: path.slice(nameStart) };
+};
+
+const MOVED_TO = <span className="shrink-0 px-1.5">→</span>;
+
+/** `from` is the folder a moved file came from; both folders give way alike. */
+function FilePath({ path, from }: { path: string; from?: string }) {
+  const { folder, name } = splitPath(path);
   return (
-    <span className="min-w-0 truncate font-mono text-xs">
-      {dir && <span className="text-fg2">{dir}</span>}
-      <span className="text-fg1">{name}</span>
+    <span className="flex min-w-0 overflow-hidden">
+      {from && <TruncateStart>{from}</TruncateStart>}
+      {from && MOVED_TO}
+      {folder && <TruncateStart>{folder}</TruncateStart>}
+      <span data-file-name="" className="text-fg1 max-w-full shrink-0 truncate">{name}</span>
+    </span>
+  );
+}
+
+/** A file's path, its folder in the row's color and its name in fg1. The folder gives way first, from its start. A moved file shows where it was, too; its name only once unless that changed. */
+export function FilePathLabel({ path, oldPath }: { path: string; oldPath?: string | null }) {
+  if (!oldPath || oldPath === path) return <FilePath path={path} />;
+  const old = splitPath(oldPath);
+  if (old.folder && old.name === splitPath(path).name) return <FilePath path={path} from={old.folder} />;
+  return (
+    <span className="flex min-w-0">
+      <FilePath path={oldPath} />
+      {MOVED_TO}
+      <FilePath path={path} />
     </span>
   );
 }

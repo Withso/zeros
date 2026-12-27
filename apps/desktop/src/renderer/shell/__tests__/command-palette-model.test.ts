@@ -11,11 +11,13 @@ import {
   paletteCapabilities,
   paletteWorkspacesForOwner,
   selectPaletteEntries,
+  searchTextPaletteEntries,
   settingsPaletteEntries,
   unopenedMachineWorkspaces,
   workspacePaletteEntries,
   type PaletteEntry,
 } from "../command-palette-model";
+import { forgetRemoteProject, publishRemoteProject } from "../../state/remote-workspace-catalog";
 import type { DesignPaletteEntry } from "../../features/design-workspace/state/design-palette-source";
 import type { GitShortcut } from "../pr/git-shortcuts";
 
@@ -233,6 +235,30 @@ describe("supported command availability", () => {
     expect(ids).not.toContain("action:feedback");
   });
 
+  it("offers to search the text of the files where that works", () => {
+    const row = (input: Partial<Parameters<typeof paletteCapabilities>[0]>) =>
+      actionPaletteEntries(paletteCapabilities({ ...capabilityInput, ...input })).find((entry) => entry.id === "action:search-text");
+    const offered = { label: "Search text in files", group: "Workspace actions", shortcut: "⇧⌘F" };
+    expect(row({})).toMatchObject(offered);
+    const inCloud = { workspace: cloud, folder: cloud.path, localOwner: false };
+    expect(row({ ...inCloud, cloudStatus: "ready" })).toMatchObject(offered);
+    const remote = "remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+    for (const input of [
+      { onWorkspacePage: false },
+      { loading: true },
+      { ...inCloud, cloudStatus: "stopped" },
+      { workspace: workspace(remote, { path: remote, repoRoot: remote }), folder: remote },
+    ]) expect(row(input)).toBeUndefined();
+  });
+
+  it("passes the words on below the files, and says so when no file has the name", () => {
+    expect(searchTextPaletteEntries(" cookie ", true)).toMatchObject([
+      { category: "files", group: "Files", label: "Search text in files for “cookie”", shortcut: "⇧⌘F", target: { type: "search-text", words: "cookie" } },
+    ]);
+    expect(searchTextPaletteEntries("cookie", false)[0]!.group).toBe("No file has this name");
+    expect(searchTextPaletteEntries("  ", false)).toEqual([]);
+  });
+
   it("names another computer's workspace by that computer, and offers only what works there", async () => {
     const { publishRemoteProject, forgetRemoteProject } = await import("../../state/remote-workspace-catalog");
     const path = "remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
@@ -410,6 +436,9 @@ describe("supported command availability", () => {
       "settings:general",
     );
     expect(ids({ computerUseSectionActive: false })).toContain("settings:general");
+    for (const unified of [false, true])
+      for (const query of ["send messages with", "send key", "enter"])
+        expect(selectPaletteEntries(settingsPaletteEntries({ ...context, unified }), "settings", query)[0]?.id).toBe("settings:general");
     // Local Storage describes this Mac for every owner, and only in the Mac app.
     expect(localIds).toContain("settings:local-storage");
     expect(cloudIds).toContain("settings:local-storage");
@@ -479,6 +508,9 @@ describe("command search", () => {
       ),
     ).toContain("settings:appearance");
     expect(selectPaletteEntries(entries, "actions", "font")).toEqual([]);
+    for (const word of ["change", "remap", "keys"]) {
+      expect(selectPaletteEntries(entries, "all", word).map(({ label }) => label)).toContain("Keyboard shortcuts");
+    }
     expect(selectPaletteEntries(entries, "all", "zzzz-absent")).toEqual([]);
     expect(new Set(entries.map((entry) => entry.id)).size).toBe(entries.length);
   });
@@ -602,6 +634,42 @@ describe("palette match ranking", () => {
     expect(selectPaletteEntries(files, "files", "button")).toEqual(files);
   });
 
+  const remotePath = "remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+  it.each([
+    ["this Mac", titled("w1", "card-payments", 900)],
+    ["the cloud", titled("w1", "card-payments", 900, { placement: "cloud", path: "cloud://org-a/w1", repoRoot: "cloud://org-a/w1" })],
+    ["another computer", titled("w1", "card-payments", 900, { placement: "remote" as Workspace["placement"], path: remotePath, repoRoot: remotePath })],
+  ])("finds chats on %s by whole words only, workspaces by scattered letters too", (_where, row) => {
+    const chats = chatPaletteEntries(
+      [
+        { ...chat("open", row.path, 900), title: "Check that product photos load quickly", agentName: "Claude" },
+        { ...chat("closed", row.path, 800), title: "Clean up the sort order per category", archived: true },
+      ],
+      [row],
+      [row],
+      1_000,
+    );
+    const entries = [...workspacePaletteEntries([row], [], "active"), ...chats];
+    const ids = (category: "all" | "chats", query: string) =>
+      selectPaletteEntries(entries, category, query).map((entry) => entry.target.type === "chat" ? entry.target.chatId : entry.category);
+    expect(ids("all", "cpay")).toEqual(["workspaces"]);
+    expect(ids("chats", "cpay")).toEqual([]);
+    expect(ids("chats", "photo quick")).toEqual(["open"]);
+    expect(ids("chats", "photo cpay")).toEqual([]);
+    expect(ids("chats", "sort")).toEqual(["closed"]);
+    // By its workspace, its branch and its agent.
+    expect(ids("chats", "card-pay")).toEqual(["open", "closed"]);
+    expect(ids("chats", "zeros/w1")).toEqual(["open", "closed"]);
+    expect(ids("chats", "claude")).toEqual(["open"]);
+    expect(ids("chats", "clde")).toEqual([]);
+  });
+
+  it("finds a chat title with or without its apostrophe", () => {
+    const parent = workspace("parent");
+    const chats = chatPaletteEntries([{ ...chat("c1", parent.path), title: "Let’s talk" }], [parent], [parent], 1_000);
+    for (const query of ["lets talk", "let's talk", "let’s"]) expect(labels(selectPaletteEntries(chats, "chats", query))).toEqual(["Let’s talk"]);
+  });
+
   it("ranks a detail or keyword match after any name match", () => {
     const rows = [
       titled("w1", "Planner", 900, { branch: "main" }),
@@ -609,6 +677,63 @@ describe("palette match ranking", () => {
     ];
     const entries = workspacePaletteEntries(rows, [], "active");
     expect(labels(selectPaletteEntries(entries, "workspaces", "main"))).toEqual(["domain-x", "Planner"]);
+  });
+});
+
+describe("a workspace and its only chat with one name", () => {
+  const remotePath = "remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+  const boston = workspace("w1", { title: "boston", branch: "zeros/w1", lastActiveAt: 900 });
+  const only = (row: Workspace, overrides: Partial<ChatThread> = {}): ChatThread => ({ ...chat("c1", row.path, 900), title: "boston", ...overrides });
+  const list = (rows: Workspace[], chats: ChatThread[], category: "all" | "chats" = "all", query = "boston") =>
+    selectPaletteEntries([...workspacePaletteEntries(rows, [], "active"), ...chatPaletteEntries(chats, rows, rows, 1_000)], category, query)
+      .map(({ target }) => target.type === "chat" ? target.chatId : target.type === "workspace" ? target.workspace.id : target.type);
+
+  it.each([
+    ["this Mac", boston],
+    ["the cloud", { ...boston, placement: "cloud" as const, path: "cloud://org-a/w1", repoRoot: "cloud://org-a/w1" }],
+  ])("stands once on All, on %s, and Chats keeps the chat", (_where, row) => {
+    for (const query of ["", "boston"]) {
+      expect(list([row], [only(row)], "all", query)).toEqual(["w1"]);
+      expect(list([row], [only(row)], "chats", query)).toEqual(["c1"]);
+    }
+  });
+
+  it("stands twice for a computer's workspace until this window has opened it", () => {
+    const row = { ...boston, placement: "remote" as Workspace["placement"], path: remotePath, repoRoot: remotePath };
+    expect(list([row], [only(row)])).toEqual(["w1", "c1"]);
+    publishRemoteProject(remotePath, "web");
+    try {
+      expect(list([row], [only(row)])).toEqual(["w1"]);
+    } finally {
+      forgetRemoteProject(remotePath);
+    }
+  });
+
+  it("keeps the chat where its workspace's row says or opens something else", () => {
+    const second = { ...chat("c2", boston.path, 800), title: "Fix the export" };
+    expect(list([boston], [only(boston), second])).toEqual(["w1", "c1", "c2"]);
+    expect(list([boston], [only(boston, { title: "Boston" })])).toEqual(["w1", "c1"]);
+    expect(list([boston], [only(boston, { folder: `${boston.path}/src` })])).toEqual(["w1", "c1"]);
+    expect(list([boston], [only(boston, { archived: true })])).toEqual(["w1", "c1"]);
+    // A closed chat is none of the open ones, and keeps its row.
+    expect(list([boston], [only(boston), { ...second, archived: true }])).toEqual(["w1", "c2"]);
+  });
+
+  it("keeps the chat wherever its workspace isn't listed", () => {
+    expect(list([boston], [only(boston, { agentName: "Claude" })], "all", "claude")).toEqual(["c1"]);
+    const newer = Array.from({ length: 5 }, (_, i) => workspace(`n${i}`, { lastActiveAt: 1_000 + i }));
+    expect(list([...newer, boston], [only(boston)], "all", "")).toEqual(["n4", "n3", "n2", "n1", "n0", "c1"]);
+  });
+
+  it("fills the place of a hidden chat with the next one", () => {
+    const others = workspace("w2", { title: "denver" });
+    const chats = Array.from({ length: 6 }, (_, i) => ({ ...chat(`d${i}`, others.path, 800 - i), title: `Task ${i}` }));
+    expect(list([boston, others], [only(boston), ...chats], "all", "")).toEqual(["w1", "w2", "d0", "d1", "d2", "d3", "d4"]);
+  });
+
+  it("leaves two workspaces with one name as two rows", () => {
+    const twin = { ...boston, id: "w3", path: "/repo/w3", lastActiveAt: 800 };
+    expect(list([boston, twin], [only(boston), { ...only(twin), id: "c3" }])).toEqual(["w1", "w3"]);
   });
 });
 

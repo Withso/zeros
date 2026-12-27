@@ -3,6 +3,8 @@
 // as the window's starting zoomFactor.
 import fs from "node:fs";
 import path from "node:path";
+import type { WebContents } from "electron";
+import { IPC_EVENT_CHANNEL } from "./ipc/events";
 
 export const APP_ZOOM_MIN = 0.8;
 export const APP_ZOOM_MAX = 1.5;
@@ -38,7 +40,15 @@ export function persistAppZoom(userData: string, factor: number): void {
 }
 
 /** Apply and keep a zoom for the window. */
-export function setAppZoom(contents: { setZoomFactor(factor: number): void }, userData: string, factor: number): void {
+export function setAppZoom(
+  contents: Pick<WebContents, "getZoomFactor" | "setZoomFactor" | "send">,
+  userData: string,
+  factor: number,
+): void {
+  const previous = contents.getZoomFactor();
   contents.setZoomFactor(factor);
+  if (previous !== factor) {
+    contents.send(IPC_EVENT_CHANNEL, { name: "app-zoom-changed", payload: factor });
+  }
   persistAppZoom(userData, factor);
 }

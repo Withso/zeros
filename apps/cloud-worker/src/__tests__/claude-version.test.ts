@@ -3,12 +3,27 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { expect, it } from "vitest";
+import { modelNeedsNewerProgram } from "@zeros/protocol/model-version";
+import { CLOUD_WORKER_FEATURES } from "../worker-features";
 import { CLAUDE_VERSION } from "../drivers/claude/driver";
 import { CloudWorker } from "../worker";
 import { CLIENT_A, FakeRelay, browserFrame, config } from "./worker-fixtures";
 
 const require = createRequire(import.meta.url);
 const pin = require("../../package.json").dependencies["@anthropic-ai/claude-agent-sdk"] as string;
+
+it("publishes Bot Claude 5.6 support only with a compatible pinned Claude Code", () => {
+  const models: { value: string; minCliVersion?: string }[] = require("../../../../catalogs/models-v1.json").families.claude;
+  const sdk = require.resolve("@anthropic-ai/claude-agent-sdk");
+  const { claudeCodeVersion } = require(join(dirname(sdk), "package.json"));
+  expect(CLOUD_WORKER_FEATURES.split(",")).toContain("bot-claude-56-v1");
+  expect(claudeCodeVersion).toMatch(/^\d+\.\d+\.\d+$/);
+  for (const id of ["claude-opus-5-6[1m]", "claude-sonnet-5-6[1m]"]) {
+    const model = models.find(row => row.value === id);
+    expect(model?.minCliVersion).toBeDefined();
+    expect(modelNeedsNewerProgram(model!, claudeCodeVersion)).toBe(false);
+  }
+});
 
 it("keeps the Claude launcher pin aligned with the installed SDK and native package", () => {
   const sdk = require.resolve("@anthropic-ai/claude-agent-sdk");

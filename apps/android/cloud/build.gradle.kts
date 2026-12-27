@@ -31,8 +31,11 @@ kotlin {
     compilerOptions {
         allWarningsAsErrors = !providers.gradleProperty("showWarnings").isPresent
         extraWarnings = true
-        // The code Room generates has it on every line, and warnings can't be turned off for generated files alone.
-        freeCompilerArgs.add("-Xwarning-level=REDUNDANT_VISIBILITY_MODIFIER:disabled")
+        // The code Room generates has both, and warnings can't be turned off for generated files alone.
+        freeCompilerArgs.addAll(
+            "-Xwarning-level=REDUNDANT_VISIBILITY_MODIFIER:disabled",
+            "-Xwarning-level=CAN_BE_VAL:disabled",
+        )
     }
 }
 

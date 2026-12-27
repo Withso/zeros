@@ -64,4 +64,12 @@ describe("design layer labels", () => {
     expect(designFrameLayerLabel(undefined)).toBe("Frame");
     expect(designFrameLayerLabel("text")).toBe("Text");
   });
+
+  it("calls a layer drawn with the rectangle tool Rectangle until it gets a name", () => {
+    const layer = { oid: "rectangle-1", tag: "div", name: "div", children: [] };
+    expect(designRuntimeLayerDisplayName(layer)).toBe("Rectangle");
+    expect(designRuntimeLayerDisplayName({ ...layer, layerName: "Badge" })).toBe("Badge");
+    expect(designRuntimeLayerDisplayName({ ...layer, oid: "frame-1" })).toBe("Frame");
+    expect(designRuntimeLayerDisplayName({ ...layer, text: "Buy" })).toBe("Text");
+  });
 });

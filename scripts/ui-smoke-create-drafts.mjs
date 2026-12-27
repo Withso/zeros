@@ -8,6 +8,13 @@ const repositories = [
 const notes = "# Attachment review\n\nThe draft and these files stay on this device until Create.\n\n- Read the notes\n- Check the image and recording\n\n```ts\nconst ready = true;\n```\n";
 const markdown = { name: "notes.md", mimeType: "text/markdown", buffer: Buffer.from(notes) };
 
+/** Playwright's empty fill presses Delete before ProseMirror has read the new selection, so the text can stay. */
+async function clearText(editor) {
+  await editor.press("ControlOrMeta+a");
+  await editor.press("Backspace");
+  await expect(editor).toBeEmpty();
+}
+
 export async function runCreateLinkedDirectoriesSmoke({ page, check, harnessBase }) {
   await page.route("https://api.example.test/**", route => {
     const path = new URL(route.request().url()).pathname;
@@ -61,7 +68,9 @@ export async function runCreateLinkedDirectoriesSmoke({ page, check, harnessBase
   await page.keyboard.press("Escape");
   await page.evaluate(() => window.setCreateOrganization("personal"));
   await expect(linked).toBeVisible();
-  await editor.fill("");
+  await expect(editor).toHaveText("Keep the linked workspace with this draft");
+  await clearText(editor);
+  await expect(linked).toBeVisible();
   await page.reload();
   await expect(linked).toBeVisible();
   await expect(editor).toBeEmpty();
@@ -159,6 +168,99 @@ export async function runCreateDraftIndicatorSmoke({ page, check, harnessBase })
     await expect(mark).toHaveCount(0);
     check("Skill-only and attachment-only Create drafts show a pencil, recover after reload, and clear on removal", true);
 
+    const addProjects = () => page.evaluate(async () => {
+      const { upsertProject } = await import("/apps/desktop/src/renderer/state/projects-store.ts");
+      const { notifyProjectsChanged } = await import("/apps/desktop/src/renderer/state/use-projects.ts");
+      for (const repoRoot of ["/fixture/Shop", "/fixture/Tools"]) upsertProject({ repoRoot, isGitRepository: true });
+      notifyProjectsChanged();
+    });
+    await addProjects();
+    const choose = async name => {
+      await page.getByRole("button", { name: "Choose project", exact: true }).click();
+      await page.getByRole("menuitem", { name, exact: true }).click();
+    };
+    await open();
+    await editor.fill("First text");
+    await choose("Shop");
+    await editor.fill("Second text");
+    await choose("Tools");
+    await leave();
+    await page.reload();
+    await expect(mark).toBeVisible();
+    await open();
+    await expect(editor).toHaveText("Second text");
+    await page.getByRole("button", { name: "Show Create", exact: true }).click();
+    await expect(editor).toHaveText("First text");
+    await page.keyboard.press("Meta+n");
+    await expect(editor).toHaveText("Second text");
+    await leave();
+    const activity = (project, source) => page.evaluate(async ([name, kind]) => {
+      const { recordWorkspaceActivity } = await import("/apps/desktop/src/renderer/state/workspace-store.ts");
+      recordWorkspaceActivity(`/fixture/${name}`, kind);
+    }, [project, source]);
+    await activity("Shop");
+    await activity("Tools", "metadata");
+    await expect(mark).toBeVisible();
+    await activity("Tools");
+    await expect(mark).toBeVisible();
+    await open();
+    await expect(editor).toHaveText("First text");
+    await choose("Shop");
+    await expect(editor).toHaveText("Second text");
+    await editor.fill("Changed text");
+    await leave();
+    await page.evaluate(async () => {
+      const { loadProjects, removeProject } = await import("/apps/desktop/src/renderer/state/projects-store.ts");
+      const { notifyProjectsChanged } = await import("/apps/desktop/src/renderer/state/use-projects.ts");
+      removeProject(loadProjects().find(row => row.repoRoot === "/fixture/Shop").id);
+      notifyProjectsChanged();
+    });
+    await expect(mark).toBeVisible();
+    await open();
+    await expect(editor).toHaveText("Changed text");
+    await card.getByRole("button", { name: "Create", exact: true }).click();
+    await expect(card).toHaveCount(0);
+    await expect(mark).toBeVisible();
+    await page.getByRole("button", { name: "Show Create", exact: true }).click();
+    await expect(editor).toHaveText("First text");
+    await clearText(editor);
+    await leave();
+    await expect(mark).toHaveCount(0);
+    check("Create resumes the last edit until work elsewhere and marks drafts until the last one is sent or cleared", true);
+
+    for (const workedElsewhere of [false, true]) {
+      await addProjects();
+      await open();
+      await choose("Shop");
+      await editor.fill("Shop only");
+      await choose("Tools");
+      await editor.fill("Tools only");
+      await leave();
+      if (workedElsewhere) await activity("To-do app");
+      await page.evaluate(async () => {
+        const { loadProjects, removeProject } = await import("/apps/desktop/src/renderer/state/projects-store.ts");
+        const { notifyProjectsChanged } = await import("/apps/desktop/src/renderer/state/use-projects.ts");
+        for (const name of ["Shop", "Tools"]) removeProject(loadProjects().find(row => row.repoRoot === "/fixture/" + name).id);
+        notifyProjectsChanged();
+      });
+      await expect(mark).toBeVisible();
+      await open();
+      const order = workedElsewhere ? ["Shop only", "Tools only"] : ["Tools only", "Shop only"];
+      await expect(editor).toHaveText(order[0]);
+      await editor.press("ControlOrMeta+a");
+      await editor.press("Backspace");
+      await expect(editor).toHaveText(order[1]);
+      await leave();
+      await expect(mark).toBeVisible();
+      await open();
+      await expect(editor).toHaveText(order[1]);
+      await editor.press("ControlOrMeta+a");
+      await editor.press("Backspace");
+      await leave();
+      await expect(mark).toHaveCount(0);
+    }
+    check("Removed Local projects return one text at a time, with the last edit first until work elsewhere", true);
+
     await page.evaluate(() => window.setCreateOrganization("organization"));
     await expect(mark).toHaveCount(0);
     await open();
@@ -179,12 +281,9 @@ export async function runCreateDraftIndicatorSmoke({ page, check, harnessBase })
     await page.evaluate(() => window.setCreateOrganization("organization"));
     await expect(mark).toBeVisible();
     await open();
-    await expect(picker).toHaveText("example/recent");
-    await expect(editor).toBeEmpty();
-    await picker.click();
-    await page.getByRole("menuitem", { name: "example/project", exact: true }).click();
+    await expect(picker).toHaveText("example/project");
     await expect(editor).toHaveText("Cloud owner one");
-    await editor.fill("");
+    await clearText(editor);
     await leave();
     await expect(mark).toHaveCount(0);
     check("Create draft presence spans an owner's projects, restores after reload and stays isolated through cloud owner A → B → A", true);

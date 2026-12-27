@@ -166,6 +166,30 @@ describe("Design in the shared workbench", () => {
     await expect(service.handle("design.frames.move", { ...params, moves: [moves[0], moves[0]] })).rejects.toThrow();
   });
 
+  it("takes back and brings back one change in each of more frames than it holds open", async () => {
+    const call = (op: string, params: object = {}) =>
+      service.handle(op, { workspaceId: workspace.workspaceId, snapshotMode: "scoped", ...params }, { hostLocalResources: true }) as Promise<any>;
+    const { directory } = (await call("design.initialize")).snapshot;
+    const files: string[] = [];
+    for (let index = 0; index < 20; index += 1) {
+      const file: string = (await call("design.frame.create", { title: `Screen ${index}` })).frame.file;
+      files.push(file);
+      await writeFile(path.join(workspace.path, directory, file), '<!doctype html>\n<html><head></head><body><h1 data-oid="title">Hello</h1></body></html>\n');
+    }
+    for (const [index, file] of files.entries()) {
+      const { summary } = await call("design.foundation.open", { frame: file });
+      await call("design.transaction.apply", { frame: file, transaction: { schemaVersion: 1, transactionId: `change-${index}`,
+        documentId: summary.documentId, baseRevision: summary.revision, actor: { kind: "human", id: "person" }, intent: "Color", createdAt: 1,
+        operations: [{ operationId: `color-${index}`, type: "node.set-styles", nodeId: "title", styles: { color: "red" } }] } });
+    }
+    const changed = async () => (await Promise.all(files.map((file) => readFile(path.join(workspace.path, directory, file), "utf8")))).filter((source) => source.includes("red")).length;
+    expect(await changed()).toBe(20);
+    for (let index = 0; index < 20; index += 1) await call("design.history.undo");
+    expect(await changed()).toBe(0);
+    for (let index = 0; index < 20; index += 1) await call("design.history.redo");
+    expect(await changed()).toBe(20);
+  });
+
   it("stores per-page stacking above the old 256 bound and clamps only past the page cap", async () => {
     const params = { workspaceId: workspace.workspaceId };
     await service.handle("design.initialize", params);

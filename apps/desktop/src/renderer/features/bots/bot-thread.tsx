@@ -2,7 +2,7 @@
 // replies with their files, sessions and Git references, and one live line
 // while a turn runs. Past portraits stay still; only the live line moves.
 
-import { memo, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
 import { FileText, GitBranch, RotateCw, SquareTerminal } from "lucide-react";
 
 import type { BotMessage, BotResult } from "../../platform/cloud-bots";
@@ -11,7 +11,7 @@ import { Button } from "../../shared/ui/primitives/button";
 import { PROMPT_SURFACE_RADIUS } from "../agent/composer-shell";
 import { LocalLinkHtml } from "../agent/local-links/text";
 import { renderMarkdown } from "../agent/markdown";
-import { BotAvatar, type BotAvatarConfig, type LooseBotAvatar } from "./avatar";
+import { BotAvatar, normalizeAvatar, type BotAvatarConfig, type LooseBotAvatar } from "./avatar";
 import { threadEntries, turnOutcome } from "./bots-model";
 import type { PendingSend } from "./bot-send";
 
@@ -46,6 +46,8 @@ export function BotThread(props: BotThreadProps) {
   }, [entries, showPending, live?.label]);
 
   const empty = entries.length === 0 && !showPending && !live;
+  // The owner's messages take the Bot's colour (styles/semantic-tokens.css).
+  const color = useMemo(() => normalizeAvatar(props.avatar).color, [props.avatar]);
   return (
     <div
       ref={scrollRef}
@@ -55,6 +57,8 @@ export function BotThread(props: BotThreadProps) {
       }}
       className="flex min-h-0 flex-1 flex-col overflow-y-auto"
       data-bot-thread=""
+      data-bot-color=""
+      style={{ "--bot-color": color } as CSSProperties}
     >
       <div className="mx-auto flex w-full max-w-3xl min-w-0 flex-1 flex-col px-6 pb-4">
         {empty ? (
@@ -106,7 +110,7 @@ function UserBubble({ text, pending = false, outcome = null, onRetry }: {
     <div className="flex w-full min-w-0 flex-col items-end gap-1" data-bot-user-message="">
       <div
         aria-busy={pending || undefined}
-        className={cn("bg-bg2 text-fg1 w-fit max-w-7/8 min-w-0 px-3 py-2 text-reading whitespace-pre-wrap select-text", PROMPT_SURFACE_RADIUS)}
+        className={cn("bg-(--bot-message-bg) text-(--bot-message-fg) w-fit max-w-7/8 min-w-0 px-3 py-2 text-reading whitespace-pre-wrap select-text", PROMPT_SURFACE_RADIUS)}
       >
         {text}
       </div>
@@ -160,14 +164,15 @@ const BotReply = memo(function BotReply({
       </span>
       <div className="flex min-w-0 flex-1 flex-col items-start gap-1.5">
         <span className="text-fg3 text-3xxs leading-4">{name}</span>
-        {message.results?.map((result) => (
-          <ResultCard key={`${result.kind}:${result.id}`} result={result} busy={opening.has(result.id)} onOpen={onOpenResult} />
-        ))}
         {html && (
-          <div className={cn("bg-bg2 text-fg1 max-w-7/8 min-w-0 px-3 py-2", PROMPT_SURFACE_RADIUS)}>
+          // The attribute scopes the chat's paragraph, list and code rules.
+          <div className={cn("bg-bg2 text-fg1 max-w-7/8 min-w-0 px-3 py-2", PROMPT_SURFACE_RADIUS)} data-zeros-root="">
             <LocalLinkHtml className="zeros-agent-md text-reading" html={html} />
           </div>
         )}
+        {message.results?.map((result) => (
+          <ResultCard key={`${result.kind}:${result.id}`} result={result} busy={opening.has(result.id)} onOpen={onOpenResult} />
+        ))}
         {message.file && (
           <ReferenceCard
             icon={<FileText strokeWidth={1.5} />}

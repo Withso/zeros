@@ -34,7 +34,8 @@ export function resolveDesignSelectionShortcut(
   }
 
   const key = event.key.toLocaleLowerCase();
-  if ((event.metaKey || event.ctrlKey) && key === "c") return "copy";
+  // ⌃⌘C is the workspace's Copy link.
+  if (event.metaKey !== event.ctrlKey && key === "c") return "copy";
   if ((event.metaKey || event.ctrlKey) && key === "x") return "cut";
   if ((event.metaKey || event.ctrlKey) && key === "d") return "duplicate";
   if (

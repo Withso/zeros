@@ -2,6 +2,7 @@ import { memo, useMemo, type ComponentType, type SyntheticEvent } from "react";
 import { parseFragment, serialize, type DefaultTreeAdapterMap } from "parse5";
 import { Braces, Calendar, Hash, SquareCheck, Tag, Text } from "lucide-react";
 
+import { LocalLinkHtml } from "@/renderer/features/agent/local-links/text";
 import { renderMarkdownSegments } from "@/renderer/features/agent/markdown";
 import { MarkdownCodeBlock } from "@/renderer/features/agent/renderers/markdown-code-block";
 import { Badge, Checkbox } from "@/renderer/shared/ui/primitives";
@@ -105,11 +106,7 @@ export const MarkdownPreview = memo(function MarkdownPreview({
         segment.type === "code" ? (
           <MarkdownCodeBlock key={index} code={segment.code} lang={segment.lang} />
         ) : (
-          <div
-            key={index}
-            className="zeros-md-prose"
-            dangerouslySetInnerHTML={{ __html: segment.html }}
-          />
+          <LocalLinkHtml key={index} className="zeros-md-prose" html={segment.html} />
         ),
       )}
     </div>

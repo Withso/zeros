@@ -1,3 +1,4 @@
+import { onWorkspaceCreated } from "../../state/create-draft-target";
 import type { RemoteAgentProvider } from "@zeros/protocol/remote-agents";
 import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import type { RemoteChatChoice } from "../../platform/bridge/remote-chat-queues";
@@ -29,7 +30,7 @@ interface First {
 }
 const NOTHING: RemoteCreateDraft = { text: "" };
 
-const creates = new RemoteCreates(), firsts = new WeakMap<RemoteCreateFlow, First>();
+const creates = new RemoteCreates(), firsts = new WeakMap<RemoteCreateFlow, First & { created(): void }>();
 /** With whether its computer was connected when the person was last told. */
 const waiting = new Map<RemoteCreateFlow, boolean>();
 const listeners = new Set<() => void>();
@@ -87,10 +88,12 @@ export interface CreatePicks {
 }
 const picks = new Map<string, CreatePicks & { hostId: string }>();
 export const createPicks = (pairing: string): CreatePicks => picks.get(pairing) ?? {};
-/** Its source belongs to the workspace that was made, as on This Mac and in Cloud: the next one doesn't go on with the same pull request. */
+/** Its source and its model belong to the workspace that was made, as on This Mac and in Cloud: the next one doesn't go on with the same pull request, and starts with the default model. */
 function begun({ hostId, repositoryId }: CreateScope): void {
   for (const pick of picks.values()) {
     if (pick.hostId !== hostId) continue;
+    pick.agent = undefined;
+    pick.choices = undefined;
     if (pick.base?.repositoryId === repositoryId) pick.base = null;
     if (pick.target?.repositoryId === repositoryId) pick.target = null;
   }
@@ -110,7 +113,7 @@ export function startCreate({ agentId, begins, ...first }: Omit<First, "draft"> 
     hostId, repositoryId, chatId: crypto.randomUUID(), prompt: "", ...(agentId ? { agentId } : { empty: true }), ...(title && { title }), ...begins,
   });
   if (!flow) return;
-  firsts.set(flow, { ...first, draft });
+  firsts.set(flow, { ...first, draft, created: onWorkspaceCreated(remoteDraftKey(first.scope)) });
   flow.subscribe(changed);
   // It tells of its steps only once the first one is over.
   changed();
@@ -195,6 +198,7 @@ export function openCreated(flow: RemoteCreateFlow): void {
 }
 
 async function deliver(flow: RemoteCreateFlow): Promise<void> {
+  firsts.get(flow)!.created();
   const { workspaceId, input: { hostId, chatId, empty } } = flow.snapshot(), { scope, draft, choice, hold } = firsts.get(flow)!;
   const bridge = activeRemoteHostBridge(), target = { hostId, workspaceId: workspaceId! };
   if (!bridge) return;

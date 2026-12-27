@@ -2000,8 +2000,12 @@ export const DesignInspector = React.memo(function DesignInspector({
   // workspace snapshot names it; that readback is current for the next edit.
   const runtimeAheadBySave = Boolean(workspaceId && runtimeSourceVersion &&
     runtimeSourceVersion !== frame?.sourceVersion && hasPendingDesignEdits(workspaceId));
+  // So is what an Undo or Redo paints ahead of its save, also once an earlier
+  // step lands under it: the panel stays usable between two quick steps.
+  const presentedHistoryFrame = useDesignHistoryPresentation(workspaceId)?.runtime.get(frame?.file ?? "");
   const currentReadback = (sourceVersion: string | undefined) =>
-    sourceVersion === frame?.sourceVersion || (runtimeAheadBySave && sourceVersion === runtimeSourceVersion);
+    sourceVersion === frame?.sourceVersion || (runtimeAheadBySave && sourceVersion === runtimeSourceVersion) ||
+    (presentedHistoryFrame !== undefined && sourceVersion === presentedHistoryFrame.sourceVersion);
   const explicitFrameIdentityNodeId = frame?.componentIdentity?.kind === "instance"
     ? frame.componentIdentity.nodeId
     : null;
@@ -2299,17 +2303,12 @@ export const DesignInspector = React.memo(function DesignInspector({
   // screenshots and other nodes' details must not re-render every field.
   // An Undo or Redo painted ahead of its save reads its layers back; every
   // selected layer steps from that, as the primary one already does.
-  const presentedHistoryFrame = useDesignHistoryPresentation(workspaceId)?.runtime.get(frame?.file ?? "");
   const styleNodeDetails = useDesignRuntimeStore(useShallow((state) => {
     const frameState = workspaceId && frame
       ? state.byWorkspace[workspaceId]?.frames[frame.file]
       : undefined;
-    // Only an Undo still painted over the generation the frame holds.
-    const presented = presentedHistoryFrame?.sourceVersion === frameState?.sourceVersion
-      ? presentedHistoryFrame
-      : undefined;
     return styleNodeIds.map((nodeId) =>
-      presented?.details.get(nodeId) ?? frameState?.detailsByNode[nodeId] ?? null);
+      presentedHistoryFrame?.details.get(nodeId) ?? frameState?.detailsByNode[nodeId] ?? null);
   }));
   const styleDirectoryKey = workspaceId
     ? designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.directoryId ??
@@ -4077,7 +4076,7 @@ export const DesignInspector = React.memo(function DesignInspector({
     : componentHeader?.identity ?? (optionsTarget?.kind === "main" ? componentIdentity : missingComponent ? `zd-${missingComponent}` : null)
       ?? selectionTitle ?? selectionName;
   const cardHead = (
-    <PanelHeader size="panel" divider={false} data-design-inspector-header="" data-design-selection-type={selectionName}>
+    <PanelHeader size="panel" divider={false} data-design-card-head="" data-design-inspector-header="" data-design-selection-type={selectionName}>
       {componentSign ? <DesignComponentSign kind={componentSign} className="size-3.5" /> : null}
       <PanelHeaderTitle data-design-inspector-title=""
         className={componentHeader || optionsTarget?.kind === "main" ? "text-violet-text" : undefined}>{cardTitle}</PanelHeaderTitle>

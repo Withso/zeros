@@ -225,9 +225,9 @@ export function ReviewChangesSection({
               )}
             >
               <RowChevron open={open} />
-              <FilePathLabel
-                path={f.oldPath && f.oldPath !== f.path ? `${f.oldPath} → ${f.path}` : f.path}
-              />
+              <span className="text-fg2 min-w-0 font-mono text-xs">
+                <FilePathLabel path={f.path} oldPath={f.oldPath} />
+              </span>
               {chip && (
                 <span
                   className={cn(

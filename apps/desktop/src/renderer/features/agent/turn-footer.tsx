@@ -22,6 +22,7 @@ import {
   Copy,
   Check,
   GitFork,
+  Laptop,
   MessageCircle,
   MoreHorizontal,
   Play,
@@ -44,6 +45,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
   Tooltip,
+  TruncateStart,
 } from "@/renderer/shared/ui/primitives";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { openTurnChanges, warmTurnChanges } from "@/renderer/shell/workbench/open-turn-changes";
@@ -67,6 +69,9 @@ import { ContextFullCard } from "./context-full-card";
 import { turnFailureForCard, turnFailureRecovered, WORKSPACE_START_FAILED, type TurnFailure } from "./turn-failure";
 import { openCodeCommandCompletionLabel } from "./transcript-notices";
 import { useSessionsStore } from "./sessions-store";
+import { latestForkableTurn, turnInFlight } from "./fork-chat-tab";
+import { useForkToWorkspace } from "./fork-to-workspace";
+import { useWorkspaceStore } from "@/renderer/state/workspace-store";
 import { filesFromTurnOnward } from "./turn-reset-files";
 import { useAgentSessions } from "./sessions-hooks";
 import type { AgentFailure } from "../../platform/bridge/failure";
@@ -85,6 +90,7 @@ import { Badge } from "@/renderer/shared/ui/primitives";
 import { turnCheckpointsAvailable } from "./chat-feature-availability";
 import { trackCloudChatMutation } from "./cloud-chat-mutation";
 import { cloudWorkspaceKey, isCloudWorkspace, parseCloudScopedId } from "@/renderer/platform/bridge/cloud-workspace-key";
+import { PROVIDER_OUTAGE_CODE } from "@zeros/protocol/provider-notice-policy";
 import { parseRemoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { agentFamily } from "./model-catalog";
 import { turnProducedWork } from "./retry-agent-turn";
@@ -146,6 +152,7 @@ export function turnFooterFailureLabel(
     if (failure.cloud.reason === "model-unavailable") return "MODEL UNAVAILABLE";
     if (failure.cloud.reason === "provider-unavailable") return "PROVIDER UNAVAILABLE";
   }
+  if (failure.providerCode === PROVIDER_OUTAGE_CODE) return "PROVIDER UNAVAILABLE";
   if (
     failure.kind === "protocol-error" &&
     /agent response failure/i.test(failure.message)
@@ -189,6 +196,7 @@ export function settledTurnFailurePresentation(
   if (!failure) return { card: null, label: null };
   if (isLatestTurn) return { card: failure, label: null };
   if (failure.contextFull) return { card: null, label: "PROMPT TOO LONG" };
+  if (failure.outage) return { card: null, label: "PROVIDER UNAVAILABLE" };
   if (failure.kind === WORKSPACE_START_FAILED) return { card: null, label: "WORKSPACE FAILED TO START" };
   const label = turnFooterFailureLabel({
     kind: failure.kind as AgentFailure["kind"],
@@ -268,6 +276,12 @@ export function canPreviewTurnFileDiff(
 /** A fork snapshot must describe a terminal turn, never a moving stream. */
 export function canForkTurn(live: boolean, outputText: string): boolean {
   return !live && outputText.trim().length > 0;
+}
+
+/** A path's last three folders; "…/" stands for the ones before them. */
+function lastFolders(path: string): string {
+  const folders = path.split("/").slice(0, -1);
+  return (folders.length > 3 ? ["…", ...folders.slice(-3)] : folders).join("/");
 }
 
 function baseName(p: string): string {
@@ -368,6 +382,7 @@ export const TurnFileRow = memo(function TurnFileRow({
     if (previewable && previewEnabled) prefetchWorkspaceFileDiff(diffQuery);
   }, [diffQuery, previewable, previewEnabled]);
 
+  const folder = lastFolders(file.path);
   const row = (
     <Button
       type="button"
@@ -377,10 +392,14 @@ export const TurnFileRow = memo(function TurnFileRow({
       variant="ghost"
       aria-label={`${file.path}, +${file.additions} −${file.deletions}`}
       data-turn-file={file.path}
-      className="text-fg2 hover:bg-bg1-hover hover:text-fg1 flex h-7 w-full min-w-0 justify-start gap-2 rounded-sm px-2 py-1 text-left font-normal"
+      className="group/turn-file text-fg2 hover:bg-bg1-hover hover:text-fg1 flex h-7 w-full min-w-0 justify-start gap-2 rounded-sm px-2 py-1 text-left font-normal"
     >
       <FileTypeIcon name={file.path} size={13} className="shrink-0" />
-      <span className="min-w-0 flex-1 truncate">{baseName(file.path)}</span>
+      {/* The name, then its folder, which gives way first and keeps its deepest part. */}
+      <span className="flex min-w-0 flex-1 gap-2">
+        <span className="max-w-full shrink-0 truncate">{baseName(file.path)}</span>
+        {folder && <TruncateStart className="text-fg3 group-hover/turn-file:text-fg2">{folder}</TruncateStart>}
+      </span>
       {/* Both halves render whenever the file changed at all — "+5 −0",
           not a lone "+5" — mirroring the edit rows' badge exactly. */}
       {previewable && (
@@ -454,6 +473,27 @@ export const TurnChangesCard = memo(function TurnChangesCard({
   );
 });
 
+/** Mounted only while the menu is open, so its workspace reads cost nothing at
+ * rest. The files are today's, so only the latest finished answer offers it. */
+function ForkToWorkspaceItem({ chatId, promptId }: { chatId: string; promptId: string }) {
+  const chat = useWorkspaceStore((state) => state.chats.find((candidate) => candidate.id === chatId));
+  const item = useForkToWorkspace(chat);
+  const messages = useSessionsStore.getState().sessions[chatId]?.messages ?? [];
+  if (!item || latestForkableTurn(messages, turnInFlight(chatId)) !== promptId) return null;
+  return (
+    <DropdownMenuItem
+      disabled={item.disabled}
+      disabledReason={item.disabledReason}
+      onPointerEnter={item.warm}
+      onFocus={item.warm}
+      onSelect={item.fork}
+    >
+      <Laptop className="size-3.5" />
+      Fork to new workspace
+    </DropdownMenuItem>
+  );
+}
+
 interface TurnFooterProps {
   /** Painted from a cached, not yet validated transcript: shows only cached
    * turn metadata, reads nothing, and is inert. */
@@ -511,6 +551,8 @@ interface TurnFooterProps {
   onFork?: () => void;
   /** Warm the exact historical transcript when the menu item gains intent. */
   onForkIntent?: () => void;
+  /** This turn's prompt. The latest finished turn also forks to a new workspace. */
+  promptId?: string;
   /** Opens a side chat branched at this turn's answer. */
   onSideChat?: () => void;
   onSideChatIntent?: () => void;
@@ -550,6 +592,7 @@ export const TurnFooter = memo(function TurnFooter({
   onContinue,
   onFork,
   onForkIntent,
+  promptId,
   onSideChat,
   onSideChatIntent,
 }: TurnFooterProps) {
@@ -917,6 +960,7 @@ export const TurnFooter = memo(function TurnFooter({
                     Fork to new tab
                   </DropdownMenuItem>
                 )}
+                {onFork && promptId && <ForkToWorkspaceItem chatId={chatId} promptId={promptId} />}
                 {turnId && (
                   <DropdownMenuItem
                     disabled={resetting}
