@@ -321,7 +321,7 @@ it("keeps Claude warnings and reset-only observations out of the bridge and the 
   expect(JSON.stringify([f.relay.frames, store.snapshot("chat")])).not.toMatch(/planUsage|usedPercent|cycleId|utilization/);
 });
 
-it("reports the opening revision of each Claude turn after a no-MCP configuration change", async () => {
+it.each([false, true])("reports the current Claude revision after a no-MCP configuration change (background work %s)", async background => {
   const f = await setup(driver => {
     driver.prompt = async () => {
       driver.opened!.onPlanUsage!({ provider: "claude", plan: null, observedAt: Date.now(),
@@ -339,7 +339,16 @@ it("reports the opening revision of each Claude turn after a no-MCP configuratio
   const turn = (userMessageId: string) => f.request("AGENT_PROMPT", { agentId: "claude", sessionId: opened.session.sessionId,
     userMessageId, prompt: [{ type: "text", text: "Synthetic warning" }] });
   expect((await turn("before")).type).toBe("AGENT_PROMPT_COMPLETE");
+  if (background) Object.assign(f.drivers[0]!, { backgroundWork: true });
   await configure("5");
   expect((await turn("after")).type).toBe("AGENT_PROMPT_COMPLETE");
   expect(revisions).toEqual(["4", "5"]);
+  if (background) {
+    expect(f.drivers).toHaveLength(1);
+    expect(f.drivers[0]!.disposed).toBe(false);
+    await f.relay.receive({ ...f.configuration, loginRevision: "6", agents: { claude: { oauthToken: "different-offline-placeholder" } } });
+    f.drivers[0]!.opened!.onPlanUsage!({ provider: "claude", plan: null, observedAt: Date.now(),
+      windows: [{ id: "five-hour", usedPercent: 95, resetsAt: null }] });
+    expect(revisions).not.toContain("6");
+  }
 });
