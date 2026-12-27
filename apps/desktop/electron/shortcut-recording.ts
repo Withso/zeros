@@ -1,5 +1,4 @@
-import type { BrowserWindow, Input } from "electron";
-import { emitEvent } from "./ipc/events";
+import type { BrowserWindow } from "electron";
 import { setMenuKeysPaused } from "./menu";
 import { onWindowClosed } from "./window-closed";
 
@@ -17,12 +16,7 @@ export function recordShortcuts(win: BrowserWindow | null): void {
   setMenuKeysPaused(win !== null);
 }
 
-/** A press the window won't see by itself; true when a row waits for it. */
-export function handToWaitingRow(win: BrowserWindow, { key, code, control, alt, shift, meta, isAutoRepeat }: Input): boolean {
-  if (recording !== win) return false;
-  if (!isAutoRepeat) emitEvent("shortcut-pressed", { key, code, control, alt, shift, meta });
-  return true;
-}
+export const waitsForShortcut = (win: BrowserWindow): boolean => recording === win;
 
 /** Nothing may keep the menu without its keys: a reload, a crash or another app in front ends the wait. */
 export function watchShortcutRecording(win: BrowserWindow): void {

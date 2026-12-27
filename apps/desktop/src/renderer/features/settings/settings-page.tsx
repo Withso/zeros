@@ -75,6 +75,7 @@ import {
   useWorkspaceStore,
   selectActiveFolder,
 } from "../../state/store";
+import { useShortcutText } from "../../state/shortcuts";
 import { useRecoveringRead } from "../../state/use-recovering-read";
 import {
   providerMemorySettingsCache,
@@ -1221,10 +1222,11 @@ function ShowInBetweenMessagesRow() {
 
 function ShowAllStepsRow() {
   const showAllSteps = useShowAllSteps();
+  const keys = useShortcutText("toggle-all-steps");
   return (
     <SettingsRow
       label="Show all steps"
-      hint="Work groups start open. ⌃O opens or folds them all."
+      hint={`Work groups start open.${keys ? ` ${keys} opens or folds them all.` : ""}`}
       htmlFor="show-all-steps"
     >
       <Switch

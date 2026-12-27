@@ -212,7 +212,7 @@ describe("pressing new keys", () => {
     await act(async () => { swallowed({ key: "r", code: "KeyR", meta: true, shift: true, alt: false, control: false }); });
     expect(message("search-files")).toBe("Zeros can't use ⇧⌘R. Press other keys.");
     await act(async () => { swallowed({ key: "r", code: "KeyR", meta: true, shift: false, alt: false, control: false }); });
-    expect(message("search-files")).toBe("Already used by Run. It can't be changed yet.");
+    expect(message("search-files")).toBe("Already used by Run. Replace turns that one off.");
   });
 
   it.each([
@@ -403,6 +403,79 @@ describe("off and back", () => {
     await click(row("open-folder").querySelector("button")!);
     await press("Escape", "Escape");
     expect(saved).toHaveProperty("open-folder.off", true);
+  });
+});
+
+describe("a row with two sets of keys", () => {
+  const chips = () => [...row("parent-session").querySelectorAll("button[aria-label^='Change keys']")];
+  const tabs = async () => {
+    await open();
+    await click(button("Chats"));
+    await point("parent-session");
+  };
+
+  it("changes the set that is clicked, also while the other one waits, and the first with Return", async () => {
+    await tabs();
+    expect(chips().map((chip) => chip.getAttribute("aria-label"))).toEqual([
+      "Change keys for Previous or next parent session, Command [", "Change keys for Previous or next parent session, Command ]",
+    ]);
+    await click(chips()[1]!);
+    expect(end("parent-session")).toBe("Turn offCancel | ⌘[ | Press new keys");
+    await click(chips()[0]!);
+    expect(end("parent-session")).toBe("Turn offCancel | Press new keys | ⌘]");
+    expect(document.activeElement?.getAttribute("role")).toBe("group");
+    await click(chips()[0]!);
+    await press(...P);
+    expect(saved).toEqual({ "parent-session.2": { keys: "⌃⌘P", code: "KeyP" } });
+    expect(end("parent-session")).toBe("Was ⌘] | Reset | Change | ⌘[⌃⌘P");
+    await press("Enter", "Enter");
+    expect(end("parent-session")).toBe("Turn offCancel | Press new keys | ⌃⌘P");
+  });
+
+  it("asks about its other set, and names the keys that go", async () => {
+    await tabs();
+    await click(chips()[0]!);
+    await press("]", "BracketRight", { metaKey: true });
+    expect(message("parent-session")).toBe("Already used by Previous or next parent session. Replace turns those keys off.");
+    expect(button("Replace").getAttribute("aria-label")).toBe("Replace. Previous or next parent session will no longer have Command ].");
+    await click(button("Replace"));
+    expect(saved).toEqual({ "parent-session": { keys: "⌘]", code: "BracketRight" }, "parent-session.2": { off: true } });
+    expect(list()!.textContent).toContain("Previous or next parent session no longer has ⌘].");
+    await click(button("Undo"));
+    expect(saved).toEqual({});
+  });
+
+  it("turns one set off and says which", async () => {
+    await tabs();
+    await click(chips()[1]!);
+    await click(button("Turn off"));
+    expect(saved).toEqual({ "parent-session.2": { off: true } });
+    expect(end("parent-session")).toBe("Was ⌘] | Turn on | Change | ⌘[Off");
+    expect(list()!.querySelector("[role=status]")!.textContent).toBe("Previous or next parent session, Command ], off");
+  });
+});
+
+describe("a shortcut of one place", () => {
+  it.each<[string, string, Parameters<typeof press>, string]>([
+    ["Workspace", "close-terminal", ["r", "KeyR", { ctrlKey: true }], "Zeros can't use ⌃R. Press other keys."],
+    ["Workspace", "close-terminal", ["g", "KeyG", { ctrlKey: true }], "A terminal uses ⌃G itself. Press other keys."],
+    ["Chats", "attach-files", ["e", "KeyE", { ctrlKey: true }], "⌃E edits text. Press other keys."],
+    // The menu bar is everywhere.
+    ["Chats", "attach-files", ["W", "KeyW", { metaKey: true, shiftKey: true }], "Already used by Close window. Replace turns that one off."],
+  ])("refuses or asks about keys that wouldn't reach it: %s, %s, %j", async (tab, id, keys, text) => {
+    await open();
+    await click(button(tab));
+    await click(item(id));
+    await press(...keys);
+    expect(message(id)).toBe(text);
+  });
+
+  it("may have the keys of one that works everywhere", async () => {
+    await open();
+    await click(button("Chats"));
+    await click(item("attach-files"));
+    await press("p", "KeyP", { metaKey: true });
+    expect(saved).toEqual({ "attach-files": { keys: "⌘P", code: "KeyP" } });
   });
 });
 

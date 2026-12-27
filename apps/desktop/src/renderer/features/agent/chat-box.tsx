@@ -18,7 +18,7 @@ import type { composerSubmitState } from "./composer-submit-action";
 import { ComposerTools } from "./composer-tools";
 import { ContextGauge, type ContextGaugeProps } from "./context-gauge";
 import { QueuedMessagesCard, type QueuedMessagesCardProps } from "./queued-messages-card";
-import { STOP_TURN_ARIA_KEYSHORTCUTS, STOP_TURN_SHORTCUT } from "./stop-turn-shortcut";
+import { useShortcutAriaKeys, useShortcutText } from "../../state/shortcuts";
 
 type ComposerSubmit = ReturnType<typeof composerSubmitState>;
 
@@ -101,6 +101,7 @@ export function ChatBox({
 }: ChatBoxProps) {
   const { collapsed: askCollapsed, onActivate: activateAskPane } = ask;
   const { attach, tools } = place;
+  const stopKeys = useShortcutText("stop-agent"), stopAriaKeys = useShortcutAriaKeys("stop-agent");
   return (<>
     <div ref={composerDockRef} className={cn("relative mx-auto box-border flex w-full max-w-(--chat-column) min-w-0 shrink-0 flex-col gap-2 border-t-0 bg-transparent px-7 pt-0 pb-4", place.instead && "pb-0")}>
       {/* pt-0 puts the column's top on its topmost card, so this one fade
@@ -251,12 +252,12 @@ export function ChatBox({
                     </Button>
                   )}
                   {composerSubmit.stop && (
-                    <Tooltip label={place.stopBlocked ?? "Stop"} shortcut={place.stopBlocked ? undefined : STOP_TURN_SHORTCUT}>
+                    <Tooltip label={place.stopBlocked ?? "Stop"} shortcut={place.stopBlocked ? undefined : stopKeys}>
                       <IconButton
                         type="button"
                         size="compact"
                         label="Stop agent"
-                        aria-keyshortcuts={STOP_TURN_ARIA_KEYSHORTCUTS}
+                        aria-keyshortcuts={stopAriaKeys}
                         aria-disabled={!!place.stopBlocked || undefined}
                         onClick={place.stopBlocked ? undefined : place.onStop}
                       >

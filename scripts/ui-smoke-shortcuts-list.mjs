@@ -84,9 +84,21 @@ export async function runShortcutsListSmoke({ page, check, harnessBase }) {
   check("Delete turns a shortcut off; Turn on and Reset bring the standard keys back", true);
 
   await button("Chats").click();
-  await row("new-chat").hover();
-  await expect(row("new-chat")).toContainText("Can't be changed yet");
-  await row("new-chat").click();
+  await row("parent-session").getByRole("button", { name: /Command \]/ }).click();
+  await expect(field).toBeFocused();
+  await expect(row("parent-session")).toContainText("⌘[");
+  await expect(row("parent-session")).not.toContainText("⌘]");
+  expect(await height("parent-session")).toBe(resting);
+  await page.keyboard.press("Control+Meta+KeyY");
+  await expect(row("parent-session")).toContainText("Was ⌘]");
+  await expect(row("parent-session")).toContainText("⌘[⌃⌘Y");
+  await row("parent-session").getByRole("button", { name: "Reset", exact: true }).click();
+  await expect(row("parent-session")).toContainText("⌘[⌘]");
+  check("a row with two sets of keys changes the one that was clicked and keeps the other", true);
+
+  await row("previous-chat").hover();
+  await expect(row("previous-chat")).toContainText("Shares its keys with the text cursor");
+  await row("previous-chat").click();
   await expect(field).toHaveCount(0);
   await expect(search).toBeFocused();
   await search.fill("side");

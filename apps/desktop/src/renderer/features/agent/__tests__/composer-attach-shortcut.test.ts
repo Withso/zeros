@@ -3,7 +3,6 @@ import { act, createElement, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { isAttachFilesShortcut } from "../../../shared/lib/navigation-shortcuts";
 import { SHORTCUT_CATEGORIES } from "../../../../../shared/shortcut-table";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 import { ComposerAttachmentMenu } from "../composer-attachment-menu";
@@ -36,18 +35,7 @@ const mount = (element: ReturnType<typeof createElement>) => {
   act(() => root!.render(element));
 };
 
-const key = (init: KeyboardEventInit) =>
-  ({ key: "u", code: "KeyU", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, isComposing: false, ...init });
-
 describe("⌘U", () => {
-  it("is plain Command+U only; Shift+Command+U stays next chat needs you", () => {
-    expect(isAttachFilesShortcut(key({ metaKey: true }))).toBe(true);
-    expect(isAttachFilesShortcut(key({ metaKey: true, shiftKey: true, key: "U" }))).toBe(false);
-    expect(isAttachFilesShortcut(key({ ctrlKey: true }))).toBe(false);
-    expect(isAttachFilesShortcut(key({ metaKey: true, altKey: true }))).toBe(false);
-    expect(isAttachFilesShortcut(key({ metaKey: true, isComposing: true }))).toBe(false);
-  });
-
   it("is listed once in the shortcuts sheet", () => {
     const owners = SHORTCUT_CATEGORIES.flatMap((category) => category.shortcuts)
       .filter((shortcut) => shortcut.keys.includes("⌘U"));
