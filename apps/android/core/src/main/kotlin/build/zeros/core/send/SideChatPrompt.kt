@@ -37,7 +37,19 @@ internal fun PromptBody.encodedWithHandoff(
 
     // Both copies are JSON strings. Measure after mentions, file references and inline resources are final.
     val room = limit - body("").encodeToByteArray().size
-    handoff.fitting(room / 2)?.let { return EncodedPrompt(body(it)) }
+    val shared = handoff.fitting(room / 2)
+    if (shared == handoff.prefix) return EncodedPrompt(body(shared))
+    // Give up the optional retry copy before cutting into the answer the person asked about.
+    val held =
+        handoff.prefix
+            .substringAfterLast(
+                "\n\n## Assistant\n\n",
+                "",
+            ).removeSuffix("\n" + Handoff.END)
+            .removeSuffix(Handoff.OMITTED)
+    if (shared != null && held.isNotEmpty() && shared.endsWith(held + Handoff.OMITTED + "\n" + Handoff.END)) {
+        return EncodedPrompt(body(shared))
+    }
 
     // A long question may fit twice (prompt and display), but not a third time in the optional retry field.
     val once = limit - body("", retry = false).encodeToByteArray().size

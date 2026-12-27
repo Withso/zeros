@@ -802,15 +802,21 @@ class AnswerFlowTest : AboveFlow() {
     }
 
     @Test
-    fun aLongQuestionKeepsTheHandoff() {
+    fun aLongQuestionKeepsTheHandoff() = longQuestion(18_000)
+
+    @Test
+    fun aShorterQuestionKeepsTheSameAnswer() = longQuestion(17_400)
+
+    private fun longQuestion(count: Int) {
         open()
         branch()
-        val words = "word ".repeat(18_000).trim()
+        val words = "word ".repeat(count).trim()
         field.performTextReplacement(words)
         press("Send")
         app.waitUntil { prompts.isNotEmpty() }
         assertTrue("Visible words changed", prompts.single().shown == words)
         assertTrue("Entire context gone", prompts.single().text.contains("<context_handoff "))
+        assertTrue("The held answer was lost", "1,520 ms" in prompts.single().text)
     }
 
     @Test
