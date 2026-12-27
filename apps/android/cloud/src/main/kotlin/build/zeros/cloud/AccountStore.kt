@@ -214,14 +214,21 @@ public class AccountStore(
             all.orEmpty().filterKeys { account.canSee(SavedReadOwner.Workspace(it.workspace)) }
         }
 
-    override suspend fun save(
+    public suspend fun save(
         account: AccountKey,
         chat: ChatAddress,
         draft: String?,
-    ): Unit =
+    ) {
+        saveDrafts(account, mapOf(chat to draft))
+    }
+
+    override suspend fun saveDrafts(
+        account: AccountKey,
+        changes: Map<ChatAddress, String?>,
+    ): Boolean =
         inTurn {
-            if (!account.canSee(SavedReadOwner.Workspace(chat.workspace))) return@inTurn
-            ignoringFailure { database(account).drafts().save(chat, draft) }
+            if (changes.keys.any { !account.canSee(SavedReadOwner.Workspace(it.workspace)) }) return@inTurn false
+            ignoringFailure { database(account).drafts().save(changes) } != null
         }
 
     /** An account that can't see it gets no null, because that would say that nothing waits, now or later. */

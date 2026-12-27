@@ -79,6 +79,9 @@ internal interface SendDao {
     @Insert
     suspend fun add(queue: SendQueueRow): Long
 
+    @Insert
+    suspend fun addDraft(rows: List<DraftRow>)
+
     @Update
     suspend fun update(queue: SendQueueRow)
 
@@ -125,6 +128,7 @@ internal interface SendDao {
         name: ChatName,
         change: SendQueueChange,
     ) {
+        change.moved?.let { addDraft(name.copy(chat = it.chatId).draftRows(it.text.sendable)) }
         val found = find(name)?.id
         val head = change.head?.sendable
         if (head == null) {

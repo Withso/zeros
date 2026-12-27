@@ -9,7 +9,9 @@ import build.zeros.core.send.SendQueueChange
 import kotlinx.coroutines.awaitCancellation
 
 /** The messages that wait on the phone, in memory. */
-internal class SampleSends : SavedSends {
+internal class SampleSends(
+    private val store: SampleStore,
+) : SavedSends {
     private val queues = mutableMapOf<ChatAddress, SavedSendQueue>()
 
     /** Nothing more can be saved. */
@@ -30,6 +32,7 @@ internal class SampleSends : SavedSends {
     ): Boolean {
         if (isStuck) awaitCancellation()
         if (isFull) return false
+        change.moved?.let { store.saveDrafts(account, mapOf(chat.copy(chatId = it.chatId) to it.text)) }
         val head = change.head
         val messages = queues[chat]?.messages.orEmpty() - change.gone + change.messages
         if (head == null) queues -= chat else queues[chat] = SavedSendQueue(head, messages)

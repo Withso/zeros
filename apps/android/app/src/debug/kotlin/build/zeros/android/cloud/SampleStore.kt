@@ -88,12 +88,14 @@ internal class SampleStore :
 
     override suspend fun drafts(account: AccountKey): Map<ChatAddress, String> = drafts.toMap()
 
-    override suspend fun save(
+    override suspend fun saveDrafts(
         account: AccountKey,
-        chat: ChatAddress,
-        draft: String?,
-    ) {
-        if (draft == null) drafts -= chat else drafts[chat] = draft
+        changes: Map<ChatAddress, String?>,
+    ): Boolean {
+        for ((chat, draft) in changes) {
+            if (draft == null) drafts -= chat else drafts[chat] = draft
+        }
+        return true
     }
 
     override suspend fun transcript(

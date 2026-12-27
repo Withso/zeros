@@ -82,6 +82,22 @@ class SavedDraftsTest {
         }
 
     @Test
+    fun aFailedMoveKeepsExactlyOneDraftAfterRestart() =
+        runBlocking {
+            val store = store()
+            val drafts = Drafts(dana, store, this)
+            val draft = Draft(Words("one message"))
+            drafts.change(chat) { draft }
+            drafts.settled()
+            database { execSQL("CREATE TRIGGER full BEFORE INSERT ON draft BEGIN SELECT RAISE(ABORT, 'full'); END") }
+            drafts.move(chat, chat.copy(chatId = "next"))
+            drafts.settled()
+            val later = Drafts(dana, store(), this)
+            later.restored()
+            assertEquals(mapOf(chat to draft), later.all.value)
+        }
+
+    @Test
     fun aSaveThatFailsLeavesTheDraftBefore() =
         runBlocking {
             val store = store()

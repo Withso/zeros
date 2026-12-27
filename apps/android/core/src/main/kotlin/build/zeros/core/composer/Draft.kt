@@ -117,12 +117,13 @@ public sealed interface TileContent {
         val title: String,
     ) : TileContent
 
-    /** Words chosen in an answer of this chat. */
+    /** Older drafts omit the chat when the answer is in the same session. */
     @Serializable
     @SerialName("quote")
     public data class Quote(
         val messageId: String,
         val text: String,
+        val chatId: String? = null,
     ) : TileContent
 
     /** A comment from the review of a pull request. */
@@ -183,3 +184,12 @@ public sealed interface TileState {
     public val isFaulty: Boolean
         get() = this == TooLarge || this == NotAllowed || this == NotFound
 }
+
+public fun Draft.fromChat(chatId: String): Draft =
+    copy(
+        tiles =
+            tiles.map { tile ->
+                val quote = tile.content as? TileContent.Quote
+                if (quote != null && quote.chatId == null) tile.copy(content = quote.copy(chatId = chatId)) else tile
+            },
+    )

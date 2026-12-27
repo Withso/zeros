@@ -230,14 +230,13 @@ public class WorkspaceRooms internal constructor(
     private fun isMissing(id: String): Boolean = chats?.containsKey(id) == false && id !in sent && id !in drafts
 
     /** Puts a new, empty session on screen. The server hears of it with its first message. */
-    public fun start(): String {
-        val id = newId()
+    public fun start(id: String = newId()): String {
         scope.launch { if (canStart || !isRestored) begin(id) }
         return id
     }
 
     private fun begin(id: String) {
-        drafts[id] = RoomDraft(clock.millis())
+        drafts[id] = RoomDraft(clock.millis(), hasWords = id in unsent.orEmpty())
         present(id)
     }
 

@@ -39,7 +39,7 @@ internal class SamplePhone(
 ) {
     private val config = AuthConfig(Channel.Alpha, version = "0.0.0", clientId = "client_sample")
     private val store = SampleStore()
-    val sends = SampleSends()
+    val sends = SampleSends(store)
     private val account = AccountKey(config.environment, SampleAccount.ID)
     private val session = AuthSession(config, cloud, store, store, scope, io)
 

@@ -63,9 +63,17 @@ internal class OpenDraft(
         id: String,
         others: List<Tile>,
     ) {
-        if (drafts[chat].find(id) != null) drafts.change(chat) { it.replace(id, others) }
+        // A copy started by a previous field can finish after rotation and a move.
+        val owner =
+            drafts.all.value.entries
+                .firstOrNull {
+                    it.key.workspace == chat.workspace && it.value.find(id) != null
+                }?.key
+        if (owner != null) drafts.change(owner) { it.replace(id, others) }
         changing.value?.let { mutableChanging.value = it.copy(draft = it.draft.replace(id, others)) }
     }
+
+    fun at(address: ChatAddress): OpenDraft = OpenDraft(address, drafts)
 
     fun find(id: String): Placed? = now.find(id) ?: drafts[chat].find(id)
 }

@@ -2,7 +2,6 @@ package build.zeros.session
 
 import build.zeros.composer.ComposerHint
 import build.zeros.composer.ComposerSession
-import build.zeros.composer.Composers
 import build.zeros.composer.SessionNews
 import build.zeros.composer.StopLook
 import build.zeros.composer.over.CompactLook
@@ -22,6 +21,7 @@ import build.zeros.core.composer.SlashCommand
 import build.zeros.core.composer.TileContent
 import build.zeros.core.composer.Words
 import build.zeros.core.composer.commands
+import build.zeros.core.composer.fromChat
 import build.zeros.core.home.OrganizationHome
 import build.zeros.core.known
 import build.zeros.core.link.compact
@@ -64,6 +64,7 @@ import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.util.UUID
 
 /** What the message field asks the screen to show. */
 internal sealed interface Shown {
@@ -81,12 +82,13 @@ internal sealed interface Shown {
 internal class OpenSession(
     private val home: OrganizationHome,
     private val chat: ChatAddress,
-    private val composers: Composers,
+    private val fields: SessionFields,
     /** Ends when the person goes to another organization. */
     private val scope: CoroutineScope,
     /** Ends with the account. What the person wrote is in good hands before that, or back in the field. */
     private val lasting: CoroutineScope,
 ) : ComposerSession {
+    private val composers = fields.composers
     private val workspaceId = chat.workspace.workspaceId
     private val rooms = home.rooms.open(workspaceId)
     private val link = home.links.open(workspaceId)
@@ -381,13 +383,81 @@ internal class OpenSession(
         }
     }
 
-    override fun startChat(choice: AgentChoice?) {
-        val id = rooms.start()
-        if (choice != null) composers.begin(id, choice)
+    override fun startChat(choice: AgentChoice?) = startChat(choice, Draft())
+
+    fun startChat(
+        choice: AgentChoice?,
+        message: Draft,
+    ) {
+        val next = newChat()
+        if (!message.isEmpty) composers.drafts.change(next) { message.fromChat(chat.chatId) }
+        start(next, choice)
     }
 
+    override fun switchAgent(
+        choice: AgentChoice,
+        edit: Draft?,
+        queuedId: String?,
+        onMoved: (ChatAddress) -> Unit,
+    ) {
+        if (!rooms.state.value.rights.canStart) return
+        val next = newChat()
+        val message = edit?.fromChat(chat.chatId)
+
+        fun moved() {
+            onMoved(next)
+            composers.pick(next)
+            start(next, choice)
+        }
+        when {
+            message == null -> {
+                composers.drafts.move(chat, next)
+                moved()
+            }
+
+            queuedId == null -> {
+                composers.drafts.change(next) { message }
+                moved()
+            }
+
+            else -> {
+                lasting.launch {
+                    if (unlessLeft(false) { desk.sender.moveEdit(queuedId, next.chatId, message) }) {
+                        composers.drafts.received(next, message)
+                        moved()
+                    } else {
+                        above.say(AboveNotice.NotDone)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun newChat() = chat.copy(chatId = UUID.randomUUID().toString())
+
+    private fun start(
+        next: ChatAddress,
+        choice: AgentChoice?,
+    ) {
+        if (choice != null) composers.begin(next.chatId, choice)
+        rooms.start(next.chatId)
+    }
+
+    private val quotes = Channel<String>(Channel.CONFLATED)
+    val quoted: Flow<String> = quotes.receiveAsFlow()
+
     override fun open(content: TileContent) {
-        showing.trySend(Shown.Tile(content))
+        if (content !is TileContent.Quote) {
+            showing.trySend(Shown.Tile(content))
+            return
+        }
+        val id = content.chatId ?: chat.chatId
+        if (rooms.state.value.room(id) == null) {
+            above.say(AboveNotice.ChatGone)
+            return
+        }
+        fields.session(home, chat.copy(chatId = id)).quotes.trySend(content.messageId)
+        if (id != chat.chatId) rooms.show(id)
     }
 
     override fun open(pill: Pill) {

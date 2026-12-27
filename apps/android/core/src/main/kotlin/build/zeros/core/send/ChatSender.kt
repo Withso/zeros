@@ -7,6 +7,8 @@ import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceState
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.chat.ChatAddress
+import build.zeros.core.composer.Draft
+import build.zeros.core.composer.lasting
 import build.zeros.core.known
 import build.zeros.core.link.LinkProtocol
 import build.zeros.core.live.LiveState
@@ -267,6 +269,20 @@ public class ChatSender internal constructor(
         here { change(mustSave = false) { if (ofId == null || it.editing == ofId) it.copy(editing = null) else it } }
     }
 
+    /** The new field takes ownership of the files, so this removal has no undo or cleanup. */
+    public suspend fun moveEdit(
+        id: String,
+        newChat: String,
+        draft: Draft,
+    ): Boolean =
+        here {
+            val lasting = draft.lasting ?: return@here false
+            val moved = NewDraft(newChat, WireJson.encodeToString(lasting))
+            change(isLast = false, moved = moved) { now ->
+                if (now.editing != id || now[id]?.isHere != true) now else now.without(id)
+            }
+        } ?: false
+
     /** False if it can't be deleted any more, or that couldn't be saved. */
     public suspend fun delete(id: String): Boolean =
         here {
@@ -515,12 +531,14 @@ public class ChatSender internal constructor(
         mustSave: Boolean = true,
         /** What leaves the queue doesn't come back. */
         isLast: Boolean = true,
+        moved: NewDraft? = null,
         change: (SendQueue) -> SendQueue,
     ): Boolean =
         saves.withLock {
-            val next = change(queue).without(cleared)
-            if (hasEnded) return@withLock false
-            val isSaved = next == kept || saved.save(account, chat, next.changeFrom(kept))
+            val changed = change(queue)
+            if (hasEnded || (moved != null && changed == queue)) return@withLock false
+            val next = changed.without(cleared)
+            val isSaved = (next == kept && moved == null) || saved.save(account, chat, next.changeFrom(kept, moved))
             if (isSaved) kept = next
             isPhoneFull = !isSaved
             val isNew = next != queue && (isSaved || !mustSave)

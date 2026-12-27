@@ -10,6 +10,7 @@ import build.zeros.core.WorkspaceAddress
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.chat.Transcript
+import build.zeros.core.send.NewDraft
 import build.zeros.core.send.SendQueueChange
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -54,6 +55,29 @@ class SavedSendsTest {
             assertEquals("only a head" to emptyMap<String, String>(), later.saved(chat.copy(chatId = "stop")))
             assertNull(later.saved(chat.copy(chatId = "CHAT")))
             assertEquals(listOf(chat), later.chatsWithSends(dana, "ORG-1"))
+        }
+
+    @Test
+    fun aQueueRowAndItsNewDraftMoveTogetherOrNeitherChanges() =
+        runBlocking {
+            val store = store()
+            val next = chat.copy(chatId = "next")
+            val move = SendQueueChange(null, emptyMap(), setOf("one"), NewDraft(next.chatId, "changed"))
+            assertTrue(store.save(dana, chat, change("queue", "one" to "first")))
+            database {
+                execSQL(
+                    "CREATE TRIGGER full BEFORE DELETE ON send_queue BEGIN SELECT RAISE(ABORT, 'full'); END",
+                )
+            }
+            assertFalse(store.save(dana, chat, move))
+            val later = store()
+            assertEquals("queue" to mapOf("one" to "first"), later.saved(chat))
+            assertEquals(emptyMap<ChatAddress, String>(), later.drafts(dana))
+            database { execSQL("DROP TRIGGER full") }
+            assertTrue(later.save(dana, chat, move))
+            val restarted = store()
+            assertNull(restarted.saved(chat))
+            assertEquals(mapOf(next to "changed"), restarted.drafts(dana))
         }
 
     @Test

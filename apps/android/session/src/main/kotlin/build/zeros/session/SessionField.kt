@@ -2,12 +2,14 @@ package build.zeros.session
 
 import android.text.format.DateUtils
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.res.stringResource
 import build.zeros.composer.Composer
 import build.zeros.composer.ComposerLook
@@ -27,8 +29,13 @@ import build.zeros.core.rooms.Room
 import build.zeros.core.rooms.RoomsState
 import build.zeros.core.turns.Asked
 import build.zeros.session.above.AboveMenuLayer
+import build.zeros.session.above.AboveNotice
 import build.zeros.session.above.abovePill
+import build.zeros.session.chat.ChatContentState
 import build.zeros.session.chat.OpenedChat
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 
 /** The message field of the session on screen, in the places that the frame has for it. */
 @Stable
@@ -105,11 +112,29 @@ internal fun rememberField(
                 },
             session = session,
         )
+    LaunchedEffect(session, opened) {
+        session.quoted.collectLatest { id ->
+            opened.goTo(id)
+            val missing = snapshotFlow { opened.shown.missesQuote(id) }.filterNotNull().first()
+            if (missing) session.above.say(AboveNotice.QuoteMissing)
+        }
+    }
     val look by composer.look.collectAsState()
     val desk by session.desk.state.collectAsState()
     val cards = rememberCards(session, composer, opened, room)
     return SessionField(session, composer, look, addable(chat, sessions), cards, desk, opened, workspace, room)
 }
+
+/** Null while the answer might be on a page that goTo is still loading. Read errors have their own notice. */
+private fun ChatContentState.missesQuote(id: String): Boolean? =
+    when {
+        this == ChatContentState.Loading -> null
+        this == ChatContentState.Empty -> true
+        this !is ChatContentState.Messages || isMissingOlder -> false
+        chat.placeOf(id) >= 0 -> false
+        hasOlder || isGettingNews -> null
+        else -> true
+    }
 
 /** What the names of files belong to in a copied message. */
 private val Workspace.namesHome: String get() = if (repositories.orEmpty().size > 1) id else repository

@@ -18,19 +18,17 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 
 /**
- * The drafts of an account, as text, so a later launch has them. As with [build.zeros.core.SavedReads], nothing here
- * fails, and nothing is kept of what the account can't see any more.
+ * Drafts are kept only while the account can still see their workspace.
  */
 public interface SavedDrafts {
     /** All of them. The ids in the addresses are in lowercase, except those of chats. */
     public suspend fun drafts(account: AccountKey): Map<ChatAddress, String>
 
-    /** Null erases it. */
-    public suspend fun save(
+    /** The changes belong to one transaction. Null erases a draft. False leaves them all as they were. */
+    public suspend fun saveDrafts(
         account: AccountKey,
-        chat: ChatAddress,
-        draft: String?,
-    )
+        changes: Map<ChatAddress, String?>,
+    ): Boolean
 
     /** All of a workspace, in whichever organization it is. */
     public suspend fun eraseWorkspace(
@@ -73,6 +71,8 @@ public class Drafts(
     private var written = emptyMap<ChatAddress, Draft>()
     private val ended = mutableListOf<Pair<Placement, String>>()
     private var saving: Job? = null
+    private var moving = emptySet<ChatAddress>()
+    private var restoredTiles = emptySet<String>()
 
     /** Made before the saved ones were read, to be made on them again. Null from then on. */
     private var early: MutableList<(Map<ChatAddress, Draft>) -> Map<ChatAddress, Draft>>? = mutableListOf()
@@ -82,6 +82,14 @@ public class Drafts(
             written =
                 withContext(encoding) {
                     texts.mapNotNull { (chat, text) -> decoded(text)?.let { chat to it } }.toMap()
+                }
+            restoredTiles =
+                buildSet {
+                    for (draft in written.values) {
+                        for (tile in draft.tiles) {
+                            if (tile.state == TileState.Waiting || tile.state == TileState.Failed) add(tile.id)
+                        }
+                    }
                 }
             val changes = early.orEmpty()
             early = null
@@ -105,13 +113,26 @@ public class Drafts(
         update { it + (address to change(it[address] ?: Draft())) }
     }
 
-    /** The first message of a new chat gave it another id. */
+    /** Neither half can be saved alone, even behind a save already under way. */
     public fun move(
         from: ChatAddress,
         to: ChatAddress,
     ) {
         val old = from.lowercase()
-        update { drafts -> drafts[old]?.let { drafts - old + (to.lowercase() to it) } ?: drafts }
+        val next = to.lowercase()
+        require(old.workspace == next.workspace)
+        moving = moving + old + next
+        update { drafts -> drafts[old]?.let { drafts - old + (next to it.fromChat(old.chatId)) } ?: drafts }
+    }
+
+    /** The queue already saved this draft in the transaction that removed its message. */
+    public fun received(
+        chat: ChatAddress,
+        draft: Draft,
+    ) {
+        val address = chat.lowercase()
+        draft.lasting?.let { written = written + (address to it) }
+        change(address) { draft }
     }
 
     /** The access to the workspace ended. */
@@ -121,6 +142,7 @@ public class Drafts(
     ) {
         val id = workspaceId.lowercase()
         ended += placement to id
+        moving = moving.filterNotTo(mutableSetOf()) { it.isIn(placement, id) }
         update { drafts -> drafts.filterKeys { !it.isIn(placement, id) } }
     }
 
@@ -139,8 +161,15 @@ public class Drafts(
         combine(all, uploads.states, coming) { drafts, _, _ ->
             drafts.filterKeys { it.workspace == address }
         }.collect { drafts ->
+            // Register the new owner before releasing the old one, or an in-flight chunk is cancelled.
+            for ((chat, draft) in drafts) {
+                uploads.keep(
+                    chat.chatId,
+                    draft.tiles.filter { it.id !in coming.value },
+                    restoredTiles,
+                )
+            }
             for (chat in last - drafts.keys) uploads.keep(chat.chatId, emptyList())
-            for ((chat, draft) in drafts) uploads.keep(chat.chatId, draft.tiles.filter { it.id !in coming.value })
             last = drafts.keys
             val states = uploads.states.value
             for ((chat, draft) in drafts) if (draft.updated(states) !== draft) change(chat) { it.updated(states) }
@@ -168,20 +197,35 @@ public class Drafts(
         if (early != null || saving?.isActive == true) return
         saving =
             scope.launch {
+                val refused = mutableSetOf<ChatAddress>()
                 while (true) {
                     ended.removeFirstOrNull()?.let { (placement, workspaceId) ->
                         saved.eraseWorkspace(account, placement, workspaceId)
                         written = written.filterKeys { !it.isIn(placement, workspaceId) }
                     }
-                    val chat = (all.value.keys + written.keys).find { all.value[it]?.lasting != written[it] }
-                    if (chat != null) {
-                        val draft = all.value[chat]?.lasting
-                        val text = draft?.let { withContext(encoding) { it.encoded() } }
-                        saved.save(account, chat, text)
-                        written = if (draft == null) written - chat else written + (chat to draft)
-                    } else if (ended.isEmpty()) {
-                        break
+                    val snapshot = all.value
+                    val batch = moving.takeIf { it.none(refused::contains) }.orEmpty()
+                    moving -= batch
+                    val chats =
+                        batch.ifEmpty {
+                            val chat =
+                                (snapshot.keys + written.keys).find {
+                                    it !in moving && it !in refused && snapshot[it]?.lasting != written[it]
+                                }
+                            setOfNotNull(chat)
+                        }
+                    if (chats.isEmpty()) {
+                        if (ended.isEmpty()) break
+                        continue
                     }
+                    val changes = chats.associateWith { snapshot[it]?.lasting }
+                    val texts = withContext(encoding) { changes.mapValues { it.value?.encoded() } }
+                    if (!saved.saveDrafts(account, texts)) {
+                        moving += batch
+                        refused += chats
+                        continue
+                    }
+                    written = written - chats + changes.mapNotNull { (chat, draft) -> draft?.let { chat to it } }
                 }
             }
     }
@@ -201,7 +245,7 @@ public class Drafts(
 }
 
 /** What a later launch can go on with, or null. */
-private val Draft.lasting: Draft?
+internal val Draft.lasting: Draft?
     get() {
         if (isEmpty) return null
         return copy(

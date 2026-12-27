@@ -117,7 +117,8 @@ internal fun Resources.words(content: TileContent): Pair<String, String> =
         }
 
         is TileContent.Quote -> {
-            getString(R.string.composer_tile_quoted, content.text.oneLine) to getString(R.string.composer_tile_quote)
+            val label = if (content.chatId == null) R.string.composer_tile_quote else R.string.composer_tile_other_quote
+            getString(R.string.composer_tile_quoted, content.text.oneLine) to getString(label)
         }
 
         is TileContent.Comment -> {

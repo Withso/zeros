@@ -139,6 +139,10 @@ public class Composers(
         }
     }
 
+    public fun pick(chat: ChatAddress) {
+        picked = chat.lowercase()
+    }
+
     /** What a new chat runs with, when it was chosen before the chat was there. */
     public fun begin(
         chatId: String,

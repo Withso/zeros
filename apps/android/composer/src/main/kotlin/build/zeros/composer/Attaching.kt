@@ -34,7 +34,7 @@ import kotlin.time.Duration.Companion.seconds
 
 /** Brings things into the tiles of a draft and takes them out. A copy goes on in [work] when the chat is left. */
 internal class Attaching(
-    private val draft: OpenDraft,
+    private var draft: OpenDraft,
     private val intake: Intake,
     private val work: CoroutineScope,
     /** For each chat, because something can be shared with it before its field opens. */
@@ -64,6 +64,11 @@ internal class Attaching(
 
     /** Taken out of the message that is being changed. It may still stay as it was. */
     private val takenOut = mutableSetOf<String>()
+
+    /** The other app may still be looking up a source before its tile has an id. */
+    fun moved(next: ChatAddress) {
+        draft = draft.at(next)
+    }
 
     fun add(sources: List<Source>) {
         val held = intake.hold(sources)

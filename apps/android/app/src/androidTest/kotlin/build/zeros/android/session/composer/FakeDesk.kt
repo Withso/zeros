@@ -113,12 +113,14 @@ internal class FakeDrafts(
         return texts.toMap()
     }
 
-    override suspend fun save(
+    override suspend fun saveDrafts(
         account: AccountKey,
-        chat: ChatAddress,
-        draft: String?,
-    ) {
-        if (draft == null) texts -= chat else texts[chat] = draft
+        changes: Map<ChatAddress, String?>,
+    ): Boolean {
+        for ((chat, draft) in changes) {
+            if (draft == null) texts -= chat else texts[chat] = draft
+        }
+        return true
     }
 
     override suspend fun eraseWorkspace(
@@ -232,6 +234,13 @@ internal class RecordedSession : ComposerSession {
     override fun startChat(choice: AgentChoice?) {
         done += "new chat ${choice?.agent} ${choice?.model}"
     }
+
+    override fun switchAgent(
+        choice: AgentChoice,
+        edit: Draft?,
+        queuedId: String?,
+        onMoved: (ChatAddress) -> Unit,
+    ) = startChat(choice)
 
     override fun open(content: TileContent) {
         done += "open $content"

@@ -299,6 +299,38 @@ class ComposerFlowTest {
     }
 
     @Test
+    fun aCopyFinishesInTheNewChatAndIsReleasedOnlyAfterItsMessage() {
+        val next = desk.address("next")
+        desk.other.gate = CountDownLatch(1)
+        onMain { composer.add(listOf(desk.other.offer(photo(), "live.heic", "image/heic"))) }
+        waitFor { tiles.size == 1 }
+        val id = tiles.single().id
+        onMain {
+            desk.composers.drafts.move(desk.chat, next)
+            chat = next
+        }
+        desk.other.gate.countDown()
+        waitFor { tiles.singleOrNull()?.state is TileState.Ready }
+        val tile = tiles.single()
+        val file = tile.content as TileContent.File
+        assertEquals(id, tile.id)
+        assertEquals("live.jpg", file.name)
+        assertEquals(Draft(), desk.composers.drafts[desk.chat])
+        val copy = File(file.place)
+        assertArrayEquals(copy.readBytes(), desk.workspace.files[file.name])
+        onMain { composer.send() }
+        waitFor { desk.session.sent.size == 1 }
+        onMain {
+            desk.composers.letGo(
+                desk.session.sent
+                    .single()
+                    .first,
+            )
+        }
+        waitFor { !copy.exists() }
+    }
+
+    @Test
     fun aTileThatWentBeforeItsCopyWasThereComesBackWhole() {
         desk.other.gate = CountDownLatch(1)
         onMain { composer.add(listOf(desk.other.offer(photo(), "live.heic", "image/heic"))) }

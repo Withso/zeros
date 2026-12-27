@@ -21,6 +21,13 @@ public class SendQueueChange(
     public val head: String?,
     public val messages: Map<String, String>,
     public val gone: Set<String>,
+    /** Removing the queue row and inserting its new draft must commit together. */
+    public val moved: NewDraft? = null,
+)
+
+public class NewDraft(
+    public val chatId: String,
+    public val text: String,
 )
 
 /**
@@ -123,7 +130,10 @@ private fun <T> decoded(
     }
 
 /** What has to be written after [last]. */
-internal fun SendQueue.changeFrom(last: SendQueue): SendQueueChange {
+internal fun SendQueue.changeFrom(
+    last: SendQueue,
+    moved: NewDraft? = null,
+): SendQueueChange {
     val before = last.messages.associateBy { it.id }
     val order = messages.map { it.id }
     val head = Head(order, isPaused, stop, stoppedTurns, readFrom, goesOn, editing)
@@ -132,5 +142,6 @@ internal fun SendQueue.changeFrom(last: SendQueue): SendQueueChange {
         messages =
             messages.filter { it != before[it.id] }.associate { it.id to WireJson.encodeToString(it) },
         gone = before.keys - messages.mapTo(mutableSetOf()) { it.id },
+        moved = moved,
     )
 }

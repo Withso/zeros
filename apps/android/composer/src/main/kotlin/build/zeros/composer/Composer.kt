@@ -29,6 +29,7 @@ import build.zeros.core.composer.TileContent
 import build.zeros.core.composer.Words
 import build.zeros.core.composer.act
 import build.zeros.core.composer.find
+import build.zeros.core.composer.fromChat
 import build.zeros.core.composer.pick
 import build.zeros.core.composer.send
 import build.zeros.core.composer.sendState
@@ -407,7 +408,31 @@ public class Composer internal constructor(
         if (keeps == null || keeps == choice.agent) {
             desk.choices.choose(chatId, choice)
         } else {
-            session.startChat(choice)
+            if (isEarly) return later { choose(choice) }
+            keepWords()
+            desk.stopWaiting(message)
+            val changing = draft.changing.value
+            val queued = changing?.asked?.takeUnless { it.isInSession }
+            session.switchAgent(choice, changing?.draft, queued?.id) { next ->
+                if (changing != null) {
+                    val current = draft.changing.value?.takeIf { it.asked === changing.asked }
+                    // A copy or keystroke can arrive during the queue transaction.
+                    if (current != null && current.draft != changing.draft) {
+                        draft.at(next).changeOwn { current.draft.fromChat(chatId) }
+                    }
+                    // The edit's uploader lets go as soon as the change ends.
+                    val tiles = (current ?: changing).draft.tiles
+                    desk.uploads.keep(next.chatId, tiles.filter { it.id !in desk.intake.coming.value })
+                    if (current != null) {
+                        dictation.throwAway()
+                        draft.begin(null)
+                        attaching.settle()
+                        if (queued == null) changing.asked.onStop()
+                    }
+                }
+                attaching.moved(next)
+                takeWords(draft.now.words)
+            }
         }
     }
 

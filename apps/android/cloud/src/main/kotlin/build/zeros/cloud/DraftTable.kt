@@ -59,26 +59,25 @@ internal interface DraftDao {
 
     /** Null erases it. */
     @Transaction
-    suspend fun save(
-        chat: ChatAddress,
-        text: String?,
-    ) {
-        val rows = chat.rows(text.orEmpty())
-        with(rows.first()) { erase(organization, placement, workspace, this.chat) }
-        if (text != null) add(rows)
+    suspend fun save(changes: Map<ChatAddress, String?>) {
+        for ((chat, text) in changes) {
+            val name = chat.name
+            erase(name.organization, name.placement, name.workspace, name.chat)
+            if (text != null) add(name.draftRows(text))
+        }
     }
 }
 
 /** In characters. Each takes at most three bytes. */
 private const val MOST_CHARACTERS = 300_000
 
-private fun ChatAddress.rows(text: String): List<DraftRow> =
+internal fun ChatName.draftRows(text: String): List<DraftRow> =
     text.pieces().mapIndexed { part, piece ->
         DraftRow(
-            organization = workspace.organizationId.lowercase(),
-            placement = workspace.placement.wireName,
-            workspace = workspace.workspaceId.lowercase(),
-            chat = chatId,
+            organization = organization,
+            placement = placement,
+            workspace = workspace,
+            chat = chat,
             part = part,
             text = piece,
         )

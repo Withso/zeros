@@ -52,6 +52,7 @@ internal class SampleRefusal(
     private val status: Int,
     val code: String,
     override val message: String = code,
+    private val agent: String? = null,
 ) : Exception(message) {
     fun reply() =
         reply(
@@ -60,6 +61,10 @@ internal class SampleRefusal(
                 putJsonObject("error") {
                     put("code", code)
                     put("message", message)
+                    if (agent != null) {
+                        put("agent", agent)
+                        put("loginRequiredFrom", "self")
+                    }
                 }
             },
         )
