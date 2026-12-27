@@ -45,7 +45,7 @@ public suspend fun ChatPage.sideChat(
                     }
 
                     is Said -> {
-                        "## Assistant\n\n" + prose(item.text)
+                        "## Assistant\n\n" + item.text
                     }
 
                     is Group -> {
@@ -78,6 +78,11 @@ public suspend fun ChatPage.sideChat(
                 }
             if (section.isBlank()) continue
             if (length + section.length > MOST_CONTEXT) {
+                if (index == end) {
+                    val start = section.length - MOST_CONTEXT
+                    val offset = if (section[start].isLowSurrogate()) start + 1 else start
+                    sections.addFirst("## Assistant\n\n…" + section.substring(offset))
+                }
                 omitted = true
                 break
             }

@@ -208,7 +208,7 @@ public class ChatSender internal constructor(
             val message =
                 QueuedMessage(
                     id = id,
-                    content = content,
+                    content = content.copy(handoff = content.handoff ?: queue.localRetry?.takeIf { it.id == replaces }?.handoff),
                     options = options,
                     createdAt = clock.millis(),
                     planReview = planReview,
@@ -697,21 +697,26 @@ public class ChatSender internal constructor(
         }
     }
 
+    private suspend fun QueuedMessage.encoded(): EncodedPrompt {
+        body?.let { return EncodedPrompt(it) }
+        val selected = content.copy(handoff = content.handoff ?: queue.handoff)
+        if (selected.handoff == null) return EncodedPrompt(WireJson.encodeToString(request()))
+        return withContext(Dispatchers.Default) { request().encodedWithHandoff(selected, MOST_BYTES) }
+    }
+
     private suspend fun post(message: QueuedMessage) {
         val stopsBefore = stops
-        val content = message.content.copy(handoff = message.content.handoff ?: queue.handoff)
-        val body =
-            message.body ?: if (content.handoff == null) {
-                WireJson.encodeToString(message.request())
-            } else {
-                withContext(Dispatchers.Default) { message.request().encodedWithHandoff(content, MOST_BYTES) }
-            }
-        if (body.encodeToByteArray().size > MOST_BYTES) return fail(message, SendProblem.TooLarge)
+        val encoded = message.encoded()
+        val body = encoded.body
+        if (encoded.missing || body.encodeToByteArray().size > MOST_BYTES) return fail(message, SendProblem.TooLarge)
         // Nothing leaves that isn't on the disk as leaving, or that isn't what is next any more.
         val isSaved =
             change {
                 val isNext = stop != StopState.Stopping && !isHeld && it.next(isBusy) == message
-                if (isNext) it.sending(message.id, body) else it
+                if (!isNext) return@change it
+                val sending = it.sending(message.id, body)
+                val retry = encoded.localRetry ?: return@change sending
+                sending.copy(localRetry = LocalRetry(message.id, retry))
             }
         if (!isSaved) {
             trying.end()
@@ -849,7 +854,7 @@ public class ChatSender internal constructor(
 
     /** Done twice, it takes out nothing more. */
     private suspend fun replace(message: QueuedMessage) {
-        if (message.isTooLarge) return fail(message, SendProblem.TooLarge)
+        if (message.isTooLarge || message.encoded().missing) return fail(message, SendProblem.TooLarge)
         val open = queue.delivered.filter { !it.hasBegun }
         val begun = open.filter { isInChat(it) ?: throw CloudFailure(CloudFailure.Reason.Unreachable) }.map { it.id }
         // The worker truncates by message ID alone. Recheck even after an offline wait or a restart.

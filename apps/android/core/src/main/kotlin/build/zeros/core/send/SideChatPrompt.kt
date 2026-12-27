@@ -3,29 +3,35 @@ package build.zeros.core.send
 import build.zeros.core.WireJson
 import build.zeros.core.transcripts.Handoff
 
+internal class EncodedPrompt(val body: String, val localRetry: Handoff? = null, val missing: Boolean = false)
+
 /** The worker saves displayText as the message and retryText for editing it on any device. */
 internal fun PromptBody.encodedWithHandoff(
     content: MessageContent,
     limit: Int,
-): String {
-    val handoff = content.handoff ?: return WireJson.encodeToString(this)
+): EncodedPrompt {
+    val handoff = content.handoff ?: return EncodedPrompt(WireJson.encodeToString(this))
     val words = content.text
     val visible = bubble ?: PromptBubble(displayText = words)
     val first = prompt.firstOrNull() as? PromptPart.Text
     val rest = if (words.isNotEmpty() && first?.text == words) prompt.drop(1) else prompt
 
-    fun body(prefix: String) =
+    fun body(prefix: String, retry: Boolean = true) =
         WireJson.encodeToString(
             copy(
                 prompt = listOf(PromptPart.Text(prefix + words)) + rest,
-                bubble = visible.copy(retryText = prefix + words, displayText = visible.displayText ?: words),
+                bubble = visible.copy(retryText = if (retry) prefix + words else null, displayText = visible.displayText ?: words),
             ),
         )
 
     // Both copies are JSON strings. Measure after mentions, file references and inline resources are final.
     val room = limit - body("").encodeToByteArray().size
-    val prefix = handoff.fitting(room / 2) ?: return WireJson.encodeToString(this)
-    return body(prefix)
+    handoff.fitting(room / 2)?.let { return EncodedPrompt(body(it)) }
+
+    // A long question may fit twice (prompt and display), but not a third time in the optional retry field.
+    val once = limit - body("", retry = false).encodeToByteArray().size
+    val prefix = handoff.fitting(once) ?: return EncodedPrompt(WireJson.encodeToString(this), missing = true)
+    return EncodedPrompt(body(prefix, retry = false), handoff.copy(prefix = prefix))
 }
 
 private fun Handoff.fitting(bytes: Int): String? {

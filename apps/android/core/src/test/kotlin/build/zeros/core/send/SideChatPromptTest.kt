@@ -58,7 +58,7 @@ class SideChatPromptTest {
             for (words in listOf("", "What now?")) {
                 val content = Draft(Words(words), listOf(quote), handoff).message(null)
                 for (agent in AgentId.entries) {
-                    val json = content.body(agent).encodedWithHandoff(content, limit)
+                    val json = content.body(agent).encodedWithHandoff(content, limit).body
                     val body = WireJson.decodeFromString<PromptBody>(json)
                     assertEquals(handoff.prefix + words, (body.prompt.first() as PromptPart.Text).text)
                     assertEquals(content.parts.last(), body.prompt.last())
@@ -77,7 +77,7 @@ class SideChatPromptTest {
             val older = "## User\n\n" + "💡\n\"\\\t".repeat(12_000)
             val context = Handoff(start + older + "\n\n" + recent + end)
             val content = Draft(Words(user + "end"), listOf(quote), context).message(null)
-            val json = content.body().encodedWithHandoff(content, limit)
+            val json = content.body().encodedWithHandoff(content, limit).body
             assertTrue(json.encodeToByteArray().size <= limit)
             val body = WireJson.decodeFromString<PromptBody>(json)
             assertEquals(content.parts.last(), body.prompt.last())
@@ -89,9 +89,26 @@ class SideChatPromptTest {
         }
 
     @Test
-    fun `a message at the limit can still go when even the header has no room`() {
+    fun `a message at the limit remains intact but flags that context does not fit`() {
         val content = MessageContent("message", handoff = handoff)
         val plain = WireJson.encodeToString(content.body())
-        assertEquals(plain, content.body().encodedWithHandoff(content, plain.encodeToByteArray().size))
+        val result = content.body().encodedWithHandoff(content, plain.encodeToByteArray().size)
+        assertEquals(plain, result.body)
+        assertTrue(result.missing)
+    }
+
+    @Test
+    fun `a long question keeps its context locally when the third copy will not fit`() {
+        val words = "word ".repeat(18_000).trim()
+        val content = MessageContent(words, handoff = handoff)
+        val encoded = content.body().encodedWithHandoff(content, limit)
+        assertTrue(encoded.body.encodeToByteArray().size <= limit)
+        val prompt = WireJson.decodeFromString<PromptBody>(encoded.body)
+        assertEquals(handoff.prefix + words, (prompt.prompt.first() as PromptPart.Text).text)
+        assertEquals(words, prompt.bubble?.displayText)
+        assertNull(prompt.bubble?.retryText)
+        val queue = SendQueue(localRetry = LocalRetry("first", assertNotNull(encoded.localRetry)))
+        val saved = queue.changeFrom(SendQueue())
+        assertEquals(queue, SavedSendQueue(assertNotNull(saved.head), saved.messages).queue())
     }
 }

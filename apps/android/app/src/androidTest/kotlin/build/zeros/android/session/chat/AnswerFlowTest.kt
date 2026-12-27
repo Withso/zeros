@@ -706,4 +706,27 @@ class AnswerFlowTest : AboveFlow() {
     }
 
 
+
+    @Test fun veryLongHeldAnswer() {
+        val message = ("An answer is here with useful text. ".repeat(10)+"\n\n").repeat(58)+"The critical conclusion"
+        app.cloud.say(chat,SampleMessages.person("What is the conclusion?"),SampleMessages.agent(message))
+        open()
+        branch("The critical conclusion")
+        send("What did this last part mean?")
+        app.waitUntil { prompts.isNotEmpty() }
+        assertTrue("Unexpected size", prompts.single().body.toString().length<60_000)
+        assertTrue("Lost the end of the held answer",prompts.single().text.contains("The critical conclusion"))
+    }
+    @Test fun repeatedMessageAtCapacity() {
+        open()
+        branch()
+        val words="word ".repeat(18_000).trim()
+        field.performTextReplacement(words)
+        press("Send")
+        app.waitUntil { prompts.isNotEmpty() }
+        assertTrue("Visible words changed",prompts.single().shown==words)
+        assertTrue("Entire context gone",prompts.single().text.contains("<context_handoff "))
+    }
+
+
 }

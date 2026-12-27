@@ -72,6 +72,7 @@ private class Head(
     val goesOn: Boolean? = null,
     val editing: String? = null,
     val handoff: Handoff? = null,
+    val localRetry: LocalRetry? = null,
 )
 
 /** What [account] still has to send. Null while that isn't known. */
@@ -100,6 +101,7 @@ internal fun SavedSendQueue.queue(): SendQueue {
         goesOn = head.goesOn,
         editing = head.editing,
         handoff = head.handoff,
+        localRetry = head.localRetry,
         unreadable = messages.keys - readable.keys,
     )
 }
@@ -129,7 +131,7 @@ private fun <T> decoded(
 internal fun SendQueue.changeFrom(last: SendQueue): SendQueueChange {
     val before = last.messages.associateBy { it.id }
     val order = messages.map { it.id }
-    val head = Head(order, isPaused, stop, stoppedTurns, readFrom, goesOn, editing, handoff)
+    val head = Head(order, isPaused, stop, stoppedTurns, readFrom, goesOn, editing, handoff, localRetry)
     return SendQueueChange(
         head = WireJson.encodeToString(head).takeUnless { this == SendQueue() },
         messages =

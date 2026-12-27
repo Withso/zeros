@@ -12,6 +12,10 @@ internal data class PendingStop(
     val turnId: String?,
 )
 
+/** Only needed when the optional retry text would put the request over the byte limit. */
+@Serializable
+internal data class LocalRetry(val id: String, val handoff: Handoff)
+
 /** Where a message goes in the queue. */
 public enum class SendPlace {
     Last,
@@ -32,6 +36,7 @@ public data class SendQueue internal constructor(
     public val messages: List<QueuedMessage> = emptyList(),
     /** Belongs to this session until its first turn begins, even when the queue becomes empty. */
     internal val handoff: Handoff? = null,
+    internal val localRetry: LocalRetry? = null,
     /** After a Stop everything waits for the person. */
     public val isPaused: Boolean = false,
     internal val stop: PendingStop? = null,
