@@ -15,6 +15,7 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.FontScale
 import androidx.compose.ui.test.SemanticsMatcher
@@ -38,6 +39,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.useAppWindow
 import build.zeros.core.turns.Background
@@ -259,6 +261,18 @@ class HelpersTest {
         stop.assertDoesNotExist()
         compose.onNodeWithContentDescription("Stopping pnpm dev").assertIsDisplayed().assertHasNoClickAction()
         compose.onNodeWithContentDescription("Stop Watching the CI run").assertHasClickAction()
+    }
+
+    @Test
+    fun aTaskThatIsAWholeScriptStaysShort() {
+        val script = List(300) { "echo line $it" }.joinToString("\n")
+        fontScale = 2f
+        show { BackgroundCard(Background(tasks = listOf(preview.copy(name = script))), true, {}, {}, {}, {}) { time } }
+        val name = compose.onNodeWithText("echo line 0", substring = true).getUnclippedBoundsInRoot()
+        assertTrue("${name.height}", name.height < 260.dp)
+        val stop = compose.onNodeWithContentDescription("Stop echo line 0", substring = true).assertHasClickAction()
+        val spoken = stop.fetchSemanticsNode().config[SemanticsProperties.ContentDescription].single()
+        assertTrue(spoken, spoken.length < 100 && spoken.endsWith("…"))
     }
 
     @Test

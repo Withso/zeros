@@ -245,6 +245,21 @@ class HelpersTest {
     }
 
     @Test
+    fun `a helper of Codex goes on until the agent is gone`() {
+        val story =
+            live {
+                sends("Speed")
+                says("Go on.")
+                turn("ask-go", "completed")
+            }
+        story.state = LiveState(background = LiveBackground(emptyList()))
+        assertEquals(Step.State.Running, story.helper("Speed").state, "Codex says nothing of its helpers")
+        story.state = LiveState(background = LiveBackground(emptyList()), isGone = true)
+        assertEquals(Step.State.Stopped, story.helper("Speed").state)
+        assertTrue(story.page().background.isEmpty)
+    }
+
+    @Test
     fun `an agent that waits for its helpers in the background says how many`() {
         val story =
             live {

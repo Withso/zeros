@@ -33,6 +33,9 @@ internal sealed interface Entry {
         /** Work that the agent had handed to another chat is over. */
         val isChatFinished: Boolean get() = action == "handover-result"
 
+        /** A person wrote it, and this version can read it. */
+        val isOwn: Boolean get() = isReadable && action == null && from == null && !isNote
+
         /** Only a person's own words can be said in another way, and the chat can go on only from where a turn began. */
         val canChange: Boolean get() = joins == null && action == null && from == null && !isNote
     }

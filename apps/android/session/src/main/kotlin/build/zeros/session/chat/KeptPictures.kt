@@ -7,20 +7,27 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** Keeps what was drawn last, so that a picture is there at once when the person comes back to it. */
+/** What was drawn last, so that a picture is there at once when the person comes back to it. */
+internal class DrawnPictures : LruCache<DrawnPictures.Key, ImageBitmap>(MOST_KEPT) {
+    override fun sizeOf(
+        key: Key,
+        value: ImageBitmap,
+    ): Int = value.asAndroidBitmap().allocationByteCount
+
+    data class Key(
+        val owner: Any,
+        val address: String,
+        val side: Int,
+    )
+}
+
+/** Gets the pictures from the [sources] that aren't [drawn] yet. */
 internal class KeptPictures(
     private val sources: ChatSources,
+    private val drawn: DrawnPictures,
     /** A smaller one to show when the file at an address can't be read. */
     private val instead: (address: String) -> String?,
 ) : Pictures {
-    private val kept =
-        object : LruCache<Key, ImageBitmap>(MOST_KEPT) {
-            override fun sizeOf(
-                key: Key,
-                value: ImageBitmap,
-            ): Int = value.asAndroidBitmap().allocationByteCount
-        }
-
     override suspend fun load(
         address: String,
         side: Int,
@@ -34,18 +41,12 @@ internal class KeptPictures(
         address: String,
         side: Int,
     ): ImageBitmap? {
-        val key = Key(owner, address, side)
-        kept[key]?.let { return it }
+        val key = DrawnPictures.Key(owner, address, side)
+        drawn[key]?.let { return it }
         val whole = sources.bytesOf(address)?.let { decodePicture(it, side) }
-        if (whole != null) kept.put(key, whole)
+        if (whole != null) drawn.put(key, whole)
         return whole ?: instead(address)?.let { sources.bytesOf(it) }?.let { decodePicture(it, side) }
     }
-
-    private data class Key(
-        val owner: Any,
-        val address: String,
-        val side: Int,
-    )
 }
 
 /** The file of a picture, which can also be written into its address, as in `data:image/png;base64,iVBOR…`. */

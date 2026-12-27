@@ -108,6 +108,8 @@ public sealed interface ChatContentState {
     public data class Messages(
         val chat: ShownChat,
         val hasOlder: Boolean = false,
+        /** The id of the first message that is here. It may not show, so older ones can come without a new line. */
+        val oldest: String? = null,
         /** They couldn't be loaded, and a line below the title says so. */
         val isMissingOlder: Boolean = false,
         val isLoadingOlder: Boolean = false,
@@ -225,7 +227,7 @@ private fun BoxScope.Messages(
         place.show(chat, start)
         onDispose {}
     }
-    LoadOlder(place, chat, start, state.hasOlder, state.isLoadingOlder, actions::loadOlder)
+    LoadOlder(place, state, start, actions::loadOlder)
     GoTo(goal, place, state, actions::loadOlder)
     // There is no screen behind a selection that a swipe could show.
     BackHandler(held.selecting != null) { held.stopSelecting() }

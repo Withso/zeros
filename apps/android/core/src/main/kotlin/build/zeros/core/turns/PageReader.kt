@@ -41,6 +41,7 @@ internal class PageReader {
             background = Background(inBackground, page.tasks.running),
             open = page.open.toList(),
             endedTasks = page.tasks.ended,
+            unheardTasks = page.tasks.unheard,
         )
     }
 
