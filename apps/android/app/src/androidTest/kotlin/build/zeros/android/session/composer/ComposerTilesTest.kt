@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.media.ExifInterface
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -108,7 +109,7 @@ class ComposerTilesTest {
         screen.save(34)
         val field = rule.onNode(hasSetTextAction()).getUnclippedBoundsInRoot()
         val tile = tile("Screenshot").getUnclippedBoundsInRoot()
-        assertEquals(64.dp, tile.bottom - tile.top)
+        tile("Screenshot").assertHeightIsEqualTo(64.dp)
         assert(tile.bottom <= field.top) { "$tile above $field" }
         button("Remove Screenshot").performClick()
         assertEquals(listOf("remove shot"), done())

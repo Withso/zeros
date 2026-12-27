@@ -45,7 +45,7 @@ import { SplitButton } from "@/renderer/shared/ui/primitives/split-button";
 import { Switch } from "@/renderer/shared/ui/primitives/switch";
 import { Tooltip } from "@/renderer/shared/ui/primitives/tooltip";
 
-import { shortcutText } from "@/renderer/state/shortcuts";
+import { useShortcutText } from "@/renderer/state/shortcuts";
 import { BrowserAppearanceMenu } from "./browser-appearance-menu";
 import { useBrowserTabNoticeHost } from "./browser-frame-notices";
 import { BROWSER_FEEDBACK_MS, useBrowserNotice } from "./browser-notice-store";
@@ -124,13 +124,14 @@ export function AnnotateToggleButton({
   onToggle: () => void;
 }) {
   const unavailable = !available || disabled;
+  const shortcut = useShortcutText("browser-design-mode");
   const label = !available
     ? ANNOTATE_UNAVAILABLE
     : noteCount > 0
       ? `Annotate · ${countLabel(noteCount)}`
       : "Annotate";
   return (
-    <Tooltip label={label} shortcut={available ? shortcutText("browser-design-mode") : undefined}>
+    <Tooltip label={label} shortcut={available ? shortcut : undefined}>
       <IconButton
         size="standard"
         className="relative focus-visible:border-transparent focus-visible:ring-0"
@@ -349,6 +350,7 @@ export function AnnotateToolbar({
   const held = session.spaceHeld;
   const tone = held ? undefined : "accent";
   const count = session.notes.length;
+  const leaveKeys = useShortcutText("browser-design-mode");
   return (
     <PanelHeader
       size="window"
@@ -356,7 +358,7 @@ export function AnnotateToolbar({
       className="@container px-1.5"
       data-annotate-toolbar=""
     >
-      <Tooltip label={ANNOTATE_LEAVE_LABEL} shortcut={shortcutText("browser-design-mode")}>
+      <Tooltip label={ANNOTATE_LEAVE_LABEL} shortcut={leaveKeys}>
         <IconButton tone={tone} onClick={onLeave} label={ANNOTATE_LEAVE_LABEL}>
           <X size={14} />
         </IconButton>
@@ -437,7 +439,7 @@ export function AnnotateToolbar({
           <DropdownMenuItem onSelect={onLeave}>
             <X aria-hidden="true" />
             <span className="flex-1">{ANNOTATE_LEAVE_LABEL}</span>
-            <DropdownMenuShortcut>{shortcutText("browser-design-mode")}</DropdownMenuShortcut>
+            {leaveKeys && <DropdownMenuShortcut>{leaveKeys}</DropdownMenuShortcut>}
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>

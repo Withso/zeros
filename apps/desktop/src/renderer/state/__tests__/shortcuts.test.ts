@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { shortcutAccelerator, shortcutAria } from "../../../../shared/shortcut-keys";
-import { SHORTCUT_CATEGORIES, type ShortcutId } from "../../../../shared/shortcut-table";
-import { handleShortcut, isShortcut, shortcutAriaKeys, shortcutText } from "../shortcuts";
+import { SHORTCUT_CATEGORIES, shortcutFixedReason, type ShortcutId } from "../../../../shared/shortcut-table";
+import { handleShortcut, isShortcut, shortcutText } from "../shortcuts";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -147,7 +147,7 @@ describe("handleShortcut", () => {
 describe("the keys as text", () => {
   it("are written for tooltips, the Mac menu and assistive technology", () => {
     expect(shortcutText("toggle-right-panel")).toBe("⌥⌘B");
-    expect(shortcutAriaKeys("command-palette")).toBe("Meta+K");
+    expect(shortcutAria("⌘K")).toBe("Meta+K");
     expect(shortcutAria("⌥⌘←")).toBe("Alt+Meta+ArrowLeft");
     expect(shortcutAria("⌃`")).toBe("Control+`");
     expect(shortcutAccelerator("⇧⌘O")).toBe("Shift+CmdOrCtrl+O");
@@ -173,5 +173,15 @@ describe("the keys as text", () => {
       }
     }
     expect(typed).toEqual([]);
+  });
+
+  it("run something for every shortcut that can be changed", async () => {
+    const { readFile, readdir } = await import("node:fs/promises");
+    const root = new URL("../../", import.meta.url);
+    const files = (await readdir(root, { recursive: true })).filter((file) => /\.tsx?$/.test(file) && !/__tests__|harnesses/.test(file));
+    const source = (await Promise.all(files.map((file) => readFile(new URL(file, root), "utf8")))).join("");
+    const ids = SHORTCUT_CATEGORIES.flatMap(({ shortcuts }) => shortcuts.filter((row) => !shortcutFixedReason(row)).map(({ id }) => id));
+    expect(ids).toHaveLength(17);
+    expect(ids.filter((id) => !source.includes(`useShortcut("${id}"`))).toEqual([]);
   });
 });

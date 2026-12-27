@@ -114,14 +114,15 @@ public sealed interface PromptSegment {
 
 /**
  * What the draft sends. Faulty tiles stay behind, and every other file has to be in the workspace by now. [transcript]
- * gives the words of another chat, see [conciseTranscript].
+ * gives the words of another chat in as many bytes as are left for them, see [conciseTranscript].
  */
 public suspend fun Draft.outgoing(
     now: LocalDateTime,
     /** Where the repository lies, in a workspace with several: there the agent starts one folder above it. */
     checkoutPath: String? = null,
-    transcript: suspend (TileContent.Chat) -> String,
+    transcript: suspend (chat: TileContent.Chat, room: Int) -> String,
 ): Outgoing {
+    val room = roomForChats
     val files =
         tiles.filterNot { it.state.isFaulty }.map { tile ->
             val path = (tile.state as? TileState.Ready)?.path
@@ -146,7 +147,7 @@ public suspend fun Draft.outgoing(
                 }
 
                 is TileContent.Chat -> {
-                    carried(content.fileName, transcript(content))
+                    carried(content.fileName, transcript(content, room))
                 }
             }
         }
@@ -172,6 +173,28 @@ public suspend fun Draft.outgoing(
             },
     )
 }
+
+/** For each chat that goes along. The server reads only so much of one message, and more would be refused as a whole. */
+private val Draft.roomForChats: Int
+    get() {
+        val sent = tiles.filterNot { it.state.isFaulty }
+        val carried =
+            sent.sumOf {
+                when (val content = it.content) {
+                    is TileContent.Quote -> content.text.toByteArray().size
+                    is TileContent.Comment -> content.document.toByteArray().size
+                    is TileContent.PastedText -> if (it.isInWorkspace) 0 else content.text.toByteArray().size
+                    is TileContent.File, is TileContent.Chat -> 0
+                }
+            }
+        // The words are in it four times, with a sign before every quote and at every end of a line.
+        val rest = LARGEST_MESSAGE - BESIDE - words.written.toByteArray().size * 6 - sent.size * BESIDE_A_FILE
+        // Base64 makes four bytes of three.
+        val room = (rest / 4 * 3 - carried) / sent.count { it.content is TileContent.Chat }.coerceAtLeast(1)
+        return room.coerceAtLeast(0)
+    }
+
+private val Tile.isInWorkspace: Boolean get() = (state as? TileState.Ready)?.path != null
 
 private typealias Attached = Pair<PromptPart, PromptAttachment>
 
@@ -248,3 +271,8 @@ private fun Words.segments(): List<PromptSegment> {
 
 private const val PLAIN_TEXT = "text/plain"
 private const val MOST_SEGMENTS = 512
+private const val LARGEST_MESSAGE = 256 * 1024
+
+/** What a message says besides its words and files, and about each of its files. */
+private const val BESIDE = 4_000
+private const val BESIDE_A_FILE = 1_500

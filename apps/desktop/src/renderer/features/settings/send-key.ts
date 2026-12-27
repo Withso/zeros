@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { PERSONAL_PREFERENCE_STORAGE } from "@zeros/protocol/personal-preferences";
-import { isMacPlatform } from "../../platform/external-links";
+import { isMacPlatform } from "../../platform/mac";
 import {
   readPreferenceCache,
   subscribePreferenceCache,
@@ -41,11 +41,11 @@ export function enterSends({ metaKey, ctrlKey }: Pick<KeyboardEvent, "metaKey" |
   return metaKey || ctrlKey || getSendKey() === "enter";
 }
 
-/** What the key is called in a list of choices, on a key chip, and for assistive tech. */
-export function sendKeyNames(sendKey: SendKey): { label: string; glyph: string; aria: string } {
-  if (sendKey === "enter") return { label: "Enter", glyph: "↵", aria: "Enter" };
-  const mac = isMacPlatform();
-  return { label: mac ? "⌘Enter" : "Ctrl+Enter", glyph: mac ? "⌘↵" : "Ctrl ↵", aria: mac ? "Meta+Enter" : "Control+Enter" };
+/** What the key is called in a list of choices, on a key chip, in the shortcuts list, and for assistive tech. */
+export function sendKeyNames(sendKey: SendKey): { label: string; glyph: string; written: string; aria: string } {
+  if (sendKey === "enter") return { label: "Enter", glyph: "↵", written: "↵", aria: "Enter" };
+  return isMacPlatform() ? { label: "⌘Enter", glyph: "⌘↵", written: "⌘↵", aria: "Meta+Enter" }
+    : { label: "Ctrl+Enter", glyph: "Ctrl ↵", written: "⌃↵", aria: "Control+Enter" };
 }
 
 export const useSendKeyNames = () => sendKeyNames(useSendKey());

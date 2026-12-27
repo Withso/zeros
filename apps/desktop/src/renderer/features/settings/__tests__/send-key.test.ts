@@ -48,9 +48,9 @@ describe("Send messages with", () => {
   it("names the key as this computer's keyboard does", async () => {
     const { sendKeyNames } = await import("../send-key");
     vi.stubGlobal("navigator", { platform: "MacIntel" });
-    expect(sendKeyNames("mod-enter")).toMatchObject({ label: "⌘Enter", glyph: "⌘↵", aria: "Meta+Enter" });
+    expect(sendKeyNames("mod-enter")).toMatchObject({ label: "⌘Enter", glyph: "⌘↵", written: "⌘↵", aria: "Meta+Enter" });
     vi.stubGlobal("navigator", { platform: "Win32" });
-    expect(sendKeyNames("mod-enter")).toMatchObject({ label: "Ctrl+Enter", glyph: "Ctrl ↵", aria: "Control+Enter" });
-    expect(sendKeyNames("enter")).toEqual({ label: "Enter", glyph: "↵", aria: "Enter" });
+    expect(sendKeyNames("mod-enter")).toMatchObject({ label: "Ctrl+Enter", glyph: "Ctrl ↵", written: "⌃↵", aria: "Control+Enter" });
+    expect(sendKeyNames("enter")).toEqual({ label: "Enter", glyph: "↵", written: "↵", aria: "Enter" });
   });
 });

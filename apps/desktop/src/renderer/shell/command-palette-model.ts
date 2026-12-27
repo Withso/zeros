@@ -16,6 +16,7 @@ import {
 import type { Project } from "../state/projects-store";
 import type { OwnSection } from "../state/sidebar-sections";
 import { projectDisplayName } from "../state/project-identity";
+import type { ShortcutId } from "../../../shared/shortcut-table";
 import { shortcutText } from "../state/shortcuts";
 import type { ChatThread } from "../state/store";
 import { folderIsWithinRoot } from "../state/workspace-resolution";
@@ -255,7 +256,7 @@ const ACTIONS = [
     label: "Open Settings",
     group: "Navigation",
     icon: "settings",
-    shortcut: shortcutText("open-settings"),
+    shortcutId: "open-settings",
   },
   {
     id: "customize",
@@ -270,14 +271,14 @@ const ACTIONS = [
     label: "Keyboard shortcuts",
     group: "Navigation",
     icon: "keyboard",
-    shortcut: shortcutText("show-shortcuts"),
+    shortcutId: "show-shortcuts",
   },
   {
     id: "feedback",
     label: "Send feedback",
     group: "Navigation",
     icon: "feedback",
-    shortcut: shortcutText("send-feedback"),
+    shortcutId: "send-feedback",
     when: "feedback",
   },
   {
@@ -300,7 +301,7 @@ const ACTIONS = [
     label: "Open folder…",
     group: "Projects",
     icon: "folder",
-    shortcut: shortcutText("open-folder"),
+    shortcutId: "open-folder",
     when: "localNative",
     keywords: ["add project", "import", "repository"],
   },
@@ -394,7 +395,7 @@ const ACTIONS = [
     label: "Open browser",
     group: "Workspace actions",
     icon: "browser",
-    shortcut: shortcutText("open-browser"),
+    shortcutId: "open-browser",
     when: "browser",
   },
   {
@@ -532,7 +533,7 @@ const ACTIONS = [
     label: "Toggle sidebar",
     group: "View",
     icon: "sidebar",
-    shortcut: shortcutText("toggle-sidebar"),
+    shortcutId: "toggle-sidebar",
     when: "sidebar",
   },
   {
@@ -540,7 +541,7 @@ const ACTIONS = [
     label: "Toggle workbench",
     group: "View",
     icon: "workbench",
-    shortcut: shortcutText("toggle-right-panel"),
+    shortcutId: "toggle-right-panel",
     when: "workspace",
   },
   {
@@ -548,7 +549,7 @@ const ACTIONS = [
     label: "Toggle sidebar and right panel",
     group: "View",
     icon: "workbench",
-    shortcut: shortcutText("toggle-both-sides"),
+    shortcutId: "toggle-both-sides",
     when: "workspace",
     keywords: ["both", "sides", "hide", "focus", "zen", "full width"],
   },
@@ -558,12 +559,14 @@ const ACTIONS = [
   group: string;
   icon: PaletteIcon;
   shortcut?: string;
+  /** Its keys can be changed. */
+  shortcutId?: ShortcutId;
   when?: keyof PaletteCapabilities;
   keywords?: readonly string[];
 }[];
 export type PaletteAction = (typeof ACTIONS)[number]["id"];
 
-/** Every chord a palette row can show, for the shortcuts list's drift check. */
+/** Every chord typed on a palette row, for the shortcuts list's drift check. */
 export const PALETTE_ACTION_SHORTCUTS: readonly string[] = ACTIONS.flatMap(
   (action) => ("shortcut" in action ? [action.shortcut] : []),
 );
@@ -1123,6 +1126,7 @@ export function actionPaletteEntries(
     (action) => !("when" in action) || capabilities[action.when],
   ).map((action) => ({
     ...action,
+    ...("shortcutId" in action ? { shortcut: shortcutText(action.shortcutId) } : {}),
     id: `action:${action.id}`,
     category: "actions",
     target: { type: "action", action: action.id },
