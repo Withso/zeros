@@ -226,9 +226,23 @@ class WorkspaceConnectionTest {
         }
 
     @Test
+    fun `a workspace that failed is asleep, and connects once it runs again`() =
+        phone { phone ->
+            phone.machine.refusal = 409 to "workspace_unavailable"
+            phone.show()
+            wait(20.minutes)
+            assertEquals(LinkState.Asleep, phone.state)
+            phone.machine.refusal = null
+            phone.link.retry()
+            runCurrent()
+            phone.ready()
+            assertEquals(LinkState.Open, phone.state)
+        }
+
+    @Test
     fun `what the server turned down is not asked again, until a screen needs it anew`() =
         phone { phone ->
-            for (refusal in listOf(404 to "not_found", 409 to "workspace_unavailable", 400 to "invalid_request")) {
+            for (refusal in listOf(404 to "not_found", 409 to "client_update_required", 400 to "invalid_request")) {
                 phone.machine.refusal = refusal
                 val before = phone.machine.asked.size
                 val screen = phone.show()

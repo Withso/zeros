@@ -322,6 +322,16 @@ export function orderSidebarGroups<T>(groups: readonly T[], keyOf: (group: T) =>
     .map(({ group }) => group);
 }
 
+/** The order after moving `key` to `to` (an index in the current order). */
+export function moveSidebarGroup(keys: readonly string[], key: string, to: number): string[] {
+  const from = keys.indexOf(key);
+  if (from < 0) return [...keys];
+  const next = keys.filter((entry) => entry !== key);
+  const target = Math.max(0, Math.min(next.length, to > from ? to - 1 : to));
+  next.splice(target, 0, key);
+  return next;
+}
+
 /** The group a workspace falls in for a grouping beyond Repository. */
 export function extraGroupOf(
   grouping: SidebarExtraGrouping | "status",

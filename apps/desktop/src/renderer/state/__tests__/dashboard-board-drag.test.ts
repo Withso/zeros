@@ -3,10 +3,11 @@ import { act, createElement, type PointerEvent as ReactPointerEvent } from "reac
 import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
-import { DashboardBoard, edgePull, useBoardPickUp } from "../../features/dashboard/dashboard-board";
+import { DashboardBoard, useBoardPickUp } from "../../features/dashboard/dashboard-board";
 import { dashboardLanding, dashboardRowsWithChanges, filterDashboardRows, type DashboardRow } from "../../features/dashboard/dashboard-model";
 import type { Workspace, WorkspaceStatus } from "../../platform/git";
 import { LIFECYCLE_STATUSES } from "../../shared/lib/workspace-status";
+import { edgePull } from "../../shared/ui/pointer-drag";
 
 const row = (id: string, status: WorkspaceStatus) => ({ workspace: { id, status } as Workspace, title: id, branch: id, repoName: "web" }) as DashboardRow;
 const open = vi.fn(), move = vi.fn(), menu = vi.fn();

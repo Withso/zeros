@@ -138,6 +138,7 @@ const originalOrder = [
   "tools",
   "native-tools",
   "codex-transcript",
+  "settings-saved-project",
   "settings-project-scroll",
   "repo-settings",
   "settings-script-fields",

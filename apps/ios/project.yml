@@ -1,4 +1,8 @@
 name: ZerosApp
+include:
+  # The share extension: off unless the environment says ZEROS_SHARE=YES. See README.md.
+  - path: project-share.yml
+    enable: ${ZEROS_SHARE}
 options:
   defaultConfig: Debug-Alpha
   deploymentTarget:

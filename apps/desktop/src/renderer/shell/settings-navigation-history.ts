@@ -47,6 +47,21 @@ export function showSettingsPage(page: string): void {
   publish(recordSettingsPage(history, page));
 }
 
+/** `gone` no longer exists and Settings shows `page` for it. Nobody chose that page, so the pages ahead stay;
+ * neither Back nor Forward lands on `gone` again, or on the same page twice in a row. */
+export function replaceSettingsPage(gone: string, page: string): void {
+  if (!history.entries.includes(gone)) return;
+  const entries: string[] = [];
+  let index = 0;
+  history.entries.forEach((entry, at) => {
+    const shown = at === history.index;
+    const next = entry !== gone ? entry : shown ? page : null;
+    if (next !== null && next !== entries.at(-1)) entries.push(next);
+    if (shown) index = entries.length - 1;
+  });
+  publish({ entries, index });
+}
+
 /** The open Settings page registers how to show a page and how to leave. */
 export function connectSettingsHistory(handlers: {
   open: (page: string) => void;

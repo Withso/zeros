@@ -31,7 +31,13 @@ public data class WorkspaceList(
 public data class WorkspaceListsState(
     val active: WorkspaceList = WorkspaceList(),
     val archived: WorkspaceList = WorkspaceList(),
-)
+    /** Archived ones that no list shows, because nobody asked for those: one was archived just now, for example. */
+    val others: List<Workspace> = emptyList(),
+) {
+    internal fun find(id: String): Workspace? =
+        (active.workspaces.orEmpty() + archived.workspaces.orEmpty() + others)
+            .firstOrNull { it.id.equals(id, ignoreCase = true) }
+}
 
 /**
  * The workspaces of one organization, as far as this phone knows them. It keeps one state for whoever shows it, so
@@ -274,7 +280,12 @@ public class WorkspaceLists(
         }
 
     private fun publish() {
-        mutableState.value = WorkspaceListsState(list(ArchivedFilter.Exclude), list(ArchivedFilter.Only))
+        val active = list(ArchivedFilter.Exclude)
+        val archived = list(ArchivedFilter.Only)
+        val listed = (active.workspaces.orEmpty() + archived.workspaces.orEmpty()).mapTo(mutableSetOf()) { it.id }
+        // Another one that no list has any more is old: it may be gone.
+        val others = rows.values.map { it.workspace }.filter { it.archivedAt != null && it.id !in listed }
+        mutableState.value = WorkspaceListsState(active, archived, others)
     }
 
     private fun list(filter: ArchivedFilter): WorkspaceList {

@@ -1,6 +1,10 @@
 package build.zeros.core.link
 
+import build.zeros.core.composer.SlashCommand
+import build.zeros.core.composer.commands
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.asFlow
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -24,6 +28,12 @@ class LinkFramesTest {
 
     private fun approval(id: String) =
         """{"type":"AGENT_PERMISSION_REQUEST","chatId":"a","permissionId":"$id","request":{}}"""
+
+    private fun commands(
+        name: String,
+        chat: String = "a",
+    ) = """{"type":"AGENT_SESSION_UPDATE","chatId":"$chat","notification":{"sessionId":"s","update":
+        {"sessionUpdate":"available_commands_update","availableCommands":[{"name":"$name"}]}}}"""
 
     private fun TestScope.loaded(
         phone: LinkPhone,
@@ -86,6 +96,55 @@ class LinkFramesTest {
         }
 
     @Test
+    fun `a screen that comes later is told what the agent of each session knows by now`() =
+        phone { phone ->
+            phone.open()
+            phone.say(question("1"))
+            phone.say(commands("lint"))
+            phone.say(commands("deploy", chat = "b"))
+            phone.say(commands("review"))
+            phone.say(
+                """{"type":"AGENT_SESSION_UPDATE","chatId":"a","notification":{"update":{"sessionUpdate":"x"}}}""",
+            )
+
+            val heard = phone.listen()
+            assertEquals(
+                listOf("ENGINE_READY", "SESSION_UPDATE a", "SESSION_UPDATE b", "QUESTION_REQUEST 1"),
+                heard.names,
+            )
+            val known = heard.asFlow()
+            assertEquals(listOf(listOf(SlashCommand("review", ""))), known.commands("a").toList())
+            assertEquals(listOf(listOf(SlashCommand("deploy", ""))), known.commands("b").toList())
+
+            // Another process has other agents.
+            phone.ready("two")
+            assertEquals(listOf("ENGINE_READY"), phone.listen().names)
+        }
+
+    @Test
+    fun `a session that is loaded again forgets only how that went before`() =
+        phone { phone ->
+            val leaving = phone.open("a")
+            loaded(phone, phone.received().single())
+            phone.show("b")
+            loaded(phone, phone.received().single())
+            phone.say(commands("lint"))
+            phone.say(question("1"))
+            val all =
+                listOf("ENGINE_READY", "SESSION_LOADED a", "SESSION_LOADED b", "SESSION_UPDATE a", "QUESTION_REQUEST 1")
+            phone.show("b")
+            assertEquals(all, phone.listen().names, "a second screen loads nothing")
+
+            leaving.cancel()
+            runCurrent()
+            assertEquals(all, phone.listen().names)
+            phone.show("a")
+            assertEquals(all - "SESSION_LOADED a", phone.listen().names)
+            loaded(phone, phone.received().single())
+            assertEquals(all.toSet(), phone.listen().names.toSet())
+        }
+
+    @Test
     fun `a screen that listens before the link opens misses nothing`() =
         phone { phone ->
             val heard = phone.listen()
@@ -136,12 +195,20 @@ class LinkFramesTest {
         }
 
     @Test
-    fun `a session whose agent doesn't run is no news`() =
+    fun `a session whose agent doesn't run is told to everyone, also later`() =
         phone { phone ->
             phone.open("a")
             val heard = phone.listen()
             phone.machine.answer(phone.received().single(), "AGENT_ERROR", """"code":"session-expired"""")
             runCurrent()
-            assertEquals(listOf("ENGINE_READY"), heard.names)
+            assertEquals(listOf("ENGINE_READY", "SESSION_NOT_LOADED a"), heard.names)
+            assertEquals(
+                "session-expired",
+                phone
+                    .listen()
+                    .last()
+                    .fields
+                    .text("code"),
+            )
         }
 }

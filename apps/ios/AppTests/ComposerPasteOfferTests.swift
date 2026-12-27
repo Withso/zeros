@@ -1,0 +1,108 @@
+import Foundation
+import Testing
+@testable import Zeros
+
+/// The Paste button above the field comes for a picture copied since you were last in a chat, and goes when you used
+/// it or wrote.
+@MainActor struct ComposerPasteOfferTests {
+    /// What is copied on the iPhone.
+    @MainActor private final class Clipboard {
+        var copies = 7
+        var hasPicture = true
+        /// Ends when a slow clipboard may answer.
+        var wait: Task<Void, Never>?
+
+        func answer() async -> ComposerPasteOffer.Copied {
+            await wait?.value
+            return .init(count: copies, isPicture: hasPicture)
+        }
+
+        func copy(picture: Bool) {
+            copies += 1
+            hasPicture = picture
+        }
+    }
+
+    private let clipboard = Clipboard()
+    private let defaults: UserDefaults
+
+    init() throws { defaults = try #require(UserDefaults(suiteName: "paste-offer-" + UUID().uuidString)) }
+
+    private func offer() -> ComposerPasteOffer {
+        ComposerPasteOffer(read: { [clipboard] in await clipboard.answer() }, defaults: defaults)
+    }
+
+    @Test func aPictureCopiedWhileYouWereAwayIsOffered() async {
+        let offer = offer()
+        await offer.look().value
+        // What was there before Zeros first looked is nothing new.
+        #expect(!offer.isShown)
+        await offer.leave().value
+        clipboard.copy(picture: true)
+        await offer.look().value
+        #expect(offer.isShown)
+        offer.close()
+        #expect(!offer.isShown)
+        // Coming back doesn't offer the same picture again.
+        await offer.leave().value
+        await offer.look().value
+        #expect(!offer.isShown)
+    }
+
+    @Test func wordsAreNotOffered() async {
+        let offer = offer()
+        await offer.look().value
+        clipboard.copy(picture: true)
+        await offer.look().value
+        clipboard.copy(picture: false)
+        await offer.look().value
+        #expect(!offer.isShown)
+    }
+
+    @Test func theOfferStaysUntilYouUseIt() async {
+        let offer = offer()
+        await offer.look().value
+        clipboard.copy(picture: true)
+        await offer.look().value
+        // Another chat, or a glance at the notifications.
+        await offer.leave().value
+        await offer.look().value
+        #expect(offer.isShown)
+    }
+
+    @Test func aCountThatGoesUpWhileYouAreHereIsNothingNew() async {
+        let offer = offer()
+        await offer.look().value
+        clipboard.copies += 1
+        await offer.leave().value
+        await offer.look().value
+        #expect(!offer.isShown)
+    }
+
+    @Test func aPictureIsOfferedAfterZerosWasClosed() async {
+        let before = offer()
+        await before.look().value
+        await before.leave().value
+        clipboard.copy(picture: true)
+        let after = offer()
+        await after.look().value
+        #expect(after.isShown)
+    }
+
+    @Test func aSlowClipboardHoldsNothingUpAndItsLateAnswerShowsNothing() async {
+        let offer = offer()
+        await offer.look().value
+        clipboard.copy(picture: true)
+        let (gate, open) = AsyncStream.makeStream(of: Void.self)
+        clipboard.wait = Task { for await _ in gate {} }
+        let answer = offer.look()
+        #expect(!offer.isShown)
+        // You write before the clipboard answers.
+        offer.close()
+        open.finish()
+        await answer.value
+        #expect(!offer.isShown)
+        await offer.look().value
+        #expect(!offer.isShown)
+    }
+}

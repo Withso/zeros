@@ -1067,6 +1067,9 @@ export class CloudV2Relay implements PromptReceiptSink {
       }
     }
     if (room.revoked || room.worker !== worker || room.clients.get(clientId) !== client) return;
+    // The relay already opened this client. After admission, keep its greeting here
+    // so an older worker cannot reject a reconnect over the app's protocol version.
+    if ((frame as { type?: unknown } | null)?.type === "CONNECTED") return;
     const write = terminalWrite(frame);
     const admitted = this.clock() - admitting;
     const handed = send(worker, { t: "frame", clientId, frame });

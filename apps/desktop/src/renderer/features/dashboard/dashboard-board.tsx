@@ -14,6 +14,7 @@ import {
 import type { WorkspaceStatus } from "../../platform/git";
 import type { LifecycleStatusMeta } from "../../shared/lib/workspace-status";
 import { cn } from "../../shared/ui/cn";
+import { DRAG_THRESHOLD_PX, edgePull, holdClicks, liftCopy, scrollByPull } from "../../shared/ui/pointer-drag";
 import { StatusIcon } from "../../shared/ui/primitives/status-icon";
 import { beginDesignPointerGesture } from "../design-workspace/design-pointer-gesture";
 import type { DashboardRow } from "./dashboard-model";
@@ -25,13 +26,8 @@ export const COLUMN_COUNT_CLS = "text-fg3 text-3xxs leading-4 tabular-nums";
 export const COLUMN_LIST_CLS =
   "flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden";
 
-const LIFTED_CLS = "pointer-events-none fixed top-0 left-0 z-dropdown shadow-[var(--shadow-dropdown)]";
-
-/** Travel before a press on a card becomes a drag, as on tabs and queued messages. */
-const DRAG_THRESHOLD_PX = 4;
 /** The board's own inset at both ends, wider than half a gap between columns. */
 const COLUMN_REACH_PX = 24;
-const EDGE_PX = 48;
 const EDGE_PX_PER_MS = 1.2;
 
 export interface DashboardBoardColumn {
@@ -48,21 +44,6 @@ const PickUpContext = createContext<PickUp | null>(null);
 /** Starts a drag of a card. Null outside the board: a list has no columns to drop on. */
 export const useBoardPickUp = () => useContext(PickUpContext);
 
-/** How hard an edge pulls on a pointer at `at`: 0 away from both ends, ±1 at an end and past it. */
-export function edgePull(at: number, start: number, end: number): number {
-  const edge = Math.min(EDGE_PX, (end - start) / 4);
-  if (at < start + edge) return -Math.min(1, (start + edge - at) / edge);
-  if (at > end - edge) return Math.min(1, (at - end + edge) / edge);
-  return 0;
-}
-
-function scrollOn(board: HTMLElement, pull: number, ms: number): boolean {
-  if (pull === 0) return false;
-  const before = board.scrollLeft;
-  board.scrollLeft = before + Math.sign(pull) * Math.ceil(Math.abs(pull) * EDGE_PX_PER_MS * ms);
-  return board.scrollLeft !== before;
-}
-
 /** The column at or next to a point of the board: gaps and the board's own ends belong to the nearest one. */
 function columnAt(board: HTMLElement, { x, y }: { x: number; y: number }): HTMLElement | undefined {
   const area = board.getBoundingClientRect();
@@ -73,40 +54,6 @@ function columnAt(board: HTMLElement, { x, y }: { x: number; y: number }): HTMLE
     if (away <= reach) [nearest, reach] = [column, away];
   }
   return nearest;
-}
-
-/** The press behind a drag still ends in a click on its card, also after Esc,
- * and the other button would open the card's menu while it is held. */
-function holdClicks(): void {
-  const swallow = (event: Event) => {
-    // Enter and Space click too, and a release outside the window may never arrive.
-    if (event.type === "click" && (event as MouseEvent).detail === 0) return;
-    event.preventDefault();
-    event.stopPropagation();
-  };
-  const letGo = () => {
-    window.removeEventListener("click", swallow, true);
-    window.removeEventListener("contextmenu", swallow, true);
-    window.removeEventListener("pointerup", released, true);
-    window.removeEventListener("pointerdown", letGo, true);
-  };
-  // The click follows its pointerup in the same task.
-  const released = () => { setTimeout(letGo, 0); };
-  window.addEventListener("click", swallow, true);
-  window.addEventListener("contextmenu", swallow, true);
-  window.addEventListener("pointerup", released, true);
-  window.addEventListener("pointerdown", letGo, true);
-}
-
-function lift(card: HTMLElement, { width }: DOMRect): HTMLElement {
-  const lifted = card.cloneNode(true) as HTMLElement;
-  for (const name of ["data-dashboard-workspace", "role", "tabindex", "aria-label"]) lifted.removeAttribute(name);
-  lifted.setAttribute("inert", "");
-  lifted.dataset.dashboardLifted = "";
-  lifted.className = cn(card.className, LIFTED_CLS);
-  lifted.style.width = `${width}px`;
-  document.body.append(lifted);
-  return lifted;
 }
 
 interface Drag {
@@ -156,7 +103,7 @@ export function DashboardBoard({
     const roll = (now: number) => {
       const ms = rolledAt ? Math.min(32, now - rolledAt) : 16, area = board.getBoundingClientRect();
       // Sideways only: the sort places the card in a column, so its slot is kept in view instead.
-      const across = at.y >= area.top && at.y <= area.bottom && scrollOn(board, edgePull(at.x, area.left, area.right), ms);
+      const across = at.y >= area.top && at.y <= area.bottom && scrollByPull(board, "scrollLeft", edgePull(at.x, area.left, area.right), ms, EDGE_PX_PER_MS);
       rolledAt = across ? now : 0;
       frame = rolledAt ? requestAnimationFrame(roll) : 0;
     };
@@ -185,7 +132,9 @@ export function DashboardBoard({
           if (Math.hypot(at.x - start.x, at.y - start.y) < DRAG_THRESHOLD_PX) return;
           const box = card.getBoundingClientRect();
           corner = { x: start.x - box.left, y: start.y - box.top };
-          lifted = lift(card, box);
+          lifted = liftCopy(card, ["data-dashboard-workspace"]);
+          lifted.style.width = `${box.width}px`;
+          lifted.dataset.dashboardLifted = "";
           card.dataset.dragging = "";
           holdClicks();
           // A wheel or an edge moves the columns under a pointer that stays where it is.

@@ -12,13 +12,15 @@
 // The arrow always sits at the right end, after any buttons, and turns right
 // when collapsed. Sections read a step dimmer (fg3) than groups (fg2) so the
 // top level stays the quietest; a sub-group indents 12px. Clicking anywhere
-// else on the row collapses or expands it.
+// else on the row collapses or expands it; a movable one can also be dragged
+// from there (sidebar-reorder-list.tsx).
 
 import type { ReactNode } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 
 import { cn } from "../shared/ui/cn";
 import { Button } from "../shared/ui/primitives/button";
+import { SIDEBAR_HELD_CLS, useSidebarMovable, type SidebarMovable } from "./sidebar-reorder-list";
 
 export type SidebarGroupHeaderLevel = "section" | "group" | "subgroup";
 
@@ -42,6 +44,7 @@ export function SidebarGroupHeader({
   controls,
   onToggle,
   actions,
+  movable,
   editor,
   titled = false,
   className,
@@ -59,20 +62,23 @@ export function SidebarGroupHeader({
   onToggle: () => void;
   /** Buttons before the arrow (the filter menu, a repository's actions). */
   actions?: ReactNode;
+  movable?: SidebarMovable;
   /** A name field in place of the label. The row doesn't fold while it is open. */
   editor?: ReactNode;
   /** Shows the whole label on hover: a person's own name can be cut off. */
   titled?: boolean;
   className?: string;
 } & Record<`data-${string}`, string | undefined>) {
+  const move = useSidebarMovable(movable);
   const counted = count != null && total != null ? `${count} of ${total}` : count;
   return (
-    <div className={cn(SIDEBAR_GROUP_HEADER_CLS, LEVEL_CLS[level], className)} {...data}>
+    <div className={cn(SIDEBAR_GROUP_HEADER_CLS, LEVEL_CLS[level], movable && SIDEBAR_HELD_CLS, className)} {...data} {...move.header}>
       {!editor && (
         <Button
           type="button"
           variant="ghost"
-          className={TOGGLE_CLS}
+          className={cn(TOGGLE_CLS, movable && "cursor-grab")}
+          {...move.toggle}
           aria-expanded={expanded}
           aria-controls={controls}
           aria-label={counted == null ? label : `${label}, ${counted}`}

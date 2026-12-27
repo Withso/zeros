@@ -51,6 +51,23 @@ describe("Cloud Computer repository settings", () => {
     expect(text(html)).toContain("Start from New workspaces start from this branch. Changes apply after the next build.");
   });
 
+  it("keeps the branch field in its padded row while loading, building and ready", () => {
+    const field = () => /<div class="([^"]*)"><input[^>]*aria-label="fixture\/repo branch"[^>]*>/.exec(render("git"));
+    const ready = field();
+    expect(ready?.[1]).toContain("py-3");
+    expect(ready?.[0]).not.toContain("disabled=");
+
+    state.data = { ...state.data!, builds: [build({ state: "building" }), ...state.data!.builds] };
+    const building = field();
+    expect(building?.[1]).toBe(ready?.[1]);
+    expect(building?.[0]).toContain("disabled=");
+
+    state.data = undefined;
+    const loading = field();
+    expect(loading?.[1]).toBe(ready?.[1]);
+    expect(loading?.[0]).toContain("disabled=");
+  });
+
   it("keeps the setup command and workspace script on Environment", () => {
     const html = render("environment");
     expect(html).toContain('aria-label="fixture/repo workspace setup script"');

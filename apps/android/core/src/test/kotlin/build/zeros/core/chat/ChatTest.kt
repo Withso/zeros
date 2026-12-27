@@ -71,7 +71,7 @@ class ChatTest {
         phone { phone ->
             phone.history.add(1_050)
             phone.chat.refresh()
-            assertEquals(listOf("since 0", "range 650-1150"), phone.asked())
+            assertEquals(listOf("range 0-1", "range 650-1150"), phone.asked())
             phone.assertShows(first = 650)
             assertEquals(NOW, phone.state.readAt)
 
@@ -166,12 +166,92 @@ class ChatTest {
         }
 
     @Test
+    fun `a session that is read again goes as far back as before`() =
+        phone { phone ->
+            phone.history.add(2_000)
+            phone.chat.refresh()
+            phone.chat.loadOlder()
+            phone.chat.loadOlder()
+            phone.assertShows(first = 600)
+            phone.history.cut(1_990)
+            phone.history.add(4, "new")
+            phone.chat.refresh()
+            // Whoever reads message 700 still does, and nothing between it and the end is missing.
+            assertTrue(checkNotNull(phone.shown).first().index <= 600)
+            phone.assertShows(first = checkNotNull(phone.shown).first().index)
+        }
+
+    @Test
+    fun `a page that is too much for the phone is read in smaller parts`() =
+        phone { phone ->
+            phone.history.add(1_000)
+            // About 150 messages.
+            phone.history.longest = 20_000
+            phone.chat.refresh()
+            assertEquals(null, phone.state.failure)
+            val first = checkNotNull(phone.shown).first().index
+            assertTrue(first in 850..999, "$first of ${phone.asked()}")
+            phone.assertShows(first)
+            phone.chat.loadOlder()
+            assertTrue(checkNotNull(phone.shown).first().index < first)
+            phone.assertShows(checkNotNull(phone.shown).first().index)
+
+            phone.history.add(400)
+            phone.chat.refresh()
+            assertEquals(null, phone.state.failure)
+            phone.assertShows(checkNotNull(phone.shown).first().index)
+        }
+
+    @Test
+    fun `the copy of a very long session is its newest part`() =
+        phone { phone ->
+            phone.history.add(30)
+            val long = "x".repeat(1_000_000)
+            repeat(30) { phone.history.edit(it, long) }
+            phone.chat.refresh()
+            val copy = { checkNotNull(phone.saved.saved[CHAT]) }
+            assertEquals(30, phone.shown?.size)
+            assertEquals(phone.history.messages.takeLast(8), copy().messages)
+            // It isn't cut anew for each message.
+            phone.history.add(2)
+            phone.chat.refresh()
+            assertEquals(phone.history.messages.takeLast(10), copy().messages)
+
+            phone.start().refresh()
+            assertEquals(phone.history.messages.takeLast(10), phone.shown)
+            phone.chat.loadOlder()
+            assertEquals(phone.history.messages, phone.shown)
+        }
+
+    @Test
+    fun `a session that changes again and again while it is read is read only so often`() =
+        phone { phone ->
+            phone.history.add(2_000)
+            phone.chat.refresh()
+            phone.chat.loadOlder()
+            phone.chat.loadOlder()
+            phone.history.cut(1_990)
+
+            fun changeAgain() {
+                phone.history.cut(phone.history.messages.size - 1)
+                phone.history.afterNext = ::changeAgain
+            }
+            phone.history.afterNext = ::changeAgain
+            phone.asked()
+            phone.chat.refresh()
+            assertTrue(phone.asked().size < 20)
+            phone.history.afterNext = {}
+            phone.chat.refresh()
+            phone.assertShows(first = checkNotNull(phone.shown).first().index)
+        }
+
+    @Test
     fun `a session that gets shorter while it is read is still found`() =
         phone { phone ->
             phone.history.add(2_000)
             phone.history.afterNext = { phone.history.cut(30) }
             phone.chat.refresh()
-            assertEquals(listOf("since 0", "range 1600-2100", "range 0-500"), phone.asked())
+            assertEquals(listOf("range 0-1", "range 1600-2100", "range 0-500"), phone.asked())
             phone.assertShows()
         }
 
