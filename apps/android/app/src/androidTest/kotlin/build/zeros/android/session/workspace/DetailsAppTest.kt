@@ -729,20 +729,19 @@ class DetailsAppTest {
     }
 
     @Test
-    fun reviewHideOnlyThisFailure() {
+    fun closingTheOutputKeepsTheFailure() {
         failSetup()
         open()
         waitFor(OUR_CARD)
         tap("Show")
         waitFor(ERROR)
-        text("Hide setup").assertIsDisplayed()
-        save("session-136-hide")
-        tap("Hide setup")
-        compose.mainClock.advanceTimeBy(A_NOTICE)
-        text("The setup failed").assertDoesNotExist()
+        text("Hide setup").assertDoesNotExist()
+        button("Close").performClick()
+        waitForSession()
+        text("The setup failed").assertIsDisplayed()
         reopen()
-        compose.mainClock.advanceTimeBy(A_NOTICE)
-        text("The setup failed").assertDoesNotExist()
+        waitFor(OUR_CARD)
+        text("The setup failed").assertIsDisplayed()
         openDetails()
         tap("Setup failed")
         waitFor(ERROR)

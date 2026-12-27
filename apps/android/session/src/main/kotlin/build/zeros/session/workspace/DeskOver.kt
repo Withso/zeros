@@ -335,10 +335,6 @@ private fun WorkspaceDesk.Sheets() {
                         onReadAgain = selected::readAgain,
                         onRepair = repair(selected),
                         onStart = around.sleep::start,
-                        onHide = {
-                            selected.hide()
-                            close()
-                        },
                     ),
                 onClose = close,
             )

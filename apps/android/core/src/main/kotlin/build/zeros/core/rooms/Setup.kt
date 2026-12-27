@@ -51,7 +51,6 @@ public data class SetupState(
     /** Why the last read of the output brought nothing. */
     val failure: CloudFailure? = null,
     val repair: Repair = Repair.None,
-    val isHidden: Boolean = false,
     val rights: SessionRights? = null,
 ) {
     /** Giving an agent the job to repair it. */
@@ -69,7 +68,7 @@ public data class SetupState(
 
     /** It has something to say above the message field: that it runs, or that it didn't get to its end. */
     public val needsCard: Boolean
-        get() = !isHidden && run != null && run.state != SetupRun.State.Succeeded && rights?.isArchived != true
+        get() = run != null && run.state != SetupRun.State.Succeeded && rights?.isArchived != true
 }
 
 @Serializable
@@ -117,14 +116,6 @@ internal class SetupRepairs(
         value: PendingRepair?,
     ) = saves.save(owner, "setup.pending.${key(repository)}", value?.let { WireJson.encodeToString(it) })
 
-    suspend fun hidden(repository: String?): String? =
-        saved.read(account, owner, "setup.hidden.${key(repository)}")?.value
-
-    fun hide(
-        repository: String?,
-        run: String,
-    ) = saves.save(owner, "setup.hidden.${key(repository)}", run)
-
     suspend fun last(repository: String?): String? =
         if (repository == null || repository.equals(primary, ignoreCase = true)) {
             saved.read(account, owner, GIVEN)?.value
@@ -166,7 +157,6 @@ public class Setup internal constructor(
 
     /** The run that an agent was given to repair. */
     private var given: String? = null
-    private var hidden: String? = null
     private var watching: Job? = null
 
     /** How the run ended, from the computer, which knows it a moment before the document. */
@@ -178,7 +168,6 @@ public class Setup internal constructor(
 
     init {
         scope.launch {
-            hidden = repairs.hidden(repository)
             given = repairs.last(repository)
             repairs.pending(repository)?.let(::follow)
             workspace.collect(::heard)
@@ -197,7 +186,6 @@ public class Setup internal constructor(
         mutableState.update {
             it.copy(
                 run = run?.settled,
-                isHidden = run != null && run.name == hidden,
                 isReadable = rights.mayWrite && workspace.state.known == WorkspaceState.Running,
                 workspace = DetailsState.of(workspace),
                 rights = rights,
@@ -257,15 +245,6 @@ public class Setup internal constructor(
 
     /** The person doesn't want to wait for the next try. */
     public fun readAgain(): Unit = asked.update { it + 1 }
-
-    /** Hides only this result above the field. Details keeps the result and its output. */
-    public fun hide() {
-        val run = state.value.run ?: return
-        if (run.state != SetupRun.State.Failed && run.state != SetupRun.State.Interrupted) return
-        hidden = run.name
-        repairs.hide(repository, run.name)
-        mutableState.update { if (it.run?.name == run.name) it.copy(isHidden = true) else it }
-    }
 
     private fun follow(job: PendingRepair) {
         watching?.cancel()

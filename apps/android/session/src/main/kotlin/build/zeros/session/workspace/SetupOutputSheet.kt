@@ -5,7 +5,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -59,7 +58,6 @@ public class SetupOutputActions(
     public val onRepair: (() -> Unit)?,
     /** Wakes the workspace. Nothing else here does that. */
     public val onStart: () -> Unit,
-    public val onHide: (() -> Unit)? = null,
 )
 
 /**
@@ -210,15 +208,9 @@ private fun RepairButton(
             style = ZerosType.small,
         )
     }
-    val onRepair = actions.onRepair.takeIf { canRepair }
-    val onHide = actions.onHide.takeIf { hasEnded && !state.isHidden }
-    if (onRepair == null && onHide == null) return
-    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-        if (onHide != null) {
-            val label = stringResource(R.string.workspace_setup_hide)
-            ZerosSmallButton(label, onHide, Modifier.setupAction(run, label), look = ZerosButtonLook.Plain)
-        }
-        if (onRepair != null) {
+    val onRepair = actions.onRepair
+    if (canRepair && onRepair != null) {
+        Box(Modifier.fillMaxWidth(), Alignment.CenterEnd) {
             ZerosSmallButton(
                 stringResource(R.string.workspace_let_agent_fix),
                 onRepair,
