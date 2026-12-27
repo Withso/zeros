@@ -15,6 +15,17 @@ import {
 export const DESIGN_MAX_FRAMES_PER_PAGE = 1_000;
 export const DESIGN_MAX_PAGES = 64;
 
+/** A copy of a copy keeps one suffix. Reserve room for the largest number
+ * so the stem stays the same even when a full-length title is copied again. */
+export function designFrameCopyTitle(title: string, pageTitles: readonly (string | undefined)[]): string {
+  const taken = new Set(pageTitles);
+  const room = 120 - ` copy ${DESIGN_MAX_FRAMES_PER_PAGE}`.length;
+  const stem = title.replace(/(?: copy(?: \d+)?)+$/, "").slice(0, room).replace(/[\uD800-\uDBFF]$/, "").trimEnd() || "Frame";
+  let copy = `${stem} copy`;
+  for (let n = 2; taken.has(copy); n++) copy = `${stem} copy ${n}`;
+  return copy;
+}
+
 /** Directory-wide catalog. An empty folder denotes a virtual legacy root page. */
 export interface DesignPageSummary {
   id: string;

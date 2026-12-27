@@ -102,7 +102,7 @@ import { assertDesignFrameRestorePage, designFramePage, designPageForWrite, desi
 import { assertDesignPageHasRoom } from "./frame-limits";
 import { currentDesignWriteAuthority } from "./write-authority";
 import { isDesignComponentVariantName, portableDesignName } from "@zeros/protocol/design-path";
-import { DESIGN_MAX_FRAMES_PER_PAGE } from "@zeros/protocol/design-pages";
+import { DESIGN_MAX_FRAMES_PER_PAGE, designFrameCopyTitle } from "@zeros/protocol/design-pages";
 import { designTitleSlug } from "./design-naming";
 import {
   DESIGN_FRAMES_MOVE_LIMIT,
@@ -645,7 +645,8 @@ export async function duplicateDesignFrame(
     if (cut === undefined) await designFrameTarget(workspacePath, originalFile);
     const canvas = await readCanvas(workspacePath);
     const page = designPageForWrite(canvas, input.pageId);
-    assertDesignPageHasRoom(page.title, designPageFrameFiles(canvas, page).length);
+    const pageFiles = designPageFrameFiles(canvas, page);
+    assertDesignPageHasRoom(page.title, pageFiles.length);
     const original = cut ?? await readBoundedDesignFrameSource(
       workspacePath,
       originalFile,
@@ -668,7 +669,7 @@ export async function duplicateDesignFrame(
     );
     // A cut frame comes back as itself, not as a copy of itself.
     const title = cut === undefined
-      ? `${originalMeta.title} copy`.slice(0, 120)
+      ? designFrameCopyTitle(originalMeta.title, pageFiles.map(file => canvas.frame_info[file]?.title))
       : input.cutTitle?.trim().slice(0, 120) || originalMeta.title;
     const directory = designDirectory(workspacePath);
     const kind = (cut !== undefined ? input.cutKind : undefined) ?? originalMeta.kind;
@@ -685,9 +686,9 @@ export async function duplicateDesignFrame(
     const componentName = input.componentCopy
       ? [...designComponentRegistry(canvas).files].find(([, source]) => source === originalFile)?.[0]
       : undefined;
-    const existing = designPageFrameFiles(canvas, page).map(file => canvas.frames[file]!);
+    const existing = pageFiles.map(file => canvas.frames[file]!);
     const originalGeometry = canvas.frames[originalFile];
-    const automatic = originalGeometry && designPageFrameFiles(canvas, page).includes(originalFile)
+    const automatic = originalGeometry && pageFiles.includes(originalFile)
       ? duplicateFrameGeometry(originalGeometry, existing, originalMeta)
       : nextFrameGeometry(existing, originalMeta);
     const geometry = input.geometry ? normalizeGeometry(input.geometry, automatic) : automatic;
