@@ -169,7 +169,7 @@ export class CloudGithubPrStore {
   repository(
     context: CloudGithubPrContext,
     identity: Pick<CloudGithubRepositoryIdentity, "repositoryId" | "repository">,
-    observation?: { at: Date; assertCurrent(tx: Tx): Promise<void> },
+    observation?: { at: Date; generation?: string; assertCurrent(tx: Tx): Promise<void> },
     transaction?: Tx,
   ): Promise<void> {
     const write = async (tx: Tx) => {
@@ -177,30 +177,41 @@ export class CloudGithubPrStore {
       const current = await this.assertContext(tx, context);
       if (current.repositoryId && current.repositoryId !== identity.repositoryId)
         throw new HttpError(409, "github_repository_changed", "The saved GitHub repository identity changed.");
+      // Direct checks only need to change a matching binding if a newer
+      // source observation currently gives history a different name.
+      const values = [context.workspaceId, identity.repositoryId, identity.repository, observation?.at ?? null,
+        observation?.generation ?? null, context.organizationId, context.actorUserId ?? context.creatorUserId];
+      const newer = `(saved.repository_observed_at IS NULL OR
+        (saved.repository_observed_at < EXCLUDED.repository_observed_at AND (
+          saved.canonical_repository IS DISTINCT FROM EXCLUDED.canonical_repository OR $5::text IS NULL OR EXISTS (
+            SELECT 1 FROM cloud_github_source_verifications v
+            WHERE v.org_id=$6 AND v.owner_user_id=$7 AND v.repository_id=$2 AND v.fingerprint=$5
+              AND v.failure_code IS NULL AND v.verified_at >= saved.repository_observed_at
+              AND v.canonical_repository <> EXCLUDED.canonical_repository
+          )
+        )))`;
       if (current.other) {
-        // A repository after the first: its identity was verified at create; only its current name is kept.
-        await tx.query(`INSERT INTO cloud_v2_github_workspace_repositories(workspace_id,repository_id,canonical_repository,repository_observed_at)
-          VALUES($1,$2,$3,clock_timestamp())
+        await tx.query(`INSERT INTO cloud_v2_github_workspace_repositories AS saved
+          (workspace_id,repository_id,canonical_repository,repository_observed_at)
+          VALUES($1,$2,$3,coalesce($4::timestamptz,clock_timestamp()))
           ON CONFLICT(workspace_id,repository_id) DO UPDATE SET canonical_repository=EXCLUDED.canonical_repository,
             repository_observed_at=EXCLUDED.repository_observed_at,
-            updated_at=CASE WHEN cloud_v2_github_workspace_repositories.canonical_repository IS DISTINCT FROM EXCLUDED.canonical_repository
-              THEN clock_timestamp() ELSE cloud_v2_github_workspace_repositories.updated_at END`,
-          [context.workspaceId, identity.repositoryId, identity.repository]);
+            updated_at=CASE WHEN saved.canonical_repository IS DISTINCT FROM EXCLUDED.canonical_repository
+              THEN clock_timestamp() ELSE saved.updated_at END
+          WHERE ${newer}`, values);
         return;
       }
       const result = await tx.query(
-        `INSERT INTO cloud_v2_github_workspaces(workspace_id,repository_id,canonical_repository,repository_observed_at)
+        `INSERT INTO cloud_v2_github_workspaces AS saved (workspace_id,repository_id,canonical_repository,repository_observed_at)
         VALUES($1,$2,$3,coalesce($4::timestamptz,clock_timestamp())) ON CONFLICT(workspace_id) DO UPDATE SET repository_id=EXCLUDED.repository_id,
           canonical_repository=EXCLUDED.canonical_repository,
           repository_observed_at=EXCLUDED.repository_observed_at,
-          repository_aliases=ARRAY(SELECT DISTINCT alias FROM unnest(cloud_v2_github_workspaces.repository_aliases ||
-            ARRAY[cloud_v2_github_workspaces.canonical_repository,EXCLUDED.canonical_repository]) alias WHERE alias IS NOT NULL ORDER BY alias LIMIT 100),
-          updated_at=CASE WHEN cloud_v2_github_workspaces.canonical_repository IS DISTINCT FROM EXCLUDED.canonical_repository
-            THEN clock_timestamp() ELSE cloud_v2_github_workspaces.updated_at END
-        WHERE (cloud_v2_github_workspaces.repository_id IS NULL OR cloud_v2_github_workspaces.repository_id=EXCLUDED.repository_id)
-          AND (cloud_v2_github_workspaces.repository_observed_at IS NULL OR cloud_v2_github_workspaces.repository_observed_at<EXCLUDED.repository_observed_at)
-        RETURNING workspace_id`,
-        [context.workspaceId, identity.repositoryId, identity.repository, observation?.at ?? null],
+          repository_aliases=ARRAY(SELECT DISTINCT alias FROM unnest(saved.repository_aliases ||
+            ARRAY[saved.canonical_repository,EXCLUDED.canonical_repository]) alias WHERE alias IS NOT NULL ORDER BY alias LIMIT 100),
+          updated_at=CASE WHEN saved.canonical_repository IS DISTINCT FROM EXCLUDED.canonical_repository
+            THEN clock_timestamp() ELSE saved.updated_at END
+        WHERE (saved.repository_id IS NULL OR saved.repository_id=EXCLUDED.repository_id) AND ${newer}
+        RETURNING workspace_id`, values,
       );
       if (result.rowCount && current.repository !== identity.repository) {
         await tx.query(

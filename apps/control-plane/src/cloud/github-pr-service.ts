@@ -42,6 +42,7 @@ export interface CloudGithubPrDependencies {
     context: CloudGithubPrContext,
     identity: CloudGithubRepositoryIdentity,
     access: CloudGithubPrAccess,
+    startedAt: Date,
   ): Promise<void>;
   recordPr(
     context: CloudGithubPrContext,
@@ -144,6 +145,7 @@ export class CloudGithubPrService {
       branch: context.branch,
       baseBranch: context.baseBranch,
     };
+    const startedAt = new Date();
     const identity = await access.api.repository(target);
     const authority: CloudGithubPrAuthority = {
       connectionGeneration: access.generation,
@@ -162,7 +164,7 @@ export class CloudGithubPrService {
       )
     )
       throw changed();
-    await this.deps.repository(context, identity, access);
+    await this.deps.repository(context, identity, access, startedAt);
     const assertCurrent = () => access.assertCurrent();
     const canonical = {
       ...target,

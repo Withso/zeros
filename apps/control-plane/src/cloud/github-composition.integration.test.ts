@@ -250,12 +250,16 @@ database("cloud GitHub composition", () => {
   });
 
   it("uses the latest verification when a repository transfers back to the saved name", async () => {
-    const { expireSourceVerification, details, read } = await stoppedTransfer();
+    const { workspace, expireSourceVerification, details, read } = await stoppedTransfer();
     await expireSourceVerification();
     expect(await read()).toMatchObject([{ repository: "current/project" }]);
     owner = "former";
     expect(await details()).toMatchObject({ authority: { repository: "former/project", repositoryId: "42" } });
     expect(await read()).toMatchObject([{ repository: "former/project", number: 7 }]);
+    const version = async () => (await pool.query("SELECT xmin::text FROM cloud_v2_github_workspaces WHERE workspace_id=$1", [workspace.id])).rows[0].xmin;
+    const before = await version();
+    await details();
+    expect(await version()).toBe(before);
   });
 
   async function twoCheckouts() {
@@ -268,12 +272,14 @@ database("cloud GitHub composition", () => {
     await workspaces.acceptWorkerHello(token, boot);
     await pool.query(`INSERT INTO cloud_v2_workspace_repositories(workspace_id,position,repository,repository_id,branch,base_branch)
       VALUES($1,1,$2,43,'topic','main')`, [id, repository]);
-    await services.metadata.checkout(token, boot, { repository, sequence: 1, branch: "topic", baseBranch: "main", headSha: head });
-    return { id, repository };
+    const checkout = () => services.metadata.checkout(token, boot, { repository, sequence: 1, branch: "topic", baseBranch: "main", headSha: head });
+    return { id, repository, checkout };
   }
 
   async function transferFixture(secondary: boolean) {
-    const { id, repository } = secondary ? await twoCheckouts() : (await fixture()).workspace;
+    const target = secondary ? await twoCheckouts() : (await fixture()).workspace;
+    if ("checkout" in target) await target.checkout();
+    const { id, repository } = target;
     const repositoryId = secondary ? 43 : 42;
     owner = "former";
     const lookup = `/repositories/${repositoryId}`;
@@ -332,12 +338,13 @@ database("cloud GitHub composition", () => {
   });
 
   it("orders verified names for a second repository independently of checkout updates", async () => {
-    const { id, repository } = await twoCheckouts();
+    const { id, repository, checkout } = await twoCheckouts();
     await pool.query(`INSERT INTO cloud_v2_merged_pulls(workspace_id,repository_id,repository,pr_number,merged_at,head_sha)
       VALUES ($1,43,$2,7,now(),$3)`, [id, repository, head]);
     fetcher.mockImplementation(async (value, init) => new URL(String(value)).pathname === "/repositories/43"
       ? Response.json({ ...repo(), id: 43, owner: { login: "moved" } }) : defaultFetch(value, init));
     await services.mergedPulls(id, userId);
+    await checkout();
     await pool.query("UPDATE cloud_v2_workspaces SET state='stopped' WHERE id=$1", [id]);
     const read = async () => (await services.mergedPulls(id, userId, repository)).items;
     expect(await read()).toMatchObject([{ repository: "moved/project", number: 7 }]);

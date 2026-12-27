@@ -195,11 +195,11 @@ export function createCloudGithubServices(
     authorize: async (id, userId) => { await authorizePerson(id, userId,true); }, fetch: fetchImpl });
   const service = new CloudGithubPrService({
     open,
-    repository: async (value, identity, access) => {
-      // Even a matching name can be a transfer back after a newer source verification.
+    repository: async (value, identity, access, startedAt) => {
       await withSystemTx(pool, async tx => {
-        await access.assertCurrent(tx);
-        await metadata.repository(value, identity, undefined, tx);
+        await metadata.repository(value, identity, {
+          at: startedAt, generation: access.generation, assertCurrent: tx => access.assertCurrent(tx),
+        }, tx);
         await access.assertCurrent(tx);
       });
     },
@@ -239,12 +239,15 @@ export function createCloudGithubServices(
         organizationId: workspace.organizationId,
         userId: workspace.creatorUserId,
       }));
+    const startedAt = new Date();
     const identity = await grant.api.repository(target),
       previousRepositories = await metadata.aliases(workspace);
     await grant.assertCurrent();
     await metadata.repository(
       await metadata.context(workspace.id, workspace.creatorUserId),
       identity,
+      { at: startedAt, generation: grant.generation, assertCurrent: tx => connections.store.lockCurrent(tx,
+        { organizationId: workspace.organizationId, userId: workspace.creatorUserId }, grant.generation) },
     );
     await grant.assertCurrent();
     return {
