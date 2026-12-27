@@ -1258,8 +1258,8 @@ export class Agents {
             : this.zeros ? { zerosEnvironment: this.zeros.variables(route.chatId) } : {}),
           ...(mcpServers || route.workspaceTools ? { mcpServers: { ...mcpServers, ...route.workspaceTools?.servers } } : {}),
           ...(this.config.agentInteractions === 1 ? { modeId: cloudModeId(route.agentId, route.permissionMode ?? "bypass"),
-            onQuestion: (request, signal) => interactions!.question(withMcpFormSource(request, route.mcpServers,
-              (context ? context.lease.mcpServers : this.config.mcpServers) ?? []), signal),
+            onQuestion: (request, signal, form) => interactions!.question(withMcpFormSource(request, route.mcpServers,
+              (context ? context.lease.mcpServers : this.config.mcpServers) ?? []), signal, form),
             onPermission: (request, signal) => interactions!.permission(request, signal) } : {}),
           onTiming: stage => {
             if (!route.closed && this.chats.get(route.chatId) === route && route.driver === driver)

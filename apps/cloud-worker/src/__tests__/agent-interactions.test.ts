@@ -118,14 +118,15 @@ it("accepts a time answer only from the device shown the editable form", async (
 it.each([
   { invalid: "10:15:60Z", limits: {} },
   { invalid: "10:15:59.123Z", limits: { maxLength: 9 } },
+  { invalid: "10:15:59.123Z", limits: { maxLength: 9 }, hintsOnly: true },
   { invalid: "11:15:59Z", limits: { pattern: "^10:" } },
-])("leaves $invalid pending until the device corrects the clock field", async ({ invalid, limits }) => {
+])("leaves $invalid pending until the device corrects the clock field (hints only $hintsOnly)", async ({ invalid, limits, hintsOnly }) => {
   const f = await fixture();
   await f.relay.receive({ t: "open", clientId: CLIENT_B, mcpFormFields: true });
   const properties = { clock: { type: "string", format: "time", ...limits } };
   const request = form(properties);
   const native = { mode: "form", requestedSchema: { type: "object", properties } };
-  const pending = f.driver.opened!.onQuestion!(request, undefined, native);
+  const pending = f.driver.opened!.onQuestion!(request, undefined, hintsOnly ? undefined : native);
   await until(() => delivered(f, CLIENT_B).length).toBe(1);
   const send = (freeText: string) => f.relay.request(CLIENT_B, browserFrame("AGENT_QUESTION_RESPONSE", {
     chatId: "chat", executionId: f.executionId, questionId: request.questionId,

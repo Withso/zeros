@@ -596,7 +596,7 @@ export class CodexDriver implements Driver {
         const request = buildMcpElicitationQuestion({ sessionId: input.sessionId, questionId: randomUUID(), nativeRequestId,
           toolCallId: `mcp-elicitation:${nativeRequestId}`, request: native, fieldHints: true, expiresAt: Date.now() + CLOUD_INPUT_TIMEOUT_MS });
         request.toolCallId = this.mapper!.emitBlockingQuestionToolCall(request.toolCallId, "MCP input requested", mcpElicitationAuditInput(native), request.toolCallId) ?? request.toolCallId;
-        const response = await nativeInputResponse(() => input.onQuestion!(cleanInteraction(request, input), turn.abort.signal), turn.abort.signal,
+        const response = await nativeInputResponse(() => input.onQuestion!(cleanInteraction(request, input), turn.abort.signal, native), turn.abort.signal,
           { outcome: { outcome: "dismissed" } } as QuestionResponse);
         const answer = answerMcpElicitation(native, response, true);
         return answer.openUrl ? { action: "cancel", content: null, _meta: null } : answer.response;

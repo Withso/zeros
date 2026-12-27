@@ -562,7 +562,7 @@ export class ClaudeDriver implements Driver {
     const combined = signal ? AbortSignal.any([signal, process.abort.signal]) : process.abort.signal;
     const dismissed = { outcome: { outcome: "dismissed" } } as QuestionResponse;
     const response = await nativeInputResponse(() => this.process === process && !this.disposed && !combined.aborted
-      ? session.onQuestion!(cleanInteraction(request, session), combined) : Promise.resolve(dismissed), combined, dismissed);
+      ? session.onQuestion!(cleanInteraction(request, session), combined, native) : Promise.resolve(dismissed), combined, dismissed);
     const answer = answerMcpElicitation(native, response, true);
     // The cloud can't open a link on the person's device; an accepted link request is cancelled.
     if (answer.openUrl) return { action: "cancel" };
