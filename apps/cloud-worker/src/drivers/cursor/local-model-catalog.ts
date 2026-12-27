@@ -67,6 +67,7 @@ interface SdkAgentFactory {
 function withNativeSend(agent: SdkAgent): NativeAgent {
   return {
     get agentId() { return agent.agentId; },
+    ...(agent.summarize ? { summarize: () => agent.summarize!() } : {}),
     send: (message, options, native) =>
       withLocalModelCatalog(native?.localModelCatalog, () => agent.send(message, options)),
     close: () => agent.close(),

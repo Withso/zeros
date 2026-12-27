@@ -530,7 +530,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     const workspace = await deps.store.get(id.data, c.get("user").id);
     const tailRange = deps.historyTailRange === true && !!deps.store.messageTail;
     const result = await readCloudV2History(deps.store, workspace.id, await c.req.json().catch(() => null), {
-      tailRange, desktop: () => {
+      tailRange, contextCompact: c.req.header("X-Zeros-Client-Features")?.split(",").some(v => v.trim() === "context-compact-v1") === true, desktop: () => {
         const device = localDeviceHeaders(c, true);
         return device && { device, user: c.get("user") };
       },

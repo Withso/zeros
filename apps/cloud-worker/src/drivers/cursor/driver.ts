@@ -37,6 +37,7 @@ interface Turn {
   observed?: boolean;
   /** One "Reconnecting agent" notice per reconnect, cleared on `connected`. */
   reconnecting?: boolean;
+  manual?: { completed?: boolean; failed?: boolean; fallback?: boolean };
   modeId: "agent" | "plan";
   id: string; runId?: string; model: string; effort?: string; fast: boolean; context?: string; stopped: boolean; closing: boolean;
   mapper: CursorSdkTranslator; transcripts: CursorSubagentTranscriptReader;
@@ -93,24 +94,37 @@ export class CursorDriver implements Driver {
     return { nativeSessionId: this.nativeSessionId! };
   }
 
+  compact?: () => Promise<{ settled: Promise<void> }>;
+
+  private async summarize(): Promise<{ settled: Promise<void> }> {
+    this.ready();
+    if (this.active || this.stopping) throw new Error("Cursor already has an active turn.");
+    return { settled: this.run().then(() => {}) };
+  }
+
   async prompt(content: ContentBlock[]): Promise<PromptResponse> {
     this.ready();
     if (this.active || this.stopping) throw new Error("Cursor already has an active turn.");
     const parent = this.parentRole ? [{ type: "text" as const, text: this.parentRole }, { type: "text" as const, text: parentPayload(content) }] : undefined;
     const instructions = this.pendingInstructions;
     this.pendingInstructions = undefined;
-    const message = nativeContent(parent ?? (instructions ? [{ type: "text", text: instructions }, ...content] : content)), id = randomUUID();
+    return this.run(nativeContent(parent ?? (instructions ? [{ type: "text", text: instructions }, ...content] : content)));
+  }
+
+  private run(message?: SDKUserMessage): Promise<PromptResponse> {
+    const id = randomUUID();
     const transcripts = new CursorSubagentTranscriptReader({ cwd: this.input!.cwd,
       home: this.options.environment?.HOME, parentAgentId: this.nativeSessionId });
     let resolve!: Turn["resolve"], reject!: Turn["reject"], finish!: () => void;
     const result = new Promise<PromptResponse>((yes, no) => { resolve = yes; reject = no; });
     const done = new Promise<void>(yes => { finish = yes; });
-    const turn: Turn = { id, modeId: this.modeId, model: this.model, effort: this.effort, fast: this.fast, context: this.context, stopped: false, closing: false, resolve, reject, done, finish, transcripts,
-      controls: new AbortController(), mapper: new CursorSdkTranslator({ sessionId: this.input!.sessionId,
+    const turn: Turn = { id, ...(!message ? { manual: {} } : {}), modeId: this.modeId, model: this.model, effort: this.effort, fast: this.fast, context: this.context, stopped: false, closing: false, resolve, reject, done, finish, transcripts,
+      controls: new AbortController(), mapper: new CursorSdkTranslator({ sessionId: this.input!.sessionId, compactionTrigger: message ? "auto" : "manual",
         onLog: this.onLog, contextWindow: () => cursorContextWindow({ id: turn.model, ...(turn.context ? { params: [{ id: "context", value: turn.context }] } : {}) }), shellOutputIntervalMs: 250,
         emit: event => { if (this.active === turn && !this.disposed) this.emit(event); },
         readSubagentTranscript: (child, final) => transcripts.read(child, final) }) };
     this.active = turn;
+    if (turn.manual) turn.mapper.feed({ type: "summary", status: "running" });
     void this.start(turn, message);
     return result;
   }
@@ -126,7 +140,7 @@ export class CursorDriver implements Driver {
 
   async steer(content: ContentBlock[]): Promise<SteerOutcome> {
     const turn = this.active, process = this.process;
-    if (!turn || !process || turn.stopped || turn.closing || this.disposed || !content.length || content.some(block => block.type !== "text")) return "queued";
+    if (!turn || turn.manual || !process || turn.stopped || turn.closing || this.disposed || !content.length || content.some(block => block.type !== "text")) return "queued";
     const text = content.map(block => block.type === "text" ? block.text : "").join("\n\n");
     if (!text.trim()) return "queued";
     try {
@@ -222,13 +236,14 @@ export class CursorDriver implements Driver {
     this.process = host;
     const opening = (async () => {
       try {
-        const result = await host.request<{ nativeSessionId: string; version: string }>("open", {
+        const result = await host.request<{ nativeSessionId: string; version: string; canSummarize?: true }>("open", {
           ...(input.botParent ? { botParent: input.botParent } : {}), cwd: input.cwd, modeId: this.modeId, nativeSessionId: this.nativeSessionId, model: this.model, effort: this.effort, fast: this.fast, ...(this.context ? { context: this.context } : {}),
           ...(this.mcpServers() ? { mcpServers: this.mcpServers() } : {}) });
         if (this.disposed || this.process !== host || result.version !== CURSOR_VERSION || typeof result.nativeSessionId !== "string" || !result.nativeSessionId ||
             (this.nativeSessionId && result.nativeSessionId !== this.nativeSessionId))
           throw withTurnFailure(new Error("Cursor returned a different or closed native session."), { reason: "session_identity_invalid" });
         this.nativeSessionId = result.nativeSessionId;
+        this.compact = result.canSummarize === true ? () => this.summarize() : undefined;
         driverTiming(this.input, "process_ready");
       } catch (error) {
         if (this.process === host) await this.retireHost();
@@ -248,7 +263,7 @@ export class CursorDriver implements Driver {
     catch (error) { this.onLog(`Cursor commit credit was not applied: ${error instanceof Error ? error.message : String(error)}`); }
   }
 
-  private async start(turn: Turn, message: SDKUserMessage): Promise<void> {
+  private async start(turn: Turn, message?: SDKUserMessage): Promise<void> {
     try {
       await this.ensureProcess();
       await this.applyCommitCredit();
@@ -260,7 +275,8 @@ export class CursorDriver implements Driver {
       }, 1200);
       turn.poll.unref();
       driverTiming(this.input, "turn_sent");
-      const result = await this.process!.request<{ runId: string }>("prompt", { turnId: turn.id, modeId: turn.modeId, content: message, model: turn.model, effort: turn.effort, fast: turn.fast, ...(turn.context ? { context: turn.context } : {}) });
+      const result = !message ? await this.process!.request<{ runId: string }>("summarize", { turnId: turn.id })
+        : await this.process!.request<{ runId: string }>("prompt", { turnId: turn.id, modeId: turn.modeId, content: message, model: turn.model, effort: turn.effort, fast: turn.fast, ...(turn.context ? { context: turn.context } : {}) });
       if (this.active === turn && (!result.runId || result.runId !== turn.runId))
         throw withTurnFailure(new Error("Cursor returned a different native run."), { reason: "run_identity_invalid" });
     } catch (error) {
@@ -295,7 +311,12 @@ export class CursorDriver implements Driver {
       if (!turn.runId || result.id !== turn.runId) throw withTurnFailure(new Error("Invalid Cursor result identity."), { reason: "result_identity_invalid" });
       void this.settle(turn, undefined, result, value.billed);
     } else if (!turn.stopped) {
-      if (event.kind === "delta") {
+      if (turn.manual) {
+        if (value.type === "summary" && value.status === "completed") {
+          turn.manual.completed = true;
+          turn.manual.fallback = value.fallback === true;
+        } else if (value.status === "error") turn.manual.failed = true;
+      } else if (event.kind === "delta") {
         if (value.type === "turn-ended") turn.callbackUsage = sumCursorUsage(turn.callbackUsage, cursorTokenUsage(value.usage));
         if (value.type === "model-call-completed") turn.modelCallUsage = sumCursorUsage(turn.modelCallUsage, cursorTokenUsage(value.usage));
         turn.mapper.feedDelta(value);
@@ -314,6 +335,13 @@ export class CursorDriver implements Driver {
     turn.closing = true; clearInterval(turn.poll); turn.controls.abort();
     let failedUsage: TurnUsage | undefined;
     try {
+      if (turn.manual) {
+        // A native summary can be followed by a failed or cancelled final result.
+        const completed = !error && !turn.stopped && result.status === "finished" && turn.manual.completed && !turn.manual.failed;
+        turn.mapper.feed({ type: "summary", status: completed ? "completed" : "error", fallback: turn.manual.fallback });
+        turn.resolve({ stopReason: turn.stopped ? "cancelled" : "end_turn" });
+        return;
+      }
       await turn.mapper.flushSubagents({ readFinal: !turn.stopped, canReadFinal: () => !turn.stopped,
         ownsUpdates: () => this.active === turn && !this.disposed });
       await this.backgroundShells?.afterTurn();
