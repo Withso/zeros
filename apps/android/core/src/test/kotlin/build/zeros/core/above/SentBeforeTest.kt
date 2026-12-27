@@ -2,6 +2,7 @@ package build.zeros.core.above
 
 import build.zeros.core.AgentId
 import build.zeros.core.ServerValue
+import build.zeros.core.WireJson
 import build.zeros.core.chat.Message
 import build.zeros.core.send.AttachmentKind
 import build.zeros.core.send.PromptAttachment
@@ -34,6 +35,18 @@ class SentBeforeTest {
         assertEquals(listOf<PromptPart>(PromptPart.Text("Fix it in /a/b.kt")), content?.parts)
         val bubble = PromptBubble("Fix it in /a/b.kt", "Fix it", segments = listOf(PromptSegment.Text("Fix it")))
         assertEquals(bubble, content?.bubble)
+    }
+
+    @Test
+    fun `what a button wrote goes again as from the button`() {
+        val bubble =
+            sent(
+                """"text":"Create PR","retryText":"Look at the changes","autoAction":"create-pr"""",
+            ).content?.bubble
+        assertEquals("create-pr", bubble?.autoAction)
+        val sent = """{"retryText":"Look at the changes","displayText":"Create PR","autoAction":"create-pr"}"""
+        assertEquals(sent, WireJson.encodeToString(bubble))
+        assertEquals("""{"displayText":"Fix it"}""", WireJson.encodeToString(PromptBubble(displayText = "Fix it")))
     }
 
     @Test
