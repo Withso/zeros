@@ -1601,7 +1601,10 @@ export async function runDesignGroupDetachmentRefusalSmoke({ page, check }) {
   await page.mouse.down();
   await page.mouse.move(start.x, bounds.y + bounds.height + 100, { steps: 5 });
   await expect(
-    page.getByText("Detach one layer at a time", { exact: true }),
+    page.getByText("Move one layer at a time", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Several layers can’t leave their frame together yet. Nothing was moved.", { exact: true }),
   ).toBeVisible();
   await page.mouse.up();
   await expect.poll(() => designFrameElementBox(runtime.owner(), child)).toEqual(before);

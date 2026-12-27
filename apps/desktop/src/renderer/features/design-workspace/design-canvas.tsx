@@ -250,6 +250,8 @@ import {
   transferDesignLayerOnCanvas,
 } from "./design-layout-transfer";
 import {
+  designLayoutMode,
+  designLayoutPlacedByParent,
   designLayoutTransform,
   preserveDesignLayoutPins,
 } from "./design-layout-values";
@@ -5794,6 +5796,13 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         const rawX = point.x - grab.x;
         const rawY = point.y - grab.y;
         if (!moved && Math.hypot(rawX, rawY) < 3 / zoom) return;
+        if (!moved && selection.selectedTargets.length > 1 && selectedNodeDetailsList.some(designLayoutPlacedByParent)) {
+          endPointer();
+          toast.error("Move one layer at a time", {
+            description: "Layers in a row or column can’t be moved together yet. Nothing was changed.",
+          });
+          return;
+        }
         if (!moved && isOwned() && (hasPendingDesignEdits(workspaceId) || !isCurrent())) {
           waitForSave(pointerEvent);
           return;
@@ -5820,7 +5829,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           return x < -margin || y < -margin || x > frame.width + margin || y > frame.height + margin;
         })) {
           gestureCancelRef.current?.();
-          toast.error("Detach one layer at a time", { description: "Grouped structural transfer is not yet atomic; nothing was moved." });
+          toast.error("Move one layer at a time", {
+            description: "Several layers can’t leave their frame together yet. Nothing was moved.",
+          });
           return;
         }
         paintGuides(snapped.guides);
@@ -6483,9 +6494,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         (details.styles.position === "absolute" || !details.box?.rotation)
       ) {
         if (
-          ["flex", "inline-flex", "grid", "inline-grid"].includes(
-            details.layout?.parentDisplay ?? "",
-          ) ||
+          designLayoutMode(details.layout?.parentDisplay ?? "") !== "none" ||
           selectedFrameHasFlow || details.styles.position === "absolute"
         ) {
           gestureCancelRef.current?.();
