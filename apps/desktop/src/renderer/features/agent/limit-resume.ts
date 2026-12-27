@@ -262,7 +262,9 @@ export class LimitResumes {
   changed(chatIds: Iterable<string>): void {
     for (const chatId of chatIds) {
       const wait = waits[chatId];
-      if (wait && !this.owned(chatId, wait)) this.drop(chatId);
+      // Stop in the chat counts like Cancel, also after a restart.
+      if (wait && this.host.session(chatId)?.lastStopReason === "cancelled") this.cancel(chatId);
+      else if (wait && !this.owned(chatId, wait)) this.drop(chatId);
       if (!waits[chatId] && this.host.settingOn()) this.waitBySetting(chatId);
     }
   }

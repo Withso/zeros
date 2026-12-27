@@ -92,7 +92,6 @@ import {
   getProviderBinaryOverride,
 } from "../settings/provider-prefs";
 import { deriveMcpSecretEnv } from "./mcp-secrets";
-import { getLimitResumes } from "./limit-resume";
 import { deriveEnvVaultEnv } from "./env-vault";
 import {
   type AgentMessage,
@@ -4491,7 +4490,6 @@ export function AgentSessionsProvider({
       // awaiting a rebuild or resume has no session id to address a cancel at, so
       // recording the intent is a local counter bump.
       bumpCancelGeneration(cancelGenerationsRef.current, chatId);
-      getLimitResumes()?.cancel(chatId);
       if (refuseRemoteSession(chatId, ...slotIdentities(getStore().sessions[chatId]))) return;
       // Stop publishes the entire received Local tail before marking it final.
       // The callback filters by exact chat and leaves cloud scheduling intact.

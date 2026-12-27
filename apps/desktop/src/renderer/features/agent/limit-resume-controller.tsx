@@ -106,6 +106,8 @@ export function LimitResumeController() {
           const session = state.sessions[id]!, before = previous.sessions[id];
           if (session === before || session.status === "streaming") continue;
           if (before?.status === "streaming") ended.add(id);
+          // A Stop ends the wait now: an agent that is starting replaces this state in a moment.
+          if (session.lastStopReason === "cancelled" && before?.lastStopReason !== "cancelled") resumes.changed([id]);
           note(id);
         }
       }),
