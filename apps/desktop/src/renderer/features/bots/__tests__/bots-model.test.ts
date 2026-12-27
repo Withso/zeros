@@ -94,18 +94,13 @@ describe("lists", () => {
     expect(sidebarWord(bot("a", { lifecycle: "paused", activity: "failed", failureReason: "wake_failed" }))?.label).toBe("Paused");
   });
 
-  it("says Not started only for a Bot the service knows never ran", () => {
-    expect(lastActiveLabel(bot("a", { hasRun: false }))).toBe("Not started");
-    expect(lastActiveLabel(bot("a", { hasRun: false, activity: "waking" }))).toBe("Active now");
-    expect(lastActiveLabel(bot("a", { hasRun: true, updatedAt: new Date(Date.now() - 3_600_000).toISOString() }))).toBe("1h ago");
-    // An older service doesn't say: the age stays.
-    expect(lastActiveLabel(bot("a", { updatedAt: new Date(Date.now() - 3_600_000).toISOString() }))).toBe("1h ago");
-  });
-
-  it("labels tiles with when the Bot was last active", () => {
+  it("labels a tile with nothing but the time, whatever the Bot does and whether it ever ran", () => {
     const now = Date.parse("2026-12-18T11:00:00.000Z");
-    expect(lastActiveLabel(bot("a", { activity: "working" }), now)).toBe("Active now");
-    expect(lastActiveLabel(bot("a"), now)).toBe("1h ago");
+    for (const patch of [{}, { activity: "working" }, { activity: "waking", hasRun: false }, { hasRun: false }, { hasRun: true }, { lifecycle: "paused" }] as const) {
+      expect(lastActiveLabel(bot("a", patch), now)).toBe("1h ago");
+      expect(lastActiveLabel(bot("a", { ...patch, updatedAt: new Date(now - 5_000).toISOString() }), now)).toBe("Just now");
+    }
+    expect(lastActiveLabel(bot("a", { updatedAt: new Date(now - 3 * 86_400_000).toISOString() }), now)).toBe("3d ago");
   });
 });
 
