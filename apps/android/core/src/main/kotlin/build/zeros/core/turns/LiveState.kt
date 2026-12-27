@@ -15,6 +15,7 @@ public data class LiveState(
     /** Who wrote a message, by its id. A present key with no author is the viewer. */
     val authors: Map<String, Author?> = emptyMap(),
     val unknownWriter: Author? = null,
+    val sentIds: Set<String> = emptySet(),
     /** Null if nobody knows; then the saved messages say it. Empty for a workspace that sleeps. */
     val background: LiveBackground? = null,
     /** The pull requests of the workspace that were merged. No message says it. */

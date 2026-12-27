@@ -28,6 +28,7 @@ import build.zeros.core.turns.Merge
 import build.zeros.core.turns.Working
 import build.zeros.core.turns.WorkspaceFiles
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.flowOf
@@ -84,6 +85,7 @@ public fun rememberLiveChat(
     chat: Chat,
     /** Null for a person who may only read. */
     link: WorkspaceLink?,
+    sentIds: StateFlow<Set<String>?>,
     facts: ChatFacts,
     requests: ChatRequests,
     clock: () -> Long = System::currentTimeMillis,
@@ -102,14 +104,19 @@ public fun rememberLiveChat(
     val current by rememberUpdatedState(facts)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val pages = remember(chat) { Pages() }
-    LaunchedEffect(opened, pages, chat, agent, link, lifecycle, facts.isNew) {
+    LaunchedEffect(opened, pages, chat, agent, link, sentIds, lifecycle, facts.isNew) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             val shown = if (current.isNew) chat.state else chat.showing(link, pages.hasSeenLiveRows)
-            combine(shown, agent?.now ?: flowOf(AgentNow()), snapshotFlow { current }, ::Triple)
-                .conflate()
+            val activity = agent?.now ?: flowOf(AgentNow())
+            combine(shown, activity, snapshotFlow { current }, sentIds) { state, now, known, _ ->
+                Triple(state, now, known)
+            }.conflate()
                 .collect { (state, now, known) ->
+                    // A worker echo can overtake the notification from the queue that sent it.
+                    val ids = sentIds.value
+                    if (ids == null && known.unknownWriter != null) return@collect
                     if (link != null && !known.isNew) pages.hasSeenLiveRows = true
-                    opened.show(pages.contentOf(state, now, known))
+                    opened.show(pages.contentOf(state, now, known, ids.orEmpty()))
                 }
         }
     }
@@ -144,12 +151,14 @@ private class Pages {
         state: ChatState,
         now: AgentNow,
         facts: ChatFacts,
-    ): ChatContentState = turn.withLock { make(state, now, facts) }
+        sentIds: Set<String>,
+    ): ChatContentState = turn.withLock { make(state, now, facts, sentIds) }
 
     private suspend fun make(
         state: ChatState,
         now: AgentNow,
         facts: ChatFacts,
+        sentIds: Set<String>,
     ): ChatContentState {
         if (facts.isNew) hasBegunHere = true
         val transcript = state.transcript.takeUnless { facts.isNew }
@@ -167,6 +176,7 @@ private class Pages {
                 showsInBetween = facts.showsInBetween,
                 authors = facts.authors,
                 unknownWriter = facts.unknownWriter,
+                sentIds = sentIds,
                 background = now.background,
                 merges = facts.merges,
                 stopped = facts.stopped,

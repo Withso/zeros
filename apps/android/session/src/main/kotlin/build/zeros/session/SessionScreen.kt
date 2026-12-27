@@ -146,6 +146,7 @@ public fun SessionScreen(
             rememberLiveChat(
                 chat = chat,
                 link = if (mayWrite) home.links.open(workspaceId) else null,
+                sentIds = desk.sender.sentIds,
                 facts =
                     ChatFacts(
                         agentId = room.agentId,
