@@ -40,10 +40,10 @@ async function setup(onCodexCatalog?: Parameters<CodexDriver["open"]>[0]["onCode
   drivers.push(driver);
   await driver.open({ onCodexCatalog, sessionId: "execution-settings", cwd: process.cwd(), model: "gpt-6.1-sol", effort: "low",
     proxy: { baseUrl: "http://127.0.0.1:1/v1", token: "offline-placeholder" } });
-  async function start(id = "turn-1", acknowledge = true) {
+  async function start(id = "turn-1", acknowledge = true, speed?: "fast" | "off") {
     let accept!: (status?: string) => void;
     native.request.mockImplementationOnce(() => new Promise(resolve => { accept = (status = "inProgress") => resolve({ turn: { id, status } }); }));
-    const result = driver.prompt([{ type: "text", text: "Work" }]);
+    const result = driver.prompt([{ type: "text", text: "Work" }], speed);
     void result.catch(() => {}); // Failed assertions still dispose an unfinished fixture turn.
     const terminal = (turnId = id) => notify("turn/completed", { threadId: "thread-settings", turn: { id: turnId, status: "completed" } });
     if (acknowledge) { accept(); await Promise.resolve(); }
@@ -106,6 +106,36 @@ describe("cloud Codex active-turn settings", () => {
     expect(turnParams()).toHaveProperty("serviceTierForTurn", "default");
     await next.finish();
   });
+  it.each([{}, { serviceTiers: [] }])("refuses explicit Fast before turn/start with unavailable tiers %j", async tiers => {
+    native.request.mockImplementation(async (method: string) => method === "model/list"
+      ? { data: [{ id: "gpt-6.1-sol", ...tiers }] }
+      : method.startsWith("thread/") ? { thread: { id: "thread-settings" }, model: "gpt-6.1-sol" } : {});
+    const { driver } = await setup();
+    await driver.updateConfig({ fast: true });
+    const result = driver.prompt([{ type: "text", text: "Work" }], "fast");
+    void result.catch(() => {});
+    expect(turnParams()).toBeUndefined();
+    await expect(result).rejects.toThrow(/Fast.*try again/i);
+  });
+
+  it.each(["fast", "off"] as const)("pins explicit %s through a picker change and native retry", async speed => {
+    const { driver, start } = await setup();
+    await driver.updateConfig({ fast: speed === "fast" });
+    const turn = await start("turn-1", true, speed);
+    await driver.updateConfig({ fast: speed !== "fast" });
+    expect(settings()).toEqual([]);
+    native.request.mockResolvedValueOnce({ turn: { id: "retry", status: "inProgress" } });
+    const error = { message: "rate limit exceeded", codexErrorInfo: "usageLimitExceeded" };
+    for (const willRetry of [true, false]) notify("error", { threadId: "thread-settings", turnId: "turn-1", error, willRetry });
+    await vi.waitFor(() => expect(native.request.mock.calls.filter(([method]) => method === "turn/start")).toHaveLength(2), { timeout: 2000 });
+    expect(turnParams()).toHaveProperty("serviceTierForTurn", speed === "fast" ? "fast" : "default");
+    turn.terminal("retry");
+    await turn.result;
+    const next = await start("next");
+    expect(turnParams()).toHaveProperty("serviceTierForTurn", speed === "off" ? "fast" : "default");
+    await next.finish();
+  });
+
   it("uses the modern priority ID and retries at the current speed", async () => {
     native.request.mockImplementation(async (method: string) => {
       if (method === "model/list") return { data: [{ id: "gpt-6.1-sol",

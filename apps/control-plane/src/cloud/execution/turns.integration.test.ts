@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { CloudV2PromptPullReplySchema } from "@zeros/protocol/cloud-v2-prompts";
+import * as capabilities from "../runtime-capabilities.js";
 import { revokeStaleBackgroundTurns } from "./background-turn.js";
 import { hashCloudV2Token } from "../tokens.js";
 import { executionFixture, type ExecutionFixture } from "./test-fixture.js";
@@ -108,6 +109,9 @@ database("begin-time actors through the real desktop and worker routes", () => {
     }
 
     const input = f.prompt(undefined, placement === "steer" ? { mode: "steer" } : {});
+    if (placement === "speed") vi.spyOn(capabilities, "readRuntimeCapabilities").mockResolvedValue({
+      version: 1, sha256: "b".repeat(64), sourceSha256: "c".repeat(64), commit: "a".repeat(40), features: ["prompt-speed-v1"],
+    });
     const sent = placement === "speed" ? await f.call(`/v1/cloud-v2/workspaces/${f.workspace.id}/prompts`, "POST",
       { ...input, speed: "fast" }, f.creator, { "X-Zeros-Client-Features": "prompt-speed-v1" }) :
       await f.send(input, placement === "different" ? f.viewer : f.creator);

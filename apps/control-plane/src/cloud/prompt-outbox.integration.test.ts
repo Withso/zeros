@@ -32,13 +32,13 @@ suite("durable cloud prompt delivery", () => {
     token = await store.rotateWorkerToken(workspace.id);
     await store.acceptWorkerHello(token, boot);
   });
-  function app(userId = creator, enabled = true) {
+  function app(userId = creator, enabled = true, promptSpeedReady = async (): Promise<boolean | undefined> => true) {
     const api = new Hono();
     api.use("*", async (c, next) => { c.set("user", { id: userId } as never); await next(); });
     api.onError((error, c) => error instanceof HttpError
       ? c.json({ error: { code: error.code } }, error.status)
       : c.json({ error: { code: "internal" } }, 500));
-    api.route("/", createCloudV2Routes({ store, bridgeBaseUrl: "wss://example.test", promptOutbox: enabled } as CloudV2RouteDeps));
+    api.route("/", createCloudV2Routes({ store, bridgeBaseUrl: "wss://example.test", promptOutbox: enabled, promptSpeedReady } as CloudV2RouteDeps));
     api.route("/", createCloudV2WorkerRoutes({ store, runtimeSha256: "a".repeat(64), promptOutbox: enabled } as CloudV2WorkerRouteDeps));
     return api;
   }
@@ -99,6 +99,19 @@ suite("durable cloud prompt delivery", () => {
     const [legacy] = await deliveries("");
     expect(capable.personActivity).toBe(person ? undefined : false);
     expect(legacy).not.toHaveProperty("personActivity");
+  });
+
+  it.each([false, undefined])("refuses speed writes when wake support is %s without touching legacy sends", async ready => {
+    const api = app(creator, true, async () => ready);
+    const send = (body: object) => api.request(`/v1/cloud-v2/workspaces/${workspace.id}/prompts`, { method: "POST",
+      headers: { "content-type": "application/json", "X-Zeros-Client-Features": "prompt-speed-v1" }, body: JSON.stringify(body) });
+    for (const speed of ["fast", "off"]) {
+      const refused = await send(prompt(undefined, { speed }));
+      expect(refused.status).toBe(503);
+      expect(await refused.json()).toMatchObject({ error: { code: "prompt_speed_unavailable" } });
+    }
+    expect((await (await status()).json()).items).toEqual([]);
+    expect((await send(prompt())).status).toBe(201);
   });
 
   it.each(["fast", "off"])("freezes %s with the message, including replay and the first chat read", async speed => {

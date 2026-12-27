@@ -336,6 +336,43 @@ it("requires a fresh delivery ACK after restart before any acknowledged queued i
   } finally { ready.resolve(); }
 });
 
+it.each(["fast", "off"] as const)("leaves no blocking %s head when a fallback boot cannot accept the saved delivery", async speed => {
+  const directory = await mkdtemp(join(tmpdir(), "zeros-speed-pre-ack-")); directories.push(directory);
+  const store = await SessionStore.open(directory, WORKSPACE_KEY), first = delivery();
+  await store.selectAgent({ id: "chat", folder: directory, agentId: "codex", agentName: "Codex", executionId: "run" }, () => {});
+  await store.receiveOutbox({ ...first, payload: { ...first.payload, speed } });
+  // Crash before ACK. A released worker has no speed support and never receives this delivery again.
+  const reopened = await SessionStore.open(directory, WORKSPACE_KEY);
+  const next = await reopened.receiveOutbox(delivery(randomUUID(), "chat", "0", "2"));
+  await reopened.acknowledgeOutbox("chat", next.requestId, "inboxed");
+  expect((await reopened.claim("chat"))?.requestId).toBe(next.requestId);
+});
+
+it("keeps Fast while begin is pending and uses the new picker setting for the next message", async () => {
+  const relay = new PullRelay(), first = delivery(), gate = defer<unknown>();
+  Object.assign(first.payload, { speed: "fast" });
+  const drivers = [new FakeDriver(), new FakeDriver()]; let opens = 0;
+  const f = await setup({ relay, createDriver: () => drivers[opens++]! });
+  relay.onBegin = () => gate.promise;
+  try {
+    relay.enqueue({ prompts: [first], stops: [] });
+    await until(() => relay.calls.some(call => call.op === "begin")).toBe(true);
+    const frame = browserFrame("AGENT_UPDATE_CONFIG", { agentId: "codex", chatId: "chat", sessionId: drivers[0]!.opened!.sessionId,
+      env: { ZEROS_FAST_MODE: "0", ZEROS_THINKING_EFFORT: "low" } });
+    const agents = (f.worker as unknown as { agents: Agents }).agents;
+    await agents.handle({ id: CLIENT_A, send: async () => {} }, frame as Parameters<Agents["handle"]>[1]);
+    gate.resolve({ dispatch: true, state: "dispatching" });
+    await until(() => drivers[0]!.prompts.length + relay.calls.filter(call => call.body.state === "failed").length).toBe(1);
+    expect(drivers[0]!.prompts).toHaveLength(1);
+    expect(drivers[0]!.configs).toEqual([]);
+    drivers[0]!.complete();
+    relay.enqueue({ prompts: [delivery(randomUUID(), "chat", "0", "2")], stops: [] });
+    await until(() => drivers[1]!.prompts.length).toBe(1);
+    expect(drivers[1]!.opened).toMatchObject({ fast: false });
+    drivers[1]!.complete();
+  } finally { gate.resolve({ dispatch: true, state: "dispatching" }); }
+});
+
 it("persists speed across restart without changing the old worker's strict outbox record and fences replay", async () => {
   const directory = await mkdtemp(join(tmpdir(), "zeros-outbox-speed-")); directories.push(directory);
   const store = await SessionStore.open(directory, WORKSPACE_KEY), item = delivery();
