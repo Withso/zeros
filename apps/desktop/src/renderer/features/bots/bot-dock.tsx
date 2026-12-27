@@ -10,6 +10,7 @@ import { cn } from "../../shared/ui/cn";
 import { Button } from "../../shared/ui/primitives/button";
 import { IconButton } from "../../shared/ui/primitives/icon-button";
 import { Kbd } from "../../shared/ui/primitives/kbd";
+import { AgentIcon } from "../agent/agent-icon";
 import { DOCK_CARD_CLS } from "../agent/composer-shell";
 import { BotStopButton } from "./bot-composer";
 import { BotRetryLine } from "./bot-retry-line";
@@ -21,6 +22,8 @@ export interface PendingRow {
   text: string;
   /** Rows a blocker keeps or an in-flight request owns cannot be edited. */
   editable: boolean;
+  /** The model it goes out with, only while the Bot works with another one. */
+  model?: { agent: string; name: string };
 }
 
 export interface PendingAction {
@@ -149,22 +152,34 @@ export function PendingCard({
                 onFocus={() => onSelect(row.id)}
               >
                 <span className="text-fg1 min-w-0 flex-1 truncate text-xs leading-4.5">{row.text}</span>
-                {row.editable && (
-                  <span className={cn("flex shrink-0 items-center gap-0.5", !selected && "opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100")}>
-                    {editing ? (
-                      <IconButton type="button" size="compact" label="Save" onClick={onSaveEdit}>
-                        <Check strokeWidth={1.5} />
+                {/* The buttons take the model's place while the row is pointed at or in focus. */}
+                <span className="grid shrink-0 items-center justify-items-end *:[grid-area:1/1]">
+                  {row.model && (
+                    <span
+                      className={cn("text-fg3 flex items-center gap-1 pr-1 text-xs leading-4.5", row.editable && (selected ? "opacity-0" : "group-hover/row:opacity-0 group-focus-within/row:opacity-0"))}
+                      data-bot-queue-model=""
+                    >
+                      <AgentIcon agentId={row.model.agent} iconUrl={null} size={12} monochrome />
+                      {row.model.name}
+                    </span>
+                  )}
+                  {row.editable && (
+                    <span className={cn("flex items-center gap-0.5", !selected && "opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100")}>
+                      {editing ? (
+                        <IconButton type="button" size="compact" label="Save" onClick={onSaveEdit}>
+                          <Check strokeWidth={1.5} />
+                        </IconButton>
+                      ) : (
+                        <IconButton type="button" size="compact" label="Edit message" onClick={() => onEdit(row.id)} data-bot-queue-edit="">
+                          <Pencil strokeWidth={1.5} />
+                        </IconButton>
+                      )}
+                      <IconButton type="button" size="compact" label="Delete message" onClick={() => onDelete(row.id)} data-bot-queue-delete="">
+                        <Trash2 strokeWidth={1.5} />
                       </IconButton>
-                    ) : (
-                      <IconButton type="button" size="compact" label="Edit message" onClick={() => onEdit(row.id)} data-bot-queue-edit="">
-                        <Pencil strokeWidth={1.5} />
-                      </IconButton>
-                    )}
-                    <IconButton type="button" size="compact" label="Delete message" onClick={() => onDelete(row.id)} data-bot-queue-delete="">
-                      <Trash2 strokeWidth={1.5} />
-                    </IconButton>
-                  </span>
-                )}
+                    </span>
+                  )}
+                </span>
               </div>
             );
           })}

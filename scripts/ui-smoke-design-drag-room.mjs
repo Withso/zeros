@@ -64,6 +64,43 @@ export async function runDesignDragRoomSmoke({ page, check }) {
   };
   const writes = () => page.evaluate(() => window.__zerosHarnessDesignTransactions ?? 0);
 
+  for (const room of [true, false]) {
+    await open(undefined, room ? "&newDesignTab" : "");
+    const { start, from } = await press("heading");
+    const end = start.action.x + start.action.width;
+    const first = room ? from.x + 14 : end;
+    await page.mouse.move(first, from.y, { steps: 4 });
+    if (room) await inHand("heading", start, { x: 14, y: 0 });
+    else await expect.poll(order).toBe("copy,action,heading");
+    await page.evaluate(() => window.__zerosHarnessWriteHome(source => source.replace('background:green"><', 'background:green">Agent<')));
+    await expect(layer("action")).toHaveText("Agent");
+    // The write can arrive after the very last pointer sample.
+    if (room) await page.mouse.move(end, from.y, { steps: 4 });
+    await page.mouse.up();
+    await rests("copy,action,heading");
+    await expect(layer("action")).toHaveText("Agent");
+    await expect.poll(() => page.evaluate(() => {
+      const source = window.__zerosHarnessHomeSource();
+      return source.includes(">Agent<") && source.indexOf("home-action") < source.indexOf("home-heading");
+    })).toBe(true);
+    check(`an unrelated write keeps both the new words and the move (${room ? "during drag" : "at release"})`, true);
+  }
+
+  await open();
+  {
+    const { start, from } = await press("heading");
+    const before = await writes();
+    await page.mouse.move(from.x + 14, from.y, { steps: 4 });
+    await inHand("heading", start, { x: 14, y: 0 });
+    await page.evaluate(() => window.__zerosHarnessWriteHome(source =>
+      source.replace("background:red", "background:red;position:absolute;left:17px")));
+    await expect(layer("heading")).toHaveCSS("left", "17px");
+    await page.mouse.up();
+    await expect(page.getByText("Couldn’t move the layer", { exact: true })).toBeVisible();
+    check("a conflicting placement of the held layer survives", await writes() === before && await order() === "heading,copy,action");
+    await expect(layer("heading")).toHaveCSS("left", "17px");
+  }
+
   await open();
   {
     const { start, from } = await press("heading");

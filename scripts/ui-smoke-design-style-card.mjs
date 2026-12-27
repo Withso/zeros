@@ -1,6 +1,7 @@
 /* global document, window */
 import { expect } from "@playwright/test";
 import { runDesignBesideCardsSmoke } from "./ui-smoke-design-beside-cards.mjs";
+import { designFrameElementBox } from "./ui-smoke-design-helpers.mjs";
 
 // The style card of the new Design tab (a staff switch, off by default): what
 // the selected layer has, at the right side of its frame.
@@ -376,6 +377,28 @@ export async function runDesignStyleCardSmoke({ page, check }) {
   await card.getByRole("button", { name: "Remove drop shadow" }).click();
   await expect(card.getByRole("button", { name: "Edit drop shadow" })).toHaveCount(0);
   check("removed, its card goes too", await card.locator('[data-design-card="beside"]').count() === 0 && await radius.isVisible());
+
+  // A button is words on a ground: it has a height, a background and corners too.
+  await open("newDesignTab");
+  const displayed = '[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"]';
+  const button = await designFrameElementBox(page.locator(displayed), page.frameLocator(displayed).locator('[data-oid="home-action"]'));
+  await page.keyboard.down("Control");
+  await page.mouse.click(button.x + 6, button.y + 6);
+  await page.keyboard.up("Control");
+  await expect.poll(async () => (await surface(page, "read")).selectedNodeId).toBe("home-action");
+  if (!await card.count()) await page.keyboard.press("s");
+  await expect.poll(async () => (await names()).join()).toContain("Width,Height,Color,Background,Radius");
+  check("a button shows its height, its background and its corners, and plain words don't", !["Background", "Radius", "Height"].some((name) => text.includes(name)), JSON.stringify(text));
+  // Leaving by a workspace tab turns the fields off; the typed value is kept.
+  const corner = field("Radius");
+  await corner.click();
+  await page.keyboard.type("41");
+  await page.evaluate(() => window.__zerosHarnessDesignSurface.active(false));
+  await expect(corner).toBeDisabled();
+  await page.evaluate(() => window.__zerosHarnessDesignSurface.active(true));
+  await expect.poll(() => page.frameLocator(displayed).locator('[data-oid="home-action"]').evaluate((element) => getComputedStyle(element).borderRadius)).toBe("41px");
+  await expect(corner).toHaveValue("41");
+  check("a value typed right before the tab is left is saved", true);
 
   // A component's controls are rows of the card like every other value.
   await open("newDesignTab&panelClosed&styleOrigins&componentOptions");

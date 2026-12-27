@@ -10,6 +10,12 @@ import { DesignToolbarButton } from "./design-inspector-kit";
 
 type Page = { id: string; title: string };
 
+/** Who picked what the canvas shows goes on there: its keys work at once. */
+export function focusDesignCanvas(from: Element | null | undefined): void {
+  from?.closest("[data-design-workspace-surface]")
+    ?.querySelector<HTMLElement>("[data-design-canvas-viewport]")?.focus({ preventScroll: true });
+}
+
 export function DesignPageMenu({
   page, pages, switchPage, triggerRef, active, pending, open, setOpen, onCloseAutoFocus, children,
 }: {
