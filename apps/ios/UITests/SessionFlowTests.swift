@@ -21,12 +21,16 @@ final class SessionFlowTests: SessionAsksCase {
             format: "identifier == 'message-text' AND label CONTAINS %@", text)).firstMatch
     }
 
+    private func link(_ workspace: String) throws -> URL {
+        try XCTUnwrap(URL(string: "build.zeros.ios.alpha://workspace/\(Self.organization)/\(workspace)"))
+    }
+
     /// Opens a workspace by its link, which leads to one of its chats, and from there the chat you name.
     @MainActor private func open(_ chat: String? = nil, in workspace: String = own, _ arguments: String...) throws -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-fixture-account"] + arguments
         app.launch()
-        app.open(try XCTUnwrap(URL(string: "build.zeros.ios.alpha://workspace/\(Self.organization)/\(workspace)")))
+        app.open(try link(workspace))
         XCTAssertTrue(title(app).waitForExistence(timeout: 20), "The workspace’s chat didn’t open")
         if let chat { choose(chat, app) }
         return app
@@ -141,6 +145,23 @@ final class SessionFlowTests: SessionAsksCase {
             XCTAssertFalse(element(app, "composer").exists)
             app.terminate()
         }
+    }
+
+    /// A link to the workspace you are in, and its row in Home, lead back to the chat you looked at last.
+    @MainActor func testTheChatYouLookedAtLastOpensAgain() throws {
+        let app = try open("Long session", in: Self.readOnly)
+        let last = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Notebook entry 503'")).firstMatch
+        XCTAssertTrue(last.waitForExistence(timeout: 10))
+        for _ in 0..<2 {
+            app.open(try link(Self.readOnly))
+            RunLoop.current.run(until: Date().addingTimeInterval(1))
+            XCTAssertTrue(last.waitForExistence(timeout: 10), "The link didn’t lead to the chat")
+        }
+        press(app.navigationBars.firstMatch.buttons.element(boundBy: 0))
+        let row = app.buttons["workspace-" + Self.readOnly]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        press(row)
+        XCTAssertTrue(last.waitForExistence(timeout: 10), "Home opened another chat")
     }
 
     /// Two megabytes from one step open, and the chat goes on working.

@@ -240,8 +240,10 @@ extension WorkspaceShell {
                         guard path.last == .chat(key), scope.authorizes(.chat(next)) else { return }
                         path[path.count - 1] = .chat(next)
                     }
-                    SessionScreen(store: store, scope: scope, showStatus: showStatus, select: select).id(key)
+                    SessionScreen(store: store, scope: scope, showStatus: showStatus, select: select)
+                        // Inside the identity: another chat chosen in the title's menu appears too.
                         .onAppear { scope.chats.shown(key) }
+                        .id(key)
                 }
             }
         } else if case .chat = route {

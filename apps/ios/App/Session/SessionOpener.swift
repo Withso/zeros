@@ -92,10 +92,14 @@ struct SessionOpener: View {
             }
         }
         .onChange(of: next, initial: true) { _, next in
-            switch next {
-            case .chat(let id): open(ChatCacheKey(workspace: key, chatID: id))
-            case .first: if let chat = workspaces.startSession(in: key) { open(chat) }
-            case nil: break
+            // Not in the update that puts this screen in: a link to the chat you look at would take this screen away again in
+            // the same update, where the path ends as it began and nothing moves.
+            Task {
+                switch next {
+                case .chat(let id): open(ChatCacheKey(workspace: key, chatID: id))
+                case .first: if let chat = workspaces.startSession(in: key) { open(chat) }
+                case nil: break
+                }
             }
         }
     }
