@@ -380,7 +380,7 @@ export class GitService {
         }
         try {
           const patch = await this.git(["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color", params.fullContext === true ? "-U2147483647" : "-U3", ...whitespace(params), ...range, "--", ...this.literal(paths)], { readOnly: true, maxBuffer: 6 * 1024 * 1024 });
-          return { hunks: parseUnifiedDiff(patch), ...(params.rawPatch === true ? { patch } : {}) };
+          return { hunks: params.rawPatch === true && params.patchOnly === true ? [] : parseUnifiedDiff(patch), ...(params.rawPatch === true ? { patch } : {}) };
         } catch (error) {
           if (files && error instanceof WorkspaceError && error.code === "GIT_OUTPUT_TOO_LARGE") return { hunks: [], files, summary: true };
           throw error;

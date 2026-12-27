@@ -4,7 +4,7 @@ import { claudeRouteFlag } from "@zeros/protocol/claude-route";
 import { VERTEX_DEFAULT_REGION, VERTEX_PROJECT_PATTERN, VERTEX_REGION_PATTERN, VERTEX_UNSET_REGION } from "@zeros/protocol/claude-vertex";
 import { loginShellEnv } from "../env/login-shell-env";
 import { clearAnthropicCredentials, fileSignal, type ClaudeUserSettings } from "./bedrock-env";
-import { spawnEnvNameHazard } from "./env-names";
+import { isCredentialRedirectEnvName, isSecretEnvName } from "./env-names";
 
 /** Project only the non-secret route inputs from Claude's own user settings. */
 export function claudeUserVertexSettings(settings?: ClaudeUserSettings) {
@@ -67,8 +67,8 @@ export function applyVertexEnv(
     // Claude's process also inherits this computer's environment, so switch these off by value.
     if (picked && OTHER_ROUTES.includes(key)) env[key] = "0";
     else if (picked && region && key.startsWith("VERTEX_REGION_")) env[key] = "";
-    // A checkout cannot set a guarded name, so its value is the person's own.
-    else if (key in env && !spawnEnvNameHazard(key)) {
+    // The person may have saved these in Zeros. Every other name comes only from this computer.
+    else if (key in env && !isCredentialRedirectEnvName(key) && !isSecretEnvName(key)) {
       const value = trusted(key);
       if (value === undefined) delete env[key];
       else env[key] = value;
