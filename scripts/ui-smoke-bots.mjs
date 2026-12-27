@@ -19,6 +19,9 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
   const queueItems = [pending];
   const writes = [];
   const reads = [];
+  const missingOnce = new Set();
+  const sendKeys = [];
+  let uncertain = false;
   const options = { agents: [{ id: "claude", defaultModel: "opus", models: [
     { id: "opus", label: "Claude Opus 5.5", effortLevels: ["low", "medium", "high"], defaultEffort: "high", supportsFast: false },
   ] }] };
@@ -31,6 +34,7 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     const path = url.pathname;
     if (req.method() === "GET") {
       reads.push(path + url.search);
+      if (missingOnce.delete(path)) return request.fulfill({ status: 404, json: { error: { code: "not_found", message: "Not found" } } });
       if (path === root + "/bots/options") return request.fulfill({ json: options });
       if (path.endsWith("/agent-connections")) return request.fulfill({ json: { credentials: [], connections:
         ["claude", "codex", "cursor"].map(provider => ({ provider, revision: 1, credentialId: null, models: [], connected: connected.includes(provider) })) } });
@@ -53,8 +57,11 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
         ...bot, ...body, id: randomUUID(), revision: 1, activity: "sleeping", lifecycle: "active", projectId: null,
       } } });
     }
-    if (path === base + "/messages" && req.method() === "POST")
+    if (path === base + "/messages" && req.method() === "POST") {
+      sendKeys.push(req.headers()["idempotency-key"]);
+      if (uncertain) return request.fulfill({ status: 503, json: { error: { code: "offline", message: "Offline" } } });
       return request.fulfill({ status: 409, json: { error: { code: "bot_delivery_unavailable", message: "Unavailable" } } });
+    }
     if (path === base + "/stop" && req.method() === "POST") {
       bot.activity = "idle";
       bot.revision++;
@@ -275,14 +282,26 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     check("An engineer's Internal switch hides Bots and brings them back", true);
 
     const blocked = page.locator('[data-bot-pending="blocker"]');
-    await page.locator("[data-bot-input]").fill("Keep this request");
-    await page.locator("[data-bot-send]").click();
-    await expect(blocked).toContainText("Keep this request");
-    const attempted = writes.length;
-    await page.reload();
-    await openBots();
-    await expect(blocked).toContainText("Keep this request");
-    check("Reload restores the refused request without sending it", writes.length === attempted);
+    for (const unknown of [false, true]) {
+      uncertain = unknown;
+      const text = unknown ? "Check this request" : "Keep this request";
+      await page.locator("[data-bot-input]").fill(text);
+      await page.locator("[data-bot-send]").click();
+      await expect(blocked).toContainText(text);
+      const attempted = writes.length;
+      missingOnce.add(base);
+      missingOnce.add(base + "/messages");
+      await page.reload();
+      await openBots();
+      await expect(blocked).toContainText(text);
+      await expect(blocked).toContainText(unknown ? "Delivery unconfirmed" : "Delivery isn’t available");
+      check("Reload restores the " + (unknown ? "unconfirmed" : "refused") + " request after temporary 404s without sending it",
+        !missingOnce.size && writes.length === attempted);
+      if (!unknown) await blocked.locator("[data-bot-queue-delete]").click();
+    }
+    await blocked.getByRole("button", { name: "Check again" }).click();
+    await expect.poll(() => sendKeys.length).toBe(3);
+    check("Check again uses the same key after reload", !!sendKeys[1] && sendKeys[2] === sendKeys[1]);
   } finally {
     endPoll();
     await page.unroute("https://api.example.test/**", route);
