@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { mutateDesignNodeDuplicateSource } from "../html";
 import { designComponentStateSelector, mutateDesignComponentStateStyles, showDesignComponentState } from "../component-states";
 
 const MAIN = `<!doctype html>
@@ -49,6 +50,19 @@ describe("showing a component's state variant", () => {
 describe("editing a component's state", () => {
   const edit = (source: string, nodeId: string, state: string, styles: [string, string | null][]) =>
     mutateDesignComponentStateStyles(source, "options/button.html", { nodeId, state, styles });
+
+  it.each(["hover", "active"] as const)("edits and clears %s independently on copied component parts", state => {
+    const colored = edit(MAIN, "btn-label", state, [["color", "red"]]).source;
+    const copied = mutateDesignNodeDuplicateSource(colored, "btn-label", "second");
+    for (const [id, other] of [["btn-label", "second"], ["second", "btn-label"]] as const) {
+      const changed = edit(copied, id, state, [["color", "blue"]]).source;
+      const removed = edit(changed, id, state, [["color", null]]).source;
+      const retained = designComponentStateSelector("btn", other, state);
+      expect(changed).toContain(designComponentStateSelector("btn", id, state) + " { color: blue !important; }");
+      expect(removed).not.toContain(designComponentStateSelector("btn", id, state));
+      expect(removed).toContain(retained + " { color: red !important; }");
+    }
+  });
 
   it("adds the root's rule for the state to the main's style, then edits it in place", () => {
     const added = edit(MAIN, "btn", "hover", [["background", "black"]]);

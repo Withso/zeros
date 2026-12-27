@@ -56,7 +56,7 @@ class AndroidsWindowsTest {
     fun open() {
         assumeTrue("needs the whole Android", Build.FINGERPRINT != "robolectric")
         context.startActivity(Intent(context, SampleActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        phone.tap(".*iOS native redesign.*")
+        phone.tapToLeave("Filter workspaces", ".*iOS native redesign.*")
         phone.waitFor(HINT)
     }
 

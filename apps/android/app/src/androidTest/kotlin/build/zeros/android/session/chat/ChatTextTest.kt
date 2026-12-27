@@ -1,9 +1,11 @@
 package build.zeros.android.session.chat
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionState
 import androidx.compose.foundation.verticalScroll
@@ -11,6 +13,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -19,6 +22,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.DeviceConfigurationOverride
@@ -61,6 +65,7 @@ import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.withKeyDown
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
@@ -277,6 +282,26 @@ class ChatTextTest {
         assertEquals(cell("Word a").height.value, cell("Word 0").height.value, .5f)
     }
 
+    /** On most phones a dp isn't a whole number of pixels. */
+    @Test
+    fun noWordOfATableBreaksOnAnyPhone() {
+        var density by mutableFloatStateOf(2f)
+        val table = OpenedSamples.CHECKS
+        show {
+            CompositionLocalProvider(LocalDensity provides Density(density)) {
+                AnswerText(listOf(table), AnswerActions({}, {}, {}, pictures))
+            }
+        }
+        val texts = (listOf(table.head) + table.rows).flatten().map { cell -> cell.joinToString("") { it.text } }
+        for (next in listOf(2f, 2.625f, 2.75f, 2.8125f, 3f, 3.5f)) {
+            density = next
+            for (text in texts.filter { it.isNotEmpty() }.distinct()) {
+                val cells = compose.onAllNodesWithText(text, useUnmergedTree = true)
+                assertEquals("$text at $next", 1, layout(cells[0]).lineCount)
+            }
+        }
+    }
+
     @Test
     fun onlyAWordForAStateIsColored() {
         answer(table("Check|State", "a|Passed", "b| ok ", "c|Failed", "d|error", "e|Passed twice", "f|Waiting"))
@@ -431,6 +456,25 @@ class ChatTextTest {
         assertEquals(listOf("save Second", "share Second"), done)
         button("Close").performClick()
         assertEquals("close", done.last())
+    }
+
+    @Test
+    fun codeKeepsItsGroundOnItsLine() {
+        var width by mutableStateOf(0.dp)
+        val spans = listOf(Span("If it looks too fast, "), Span("beat", isCode = true), Span(" is the only number."))
+        show {
+            Box(Modifier.width(width)) {
+                AnswerText(listOf(Block.Paragraph(spans)), AnswerActions(done::add, done::add, done::add, pictures))
+            }
+        }
+        val words = compose.onNodeWithText("is the only number", substring = true)
+        for (step in 0..200) {
+            compose.runOnIdle { width = 120.dp + 1.dp * step }
+            val layout = layout(words)
+            val text = layout.layoutInput.text.text
+            val ground = text.indexOf("fast, ") + "fast, ".length..<text.indexOf(" is the")
+            assertEquals("$width", 1, ground.map(layout::getLineForOffset).distinct().size)
+        }
     }
 
     @Test

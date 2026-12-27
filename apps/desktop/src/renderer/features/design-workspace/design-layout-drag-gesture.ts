@@ -289,7 +289,7 @@ export function startDesignLayoutDrag(input: {
         operations: [{ type: "duplicate", nodeId: originalDetails.oid, duplicateNodeId }],
       }).then(() => {
         details = { ...originalDetails, oid: duplicateNodeId };
-        resolveDrop = createDesignLayoutDropResolver(details, targets!, { zoom: input.zoom, preserveFreePosition: freePosition });
+        resolveDrop = createDesignLayoutDropResolver(details, targets!, { zoom: input.zoom, preserveFreePosition: freePosition, copyOf: originalDetails.oid });
         if (stopped) void runtime.clearPreviewStructure?.(transactionId).catch(() => {});
       }).finally(() => { inFlight = null; });
       await copyPreview;

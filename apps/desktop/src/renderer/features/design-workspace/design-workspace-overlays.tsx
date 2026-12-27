@@ -30,6 +30,7 @@ import {
   designResizeHandleCursor,
   designResizeHandleLayout,
   designRotationCornerCursorAngle,
+  designLayerIsDrawn,
   designSelectionBox,
   designSelectionLabelPlacement,
   designSelectionOverlayFrame,
@@ -1209,7 +1210,8 @@ export const DesignLayerHoverOverlay = React.memo(
       if (
         !hovered ||
         hovered.sourceVersion !== sourceVersion ||
-        selectedNodeIds.includes(hovered.oid)
+        selectedNodeIds.includes(hovered.oid) ||
+        !designLayerIsDrawn(hovered)
       ) {
         return null;
       }

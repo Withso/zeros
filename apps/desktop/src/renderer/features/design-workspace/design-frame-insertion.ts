@@ -5,7 +5,7 @@ import { borderSize, cssSize, designIntrinsicSizing, designLayoutConstraint, des
 import { designComponentPartOf, designComponentSlotOf } from "@zeros/protocol/design-runtime";
 import { designLayersStand, designWrapFlowOperations, isDesignListEntry } from "./design-flow-wrap";
 import { designRelocatedBorderStyles } from "./design-movement-geometry";
-import { designRuntimeLayerLabel } from "./design-layer-label";
+import { designRuntimeLayerLabel, isDesignTextTag } from "./design-layer-label";
 
 type Point = { x: number; y: number };
 
@@ -272,7 +272,7 @@ export function canInsertDesignFrame(
   parent: DesignRuntimeNodeDetails,
 ): boolean {
   return canMoveDesignLayersIn(parent) && parent.styles.display !== "contents" &&
-    (designComponentSlotOf(parent.oid) !== null || designRuntimeLayerLabel(parent) === "Frame");
+    (designComponentSlotOf(parent.oid) !== null || designRuntimeLayerLabel(parent) === "Frame" && !isDesignTextTag(parent.tag));
 }
 
 /** Whether the layers inside can change places. */
