@@ -63,6 +63,38 @@ jobs:
       - run: xcodegen generate
         env:
           ZEROS_SHARE: ${{ inputs.share && 'YES' || 'NO' }}
+      # Only to find out where iOS 27 stands still; goes before this is merged.
+      - name: Probe
+        if: inputs.system == '27.0'
+        timeout-minutes: 60
+        run: |
+          mkdir -p Screenshots
+          limit() { perl -e 'my $s = shift; my $p = fork; if (!$p) { setpgrp; exec @ARGV or exit 127 } $SIG{ALRM} = sub { print "LIMIT $s\n"; kill "KILL", -$p; exit 124 }; alarm $s; waitpid $p, 0; exit($? >> 8)' "$@"; }
+          stamp() { echo "== $(date +%T) $*"; }
+          sw_vers; sysctl hw.ncpu hw.memsize; df -h / | tail -1
+          stamp runtimes; limit 60 xcrun simctl list runtimes || true
+          limit 60 xcrun simctl list devices available || true
+          device=$(xcrun simctl list devices available -j | jq -er '.devices["com.apple.CoreSimulator.SimRuntime.iOS-27-0"][] | select(.name == "iPhone 17") | .udid')
+          stamp boot; limit 120 xcrun simctl boot "$device" || true
+          (while sleep 60; do n=$(date +%H%M); xcrun simctl io "$device" screenshot "Screenshots/phone-$n.png" >/dev/null 2>&1; ps -Ao pcpu,pmem,etime,comm -r | head -8 > "Screenshots/top-$n.txt"; vm_stat | head -4 >> "Screenshots/top-$n.txt"; sysctl vm.swapusage >> "Screenshots/top-$n.txt"; done) &
+          watch=$!
+          stamp bootstatus; limit 400 xcrun simctl bootstatus "$device" -b || true
+          stamp build
+          settings=(-project ZerosApp.xcodeproj -destination "platform=iOS Simulator,id=$device" -derivedDataPath DerivedData -scheme "Zeros Alpha")
+          limit 1500 xcodebuild build-for-testing "${settings[@]}" > build.log 2>&1 || echo "build ended with $?"
+          stamp built; grep -E "error:|BUILD|warning: .*(timed|slow)" build.log | sort -u | tail -20; tail -5 build.log | cut -c1-300; cp build.log Screenshots/
+          stamp unit; limit 400 xcodebuild test-without-building "${settings[@]}" -only-testing:ZerosTests/ComposerTileFaceTests > unit.log 2>&1 || echo "unit ended with $?"
+          tail -15 unit.log | cut -c1-300; cp unit.log Screenshots/
+          stamp ui; limit 600 xcodebuild test-without-building "${settings[@]}" -only-testing:ZerosUITests/SessionComposerTests/testAPictureOpens > ui.log 2>&1 || echo "ui ended with $?"
+          tail -40 ui.log | cut -c1-300; cp ui.log Screenshots/
+          stamp end; kill $watch || true
+          ls -la ~/Library/Logs/DiagnosticReports 2>/dev/null | tail -5
+          exit 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() && inputs.system == '27.0' }}
+        with:
+          name: probe
+          path: apps/ios/Screenshots
       - name: Test Alpha and build both release channels
         env:
           PART: ${{ matrix.part }}
