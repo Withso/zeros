@@ -130,7 +130,7 @@ final class ChatStore {
                held.read.snapshot == next.snapshot { return held }
             return await TranscriptPage.reading(next)
         }
-        await sender.chatRead()
+        await sender.chatRead(toItsEnd: !older && !transcript.failed)
     }
 
     /// A notice names a committed history revision. Notices that arrive during a read raise the target of the one
