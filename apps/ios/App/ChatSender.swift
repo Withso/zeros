@@ -60,7 +60,11 @@ nonisolated struct SendContent: Sendable {
     }
 
     init(text: String, attachments: [PromptAttachment] = []) {
-        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.init(sent: text.trimmingCharacters(in: .whitespacesAndNewlines), attachments: attachments)
+    }
+
+    /// Keep sent words intact. For a photo without a caption the last newline belongs to the continuation itself.
+    init(sent words: String, attachments: [PromptAttachment]) {
         self.init(text: words, prompt: PromptAttachment.prompt(text: words, attachments: attachments),
                   bubble: PromptAttachment.bubble(text: words, attachments: attachments), names: attachments.map(\.name))
     }
@@ -756,7 +760,7 @@ final class ChatSender {
             let old = try JSONDecoder().decode(CloudPromptRequest.self, from: body)
             content = SendContent(text: end.text, prompt: old.prompt, bubble: old.bubble, names: end.attachments)
         } else {
-            content = SendContent(text: original ?? end?.text ?? "", attachments: attachments)
+            content = SendContent(sent: original ?? end?.text ?? "", attachments: attachments)
         }
         guard !content.isEmpty else { throw SendError.empty }
         let shown = String(localized: "Continue")

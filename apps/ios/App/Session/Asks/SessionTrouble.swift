@@ -63,7 +63,8 @@ nonisolated struct SessionTrouble: Identifiable, Equatable, Sendable {
     @MainActor func again(in store: ChatStore, chat: SessionChat?, always: Bool) async throws
         -> (id: String, words: String?, attachments: [PromptAttachment], continuing: Bool) {
         let anchor = String(id.dropFirst("turn-".count))
-        let saved = store.sender.queue.lastEnd?.body != nil
+        let end = store.sender.queue.lastEnd
+        let saved = end?.body != nil
         if always && saved { return (anchor, nil, [], true) }
         var refreshed = false
         while true {
@@ -76,6 +77,12 @@ nonisolated struct SessionTrouble: Identifiable, Equatable, Sendable {
             }
             let matching = [turn, live].compactMap { $0 }.filter { $0.contains(anchor) }
             let continuing = always || matching.contains(where: \.worked)
+            // A worker restart can leave the opening without a summary. After a fresh read, the interruption
+            // receipt confirms how this turn ended, and the saved request supplies its contents.
+            if refreshed, saved, end?.kind == .interrupted, end?.id == anchor,
+               turn?.hasOpeningRow == true, turn?.id == anchor {
+                return (anchor, nil, [], continuing)
+            }
             if let source = matching.first(where: { $0.words != nil }), let opening = source.id,
                continuing || matching.contains(where: \.complete) {
                 return (opening, source.words, saved ? [] : try source.attachments(), continuing)
@@ -85,8 +92,11 @@ nonisolated struct SessionTrouble: Identifiable, Equatable, Sendable {
                 guard let next = store.transcript.value?.read.snapshot, next.rows.count > history.rows.count
                 else { throw SendError.empty }
             } else if !refreshed {
-                refreshed = true
+                let reads = store.transcript.ended
                 await store.open()
+                guard store.transcript.ended > reads, !store.transcript.failed, !store.requestedOlder
+                else { throw SendError.empty }
+                refreshed = true
             } else {
                 throw SendError.empty
             }
