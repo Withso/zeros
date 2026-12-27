@@ -349,7 +349,13 @@ public class Composer internal constructor(
         if (!desk.intake.open(content)) missApp()
     }
 
-    override fun open(pill: Pill): Unit = session.open(pill)
+    override fun open(pill: Pill) {
+        if (pill is Pill.Folder || pill is Pill.Skill) {
+            state.over = Over.Reference(pill) { suggestions.read(pill) }
+        } else {
+            session.open(pill)
+        }
+    }
 
     override fun missApp(): Unit = attaching.show(ComposerNotice.NoApp)
 

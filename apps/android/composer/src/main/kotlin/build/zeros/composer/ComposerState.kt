@@ -9,6 +9,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.zeros.composer.intake.DropState
+import build.zeros.core.composer.Pill
+import build.zeros.core.composer.PillContents
 import build.zeros.core.composer.Words
 import build.zeros.design.ZerosMenuAnchor
 
@@ -87,6 +89,11 @@ internal sealed interface Over {
 
     data class OnTile(
         val id: String,
+    ) : Over
+
+    class Reference(
+        val pill: Pill,
+        val read: suspend () -> PillContents,
     ) : Over
 
     data class OnPill(

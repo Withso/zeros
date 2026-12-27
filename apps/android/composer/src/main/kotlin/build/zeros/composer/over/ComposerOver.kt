@@ -60,6 +60,10 @@ public fun ComposerOver(
     ModeMenu(look.agent, state, actions)
     TileMenu(look, state, actions)
     PillMenu(state, actions)
+    ReferenceSheet(over as? Over.Reference, state::write) {
+        state.over = null
+        actions.open(it)
+    }
     AddChatSheet(over is Over.Chats, chats, onAdd = {
         state.over = null
         actions.addChats(it)
