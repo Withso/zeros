@@ -39,4 +39,13 @@ class CheckLogTest {
         assertEquals("1000", lines.last().text)
         assertEquals(emptyList(), checkLogLines("\n \n"))
     }
+
+    @Test
+    fun `a line that is as long as a whole file loses its end`() {
+        val whole = "x".repeat(2_000)
+        val lines = checkLogLines("$whole\n##[error]${"y".repeat(250_000)}\n${"x".repeat(1_999)}😀")
+        assertEquals(CheckLogLine(whole), lines[0])
+        assertEquals(CheckLogLine("Error: ${"y".repeat(1_993)}…", Tone.Error), lines[1])
+        assertEquals(CheckLogLine("${"x".repeat(1_999)}…"), lines[2], "no half of an emoji")
+    }
 }
