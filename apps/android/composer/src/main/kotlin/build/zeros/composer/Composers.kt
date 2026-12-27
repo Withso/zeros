@@ -6,6 +6,7 @@ import androidx.activity.compose.LocalActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -28,6 +29,7 @@ import build.zeros.core.composer.Draft
 import build.zeros.core.composer.Drafts
 import build.zeros.core.composer.SavedDrafts
 import build.zeros.core.composer.SuggestionPlace
+import build.zeros.core.link.WorkspaceLink
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -141,6 +143,17 @@ public class Composers(
 
     public fun pick(chat: ChatAddress) {
         picked = chat.lowercase()
+    }
+
+    /** What a workspace button can start, even with the field off screen. Null until this connection has an answer. */
+    public fun agentsFor(
+        chat: ChatAddress,
+        link: WorkspaceLink,
+    ): AgentLook? {
+        val desk = open[chat.lowercase().workspace]?.desk?.takeIf { it.link.link === link } ?: return null
+        val offered = desk.agents.state.value
+        val options = offered.options ?: return null
+        return AgentLook(offered, options.choice(choices.chats.value[chat.chatId] ?: choices.last.value))
     }
 
     /** What a new chat runs with, when it was chosen before the chat was there. */
@@ -260,7 +273,10 @@ public fun rememberComposer(
     val composer = remember(composers, chat, link.link) { composers.open(chat, link, place, session) }
     LaunchedEffect(composer, place) { composers.learn(chat, place) }
     val activity = LocalActivity.current
-    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { composer.state.pause() }
+    key(composer) {
+        LifecycleEventEffect(Lifecycle.Event.ON_START) { composer.loadAgents() }
+        LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { composer.state.pause() }
+    }
     DisposableEffect(composer) {
         composers.start(composer)
         onDispose { composers.leave(composer, isRebuilt = activity?.isChangingConfigurations == true) }

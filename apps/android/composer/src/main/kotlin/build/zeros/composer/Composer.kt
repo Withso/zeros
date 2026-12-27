@@ -91,7 +91,6 @@ public class Composer internal constructor(
 
     /** As long as the field is on the screen. */
     internal fun start() {
-        desk.agents.load()
         screen.launch { catchUp() }
         screen.launch { draft.all.collect { takeWords(it.words) } }
         screen.launch { desk.place.collect { suggestions.place = it } }
@@ -198,6 +197,7 @@ public class Composer internal constructor(
     // The message
 
     override fun send() {
+        if (hasNoAgent) return
         if (isEarly) return later(::send)
         keepWords()
         val now = draft.now
@@ -236,6 +236,7 @@ public class Composer internal constructor(
         changed: String?,
         asked: String?,
     ) {
+        if (hasNoAgent) return
         val ready = draft.of(changed)?.takeIf { it.sendState == SendState.Ready } ?: return
         val sent = ready.send()
         if (changed == null) {
@@ -515,7 +516,7 @@ public class Composer internal constructor(
             photos = draft.tiles.mapNotNull { attaching.photos.value[it.id] },
             waitsFor = desk.uploads.waitsFor.value,
             hint = news.hint,
-            send = if (isFull) SendLook.Off else draft.copy(words = state.words.words).sendLook,
+            send = if (isFull || hasNoAgent) SendLook.Off else draft.copy(words = state.words.words).sendLook,
             stop = news.stop,
             isChanging = this.draft.changing.value != null,
             isSentAgain =
@@ -545,6 +546,9 @@ public class Composer internal constructor(
                 compact == CompactLook.Ready && stop != null -> CompactLook.Waits
                 else -> compact
             }
+
+    private val hasNoAgent: Boolean
+        get() = session.news.value.hint == ComposerHint.NewChat && desk.agents.state.value.hasNone
 
     private val isFull: Boolean
         get() =

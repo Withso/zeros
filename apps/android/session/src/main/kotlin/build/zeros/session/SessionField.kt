@@ -33,9 +33,11 @@ import build.zeros.session.above.AboveNotice
 import build.zeros.session.above.abovePill
 import build.zeros.session.chat.ChatContentState
 import build.zeros.session.chat.OpenedChat
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlin.time.Duration.Companion.minutes
 
 /** The message field of the session on screen, in the places that the frame has for it. */
 @Stable
@@ -120,6 +122,15 @@ internal fun rememberField(
         }
     }
     val look by composer.look.collectAsState()
+    // A connection made on the Mac doesn't send an event to the phone.
+    if (room.isNew && look.agent.offered.hasNone) {
+        WhileStarted(composer) {
+            while (true) {
+                delay(CHECK_AGENTS)
+                composer.loadAgents()
+            }
+        }
+    }
     val desk by session.desk.state.collectAsState()
     val cards = rememberCards(session, composer, opened, room)
     return SessionField(session, composer, look, addable(chat, sessions), cards, desk, opened, workspace, room)
@@ -188,5 +199,7 @@ private fun addable(
         }
     return AddableChats(listOf(group).filter { it.chats.isNotEmpty() }, onSearch = { words = it })
 }
+
+private val CHECK_AGENTS = 1.minutes
 
 private const val MINUTE = DateUtils.MINUTE_IN_MILLIS

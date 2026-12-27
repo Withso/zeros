@@ -4,6 +4,7 @@ import android.content.Intent
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -107,8 +108,7 @@ class AgentSwitchTest {
         )
     }
 
-    @Test
-    fun aSharedLongTextKeepsItsUploadWhenTheAgentChanges() {
+    private fun share(text: String) {
         app.cloud.routes[OPTIONS] = { agentOptions(workspace.id) }
         app.start()
         app.waitUntil { compose.onNodeWithText(workspace.name).isDisplayed() }
@@ -117,8 +117,26 @@ class AgentSwitchTest {
             Intent(Intent.ACTION_SEND)
                 .setType("text/plain")
                 .putExtra(Intent.EXTRA_SHORTCUT_ID, shortcut)
-                .putExtra(Intent.EXTRA_TEXT, "Some shared text. ".repeat(200))
+                .putExtra(Intent.EXTRA_TEXT, text)
         compose.runOnUiThread { app.share.take(share) }
+    }
+
+    @Test
+    fun sharedWordsStayInTheNewChatIfTheLastAgentWasDisconnected() {
+        share("Look at the easing")
+        app.waitUntil { field.isDisplayed() }
+        agents()
+        app.cloud.routes[OPTIONS] = { noAgents(workspace.id) }
+        switch()
+        app.waitUntil { compose.onNodeWithText("No agent").isDisplayed() }
+        compose.onNodeWithContentDescription("Send").assertIsNotEnabled().performClick()
+        field.assertTextContains("Look at the easing")
+        assertTrue(app.cloud.requests.none { it.method == "POST" && it.path.endsWith("/prompts") })
+    }
+
+    @Test
+    fun aSharedLongTextKeepsItsUploadWhenTheAgentChanges() {
+        share("Some shared text. ".repeat(200))
         app.waitUntil {
             app.drafts.all.value.values
                 .singleOrNull()

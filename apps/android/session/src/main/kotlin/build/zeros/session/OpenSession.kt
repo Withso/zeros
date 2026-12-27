@@ -218,7 +218,7 @@ internal class OpenSession(
             val isAnswer =
                 front != null && answer != null && above.take(answer, front) { desk.answer(front.ask.id, it) }
             if (isAnswer) composers.letGo(message)
-            isAnswer || isSent(content, choice?.options ?: options())
+            isAnswer || isSent(content, options(choice))
         }
     }
 
@@ -230,14 +230,17 @@ internal class OpenSession(
         onRefused: (Draft) -> Boolean,
     ): Unit =
         deliver(message, onRefused) {
-            isSent(message.message(checkoutPath()), choice?.options ?: options(), replaces = id)
+            isSent(message.message(checkoutPath()), options(choice), replaces = id)
         }
 
     /**
      * What a button of the workspace asks the agent to do. Its words aren't the person's, so they never come into the
      * field: false when it couldn't be taken.
      */
-    suspend fun give(job: AgentJob): Boolean = hand(job.message, options()) is SendResult.Saved
+    suspend fun give(job: AgentJob): Boolean {
+        val options = options() ?: return false
+        return hand(job.message, options) is SendResult.Saved
+    }
 
     /** Puts [message] back into the field unless [work] says that it is in good hands. */
     private fun deliver(
@@ -266,9 +269,10 @@ internal class OpenSession(
     /** Writing in a closed session opens it again. Why it couldn't be sent says the screen. */
     private suspend fun isSent(
         content: MessageContent,
-        options: SendOptions,
+        options: SendOptions?,
         replaces: String? = null,
     ): Boolean {
+        if (options == null) return false
         val result = hand(content, options, replaces)
         if (result is SendResult.Saved || result == SendResult.Empty) {
             above.isNotSaved = false
@@ -343,7 +347,8 @@ internal class OpenSession(
         lasting.launch {
             val isSent =
                 unlessLeft(false) {
-                    val options = (plan.options ?: options()).copy(permissionMode = PermissionMode.FullAccess)
+                    val start = options(newChat = true) ?: return@unlessLeft false
+                    val options = (plan.options ?: start).copy(permissionMode = PermissionMode.FullAccess)
                     val sender = home.desk(workspaceId, id).sender
                     sender.send(message.message(checkoutPath()), options) is SendResult.Saved
                 }
@@ -352,9 +357,16 @@ internal class OpenSession(
     }
 
     /** What the session ran with, or what a new one begins with while nobody knows the agents of the workspace. */
-    private fun options(): SendOptions {
+    private fun options(
+        choice: AgentChoice? = null,
+        newChat: Boolean = false,
+    ): SendOptions? {
         val room = rooms.state.value.room(chat.chatId)
-        return room?.last?.options ?: SendOptions(room?.agent?.known ?: AgentId.Claude)
+        if (newChat || room?.isNew != false) {
+            val agents = composers.agentsFor(chat, link)
+            if (agents != null) return agents.choice?.let { (choice ?: it).options }
+        }
+        return choice?.options ?: room?.last?.options ?: SendOptions(room?.agent?.known ?: AgentId.Claude)
     }
 
     private suspend fun checkoutPath(): String? = home.workspace(workspaceId).first()?.sharedCheckoutPath
