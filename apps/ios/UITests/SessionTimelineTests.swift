@@ -106,8 +106,10 @@ final class SessionTimelineTests: SessionCase {
         let app = launch("earlier-9")
         wait(text(app, "Row 250 now"), "The chat didn’t open at its end")
         let loader = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Loading earlier messages'")).firstMatch
-        for _ in 0..<60 where !(loader.exists && loader.isHittable) { app.swipeDown(velocity: .fast) }
-        XCTAssertTrue(loader.isHittable, "Nothing says that earlier messages are on their way")
+        // Behind the glass of the title it can be touched already, but not seen.
+        let title = app.navigationBars.firstMatch.frame.maxY
+        for _ in 0..<60 where !(loader.exists && loader.frame.minY >= title) { app.swipeDown(velocity: .fast) }
+        XCTAssertGreaterThanOrEqual(loader.frame.minY, title, "Nothing says that earlier messages are on their way")
         shoot(app, "session-09-earlier", settled: loader)
     }
 
@@ -121,8 +123,8 @@ final class SessionTimelineTests: SessionCase {
             app.swipeDown(velocity: .fast)
         }
         XCTAssertTrue(words.waitForExistence(timeout: 5), "Nothing says that it failed")
-        shoot(app, "session-10-earlier-failed", settled: words)
         XCTAssertTrue(app.buttons["Try again"].exists)
+        shoot(app, "session-10-earlier-failed", settled: words)
     }
 
     @MainActor func testOneButtonBringsYouBackToTheEnd() {
@@ -396,7 +398,15 @@ final class SessionTimelineTests: SessionCase {
         let text = app.textViews["select-text"]
         wait(text, "The plain text didn’t open")
         XCTAssertTrue((text.value as? String)?.contains("a new row starts every 95 ms") == true)
-        shoot(app, "session-26-select-text", settled: text)
+        // The words are one element, so the test looks for a line below the title.
+        let title = app.staticTexts["Select text"].firstMatch.frame
+        let copy = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Copy' AND identifier != 'copy-answer'")).firstMatch
+        for below in [95.0, 125, 65] where !copy.exists {
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 180, dy: title.midY + below)).press(forDuration: 1)
+            if copy.waitForExistence(timeout: 3) { break }
+        }
+        XCTAssertTrue(copy.exists, "Holding a word selects nothing")
+        shoot(app, "session-26-select-text", settled: copy)
     }
 
     @MainActor func testAnAnswersDetails() {
