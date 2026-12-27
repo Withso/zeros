@@ -48,8 +48,8 @@ export function createCloudV2PromptRoutes(outbox: CloudV2PromptOutbox, authorize
     const input = await c.req.json().catch(() => null);
     const target = CloudV2TargetedStopSchema.safeParse(input);
     if (target.success && c.req.header("X-Zeros-Client-Features")?.split(",").some(value => value.trim() === CLOUD_PROMPT_STOP_TARGET_FEATURE)) {
-      const { chatId, throughEpoch, expectedSequence } = target.data;
-      return c.json(await outbox.stop(id(c.req.param("id")), c.get("user").id, chatId, throughEpoch, c.get("user"), "person", undefined, expectedSequence));
+      const { chatId, throughEpoch } = target.data;
+      return c.json(await outbox.stop(id(c.req.param("id")), c.get("user").id, chatId, throughEpoch, c.get("user"), "person", undefined, target.data));
     }
     const parsed = CloudV2PromptStopSchema.safeParse(input);
     if (!parsed.success) throw new HttpError(400, "invalid_request", "Invalid conversation Stop");
