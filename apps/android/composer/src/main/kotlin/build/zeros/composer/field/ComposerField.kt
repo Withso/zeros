@@ -1,5 +1,6 @@
 package build.zeros.composer.field
 
+import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
@@ -72,8 +73,11 @@ import build.zeros.design.ZerosType
 import build.zeros.design.zerosMenuButton
 import build.zeros.design.zerosMenuClears
 import build.zeros.design.zerosMenuGetsBack
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.dropWhile
+import kotlinx.coroutines.launch
 import build.zeros.design.R as DesignR
 
 /**
@@ -210,9 +214,19 @@ private fun CloseWithTheKeyboard(state: ComposerState) {
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(insets, density) {
-        snapshotFlow { insets.getBottom(density) > 0 }.drop(1).collect { isThere ->
+        var focusedAt = 0L
+        launch {
+            snapshotFlow { state.isFocused }.collect { if (it) focusedAt = SystemClock.uptimeMillis() }
+        }
+        snapshotFlow { insets.getBottom(density) > 0 }.drop(1).collectLatest { isThere ->
             if (isThere && state.hasPhotos) state.over = null
-            if (!isThere && state.isFocused && !state.hasPhotos) focus.clearFocus()
+            if (isThere || !state.isFocused || state.hasPhotos) return@collectLatest
+            // Android can still take away the keyboard of before while the one for this cursor comes.
+            if (SystemClock.uptimeMillis() - focusedAt < KEYBOARD_COMES) {
+                keyboard?.show()
+                delay(KEYBOARD_COMES)
+            }
+            if (state.isFocused && !state.hasPhotos) focus.clearFocus()
         }
     }
     LaunchedEffect(state) {
@@ -434,4 +448,8 @@ internal fun build.zeros.core.composer.Words.shown(
 ): String = text.substring(start, end).map { pills[it]?.label ?: "$it" }.joinToString("")
 
 private const val GROWS_FROM = 3
+
+/** In milliseconds after the cursor. A swipe that puts the keyboard away takes longer. */
+private const val KEYBOARD_COMES = 500L
+
 private val SHRINKS_AFTER = 48.dp
