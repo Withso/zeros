@@ -1247,12 +1247,13 @@ export class Agents {
           onLog,
           onPlanUsage: reading => {
             if (route.closed || route.driver !== driver || reading.provider !== route.agentId || context?.ended) return;
-            // Background work keeps Claude open across configuration changes. Only follow the
-            // new revision when the installed login still matches the driver's setup token.
+            // A shared lease pins its own credential. The server checks its context against
+            // the current payer and connection, even if another provider changed the revision.
+            if (context && (!this.acting || route.context !== context || !this.contexts?.live(context.id))) return;
             const current = this.config.agents.claude;
-            const sameLogin = !context && !this.acting && "oauthToken" in login && current &&
+            const samePrivateLogin = !this.acting && "oauthToken" in login && current &&
               "oauthToken" in current && current.oauthToken === login.oauthToken;
-            const loginRevision = sameLogin ? this.config.loginRevision : config.loginRevision;
+            const loginRevision = context || samePrivateLogin ? this.config.loginRevision : config.loginRevision;
             this.reportPlanUsage?.({ ...reading, loginRevision, ...(context && { contextId: context.id }) });
           },
           onCodexCatalog: models => {
