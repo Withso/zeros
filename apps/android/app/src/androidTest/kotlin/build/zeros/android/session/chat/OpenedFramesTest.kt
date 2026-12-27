@@ -230,7 +230,7 @@ class OpenedFramesTest {
         words.performTouchInput { longClick() }
         text("Select text").performClick()
         compose.waitForIdle()
-        val layout = words.select("draws", "timing")
+        val layout = words.selectWords("draws", "timing")
         save("026")
         val picture = words.captureToImage().toPixelMap()
 
@@ -351,28 +351,6 @@ class OpenedFramesTest {
         text("I’ll switch the rows and take the easing from the desktop source.").assertIsDisplayed()
     }
 
-    /** Holds the word [first] and moves the finger to the end of the word [last]. */
-    private fun SemanticsNodeInteraction.select(
-        first: String,
-        last: String,
-    ): TextLayoutResult {
-        val results = mutableListOf<TextLayoutResult>()
-        performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(results)) }
-        val layout = results.single()
-        val start = layout.getBoundingBox(layout.text.indexOf(first) + 1).center
-        val end = layout.getBoundingBox(layout.text.indexOf(last) + last.lastIndex - 1).center
-        performTouchInput {
-            down(start)
-            advanceEventTime(viewConfiguration.longPressTimeoutMillis + 1)
-            moveTo((start + end) / 2f, delayMillis = 0)
-            moveTo(end, delayMillis = 0)
-            up()
-        }
-        return layout
-    }
-
-    private val TextLayoutResult.text: String get() = layoutInput.text.text
-
     /** A workspace whose files a test decides. */
     private inner class FakeWorkspace : ChatSources {
         var time = ChatSamples.NOW
@@ -403,6 +381,11 @@ class OpenedFramesTest {
     private object NoRequests : ChatRequests {
         override fun change(asked: Asked) = Unit
 
+        override fun quote(
+            messageId: String,
+            words: String,
+        ) = Unit
+
         override fun branch(said: Said) = Unit
 
         override fun updateApp() = Unit
@@ -417,3 +400,25 @@ class OpenedFramesTest {
         const val SMALL_TEXT = .888f
     }
 }
+
+/** Holds the word [first] and moves the finger to the end of the word [last]. */
+internal fun SemanticsNodeInteraction.selectWords(
+    first: String,
+    last: String,
+): TextLayoutResult {
+    val results = mutableListOf<TextLayoutResult>()
+    performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(results)) }
+    val layout = results.single()
+    val start = layout.getBoundingBox(layout.text.indexOf(first) + 1).center
+    val end = layout.getBoundingBox(layout.text.indexOf(last) + last.lastIndex - 1).center
+    performTouchInput {
+        down(start)
+        advanceEventTime(viewConfiguration.longPressTimeoutMillis + 1)
+        moveTo((start + end) / 2f, delayMillis = 0)
+        moveTo(end, delayMillis = 0)
+        up()
+    }
+    return layout
+}
+
+private val TextLayoutResult.text: String get() = layoutInput.text.text
