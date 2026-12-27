@@ -1636,8 +1636,8 @@ function PathsSection({ project }: { project: Project }) {
             <span className="text-fg2 ml-auto wrap-anywhere select-text text-sm">{project.name}</span>
           </SettingsRow>
           {project.isGitRepository !== false && (
-            <SettingsRow label="Slug">
-              <span className="text-fg2 text-sm">
+            <SettingsRow label="Slug" className="grid grid-cols-[auto_minmax(0,1fr)]">
+              <span className="text-fg2 ml-auto wrap-anywhere select-text text-sm">
                 {project.repoSlug || "—"}
               </span>
             </SettingsRow>
