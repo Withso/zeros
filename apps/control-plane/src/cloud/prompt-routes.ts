@@ -2,6 +2,7 @@ import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { HttpError } from "../authz.js";
+import { readSend } from "./prompt-wake.js";
 import { localDeviceHeaders } from "./local-commands/routes.js";
 import type { CloudV2PromptOutbox } from "./prompt-outbox.js";
 import { CLOUD_V2_MAX_PROMPT_BYTES, CloudV2PromptLastStopSchema, CloudV2PromptSchema, CloudV2PromptStopSchema } from "./prompt-contract.js";
@@ -28,10 +29,11 @@ export function createCloudV2PromptRoutes(outbox: CloudV2PromptOutbox, authorize
     await next();
   });
   app.post(path, body, async c => {
-    const parsed = CloudV2PromptSchema.safeParse(await c.req.json().catch(() => null)), lastStop = CloudV2PromptLastStopSchema.safeParse(c.req.query("lastStop"));
+    const { prompt, expectedStopCount } = await readSend(c);
+    const parsed = CloudV2PromptSchema.safeParse(prompt), lastStop = CloudV2PromptLastStopSchema.safeParse(c.req.query("lastStop"));
     if (!parsed.success || !lastStop.success) throw new HttpError(400, "invalid_request", "Invalid cloud prompt");
     const { receipt, replay } = await outbox.enqueue(id(c.req.param("id")), c.get("user").id, parsed.data, c.get("user"), { device: localDeviceHeaders(c, true),
-      lastStop: lastStop.data === "none" ? null : lastStop.data });
+      expectedStopCount, lastStop: lastStop.data === "none" ? null : lastStop.data });
     return c.json({ receipt }, replay ? 200 : 201);
   });
   app.get(path, async c => {
