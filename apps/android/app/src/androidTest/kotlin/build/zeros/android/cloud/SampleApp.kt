@@ -28,14 +28,13 @@ internal class SampleApp(
 
     /** Before [start]: false for the app as it is until messages may leave the phone. */
     var canSend = true
-    var targetsStop = false
 
     private val crashes = mutableListOf<Throwable>()
     private val dispatcher by lazy { StandardTestDispatcher(compose.mainClock.scheduler) }
     private val scope by lazy {
         CoroutineScope(SupervisorJob() + dispatcher + CoroutineExceptionHandler { _, crash -> crashes += crash })
     }
-    private val phone by lazy { SamplePhone(cloud, scope, dispatcher, compose.activity, canSend, targetsStop) }
+    private val phone by lazy { SamplePhone(cloud, scope, dispatcher, compose.activity, canSend) }
 
     /** What the screens show, for a test of something that no screen shows yet. */
     val home get() = phone.home

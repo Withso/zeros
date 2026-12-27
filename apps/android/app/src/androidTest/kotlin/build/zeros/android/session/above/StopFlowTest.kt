@@ -60,7 +60,7 @@ open class StopFlowTest : AboveFlow() {
         compose.onNodeWithContentDescription("Stop the agent").assertDoesNotExist()
         val request = stops.single()
         assertEquals("0", request.body.text("throughEpoch"))
-        if (app.targetsStop) {
+        if (app.cloud.prompts.targetsStop) {
             assertEquals("1", request.body.text("expectedSequence"))
             assertEquals(prompts.single().id, request.body.text("expectedUserMessageId"))
             assertEquals(
@@ -155,7 +155,7 @@ open class StopFlowTest : AboveFlow() {
 @RunWith(AndroidJUnit4::class)
 class TargetStopFlowTest : StopFlowTest() {
     init {
-        app.targetsStop = true
+        app.cloud.prompts.targetsStop = true
     }
 
     @Test

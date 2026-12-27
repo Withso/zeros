@@ -148,6 +148,8 @@ internal class SamplePrompts(
         sent.last { it.chat === chat && it.isSteer }.state = "completed"
     }
 
+    /** Whether the sample phone asks for a targeted Stop. */
+    var targetsStop = false
     var delayStop = false
 
     /** Somebody stops [chat]. */
