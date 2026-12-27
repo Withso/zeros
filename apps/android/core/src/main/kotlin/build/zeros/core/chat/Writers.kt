@@ -67,6 +67,19 @@ internal class Writers(
             }.distinctUntilChanged()
             .flowOn(scope.coroutineContext.minusKey(Job))
 
+    /** A missing member after a successful read has left. A failed read gives no name. */
+    suspend fun names(ids: Set<String>): Map<String, Writer> {
+        if (ids.isEmpty()) return emptyMap()
+        while (true) {
+            try {
+                val members = client.members(organizationId).associateBy { it.id }
+                return ids.associateWith { members[it]?.writer ?: Writer(null) }
+            } catch (_: CloudFailure) {
+                delay(RETRY)
+            }
+        }
+    }
+
     private fun Known.asked(transcript: Transcript): List<String> {
         val messages = transcript.messages.filter { isByPerson.getOrPut(it.id) { it.isByPerson } }
         return listOfNotNull(transcript.opening?.id) + messages.map { it.id }
@@ -125,6 +138,7 @@ internal class MembersReply(
         @SerialName("display_name")
         val name: String?,
     ) {
-        val writer: Writer get() = Writer(name?.trim()?.ifEmpty { null } ?: email?.substringBefore('@').orEmpty())
+        val writer: Writer get() =
+            Writer(name?.trim()?.ifEmpty { null } ?: email?.substringBefore('@')?.takeUnless(String::isBlank))
     }
 }

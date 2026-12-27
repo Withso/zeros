@@ -12,9 +12,11 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
+import build.zeros.android.cloud.SampleAccount
 import build.zeros.android.cloud.SampleMessages.agent
 import build.zeros.android.cloud.SampleMessages.retrying
 import build.zeros.android.cloud.SampleMessages.running
+import build.zeros.android.cloud.hasFeature
 import build.zeros.core.composer.Draft
 import build.zeros.core.composer.Tile
 import build.zeros.core.composer.TileContent
@@ -23,6 +25,8 @@ import build.zeros.core.composer.Words
 import build.zeros.core.home.AccountPlace
 import build.zeros.core.live.LiveState
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.putJsonArray
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -91,7 +95,57 @@ class WholeScreenTest : AboveFlow() {
     }
 
     @Test
+    fun theStatusNamesWhoStoppedTheAgent() {
+        open()
+        send("Check the working rows")
+        app.closeKeyboard()
+        app.waitUntil { chat.state == LiveState.Working }
+        compose.runOnIdle { app.cloud.prompts.stop(chat, by = SampleAccount.COLLEAGUE) }
+        compose.mainClock.advanceTimeBy(7_000)
+        compose.onNodeWithText("Stopped by Maya").assertIsDisplayed()
+        save("session-104-teammate")
+        send("Keep going")
+        app.closeKeyboard()
+        app.waitUntil { chat.state == LiveState.Working }
+        compose.runOnIdle { app.cloud.prompts.stop(chat, by = SampleAccount.ID) }
+        waitFor(hasText("Stopped by you"))
+        save("session-104-me")
+        assertEquals(
+            emptyList<String>(),
+            app.cloud.requests
+                .filter {
+                    it.hasFeature("prompt-stopper-v1") &&
+                        (it.method != "GET" || !it.path.endsWith("/prompts"))
+                }.map { it.method },
+        )
+    }
+
+    @Test
+    fun aFormerStopperIsOnlyNamedAfterCheckingMembership() {
+        app.cloud.routes["GET /v1/organizations/{id}/members"] = { buildJsonObject { putJsonArray("members") {} } }
+        open()
+        send("Check the first change")
+        app.closeKeyboard()
+        app.waitUntil { chat.state == LiveState.Working }
+        compose.runOnIdle { app.cloud.prompts.stop(chat, by = SampleAccount.COLLEAGUE) }
+        compose.mainClock.advanceTimeBy(7_000)
+        compose.onNodeWithText("Stopped by Former member").assertIsDisplayed()
+    }
+
+    @Test
+    fun aMissingStopperDoesNotBorrowTheWriterOfTheMessage() {
+        open()
+        send("Check the first change")
+        app.closeKeyboard()
+        app.waitUntil { chat.state == LiveState.Working }
+        compose.runOnIdle { app.cloud.prompts.stop(chat) }
+        waitFor(hasText("Stopped on another device"))
+        compose.onNodeWithText("Stopped by you").assertDoesNotExist()
+    }
+
+    @Test
     fun theChatSaysWhoStoppedIt() {
+        app.cloud.prompts.supportsStopper = false
         open()
         send("use run stream for the working rows, and match the desktop easing")
         app.closeKeyboard()

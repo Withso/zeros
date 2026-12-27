@@ -67,6 +67,7 @@
     <string name="above_notice_updating">Zeros is being updated</string>
     <string name="above_reconnecting">Reconnecting the agent…</string>
     <string name="above_stopped_elsewhere">Stopped on another device</string>
+    <string name="above_stopped_by">Stopped by %1$s</string>
     <string name="above_stopped_here">Stopped by you</string>
     <string name="above_stopping">Stopping…</string>
 </resources>

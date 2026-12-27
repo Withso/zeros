@@ -198,9 +198,11 @@ public class CloudClient(
         chat: ChatAddress,
         after: Long,
         limit: Int = 100,
+        identifyStopper: Boolean = false,
     ): PromptList {
         val query = "chatId=${encoded(chat.chatId)}&after=$after&limit=$limit&includePayload=false"
-        val headers = HEADERS + PROMPT_ENDS
+        val features = if (identifyStopper) "$PROMPT_ENDS, prompt-stopper-v1" else PROMPT_ENDS
+        val headers = HEADERS + (FEATURES to features)
         return ask(HttpRequest("GET", "${prompts(chat.workspace)}?$query", headers), PromptList.serializer())
     }
 
@@ -334,11 +336,8 @@ public class CloudClient(
         val JSON = HEADERS + ("Content-Type" to "application/json")
 
         /** Without them, the server doesn't say why a message ended. */
-        val PROMPT_ENDS =
-            mapOf(
-                FEATURES to
-                    "workspace-title-code-points, prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1",
-            )
+        const val PROMPT_ENDS =
+            "workspace-title-code-points, prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1"
 
         /** Without it, a workspace of several repositories refuses the connection. */
         val SEVERAL_REPOSITORIES =

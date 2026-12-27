@@ -32,6 +32,7 @@ internal class SamplePrompts(
     ) {
         /** `queued`, `accepted`, `completed` or `cancelled`. */
         var state = "queued"
+        var stoppedBy: String? = null
 
         /** Cancelled because the workspace didn't start. */
         var hasNotStarted = false
@@ -55,6 +56,7 @@ internal class SamplePrompts(
     }
 
     /** All of them, the oldest first. */
+    var supportsStopper = true
     val sent: MutableList<Prompt> = CopyOnWriteArrayList()
 
     /** How often each session was stopped. */
@@ -86,6 +88,7 @@ internal class SamplePrompts(
     fun list(
         workspace: SampleWorkspace,
         query: Map<String, String>,
+        identify: Boolean = false,
     ): JsonObject {
         val chat = workspace.chat(query["chatId"])
         val rest = sent.filter { it.chat === chat && it.sequence > query.getValue("after").toInt() }
@@ -102,6 +105,7 @@ internal class SamplePrompts(
                             put("receipt", receipt(workspace, prompt))
                             put("state", prompt.state)
                             put("cancelRequested", prompt.state == "cancelled")
+                            if (identify && supportsStopper) put("stoppedByUserId", prompt.stoppedBy)
                             if (prompt.hasNotStarted) put("startFailed", true)
                             if (prompt.state == "cancelled" && !prompt.hasNotStarted) put("cancelCause", "user")
                         }
@@ -125,7 +129,11 @@ internal class SamplePrompts(
     }
 
     /** Somebody stops [chat]. */
-    fun stop(chat: SampleChat) {
+    fun stop(
+        chat: SampleChat,
+        by: String? = null,
+    ) {
+        sent.filter { it.chat === chat && it.state in listOf("queued", "accepted") }.forEach { it.stoppedBy = by }
         epochs[chat] = chat.epoch + 1
         end(chat, "cancelled")
         sent.filter { it.chat === chat && it.state == "queued" }.forEach { it.state = "cancelled" }

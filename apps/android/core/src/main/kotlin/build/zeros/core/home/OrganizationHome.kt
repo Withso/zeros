@@ -53,6 +53,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
@@ -285,6 +286,8 @@ public class OrganizationHome internal constructor(
             .map { it?.following != null }
             .distinctUntilChanged()
             .flatMapLatest { isShared -> if (isShared) writers.of(chat) else flowOf(emptyMap()) }
+
+    public fun stopperNames(ids: Set<String>): Flow<Map<String, Writer>> = flow { emit(writers.names(ids)) }
 
     /** The workspaces whose agents the live connection should tell about, the open one first. */
     internal val followed: Flow<List<String>> =

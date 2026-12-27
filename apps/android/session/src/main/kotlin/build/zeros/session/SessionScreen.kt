@@ -48,6 +48,7 @@ import build.zeros.core.rooms.SessionRights
 import build.zeros.core.rooms.WorkspaceRooms
 import build.zeros.core.send.StopState
 import build.zeros.core.send.asked
+import build.zeros.core.trouble.Stopped
 import build.zeros.core.turns.Asked
 import build.zeros.core.turns.Author
 import build.zeros.core.turns.Merge
@@ -158,8 +159,7 @@ public fun SessionScreen(
                         authors = authors(writers),
                         changing = changing ?: sending.rows.firstNotNullOfOrNull { it.message.replaces },
                         canChange = canWrite,
-                        // Nobody else asks who it was.
-                        stopped = known.stopped.takeIf { canWrite },
+                        stopped = if (canWrite) stopped(home, known.stopped) else null,
                         isStopping = sending.stop == StopState.Stopping,
                         reconnectingSince = known.reconnecting?.since?.toEpochMilli(),
                         inCards = remember(known.asks) { known.asks.messageIds },
@@ -282,6 +282,30 @@ private class SessionInFront {
         LaunchedEffect(chat, goal) {
             chat.goTo(goal.second)
             this@SessionInFront.goal = null
+        }
+    }
+}
+
+@Composable
+private fun stopped(
+    home: OrganizationHome,
+    stops: Map<String, Stopped>,
+): Map<String, Stopped> {
+    val ids =
+        remember(home, stops) {
+            stops.values
+                .filterIsInstance<Stopped.By>()
+                .map { it.id }
+                .toSet() - home.viewerId
+        }
+    val others by remember(home, ids) { home.stopperNames(ids) }.collectAsState(emptyMap())
+    return remember(home, stops, others) {
+        stops.mapValues { (_, stop) ->
+            when {
+                stop !is Stopped.By -> stop
+                stop.id == home.viewerId -> Stopped.Here
+                else -> stop.copy(writer = others[stop.id])
+            }
         }
     }
 }
