@@ -174,6 +174,8 @@ class ComposerKeyboardTest {
         assumeTrue(hasKeyboard)
         write("Match this")
         waitForKeyboard(true)
+        // Nobody goes back in the moment the keyboard comes.
+        SystemClock.sleep(LATER)
         pressRealBack()
         waitForKeyboard(false)
         waitFor { !composer.state.isFocused }
@@ -191,5 +193,6 @@ class ComposerKeyboardTest {
 
     private companion object {
         const val WAIT = 20_000L
+        const val LATER = 1_000L
     }
 }

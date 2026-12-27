@@ -5736,15 +5736,24 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       let endPointer = () => {};
       let measured: Promise<void> = Promise.resolve();
       const drop = () => { cancelled = true; };
-      const waitForSave = (pointer: PointerEvent) => {
+      const waitForSave = (pointer: PointerEvent, sourceVersion = frame.sourceVersion) => {
         const held = (waiting = { pointer, released: false });
         const nodeIds = [...starts.map(({ details }) => details.oid), ...painted.map(({ nodeId }) => nodeId)];
         // A drag before this one may still wait as well: it goes first.
         measured = Promise.resolve(nudgeCommitRef.current)
-          .then(() => measureDesignMoveAgain(workspaceId, frame, nodeIds))
+          .then(() => measureDesignMoveAgain(workspaceId, { ...frame, sourceVersion }, nodeIds))
           .then((fresh) => {
             if (cancelled) return;
             if (!isOwned()) throw new Error("The selection changed before the move.");
+            if (sourceVersion !== frame.sourceVersion) {
+              for (const { details } of starts) {
+                const next = fresh.details(details.oid);
+                if (next.tag !== details.tag || next.layout?.parentId !== details.layout?.parentId ||
+                  ["position", "left", "top", "right", "bottom", "transform", "translate"].some(name => next.styles[name] !== details.styles[name]))
+                  throw new Error("A selected layer changed during the move. Try again.");
+              }
+              copyPreview = null;
+            }
             ({ frame, runtime } = fresh);
             revision = shownRevision();
             for (const start of starts) start.details = fresh.details(start.details.oid);
@@ -5756,7 +5765,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           })
           .catch((error) => {
             if (cancelled) return;
-            endPointer();
+            if (held.released) cancel();
+            else endPointer();
             toast.error("Couldn’t move the selected elements", { description: errorMessage(error) });
           })
           .finally(() => {
@@ -5772,6 +5782,15 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         // A trackpad pinch repaints the camera up to 80ms before the store
         // learns the new zoom, so travel divides by what is on screen now.
         const zoom = liveDesignZoom();
+        // Pointer-up is also a sample. A replacement document needs all
+        // members measured together, even if the hand has stopped moving.
+        if (moved && isOwned() && (!isCurrent() || pointerEvent.type === "pointerup")) {
+          const next = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.frames.find(item => item.file === frame.file);
+          if (next && next.sourceVersion !== frame.sourceVersion) {
+            waitForSave(pointerEvent, next.sourceVersion);
+            return;
+          }
+        }
         if (moved && !isCurrent()) return;
         const point = pointInFrame(pointerEvent);
         const rawX = point.x - grab.x;
@@ -6515,11 +6534,11 @@ export const DesignCanvas = React.memo(function DesignCanvas({
               );
             },
             detach: folder
-              ? (origin, movedDetails, presented, canWrite, pointer, duplicateNodeId) =>
+              ? (origin, movedDetails, presented, canWrite, pointer, duplicateNodeId, measuredFrame) =>
                   transferDesignLayerAtRelease({
                     workspaceId,
                     folder,
-                    frame,
+                    frame: measuredFrame,
                     details: movedDetails,
                     duplicateNodeId,
                     origin: { x: frame.x + origin.x, y: frame.y + origin.y },

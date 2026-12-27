@@ -707,11 +707,15 @@ export function settleDesignHistorySelection(workspaceId: string, frame: string 
 }
 
 function restoreHistorySelection(workspaceId: string, frame: string): void {
-  // A frame that shows only its picture sends no snapshot. What was selected in exactly this source is in it.
+  const view = designWorkspaceView(workspaceId);
   const runtime = designFrameRuntime(workspaceId, frame);
-  const sourceVersion = runtime && runtime.isActive?.() !== false ? undefined : readSelectionSnapshot(workspaceId)?.frames.find(({ file }) => file === frame)?.sourceVersion;
+  // After a deletion, undo can briefly wake the document that still shows
+  // the deletion. Like a frame showing only its picture, it can go idle
+  // without sending another tree. The saved source identifies the selection.
+  const useSaved = !runtime || runtime.isActive?.() === false || (view.selectionRemoved && view.selectedFrame === frame);
+  const sourceVersion = useSaved ? readSelectionSnapshot(workspaceId)?.frames.find(({ file }) => file === frame)?.sourceVersion : undefined;
   const snapshot = sourceVersion ? { sourceVersion } : designRuntimeFrameState(workspaceId, frame)?.snapshot;
-  const restored = snapshot && (!("tree" in snapshot) || holdsEveryLayer(snapshot)) ? historySelectionFor(workspaceId, frame, snapshot, designWorkspaceView(workspaceId).selectedTargets) : null;
+  const restored = snapshot && (!("tree" in snapshot) || holdsEveryLayer(snapshot)) ? historySelectionFor(workspaceId, frame, snapshot, view.selectedTargets) : null;
   if (restored) void selectDesignTargets({ workspaceId, folder: useDesignRuntimeStore.getState().byWorkspace[workspaceId]?.folder ?? "",
     targets: restored, explicit: false }).catch(() => {});
 }
