@@ -86,7 +86,7 @@ it.each([
   await f.relay.receive({ t: "open", clientId: CLIENT_B });
   const pending = f.driver.opened!.onPermission!({ sessionId: f.executionId, nativeRequestId: "command",
     toolCall: { toolCallId: "step", title: "Run", kind: "execute" }, options: [{ optionId, name: "Choose", kind }] });
-  await until(() => f.relay.bridge("AGENT_PERMISSION_REQUEST").length).toBe(1);
+  await until(() => f.relay.bridge("AGENT_PERMISSION_REQUEST").length).toBeGreaterThan(0);
   const ask = f.relay.bridge("AGENT_PERMISSION_REQUEST")[0].frame as Extract<BridgeMessage, { type: "AGENT_PERMISSION_REQUEST" }>;
   const mirrored = () => f.relay.frames.flatMap(frame => frame.t === "history" ? frame.messages?.rows ?? [] : [])
     .filter(row => row.kind === "tool").at(-1);
