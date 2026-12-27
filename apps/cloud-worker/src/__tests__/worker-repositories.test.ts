@@ -304,10 +304,11 @@ it("resumes a later repository's deferred setup with its own application variabl
   expect(await f.request("git.rebase", { repository: "withso/web", ontoBranch: "origin/main" })).toMatchObject({ result: { conflicts: [] } });
 
   await expect.poll(() => f.setupRunner.mock.calls.map(([, , { cwd, env }]) => [cwd, env.WEB_ONLY])).toEqual([[web, "yes"]]);
+  await f.worker["repositories"].get("withso/web")!.setup!.done();
   await expect.poll(() => f.relay.reportRepositorySetup.mock.calls.at(-1)?.[1]).toMatchObject({ state: "succeeded" });
   const { startedAt } = f.relay.reportRepositorySetup.mock.calls.at(-1)![1] as { startedAt: number };
-  expect(await f.request("workspace.rerunSetup", { repository: "withso/web", expectedStartedAt: startedAt }))
-    .toMatchObject({ type: "WORKSPACE_RESPONSE" });
+  const reply = await f.request("workspace.rerunSetup", { repository: "withso/web", expectedStartedAt: startedAt });
+  expect(reply, reply.type === "WORKSPACE_ERROR" ? reply.code : undefined).toMatchObject({ type: "WORKSPACE_RESPONSE" });
   await expect.poll(() => f.setupRunner.mock.calls.length).toBe(2);
 });
 
@@ -459,6 +460,7 @@ it("refuses a setup rerun while that repository still has a Run action", async (
   const f = await fixture({ setup: true, rerun: true });
   const report = () => f.relay.reportRepositorySetup.mock.calls.at(-1)?.[1] as { state: string; startedAt: number } | undefined;
   await expect.poll(() => report()?.state).toBe("succeeded");
+  await f.worker["repositories"].get("withso/web")!.setup!.done();
   await f.worker["terminals"]!.startRun(join(f.root, "web"), { id: "dev", name: "Dev", command: "exec sleep 60" });
   expect(f.worker.runtimeCensus.terminals).toBe(true);
   const params = { repository: "withso/web", expectedStartedAt: report()!.startedAt };
