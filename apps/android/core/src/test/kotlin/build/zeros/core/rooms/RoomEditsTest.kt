@@ -1,6 +1,8 @@
 package build.zeros.core.rooms
 
 import build.zeros.core.CloudFailure
+import build.zeros.core.ServerValue
+import build.zeros.core.WorkspaceState
 import build.zeros.core.live.LiveNotice
 import build.zeros.core.live.LiveState
 import build.zeros.core.rooms.RoomPhone.Companion.addSix
@@ -9,6 +11,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -227,6 +230,76 @@ class RoomEditsTest {
         }
 
     @Test
+    fun `a refused close doesn't take the person out of what they write`() =
+        phone({ add("only", "The only one") }) { phone ->
+            phone.start()
+            val hold = CompletableDeferred<Unit>()
+            phone.server.holds["edit"] = hold
+            phone.server.refusals += Triple("edit", 403, "workspace_read_only")
+            phone.does { close("only") }
+            phone.does { keep(setOf("new-1")) }
+            hold.complete(Unit)
+            phone.wait(1.seconds)
+            assertEquals("new-1", phone.current)
+            assertEquals(setOf("new-1", "only"), phone.open?.toSet())
+        }
+
+    @Test
+    fun `what waits in one that the server knows stays, and needs the person`() =
+        phone { phone ->
+            phone.start()
+            phone.waiting["rows"] = "waits"
+            phone.does { close("rows") }
+            assertEquals("paused", phone.waiting["rows"])
+            phone.does { forgetClosed(checkNotNull(state.value.justClosed)) }
+            assertEquals("paused", phone.waiting["rows"])
+            assertEquals(emptySet(), phone.rooms.dropped.value)
+        }
+
+    @Test
+    fun `what waited goes on after undo, unless a Stop held it before`() =
+        phone { phone ->
+            phone.start()
+            phone.waiting["rows"] = "waits"
+            phone.does { close("rows") }
+            phone.does { undo() }
+            assertEquals("waits", phone.waiting["rows"])
+
+            phone.waiting["rows"] = "paused"
+            phone.does { close("rows") }
+            phone.does { undo() }
+            assertEquals("paused", phone.waiting["rows"])
+        }
+
+    @Test
+    fun `what waited goes on when the server didn't close it`() =
+        phone { phone ->
+            phone.start()
+            phone.waiting["rows"] = "waits"
+            phone.server.refusals += Triple("edit", 409, "worker_update_required")
+            phone.does { close("rows") }
+            assertEquals(false, phone.room("rows").isClosed)
+            assertEquals("waits", phone.waiting["rows"])
+        }
+
+    @Test
+    fun `where nobody can start one, the last one closed stays on screen`() =
+        phone({ add("only", "The only one") }) { phone ->
+            phone.workspace.value =
+                phone.workspace.value?.copy(
+                    state = ServerValue.Known(WorkspaceState.Failed),
+                    recoverable = false,
+                    errorCode = null,
+                )
+            phone.start()
+            assertEquals(RoomRights(canStart = false, canEdit = true), phone.state.rights)
+            phone.does { close("only") }
+            assertEquals("only", phone.current)
+            assertTrue(phone.state.current?.isClosed == true)
+            assertEquals(emptyList(), phone.open)
+        }
+
+    @Test
     fun `undo before the server answered ends with an open session`() =
         phone { phone ->
             phone.start()
@@ -348,7 +421,29 @@ class RoomEditsTest {
             val reopened = async { phone.rooms.reopen("film") }
             assertFalse(reopened.await())
             assertEquals(listOf("film", "loader"), phone.closed)
-            assertEquals(RoomEdit.Reopen, phone.state.refusal?.edit)
+            // The message that opens it waits, and says so itself.
+            assertNull(phone.state.refusal)
+        }
+
+    @Test
+    fun `a message after a new start opens what only the phone took for open`() =
+        phone { phone ->
+            phone.start()
+            phone.server.isOnline = false
+            val reopened = async { phone.rooms.reopen("film") }
+            phone.does { show("rows") }
+            phone.wait(5.seconds)
+            phone.start(isShown = false)
+            assertFalse(reopened.await())
+            phone.wait(1.seconds)
+            assertFalse(phone.room("film").isClosed)
+            assertEquals(
+                CloudFailure.Reason.Unreachable,
+                assertFailsWith<CloudFailure> { phone.rooms.openFor("film") }.reason,
+            )
+            phone.server.isOnline = true
+            assertTrue(phone.rooms.openFor("film"))
+            assertFalse(phone.server.chat("film").isClosed)
         }
 
     @Test
@@ -358,6 +453,39 @@ class RoomEditsTest {
             phone.server.news()
             assertTrue(phone.rooms.reopen("rows"))
             assertEquals(emptyList(), phone.edits)
+        }
+
+    @Test
+    fun `a message waits for the opening that is under way`() =
+        phone { phone ->
+            phone.start()
+            phone.server.news()
+            val hold = CompletableDeferred<Unit>()
+            phone.server.holds["edit"] = hold
+            val reopened = async { phone.rooms.reopen("film") }
+            phone.wait(1.seconds)
+            val waited = async { phone.rooms.openFor("film") }
+            phone.wait(1.seconds)
+            assertFalse(phone.room("film").isClosed)
+            assertFalse(waited.isCompleted)
+            hold.complete(Unit)
+            assertTrue(waited.await())
+            assertTrue(reopened.await())
+            assertEquals(listOf("""edit film {"archived":false}"""), phone.edits)
+            assertFalse(phone.rooms.openFor("film"))
+        }
+
+    @Test
+    fun `a message opens a closed session itself, and hears why not`() =
+        phone { phone ->
+            phone.start()
+            assertFalse(phone.rooms.openFor("rows"))
+            phone.server.refusals += Triple("edit", 409, "session_busy")
+            val failure = assertFailsWith<CloudFailure> { phone.rooms.openFor("film") }
+            assertEquals("session_busy", failure.code)
+            assertTrue(phone.room("film").isClosed)
+            assertTrue(phone.rooms.openFor("film"))
+            assertFalse(phone.server.chat("film").isClosed)
         }
 
     @Test

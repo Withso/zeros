@@ -231,6 +231,19 @@ class HelpTest {
         }
 
     @Test
+    fun `another model doesn't send again what another chat wrote`() =
+        desk { phone ->
+            val screen =
+                phone.shown {
+                    prompt("u1", status = "failed", isFromOtherChat = true)
+                    failure("u1", cloud = provider("model-unavailable"))
+                }
+            phone.taps(screen, Action.TryAgain)
+            assertEquals(emptyList(), phone.chat.prompts.items)
+            assertEquals(emptyList(), screen.events)
+        }
+
+    @Test
     fun `a workspace that failed is recovered, and the message that it lost goes again`() =
         desk { phone ->
             phone.workspace =
@@ -346,6 +359,32 @@ class HelpTest {
             phone.pass()
             assertEquals(listOf("Fix the tests"), phone.chat.prompts.texts)
             assertNull(screen.state.doing)
+        }
+
+    @Test
+    fun `a workspace that sleeps is woken to make room`() =
+        desk { phone ->
+            phone.workspace = phone.workspace?.copy(state = ServerValue.Known(WorkspaceState.Stopped))
+            phone.machine.refusal = 409 to "cloud_workspace_not_running"
+            val screen = phone.shown(build = TOO_LONG)
+            assertIs<Trouble.TooLong>(screen.trouble)
+            phone.taps(screen, Action.Compact)
+            assertEquals(listOf("start"), phone.starts)
+            assertEquals(Action.Compact, screen.state.doing)
+            phone.pass(20.seconds)
+            phone.machine.refusal = null
+            phone.changes(WorkspaceState.Running)
+            phone.pass()
+            phone.connects()
+            phone.hears("AGENT_LOAD_SESSION", """"sessionId":"exec-1","executionId":"exec-1"""", "AGENT_SESSION_LOADED")
+            phone.hears("AGENT_COMPACT")
+            phone.shows {
+                TOO_LONG()
+                tool("compaction", "completed", at = now + 120_000)
+            }
+            phone.pass()
+            assertEquals(listOf("Fix the tests"), phone.chat.prompts.texts)
+            assertEquals(emptyList(), screen.events)
         }
 
     @Test

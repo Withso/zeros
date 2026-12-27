@@ -6,11 +6,15 @@ import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ShortcutManager
+import android.graphics.drawable.AdaptiveIconDrawable
 import android.net.Uri
+import android.os.Build
+import androidx.core.graphics.drawable.toBitmap
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import build.zeros.android.MainActivity
+import build.zeros.android.Screenshots
 import build.zeros.composer.intake.ShareTarget
 import build.zeros.composer.intake.ShareTargets
 import build.zeros.composer.intake.Source
@@ -21,8 +25,11 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.xmlpull.v1.XmlPullParser
+import build.zeros.composer.R as ComposerR
 
 /** From the share window of another app to a chat: frames 31 to 33. */
 @RunWith(AndroidJUnit4::class)
@@ -75,11 +82,39 @@ class IntakeShareTest {
             PackageManager.DONT_KILL_APP,
         )
         val started = mutableListOf<Intent>()
+        shareOne { started += it }
+        val intent = started.single()
+        val shared = shared(intent)
+        assertNotNull(shared)
+        assertEquals("chat-1", shared!!.chat)
+        assertEquals(listOf(Source(one)), shared.received.files)
+        assertEquals("Look", shared.received.text)
+        assertTrue(intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
+        assertEquals("the right to read goes along", one, intent.clipData?.getItemAt(0)?.uri)
+    }
+
+    @Test
+    fun aFileThatTheOtherAppMayNotReadItselfEndsQuietly() {
+        packages.setComponentEnabledSetting(
+            door,
+            PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+            PackageManager.DONT_KILL_APP,
+        )
+        var asked = 0
+        shareOne {
+            asked++
+            throw SecurityException("As Android does")
+        }
+        assertEquals(1, asked)
+    }
+
+    /** [onStart] stands for Android, when the screen of the app is asked for. */
+    private fun shareOne(onStart: (Intent) -> Unit) {
         val monitor =
             object : Instrumentation.ActivityMonitor() {
                 override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
                     if (intent.component?.className != MainActivity::class.java.name) return null
-                    started += intent
+                    onStart(intent)
                     return Instrumentation.ActivityResult(Activity.RESULT_OK, null)
                 }
             }
@@ -97,14 +132,6 @@ class IntakeShareTest {
         } finally {
             instrumentation.removeMonitor(monitor)
         }
-        val intent = started.single()
-        val shared = shared(intent)
-        assertNotNull(shared)
-        assertEquals("chat-1", shared!!.chat)
-        assertEquals(listOf(Source(one)), shared.received.files)
-        assertEquals("Look", shared.received.text)
-        assertTrue(intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
-        assertEquals("the right to read goes along", one, intent.clipData?.getItemAt(0)?.uri)
     }
 
     @Test
@@ -113,6 +140,14 @@ class IntakeShareTest {
         val shared = shared(intent)
         assertEquals(listOf(Source(two), Source(one)), shared?.received?.files)
         assertNull("the person has yet to choose a chat", shared?.chat)
+    }
+
+    @Test
+    fun oneThatIsMissingDoesntTakeTheOthersWithIt() {
+        val intent = Intent(Intent.ACTION_SEND_MULTIPLE).putExtra(Intent.EXTRA_STREAM, arrayListOf(null, one))
+        assertEquals(listOf(Source(one)), shared(intent)?.received?.files)
+        val foreign = Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, 7)
+        assertNull("something else than an address", shared(foreign))
     }
 
     @Test
@@ -141,6 +176,63 @@ class IntakeShareTest {
         assertEquals(setOf("build.zeros.composer.CHAT"), first.categories)
         targets.show(emptyList())
         assertEquals(emptyList<String>(), shown())
+    }
+
+    @Test
+    fun theNewestStandFirstAndTheRestIsLeftOut() {
+        val targets = ShareTargets(context)
+        targets.show(List(20) { ShareTarget("$it", "Chat $it") })
+        val most = minOf(8, shortcuts.maxShortcutCountPerActivity)
+        assertEquals(List(most) { "Chat $it" }, shown())
+        targets.sent("1")
+        targets.show(listOf(ShareTarget("1", "Chat 1"), ShareTarget("0", "Renamed")))
+        assertEquals(listOf("Chat 1", "Renamed"), shown())
+        targets.show(emptyList())
+        assertEquals(emptyList<String>(), shown())
+    }
+
+    /** An emulator would ask the person first. */
+    @Test
+    fun aPinnedChatLosesItsNameWithTheSignOut() {
+        assumeTrue(Build.FINGERPRINT == "robolectric")
+        val targets = ShareTargets(context)
+        val chats = listOf(ShareTarget("1", "Working rows"), ShareTarget("2", "Release note"))
+        targets.show(chats)
+        shortcuts.requestPinShortcut(shortcuts.dynamicShortcuts.first { it.id == "1" }, null)
+        targets.show(chats.takeLast(1))
+        assertEquals("another chat only pushed it out", "Working rows", shortcuts.pinnedShortcuts.single().shortLabel)
+        targets.show(emptyList())
+        assertTrue(shortcuts.pinnedShortcuts.none { it.shortLabel == "Working rows" })
+        targets.show(chats)
+        assertEquals("the next sign-in", "Working rows", shortcuts.pinnedShortcuts.single().shortLabel)
+    }
+
+    @Test
+    fun aTapOnAChatReachesAnAppThatRuns() {
+        ShareTargets(context).show(listOf(ShareTarget("1", "Working rows")))
+        val open = checkNotNull(shortcuts.dynamicShortcuts.single().intent)
+        assertEquals("1", open.getStringExtra(Intent.EXTRA_SHORTCUT_ID))
+        val flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        assertEquals(flags, open.flags and flags)
+    }
+
+    /** Android looks for the chats of the app only by what this file says. */
+    @Test
+    fun theShareWindowFindsTheChats() {
+        ShareTargets(context).show(listOf(ShareTarget("1", "Working rows")))
+        val names = mutableMapOf<String, String>()
+        context.resources.getXml(ComposerR.xml.composer_share_targets).use { file ->
+            while (file.next() != XmlPullParser.END_DOCUMENT) {
+                if (file.eventType != XmlPullParser.START_TAG) continue
+                for (index in 0 until file.attributeCount) names[file.name] = file.getAttributeValue(index)
+            }
+        }
+        assertEquals(door.className, names["share-target"])
+        assertEquals("*/*", names["data"])
+        assertEquals(shortcuts.dynamicShortcuts.single().categories, setOf(names["category"]))
+        val icon = checkNotNull(context.getDrawable(ComposerR.drawable.ic_composer_share))
+        assertTrue("without a white ground", icon is AdaptiveIconDrawable)
+        Screenshots.save(icon.toBitmap(216, 216), "composer-031-chat")
     }
 
     private fun shown() = shortcuts.dynamicShortcuts.sortedBy { it.rank }.map { it.shortLabel }

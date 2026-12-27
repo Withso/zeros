@@ -29,6 +29,7 @@ import {
 } from "../../state/cloud-workspace-link-actions";
 import { copyLocalLink, useCanCopyLocalLink } from "../../state/local-link-actions";
 import { isNewRemoteChat } from "../../state/remote-new-chats";
+import { useShortcutText } from "../../state/shortcuts";
 import { useWorkspaceStore, type ChatThread } from "../../state/store";
 import { buildLocalMainWorkspace, canRestoreFolderWorkspace } from "../../state/local-main-workspace";
 import type { Project } from "../../state/projects-store";
@@ -76,6 +77,7 @@ function SessionCopyItems({ chat }: { chat: ChatThread }) {
   const toWorkspace = useForkToWorkspace(chat);
   // The chords act on the focused session only.
   const focused = useWorkspaceStore((state) => state.activeChatId === chat.id);
+  const forkKeys = useShortcutText("fork-chat"), linkKeys = useShortcutText("copy-link");
   return (
     <>
       {editable && (
@@ -89,7 +91,7 @@ function SessionCopyItems({ chat }: { chat: ChatThread }) {
           <ContextMenuItem disabled={!canForkChat(chat)} onSelect={() => forkChatFromLatestTurn(chat)}>
             <GitFork />
             <span>Fork to new tab</span>
-            {focused && <KbdKeys keys="⌥⌘↵" className="ml-auto" />}
+            {focused && forkKeys && <KbdKeys keys={forkKeys} className="ml-auto" />}
           </ContextMenuItem>
           {toWorkspace && (
             <ContextMenuItem
@@ -122,7 +124,7 @@ function SessionCopyItems({ chat }: { chat: ChatThread }) {
         >
           <Link />
           <span>Copy link</span>
-          {focused && <KbdKeys keys="⌃⌘C" className="ml-auto" />}
+          {focused && linkKeys && <KbdKeys keys={linkKeys} className="ml-auto" />}
         </ContextMenuItem>
       )}
     </>

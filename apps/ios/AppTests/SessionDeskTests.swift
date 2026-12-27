@@ -1485,6 +1485,7 @@ actor SessionTestServer {
 /// The phone's own store, whose saves of the queue can be held back or fail as on a full iPhone.
 actor SessionTestJournal: AppCache {
     private let base = GRDBChatCache.inMemory()
+    nonisolated var attachments: AttachmentFiles { base.attachments }
     private var full = false, holding = false
     private var held: [CheckedContinuation<Void, Never>] = []
 

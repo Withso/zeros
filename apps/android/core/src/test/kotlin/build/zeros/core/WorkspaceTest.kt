@@ -1,6 +1,8 @@
 package build.zeros.core
 
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
@@ -51,6 +53,30 @@ class WorkspaceTest {
         val kept = WireJson.encodeToJsonElement(Workspace.serializer(), workspace).jsonObject
         assertEquals(sent.jsonObject["state"], kept["state"])
         assertEquals(sent.jsonObject["placement"], kept["placement"])
+    }
+
+    @Test
+    fun `reads what a newer server says about a private workspace and each repository`() {
+        val recorded =
+            Fixtures
+                .json("workspace-detail-response")
+                .jsonObject
+                .getValue("workspace")
+                .jsonObject
+        val older = WireJson.decodeFromJsonElement<Workspace>(recorded)
+        assertNull(older.privateOwnerUserId)
+
+        val more =
+            """{"privateOwnerUserId":"ada","repositories":[
+            {"repository":"example/site","checkoutPath":"site","branch":"zeros/site","baseBranch":"main"},
+            {"repository":"example/docs","checkoutPath":"docs"}]}"""
+        val sent = JsonObject(recorded + WireJson.parseToJsonElement(more).jsonObject)
+        val workspace = WireJson.decodeFromJsonElement<Workspace>(sent)
+        assertEquals("ada", workspace.privateOwnerUserId)
+        val repositories = listOf("example/site" to "zeros/site", "example/docs" to null)
+        assertEquals(repositories, workspace.repositories?.map { it.repository to it.branch })
+        assertEquals(listOf("main", null), workspace.repositories?.map { it.baseBranch })
+        assertEquals(workspace, WireJson.decodeFromString(WireJson.encodeToString(workspace)))
     }
 
     @Test

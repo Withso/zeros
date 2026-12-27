@@ -880,6 +880,37 @@ describe("codex mid-turn reconnect + per-session crash signalling", () => {
   });
 
   it.each([
+    ["the full five-hour limit", "openai", { primary: 100, secondary: 40 }, 1],
+    ["the full weekly limit", "openai", { primary: 20, secondary: 100 }, 48],
+    ["no time when no limit is full", "openai", { primary: 20, secondary: 40 }, undefined],
+    ["no time for another model provider", "company-gateway", { primary: 100, secondary: 40 }, undefined],
+  ] as const)("keeps when the usage limit resets: %s", async (_, modelProvider, used, hours) => {
+    const { adapter } = makeAdapter();
+    const { session } = await adapter.newSession({ cwd: "/tmp/proj" });
+    const resets = (after: number) => Math.floor(Date.now() / 1000) + after * 3600;
+    const hourly = resets(1), weekly = resets(48);
+    Object.assign((adapter as unknown as { sessions: Map<string, object> }).sessions.get(session.sessionId)!, { modelProvider,
+      latestRateLimits: { limitId: "codex", primary: { usedPercent: used.primary, windowDurationMins: 300, resetsAt: hourly },
+        secondary: { usedPercent: used.secondary, windowDurationMins: 10_080, resetsAt: weekly } } });
+    const message = "You've hit your usage limit. Try again later.";
+    const failure = async (attempt: () => Promise<{ turnId: string; status: string; raw: object }>) => {
+      rt.runTurnImpl = async (_params, options) => { options.onTurnStarted?.("turn-1"); return attempt(); };
+      return (await adapter.prompt({ sessionId: session.sessionId, prompt: TEXT("hi") }).catch((error: unknown) => error) as AgentFailureError).failure;
+    };
+    const error = { codexErrorInfo: "usageLimitExceeded", message };
+    try {
+      for (const result of [
+        await failure(async () => ({ turnId: "turn-1", status: "failed", raw: { turn: { error } } })),
+        await failure(async () => { throw Object.assign(new Error(message), { data: error }); }),
+      ]) {
+        expect(result).toMatchObject({ kind: "rate-limited", message: `Codex rate limit: ${message}` });
+        expect(result.limitResetsAt).toBe(hours === undefined ? undefined : (hours === 1 ? hourly : weekly) * 1000);
+        expect(result.retryAt).toBeUndefined();
+      }
+    } finally { await adapter.dispose(); }
+  });
+
+  it.each([
     ["unauthorized", "The account credential expired.", "auth-required"],
     ["rateLimitExceeded", "Request rejected. Check your API key settings.", "rate-limited"],
     [{ httpConnectionFailed: { httpStatusCode: 403 } }, "The model `private-model` is not available.", "protocol-error"],

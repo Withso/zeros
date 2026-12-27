@@ -1,5 +1,6 @@
 package build.zeros.core.turns
 
+import build.zeros.core.asks.Answered
 import build.zeros.core.markdown.Block
 import build.zeros.core.markdown.blocksOf
 import kotlin.LazyThreadSafetyMode.NONE
@@ -7,6 +8,8 @@ import kotlin.LazyThreadSafetyMode.NONE
 /** An [entry] with all that was made of it, so that nothing is made twice while the message stays as it is. */
 internal class Row(
     val entry: Entry,
+    /** What the person said to the question or the plan in it. */
+    val answered: Answered? = null,
 ) {
     val id: String get() = entry.id
 
@@ -21,6 +24,9 @@ internal class Row(
 
     /** The same while more words come. */
     val growingBlocks: List<Block> by lazy(NONE) { blocksOf(words, isBeingWritten = true) }
+
+    /** What the agent showed with this call. */
+    val presented: Said? by lazy(NONE) { (entry as? Entry.Call)?.presented() }
 
     /** The words of a message, the report of a helper, or why it failed. */
     val words: String by lazy(NONE) {

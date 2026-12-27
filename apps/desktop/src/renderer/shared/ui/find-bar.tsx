@@ -48,13 +48,6 @@ type FindKeyEvent = Pick<
   "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "isComposing"
 >;
 
-/** ⌘F. Control stays with the shell and the text field: ⌃F moves the caret or
- * pages in Vim. */
-export function isFindShortcut(event: FindKeyEvent): boolean {
-  return !event.isComposing && event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey &&
-    matchesShortcutLetter(event, "f");
-}
-
 /** ⌘G is the next match and ⇧⌘G the one before. */
 export function findStepShortcut(event: FindKeyEvent): 1 | -1 | null {
   if (event.isComposing || !event.metaKey || event.ctrlKey || event.altKey || !matchesShortcutLetter(event, "g")) return null;
@@ -68,12 +61,14 @@ export interface FindBarProps {
   result: FindResult;
   onStep: (direction: 1 | -1) => void;
   onClose: () => void;
+  /** What the keys of Find and Close tab mean here: a person can change them. */
+  keyAction: (event: globalThis.KeyboardEvent) => "find" | "close" | null;
   /** Changes on each ⌘F: the field takes focus with its text selected. */
   focusRequest: number;
   className?: string;
 }
 
-export function FindBar({ label, onQueryChange, result, onStep, onClose, focusRequest, className }: FindBarProps) {
+export function FindBar({ label, onQueryChange, result, onStep, onClose, keyAction, focusRequest, className }: FindBarProps) {
   const input = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   /** What the result is about: not yet what an input method is still writing. */
@@ -101,12 +96,10 @@ export function FindBar({ label, onQueryChange, result, onStep, onClose, focusRe
     const plain = !event.metaKey && !event.ctrlKey && !event.altKey;
     const step = findStepShortcut(native) ??
       (plain && event.key === "Enter" && event.target === input.current ? (event.shiftKey ? -1 : 1) : null);
-    // ⌘W closes the nearest thing, which is this bar, not the tab under it.
-    const closes = (plain && !event.shiftKey && event.key === "Escape") ||
-      (event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.code === "KeyW");
-    if (isFindShortcut(native)) input.current?.select();
-    else if (step) onStep(step);
-    else if (closes) onClose();
+    const action = plain && !event.shiftKey && event.key === "Escape" ? "close" : keyAction(native);
+    if (step) onStep(step);
+    else if (action === "find") input.current?.select();
+    else if (action === "close") onClose();
     else return;
     event.preventDefault();
     event.stopPropagation();

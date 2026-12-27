@@ -8,6 +8,13 @@ const repositories = [
 const notes = "# Attachment review\n\nThe draft and these files stay on this device until Create.\n\n- Read the notes\n- Check the image and recording\n\n```ts\nconst ready = true;\n```\n";
 const markdown = { name: "notes.md", mimeType: "text/markdown", buffer: Buffer.from(notes) };
 
+/** Playwright's empty fill presses Delete before ProseMirror has read the new selection, so the text can stay. */
+async function clearText(editor) {
+  await editor.press("ControlOrMeta+a");
+  await editor.press("Backspace");
+  await expect(editor).toBeEmpty();
+}
+
 export async function runCreateLinkedDirectoriesSmoke({ page, check, harnessBase }) {
   await page.route("https://api.example.test/**", route => {
     const path = new URL(route.request().url()).pathname;
@@ -61,7 +68,9 @@ export async function runCreateLinkedDirectoriesSmoke({ page, check, harnessBase
   await page.keyboard.press("Escape");
   await page.evaluate(() => window.setCreateOrganization("personal"));
   await expect(linked).toBeVisible();
-  await editor.fill("");
+  await expect(editor).toHaveText("Keep the linked workspace with this draft");
+  await clearText(editor);
+  await expect(linked).toBeVisible();
   await page.reload();
   await expect(linked).toBeVisible();
   await expect(editor).toBeEmpty();
@@ -214,7 +223,7 @@ export async function runCreateDraftIndicatorSmoke({ page, check, harnessBase })
     await expect(mark).toBeVisible();
     await page.getByRole("button", { name: "Show Create", exact: true }).click();
     await expect(editor).toHaveText("First text");
-    await editor.fill("");
+    await clearText(editor);
     await leave();
     await expect(mark).toHaveCount(0);
     check("Create resumes the last edit until work elsewhere and marks drafts until the last one is sent or cleared", true);
@@ -274,7 +283,7 @@ export async function runCreateDraftIndicatorSmoke({ page, check, harnessBase })
     await open();
     await expect(picker).toHaveText("example/project");
     await expect(editor).toHaveText("Cloud owner one");
-    await editor.fill("");
+    await clearText(editor);
     await leave();
     await expect(mark).toHaveCount(0);
     check("Create draft presence spans an owner's projects, restores after reload and stays isolated through cloud owner A → B → A", true);

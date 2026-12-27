@@ -31,11 +31,12 @@ vi.mock("../../../platform/cloud-github-levels", () => projects);
 
 import type { BotSummary } from "../../../platform/cloud-bots";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
+import * as settingsNavigation from "../../settings/settings-navigation";
 import { ControlPlaneError } from "../../team/control-plane";
 import { AVATAR_COLORS } from "../avatar";
 import { BotView } from "../bot-view";
 import { discardPendingSend } from "../bot-send";
-import { botHistoryCache, botKey, botProfileCache, clearBotsScope } from "../bots-data";
+import { botHistoryCache, botKey, botProfileCache, clearBotsScope, readWholeHistory } from "../bots-data";
 import { setBotDraft } from "../bots-nav";
 
 const scope = { userId: "user", organizationId: ORG };
@@ -78,9 +79,31 @@ afterEach(() => {
 const settle = () => act(async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); });
 
 describe("BotView", () => {
+  it("never combines previously readable replies with a page fetched after Pro ended", async () => {
+    const expired = { proRequired: true, messages: [{ id: "request", role: "user", text: "Question", replyWithheld: true }], nextAfter: null };
+    client.getBotMessages.mockResolvedValueOnce({ messages: [{ id: "reply", text: "Source" }], nextAfter: 1 })
+      .mockResolvedValueOnce({ ...expired, messages: [] }).mockResolvedValueOnce(expired);
+    expect(await readWholeHistory(ORG, BOT)).toEqual(expired);
+    expect(client.getBotMessages.mock.calls.map(call => call[2])).toEqual([0, 1, 0]);
+  });
+
+  it("explains withheld replies once, keeps the requests and prevents sending without Pro", async () => {
+    client.getBotMessages.mockResolvedValue({ proRequired: true, queue: [], nextAfter: null, lifecycle: "active", activity: "idle",
+      messages: ["First", "Second"].map(text => ({ text, id: text, role: "user", replyWithheld: true, createdAt: summary.updatedAt })) });
+    act(() => root.render(createElement(TooltipProvider, null, createElement(BotView, {
+      scope, summary, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(),
+    }))));
+    await settle();
+    expect(host.textContent).toContain("First");
+    expect(host.textContent).toContain("Second");
+    expect(host.textContent?.match(/These answers show again when Pro is active/g)).toHaveLength(1);
+    expect(host.querySelector("[data-bot-pro-ended]")?.textContent).toBe("You no longer have access to BotsUpgrade");
+    expect(host.querySelector("[data-bot-composer]")).toBeNull();
+  });
+
   it("never clears a hold another window placed; the owner takes it over only by editing", async () => {
     act(() => root.render(createElement(TooltipProvider, null, createElement(BotView, {
-      scope, summary, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(), onGone: vi.fn(),
+      scope, summary, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(),
     }))));
     await settle();
     expect(host.querySelector(`[data-bot-queue-row='${heldElsewhere.id}']`)).not.toBeNull();
@@ -109,7 +132,7 @@ describe("BotView", () => {
     });
     client.getBotFile.mockImplementation(() => new Promise((resolve) => { resolveFile = resolve; }));
     const view = (active: boolean) => createElement(TooltipProvider, null, createElement(BotView, {
-      scope, summary, active, onOpenGeneral: vi.fn(), onReconnect: vi.fn(), onGone: vi.fn(),
+      scope, summary, active, onOpenGeneral: vi.fn(), onReconnect: vi.fn(),
     }));
     act(() => root.render(view(true)));
     await settle();
@@ -120,11 +143,105 @@ describe("BotView", () => {
     expect(document.querySelector("[role='dialog']")).toBeNull();
   });
 
+  const FILE = "55555555-5555-4555-8555-555555555555";
+  const withFile = () => client.getBotMessages.mockResolvedValue({
+    messages: [{ id: "t1:reply", role: "bot", text: "Notes", createdAt: summary.updatedAt, file: { id: FILE, name: "secret-plan.md" } }],
+    nextAfter: null, queue: [], lifecycle: "active", activity: "idle",
+  });
+  const openTheFile = async (status: number, message = "You no longer have access to a repository this file was read from.") => {
+    withFile();
+    client.getBotFile.mockRejectedValue(new ControlPlaneError(status, "x", message));
+    act(() => root.render(createElement(TooltipProvider, null, createElement(BotView, {
+      scope, summary, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(),
+    }))));
+    await settle();
+    expect(host.querySelector("[data-bot-file-denied]")).toBeNull();
+    act(() => { host.querySelector<HTMLButtonElement>("[data-bot-file] button")!.click(); });
+    await settle();
+  };
+
+  it("names nothing of a file once Open was refused for lack of access", async () => {
+    await openTheFile(403);
+    const card = host.querySelector("[data-bot-file-denied]")!;
+    expect(card.textContent).toBe("File unavailableYou don’t have access to where it’s stored.");
+    expect(card.querySelector("button")).toBeNull();
+    expect(host.innerHTML).not.toContain("secret-plan");
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("Notes");
+  });
+
+  it("keeps saying so while the conversation is read again and after another Bot, until the file opens again", async () => {
+    await openTheFile(403);
+    const again = () => act(async () => { botHistoryCache.invalidate(botKey(scope, BOT)); });
+    await again();
+    await settle();
+    expect(host.querySelector("[data-bot-file-denied]")).not.toBeNull();
+    act(() => root.render(createElement("div")));
+    act(() => root.render(createElement(TooltipProvider, null, createElement(BotView, {
+      scope, summary, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(),
+    }))));
+    await settle();
+    expect(host.querySelector("[data-bot-file-denied]")).not.toBeNull();
+    expect(host.innerHTML).not.toContain("secret-plan");
+    client.getBotFile.mockResolvedValue({ name: "secret-plan.md", markdown: "# Plan" });
+    await again();
+    await settle();
+    expect(host.querySelector("[data-bot-file-denied]")).toBeNull();
+    expect(host.querySelector("[data-bot-file]")?.textContent).toContain("secret-plan.md");
+    // Asking is quiet: nothing opens, and nothing is said.
+    expect(document.querySelector("[role='dialog']")).toBeNull();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it.each([404, 401, 500])("keeps the file's card and its short notice after %i", async (status) => {
+    await openTheFile(status, "That file is no longer available.");
+    expect(host.querySelector("[data-bot-file-denied]")).toBeNull();
+    expect(host.querySelector("[data-bot-file]")?.textContent).toContain("secret-plan.md");
+    expect(toast.error).toHaveBeenCalledWith("That file is no longer available.");
+  });
+
+  it("says from when the conversation is while the computer is offline, and nothing once it is back", async () => {
+    withFile();
+    const onLine = vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
+    try {
+      await renderView();
+      expect(host.querySelector("[data-bot-offline]")).toBeNull();
+      onLine.mockReturnValue(false);
+      client.getBotMessages.mockRejectedValue(new TypeError("Failed to fetch"));
+      act(() => { window.dispatchEvent(new Event("offline")); });
+      expect(host.querySelector("[data-bot-offline]")?.textContent).toMatch(/^Offline · history from \d{1,2}:\d{2}/);
+      expect(host.textContent).not.toContain("Couldn’t refresh");
+      expect(host.textContent).toContain("Notes");
+      onLine.mockReturnValue(true);
+      act(() => { window.dispatchEvent(new Event("online")); });
+      expect(host.querySelector("[data-bot-offline]")).toBeNull();
+    } finally {
+      onLine.mockRestore();
+    }
+  });
+
+  it("says offline only once when a message couldn't go out", async () => {
+    withFile();
+    const onLine = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    client.sendBotMessage.mockRejectedValue(new TypeError("Failed to fetch"));
+    try {
+      const input = await renderView();
+      expect(host.querySelector("[data-bot-offline]")).not.toBeNull();
+      typeInto(input, "Check refunds");
+      pressEnter(input);
+      await settle();
+      expect(host.querySelector("[data-bot-pending='blocker']")?.textContent).toContain("You’re offline");
+      expect(host.querySelector("[data-bot-offline]")).toBeNull();
+    } finally {
+      onLine.mockRestore();
+    }
+  });
+
   it("while paused keeps the draft editable, blocks a new send and keeps Resume and queue edits", async () => {
     const queued = { id: "66666666-6666-4666-8666-666666666666", text: "Check refunds", revision: 5, editing: false };
     client.getBotMessages.mockResolvedValue({ messages: [], nextAfter: null, queue: [queued], lifecycle: "paused", activity: "idle" });
     act(() => root.render(createElement(TooltipProvider, null, createElement(BotView, {
-      scope, summary: { ...summary, lifecycle: "paused" }, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(), onGone: vi.fn(),
+      scope, summary: { ...summary, lifecycle: "paused" }, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(),
     }))));
     await settle();
     const input = host.querySelector<HTMLTextAreaElement>("[data-bot-input]")!;
@@ -172,7 +289,7 @@ describe("BotView", () => {
     });
     client.getBotMessages.mockResolvedValue({ messages: [], nextAfter: null, queue: [], lifecycle: "active", activity: "idle" });
     act(() => root.render(createElement(TooltipProvider, null, createElement(BotView, {
-      scope, summary, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(), onGone: vi.fn(),
+      scope, summary, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(),
     }))));
     await settle();
     act(() => { host.querySelector<HTMLButtonElement>("[data-bot-name-pill]")!.click(); });
@@ -204,7 +321,7 @@ describe("BotView", () => {
     });
     client.getBotMessages.mockResolvedValue({ messages: [], nextAfter: null, queue: [], lifecycle: "active", activity: "failed", recovery: "replace" });
     act(() => root.render(createElement(TooltipProvider, null, createElement(BotView, {
-      scope, summary: { ...summary, activity: "failed" }, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(), onGone: vi.fn(),
+      scope, summary: { ...summary, activity: "failed" }, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(),
     }))));
     await settle();
     const card = host.querySelector("[data-bot-pending='recovery']")!.textContent;
@@ -221,7 +338,7 @@ describe("BotView", () => {
   const renderLost = async () => {
     client.getBotMessages.mockResolvedValue({ messages: [], nextAfter: null, queue: [], lifecycle: "active", activity: "failed", recovery: "replace" });
     act(() => root.render(createElement(TooltipProvider, null, createElement(BotView, {
-      scope, summary: { ...summary, activity: "failed" }, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(), onGone: vi.fn(),
+      scope, summary: { ...summary, activity: "failed" }, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(),
     }))));
     await settle();
   };
@@ -241,9 +358,9 @@ describe("BotView", () => {
   });
   const lostHistory = (recovery: "replace" | "restart" | null, queue: unknown[] = []) =>
     ({ messages: [], nextAfter: null, queue, lifecycle: "active", activity: recovery ? "failed" : "idle", recovery });
-  const renderView = async () => {
+  const renderView = async (onReconnect = vi.fn()) => {
     act(() => root.render(createElement(TooltipProvider, null, createElement(BotView, {
-      scope, summary, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(), onGone: vi.fn(),
+      scope, summary, active: true, onOpenGeneral: vi.fn(), onReconnect,
     }))));
     await settle();
     return host.querySelector<HTMLTextAreaElement>("[data-bot-input]")!;
@@ -269,6 +386,28 @@ describe("BotView", () => {
     expect(input.placeholder).toBe("Message Scout");
     expect(input.value).toBe("Also check taxes");
     expect(host.querySelector<HTMLButtonElement>("[data-bot-send]")!.disabled).toBe(false);
+  });
+
+  it("says when Restore failed, wakes and sends nothing, and restores on Retry", async () => {
+    const archived = { ...summary, organizationId: ORG, ownerUserId: "user", projectId: null, instructions: null, lifecycle: "archived" as const,
+      agent: "claude", model: "claude-opus-5-5", effort: "high", fast: false, createdAt: summary.updatedAt };
+    client.getBot.mockResolvedValue(archived as never);
+    client.getBotMessages.mockResolvedValue({ messages: [], nextAfter: null, queue: [], lifecycle: "archived", activity: "sleeping" });
+    client.performBotAction.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    act(() => root.render(createElement(TooltipProvider, null, createElement(BotView, {
+      scope, summary: { ...summary, lifecycle: "archived" }, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(),
+    }))));
+    await settle();
+    const bar = () => host.querySelector("[data-bot-restore]");
+    act(() => { bar()!.querySelector<HTMLButtonElement>("[data-bot-restore-action]")!.click(); });
+    await settle();
+    expect(bar()!.textContent).toBe("Couldn’t restore ScoutRetry");
+    expect(toast.error).not.toHaveBeenCalled();
+    act(() => { bar()!.querySelector("button")!.click(); });
+    await settle();
+    expect(client.performBotAction.mock.calls).toEqual([[ORG, BOT, "restore", 4], [ORG, BOT, "restore", 4]]);
+    expect(client.sendBotMessage).not.toHaveBeenCalled();
+    expect(bar()!.textContent).toBe("Scout is archivedRestore");
   });
 
   it("still saves an edit to a queued message while the machine needs recovery", async () => {
@@ -443,6 +582,48 @@ describe("BotView", () => {
   };
   const wakeCard = () => host.querySelector("[data-bot-pending='wake']");
   const wakeRetry = () => wakeCard()!.querySelector<HTMLButtonElement>("[data-bot-pending-action='retry']")!;
+
+  it("keeps the failed wake message in Personal history while Pro is inactive", async () => {
+    client.getBotMessages.mockResolvedValue({ ...failedWake("restart"), proRequired: true });
+    await renderView();
+    expect(wakeCard()).toBeNull();
+    expect(host.querySelector("[data-bot-user-message]")?.textContent).toContain(wakeRequest.text);
+    expect(host.querySelector("[data-bot-turn-retry]")).toBeNull();
+    expect(host.querySelector("[data-bot-pro-ended]")).not.toBeNull();
+    expect(host.querySelector("[data-bot-input]")).toBeNull();
+    expect(client.sendBotMessage).not.toHaveBeenCalled();
+    expect(client.retryBotWake).not.toHaveBeenCalled();
+  });
+
+  it("keeps the first request in the setup card and retries it by ID without a second send", async () => {
+    const request = { ...wakeRequest, failureReason: "start_failed" };
+    client.getBotMessages.mockResolvedValue({ ...lostHistory("replace", [heldElsewhere]), messages: [request],
+      hasRun: false, failureReason: "start_failed" });
+    const settings = vi.fn();
+    const input = await renderView(settings);
+    expect(wakeCard()?.textContent).toContain("Couldn’t set up");
+    const section = vi.spyOn(settingsNavigation, "requestUserSettingsSection").mockImplementation(() => {});
+    try {
+      const open = wakeCard()!.querySelector<HTMLButtonElement>("[data-bot-pending-action='review']")!;
+      expect(open.textContent).toBe("Open setup");
+      act(() => open.click());
+      expect(section).toHaveBeenCalledWith("cloud-computer");
+      expect(settings).toHaveBeenCalledOnce();
+    } finally {
+      section.mockRestore();
+    }
+    expect([...wakeCard()!.querySelectorAll("[data-bot-queue-row]")].map(row => row.textContent))
+      .toEqual([request.text, heldElsewhere.text]);
+    expect(host.querySelector("[data-bot-user-message]")).toBeNull();
+    typeInto(input, "Draft");
+    pressEnter(input);
+    act(() => { wakeRetry().click(); wakeRetry().click(); });
+    await settle();
+    expect(client.retryBotWake.mock.calls).toEqual([[ORG, BOT, 4, request.id]]);
+    expect(client.performBotAction).not.toHaveBeenCalled();
+    expect(client.sendBotMessage).not.toHaveBeenCalled();
+    expect(input.value).toBe("Draft");
+  });
 
   it("says that the Bot didn't wake and keeps the message in the card, where it can't be changed", async () => {
     wakeService([{ id: "66666666-6666-4666-8666-666666666666", text: "Then taxes", revision: 5, editing: false }]);

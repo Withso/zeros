@@ -34,6 +34,7 @@ class IntakePanelTest {
     private val two = Uri.parse("content://photos/2")
     private var field by mutableStateOf(emptyList<Uri>())
     private var isWhole by mutableStateOf(false)
+    private var isShown by mutableStateOf(true)
     private var isDone = false
     private var hasFailed = false
 
@@ -42,6 +43,7 @@ class IntakePanelTest {
         val onScreen = OnScreen(compose.activity)
         compose.setContent {
             CompositionLocalProvider(LocalContext provides onScreen) {
+                if (!isShown) return@CompositionLocalProvider
                 PhotoPanel(
                     chosen = field,
                     onChoose = { field += it },
@@ -107,6 +109,17 @@ class IntakePanelTest {
         assertTrue(window.isWhole)
         window.does { fail() }
         assertTrue(hasFailed)
+    }
+
+    /** Android says so a moment later, and then nothing can open any more. */
+    @Test
+    fun itDoesntFailWhenItGoesWithTheScreen() {
+        assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+        val window = show()
+        isShown = false
+        compose.waitForIdle()
+        window.does { fail() }
+        assertFalse(hasFailed)
     }
 
     @Test

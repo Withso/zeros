@@ -25,7 +25,7 @@
 
 import type { Workspace } from "../platform/git";
 import type { MachineWorkspace } from "./sidebar-machine-workspace";
-import { workspaceCreatedAt } from "./sidebar-view-model";
+import { orderSidebarGroups, workspaceCreatedAt } from "./sidebar-view-model";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import type { PendingWorkspaceCreate } from "../state/pending-workspaces";
 import type { Project } from "../state/projects-store";
@@ -33,6 +33,7 @@ import type { SidebarWorkspaceSort } from "../state/sidebar-list-preferences";
 import { selectLiveVisible } from "../state/live-workspace-selectors";
 import { findProjectForFolder } from "../state/workspace-resolution";
 import { projectDisplayName } from "../state/project-identity";
+import { arrangeSections, type MovableSectionId } from "../state/sidebar-section-layout";
 import type { OwnSectionView } from "../state/sidebar-section-view";
 import { isOwnSectionId, type OwnSectionId } from "../state/sidebar-sections";
 import { repositoryCollapseKey } from "./sidebar-collapsed-repositories";
@@ -311,15 +312,11 @@ export function sidebarEntryGroupKey(entry: SidebarWorkspaceEntry): string | nul
   return entry.kind === "repository" ? entry.project.id : entry.kind === "group" ? entry.groupKey : null;
 }
 
+/** An order names no plain folders or rows without a group, so those keep their places among the groups. */
 function orderSidebarEntries(entries: SidebarWorkspaceEntry[], order: readonly string[]): SidebarWorkspaceEntry[] {
-  const rank = new Map(order.map((key, index) => [key, index]));
-  return entries
-    .map((entry, index) => {
-      const key = sidebarEntryGroupKey(entry);
-      return { entry, index, rank: key === null ? undefined : rank.get(key) };
-    })
-    .sort((a, b) => (a.rank ?? order.length + a.index) - (b.rank ?? order.length + b.index))
-    .map(({ entry }) => entry);
+  const grouped = (entry: SidebarWorkspaceEntry) => sidebarEntryGroupKey(entry) !== null;
+  const groups = orderSidebarGroups(entries.filter(grouped), (entry) => sidebarEntryGroupKey(entry)!, order).values();
+  return entries.map((entry) => (grouped(entry) ? groups.next().value! : entry));
 }
 
 function buildEntries(args: Parameters<typeof buildSidebarWorkspaceEntries>[0]): SidebarWorkspaceEntry[] {
@@ -613,7 +610,7 @@ export function sidebarScrollTopToReveal(args: {
   return scrollTop;
 }
 
-/** Zeros' own sections; the person's stand between Pinned and Following. */
+/** Zeros' own sections; the person's stand between Pinned and Following until they are moved. */
 type BuiltInSectionId = "pinned" | "following" | "mine";
 export type SidebarSectionId = BuiltInSectionId | OwnSectionId;
 export interface SidebarSection {
@@ -624,10 +621,12 @@ export interface SidebarSection {
   entries: SidebarWorkspaceEntry[];
   /** An own section's workspaces that the list's filters leave, before its own. */
   workspaces?: readonly Workspace[];
-  /** The rows of an own section that a filter hides, the list's or its own. */
+  /** An own section's rows that aren't drawn: a filter hides them, the list's or its own, or the section is concealed. */
   hidden?: readonly Workspace[];
+  /** Hidden, and here only for the open workspace: it shows that row alone. */
+  concealed?: boolean;
 }
-const SECTION_LABELS: Record<BuiltInSectionId, string> = { pinned: "Pinned", mine: "My workspaces", following: "Following" };
+export const SECTION_LABELS: Record<BuiltInSectionId, string> = { pinned: "Pinned", mine: "My workspaces", following: "Following" };
 
 type SidebarEntriesArgs = Parameters<typeof buildSidebarWorkspaceEntries>[0];
 /** What an own section's Group, Sort and Filter change inside it. */
@@ -669,8 +668,8 @@ function childrenOfPlaced(
   return found;
 }
 
-/** Pinned first, whatever the list is grouped by, then the person's own
- * sections, then (Team sharing) followed teammates' workspaces, and always My
+/** Whatever the list is grouped by: Pinned, the person's own sections and (Team
+ * sharing) followed teammates' workspaces in `sectionOrder`, and always My
  * workspaces last. A workspace sits in one section (`sectionOf` says which),
  * and a teammate's workspace that is in none stays on Home. Pending creates are
  * the viewer's own, in the section Create was given or in My workspaces. Only
@@ -682,15 +681,16 @@ function childrenOfPlaced(
  * and the DOM see each entry once. */
 export function buildSidebarSections(args: SidebarEntriesArgs & {
   sectionOf: (workspace: Workspace) => SidebarSectionId | null;
-  /** The person's own sections, in painted order. */
   ownSections?: readonly { id: OwnSectionId; name: string; view?: OwnSectionView }[];
   projectOwnSection?: (view: OwnSectionView) => OwnSectionProjection;
+  /** The order the person gave the sections. My workspaces is last in any. */
+  sectionOrder?: readonly MovableSectionId[];
   /** `workspaces` before the list's filters, for the rows that own sections hide. */
   allWorkspaces?: readonly Workspace[];
   /** The owner shares: My workspaces is one section of several, not the whole list. */
   sharing: boolean;
 }): SidebarSection[] {
-  const { sectionOf, sharing, ownSections = [], projectOwnSection, allWorkspaces = args.workspaces, ...base } = args;
+  const { sectionOf, sharing, ownSections = [], sectionOrder = [], projectOwnSection, allWorkspaces = args.workspaces, ...base } = args;
   const projections = new Map<SidebarSectionId, OwnSectionProjection>(projectOwnSection
     ? ownSections.flatMap(({ id, view }) => view ? [[id, projectOwnSection(view)] as const] : []) : []);
   const placedByHand = (section: SidebarSectionId | null): section is SidebarSectionId => section === "pinned" || isOwnSectionId(section);
@@ -716,15 +716,11 @@ export function buildSidebarSections(args: SidebarEntriesArgs & {
   const unfiltered = ownSections.length && allWorkspaces.length !== base.workspaces.length ? placeAll(allWorkspaces) : { sectionById, placed };
   const topLevelWorkspaceIds = new Set(unfiltered.placed.keys());
 
-  const order = [
-    { id: "pinned" as const, label: SECTION_LABELS.pinned },
-    ...ownSections.map(({ id, name }) => ({ id, label: name })),
-    { id: "following" as const, label: SECTION_LABELS.following },
-    { id: "mine" as const, label: SECTION_LABELS.mine },
-  ];
   const ownIds = new Set<string>(ownSections.map(section => section.id));
   const pendingIn = (id: SidebarSectionId) => base.pending.filter(({ sectionId }) => (sectionId && ownIds.has(sectionId) ? sectionId : "mine") === id);
-  return order.flatMap(({ id, label }): SidebarSection[] => {
+  const names = new Map(ownSections.map(({ id, name }) => [id, name]));
+  return [...arrangeSections(ownSections, sectionOrder), "mine" as const].flatMap((id): SidebarSection[] => {
+    const label = isOwnSectionId(id) ? names.get(id)! : SECTION_LABELS[id];
     const workspaces = base.workspaces.filter(workspace => sectionById.get(workspace.id) === id);
     if (id === "mine") {
       const entries = buildSidebarWorkspaceEntries({ ...base, workspaces, pending: pendingIn(id) });
@@ -745,6 +741,30 @@ export function buildSidebarSections(args: SidebarEntriesArgs & {
     const hidden = all.length === shown.length ? [] : sidebarWorkspaceItems(build(all, [], []))
       .flatMap(item => item.kind === "workspace" && !drawnIds.has(item.workspace.id) ? [item.workspace] : []);
     return [{ id, label, entries: build(shown, pendingIn(id)), workspaces: own, hidden }];
+  });
+}
+
+/** The section a workspace belongs to, also while a filter hides its row there. */
+export function sectionHolding(sections: readonly SidebarSection[], workspaceId: string): SidebarSection | undefined {
+  return sections.find(section => section.hidden?.some(workspace => workspace.id === workspaceId) ||
+    sidebarWorkspaceItems(section.entries).some(item => item.kind === "workspace" && item.workspace.id === workspaceId));
+}
+
+/** The rows the list's own filters leave a section, those that its filter hides included. */
+export function sectionRowCount({ entries, workspaces, hidden }: SidebarSection): number {
+  const left = new Set(workspaces?.map(workspace => workspace.id));
+  return sidebarWorkspaceItems(entries).length + (hidden?.filter(workspace => left.has(workspace.id)).length ?? 0);
+}
+
+/** Hidden sections leave the list with their rows, except the open workspace. */
+export function withoutHiddenSections(sections: SidebarSection[], hidden: readonly MovableSectionId[], keepWorkspaceId: string | null): SidebarSection[] {
+  if (hidden.length === 0) return sections;
+  const hiddenIds = new Set<string | null>(hidden);
+  return sections.flatMap(section => {
+    if (!hiddenIds.has(section.id)) return [section];
+    const items = sidebarWorkspaceItems(section.entries), kept = items.find(item => item.kind !== "pending" && sidebarItemSelectionKey(item) === keepWorkspaceId);
+    const rest = items.flatMap(item => item.kind === "workspace" && item !== kept ? [item.workspace] : []);
+    return kept ? [{ ...section, entries: [{ kind: "row", key: `${section.id}:kept`, item: kept }], concealed: true, hidden: [...rest, ...section.hidden ?? []] }] : [];
   });
 }
 

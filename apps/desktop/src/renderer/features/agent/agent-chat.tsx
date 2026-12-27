@@ -28,7 +28,7 @@ import { chatOwnsKey } from "./chat-key-owner";
 import { ChatFindBar } from "./find/chat-find-bar";
 import { createFindFolds, FindFoldsContext } from "./find/find-folds";
 import { useFindHistory } from "./find/use-find-history";
-import { createStepDisclosures, isToggleStepsShortcut, setActiveChatSteps, StepDisclosuresContext } from "./step-disclosures";
+import { createStepDisclosures, setActiveChatSteps, StepDisclosuresContext } from "./step-disclosures";
 import { transcriptParentId } from "./transcript-parent";
 import { closeCanvasComposer, escapeCanvasComposer, useCanvasComposerHost, useCanvasComposerSlot } from "./canvas-composer-slot";
 import { useTranscriptHistoryStatus } from "./use-transcript-history-status";
@@ -110,7 +110,7 @@ import { openBackgroundCommand } from "../../shell/workbench/open-background-com
 import { BackgroundTasksCard } from "./background-task-activity";
 import { cloudQueuedPrompt } from "./cloud-queued-prompt";
 import { textFileAttachment } from "./composer-editor/attachment-io";
-import { chatAttachmentName, deliverReply, formatReply, replyMessage, replySendBlocker } from "./chat-selection";
+import { chatAttachmentName, copyFormulaSources, deliverReply, formatReply, replyMessage, replySendBlocker } from "./chat-selection";
 import { ChatSelectionPopup, stageChatText } from "./chat-selection-popup";
 import { agentActivity, chatAgentActivity } from "./agent-activity";
 import { backgroundBlocksPrompt } from "./background-task-state";
@@ -294,6 +294,7 @@ import { canSwitchPristineChat } from "./pristine-chat";
 import { missingFiles, ownPrompts, sentFromHere, usePromptRecall, type PromptRecall } from "./prompt-recall";
 import { canReadCloudWorkspace, cloudCatalogGeneration, cloudWorkspaceDocument, subscribeCloudWorkspaces } from "../../state/cloud-workspace-catalog";
 import { isRunnableAgent } from "./agent-runnable";
+import { useSendKeyNames } from "../settings/send-key";
 import { requestProviderSettings, requestUserSettingsSection } from "../settings/settings-navigation";
 import { isSubscriptionProvider } from "../settings/subscription-connection";
 import { latestAuthenticationRecoveryTurn } from "./auth-prompt-recovery";
@@ -301,6 +302,7 @@ import { useAgentSessions } from "./sessions-hooks";
 import type { LocalQueuedPrompt } from "./local-prompt-admission";
 import { useStickyBottom } from "./use-sticky-bottom";
 import { navigationShortcutBlocked, resolveNavigationShortcut, type MessageNavigation } from "../../shared/lib/navigation-shortcuts";
+import { useShortcut } from "../../state/shortcuts";
 import { hasShortcutPriorityClaim } from "./shortcut-priority";
 import {
   groupMessagesIntoTurns,
@@ -2238,6 +2240,7 @@ function AgentChatBody({
     availableSubagents: session.availableSubagents,
     placeholder: resolveComposerPlaceholder(conversationStarted),
     onSubmit: () => submitRef.current(),
+    onOpenRow: () => queueKeysRef.current.openRow(),
     onEscape: () => queueKeysRef.current.escape() || escapeCanvasComposer(chatId),
     onModEnter: () => queueKeysRef.current.modEnter(),
     onArrowUp: () => queueKeysRef.current.arrowUp() || !!recallRef.current?.older(),
@@ -2396,6 +2399,7 @@ function AgentChatBody({
   // The visible half of sendInFlightRef: a send parked on a cold read or rebuild
   // can take tens of seconds, so the submit button shows its spinner meanwhile.
   const [sendPreparing, setSendPreparing] = useState(false);
+  const sendKey = useSendKeyNames();
 
   // Derived from the composer document, never a second list, so removing a chip
   // un-adds its pill with one direction of data flow.
@@ -3333,41 +3337,35 @@ function AgentChatBody({
   // Message shortcuts use the checkpoint rail; panel shortcuts reach the
   // scroll boundaries. Capture reaches the rich composer; DOM ownership keeps
   // retained chats and other columns from reacting to the focused pane's key.
+  const ownsKey = useCallback((e: KeyboardEvent) => {
+    if (hasShortcutPriorityClaim() || navigationShortcutBlocked(e)) return false;
+    const { activePage, activeChatId } = useWorkspaceStore.getState();
+    if (chatId && (activePage !== "workspace" || activeChatId !== chatId)) return false;
+    const owner = scrollRef.current?.closest("[data-pane-root]") ?? scrollRef.current?.closest(".zeros-agent-surface");
+    return e.target instanceof Node && !!owner?.contains(e.target);
+  }, [chatId]);
+  const scrollTo = (boundary: "top" | "bottom") => () => {
+    pendingHydrateRestoreRef.current = null;
+    scrollChatToBoundary(scrollRef.current!, boundary);
+  };
+  const panelKeys = { enabled: surfaceActive, capture: true, when: ownsKey };
+  useShortcut("scroll-agent-panel-top", scrollTo("top"), panelKeys);
+  useShortcut("scroll-agent-panel-bottom", scrollTo("bottom"), panelKeys);
   useEffect(() => {
     if (!surfaceActive) return;
     const handler = (e: KeyboardEvent) => {
-      if (hasShortcutPriorityClaim() || navigationShortcutBlocked(e)) return;
       const shortcut = resolveNavigationShortcut(e);
-      if (shortcut?.kind !== "message" && shortcut?.kind !== "agent-panel-scroll" && shortcut?.kind !== "agent-panel-page") return;
-      if (chatId) {
-        const workspaceState = useWorkspaceStore.getState();
-        if (
-          workspaceState.activePage !== "workspace" ||
-          workspaceState.activeChatId !== chatId
-        ) {
-          return;
-        }
-      }
-      const el = scrollRef.current;
-      if (!el) return;
-      const owner = el.closest("[data-pane-root]") ?? el.closest(".zeros-agent-surface");
-      if (!(e.target instanceof Node) || !owner?.contains(e.target)) return;
-      if (shortcut.kind !== "message") {
-        e.preventDefault();
-        e.stopPropagation();
+      if ((shortcut?.kind !== "message" && shortcut?.kind !== "agent-panel-page") || !ownsKey(e)) return;
+      if (shortcut.kind === "agent-panel-page") {
         pendingHydrateRestoreRef.current = null;
-        if (shortcut.kind === "agent-panel-page") scrollChatByPage(el, shortcut.direction);
-        else scrollChatToBoundary(el, shortcut.direction);
-        return;
-      }
-      if (checkpointNavigateRef.current?.(shortcut.direction)) {
-        e.preventDefault();
-        e.stopPropagation();
-      }
+        scrollChatByPage(scrollRef.current!, shortcut.direction);
+      } else if (!checkpointNavigateRef.current?.(shortcut.direction)) return;
+      e.preventDefault();
+      e.stopPropagation();
     };
     window.addEventListener("keydown", handler, true);
     return () => window.removeEventListener("keydown", handler, true);
-  }, [chatId, surfaceActive]);
+  }, [ownsKey, surfaceActive]);
 
   // ⌃O opens or folds every step in this chat. Unlike the scroll keys it also
   // works with nothing focused, the usual state after reading the transcript.
@@ -3376,19 +3374,14 @@ function AgentChatBody({
   useEffect(() => {
     if (transcriptActive) return setActiveChatSteps(steps);
   }, [transcriptActive, steps]);
-  useEffect(() => {
-    if (!transcriptActive) return;
-    const handler = (e: KeyboardEvent) => {
-      if (!isToggleStepsShortcut(e) || hasShortcutPriorityClaim() || navigationShortcutBlocked(e)) return;
-      if (useWorkspaceStore.getState().activePage !== "workspace") return;
-      if (!chatOwnsKey(e.target, scrollRef.current, canvasComposerSlotRef.current)) return;
-      if (!steps.toggle()) return;
-      e.preventDefault();
-      e.stopPropagation();
-    };
-    window.addEventListener("keydown", handler, true);
-    return () => window.removeEventListener("keydown", handler, true);
-  }, [transcriptActive, steps]);
+  useShortcut("toggle-all-steps", () => steps.toggle(), {
+    enabled: transcriptActive,
+    capture: true,
+    when: (e) => {
+      if (hasShortcutPriorityClaim() || navigationShortcutBlocked(e) || useWorkspaceStore.getState().activePage !== "workspace") return false;
+      return chatOwnsKey(e.target, scrollRef.current, canvasComposerSlotRef.current);
+    },
+  });
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   openPreviewRef.current = openPreview;
@@ -5131,7 +5124,7 @@ function AgentChatBody({
       {childTool && <section id={`${childTabId}-child`} role="tabpanel" aria-labelledby={`${childTabId}-child-tab`}
         className={childActive ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
         {childActive && hostSurfaceActive && <>
-          <div className="zeros-agent-scrollbar min-h-0 flex-1 overflow-y-auto">
+          <div className="zeros-agent-scrollbar min-h-0 flex-1 overflow-y-auto" onCopy={copyFormulaSources}>
             <div className="mx-auto w-full max-w-(--chat-column) px-7 py-6">
               <SubagentCard inTab message={childTool} ctx={{ ...transcriptCtx, attachmentImagesActive: true }} />
             </div>
@@ -5162,6 +5155,7 @@ function AgentChatBody({
         <Conversation
           ref={setScrollContainer}
           data-agent-diff-collision-boundary=""
+          onCopy={copyFormulaSources}
           // `isolate` keeps everything layered inside the transcript (code
           // gutters, copy buttons) under the top fade and the rail. A docked
           // summary island floats over the pane's right side: the padding keeps
@@ -5458,6 +5452,7 @@ function AgentChatBody({
             canSend,
             canSave: queuedEditHasContent,
           })}
+          sendKey={sendKey}
           place={{
             // MCP toasts float above the dock, centred in the chat column
             // (B17); clear of Jump to latest while it shows.

@@ -1,11 +1,15 @@
 package build.zeros.core.turns
 
+import build.zeros.core.trouble.Stopped
+
 /** What a chat shows depends on this too, besides its saved messages. */
 public data class LiveState(
     /** The agent works. Null if nobody knows; then the last turn says it. */
     val isWorking: Boolean? = null,
     /** A question, a permission or a plan is open. The agent waits for the person then. */
     val isAskingPerson: Boolean = false,
+    /** The agent's process has ended or the workspace sleeps, so nothing that it began goes on. */
+    val isGone: Boolean = false,
     /** The setting "In-between messages". Without it they are steps of the groups. */
     val showsInBetween: Boolean = true,
     /** Who wrote a message, by its id. Only other people than the one who reads. */
@@ -14,6 +18,14 @@ public data class LiveState(
     val background: LiveBackground? = null,
     /** The pull requests of the workspace that were merged. No message says it. */
     val merges: List<Merge> = emptyList(),
+    /** Who stopped a turn, by the message that began it. Null if nobody knows; then the messages say only that. */
+    val stopped: Map<String, Stopped>? = null,
+    /** The person tapped Stop, and the agent hasn't stopped yet. */
+    val isStopping: Boolean = false,
+    /** The agent tries to reach its model again since then, in the time of the server. */
+    val reconnectingSince: Long? = null,
+    /** The messages that a card above the message field shows instead. */
+    val inCards: Set<String> = emptySet(),
 )
 
 public data class Merge(

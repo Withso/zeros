@@ -25,6 +25,9 @@ import type { TransportClient } from "../transport/types";
 import type { EngineMessage } from "../types";
 import type { WorkspaceService } from "../workspace/service";
 import { ZerosEngine } from "../zeros-engine";
+import { engineMessageJson } from "../transport/local";
+import { CodexAppServerTranslator } from "../agents/adapters/codex/app-server-translator";
+import type { LocalSessionUpdateBatcher } from "../agents/local-session-update-batcher";
 
 let root: string, repo: string, writer: ProfileOwnership;
 let desktop: WorkspaceRuntimeClient;
@@ -346,5 +349,79 @@ describe("Local transcript pages across the desktop frame limit", () => {
     expect(await bridgePreviousMessageId(desktop, "chat", "last")).toBe("big");
     expect(calls).toEqual(["messages.windowOlder"]);
     await checkPages(rows, last.messages);
+  });
+});
+
+describe("live Local tool results during a running turn", () => {
+  async function stream(type: "dynamicToolCall" | "mcpToolCall" | "commandExecution", mib: number) {
+    const ws = await checkout();
+    if (type === "commandExecution") {
+      openZerosDb().prepare("UPDATE workspaces SET organization_id = 'team' WHERE id = ?").run(ws.id);
+    }
+    const { client, calls } = connect();
+    await save([{ id: "chat", folder: ws.path }]);
+    const running = app as unknown as { sessionChat: Map<string, string>; sessionUpdateBatcher: LocalSessionUpdateBatcher };
+    running.sessionChat.set("run", "chat");
+    const translator = new CodexAppServerTranslator({
+      sessionId: "run", onLog() {}, onUnknown() {},
+      emit: notification => running.sessionUpdateBatcher.push("codex", notification),
+    });
+    const updates: import("../../../shared/local-tool-output").LocalToolFrame[] = [];
+    const incoming = desktop as unknown as { handleIncoming(message: EngineMessage): void };
+    client.send = message => {
+      const frame = engineMessageJson(message);
+      const parsed = parseInboundBridgeWebSocketFrame(frame);
+      if (!parsed) throw new Error(`Window rejected ${Buffer.byteLength(frame)} bytes`);
+      if (parsed.type === "AGENT_SESSION_UPDATE") updates.push(parsed);
+      incoming.handleIncoming(parsed as EngineMessage);
+    };
+    const item = { type, id: "tool", namespace: "workspace", server: "reports", tool: "inspect", arguments: {},
+      command: "inspect", commandActions: [] };
+    const data = type === "commandExecution" ? "a".repeat(mib * 1024 * 1024) : Buffer.alloc(mib * 1024 * 1024).toString("base64");
+    translator.handle("item/started", { threadId: "thread", turnId: "turn", item: { ...item, status: "inProgress" } });
+    translator.handle("item/completed", { threadId: "thread", turnId: "turn", item: {
+      ...item, status: "completed", success: true,
+      ...(type === "dynamicToolCall"
+        ? { contentItems: [{ type: "inputImage", imageUrl: "data:image/png;base64," + data, detail: "high" }] }
+        : type === "commandExecution" ? { aggregatedOutput: data, exitCode: 0 }
+          : { result: { content: [{ type: "image", mimeType: "image/png", data }] } }),
+    } });
+    expect(updates).toHaveLength(2);
+    const update = updates[1].notification.update;
+    if (update.sessionUpdate !== "tool_call_update") throw new Error("Expected tool completion");
+    expect(update.status).toBe("completed");
+    return { update, data, calls, result: updates[1].localToolResult };
+  }
+
+  it("delivers a dynamic tool image once and restores its raw metadata without a history read", async () => {
+    const { update, data, calls } = await stream("dynamicToolCall", 6);
+    const block = update.content?.[0];
+    expect(block?.type === "content" && block.content.type === "image" && block.content.data === data).toBe(true);
+    const raw = (update.rawOutput as { imageUrl: string; detail: string }[])[0];
+    expect(raw.detail).toBe("high");
+    expect(raw.imageUrl === "data:image/png;base64," + data).toBe(true);
+    expect(calls).toHaveBeenCalledTimes(1);
+  });
+
+  it("finds an organization Local result even after a later row fills the newest page", async () => {
+    const { update, data, result } = await stream("commandExecution", 17);
+    expect(result).toBe(`tool-${update.toolCallId}`);
+    upsertChatMessagesBulk("chat", [message("later")]);
+    const messageRow = await desktop.readLocalTool("chat", update.toolCallId);
+    const raw = messageRow.rawOutput as { output: string; exitCode: number };
+    expect(raw.output === data).toBe(true);
+    expect(raw.exitCode).toBe(0);
+    expect(messageRow.status).toBe("completed");
+  });
+
+  it("can read a finished MCP result before the next turn or an idle history read", async () => {
+    const { update, data, calls, result } = await stream("mcpToolCall", 12);
+    expect(result).toBe(`tool-${update.toolCallId}`);
+    const message = await desktop.readLocalTool("chat", update.toolCallId);
+    expect(message.status).toBe("completed");
+    const block = message.content?.[0];
+    expect(block?.type === "content" && block.content.type === "image" && block.content.data === data).toBe(true);
+    expect((message.rawOutput as { content: { mimeType: string }[] }).content[0].mimeType).toBe("image/png");
+    expect(calls.mock.calls.some(([call]) => call.type === "WORKSPACE_REQUEST" && call.op === "messages.rowPart")).toBe(true);
   });
 });

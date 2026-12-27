@@ -926,7 +926,8 @@ function anthropicServes(message: string, env?: Record<string, string>): boolean
 function normalizeClaudeError(error: unknown, env?: Record<string, string>) {
   const native = normalizeProviderError("claude", error);
   const route = claudeRoute(env);
-  const normalized = !route && anthropicServes(native.message, env) ? native : { ...native, outage: undefined };
+  const { limitResetsAt } = (error ?? {}) as { limitResetsAt?: number };
+  const normalized = { ...native, limitResetsAt, ...(!route && anthropicServes(native.message, env) ? {} : { outage: undefined }) };
   if (!route) return normalized;
   const detail = `${error instanceof Error ? error.name : ""} ${normalized.code ?? ""} ${normalized.message}`;
   const credentials = normalized.category === "cloud-credentials-unavailable" ||

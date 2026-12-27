@@ -39,7 +39,8 @@ import type {
   AgentTextMessageAttachment,
   MessageContentSegment,
 } from "../use-agent-session";
-import { createStreamingMarkdownRenderer, renderMarkdownSegments, fileRefLocation, fileRefPath } from "../markdown";
+import { createStreamingMarkdownRenderer, drawFormulas, renderMarkdownSegments, fileRefLocation, fileRefPath } from "../markdown";
+import { lazyModule, useLazyModule } from "@/renderer/shared/lib/lazy-module";
 import type { FileRefLocation } from "../markdown-file-path";
 import { iconForFile } from "../agent-attachments";
 // Direct path (not the barrel) so the message renderer doesn't pull in the
@@ -75,7 +76,7 @@ import { wakeupDisplayText } from "../wakeup-notice";
 import type { RemoteWentBack } from "../../../platform/bridge/remote-transcripts";
 import { LocalLinkHtml, LocalLinkText } from "../local-links/text";
 import { LocalNoteRow } from "../local-links/note-row";
-import { parseReply, previewText } from "../chat-selection";
+import { formulaSourceCopy, parseReply, previewText } from "../chat-selection";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { MessageHoverActions } from "../message-hover-actions";
 import { canOpenPathLocally, getLocalHomeDirectory, revealInFinder, shellOpenUrl } from "@/renderer/platform/app";
@@ -179,7 +180,8 @@ export async function handleMarkdownActivate(e: SyntheticEvent, ctx: RendererCon
 /** A quick press inside selected text starts a native text drag on macOS too.
  * Only arm the pressed element for this gesture so ordinary selection still works. */
 function armSelectedTextDrag(event: React.PointerEvent<HTMLDivElement>): void {
-  const target = event.target;
+  // A formula's letters and signs are MathML: the formula around them drags.
+  const target = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-formula]") ?? event.target : null;
   if (event.button !== 0 || event.pointerType !== "mouse" || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey ||
     !(target instanceof HTMLElement) || target.closest('a,button,input,textarea,select,[contenteditable]:not([contenteditable="false"]),[draggable]')) return;
   const doc = target.ownerDocument;
@@ -189,7 +191,7 @@ function armSelectedTextDrag(event: React.PointerEvent<HTMLDivElement>): void {
   if (!event.currentTarget.contains(range.commonAncestorContainer) ||
       !Array.from(range.getClientRects()).some(rect => event.clientX >= rect.left && event.clientX < rect.right &&
         event.clientY >= rect.top && event.clientY < rect.bottom)) return;
-  const text = selection.toString();
+  const text = formulaSourceCopy(range)?.text ?? selection.toString();
   const view = doc.defaultView;
   if (!text || !view) return;
   const gesture = new AbortController();
@@ -210,6 +212,8 @@ function armSelectedTextDrag(event: React.PointerEvent<HTMLDivElement>): void {
   view.addEventListener("dragend", finish, { ...options, capture: true });
   view.addEventListener("blur", finish, options);
 }
+
+const formulaDrawing = lazyModule(() => import("../formula-drawing"));
 
 type DisplaySegment = GroupedMessageSegment | { type: "design-frames"; items: MessageDesignFrame[] };
 
@@ -245,12 +249,14 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
     const live = useMarkdown && ctx.isStreaming && ctx.lastMessageId === message.id;
     const liveLocal = !!ctx.liveTextSource && live && ctx.attachmentImagesActive !== false;
     // Chat keeps the answer's single line breaks.
-    const parse = useMemo(() => liveLocal ? createStreamingMarkdownRenderer({ breaks: true })
-      : (value: string) => renderMarkdownSegments(value, { breaks: true }), [liveLocal]);
-    const segments = useMemo(
+    const parse = useMemo(() => liveLocal ? createStreamingMarkdownRenderer({ breaks: true, formulas: true })
+      : (value: string) => renderMarkdownSegments(value, { breaks: true, formulas: true, live }), [liveLocal, live]);
+    const parsed = useMemo(
       () => (useMarkdown ? parse(text) : null),
       [useMarkdown, text, parse],
     );
+    const drawing = useLazyModule(formulaDrawing, !!parsed?.some((segment) => segment.type === "html" && segment.formulas));
+    const segments = useMemo(() => parsed && drawing ? drawFormulas(parsed, drawing.drawFormula) : parsed, [parsed, drawing]);
     useTextReveal(proseRef, { source: text, live, turnLive: ctx.isStreaming,
       endedNaturally: !ctx.isStreaming && ctx.turnEndedNaturally === true,
       active: ctx.attachmentImagesActive !== false, createdAt: message.createdAt, phase: message.phase,
@@ -311,10 +317,12 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
             // Auto-sent bubbles (PR island / Create PR) read as --accent-on-bg on
             // the blue bubble TurnPromptHeader paints (cn/twMerge lets this
             // override the flat variant's text-fg1).
+            // A formula on its own line is centered in the lane, however
+            // narrow the text around it is.
             className={
               message.role === "user" && message.autoAction
                 ? "text-accent-on-bg"
-                : undefined
+                : "has-[.zeros-md-formula-display]:w-full"
             }
           >
             {sentImages.length > 0 && (

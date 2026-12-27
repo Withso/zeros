@@ -4,7 +4,7 @@
 // and refetch everything they affect.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ServerCrash, Settings, TriangleAlert } from "lucide-react";
+import { CircleDashed, ServerCrash, Settings, TriangleAlert } from "lucide-react";
 
 import {
   getBotFile,
@@ -29,15 +29,19 @@ import { Tooltip } from "../../shared/ui/primitives/tooltip";
 import { toast } from "../../shared/ui/primitives/elements";
 import { LocalLinkHtml } from "../agent/local-links/text";
 import { renderMarkdown } from "../agent/markdown";
+import { requestUserSettingsSection } from "../settings/settings-navigation";
 import { ControlPlaneError } from "../team/control-plane";
+import { openUpgradeToPro } from "../team/organization-plan";
 import { BotAvatar } from "./avatar";
-import { PausedLine, PendingCard, RestoreBar, blockerLead, type PendingAction, type PendingRow } from "./bot-dock";
+import { OfflineLine, PausedLine, PendingCard, ProEndedBar, RestoreBar, blockerLead, type PendingAction, type PendingRow } from "./bot-dock";
 import { BotComposer } from "./bot-composer";
 import { BotRetryLine } from "./bot-retry-line";
+import { allowFile, refuseFile, refusedFiles, useRefusedFiles } from "./bot-files";
 import { discardPendingSend, sendToBot, settlePendingSend, takePendingSend, usePendingSend } from "./bot-send";
+import { STOP_WAIT_MS, checkStop, endStop, noteStop, runningRequest, stopBot, stopOutcome, tellOverdue, useBotStop, type BotStopDeps, type BotStopResult } from "./bot-stop";
 import { BotThread } from "./bot-thread";
 import { openBotResult, useCurrentGate } from "./bot-open";
-import { LifecycleConfirm, lifecycleErrorText, runBotAction } from "./bot-general";
+import { LifecycleConfirm, lifecycleErrorText, runBotAction, settleBotAction } from "./bot-general";
 import { mergeDrafts, QueueEdit, type QueueEditDeps } from "./bot-queue-edit";
 import {
   blockerTitle,
@@ -46,30 +50,35 @@ import {
   retryableTurn,
   botIsBusy,
   errorText,
+  isRefused,
   liveActivity,
+  offlineLabel,
+  pausedLabel,
+  proEnded,
   profileModelSummary,
   queueAction,
   queueCountLabel,
   wakeFailed,
   type SendBlocker,
 } from "./bots-model";
-import { botHistoryCache, botKey, botProfileCache, readWholeHistory, refreshBot, rereadBot, useBotHistory, useBotOptions, useBotProfile, useBotProjects, useWatchBot, type BotsScope } from "./bots-data";
+import { botHistoryCache, botKey, readWholeHistory, refreshBot, rereadBot, useBotHistory, useBotProfile, useBotProjects, useOnline, useWatchBot, type BotsScope } from "./bots-data";
 import { botDraft, setBotDraft } from "./bots-nav";
-import { useBotModelChange } from "./use-bot-model-change";
 
 const NO_MESSAGES: BotMessage[] = [];
+/** Before a Stop is called unconfirmed, the conversation is read once more: a missed change is no reason. */
+const STOP_READ_MS = 2_000;
 
 export interface BotViewProps {
   scope: BotsScope;
   summary: BotSummary;
   active: boolean;
+  /** The account's word on Pro, until the conversation is read. */
+  needsPro?: boolean;
   onOpenGeneral: () => void;
   onReconnect: () => void;
-  /** A read reported lost access or a deleted Bot. */
-  onGone: (reason: "access" | "missing") => void;
 }
 
-export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, onGone }: BotViewProps) {
+export function BotView({ scope, summary, active, needsPro = false, onOpenGeneral, onReconnect }: BotViewProps) {
   const id = summary.id;
   const key = botKey(scope, id);
   const profile = useBotProfile(scope, id);
@@ -84,36 +93,38 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
   const [archiving, setArchiving] = useState(false);
   const [opening, setOpening] = useState<ReadonlySet<string>>(() => new Set());
   const [file, setFile] = useState<{ name: string; markdown: string } | null>(null);
+  const denied = useRefusedFiles(key);
+  const online = useOnline();
 
   const setDraft = useCallback((text: string) => {
     setDraftState(text);
     setBotDraft(key, text);
   }, [key]);
 
+  // A repository this Bot has read from is closed to its owner, and with it the conversation.
+  const closed = history.data === null;
   const lifecycle = history.data?.lifecycle ?? summary.lifecycle;
   const activity = history.data?.activity ?? summary.activity;
   // Lifecycle writes carry the confirmed profile revision, never a guess at a newer one.
   const revision = profile.data?.revision ?? summary.revision;
   const queue = history.data?.queue ?? [];
   const messages = history.data?.messages ?? NO_MESSAGES;
+  const withoutPro = proEnded(history.data, needsPro);
   const archived = lifecycle === "archived";
+  const stop = useBotStop(key);
+  const stopOverdue = !!stop?.overdue && !archived;
   const recovery = recoveryOf(history.data);
-  // The request the machine didn't come up for. It may still come up; one that is gone needs a new one, so Recover says that instead.
+  // A failed first setup and a lost machine both need replacement. Only the
+  // former has a request that the service can safely retry on a new machine.
   const last = messages[messages.length - 1];
-  const unanswered = lifecycle === "active" && recovery !== "replace" && wakeFailed(history.data) &&
-    last?.role === "user" && wakeFailed(last) ? last : null;
+  const setupFailed = recovery === "replace" && history.data?.failureReason === "start_failed" && last?.failureReason === "start_failed";
+  const unanswered = !stopOverdue && !withoutPro && lifecycle === "active" && last?.role === "user" &&
+    (setupFailed || recovery !== "replace" && wakeFailed(history.data) && wakeFailed(last)) ? last : null;
   const didntWake = !!unanswered;
-  // A paused Bot, a lost machine and one that didn't wake refuse new sends: the draft stays editable until Resume, Recover or Retry.
+  // A paused Bot, a lost machine, one that didn't wake and an unconfirmed Stop refuse new sends:
+  // the draft stays editable until Resume, Recover, Retry or Check again. A closed conversation and one without Pro take none.
   const refusesSendRef = useRef(false);
-  refusesSendRef.current = lifecycle === "paused" || recovery !== null || didntWake;
-
-  const readError = profile.readError ?? history.readError;
-  useEffect(() => {
-    if (!readError) return;
-    const status = (readError as { status?: number }).status;
-    if (status === 401 || status === 403) onGone("access");
-    else if (status === 404) onGone("missing");
-  }, [onGone, readError]);
+  refusesSendRef.current = closed || withoutPro || lifecycle === "paused" || recovery !== null || didntWake || stopOverdue;
 
   // An accepted send stays as a bubble until history carries it.
   useEffect(() => {
@@ -125,15 +136,37 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
 
   const refresh = useCallback(() => refreshBot(scope, id), [id, scope]);
   const gate = useCurrentGate(active, scope.userId, scope.organizationId, id);
-  // Leaving the page closes what this Bot opened over it.
-  useEffect(() => { if (!active) { setFile(null); setArchiving(false); } }, [active]);
+  // Leaving the page closes what this Bot opened over it, and so does losing access.
+  const showsRef = useRef(false);
+  showsRef.current = active && !closed;
+  useEffect(() => { if (!active || closed) { setFile(null); setArchiving(false); } }, [active, closed]);
 
+  // Access is asked again with the conversation: a file refused before may open now.
+  const { updatedAt: readAt } = history;
+  useEffect(() => {
+    if (!active || closed) return;
+    for (const fileId of refusedFiles(key)) getBotFile(scope.organizationId, id, fileId).then(() => allowFile(key, fileId), () => {});
+  }, [active, closed, id, key, readAt, scope.organizationId]);
+
+  const [askingAccess, setAskingAccess] = useState(false);
+  const askAccess = async () => {
+    setAskingAccess(true);
+    await rereadBot(scope, id);
+    setAskingAccess(false);
+  };
+
+  const [restoreFailed, setRestoreFailed] = useState(false);
+  useEffect(() => { if (!archived) setRestoreFailed(false); }, [archived]);
   const runAction = useCallback(async (action: BotAction) => {
     setBusy(action);
     try {
-      await runBotAction(scope, id, action, revision);
+      if (action === "restore") {
+        const outcome = await settleBotAction(scope, id, action, revision);
+        setRestoreFailed(outcome === "failed");
+        if (outcome === "changed") toast.error(`${profile.data?.name ?? summary.name} changed. Check it and try again.`);
+      } else await runBotAction(scope, id, action, revision);
     } catch (error) {
-      toast.error(lifecycleErrorText(error, profile.data?.name ?? summary.name, action === "stop" ? "Couldn’t stop" : "Couldn’t update the Bot"));
+      toast.error(lifecycleErrorText(error, profile.data?.name ?? summary.name, "Couldn’t update the Bot"));
     } finally {
       // Every lifecycle change advances the revision: read the Bot again either way.
       refresh();
@@ -141,7 +174,55 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
     }
   }, [id, profile.data?.name, refresh, revision, scope, summary.name]);
 
-  const { choice, change: changeModel, saving: savingModel } = useBotModelChange(scope, profile.data);
+  // ── Stop ──
+  const stopDeps = useMemo<BotStopDeps>(() => ({
+    stop: (at) => runBotAction(scope, id, "stop", at),
+    read: async () => {
+      const fresh = await rereadBot(scope, id);
+      if (!fresh) refresh();
+      return fresh;
+    },
+  }), [id, refresh, scope]);
+  const [checkingStop, setCheckingStop] = useState(false);
+  const tellStop = (result: BotStopResult) => {
+    const botName = profile.data?.name ?? summary.name;
+    if (result.kind === "changed") toast.error(`${botName} changed. Check it and try again.`);
+    else if (result.kind === "failed") toast.error(errorText(result.error, "Couldn’t stop"));
+  };
+  const requestStop = async () => {
+    // The request on screen: a message just accepted may not be in the conversation yet.
+    const messageId = (pending?.state === "accepted" ? pending.receiptId : null) ?? runningRequest(messages);
+    tellStop(await stopBot(key, { messageId, revision }, stopDeps));
+  };
+  const checkStopAgain = async () => {
+    setCheckingStop(true);
+    tellStop(await checkStop(key, stopDeps));
+    setCheckingStop(false);
+  };
+
+  // The conversation confirms a Stop, or shows one that another window or device made.
+  // Of a closed one, only the Bot itself still says whether anything runs.
+  useEffect(() => {
+    if (closed && stop && !stop.sending && !botIsBusy(activity)) endStop(key, stop.id);
+    if (!history.data) return;
+    if (stop) {
+      if (stopOutcome(history.data, stop.messageId) === "stopped") endStop(key, stop.id);
+    } else if (!archived) {
+      const waiting = history.data.messages.find((message) => message.stopPending);
+      if (waiting) noteStop(key, waiting.id);
+    }
+  }, [activity, archived, closed, history.data, key, stop]);
+
+  const waitingStop = stop && !stop.overdue ? stop.id : null;
+  const stoppedAt = stop?.at ?? 0;
+  useEffect(() => {
+    if (!active || waitingStop === null) return;
+    // Back after longer than the wait: read first, and give the answer its moment.
+    const left = Math.max(STOP_READ_MS, stoppedAt + STOP_WAIT_MS - Date.now());
+    const read = setTimeout(() => void stopDeps.read(), left - STOP_READ_MS);
+    const tell = setTimeout(() => tellOverdue(key, waitingStop), left);
+    return () => { clearTimeout(read); clearTimeout(tell); };
+  }, [active, key, stopDeps, stoppedAt, waitingStop]);
 
   /** The service sends the named request again, once; this window never sends it. */
   const retryingRef = useRef(false);
@@ -149,45 +230,27 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
     if (retryingRef.current) return;
     retryingRef.current = true;
     setBusy("recover");
-    // A model chosen just before counts for this request too. Its save moved the revision on; if it's refused, nothing starts.
-    if (savingModel.current && !await savingModel.current) {
-      retryingRef.current = false;
-      setBusy(null);
-      return;
-    }
-    const current = botProfileCache.peekSnapshot(key).data?.revision ?? revision;
-    const failed = await retryBotWake(scope.organizationId, id, current, messageId).then(() => null, (error: unknown) => ({ error }));
+    const failed = await retryBotWake(scope.organizationId, id, revision, messageId).then(() => null, (error: unknown) => ({ error }));
     // Read what happened before anything is offered again: an answer may be lost, or another window was first.
     const fresh = await rereadBot(scope, id);
     if (!fresh) refresh();
-    if (failed && (!fresh || wakeFailed(fresh))) {
+    if (failed && (!fresh || wakeFailed(fresh) || fresh.failureReason === "start_failed")) {
       const botName = profile.data?.name ?? summary.name;
       // A service that doesn't know this Retry answers 400, in words for developers.
       const error = failed.error instanceof ControlPlaneError && failed.error.status === 400 ? null : failed.error;
-      toast.error(lifecycleErrorText(error, botName, `Couldn’t wake ${botName}`));
+      toast.error(lifecycleErrorText(error, botName, setupFailed ? `Couldn’t set up ${botName}` : `Couldn’t wake ${botName}`));
     }
     retryingRef.current = false;
     setBusy(null);
-  }, [id, key, profile.data?.name, refresh, revision, savingModel, scope, summary.name]);
+  }, [id, profile.data?.name, refresh, revision, scope, setupFailed, summary.name]);
 
-  const draftRef = useRef(draft);
-  draftRef.current = draft;
-  const waitingToSend = useRef(false);
   const send = useCallback(async (text: string, retry?: "same-key" | "new-key", options: { keepDraft?: boolean } = {}) => {
-    if (refusesSendRef.current || waitingToSend.current) return;
-    if (savingModel.current) {
-      // A model chosen just before counts for this message. If it's refused, the text stays in the field.
-      waitingToSend.current = true;
-      const saved = await savingModel.current;
-      waitingToSend.current = false;
-      if (!saved || refusesSendRef.current) return;
-    }
-    // What was typed while the message waited stays.
-    if (!retry && !options.keepDraft) setDraft(draftRef.current.startsWith(text) ? draftRef.current.slice(text.length).trimStart() : draftRef.current);
+    if (refusesSendRef.current) return;
+    if (!retry && !options.keepDraft) setDraft("");
     await sendToBot(scope.organizationId, id, key, text, retry ? { retry } : {});
     // Dispatch advances the Bot's revision even when the send is refused.
     refresh();
-  }, [id, key, refresh, savingModel, scope.organizationId, setDraft]);
+  }, [id, key, refresh, scope.organizationId, setDraft]);
 
   const itemOf = (itemId: string): BotQueueItem | undefined => queue.find((item) => item.id === itemId);
 
@@ -203,6 +266,8 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
 
   // ── Editing a queued message ──
   const editRef = useRef<QueueEdit | null>(null);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
   const stashRef = useRef("");
   const [savingEdit, setSavingEdit] = useState(false);
 
@@ -277,13 +342,15 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
     try {
       const loaded = await getBotFile(scope.organizationId, id, fileId);
       // A late answer never opens a dialog after the owner left this Bot or page.
-      if (isCurrent()) setFile(loaded);
+      if (isCurrent() && showsRef.current) setFile(loaded);
     } catch (error) {
-      if (isCurrent()) toast.error(errorText(error, "Couldn’t open that file"));
+      // Refused for lack of access: the card says so and names nothing. A file that is gone keeps its short notice.
+      if (isRefused(error)) refuseFile(key, fileId);
+      else if (isCurrent()) toast.error(errorText(error, "Couldn’t open that file"));
     } finally {
       setOpening((set) => { const next = new Set(set); next.delete(fileId); return next; });
     }
-  }, [gate, id, scope.organizationId]);
+  }, [gate, id, key, scope.organizationId]);
 
   const openResult = useCallback(async (result: BotResult) => {
     setOpening((set) => new Set(set).add(result.id));
@@ -297,28 +364,20 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
     }
   }, [gate, id, scope.organizationId]);
 
-  const live = liveActivity({ lifecycle, activity, activityLabel: (history.data as { activityLabel?: string | null } | undefined)?.activityLabel ?? null });
+  const running = liveActivity({ lifecycle, activity, activityLabel: (history.data as { activityLabel?: string | null } | undefined)?.activityLabel ?? null });
+  // An unconfirmed Stop has its card: nothing here still claims to work or offers Stop.
+  const live = !running || stopOverdue ? null : stop ? { ...running, label: "Stopping" } : running;
   const name = profile.data?.name ?? summary.name;
   const avatar = profile.data?.avatar ?? summary.avatar;
-  const modelText = choice ? profileModelSummary(choice.agent, choice.model, choice.effort, choice.fast) : "";
-  // The model changes between requests, within the Bot's agent, and only where the service can do it. That includes
-  // a Bot that didn't wake: Retry then uses the new one. The service refuses it while a message waits.
-  const options = useBotOptions(archived ? null : scope).data;
-  const agentOptions = useMemo(() => {
-    const own = options?.modelChange ? options.agents.filter((entry) => entry.id === profile.data?.agent) : [];
-    return own.length ? { agents: own } : null;
-  }, [options, profile.data?.agent]);
-  const modelMenu = choice && agentOptions ? {
-    options: agentOptions,
-    choice,
-    onChange: changeModel,
-    disabled: lifecycle !== "active" || busy !== null || botIsBusy(activity) || queue.length > 0 ||
-      (!!pending && pending.state !== "blocked"),
-  } : null;
+  const modelText = profile.data
+    ? profileModelSummary(profile.data.agent, profile.data.model, profile.data.effort, profile.data.fast)
+    : "";
 
   // ── Dock: one surface above the composer (bots-model dockKind) ──
   const blocked = pending?.state === "blocked" && pending.blocker ? pending : null;
-  const kind = dockKind({ lifecycle, blocked: !!blocked, recovery, wakeFailed: didntWake, queueLength: queue.length });
+  const kind = closed ? (archived ? "restore" : stopOverdue ? "stop" : null)
+    : withoutPro && !stopOverdue ? (queue.length || blocked ? "queue" : null)
+      : setupFailed && unanswered ? "wake" : dockKind({ lifecycle, blocked: !!blocked, recovery, wakeFailed: didntWake, stopUnconfirmed: stopOverdue, queueLength: queue.length });
   const action = queueAction(queue, lifecycle, activity);
   const editingReason = editing ? "Finish editing first" : undefined;
   // Only the read profile confirms scope: undefined until then. A legacy project-scoped Bot names its
@@ -332,10 +391,11 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
   const scopeReason = recovery === "replace" && projectScope === undefined
     ? (profile.readError ? `Couldn’t load ${name}’s details` : `Loading ${name}’s details`)
     : undefined;
-  const queueRows: PendingRow[] = queue.map((item) => ({ id: item.id, text: item.text, editable: true }));
+  const queueRows: PendingRow[] = queue.map((item) => ({ id: item.id, text: item.text, editable: !withoutPro }));
   const rowHandlers = {
-    editingId: editing?.id ?? null,
-    selectedId: selectedRow,
+    // A change begun before Pro ended waits with its text, and goes on with Pro.
+    editingId: withoutPro ? null : editing?.id ?? null,
+    selectedId: withoutPro ? null : selectedRow,
     onSelect: setSelectedRow,
     onEdit: startEdit,
     onSaveEdit: () => void endEdit(true),
@@ -345,7 +405,7 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
   // A message a blocker kept heads the queue in every card. While another row
   // is edited it stays put: taking it back would mix it into that row's text.
   const keptRows: PendingRow[] = blocked
-    ? [{ id: "held", text: blocked.text, editable: !editing && blocked.blocker?.kind !== "unconfirmed" }, ...queueRows]
+    ? [{ id: "held", text: blocked.text, editable: !withoutPro && !editing && blocked.blocker?.kind !== "unconfirmed" }, ...queueRows]
     : queueRows;
   const keptRowHandlers = {
     ...rowHandlers,
@@ -356,11 +416,23 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
     },
     onDelete: (rowId: string) => (rowId === "held" ? discardPendingSend(key) : removeItem(rowId)),
   };
-  // It stands in the card, not in the conversation. The service can neither change nor delete it.
+  const failureTitle = setupFailed ? `Couldn’t set up ${projectName ?? name}` : `${name} didn’t wake`;
+  // The original message appears once in the card until the service retries it.
   const shownMessages = useMemo(() => (unanswered ? messages.slice(0, -1) : messages), [messages, unanswered]);
   let dock: ReactNode = null;
   if (kind === "restore") {
-    dock = <RestoreBar name={name} busy={busy === "restore"} onRestore={() => void runAction("restore")} />;
+    dock = <RestoreBar name={name} busy={busy === "restore"} failed={restoreFailed} onRestore={() => void runAction("restore")} />;
+  } else if (kind === "stop") {
+    dock = (
+      <PendingCard
+        kind="stop"
+        title="Stop not confirmed"
+        lead={<CircleDashed className="text-yellow-text size-3.5" strokeWidth={1.5} aria-hidden="true" />}
+        rows={closed ? [] : keptRows}
+        action={{ label: "Check again", icon: "check", busy: checkingStop, onClick: () => void checkStopAgain() }}
+        {...keptRowHandlers}
+      />
+    );
   } else if (kind === "blocker" && blocked?.blocker) {
     dock = (
       <PendingCard
@@ -381,9 +453,13 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
     dock = (
       <PendingCard
         kind="wake"
-        title={`${name} didn’t wake`}
+        title={failureTitle}
         lead={<TriangleAlert className="text-red-text size-3.5" strokeWidth={1.5} aria-hidden="true" />}
         rows={[{ id: unanswered.id, text: unanswered.text, editable: false }, ...keptRows]}
+        secondary={setupFailed ? {
+          label: "Open setup", icon: "review",
+          onClick: () => { requestUserSettingsSection("cloud-computer"); onReconnect(); },
+        } : null}
         // A machine that can't be started again leaves nothing to offer here.
         action={recovery ? {
           label: "Retry",
@@ -425,7 +501,7 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
     );
   } else if (kind === "queue") {
     const first = queue[0]!;
-    const pendingAction: PendingAction | null = action === "resume" || lifecycle === "paused"
+    const pendingAction: PendingAction | null = withoutPro ? null : action === "resume" || lifecycle === "paused"
       ? { label: "Resume", icon: "resume", busy: busy === "resume", onClick: () => void runAction("resume") }
       : action === "send"
         ? {
@@ -450,15 +526,15 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
       />
     );
   } else if (kind === "paused") {
-    dock = <PausedLine busy={busy === "resume"} onResume={() => void runAction("resume")} />;
+    dock = <PausedLine label={pausedLabel(activity)} busy={busy === "resume"} onResume={() => void runAction("resume")} />;
   }
 
   // A turn that ended without an answer on a healthy machine: its outcome note
   // in the thread carries Retry, which sends the request again as a new send.
-  const retry = retryableTurn(messages, { lifecycle, activity, queueLength: queue.length, recovery, pending: !!pending || didntWake });
+  const retry = withoutPro ? null : retryableTurn(messages, { lifecycle, activity, queueLength: queue.length, recovery, pending: !!pending || didntWake });
 
   const recoverHint = recovery && !didntWake ? "Recover to send" : undefined;
-  const wakeReason = didntWake ? `${name} didn’t wake.${recovery ? " Retry to send." : ""}` : undefined;
+  const wakeReason = didntWake ? `${failureTitle}.${recovery ? " Retry to send." : ""}` : undefined;
   const firstLoad = history.data === undefined;
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col" data-bot-view={id} data-bot-lifecycle={lifecycle}>
@@ -470,7 +546,11 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
         </Tooltip>
       </div>
       <BotIdentity scope={scope} profile={profile.data} profileError={profile.readError} onRetryProfile={profile.refresh} name={name} avatar={avatar} activity={activity} lifecycle={lifecycle} modelText={modelText} />
-      {firstLoad ? (
+      {closed ? (
+        <div className="mx-auto flex w-full max-w-3xl flex-1 items-center px-6" data-bot-closed="">
+          <BotRetryLine cause={`You don’t have access to a repository ${name} has read from.`} busy={askingAccess} onRetry={() => void askAccess()} className="justify-center" />
+        </div>
+      ) : firstLoad ? (
         history.readError ? (
           <div className="mx-auto flex w-full max-w-3xl flex-1 items-center px-6">
             <BotRetryLine cause={`Couldn’t load ${name}’s history`} onRetry={history.refresh} className="justify-center" />
@@ -489,19 +569,30 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
           messages={shownMessages}
           pending={pending}
           live={live}
-          emptyHint={archived ? undefined : `What should ${name} look into?`}
+          emptyHint={archived || withoutPro ? undefined : `What should ${name} look into?`}
           onOpenFile={openFile}
           onOpenResult={openResult}
           opening={opening}
+          denied={denied}
           retry={retry ? { messageId: retry.messageId, onRetry: () => void send(retry.text, undefined, { keepDraft: true }) } : null}
         />
       )}
       <div className="mx-auto flex w-full max-w-3xl min-w-0 shrink-0 flex-col gap-2 px-6 pb-4">
-        {history.data && history.error && (
+        {history.data && (!online ? (
+          // The card of a message that couldn't go out says it already.
+          blocked?.blocker?.kind !== "offline" && <OfflineLine label={offlineLabel(history.updatedAt)} />
+        ) : history.error && (
           <BotRetryLine cause="Couldn’t refresh" tone="yellow" onRetry={history.refresh} />
-        )}
+        ))}
         {dock}
-        {!archived && (
+        {withoutPro ? (
+          <ProEndedBar
+            running={botIsBusy(activity) && !stopOverdue}
+            stopping={!!stop}
+            onStop={() => void requestStop()}
+            onUpgrade={() => openUpgradeToPro(scope.organizationId)}
+          />
+        ) : !archived && (
           <BotComposer
             ref={inputRef}
             name={name}
@@ -510,21 +601,22 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
             onSubmit={() => void (editing ? endEdit(true) : send(draft))}
             agent={profile.data?.agent ?? ""}
             modelSummary={modelText}
-            modelMenu={modelMenu}
-            running={botIsBusy(activity)}
-            stopping={busy === "stop"}
-            onStop={() => void runAction("stop")}
+            running={botIsBusy(activity) && !stopOverdue}
+            stopping={!!stop}
+            onStop={() => void requestStop()}
             editing={!!editing}
             onCancelEdit={() => void endEdit(false)}
+            closed={closed}
             onArrowUpEmpty={queue.length ? () => setSelectedRow(queue[queue.length - 1]!.id) : undefined}
             disabledReason={editing ? undefined
+              : stopOverdue ? "Stop not confirmed. Check it first."
               : lifecycle === "paused" ? `${name} is paused. Resume to send.`
                 : recoverHint ?? wakeReason ?? (blocked?.blocker?.kind === "unconfirmed" ? "Check the pending message first" : undefined)}
-            hint={recoverHint}
+            hint={stopOverdue ? undefined : recoverHint}
           />
         )}
       </div>
-      <FileDialog file={active ? file : null} onClose={() => setFile(null)} />
+      <FileDialog file={active && !withoutPro ? file : null} onClose={() => setFile(null)} />
       <LifecycleConfirm
         kind={archiving ? "archive" : null}
         name={name}

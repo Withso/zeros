@@ -113,6 +113,15 @@ class FilmPlaceTest {
     }
 
     @Test
+    fun `boxes in boxes without an end are left alone`() {
+        val levels = 100_000
+        val bytes = bytes { repeat(levels) { writeInt(8 * (levels - it)).also { write(words("moov")) } } }
+        film.writeBytes(bytes)
+        removePlaceOfFilm(film)
+        assertContentEquals(bytes, film.readBytes())
+    }
+
+    @Test
     fun `something else stays as it is`() {
         val broken = box("moov", box("udta", box("loci", words("Berlin")))).copyOf(20)
         for (bytes in listOf(

@@ -4,6 +4,7 @@
 // before the next turn — never interrupt a running turn, never require the
 // user to reconnect the chat.
 
+import * as sessionPaths from "../../../session-paths";
 import { LocalRuntimeClocks } from "../../../local-runtime-idle";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -54,11 +55,11 @@ vi.mock("../app-server", () => ({
         turns: [] as Array<{ threadId?: string }>,
       };
       rt.boots.push(record);
-      const request = vi.fn(async (method: string) => {
+      const request = vi.fn(async (method: string, params?: { threadId?: string }) => {
         if (method === "thread/compact/start") return rt.compact();
         if (rt.replies.has(method)) return rt.replies.get(method);
         if (method === "thread/turns/list") return { data: [{ id: "saved-turn", status: "completed" }] };
-        if (method === "thread/read") return { thread: { id: rt.startedThread(boot), path: "/fixture/thread", ephemeral: false, status: { type: "idle" } } };
+        if (method === "thread/read") return { thread: { id: params?.threadId ?? rt.startedThread(boot), path: "/fixture/thread", ephemeral: false, status: { type: "idle" } } };
         if (method === "thread/queue/list") return { data: [], nextCursor: null };
         if (method === "thread/goal/get") return { goal: null };
         if (method === "thread/backgroundTerminals/list" || method === "thread/list") return { data: [], nextCursor: null };
@@ -392,6 +393,166 @@ describe("finished Local Codex threads", () => {
     await send();
     return { ...fixture, sessionId, send, child: rt.boots[0]! };
   }
+
+  it.each(["completed", "failed", "interrupted", "child only", "untracked"])(
+    "checks the latest parent turn after a child drains (%s)", async ending => {
+      const { adapter, child, sessionId, send } = await finished();
+      const parent = adapter["sessions"].get(sessionId)!.threadId;
+      const notify = (threadId: string, id: string, status: string) =>
+        child.notify(status === "inProgress" ? "turn/started" : "turn/completed", { threadId, turn: { id, status } });
+      rt.runTurnImpl = async () => {
+        notify(parent, "turn-0", "inProgress");
+        notify("child", "task", "inProgress");
+        notify(parent, "turn-0", "completed");
+        return { turnId: "turn-0", status: "completed" };
+      };
+      let settledAt = 0;
+      const prompt = send().then(result => { settledAt = Date.now(); return result; });
+      await vi.advanceTimersByTimeAsync(100);
+      notify("child", "task", "completed");
+      await vi.advanceTimersByTimeAsync(200);
+      if (ending !== "child only") {
+        if (ending !== "untracked") notify(parent, "summary", "inProgress");
+        notify(parent, "turn-0", "completed");
+        await vi.advanceTimersByTimeAsync(200);
+        notify(parent, "summary", ending === "untracked" ? "completed" : ending);
+        notify(parent, "turn-0", "completed");
+      }
+      // A stale rollout can still show the first success after a failed report.
+      const latest = ending === "completed" || ending === "untracked" ? "summary" : "turn-0";
+      rt.replies.set("thread/turns/list", { data: [{ id: latest, status: "completed" }] });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await prompt).toMatchObject({ stopReason: ending === "interrupted" ? "cancelled" : "end_turn" });
+      await vi.advanceTimersByTimeAsync(1_799_999 - (Date.now() - settledAt));
+      expect(child.disposed).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(child.disposed).toBe(ending === "completed" || ending === "child only");
+      if (ending === "completed") {
+        rt.replies.set("thread/turns/list", { data: [{ id: "turn-0", status: "completed" }] });
+        await expect(send()).rejects.toMatchObject({ failure: { kind: "protocol-error" } });
+        expect(rt.boots[1].turns).toEqual([]);
+      }
+    },
+  );
+
+  it.each(["interrupted", "completed"])("waits for a matching %s receipt after Stop and verifies it again on wake", async status => {
+    const { adapter, child, sessionId, send } = await finished();
+    const turn = { id: "turn-0", status, completedAt: 1, items: [{ type: "userMessage", content: [{ type: "text", text: "continue" }] }] };
+    const state = adapter["sessions"].get(sessionId)!;
+    let settle!: () => void;
+    rt.runTurnImpl = () => new Promise(resolve => {
+      child.notify("turn/started", { threadId: state.threadId, turn });
+      settle = () => resolve({ turnId: turn.id, status: status === "interrupted" ? "cancelled" : status });
+    });
+    const turnDone = send();
+    await vi.advanceTimersByTimeAsync(0);
+    await adapter.cancel({ sessionId });
+    await vi.advanceTimersByTimeAsync(1_800_000);
+    expect(child.disposed).toBe(false);
+    child.notify("turn/completed", { threadId: state.threadId, turn });
+    child.notify("turn/completed", { threadId: state.threadId, turn: { id: "previous", status: "completed" } });
+    settle();
+    expect(await turnDone).toMatchObject({ stopReason: "cancelled" });
+    for (const wrong of [[], [{ ...turn, id: "old" }], [{ ...turn, status: "failed" }]]) {
+      rt.replies.set("thread/turns/list", { data: wrong });
+      await vi.advanceTimersByTimeAsync(1_800_000);
+      expect(child.disposed).toBe(false);
+    }
+    rt.replies.set("thread/turns/list", { data: [turn] });
+    state.pendingApprovals.set("pending", {} as never);
+    await vi.advanceTimersByTimeAsync(1_800_000);
+    expect(child.disposed).toBe(false);
+    state.pendingApprovals.clear();
+    await vi.advanceTimersByTimeAsync(1_799_999);
+    expect(child.disposed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(child.disposed).toBe(true);
+    rt.replies.set("thread/turns/list", { data: [{ ...turn, status: "failed" }] });
+    await expect(send()).rejects.toMatchObject({ failure: { kind: "protocol-error" } });
+    expect(rt.boots[1].turns).toEqual([]);
+  });
+
+  it("waits a full interval after a late orphan interrupt settles without disturbing a second send", async () => {
+    const { adapter, child, sessionId, send } = await finished();
+    const state = adapter["sessions"].get(sessionId)!;
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    const interrupt = vi.spyOn(state.runtime, "interruptTurn").mockReturnValue(pending);
+    state.postCancelInterruptUntil = Date.now() + 5000;
+    const orphan = { threadId: state.threadId, turn: { id: "orphan", status: "interrupted" } };
+    child.notify("turn/started", orphan);
+    expect(interrupt).toHaveBeenCalledWith(state.threadId, "orphan");
+    child.notify("turn/completed", orphan);
+    expect(await send()).toMatchObject({ stopReason: "end_turn" });
+    await vi.advanceTimersByTimeAsync(1_799_999);
+    finish();
+    await vi.advanceTimersByTimeAsync(1_799_999);
+    expect(child.disposed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(child.disposed).toBe(true);
+    expect(interrupt).toHaveBeenCalledOnce();
+  });
+
+  it("does not interrupt manual compaction after Stop during image preparation", async () => {
+    const { adapter, child, sessionId, send } = await finished();
+    const state = adapter["sessions"].get(sessionId)!;
+    const interrupt = vi.spyOn(state.runtime, "interruptTurn");
+    const root = await mkdtemp(path.join(os.tmpdir(), "codex-image-"));
+    cleanups.push(() => rm(root, { recursive: true, force: true }));
+    let release!: () => void;
+    const preparing = new Promise<void>(resolve => { release = resolve; });
+    const dir = vi.spyOn(sessionPaths, "ensureSessionDir").mockImplementationOnce(async () => {
+      await preparing;
+      return { root, env: root, log: root, telemetry: root };
+    });
+    const pending = adapter.prompt({
+      sessionId, prompt: [{ type: "image", mimeType: "image/png", data: "AA==" }],
+    });
+    try {
+      await vi.waitFor(() => expect(dir).toHaveBeenCalledWith(sessionId));
+      await adapter.cancel({ sessionId });
+    } finally {
+      release();
+      dir.mockRestore();
+    }
+    expect(await pending).toMatchObject({ stopReason: "cancelled" });
+    expect(child.turns).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(15_001);
+    await adapter.compactContext({ sessionId });
+    expect(rt.compact).toHaveBeenCalledOnce();
+    const compact = { threadId: state.threadId, turn: { id: "compact", status: "inProgress" } };
+    child.notify("turn/started", compact);
+    expect(interrupt).not.toHaveBeenCalled();
+    const item = { threadId: state.threadId, turnId: "compact", item: { id: "summary", type: "contextCompaction" } };
+    child.notify("item/started", item);
+    child.notify("item/completed", item);
+    child.notify("turn/completed", { ...compact, turn: { id: "compact", status: "completed" } });
+    await vi.advanceTimersByTimeAsync(1_800_000);
+    expect(child.disposed).toBe(false);
+    expect(await send()).toMatchObject({ stopReason: "end_turn" });
+    await vi.advanceTimersByTimeAsync(1_800_000);
+    expect(child.disposed).toBe(true);
+  });
+
+  it("stops before admission without reusing an older deadline or cancelling the next send", async () => {
+    const { adapter, child, sessionId, send } = await finished();
+    const pending = send();
+    await adapter.cancel({ sessionId });
+    expect(await pending).toMatchObject({ stopReason: "cancelled" });
+    expect(child.turns).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1_800_000);
+    expect(child.disposed).toBe(false);
+    expect(await send()).toMatchObject({ stopReason: "end_turn" });
+    expect(child.turns).toHaveLength(2);
+  });
+
+  it("keeps an interrupted acknowledgement with no native completion and does not reuse an earlier success", async () => {
+    const { child, send } = await finished();
+    rt.runTurnImpl = async () => ({ turnId: "turn-0", status: "cancelled" });
+    await send();
+    await vi.advanceTimersByTimeAsync(1_800_000);
+    expect(child.disposed).toBe(false);
+  });
 
   it.each([
     ["thread/queue/list", { data: [{}], nextCursor: null }],

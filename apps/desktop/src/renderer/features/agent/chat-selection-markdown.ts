@@ -63,6 +63,8 @@ function renderSelectionNode(render: RenderNode, node: Node, lineStart: boolean,
     }) : text;
   }
   if (!(node instanceof Element)) return children(render, node, lineStart, literal);
+  const formula = node.getAttribute("data-formula");
+  if (formula !== null) return formula;
   if (node.matches("button[data-local-link-pill]")) {
     const label = node.querySelector("[data-local-link-label]");
     return label ? link(children(render, label, false, false), node.getAttribute("data-local-link-href")) : "";
@@ -128,7 +130,7 @@ export function chatSelectionMarkdown(range: Range): string {
     element;
     element = element.parentElement) {
     if (insideCell && element.matches("td, th, tr, thead, tbody, tfoot, table")) continue;
-    if (!element.matches("a, b, strong, i, em, code, pre, .zeros-md-codeblock, h1, h2, h3, h4, h5, h6, blockquote, li, ul, ol, td, th, tr, thead, tbody, tfoot, table, button[data-local-link-pill], [data-local-link-label]")) continue;
+    if (!element.matches("a, b, strong, i, em, code, pre, .zeros-md-codeblock, h1, h2, h3, h4, h5, h6, blockquote, li, ul, ol, td, th, tr, thead, tbody, tfoot, table, button[data-local-link-pill], [data-local-link-label], [data-formula]")) continue;
     const wrapper = element.cloneNode(false);
     if (element.localName === "ol") {
       const start = Array.from(element.children).findIndex(child => range.intersectsNode(child));

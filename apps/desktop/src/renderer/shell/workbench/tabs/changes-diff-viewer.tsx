@@ -64,6 +64,7 @@ import {
   type WorkspaceFileDiffQuery,
 } from "../../workspace-file-data-cache";
 import { inWorkspaceFolder } from "@/renderer/state/workspace-repositories";
+import { useShortcutText } from "@/renderer/state/shortcuts";
 import { useOpenFileInWorkbench, useOpenLinkedFileInWorkbench } from "../use-open-file";
 import { MarkdownPreview } from "./markdown-preview";
 import { ChangesImageCompare } from "./changes-image-compare";
@@ -90,7 +91,6 @@ import {
 import {
   changesFileOnScreen,
   useViewedHotkey,
-  VIEWED_SHORTCUT,
 } from "./use-viewed-hotkey";
 import {
   changesDiffDataKey,
@@ -151,8 +151,6 @@ import { reviewContentRevision, reviewThreadPlacement } from "@/renderer/feature
 import { ConflictNavigator } from "@/renderer/features/code-review/conflict-navigator";
 import { reviewStepTargets } from "@/renderer/features/code-review/review-comment-stepper";
 import {
-  NEXT_COMMENT_SHORTCUT,
-  PREVIOUS_COMMENT_SHORTCUT,
   ReviewCommentSteps,
   useReviewCommentSteps,
 } from "@/renderer/features/code-review/review-comment-steps";
@@ -1654,6 +1652,8 @@ export function ChangesDiffViewer({
     () => reviewStepTargets(review.threads, shown, snapshotFor),
     [review.threads, shown, snapshotFor],
   );
+  const nextCommentKeys = useShortcutText("next-review-comment");
+  const previousCommentKeys = useShortcutText("previous-review-comment");
   const commentSteps = useReviewCommentSteps({
     active,
     scroller,
@@ -1837,11 +1837,11 @@ export function ChangesDiffViewer({
                 <DropdownMenuSeparator />
                 <DropdownMenuItem disabled={!commentSteps.below} onSelect={commentSteps.next}>
                   Next comment
-                  <DropdownMenuShortcut>{NEXT_COMMENT_SHORTCUT}</DropdownMenuShortcut>
+                  {nextCommentKeys && <DropdownMenuShortcut>{nextCommentKeys}</DropdownMenuShortcut>}
                 </DropdownMenuItem>
                 <DropdownMenuItem disabled={!commentSteps.above} onSelect={commentSteps.previous}>
                   Previous comment
-                  <DropdownMenuShortcut>{PREVIOUS_COMMENT_SHORTCUT}</DropdownMenuShortcut>
+                  {previousCommentKeys && <DropdownMenuShortcut>{previousCommentKeys}</DropdownMenuShortcut>}
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
@@ -1971,6 +1971,7 @@ function ChangesDiffHeader({
     onRead: (read: { text: string | null } | "failed") => void;
   };
 }) {
+  const viewedKeys = useShortcutText("toggle-file-viewed");
   // A card without a list patch draws its own -U3 patch first; full context
   // waits for hidden-line expansion or copy.
   const depth = file.patch ? "full" : "patch";
@@ -2259,7 +2260,7 @@ function ChangesDiffHeader({
       {/* The checkbox alone; its name stays Viewed for screen readers. */}
       <Tooltip
         label={viewed ? "Mark unviewed" : "Mark viewed"}
-        shortcut={VIEWED_SHORTCUT}
+        shortcut={viewedKeys}
       >
         <label
           className={cn(

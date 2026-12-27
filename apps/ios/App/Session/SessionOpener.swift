@@ -27,12 +27,19 @@ enum SessionOpening {
 }
 
 /// A workspace opened from Home or a link: its chat takes this screen's place as soon as it is known which one that is.
-/// Until then it looks like the chat that comes.
+/// Until then it looks like the chat that comes, down to its title and message field, so nothing moves when it does.
 struct SessionOpener: View {
     let scope: OrganizationStores
     let key: ChatCacheKey.Workspace
+    /// This screen took the place of another one, which the stack has to show before a chat can take its place in turn: a chat
+    /// that comes in the same update never shows. From Home it does, and there it has to be the same update, for a chat that
+    /// comes while this screen slides in would end the slide.
+    var waits = false
     let open: (ChatCacheKey) -> Void
+    @State private var safeBottom = BottomGap.ofWindow
 
+    private var row: CloudWorkspaceDocument? { workspaces.document(key) }
+    private var name: String { row.map { $0.title ?? $0.name } ?? "" }
     private var workspaces: WorkspaceStore { scope.workspaces }
     private var detail: Resource<WorkspaceDetail>? { workspaces.detail(key) }
 
@@ -40,7 +47,7 @@ struct SessionOpener: View {
 
     private var next: Next? {
         guard let list = workspaces.sessions(in: key), let chats = list.value?.chats else { return nil }
-        if let id = SessionOpening.chat(of: chats, waiting: scope.chats.waiting(in: key), last: scope.chats.lastShown[key]) {
+        if let id = SessionOpening.chat(of: chats, waiting: scope.chats.waiting(in: key), last: scope.chats.lastShown(in: key)) {
             return .chat(id)
         }
         // Nothing was written here yet. Only once the list is read: a saved copy can be older than the first chat.
@@ -52,30 +59,79 @@ struct SessionOpener: View {
             : workspaces.sessions(in: key)?.value == nil && workspaces.sessions(in: key)?.failed == true
     }
 
+    /// One line in the middle, where no chat comes.
+    private var quiet: LocalizedStringKey? {
+        // What was said there can still be read, so this stands only where there is no chat.
+        if case .unavailableInThisVersion = detail?.value, next == .first || failed { return "Not available in this version" }
+        if failed { return scope.chats.online ? "Couldn’t load this chat" : "You’re offline" }
+        return next == .first && !workspaces.canStartSession(in: key) ? "No chats yet" : nil
+    }
+
     var body: some View {
         Group {
-            if case .unavailableInThisVersion = detail?.value {
-                QuietScreen(line: "Not available in this version")
-            } else if failed {
-                QuietScreen(line: scope.chats.online ? "Couldn’t load this chat" : "You’re offline", button: "Try again") {
-                    Task { await workspaces.openWorkspace(key) }
+            if let quiet {
+                if failed, quiet != "Not available in this version" {
+                    QuietScreen(line: quiet, button: "Try again") { Task { await workspaces.openWorkspace(key) } }
+                } else {
+                    QuietScreen(line: quiet)
                 }
-            } else if next == .first, !workspaces.canStartSession(in: key) {
-                QuietScreen(line: "No chats yet")
             } else {
-                ZerosColor.canvas
+                SessionSkeleton()
+                    .safeAreaInset(edge: .bottom, spacing: 0) { if scope.mayWrite(in: key) { field } }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .readsBottomInset(into: $safeBottom)
         .background(ZerosColor.canvas)
-        .navigationTitle(workspaces.document(key).map { $0.title ?? $0.name } ?? "")
+        .navigationTitle(name)
         .navigationBarTitleDisplayMode(.inline)
-        .onChange(of: next, initial: true) { _, next in
-            switch next {
-            case .chat(let id): open(ChatCacheKey(workspace: key, chatID: id))
-            case .first: if let chat = workspaces.startSession(in: key) { open(chat) }
-            case nil: break
+        .toolbar {
+            if quiet == nil {
+                ToolbarItem(placement: .principal) {
+                    SessionTitleLabel(title: name, repository: row?.repository.repositoryName ?? "", detail: detailWords, status: .idle)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { } label: { Label { Text("More") } icon: { Image("lucide-ellipsis") } }.disabled(true)
+                }
             }
         }
+        .onChange(of: next, initial: true) { _, next in
+            if waits { Task { go(to: next) } } else { go(to: next) }
+        }
+    }
+
+    private func go(to next: Next?) {
+        switch next {
+        case .chat(let id): open(ChatCacheKey(workspace: key, chatID: id))
+        case .first: if let chat = workspaces.startSession(in: key) { open(chat) }
+        case nil: break
+        }
+    }
+
+    private var detailWords: String {
+        row?.state == .known(.stopped) && row?.archivedAt == nil ? String(localized: "Asleep") : ""
+    }
+
+    private var field: some View {
+        SessionFieldPlace()
+            .padding(.horizontal, SessionMetrics.dockMargin)
+            .padding(.top, SessionMetrics.dockGap)
+            .padding(.bottom, BottomGap.of(safeBottom))
+    }
+}
+
+/// The message field at rest, before there is a chat to write to.
+private struct SessionFieldPlace: View {
+    var body: some View {
+        HStack(spacing: 10) {
+            ComposerRoundFace(image: "lucide-plus", side: ComposerSize.closedButton).composerTouch(ComposerSize.closedButton)
+            Text("Send follow up").font(.body).foregroundStyle(ZerosColor.secondary)
+                .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+            ComposerRoundFace(image: "lucide-mic", side: ComposerSize.closedButton).composerTouch(ComposerSize.closedButton)
+        }
+        .padding(.horizontal, 10)
+        .frame(minHeight: ComposerSize.closedHeight)
+        .glassEffect(.board, in: .capsule)
+        .accessibilityHidden(true)
     }
 }

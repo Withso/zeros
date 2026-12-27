@@ -24,11 +24,12 @@ struct SessionNoticeBar: View {
     let model: SessionModel
 
     var body: some View {
-        let notice = model.notice
+        // Where the chat can't be shown, its own line in the middle says why.
+        let notice = SessionTimelineState.current(model).isQuiet ? nil : model.notice
         VStack(spacing: 0) {
             if let notice {
                 SessionNoticePill(notice: notice)
-                    .padding(EdgeInsets(top: 4, leading: 16, bottom: 0, trailing: 16))
+                    .padding(.horizontal, 16)
                     .frame(maxWidth: .infinity)
                     .id(notice.id)
                     .transition(.opacity.combined(with: .move(edge: .top)))
@@ -44,11 +45,11 @@ struct SessionNoticePill: View {
 
     var body: some View {
         if let action = notice.action, action.title == nil {
-            Button { action.run() } label: { pill(.regular.interactive()) }
+            Button { action.run() } label: { pill(.board.interactive()) }
                 .buttonStyle(.plain)
                 .accessibilityHint("Tries again")
         } else {
-            pill(.regular)
+            pill(.board)
         }
     }
 

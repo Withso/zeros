@@ -7,6 +7,7 @@ import build.zeros.core.AccountUser
 import build.zeros.core.MeResponse
 import build.zeros.core.Organization
 import build.zeros.core.OrganizationWorkspaceCapabilities
+import build.zeros.core.PersonalFolder
 import build.zeros.core.Placement
 import build.zeros.core.SavedRead
 import build.zeros.core.SavedReadChange
@@ -21,6 +22,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
 import java.time.Instant
 
 /** On a phone, because its own SQLite runs here. */
@@ -81,6 +83,24 @@ class AccountStoreTest {
 
             store.open(dana, me(dana, "org-1"))
             assertNull(store.read(dana, first, "list"))
+        }
+
+    @Test
+    fun signingOutTakesWhatWasSharedAndPhotographedWithIt() =
+        runBlocking {
+            val store = AccountStore(context)
+            val files = PersonalFolder.entries.map { context.cacheDir.resolve("${it.path}/one/file.txt") }
+            val other = context.cacheDir.resolve("other.txt")
+            for (file in files + other) {
+                file.parentFile?.mkdirs()
+                file.writeText("words")
+            }
+            store.eraseAll(except = dana)
+            assertEquals(files, files.filter { it.exists() })
+
+            store.eraseAll()
+            assertEquals(emptyList<File>(), files.filter { it.exists() })
+            assertTrue("it belongs to somebody else", other.delete())
         }
 
     @Test

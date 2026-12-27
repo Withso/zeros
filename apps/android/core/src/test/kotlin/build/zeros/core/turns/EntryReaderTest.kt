@@ -66,6 +66,52 @@ class EntryReaderTest {
     }
 
     @Test
+    fun `only a person's own words that began a turn can be changed`() {
+        val chat = """{"chatId":"c","title":"Tests","agentId":"claude","link":"zeros://chat/c"}"""
+        assertTrue(person(""""text":"go"""").canChange)
+        assertTrue(person(""""text":"go","autoAction":"","localFrom":null""").canChange)
+        assertFalse(person(""""text":"Create a PR","autoAction":"create-pr"""").canChange)
+        assertFalse(person(""""text":"Something new","autoAction":"from-a-newer-version"""").canChange)
+        assertFalse(person(""""text":"Look at this","localFrom":$chat""").canChange)
+        assertFalse(person(""""text":"and that","steeredTurnId":"turn-1"""").canChange)
+        assertFalse(person(""""text":"Done.","localNote":$chat""").canChange)
+    }
+
+    @Test
+    fun `a message from another chat has its title, also a blank one`() {
+        fun from(title: String) =
+            person(""""text":"Look","localFrom":{"chatId":"c","title":"$title","agentId":null,"link":"l"}""").from
+
+        assertEquals("Tests", from("Tests"))
+        assertEquals("", from(""))
+        assertNull(person(""""text":"Look"""").from)
+    }
+
+    @Test
+    fun `a pull request action says what it is before the words that went with it`() {
+        val draft =
+            """
+            "segments":[{"type":"text","text":"keep "},
+              {"type":"mention","label":"Row.swift","path":"App/Row.swift","kind":"file"},
+              {"type":"text","text":" small\n"}]
+            """
+
+        fun words(
+            action: String,
+            parts: String = draft,
+        ) = person(""""text":"Create a PR","retryText":"The whole brief","autoAction":"$action",$parts""").text
+
+        for (action in listOf("create-pr", "create-draft-pr", "resolve", "commit-and-push", "update-branch")) {
+            assertEquals("Create a PR\n\nkeep Row.swift small", words(action))
+        }
+        assertEquals("Create a PR", words("create-pr", """"segments":[]"""))
+        val picture = """"segments":[{"type":"attachment","name":"a.png","mimeType":"image/png","kind":"image"}]"""
+        assertEquals("Create a PR", words("create-pr", picture))
+        assertEquals("keep Row.swift small", words("design-sync"), "its text is no name for its parts")
+        assertEquals("keep Row.swift small", person(""""text":"keep @App/Row.swift small",$draft""").text)
+    }
+
+    @Test
     fun `an older message has its files beside its text`() {
         val asked =
             person(

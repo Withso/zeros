@@ -1,6 +1,7 @@
-// All Bots: the owner's Bots in this organization, private to them. Personal
-// lists active and paused Bots; Archived lists archived ones, each with
-// Unarchive. Search filters the current tab; a tile opens that Bot.
+// All Bots: the owner's Bots in this organization, private to them. Active
+// lists every Bot that isn't archived, paused ones too; Archived lists the
+// others, each with Unarchive. Search filters the current tab; a tile opens
+// that Bot.
 
 import { useRef, type KeyboardEvent } from "react";
 import { Plus, Search } from "lucide-react";
@@ -11,7 +12,6 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "../../shared/ui/pr
 import { Tabs, TabsList, TabsTrigger } from "../../shared/ui/primitives/tabs";
 import { BotAvatar } from "./avatar";
 import { directoryBots, lastActiveLabel, type BotsTab } from "./bots-model";
-import { BotsEmpty } from "./bots-empty";
 
 export interface BotsDirectoryProps {
   bots: readonly BotSummary[];
@@ -31,8 +31,8 @@ export function BotsDirectory(props: BotsDirectoryProps) {
   const { bots, tab, query } = props;
   const gridRef = useRef<HTMLDivElement>(null);
   const shown = directoryBots(bots, tab, query);
-  const personal = bots.filter((bot) => bot.lifecycle !== "archived").length;
-  const archived = bots.length - personal;
+  const active = bots.filter((bot) => bot.lifecycle !== "archived").length;
+  const archived = bots.length - active;
 
   // Arrow keys walk the tiles by row and column; Escape returns to the open Bot.
   const onGridKey = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -76,7 +76,7 @@ export function BotsDirectory(props: BotsDirectoryProps) {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <TabsList variant="chrome" aria-label="Bots" className="p-0">
               <TabsTrigger variant="chrome" value="personal" data-all-tab="personal">
-                Personal <span className="text-fg3 font-normal tabular-nums">{personal}</span>
+                Active <span className="text-fg3 font-normal tabular-nums">{active}</span>
               </TabsTrigger>
               <TabsTrigger variant="chrome" value="archived" data-all-tab="archived">
                 Archived <span className="text-fg3 font-normal tabular-nums">{archived}</span>
@@ -97,7 +97,7 @@ export function BotsDirectory(props: BotsDirectoryProps) {
             </InputGroup>
           </div>
         </Tabs>
-        <div role="tabpanel" aria-label={tab === "archived" ? "Archived Bots" : "Personal Bots"} className="@container/bots">
+        <div role="tabpanel" aria-label={tab === "archived" ? "Archived Bots" : "Active Bots"} className="@container/bots">
           {shown.length > 0 ? (
             <div
               ref={gridRef}
@@ -120,10 +120,8 @@ export function BotsDirectory(props: BotsDirectoryProps) {
               <p className="text-fg2 m-0 text-xs leading-4.5">No Bots match “{query.trim()}”</p>
               <Button type="button" variant="ghost" size="compact" onClick={() => props.onQuery("")}>Clear search</Button>
             </div>
-          ) : tab === "archived" ? (
-            <p className="text-fg3 m-0 py-12 text-center text-xs leading-4.5" data-all-empty="">No archived Bots</p>
           ) : (
-            <BotsEmpty onNew={props.onNew} />
+            <p className="text-fg3 m-0 py-12 text-center text-xs leading-4.5" data-all-empty="">{tab === "archived" ? "No archived Bots" : "No active Bots"}</p>
           )}
         </div>
       </div>

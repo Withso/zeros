@@ -1,8 +1,9 @@
+import { decodeStoredAgentMessage } from "@zeros/protocol/agent-messages";
 import { CloudCacheKnownSchema, type CloudCacheKnown } from "../../../../shared/cloud-chat-cache";
 import { subscribeWorkspaceAccessEnded, workspaceAccessEnded } from "../team-sharing-registry";
 import type { CloudHistoryReadOptions } from "../cloud-v2";
 import { WorkspaceScopeSchema, workspaceScopeKey, type WorkspaceScope, type WorkspaceTranscriptWindow } from "@zeros/protocol/workspace-client";
-import type { TranscriptAuthority } from "./workspace-transcript-attachment";
+import { readDesktopTranscript, type TranscriptAuthority } from "./workspace-transcript-attachment";
 import type { BridgeMessage } from "./messages";
 import type { CloudPromptReceiptFrame, CloudPromptReceiptStreamFrame } from "@zeros/protocol/cloud-v2-prompts";
 import { CloudWorkspaceReadOnlyError } from "../cloud-workspace-read-only";
@@ -2189,6 +2190,24 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     if (wire.type === "WORKSPACE_REQUEST" && (wire.op === "messages.window" || wire.op === "messages.windowOlder"))
       return await this.readWindow(null, message, options) as T;
     return super.request<T>(message, options);
+  }
+
+  /** Recover one live result through the ordinary scoped, revision-checked window reader. */
+  async readLocalTool(chatId: string, toolCallId: string, cancelled?: AbortSignal) {
+    if (this.executionIdentity.kind !== "local" || isRemoteDestinationValue(chatId) || parseCloudScopedId(chatId) || remoteRouter()?.claims({ type: "WORKSPACE_REQUEST", op: "messages.window", params: { chatId } }))
+      throw new Error("Expected a Local tool");
+    const msgId = `tool-${toolCallId}`;
+    const { window } = await readDesktopTranscript(this, chatId, 1, { localToolId: msgId }, WINDOW_READ_MS, async options => {
+      const response = await this.readWindow(null, { type: "WORKSPACE_REQUEST", op: "messages.window",
+        params: { chatId, localToolId: msgId, limit: 1 } }, options);
+      if (response.type !== "WORKSPACE_RESPONSE") throw new Error("Local result unavailable");
+      return record(response.result);
+    }, cancelled);
+    const rows = window.messages;
+    if (!Array.isArray(rows) || rows.length !== 1 || rows[0]?.msgId !== msgId) throw new Error("Missing tool result");
+    const message = decodeStoredAgentMessage(rows[0], "local");
+    if (message.kind !== "tool" || message.toolCallId !== toolCallId) throw new Error("Invalid tool result");
+    return message;
   }
 
   private async readLocalPage(message: Message, options: RequestOptions): Promise<BridgeMessage> {

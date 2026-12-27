@@ -20,6 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.FileProvider
+import build.zeros.core.PersonalFolder
 import java.io.File
 
 /** Android's own windows for choosing. Each function says whether its window opened. */
@@ -69,7 +70,7 @@ public class IntakeWindows internal constructor(
 }
 
 /** As in `composer_camera.xml`. */
-internal fun cameraFolder(context: Context): File = context.cacheDir.resolve("camera")
+internal fun cameraFolder(context: Context): File = context.cacheDir.resolve(PersonalFolder.Camera.path)
 
 /** Android can close the app while its camera is open; [onPicked] is called all the same. */
 @Composable

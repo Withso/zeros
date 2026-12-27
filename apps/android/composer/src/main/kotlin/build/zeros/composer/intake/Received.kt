@@ -32,6 +32,15 @@ public class Received internal constructor(
     /** Gives the permission for the files back. They can't be read after it, so first bring them in. */
     override fun close(): Unit = giveBack()
 
+    /** They stay readable until this is closed, also when the screen that got them ends before. */
+    internal fun heldBy(intake: Intake): Received {
+        val held = intake.hold(files)
+        return Received(files, text) {
+            held.close()
+            giveBack()
+        }
+    }
+
     internal fun withText(change: (String) -> String): Received = Received(files, text?.let(change), giveBack)
 }
 

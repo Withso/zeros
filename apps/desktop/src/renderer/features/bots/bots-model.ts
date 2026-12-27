@@ -13,7 +13,7 @@ import type {
   BotResult,
   BotSummary,
 } from "../../platform/cloud-bots";
-import { ControlPlaneError } from "../team/control-plane";
+import { ControlPlaneError, type Me } from "../team/control-plane";
 import { formatCompactAge } from "../agent/format-age";
 import type { ChatEffort } from "../../state/store";
 import { displayModelLabel, effortLabel, resolveModelOption } from "../agent/model-catalog";
@@ -56,18 +56,23 @@ export function botIsBusy(activity: BotActivity): boolean {
   return activity === "waking" || activity === "working";
 }
 
+/** Pro has ended, and with it everything but reading and Stop. The conversation
+ * says so itself; until it is read, the account does. A refused one was asked with Pro. */
+export function proEnded(history: BotHistory | null | undefined, needsPro: boolean): boolean {
+  return history ? !!history.proRequired : history === undefined && needsPro;
+}
+
 /** The service says that the machine didn't come up for the newest message. */
 export function wakeFailed(state: { failureReason?: string | null } | null | undefined): boolean {
   return state?.failureReason === "wake_failed";
 }
 
-/** All Bots tile metadata: what the Bot did last, never a status sentence. */
-export function lastActiveLabel(bot: Pick<BotSummary, "activity" | "updatedAt" | "hasRun">, now = Date.now()): string {
-  if (botIsBusy(bot.activity)) return "Active now";
-  // Only a service that knows says so; an older one sends nothing.
-  if (bot.hasRun === false) return "Not started";
-  const age = formatCompactAge(Date.parse(bot.updatedAt), now);
-  return !age || age === "now" ? "Just now" : `${age} ago`;
+/** All Bots tile metadata: only the time; a Bot that was never used counts from when it was made. */
+export function lastActiveLabel(bot: Pick<BotSummary, "updatedAt">, now = Date.now()): string {
+  const at = Date.parse(bot.updatedAt);
+  const age = formatCompactAge(at, now);
+  // A tile doesn't count seconds.
+  return !age || now - at < 60_000 ? "Just now" : `${age} ago`;
 }
 
 /** The sidebar row's trailing word: only states the owner must act on. */
@@ -113,6 +118,9 @@ export function queueCountLabel(count: number): string {
   return `${count} queued message${count === 1 ? "" : "s"}`;
 }
 
+/** A pause lets the running request finish first. */
+export const pausedLabel = (activity: BotActivity): string => (botIsBusy(activity) ? "Pauses after this request" : "Paused");
+
 /** How a Bot whose machine is lost comes back, as history reports it.
  * Only these offer Recover; an ordinary failed turn does not. */
 export type BotRecovery = "replace" | "restart";
@@ -124,8 +132,9 @@ export function recoveryOf(history: unknown): BotRecovery | null {
 
 /** What sits above the composer, in priority order: one surface at a time.
  * A paused Bot and a lost machine refuse new sends, so nothing may cover
- * Resume or Recover: a message a blocker kept joins that card instead. */
-export type DockKind = "restore" | "blocker" | "recovery" | "wake" | "queue" | "paused" | null;
+ * Resume or Recover: a message a blocker kept joins that card instead. Only an
+ * unconfirmed Stop comes before them: until then nobody knows what still runs. */
+export type DockKind = "restore" | "stop" | "blocker" | "recovery" | "wake" | "queue" | "paused" | null;
 
 export function dockKind(state: {
   lifecycle: BotLifecycle;
@@ -133,9 +142,12 @@ export function dockKind(state: {
   recovery: BotRecovery | null;
   /** The machine didn't come up for the newest message. */
   wakeFailed?: boolean;
+  /** The owner's Stop took too long. Until it is confirmed nothing may be sent. */
+  stopUnconfirmed?: boolean;
   queueLength: number;
 }): DockKind {
   if (state.lifecycle === "archived") return "restore";
+  if (state.stopUnconfirmed) return "stop";
   if (state.lifecycle === "paused") return state.queueLength > 0 || state.blocked ? "queue" : "paused";
   if (state.wakeFailed && state.recovery !== "replace") return "wake";
   if (state.recovery) return "recovery";
@@ -250,18 +262,9 @@ export function modelsDiffer(options: BotOptions, connections: readonly AgentCon
 }
 
 /** Why New Bot has no model, from the owner's own connections: none that a Bot
- * runs on. Null when one is connected, so the cause is something else. */
-export function missingBotAgent(connections: readonly AgentConnection[]): "codex-only" | "none" | null {
-  if (BOT_AGENTS.some((id) => isConnected(connections, id))) return null;
-  return isConnected(connections, "codex") ? "codex-only" : "none";
-}
-
-/** `organization` is null in Personal, which isn't named. */
-export function missingBotAgentText(missing: "codex-only" | "none", organization: string | null): string {
-  const where = organization ? ` in ${organization}` : "";
-  return missing === "codex-only"
-    ? `You have only Codex connected${where}, and Bots don’t run on it.`
-    : `You have no agent connected${where} yet.`;
+ * runs on. False when one is connected, so the cause is something else. */
+export function missingBotAgent(connections: readonly AgentConnection[]): boolean {
+  return !BOT_AGENTS.some((id) => isConnected(connections, id));
 }
 
 /** A model no longer offered keeps the chat catalog's name, else its stored id. */
@@ -320,7 +323,7 @@ export function sendBlocker(error: unknown): SendBlocker {
     if (error.code === "agent_login_required") return { kind: "reconnect", agent: error.agent ?? null };
     if (error.code === "project_changed") return { kind: "project" };
     if (error.code === "bot_delivery_unavailable") return { kind: "unavailable", message: "Delivery isn’t available" };
-    if (error.status >= 500 || error.status === 0 || error.status === 408) return { kind: "unconfirmed" };
+    if (outcomeUnknown(error)) return { kind: "unconfirmed" };
     return { kind: "failed", message: error.message || "Couldn’t send" };
   }
   if (typeof navigator !== "undefined" && navigator.onLine === false) return { kind: "offline" };
@@ -346,8 +349,18 @@ export function blockerTitle(blocker: SendBlocker): string {
   return BLOCKER_TITLE[blocker.kind];
 }
 
-export function isAccessLost(error: unknown): boolean {
-  return error instanceof ControlPlaneError && (error.status === 401 || error.status === 403);
+/** Refused for lack of access to a repository. A sign-in that ended (401) or Pro
+ * that ended refuses everything and proves nothing here. */
+export function isRefused(error: unknown): boolean {
+  return error instanceof ControlPlaneError && error.status === 403 && error.code !== "pro_required";
+}
+
+/** The account itself no longer lists the organization. An answer without the
+ * account's own organization is unfinished and proves nothing. */
+export function membershipEnded(me: Me | null, scope: { userId: string; organizationId: string }): boolean {
+  if (me?.user.id !== scope.userId) return false;
+  const organizations = me.organizations ?? me.teams;
+  return organizations.some((entry) => entry.isPersonal) && !organizations.some((entry) => entry.id === scope.organizationId);
 }
 
 export function isMissing(error: unknown): boolean {
@@ -357,6 +370,16 @@ export function isMissing(error: unknown): boolean {
 export function isRevisionConflict(error: unknown): boolean {
   return error instanceof ControlPlaneError && error.status === 409 &&
     (error.code === "bot_revision_conflict" || error.code === "revision_conflict" || error.code === "conflict");
+}
+
+/** The Bot is already past this action, for example paused elsewhere. */
+export function isLifecycleConflict(error: unknown): boolean {
+  return error instanceof ControlPlaneError && error.status === 409 && error.code === "bot_lifecycle_conflict";
+}
+
+/** A lost answer, a timeout or a server fault: the write may have happened. */
+export function outcomeUnknown(error: unknown): boolean {
+  return !(error instanceof ControlPlaneError) || error.status >= 500 || error.status === 0 || error.status === 408;
 }
 
 export function errorText(error: unknown, fallback: string): string {
@@ -369,7 +392,7 @@ export function errorText(error: unknown, fallback: string): string {
 /** Thread entries in order, with a day stamp before the first message of each day. */
 export type ThreadEntry =
   | { kind: "stamp"; key: string; label: string }
-  | { kind: "message"; key: string; message: BotMessage; lastOfRun: boolean };
+  | { kind: "message"; key: string; message: BotMessage; lastOfRun: boolean; withheldEnd?: true };
 
 export function threadEntries(messages: readonly BotMessage[], now = Date.now()): ThreadEntry[] {
   const out: ThreadEntry[] = [];
@@ -382,13 +405,23 @@ export function threadEntries(messages: readonly BotMessage[], now = Date.now())
       out.push({ kind: "stamp", key: `stamp:${thisDay}`, label: dayStamp(at, now) });
     }
     const next = messages[index + 1];
-    out.push({ kind: "message", key: message.id, message, lastOfRun: !next || next.role !== message.role });
+    out.push({ kind: "message", key: message.id, message, lastOfRun: !next || next.role !== message.role,
+      ...(message.replyWithheld && !next?.replyWithheld ? { withheldEnd: true as const } : {}) });
   });
   return out;
 }
 
+const timeOf = (at: Date) => at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+
+/** When the conversation on screen was read: the time, with its day only when that isn't today. */
+export function offlineLabel(readAt: number, now = Date.now()): string {
+  const at = new Date(readAt);
+  const when = at.toDateString() === new Date(now).toDateString() ? timeOf(at) : dayStamp(at, now).replace("Yesterday", "yesterday");
+  return `Offline · history from ${when}`;
+}
+
 function dayStamp(at: Date, now: number): string {
-  const time = at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  const time = timeOf(at);
   const today = new Date(now);
   const yesterday = new Date(now - 86_400_000);
   if (at.toDateString() === today.toDateString()) return `Today at ${time}`;

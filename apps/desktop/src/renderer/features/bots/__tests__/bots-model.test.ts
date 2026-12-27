@@ -11,10 +11,11 @@ import {
   changeModel,
   directoryBots,
   dockKind,
+  offlineLabel,
   fastHint,
   fitChoice,
   fitEffort,
-  isAccessLost,
+  isRefused,
   isRevisionConflict,
   lastActiveLabel,
   liveActivity,
@@ -93,18 +94,13 @@ describe("lists", () => {
     expect(sidebarWord(bot("a", { lifecycle: "paused", activity: "failed", failureReason: "wake_failed" }))?.label).toBe("Paused");
   });
 
-  it("says Not started only for a Bot the service knows never ran", () => {
-    expect(lastActiveLabel(bot("a", { hasRun: false }))).toBe("Not started");
-    expect(lastActiveLabel(bot("a", { hasRun: false, activity: "waking" }))).toBe("Active now");
-    expect(lastActiveLabel(bot("a", { hasRun: true, updatedAt: new Date(Date.now() - 3_600_000).toISOString() }))).toBe("1h ago");
-    // An older service doesn't say: the age stays.
-    expect(lastActiveLabel(bot("a", { updatedAt: new Date(Date.now() - 3_600_000).toISOString() }))).toBe("1h ago");
-  });
-
-  it("labels tiles with when the Bot was last active", () => {
+  it("labels a tile with nothing but the time, whatever the Bot does and whether it ever ran", () => {
     const now = Date.parse("2026-12-18T11:00:00.000Z");
-    expect(lastActiveLabel(bot("a", { activity: "working" }), now)).toBe("Active now");
-    expect(lastActiveLabel(bot("a"), now)).toBe("1h ago");
+    for (const patch of [{}, { activity: "working" }, { activity: "waking", hasRun: false }, { hasRun: false }, { hasRun: true }, { lifecycle: "paused" }] as const) {
+      expect(lastActiveLabel(bot("a", patch), now)).toBe("1h ago");
+      expect(lastActiveLabel(bot("a", { ...patch, updatedAt: new Date(now - 5_000).toISOString() }), now)).toBe("Just now");
+    }
+    expect(lastActiveLabel(bot("a", { updatedAt: new Date(now - 3 * 86_400_000).toISOString() }), now)).toBe("3d ago");
   });
 });
 
@@ -202,9 +198,12 @@ describe("send blockers", () => {
     expect(blockerTitle({ kind: "reconnect", agent: "claude" })).toBe("Claude is disconnected");
   });
 
-  it("recognises lost access and stale revisions", () => {
-    expect(isAccessLost(new ControlPlaneError(403, "forbidden", ""))).toBe(true);
-    expect(isAccessLost(new ControlPlaneError(404, "not_found", ""))).toBe(false);
+  it("recognises refused access and stale revisions", () => {
+    expect(isRefused(new ControlPlaneError(403, "github_cloud_access_denied", ""))).toBe(true);
+    // A sign-in that ended says nothing about access, and 404 is also the answer to someone who was removed.
+    expect(isRefused(new ControlPlaneError(401, "session_revoked", ""))).toBe(false);
+    expect(isRefused(new ControlPlaneError(403, "pro_required", ""))).toBe(false);
+    expect(isRefused(new ControlPlaneError(404, "not_found", ""))).toBe(false);
     expect(isRevisionConflict(new ControlPlaneError(409, "bot_revision_conflict", ""))).toBe(true);
     expect(isRevisionConflict(new ControlPlaneError(409, "bot_busy", ""))).toBe(false);
   });
@@ -257,6 +256,9 @@ describe("recovery and retry", () => {
     expect(dockKind(base)).toBeNull();
     expect(dockKind({ ...base, lifecycle: "archived", blocked: true, recovery: "replace", queueLength: 2 })).toBe("restore");
     expect(dockKind({ ...base, blocked: true })).toBe("blocker");
+    // An unconfirmed Stop blocks every send; only an archived Bot has nothing to say about it.
+    expect(dockKind({ ...base, lifecycle: "paused", stopUnconfirmed: true, blocked: true, recovery: "restart", wakeFailed: true, queueLength: 2 })).toBe("stop");
+    expect(dockKind({ ...base, lifecycle: "archived", stopUnconfirmed: true })).toBe("restore");
     // A lost machine refuses every send: nothing replaces Recover, and a held send joins its card.
     expect(dockKind({ ...base, blocked: true, recovery: "replace" })).toBe("recovery");
     // Recover shows with a queue, and the card keeps the queued messages.
@@ -311,4 +313,12 @@ describe("who is offered Bots", () => {
     expect(botsOffered("dev", true, true)).toBe(true);
     expect(botsOffered("dev", true, false)).toBe(false);
   });
+});
+
+it("dates an offline conversation only when it isn't from today", () => {
+  const now = new Date(2026, 11, 27, 18, 0).getTime();
+  const at = (day: number) => offlineLabel(new Date(2026, 11, day, 10, 24).getTime(), now);
+  expect(at(27)).toMatch(/^Offline · history from 10:24( AM)?$/);
+  expect(at(26)).toMatch(/^Offline · history from yesterday at 10:24/);
+  expect(at(24)).toMatch(/^Offline · history from \D*24\D* at 10:24/);
 });

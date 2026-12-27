@@ -1,4 +1,4 @@
-import { isMacPlatform } from "../../platform/external-links";
+import { isMacPlatform } from "../../platform/mac";
 
 /** ProseMirror claims ⌘B (Ctrl+B elsewhere) in every editor, also in one that has no bold text. A handler that
  *  returns true makes it leave the event alone, so the key reaches the app, which toggles the sidebar.

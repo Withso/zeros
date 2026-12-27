@@ -1,21 +1,11 @@
 // ⌥⌘T → Add child session of the active Local chat.
 
-import { useEffect } from "react";
+import { useRef } from "react";
 
 import { addChildSession } from "../features/agent/add-child-session";
 import { sessionViewChatId } from "../features/agent/side-chat";
-import { handleShortcutLetter } from "../shared/lib/shortcut-letter";
+import { useShortcut } from "../state/shortcuts";
 import { useWorkspaceDispatch, useWorkspaceStore, type ChatThread } from "../state/store";
-
-export function handleAddChildSessionShortcut(
-  event: KeyboardEvent,
-  add: () => void,
-  signal?: AbortSignal,
-): void {
-  if (event.metaKey && event.altKey && !event.ctrlKey && !event.shiftKey && !event.repeat) {
-    handleShortcutLetter(event, "t", add, signal);
-  }
-}
 
 /** The session ⌥⌘T adds a child to: the focused chat, or, while a side chat
  *  has focus, the chat column's own session, as the ⋯ menu does. */
@@ -28,23 +18,19 @@ export function childSessionParentFor(chats: readonly ChatThread[], activeChatId
 
 export function useAddChildSessionHotkey(enabled: boolean): void {
   const dispatch = useWorkspaceDispatch();
-  useEffect(() => {
-    if (!enabled) return;
-    const controller = new AbortController();
-    const handler = (event: KeyboardEvent) => {
-      const { activeChatId } = useWorkspaceStore.getState();
-      if (!activeChatId) return;
-      handleAddChildSessionShortcut(event, () => {
-        const current = useWorkspaceStore.getState();
-        if (current.activeChatId !== activeChatId) return;
-        const parent = childSessionParentFor(current.chats, activeChatId);
-        if (parent) addChildSession(parent, { publishChat: (chat) => dispatch({ type: "ADD_CHAT", chat }) });
-      }, controller.signal);
-    };
-    window.addEventListener("keydown", handler);
-    return () => {
-      controller.abort();
-      window.removeEventListener("keydown", handler);
-    };
-  }, [dispatch, enabled]);
+  // An Option chord can wait for the keyboard layout: add only to the chat it was pressed in.
+  const pressedIn = useRef<string | null>(null);
+  useShortcut("add-child-session", () => {
+    const { chats, activeChatId } = useWorkspaceStore.getState();
+    if (activeChatId !== pressedIn.current) return;
+    const parent = childSessionParentFor(chats, activeChatId);
+    if (parent) addChildSession(parent, { publishChat: (chat) => dispatch({ type: "ADD_CHAT", chat }) });
+  }, {
+    enabled,
+    once: true,
+    when: () => {
+      pressedIn.current = useWorkspaceStore.getState().activeChatId;
+      return pressedIn.current !== null;
+    },
+  });
 }

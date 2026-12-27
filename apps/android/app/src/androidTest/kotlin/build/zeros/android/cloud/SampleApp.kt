@@ -1,6 +1,8 @@
 package build.zeros.android.cloud
 
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.focus.FocusManager
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import build.zeros.android.OnPhone
 import build.zeros.android.useAppWindow
@@ -24,21 +26,43 @@ internal class SampleApp(
 ) : ExternalResource() {
     val cloud = SampleCloud()
 
+    /** Before [start]: false for the app as it is until messages may leave the phone. */
+    var canSend = true
+
     private val crashes = mutableListOf<Throwable>()
     private val dispatcher by lazy { StandardTestDispatcher(compose.mainClock.scheduler) }
     private val scope by lazy {
         CoroutineScope(SupervisorJob() + dispatcher + CoroutineExceptionHandler { _, crash -> crashes += crash })
     }
-    private val phone by lazy { SamplePhone(cloud, scope, dispatcher) }
+    private val phone by lazy { SamplePhone(cloud, scope, dispatcher, compose.activity, canSend) }
 
     /** What the screens show, for a test of something that no screen shows yet. */
     val home get() = phone.home
+    val drafts get() = phone.drafts
+    val sends get() = phone.sends
+    val fields get() = phone.fields
+
+    private lateinit var focus: FocusManager
+
+    /** As when the person puts the keyboard away. */
+    fun closeKeyboard() {
+        compose.runOnIdle { focus.clearFocus() }
+        compose.waitForIdle()
+    }
+
+    /** What another app shares. */
+    val share get() = phone.share
+
+    /** How often the app was left for the one before it. */
+    var left = 0
+        private set
 
     fun start() {
         compose.useAppWindow()
         phone.start()
         compose.setContent {
-            ZerosTheme { OnPhone { phone.Screen() } }
+            focus = LocalFocusManager.current
+            ZerosTheme { OnPhone { phone.Screen(onLeave = { left++ }) } }
         }
     }
 
@@ -61,7 +85,7 @@ internal class SampleApp(
     }
 
     private companion object {
-        /** In milliseconds, for the slowest emulator. */
-        const val LONGEST_WAIT = 10_000L
+        /** In milliseconds. The clock of a test goes on with each frame, so on a slow emulator it is far behind. */
+        const val LONGEST_WAIT = 60_000L
     }
 }

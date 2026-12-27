@@ -7,16 +7,19 @@ import build.zeros.core.Fixtures
 import build.zeros.core.HttpRequest
 import build.zeros.core.HttpResponse
 import build.zeros.core.OrderedSaves
+import build.zeros.core.ServerValue
 import build.zeros.core.WireJson
 import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceListResponse
 import build.zeros.core.WorkspaceResponse
+import build.zeros.core.WorkspaceState
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.auth.exception
 import build.zeros.core.chat.FakeHistory
 import build.zeros.core.chat.FakeSavedChats
 import build.zeros.core.chat.KeptChats
 import build.zeros.core.link.FakeWorkspace
+import build.zeros.core.rooms.AccountEdits
 import build.zeros.core.send.FakePrompts
 import build.zeros.core.send.FakeSavedSends
 import kotlinx.coroutines.CoroutineScope
@@ -81,11 +84,13 @@ internal class HomePhone(
         if (::scope.isInitialized) scope.cancel()
         scope = test.backgroundScope + SupervisorJob()
         saves = OrderedSaves(account, saved, scope, clock)
+        val client = CloudClient("https://api.example.com", ::send)
         home =
             OrganizationHome(
                 account = account,
                 organizationId = ORGANIZATION,
-                client = CloudClient("https://api.example.com", ::send),
+                slug = "zeros",
+                client = client,
                 streams = machine.streams,
                 accountPictures = {
                     askedPictures += it
@@ -100,6 +105,7 @@ internal class HomePhone(
                 isOnline = hasNetwork,
                 isCloudOff = flowOf(false),
                 saves = saves,
+                edits = AccountEdits(client, scope),
                 scope = scope,
                 clock = clock,
             )
@@ -109,7 +115,7 @@ internal class HomePhone(
 
     private suspend fun send(request: HttpRequest): HttpResponse {
         if (!isOnline) throw IOException()
-        if (request.url.endsWith("/history")) return sessions(request)
+        if (request.url.substringAfterLast('/') in setOf("history", "edit", "chat-titles")) return sessions(request)
         if ("/prompts" in request.url) return prompts.send(request)
         if ("/connect?" in request.url) return machine.send(request)
         val uri = URI(request.url)
@@ -126,6 +132,12 @@ internal class HomePhone(
 
                 path.endsWith("repository-icons") -> {
                     icons
+                }
+
+                path.endsWith("/start") || path.endsWith("/recover") -> {
+                    val place = workspaces.indexOfFirst { it.id == path.split('/')[1] }
+                    workspaces[place] = workspaces[place].copy(state = ServerValue.Known(WorkspaceState.Starting))
+                    WireJson.encodeToString(WorkspaceResponse(workspaces[place]))
                 }
 
                 else -> {

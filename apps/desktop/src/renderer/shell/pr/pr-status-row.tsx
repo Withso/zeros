@@ -117,7 +117,7 @@ function StandardPrStatusRow({
       : firstPush.data
         ? `Push the first commit to ${firstPush.data.branch} first.`
         : undefined;
-    toast.error(`${GIT_SHORTCUTS["create-pr"].label} isn't available`, description ? { description } : undefined);
+    toast.error(`${GIT_SHORTCUTS["create-pr"]} isn't available`, description ? { description } : undefined);
   });
 
   if (prWorkspace && cloud && !supported) {

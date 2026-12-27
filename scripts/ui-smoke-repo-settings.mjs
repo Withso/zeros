@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { expect } from "@playwright/test";
+import { runCloudBranchFieldSmoke } from "./ui-smoke-cloud-branch-field.mjs";
 import { runCloudEnvironmentSmoke } from "./ui-smoke-cloud-environment.mjs";
 import { runCloudProjectSettingsSmoke } from "./ui-smoke-cloud-project-settings.mjs";
 
@@ -373,4 +374,5 @@ export async function runRepoSettingsSmoke({ page, check }) {
 
   await runCloudEnvironmentSmoke({ page, check });
   await runCloudProjectSettingsSmoke({ page, check });
+  await runCloudBranchFieldSmoke({ page, check });
 }

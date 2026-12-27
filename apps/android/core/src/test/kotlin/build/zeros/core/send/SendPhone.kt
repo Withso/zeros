@@ -58,10 +58,16 @@ internal class SendPhone(
 
     /** Takes messages out of the session, as the workspace does it. */
     var takeOut: suspend (messageId: String) -> Unit = { chat -= server.takeOut(it) }
+
+    /** Opens the session on the server, and says whether it was closed. */
+    var open: suspend () -> Boolean = { false }
     private var ids = 0
     private var scope: CoroutineScope? = null
     lateinit var sender: ChatSender
         private set
+
+    /** What the phone needs nothing of any more. */
+    val gone = mutableListOf<String>()
 
     val state: SendState get() = sender.state.value
 
@@ -91,12 +97,20 @@ internal class SendPhone(
                 account = AccountKey("alpha", "me"),
                 client = server.client,
                 saved = saved,
-                signs = SendSigns(live, workspace, isOnline) { (it.id in chat).takeIf { isChatReadable } },
+                signs =
+                    SendSigns(
+                        live = live,
+                        workspace = workspace,
+                        isOnline = isOnline,
+                        isInChat = { (it.id in chat).takeIf { isChatReadable } },
+                        open = { open() },
+                    ),
                 files = { address, content -> files.prepare(address, content) },
                 takeOut = { takeOut(it) },
                 sends = sends,
                 scope = scope,
                 clock = clock,
+                onGone = { gone += it.content.text },
                 newId = { "m${++ids}" },
             )
         test.runCurrent()

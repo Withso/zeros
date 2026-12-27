@@ -26,6 +26,7 @@ import { sessionViewChatId } from "../../features/agent/side-chat";
 import { spawnNewChatTab } from "../../state/spawn-default-chat";
 import { editChat } from "../../state/cloud-chat-edits";
 import { openSession } from "../../state/open-session";
+import { useShortcutText } from "../../state/shortcuts";
 import type { ChatThread } from "../../state/store";
 import { useWorkspaceDispatch, useWorkspaceStore } from "../../state/store";
 import { buildSessionTree, sessionDescendantIds, sessionLineage, treeHistorySessionId, type SessionNode, type SessionTree } from "../../state/session-tree";
@@ -419,6 +420,7 @@ export function SessionSwitcher({ folder, placement, showPlacement = true, fallb
 
 /** The ⋯ menu at the end of the session row. */
 export function SessionActionsMenu({ folder, readOnly = false }: { folder: string; readOnly?: boolean }) {
+  const childKeys = useShortcutText("add-child-session");
   const split = useChatPanesStore((state) => {
     const layout = state.byFolder[folder];
     return layout ? leafIds(layout.root).length > 1 : false;
@@ -447,7 +449,7 @@ export function SessionActionsMenu({ folder, readOnly = false }: { folder: strin
           >
             <GitBranchPlus className="size-4" strokeWidth={1.5} />
             Add child session
-            <DropdownMenuShortcut>⌥⌘T</DropdownMenuShortcut>
+            {childKeys && <DropdownMenuShortcut>{childKeys}</DropdownMenuShortcut>}
           </DropdownMenuItem>
         )}
         {/* Side chats start from a message, a turn footer or the Workbench's

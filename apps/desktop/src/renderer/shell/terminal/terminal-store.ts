@@ -780,7 +780,7 @@ export function selectSessionsForFolder(
 // a second view. Each id maps to a set of consumers and every event fans out to
 // all of them; a single-entry map once sent the echo only to the hidden copy,
 // so typing looked frozen.
-const writers = new Map<string, Set<(data: string, outputOffset?: number) => void>>();
+const writers = new Map<string, Set<(data: string, outputOffset?: number, clear?: true) => void>>();
 const exitHandlers = new Map<string, Set<(evt: PtyExitEvent) => void>>();
 let routerInstalled = false;
 
@@ -793,7 +793,8 @@ function installPtyRouter(): void {
     // Snapshot before iterating: a consumer's xterm.write can synchronously
     // drive a React effect that binds/unbinds and mutates the set.
     for (const fn of [...fns]) {
-      if (evt.outputOffset === undefined) fn(evt.data);
+      if (evt.clear) fn(evt.data, evt.outputOffset, evt.clear);
+      else if (evt.outputOffset === undefined) fn(evt.data);
       else fn(evt.data, evt.outputOffset);
     }
   });
@@ -810,7 +811,7 @@ function installPtyRouter(): void {
  *  a re-mount doesn't accumulate stale handlers. */
 export function bindPtyWriter(
   sessionId: string,
-  fn: (data: string, outputOffset?: number) => void,
+  fn: (data: string, outputOffset?: number, clear?: true) => void,
 ): () => void {
   installPtyRouter();
   let set = writers.get(sessionId);

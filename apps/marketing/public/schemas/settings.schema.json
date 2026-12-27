@@ -290,6 +290,13 @@
             "steer"
           ]
         },
+        "send_key": {
+          "type": "string",
+          "enum": [
+            "enter",
+            "mod-enter"
+          ]
+        },
         "restart_automatically_on_update": {
           "type": "boolean"
         },
@@ -297,6 +304,9 @@
           "type": "boolean"
         },
         "show_all_steps": {
+          "type": "boolean"
+        },
+        "resume_at_limit_reset": {
           "type": "boolean"
         },
         "terminal_scrollback_bytes": {

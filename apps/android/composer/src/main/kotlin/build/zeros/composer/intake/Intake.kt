@@ -5,9 +5,11 @@ import android.content.Context
 import android.database.Cursor
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.CancellationSignal
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import build.zeros.composer.R
+import build.zeros.core.composer.AttachmentPolicy
 import build.zeros.core.composer.Tile
 import build.zeros.core.composer.TileContent
 import build.zeros.core.composer.TileState
@@ -21,6 +23,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
+import java.io.Closeable
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -48,13 +51,21 @@ public class Intake(
     /** For everything that is quick. */
     private val io: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(2),
     /** Another app can take minutes for a file, or never answer, and nothing else should wait for it. */
-    private val copying: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(2),
+    private val copying: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(32),
+    /** A large photo takes much memory while it is written again. */
+    private val finishing: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(2),
 ) {
     private val context = context.applicationContext
 
     /** Of the copies that are being made, by their tile. */
     private val inputs = ConcurrentHashMap<String, InputStream>()
+
+    /** Of those that the other app hasn't opened yet. */
+    private val openings = ConcurrentHashMap<String, CancellationSignal>()
     private val mutableComing = MutableStateFlow<Set<String>>(emptySet())
+
+    /** All tiles since the app was opened. */
+    private val ofThisLaunch: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     /** The tiles whose copy isn't there yet. Name, kind and size can still change, so only then an upload can start. */
     public val coming: StateFlow<Set<String>> = mutableComing.asStateFlow()
@@ -68,6 +79,11 @@ public class Intake(
             }
         }
 
+    /** The files can be read until this is closed, also when the screen that got them ends before. */
+    internal fun hold(files: List<Source>): Closeable =
+        // Those of the panel are lent to the app already.
+        HeldFiles(context, files.take(AttachmentPolicy.MAX_COUNT).filter { !it.isOurs && !it.isInPanel }.map { it.uri })
+
     /** The tile with its own copy and a small picture. Not found, if the other app doesn't give it any more. */
     public suspend fun bring(
         found: Found,
@@ -75,7 +91,7 @@ public class Intake(
         arrive: (Tile) -> Unit = {},
     ): Tile =
         try {
-            withContext(copying) { copied(found) }.also(arrive)
+            withContext(io) { copied(found) }.also(arrive)
         } finally {
             mutableComing.update { it - found.tile.id }
         }
@@ -93,6 +109,7 @@ public class Intake(
             currentCoroutineContext().ensureActive()
             tile.copy(state = TileState.NotFound)
         } finally {
+            openings -= tile.id
             inputs -= tile.id
             if (!isHere) erase(tile.id)
             found.source.giveUp()
@@ -117,12 +134,13 @@ public class Intake(
         mutableComing.update { it - tileId }
         withContext(io) {
             // Wakes a copy that waits for the other app.
+            openings.remove(tileId)?.cancel()
             inputs.remove(tileId)?.close()
             erase(tileId)
         }
     }
 
-    /** Files of tiles that were taken away shortly before the app was closed. Best called before anything is added. */
+    /** Files of tiles that were taken away shortly before the app was closed. What was added since then always stays. */
     public suspend fun forgetAllBut(tileIds: Set<String>) {
         withContext(io) {
             val old =
@@ -131,8 +149,8 @@ public class Intake(
                     .orEmpty()
                     .map { it.name.removeSuffix(PREVIEW) }
                     .toSet()
-            (old - tileIds - coming.value).forEach(::erase)
-            // One of today can belong to a camera that is still open.
+            (old - tileIds - ofThisLaunch).forEach(::erase)
+            // A new one can belong to a camera that is still open.
             val yesterday = System.currentTimeMillis() - 1.days.inWholeMilliseconds
             cameraFolder(context)
                 .listFiles()
@@ -167,14 +185,27 @@ public class Intake(
         val file = film.content as? TileContent.File ?: return emptyList()
         return withContext(io) {
             val job = currentCoroutineContext()
-            filmPictures(File(file.place), job::ensureActive).mapIndexed { index, picture ->
-                val id = newId()
-                val copy = place(id, pictureName(file.name, index))
-                write(picture, copy, Bitmap.CompressFormat.JPEG, FILM_PICTURE_QUALITY)
-                val content = TileContent.File(copy.name, "image/jpeg", copy.length(), copy.path)
-                Tile(id, content.copy(preview = preview(id, small(copy))))
+            val pictures = filmPictures(File(file.place), job::ensureActive)
+            val ids = pictures.map { newId() }
+            try {
+                pictures.mapIndexed { index, picture -> filmTile(ids[index], picture, pictureName(file.name, index)) }
+            } catch (_: IOException) {
+                // The phone is full.
+                ids.forEach(::erase)
+                emptyList()
             }
         }
+    }
+
+    private fun filmTile(
+        id: String,
+        picture: Bitmap,
+        name: String,
+    ): Tile {
+        val copy = place(id, name)
+        write(picture, copy, Bitmap.CompressFormat.JPEG, FILM_PICTURE_QUALITY)
+        val content = TileContent.File(copy.name, "image/jpeg", copy.length(), copy.path)
+        return Tile(id, content.copy(preview = preview(id, small(copy))))
     }
 
     private fun look(source: Source): Found {
@@ -223,9 +254,13 @@ public class Intake(
 
     private fun Cursor.column(name: String): Int? = getColumnIndex(name).takeIf { it >= 0 && !isNull(it) }
 
-    /** Another app could name a private file of this one, and it would end up in the workspace. */
+    /**
+     * Another app could name a private file of this one, and it would end up in the workspace. What a person shared from
+     * a chat isn't private any more, and only who got it knows its address.
+     */
     private fun isOwn(uri: Uri): Boolean {
         val authority = uri.authority.orEmpty().substringAfterLast('@')
+        if (uri.authority == context.packageName + SHARED) return false
         return context.packageManager.resolveContentProvider(authority, 0)?.packageName == context.packageName
     }
 
@@ -258,13 +293,29 @@ public class Intake(
     private fun ending(kind: String): String? =
         if (kind == UNKNOWN) null else MimeTypeMap.getSingleton().getExtensionFromMimeType(kind)
 
-    /** Under a name of its own until it is whole, so a copy that was cut off never looks like the file. */
     private suspend fun copy(found: Found): Tile {
+        val part = place(found.tile.id, PART)
+        val tooLarge = withContext(copying) { fetch(found, part) }
+        return tooLarge ?: withContext(finishing) { finish(found, part) }
+    }
+
+    /**
+     * Under a name of its own until it is whole, so a copy that was cut off never looks like the file. Gives the tile
+     * only if it is too large.
+     */
+    private suspend fun fetch(
+        found: Found,
+        part: File,
+    ): Tile? {
         val tile = found.tile
-        var content = tile.content as TileContent.File
-        val part = place(tile.id, PART)
-        val input = resolver.openInputStream(found.source.uri) ?: throw FileNotFoundException()
+        val opening = CancellationSignal()
+        openings[tile.id] = opening
+        if (tile.id !in coming.value) throw FileNotFoundException()
+        val input =
+            resolver.openAssetFileDescriptor(found.source.uri, "r", opening)?.createInputStream()
+                ?: throw FileNotFoundException()
         inputs[tile.id] = input
+        openings -= tile.id
         input.use { from ->
             part.outputStream().use { to ->
                 val buffer = ByteArray(BUFFER)
@@ -276,22 +327,44 @@ public class Intake(
                     if (read < 0) break
                     size += read
                     if (size > rules.mostBytes) {
-                        return tile.copy(content = content.copy(size = size), state = TileState.TooLarge)
+                        val content = (tile.content as TileContent.File).copy(size = size)
+                        return tile.copy(content = content, state = TileState.TooLarge)
                     }
                     to.write(buffer, 0, read)
                 }
             }
         }
         inputs -= tile.id
-        if (content.mimeType.isFilm && !found.source.isExact) removePlaceOfFilm(part)
-        if (content.mimeType.isPhoto && !found.source.isExact) {
+        return null
+    }
+
+    private fun finish(
+        found: Found,
+        part: File,
+    ): Tile {
+        val tile = found.tile
+        val isExact = found.source.isExact
+        var content = tile.content as TileContent.File
+
+        fun rename(
+            name: String,
+            kind: String,
+        ) {
+            content = content.copy(name = name, mimeType = kind, place = place(tile.id, name).path)
+        }
+        val real = if (isExact) null else pictureKind(part, content.mimeType)
+        if (real != null) {
+            rename(named(content.name, real), real)
+            if (!rules.allows(content.name, real)) return tile.copy(content = content, state = TileState.NotAllowed)
+        }
+        if (content.mimeType.isFilm && !isExact) removePlaceOfFilm(part)
+        if (content.mimeType.isPhoto && !isExact) {
             val hasPlace = !removePlace(part)
             if (hasPlace || isUnreadable(content.mimeType)) {
                 val jpeg = place(tile.id, JPEG)
                 if (writeAsJpeg(part, jpeg)) {
                     jpeg.renameTo(part)
-                    val name = content.name.substringBeforeLast('.') + ".jpg"
-                    content = content.copy(name = name, mimeType = "image/jpeg", place = place(tile.id, name).path)
+                    rename(content.name.substringBeforeLast('.') + ".jpg", "image/jpeg")
                 } else if (hasPlace) {
                     return tile.copy(state = TileState.NotAllowed)
                 }
@@ -321,12 +394,17 @@ public class Intake(
         name: String,
     ): File = File(folder, id).apply { mkdirs() }.resolve(name)
 
+    /** The way the workspace knows files, too. */
+    private fun newId() = UUID.randomUUID().toString().also(ofThisLaunch::add)
+
     private fun erase(id: String) {
         File(folder, id).deleteRecursively()
         File(folder, id + PREVIEW).delete()
     }
 
     private companion object {
+        /** What the chat lends to other apps, as the manifest of the app names it. */
+        const val SHARED = ".shared"
         const val UNKNOWN = "application/octet-stream"
         const val PREVIEW = ".webp"
         const val PART = "part~"
@@ -334,9 +412,6 @@ public class Intake(
         const val BUFFER = 256 * 1024
         const val PREVIEW_QUALITY = 80
         const val FILM_PICTURE_QUALITY = 85
-
-        /** The way the workspace knows files, too. */
-        fun newId() = UUID.randomUUID().toString()
     }
 }
 

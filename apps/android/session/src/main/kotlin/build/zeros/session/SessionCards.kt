@@ -1,0 +1,414 @@
+package build.zeros.session
+
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusManager
+import androidx.compose.ui.platform.LocalFocusManager
+import build.zeros.composer.AgentLook
+import build.zeros.composer.Composer
+import build.zeros.composer.MessageToChange
+import build.zeros.core.Workspace
+import build.zeros.core.above.ChatDesk
+import build.zeros.core.above.DeskEvent
+import build.zeros.core.above.DeskState
+import build.zeros.core.asks.Answer
+import build.zeros.core.asks.AskNotice
+import build.zeros.core.asks.Form
+import build.zeros.core.composer.AgentChoice
+import build.zeros.core.composer.AgentNames
+import build.zeros.core.composer.Draft
+import build.zeros.core.composer.Words
+import build.zeros.core.composer.written
+import build.zeros.core.markdown.Block
+import build.zeros.core.markdown.blocksOf
+import build.zeros.core.rooms.Room
+import build.zeros.core.send.ChatSender
+import build.zeros.core.send.SendOptions
+import build.zeros.core.send.asDraft
+import build.zeros.core.send.options
+import build.zeros.core.sharedCheckoutPath
+import build.zeros.core.trouble.Trouble
+import build.zeros.core.trouble.Trouble.Action
+import build.zeros.core.turns.Asked
+import build.zeros.design.ZerosBack
+import build.zeros.session.above.AboveActions
+import build.zeros.session.above.AboveCards
+import build.zeros.session.above.AboveNames
+import build.zeros.session.above.AboveNotice
+import build.zeros.session.above.AboveState
+import build.zeros.session.above.AskPage
+import build.zeros.session.above.NoticeActions
+import build.zeros.session.above.TroubleNames
+import build.zeros.session.chat.AnswerActions
+import build.zeros.session.chat.AnswerText
+import build.zeros.session.chat.Opened
+import build.zeros.session.chat.OpenedChat
+import build.zeros.session.chat.WideCode
+import build.zeros.session.chat.WideTable
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.Duration.Companion.seconds
+
+/** What stands above the message field of the session on screen, and what each of its buttons does. */
+@Stable
+internal class SessionCards(
+    private val session: OpenSession,
+    private val composer: Composer,
+    private val chat: OpenedChat,
+    private val focus: FocusManager,
+    /** Ends with the screen. */
+    private val work: CoroutineScope,
+) : AboveActions,
+    NoticeActions {
+    private val desk: ChatDesk = session.desk
+    val above: AboveState = session.above
+
+    /** What the person wrote for the agent. While a message is changed, the words in the field belong to that one. */
+    val words: String
+        get() = if (above.changing != null || composer.look.value.isChanging) "" else composer.state.words.words.written
+
+    /** What the message field would send with now. */
+    val options: SendOptions?
+        get() =
+            composer.look.value.agent.choice
+                ?.options
+
+    override fun answer(
+        askId: String,
+        answer: Answer,
+    ) {
+        desk.answer(askId, answer)
+        val words = (answer as? Answer.Approve)?.note ?: (answer as? Answer.Reject)?.change
+        // They go with the answer.
+        if (words != null) composer.state.words.show(Words())
+    }
+
+    override fun answerAgain(askId: String): Unit = desk.retry(askId)
+
+    override fun act(
+        trouble: Trouble,
+        action: Action,
+    ): Unit = desk.act(trouble, action)
+
+    override fun checkStop(): Unit = tell { checkStop() }
+
+    override fun saveAgain() {
+        above.isNotSaved = false
+        // It was a message, also when a question stands there by now.
+        val seen = above.seen
+        above.seen = null
+        composer.send()
+        above.seen = seen
+    }
+
+    override fun write(words: String?) {
+        val field = composer.state.words
+        if (words != null && field.words.isBlank) field.show(Words(words))
+        composer.state.write()
+    }
+
+    override fun stopWriting(): Unit = focus.clearFocus()
+
+    override fun open(askId: String): Unit = chat.open(Opened.Kind.Ask, askId)
+
+    override fun openPage(address: String): Unit = chat.phone.open(address)
+
+    // The messages that wait
+
+    override fun sendNow(id: String): Unit = tell { sendNow(id) }
+
+    override fun edit(id: String) {
+        work.launch { change(id) }
+    }
+
+    private suspend fun change(id: String): Boolean {
+        val asked = session.edit(id)
+        val message =
+            try {
+                asked.await() ?: return false
+            } catch (left: CancellationException) {
+                // Nobody changes it any more, so it doesn't wait for that. It can have got another name.
+                tell { asked.await()?.let { leaveEdit(it.id) } }
+                throw left
+            }
+        change(message.id, message.content.asDraft, message.options)
+        return true
+    }
+
+    private fun change(
+        id: String,
+        words: Draft,
+        options: SendOptions,
+    ) {
+        composer.edit(
+            MessageToChange(
+                id = id,
+                message = words,
+                onSave = { changed, choice ->
+                    val now = choice?.options ?: options
+                    session.save(id, changed, now) { refused ->
+                        val cards = session.cards
+                        cards?.change(id, refused, now)
+                        cards != null
+                    }
+                },
+                onStop = { tell { leaveEdit(id) } },
+            ),
+        )
+    }
+
+    override fun copy(text: String): Unit = chat.copy(text)
+
+    override fun delete(id: String): Unit = tell { delete(id) }
+
+    override fun move(
+        id: String,
+        before: String?,
+    ): Unit = tell { move(id, before) }
+
+    override fun resume(): Unit = tell { resume() }
+
+    override fun retry(id: String): Unit = tell { retry(id) }
+
+    override fun check(id: String): Unit = tell { check() }
+
+    override fun chooseAgent(id: String) {
+        work.launch { if (change(id)) composer.showAgents() }
+    }
+
+    override fun undoDelete(): Unit = tell { undoDelete() }
+
+    override fun forgetDeleted(): Unit = tell { forgetDeleted() }
+
+    override fun stopAgain(): Unit = desk.stop()
+
+    override fun dismiss(notice: AskNotice): Unit = desk.dismiss(notice)
+
+    /** Brings a message of the session back into the field. Sent, the session goes on from there. */
+    fun change(asked: Asked): Unit = sayAgain(asked.id, asked.asDraft)
+
+    private fun sayAgain(
+        id: String,
+        message: Draft,
+    ) {
+        composer.edit(
+            MessageToChange(
+                id = id,
+                message = message,
+                isInSession = true,
+                onSave = { words, choice ->
+                    above.changing = null
+                    session.sayAgain(id, words, choice) { refused ->
+                        // Meanwhile the person can change another one.
+                        val cards = session.cards?.takeUnless { it.composer.look.value.isChanging }
+                        cards?.sayAgain(id, refused)
+                        cards != null
+                    }
+                },
+                onStop = { above.changing = null },
+            ),
+        )
+        // Not before, because that ends the change of another one.
+        above.changing = id
+    }
+
+    /** It goes on when the screen goes. */
+    private fun tell(what: suspend ChatSender.() -> Unit): Unit = session.tell(what)
+
+    // What only the screen can do
+
+    suspend fun follow(startChat: (AgentChoice?) -> Unit): Nothing {
+        session.events.collect { event ->
+            when (event) {
+                is DeskEvent.Asked -> help(event, startChat)
+                is DeskEvent.NewChat -> session.implement(event)
+                is DeskEvent.OpenPage -> chat.phone.open(event.address)
+                is DeskEvent.NotDone -> above.say(AboveNotice.NotDone)
+                is DeskEvent.Returned -> Unit
+            }
+        }
+        error("A desk never stops to talk")
+    }
+
+    private fun help(
+        asked: DeskEvent.Asked,
+        startChat: (AgentChoice?) -> Unit,
+    ) {
+        when (asked.action) {
+            Action.ChooseModel -> {
+                work.launch {
+                    val before = options
+                    composer.showModels()
+                    snapshotFlow { composer.state.isCovered }.first { !it }
+                    // The field knows the choice only a moment after the menu has closed.
+                    val chosen = withTimeoutOrNull(A_MOMENT) { composer.look.first { options != before } }
+                    if (chosen != null) desk.act(asked.trouble, Action.TryAgain)
+                }
+            }
+
+            Action.NewChat -> {
+                startChat(composer.look.value.agent.choice)
+            }
+
+            else -> {}
+        }
+    }
+}
+
+/** The cards of the session on screen. While they are there, its desk is kept up to date. */
+@Composable
+internal fun rememberCards(
+    session: OpenSession,
+    composer: Composer,
+    chat: OpenedChat,
+    room: Room,
+): SessionCards {
+    val focus = LocalFocusManager.current
+    val work = rememberCoroutineScope()
+    val cards = remember(session, composer, chat, focus, work) { SessionCards(session, composer, chat, focus, work) }
+    // The server doesn't know a new session, so nobody could ask in it.
+    if (!room.isNew) WhileStarted(cards, room.agentId) { session.desk.attend(room.agentId) { cards.options } }
+    LaunchedEffect(cards) { cards.follow(session::startChat) }
+    DisposableEffect(session, cards) {
+        session.cards = cards
+        onDispose { if (session.cards === cards) session.cards = null }
+    }
+    return cards
+}
+
+@Composable
+internal fun SessionCards.Show(
+    state: DeskState,
+    composer: Composer,
+    chat: OpenedChat,
+    workspace: Workspace?,
+    /** The model that isn't there. */
+    model: String?,
+    /** The list of the message field takes their place. */
+    isHidden: Boolean,
+) {
+    val asked = state.trouble?.messageId?.let { id -> chat.page?.asked(id)?.text }
+    AboveCards(
+        state = state,
+        above = above,
+        actions = this,
+        isWriting = composer.state.isFocused,
+        words = words,
+        names =
+            AboveNames(
+                trouble = TroubleNames(message = asked, model = model),
+                root = workspace?.sharedCheckoutPath,
+            ),
+        isHidden = isHidden,
+    )
+}
+
+/** Shows what the ask [id] holds, on the whole screen. */
+@Composable
+internal fun SessionCards.Page(
+    id: String,
+    state: DeskState,
+    composer: Composer,
+    chat: OpenedChat,
+    workspace: Workspace?,
+    /** The title of the session. */
+    title: String,
+    onClose: () -> Unit,
+) {
+    // A table or code of the plan, alone on the screen.
+    var wide by remember { mutableStateOf<Block?>(null) }
+    val close = { wide = null }
+    ZerosBack<Any>(wide ?: id, behind = wide?.let { id }, onBack = close, isMoving = true) { shown ->
+        when (shown) {
+            is Block.Table -> {
+                WideTable(shown, null, chat::follow, close)
+            }
+
+            is Block.Code -> {
+                WideCode(shown, null, close)
+            }
+
+            else -> {
+                AskPage(
+                    waiting = state.asks.waiting.find { it.ask.id == id },
+                    words = words,
+                    root = workspace?.sharedCheckoutPath,
+                    session = title,
+                    actions = this,
+                    onClose = onClose,
+                ) { markdown, modifier -> PlanText(markdown, chat, { wide = it }, modifier) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlanText(
+    markdown: String,
+    chat: OpenedChat,
+    onWide: (Block) -> Unit,
+    modifier: Modifier,
+) {
+    val blocks = remember(markdown) { blocksOf(markdown) }
+    val actions =
+        remember(chat, onWide) {
+            AnswerActions(
+                open = chat::follow,
+                openWide = onWide,
+                openPicture = { if (isWebPage(it.address)) chat.phone.open(it.address) else chat.openFile(it.address) },
+                pictures = chat.pictures,
+            )
+        }
+    AnswerText(blocks, actions, modifier)
+}
+
+private fun isWebPage(address: String) = address.startsWith("https://")
+
+/** Someone types in a card's own field, and both together have no room above the keyboard. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun SessionCards.isFieldInWay(
+    state: DeskState,
+    composer: Composer,
+): Boolean {
+    val front = state.asks.waiting.firstOrNull() ?: return false
+    val isInCard = above.isTypingSecret(front) || (front.ask is Form && !composer.state.isFocused)
+    return isInCard && WindowInsets.isImeVisible
+}
+
+private val A_MOMENT = 1.seconds
+
+/** The model that isn't there, as its menu calls it. [last] is what the session ran with. */
+internal fun Trouble.modelName(
+    agent: AgentLook,
+    last: AgentChoice?,
+): String? {
+    if (this !is Trouble.ModelUnavailable) return null
+    val choice = last?.copy(model = model ?: last.model, effort = null)
+    return AgentNames.button(choice, agent.offered.options) ?: model?.let(AgentNames::model)
+}
+
+/** The message that was held up. */
+private val Trouble.messageId: String?
+    get() =
+        when (this) {
+            is Trouble.OfTurn -> turnId
+            is Trouble.DidNotStart -> unsentId
+            else -> null
+        }

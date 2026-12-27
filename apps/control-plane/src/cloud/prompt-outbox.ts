@@ -13,7 +13,7 @@ import { openingWords } from "./opening-words.js";
 import { hashCloudV2Token } from "./tokens.js";
 import { CloudLocalDevices } from "./local-commands/devices.js";
 import type { LocalDeviceBinding } from "./local-commands/contract.js";
-import { CLOUD_V2_LIVE_ACCESS, CLOUD_V2_LIVE_ACCESS_SQL } from "./workspace-access.js";
+import { CLOUD_V2_LIVE_ACCESS, CLOUD_V2_LIVE_ACCESS_SQL, CLOUD_V2_PERSONAL_PRO_ENDED } from "./workspace-access.js";
 import { sql } from "../sql-fragment.js";
 import { CLOUD_V2_MAX_PROMPT_BYTES, CloudV2PromptSchema, CloudV2SessionNameSchema, type CloudV2Prompt, type CloudV2PromptReceipt,
   type CloudV2PromptCancelCause, type CloudV2PromptPullReply, type CloudV2PromptState, type CloudV2PromptStatus } from "./prompt-contract.js";
@@ -48,14 +48,14 @@ const PENDING = "('queued','inboxed','dispatching','accepted')";
 export const CLOUD_V2_PROMPT_LIMITS = { pending: 128, bytes: 32 * 1024 * 1024, chats: 10_000, leaseMs: 30_000, readBytes: 14 * 1024 * 1024 };
 type Limits = typeof CLOUD_V2_PROMPT_LIMITS;
 type ReceiptCache = { userId: string; queueRevision?: number | undefined };
-type Workspace = { id: string; org_id?: string; repository: string; state: CloudV2PromptReceipt["workspaceState"]; archived_at: Date | null;
+type Workspace = { id: string; org_id?: string; repository: string; state: CloudV2PromptReceipt["workspaceState"]; archived_at: Date | null; person_stopped_at?: Date | null;
   access_epoch: string; worker_boot_id: string | null; execution_mode: string; checkout_path?: string | null; folder?: string | null; previous?: Row };
 type Row = { user_message_id: string; chat_id: string; creator_user_id: string; sequence: string; epoch: string; access_epoch: string;
   payload_hash: string; payload: CloudV2Prompt | null; receipt: CloudV2PromptReceipt; state: CloudV2PromptState;
   created_by_session_id: string | null;
   cancel_requested: boolean; delivery_id: string | null; worker_boot_id: string | null; dispatch_id: string | null; start_failed?: boolean;
   cancel_cause?: CloudV2PromptCancelCause | null; begun?: boolean };
-type WorkerSnapshot = Workspace & { org_id: string; bot_parent: { id: string; chatId: string } | null; handoff: boolean; recoveryHeld: boolean; prompt?: Row; chatEpoch: string | null; chatDeleted: boolean };
+type WorkerSnapshot = Workspace & { expiredBot: boolean; org_id: string; bot_parent: { id: string; chatId: string } | null; handoff: boolean; recoveryHeld: boolean; prompt?: Row; chatEpoch: string | null; chatDeleted: boolean };
 const notFound = () => new HttpError(404, "not_found", "Cloud workspace not found");
 const unauthorized = () => new HttpError(401, "worker_unauthorized", "Worker authorization is no longer current");
 const conflict = () => new HttpError(409, "prompt_conflict", "This message id was already used for a different send");
@@ -94,7 +94,7 @@ export class CloudV2PromptOutbox {
   }
 
   private async owned(tx: Tx, id: string, userId: string, lock: boolean, messageId?: string, parentChatId?: string): Promise<Workspace> {
-    const { rows } = await tx.query<Workspace>(`SELECT id, org_id, repository, state, archived_at, access_epoch::text, worker_boot_id, execution_mode, checkout_path, folder
+    const { rows } = await tx.query<Workspace>(`SELECT id, org_id, repository, state, archived_at, person_stopped_at, access_epoch::text, worker_boot_id, execution_mode, checkout_path, folder
       FROM cloud_v2_workspaces w WHERE id=$1 AND ${cloudV2PromptAccessSql("$2", !!parentChatId)} ${lock ? "FOR UPDATE OF w" : ""}`, parentChatId ? [id, userId, parentChatId] : [id, userId]);
     if (!rows[0]) throw notFound();
     // READ COMMITTED can wait on the workspace row after evaluating a member
@@ -108,13 +108,16 @@ export class CloudV2PromptOutbox {
     return { ...rows[0], ...(current.user_message_id ? { previous: current } : {}) };
   }
 
-  private async worker(tx: Tx, token: string, bootId: string, messageId?: string): Promise<WorkerSnapshot> {
+  private async worker(tx: Tx, token: string, bootId: string, messageId?: string, terminalReport = false): Promise<WorkerSnapshot> {
+    // Expiry bars new work. The current boot may still close its own Bot dispatch.
+    const allowed = terminalReport ? `(${CLOUD_V2_LIVE_ACCESS} OR (w.bot_parent IS NOT NULL AND ${CLOUD_V2_PERSONAL_PRO_ENDED}))` : CLOUD_V2_LIVE_ACCESS;
     const { rows } = await tx.query<Workspace & Pick<WorkerSnapshot, "org_id" | "bot_parent">>(`SELECT id, org_id, bot_parent, repository, state, archived_at, access_epoch::text, worker_boot_id, execution_mode
       FROM cloud_v2_workspaces w WHERE worker_token_hash=$1 AND worker_boot_id=$2
-        AND state IN ('running','stopping') AND ${CLOUD_V2_LIVE_ACCESS} FOR UPDATE OF w`, [hashCloudV2Token(token), bootId]);
+        AND state IN ('running','stopping') AND ${allowed} FOR UPDATE OF w`, [hashCloudV2Token(token), bootId]);
     if (!rows[0]) throw unauthorized();
-    const current = (await tx.query<Row & { live: boolean; handoff: boolean; recovery_held: boolean; chat_epoch: string | null; chat_deleted: boolean }>(
+    const current = (await tx.query<Row & { live: boolean; expired: boolean; handoff: boolean; recovery_held: boolean; chat_epoch: string | null; chat_deleted: boolean }>(
       `SELECT p.*,${CLOUD_V2_LIVE_ACCESS} AS live,
+        ${terminalReport ? CLOUD_V2_PERSONAL_PRO_ENDED : "false"} AS expired,
         (${CLOUD_RECOVERY_TURN_HOLD}) AS recovery_held,
         EXISTS (SELECT 1 FROM cloud_worker_runtime_handoffs WHERE workspace_id=w.id AND state IN ('committed','activating','rolling_back')) AS handoff,
         c.epoch::text AS chat_epoch,h.deleted_at IS NOT NULL AS chat_deleted
@@ -123,8 +126,9 @@ export class CloudV2PromptOutbox {
       LEFT JOIN cloud_v2_prompt_chats c ON c.workspace_id=w.id AND c.chat_id=p.chat_id
       LEFT JOIN cloud_v2_chats h ON h.workspace_id=w.id AND h.chat_id=p.chat_id
       WHERE w.id=$1`, [rows[0].id, messageId ?? null])).rows[0];
-    if (!current?.live) throw unauthorized();
-    return { ...rows[0], handoff: current.handoff, recoveryHeld: current.recovery_held, ...(current.user_message_id ? { prompt: current } : {}),
+    if (!current || (!current.live && !(current.expired && rows[0].bot_parent && rows[0].bot_parent.chatId === current.chat_id &&
+        current.worker_boot_id === bootId && current.access_epoch === rows[0].access_epoch))) throw unauthorized();
+    return { ...rows[0], expiredBot: !current.live, handoff: current.handoff, recoveryHeld: current.recovery_held, ...(current.user_message_id ? { prompt: current } : {}),
       chatEpoch: current.chat_epoch, chatDeleted: current.chat_deleted };
   }
 
@@ -172,6 +176,8 @@ export class CloudV2PromptOutbox {
   async enqueue(id: string, userId: string, raw: CloudV2Prompt, authority?: AuthedUser,
     options?: { tx?: Tx | undefined; botParent?: true; botContinuation?: boolean; requestHash?: string; apiSession?: boolean; sessionName?: string | undefined;
       createdBySessionId?: string | null | undefined; device?: LocalDeviceBinding | undefined;
+      /** The app sends this message by itself. The last Stop by a person that it knew of: null for none. */
+      lastStop?: string | null | undefined;
       senderCredential?: CloudApiPrompt["senderCredential"]; handedOver?: HandedOver | undefined; over?: CloudApiPrompt["over"]; executionAdmission?: PromptExecutionAdmission; authorize?: ((tx: Tx) => Promise<void>) | undefined }): Promise<{ receipt: CloudV2PromptReceipt; replay: boolean; createdBySessionId: string | null; steer: boolean }> {
     const parsed = CloudV2PromptSchema.safeParse(raw);
     if (!parsed.success) throw new HttpError(400, "invalid_request", "Invalid cloud prompt");
@@ -216,6 +222,9 @@ export class CloudV2PromptOutbox {
         if (previous.creator_user_id !== userId || previous.payload_hash !== hash) throw conflict();
         return { receipt: previous.receipt, replay: true, createdBySessionId: previous.created_by_session_id, steer: previous.payload?.mode === "steer" };
       }
+      // The workspace lock orders this with a Stop from any device.
+      if (options?.lastStop !== undefined && options.lastStop !== (workspace.person_stopped_at?.toISOString() ?? null))
+        throw new HttpError(409, "workspace_stopped", "This workspace was stopped after this message was planned");
       if (workspace.state === "failed") throw new HttpError(409, "workspace_unavailable", "This cloud workspace is unavailable");
       const chat = await this.ensureChat(tx, id, payload.chatId), token = options?.senderCredential?.kind === "workspace_token", fromAgent = token || !!options?.handedOver || !!options?.over;
       if (fromAgent && chat.stopped_by_person)
@@ -260,7 +269,7 @@ export class CloudV2PromptOutbox {
       // A send racing stopping remains pending until the stop has completed.
       // Chat Stop cancels a turn, not its Mac. Inheritance still respects the
       // person's identity, access epoch and explicit binding-retirement fence.
-      // An iOS session never inherits: a phone turn must not drive the Mac
+      // A phone session never inherits: a phone turn must not drive the Mac
       // that the same person last sent from on the desktop.
       await tx.query(`WITH sender AS (
         SELECT CASE WHEN $22 THEN b.device_id ELSE coalesce($16::uuid,p.sender_device_id) END AS device_id,
@@ -316,7 +325,7 @@ export class CloudV2PromptOutbox {
         authority?.authentication?.sessionId ?? null, options?.handedOver ? "agent_handover" : options?.over ? "agent_result" : options?.senderCredential?.kind ?? null,
         options?.handedOver?.id ?? (options?.over ? payload.userMessageId : options?.senderCredential?.credentialId) ?? null,
         options?.senderCredential?.contextId ?? null, workspace.execution_mode === "active", executionAdmission ? executionIntentAuthority(executionAdmission) : null,
-        authority?.authentication?.clientKind === "ios", options?.botParent === true && options.botContinuation === true, fromAgent, handOn?.count ?? null, handOn?.personAt ?? null,
+        authority?.authentication?.clientKind === "ios" || authority?.authentication?.clientKind === "android", options?.botParent === true && options.botContinuation === true, fromAgent, handOn?.count ?? null, handOn?.personAt ?? null,
         chain?.workspaceId ?? null, chain?.chatId ?? null, handOn?.depth ?? 0,
         handOn?.from?.workspaceId ?? null, handOn?.from?.chatId ?? null, handOn?.chain && "computer" in handOn.chain ? handOn.chain.computer : null, options?.handedOver?.computerId ?? null]);
       if (executionAdmission) await this.execution!.assertPrompt(tx, executionAdmission, payload);
@@ -548,7 +557,7 @@ export class CloudV2PromptOutbox {
   /** turn-events-v1: the same outcome inside the caller's transaction (a history batch). */
   async outcomeIn(tx: Tx, token: string, bootId: string, input: CloudV2PromptOutcomeInput, retiresBackground = false, completed?: (bot: BotCompletion) => void): Promise<{ state: CloudV2PromptState }> {
     {
-      const workspace = await this.worker(tx, token, bootId, input.userMessageId), row = this.row(workspace);
+      const workspace = await this.worker(tx, token, bootId, input.userMessageId, input.state !== "accepted"), row = this.row(workspace);
       // The current process may repair a saved terminal result from its old
       // boot. That is evidence from disk, never permission to call a provider.
       if (row.dispatch_id) {
@@ -557,10 +566,16 @@ export class CloudV2PromptOutbox {
       } else if (row.worker_boot_id !== bootId || row.delivery_id !== input.deliveryId || input.state === "accepted") throw conflict();
       // Record an intent only. The caller may advance after the whole transaction
       // commits, including the retry of a lost acknowledgement.
-      if (workspace.bot_parent?.chatId === row.chat_id && input.state === "completed" && !row.cancel_requested &&
+      if (!workspace.expiredBot && workspace.bot_parent?.chatId === row.chat_id && input.state === "completed" && !row.cancel_requested &&
           row.worker_boot_id === bootId && (!terminal(row.state) || row.state === "completed"))
         completed?.({ id: workspace.bot_parent.id, org: workspace.org_id, user: row.creator_user_id,
           workspace: workspace.id, boot: bootId, messageId: row.user_message_id });
+      if (workspace.expiredBot && input.state === "completed") {
+        // A lost acknowledgement can replay after renewal. Cancel the continuation,
+        // keeping the delivered answer and the owner's queued message intact.
+        await tx.query("UPDATE cloud_v2_prompt_outbox SET cancel_requested=true WHERE workspace_id=$1 AND user_message_id=$2 AND NOT cancel_requested",
+          [workspace.id, row.user_message_id]);
+      }
       if (row.state === "accepted" && input.state === "accepted" || terminal(row.state) && row.state !== "interrupted") return { state: row.state };
       await tx.query(`UPDATE cloud_v2_prompt_outbox SET state=$3,updated_at=clock_timestamp(),
         terminal_at=CASE WHEN $3='accepted' THEN NULL ELSE clock_timestamp() END
@@ -594,7 +609,10 @@ export class CloudV2PromptOutbox {
   /** Called by lifecycle, not a VM poll. Only previously committed explicit
    * work may wake a VM after its in-progress stop has actually finished. */
   async wakePending(): Promise<void> {
-    await withSystemTx(this.pool, tx => tx.query(`WITH woke AS (
+    await withSystemTx(this.pool, async tx => {
+      // Locked first, so that the update below sees what a Stop in the same moment has just cancelled.
+      const { rows } = await tx.query<{ id: string }>(`SELECT w.id FROM cloud_v2_workspaces w WHERE ${CLOUD_V2_PROMPT_WAKE_PENDING.text} ORDER BY w.id FOR UPDATE OF w`);
+      if (rows.length) await tx.query(`WITH woke AS (
       UPDATE cloud_v2_workspaces w SET state='starting',attempts=0,next_attempt_at=NULL,
         worker_token_hash=NULL,worker_boot_id=NULL,archived_at=NULL,updated_at=clock_timestamp(),
         execution_initiator_user_id=CASE WHEN execution_mode='active' THEN (SELECT p.creator_user_id FROM cloud_v2_prompt_outbox p
@@ -603,9 +621,10 @@ export class CloudV2PromptOutbox {
         execution_intent_authority=CASE WHEN execution_mode='active' THEN (SELECT p.execution_authority FROM cloud_v2_prompt_outbox p
           WHERE p.workspace_id=w.id AND p.wake_after_stop AND p.state IN ('queued','inboxed') AND p.access_epoch=w.access_epoch AND NOT p.cancel_requested
           ORDER BY p.created_at,p.user_message_id LIMIT 1) ELSE execution_intent_authority END
-        WHERE ${CLOUD_V2_PROMPT_WAKE_PENDING.text}
+        WHERE w.id=ANY($1::uuid[]) AND ${CLOUD_V2_PROMPT_WAKE_PENDING.text}
         RETURNING w.id)
-      UPDATE cloud_v2_prompt_outbox SET wake_after_stop=false WHERE workspace_id IN (SELECT id FROM woke) AND wake_after_stop`));
+      UPDATE cloud_v2_prompt_outbox SET wake_after_stop=false WHERE workspace_id IN (SELECT id FROM woke) AND wake_after_stop`, [rows.map(row => row.id)]);
+    });
   }
 
   /** Compaction retains the hash/receipt until erasure. Never forget a message

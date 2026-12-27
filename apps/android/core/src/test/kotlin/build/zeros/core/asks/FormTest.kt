@@ -123,7 +123,7 @@ class FormTest {
                 needed +
                     mapOf(
                         "title" to FieldValue.Words("a\u0000"),
-                        "points" to FieldValue.Words("3,5"),
+                        "points" to FieldValue.Words("1,000"),
                         "priority" to FieldValue.Chosen(setOf("value:7")),
                         "team" to FieldValue.Chosen(setOf("value:0", "value:1")),
                     ),
@@ -139,6 +139,10 @@ class FormTest {
         )
         for (number in listOf("0", "-3", "3.5", ".5", "1e3")) {
             assertEquals(emptyMap(), form.problems(needed + ("points" to FieldValue.Words(number))), number)
+        }
+        // A comma stands for the point where it can't stand for thousands.
+        for ((typed, sent) in mapOf("3,5" to "3.5", " -12,25 " to "-12.25", "0,125" to "0.125", ",5" to ".5")) {
+            assertEquals(sent, sent(needed + ("points" to FieldValue.Words(typed)))?.get("points"), typed)
         }
         val otherKind = needed + ("title" to FieldValue.Yes(true))
         assertEquals(mapOf("title" to Form.Problem.Missing), form.problems(otherKind))

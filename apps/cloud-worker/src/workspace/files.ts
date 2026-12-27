@@ -4,12 +4,15 @@ import { randomUUID } from "node:crypto";
 import { basename, dirname, extname, join } from "node:path";
 import { isCloudEnvironmentPath } from "@zeros/protocol/cloud-v2-relay";
 import { FILE_DOWNLOAD_MIME_TYPE, MAX_FILE_MEDIA_BYTES, fileMediaRangeSchema, fileMediaType, fileMediaVersion } from "@zeros/protocol/file-media";
+import { FILE_SEARCH_ENDED_CODE, FileSearchParamsSchema, type FileSearchPage } from "@zeros/protocol/file-search";
+import { FileSearches } from "@zeros/protocol/file-search-pages";
 import { rankCloudFilePaths } from "@zeros/protocol/workspace-paths";
 import { boundedInteger, commandRunner, type CommandRunner } from "./commands";
 import { CheckedFiles, descriptorPath, tryFilePublication } from "./checked-files";
+import { searchFiles, TEXT_LIMIT } from "./file-search";
 import { reqString, unsupported, WorkspaceError, type WorkspaceScope } from "./scope";
 
-const TEXT_LIMIT = 2_000_000, IMAGE_LIMIT = 5 * 1024 * 1024;
+const IMAGE_LIMIT = 5 * 1024 * 1024;
 const IMAGE_TYPES: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp", ".ico": "image/x-icon", ".avif": "image/avif", ".svg": "image/svg+xml" };
 const VIDEO_TYPES: Record<string, string> = { ".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime", ".ogv": "video/ogg", ".mkv": "video/x-matroska" };
 const byBytes = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
@@ -54,9 +57,13 @@ async function publishMirror(target: string, temporary: string, expected: string
 export class FileService {
   readonly checked: CheckedFiles;
   private readonly run: CommandRunner;
+  private readonly searches: FileSearches;
   constructor(private readonly scope: WorkspaceScope, run?: CommandRunner, private readonly changed: () => void = () => {}) {
     this.run = run ?? commandRunner(scope.root); this.checked = new CheckedFiles(scope);
+    this.searches = new FileSearches((request, push, signal) => searchFiles(scope.root, request, push, signal));
   }
+
+  dispose(): void { this.searches.dispose(); }
 
   async handle(op: string, params: Record<string, unknown>): Promise<unknown> {
     this.scope.assertId(params.workspaceId);
@@ -85,6 +92,7 @@ export class FileService {
         if (typeof params.query !== "string") return { files: paths.sort(byBytes).slice(0, limit) };
         return { files: rankCloudFilePaths(paths, params.query, limit) };
       }
+      case "file.search": return this.search(params);
       case "file.ignored": return { entries: await this.ignored(params) };
       case "fs.listDir": {
         const path = this.scope.path(params.path ?? this.scope.root, true);
@@ -105,6 +113,17 @@ export class FileService {
   }
 
   private isFilePath(path: string): boolean { try { this.scope.path(path); return true; } catch { return false; } }
+
+  private async search(params: Record<string, unknown>): Promise<FileSearchPage> {
+    // A request also says which repository of a workspace it is for.
+    const request = FileSearchParamsSchema.strip().safeParse(params);
+    if (!request.success) throw new WorkspaceError("VALIDATION_FAILED", `Invalid file search: ${request.error.issues[0]?.message}`);
+    try { return await this.searches.page(request.data); }
+    catch (error) {
+      if ((error as { code?: unknown }).code !== FILE_SEARCH_ENDED_CODE) throw error;
+      throw new WorkspaceError(FILE_SEARCH_ENDED_CODE, (error as Error).message);
+    }
+  }
 
   /** An image as Git stored it (one side of a Changes comparison), by blob id. */
   private async readBlob(input: unknown, blob: unknown): Promise<unknown> {

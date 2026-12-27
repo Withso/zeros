@@ -2,6 +2,7 @@ package build.zeros.core.home
 
 import build.zeros.core.ArchivedFilter
 import build.zeros.core.CloudClient
+import build.zeros.core.CloudFailure
 import build.zeros.core.OrderedSaves
 import build.zeros.core.SavedReadOwner
 import build.zeros.core.SavedReads
@@ -14,41 +15,61 @@ import build.zeros.core.WorkspaceListsState
 import build.zeros.core.above.ChatDesk
 import build.zeros.core.above.ChatDesks
 import build.zeros.core.auth.AccountKey
+import build.zeros.core.chat.Chat
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.chat.Chats
 import build.zeros.core.chat.KeptChats
+import build.zeros.core.chat.Writer
+import build.zeros.core.chat.Writers
 import build.zeros.core.composer.ComposerLink
+import build.zeros.core.instantOf
 import build.zeros.core.link.WorkspaceLinks
 import build.zeros.core.link.takeOut
 import build.zeros.core.live.LiveNotice
 import build.zeros.core.live.LiveState
+import build.zeros.core.rooms.AccountEdits
 import build.zeros.core.rooms.Rooms
+import build.zeros.core.rooms.WaitingMessages
+import build.zeros.core.send.AttachedChats
 import build.zeros.core.send.ChatSenders
+import build.zeros.core.send.MessageContent
 import build.zeros.core.send.SavedSends
+import build.zeros.core.send.unsent
+import build.zeros.core.sharedCheckoutPath
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 import java.time.Clock
 import java.time.Instant
-import java.time.OffsetDateTime
-import java.time.format.DateTimeParseException
 
 /** One organization's Home, as long as the person is in it. Everything it keeps runs on the one thread of [scope]. */
 public class OrganizationHome internal constructor(
     private val account: AccountKey,
     public val organizationId: String,
+    /** Its name in addresses. */
+    public val slug: String?,
     private val client: CloudClient,
     streams: StreamTransport,
     accountPictures: AccountPictures,
@@ -57,9 +78,10 @@ public class OrganizationHome internal constructor(
     keptChats: KeptChats,
     savedSends: SavedSends,
     /** Whether messages leave this phone. */
-    sends: Boolean,
+    public val sends: Boolean,
     isOnline: StateFlow<Boolean>,
     private val saves: OrderedSaves,
+    edits: AccountEdits,
     private val scope: CoroutineScope,
     clock: Clock,
     /** Someone turned cloud workspaces off for the organization. */
@@ -92,18 +114,60 @@ public class OrganizationHome internal constructor(
     private val agents = MutableStateFlow(Agents())
     private val unread = MutableStateFlow(UnreadWorkspaces())
     private var isUnreadRestored = false
-    private val gone = mutableSetOf<String>()
     private val open = MutableStateFlow<String?>(null)
+
+    /** The account whose home it is. */
+    public val viewerId: String get() = account.accountId
 
     public val icons: RepositoryIcons =
         RepositoryIcons(account, organizationId, client, accountPictures, saved, saves, scope, clock)
 
     public val chats: Chats = Chats(organizationId, client, keptChats, scope, clock)
 
+    private val writers = Writers(organizationId, account.accountId, client, scope)
+
     public val links: WorkspaceLinks = WorkspaceLinks(client, streams, scope, clock)
 
+    public val workspaces: OpenWorkspaces =
+        OpenWorkspaces(
+            account,
+            organizationId,
+            client,
+            saved,
+            links::open,
+            ::workspace,
+            { rooms.open(it) },
+            ::agents,
+            { lists.changed(it.id) },
+            scope,
+            clock,
+        )
+
     public val rooms: Rooms =
-        Rooms(account, organizationId, client, saved, ::workspace, ::agents, scope, clock)
+        Rooms(
+            account,
+            organizationId,
+            client,
+            saved,
+            ::workspace,
+            ::agents,
+            SenderMessages(),
+            edits,
+            scope,
+            clock,
+        )
+
+    /**
+     * Lets the machine of a workspace run, which a message to its agent does by itself. The lists show how it goes.
+     * Throws [CloudFailure].
+     */
+    public suspend fun start(workspaceId: String) {
+        withContext(scope.coroutineContext.minusKey(Job)) {
+            val workspace = lists.state.value.find(workspaceId) ?: return@withContext
+            client.start(workspace)
+            lists.changed(workspaceId)
+        }
+    }
 
     /** For the message field. */
     public fun composerLink(workspaceId: String): ComposerLink {
@@ -111,13 +175,33 @@ public class OrganizationHome internal constructor(
         return ComposerLink(workspaceId, link, client, link::stayOpen)
     }
 
+    private val mutableSettled =
+        MutableSharedFlow<MessageContent>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    /** Messages that nobody needs their files for any more: they arrived for good, or were deleted. */
+    public val settled: Flow<MessageContent> = mutableSettled.asSharedFlow()
+
+    private val mutableEnded = MutableStateFlow(emptySet<String>())
+
+    /** The workspaces that this account lost since the app was opened. */
+    public val ended: StateFlow<Set<String>> = mutableEnded.asStateFlow()
+
     public val senders: ChatSenders =
         ChatSenders(
             account = account,
             organizationId = organizationId,
             client = client,
             saved = savedSends,
-            files = { _, content -> content },
+            files =
+                AttachedChats(
+                    open = { workspaceId, chatId -> chats.open(workspaceId, chatId) },
+                    checkoutPath = {
+                        lists.state.value
+                            .find(it)
+                            ?.sharedCheckoutPath
+                    },
+                    clock = clock,
+                ),
             takeOut = { chat, messageId ->
                 val workspaceId = chat.workspace.workspaceId
                 links.open(workspaceId).takeOut(chat.chatId, messageId)
@@ -130,7 +214,32 @@ public class OrganizationHome internal constructor(
             workspace = ::workspace,
             scope = scope,
             clock = clock,
+            onArrived = { chat, message ->
+                rooms.open(chat.workspace.workspaceId).accepted(chat.chatId, message.id, message.content.text)
+            },
+            onGone = { mutableSettled.tryEmit(it.content) },
+            open = { rooms.open(it.workspace.workspaceId).openFor(it.chatId) },
         )
+
+    private inner class SenderMessages : WaitingMessages {
+        private val ChatAddress.sender get() = senders.open(workspace.workspaceId, chatId)
+
+        override suspend fun count(chat: ChatAddress) =
+            chat.sender.state
+                .first { it.isReady }
+                .unsent
+
+        override suspend fun hold(
+            chat: ChatAddress,
+            isHeld: Boolean,
+        ) = chat.sender.hold(isHeld)
+
+        override suspend fun clear(chat: ChatAddress) = chat.sender.clear()
+
+        override suspend fun pause(chat: ChatAddress) = chat.sender.pause()
+
+        override suspend fun resume(chat: ChatAddress) = chat.sender.resume()
+    }
 
     private val desks =
         ChatDesks(
@@ -165,8 +274,16 @@ public class OrganizationHome internal constructor(
             lists.find(workspaceId)?.let(agents::at).orEmpty()
         }.distinctUntilChanged()
 
-    /** One workspace as it was read last. Null while no list has it. */
+    /** One workspace as it was read last, also once it is archived. Null while no list has it. */
     public fun workspace(id: String): Flow<Workspace?> = lists.state.map { it.find(id) }.distinctUntilChanged()
+
+    /** The other people who wrote in [chat], by the id of the message. Nobody else does where nothing is shared. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    public fun writers(chat: Chat): Flow<Map<String, Writer>> =
+        workspace(chat.address.workspace.workspaceId)
+            .map { it?.following != null }
+            .distinctUntilChanged()
+            .flatMapLatest { isShared -> if (isShared) writers.of(chat) else flowOf(emptyMap()) }
 
     /** The workspaces whose agents the live connection should tell about, the open one first. */
     internal val followed: Flow<List<String>> =
@@ -197,7 +314,10 @@ public class OrganizationHome internal constructor(
                 .mapNotNull { lists -> lists.active.takeUnless { it.isSaved }?.workspaces }
                 .map { active -> active.mapTo(mutableSetOf()) { it.id.lowercase() } }
                 .distinctUntilChanged()
-                .collect(chats::keepOnly)
+                .collect {
+                    chats.keepOnly(it)
+                    rooms.keepOnly(it)
+                }
         }
         scope.launch {
             lists.state
@@ -208,6 +328,15 @@ public class OrganizationHome internal constructor(
                 }.map { running -> running.mapTo(mutableSetOf()) { it.id.lowercase() } }
                 .distinctUntilChanged()
                 .collect(links::heard)
+        }
+        scope.launch {
+            // The open one can be archived while the phone hears nothing. The next list only leaves it out.
+            combine(
+                lists.state,
+                open,
+            ) { lists, id -> id.takeIf { lists.active.isRead && lists.find(id ?: "") == null } }
+                .distinctUntilChanged()
+                .collect { missing -> missing?.let(lists::changed) }
         }
     }
 
@@ -248,12 +377,23 @@ public class OrganizationHome internal constructor(
         scope.launch { preferences.change(change) }
     }
 
-    /** The workspace on screen, or null when it is left. Opening one reads what its agent finished. */
-    public fun show(workspaceId: String?) {
+    /** The workspace is on screen until [leave]. */
+    public fun show(workspaceId: String) {
         scope.launch {
-            val id = workspaceId?.lowercase()
-            open.value = id
-            if (id == null) return@launch
+            open.value = workspaceId.lowercase()
+            read(workspaceId)
+        }
+    }
+
+    /** Another one can be on screen by then. */
+    public fun leave(workspaceId: String) {
+        scope.launch { open.compareAndSet(workspaceId.lowercase(), null) }
+    }
+
+    /** Opened means seen: what its agent finished is no longer news. */
+    public fun read(workspaceId: String) {
+        scope.launch {
+            val id = workspaceId.lowercase()
             note(unread.value.read(id))
             if (preferences.view.value.opened
                     .firstOrNull() != id
@@ -281,7 +421,7 @@ public class OrganizationHome internal constructor(
 
             is LiveNotice.WorkspaceRemoved -> {
                 val id = notice.workspaceId.lowercase()
-                gone += id
+                mutableEnded.update { it + id }
                 lists.remove(id)
                 agents.value -= id
                 chats.remove(id)
@@ -289,6 +429,7 @@ public class OrganizationHome internal constructor(
                 rooms.remove(id)
                 senders.remove(id)
                 desks.remove(id)
+                workspaces.remove(id)
                 note(unread.value.forget(id))
             }
         }
@@ -319,7 +460,7 @@ public class OrganizationHome internal constructor(
         val restored =
             unread.value
                 .after(copy ?: UnreadWorkspaces(), agents.value.chats, open.value)
-                .let { gone.fold(it, UnreadWorkspaces::forget) }
+                .let { ended.value.fold(it, UnreadWorkspaces::forget) }
         unread.value = restored
         isUnreadRestored = true
         if (restored != (copy ?: UnreadWorkspaces())) saveUnread()
@@ -375,7 +516,7 @@ public class OrganizationHome internal constructor(
 
     private val WorkspaceListsState.known get() = active.workspaces.orEmpty() + archived.workspaces.orEmpty()
 
-    private fun WorkspaceListsState.find(id: String) = known.firstOrNull { it.id.equals(id, ignoreCase = true) }
+    private val WorkspaceList.isRead: Boolean get() = workspaces != null && !isSaved
 
     private val WorkspaceList.hasOwned: Boolean get() = workspaces.orEmpty().any { it.owner != null }
 
@@ -406,18 +547,11 @@ public class OrganizationHome internal constructor(
             // The first screen that can write a message brings the drafts.
             hasDraft = false,
             updatedAt = workspace.updated,
-            createdAt = instant(workspace.createdAt),
+            createdAt = workspace.madeAt,
         )
     }
 
-    private val Workspace.updated: Instant? get() = instant(activeAt) ?: instant(createdAt)
-
-    private fun instant(text: String?): Instant? =
-        try {
-            text?.let { OffsetDateTime.parse(it).toInstant() }
-        } catch (_: DateTimeParseException) {
-            null
-        }
+    private val Workspace.updated: Instant? get() = instantOf(activeAt) ?: madeAt
 
     private companion object {
         const val UNREAD = "unread"

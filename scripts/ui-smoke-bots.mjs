@@ -27,6 +27,9 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
   const missingOnce = new Set();
   const sendKeys = [];
   let uncertain = false;
+  let failSave = false;
+  let loseCreate = false;
+  const createKeys = [];
   const options = { agents: [{ id: "claude", defaultModel: "opus", models: [
     { id: "opus", label: "Claude Opus 5.5", effortLevels: ["low", "medium", "high"], defaultEffort: "high", supportsFast: false },
   ] }] };
@@ -65,16 +68,25 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
       return request.abort();
     }
     writes.push({ path, body: req.postDataJSON() });
+    if (path === base && req.method() === "PATCH") {
+      const { expectedRevision, ...edit } = req.postDataJSON();
+      if (failSave) return request.fulfill({ status: 503, json: { error: { code: "unavailable", message: "Unavailable" } } });
+      if (expectedRevision !== bot.revision) {
+        return request.fulfill({ status: 409, json: { error: { code: "bot_revision_conflict", message: "This Bot changed." } } });
+      }
+      Object.assign(bot, edit, { revision: bot.revision + 1 });
+      return request.fulfill({ json: { bot } });
+    }
     if (path === root + "/bots" && req.method() === "POST") {
       const body = req.postDataJSON();
+      createKeys.push(req.headers()["idempotency-key"]);
+      if (loseCreate) {
+        loseCreate = false;
+        return request.abort();
+      }
       return request.fulfill({ json: { bot: {
         ...bot, ...body, id: randomUUID(), revision: 1, activity: "sleeping", lifecycle: "active", projectId: null,
       } } });
-    }
-    if (path === base + "/model" && req.method() === "PATCH") {
-      const { expectedRevision, ...choice } = req.postDataJSON();
-      Object.assign(bot, choice, { revision: expectedRevision + 1 });
-      return request.fulfill({ json: { bot } });
     }
     if (path === base + "/messages" && req.method() === "POST") {
       sendKeys.push(req.headers()["idempotency-key"]);
@@ -82,9 +94,9 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
       return request.fulfill({ status: 409, json: { error: { code: "bot_delivery_unavailable", message: "Unavailable" } } });
     }
     if (path === base + "/stop" && req.method() === "POST") {
-      bot.activity = "idle";
+      // Known now, confirmed by the machine later.
       bot.revision++;
-      message.status = "cancelled";
+      message.stopPending = true;
       return request.fulfill({ json: { ok: true } });
     }
     return request.abort();
@@ -117,6 +129,21 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
       /^oklch\(/.test(bubble.backgroundColor) && bubble.color !== composer.color);
 
     await page.locator("[data-bot-stop]").click();
+    await expect(page.locator("[data-bot-activity-label]")).toHaveText("Stopping");
+    const stopCard = page.locator('[data-bot-pending="stop"]');
+    await expect(stopCard).toHaveCount(0);
+    await page.clock.runFor(10_500);
+    await expect(stopCard).toContainText("Stop not confirmed");
+    await expect(stopCard).toContainText(pending.text);
+    await expect(page.locator("[data-bot-stop]")).toHaveCount(0);
+    await stopCard.getByRole("button", { name: "Check again" }).click();
+    await expect(stopCard).toBeVisible();
+    bot.activity = "idle";
+    message.status = "cancelled";
+    delete message.stopPending;
+    await stopCard.getByRole("button", { name: "Check again" }).click();
+    await expect(stopCard).toHaveCount(0);
+    check("Stop waits for the machine, says when it isn't confirmed and never asks twice", writes.length === 1);
     await expect(page.locator('[data-bot-pending-action="send"]')).toBeVisible();
     await expect(page.locator("[data-bot-activity-label]")).toHaveCount(0);
     await expect(queue).toContainText(pending.text);
@@ -153,10 +180,7 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     await page.keyboard.press("Escape");
     check("A project-independent Bot's details have no project row", !reads.some(read => read.includes("/cloud-projects")));
 
-    // New Bot uses the choices the open Bot has already read, names no project and has no project picker.
-    const optionReads = () => reads.filter(read => read.startsWith(root + "/bots/options"));
-    await expect.poll(() => optionReads().at(-1)).toBe(root + "/bots/options");
-    const readBefore = optionReads();
+    // New Bot loads organization options at once and has no project picker.
     // Hold the opening poses while Playwright checks the controls. A plush can wake during those checks.
     await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
     await page.locator("[data-bots-new]").first().click();
@@ -166,8 +190,7 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     await expect(creator.locator("dt")).toHaveText(["Machine", "Model"]);
     await expect(creator).not.toContainText(/project/i);
     await expect(creator.locator("[data-bots-create]")).not.toHaveAttribute("aria-disabled", "true");
-    expect(optionReads()).toEqual(readBefore);
-    expect(new Set(readBefore)).toEqual(new Set([root + "/bots/options"]));
+    expect(reads.filter(read => read.startsWith(root + "/bots/options"))).toEqual([root + "/bots/options"]);
 
     // Gallery tiles start lively and change one at a time; cogs never sleep and at most one plush sleeps.
     // The preview mirrors the selected tile's motion, in the gallery and in Customize.
@@ -271,8 +294,8 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     await page.locator("[data-rail-bots]").click();
     await page.locator("[data-bots-new]").first().click();
     const connect = creator.locator("[data-bots-connect-agent]");
-    await expect(connect).toHaveText("Connect Claude or Cursor");
-    await expect(creator.locator("[data-bots-creator-hint]")).toContainText("only Codex connected");
+    await expect(connect).toHaveText("Connect agents");
+    await expect(creator.locator("[data-bots-creator-hint]")).toHaveText("Bots run on Claude or Cursor.");
     await expect(creator.locator("[data-bots-create]")).toHaveAttribute("aria-disabled", "true");
     await creator.locator("[data-bots-creator-name]").fill("Ledger watch");
     const shape = await shapes.locator("[role='radio'][aria-checked='true']").getAttribute("data-value");
@@ -353,35 +376,52 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     sleepResponse.resolve();
     await expect(details).toContainText("Cloud · Asleep");
     check("On return the Bot details update without a message, a click or reopening the details", writes.length === writesBeforeSwitch);
-
-    // The model beside the writing field is a name until the service can change it.
     await page.keyboard.press("Escape");
-    await select(bot.id);
-    const model = page.locator("[data-bot-model-pill]");
-    await expect(model).toBeVisible();
-    await expect(model.locator("[data-bot-model-trigger]")).toHaveCount(0);
-    check("The model stays a name where the service can't change it", true);
 
-    options.modelChange = true;
-    options.agents[0].models.push({ id: "claude-haiku-5-5", label: "Claude Haiku 5.5", effortLevels: ["low", "medium", "high"], defaultEffort: "medium", supportsFast: false });
-    Object.assign(bot, { agent: "claude", model: "opus", effort: "high", activity: "sleeping" });
-    message.status = "answered";
-    await page.reload();
-    await openBots();
+    // General keeps what is typed: closing saves it first, and stays while it can't.
     await select(bot.id);
-    await expect(page.locator("[data-bot-user-message]").first()).toContainText(message.text);
-    const writesBefore = writes.length, revision = bot.revision;
-    await page.locator("[data-bot-input]").fill("Then check refunds.");
-    await model.locator("[data-bot-model-trigger]").click();
-    await page.locator("[data-bot-model-row='model']").click();
-    if (shots) await page.screenshot({ path: `${shots}/bots-model-menu.png` });
-    await page.locator("[data-bot-model='claude-haiku-5-5']").click();
-    await expect(model).toContainText("Haiku 5.5");
-    await expect(page.locator("[data-bot-input]")).toHaveValue("Then check refunds.");
-    await expect.poll(() => writes.slice(writesBefore)).toEqual([{
-      path: base + "/model", body: { expectedRevision: revision, agent: "claude", model: "claude-haiku-5-5", effort: "high", fast: false },
-    }]);
-    check("Another model is saved from the writing field, and nothing is sent", true);
+    const general = page.locator("[data-bot-general]");
+    const instructions = general.locator("[data-bot-instructions]");
+    const type = async text => {
+      await page.locator("[data-bot-gear]").click();
+      await instructions.fill(text);
+    };
+    await type("Cite paths.");
+    await page.keyboard.press("Escape");
+    await expect(general).toHaveCount(0);
+    check("Esc while typing instructions saves them", bot.instructions === "Cite paths.");
+    failSave = true;
+    await type("Ask first.");
+    await general.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(general).toContainText("Couldn’t save your changes");
+    await expect(instructions).toHaveValue("Ask first.");
+    failSave = false;
+    await general.getByRole("button", { name: "Retry", exact: true }).click();
+    await expect(general).toHaveCount(0);
+    check("A save that fails on closing keeps General open with the text until Retry saves it", bot.instructions === "Ask first.");
+    await type("Never push to main.");
+    Object.assign(bot, { instructions: "Ask twice.", revision: bot.revision + 1 });
+    await page.keyboard.press("Escape");
+    const conflict = general.locator("[data-bot-conflict]");
+    await expect(conflict.locator("[data-bot-mine]")).toContainText("Never push to main.");
+    await expect(conflict.locator("[data-bot-latest]")).toContainText("Ask twice.");
+    if (shots) await page.screenshot({ path: `${shots}/bots-conflict.png` });
+    const untouched = bot.instructions === "Ask twice.";
+    await conflict.locator("[data-bot-save-mine]").click();
+    await expect(general).toHaveCount(0);
+    check("Instructions another device changed are written over only when the owner says so",
+      untouched && bot.instructions === "Never push to main.");
+
+    // The answer to Create is lost: the same request is asked again, and one Bot opens.
+    const createdBefore = createKeys.length;
+    loseCreate = true;
+    await page.locator("[data-bots-new]").first().click();
+    await creator.locator("[data-bots-creator-name]").fill("Beacon");
+    await creator.locator("[data-bots-create]").click();
+    await expect(creator.locator("[data-bots-creator-hint]")).toHaveText("Checking whether Beacon was saved");
+    await expect(creator).toHaveCount(0, { timeout: 10_000 });
+    const asked = createKeys.slice(createdBefore);
+    check("A lost answer to Create repeats the same request, never a second Bot", asked.length === 2 && !!asked[0] && asked[0] === asked[1]);
   } finally {
     sleepResponse.resolve();
     endPoll();

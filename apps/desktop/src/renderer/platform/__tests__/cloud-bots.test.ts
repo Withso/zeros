@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AVATAR_COLORS } from "../../features/bots/avatar";
-import { changeBotModel, createBot, getBot, getBotOptions, getBotMessages, getBotResult, sendBotMessage, performBotAction, retryBotWake, watchBot } from "../cloud-bots";
+import { createBot, getBot, getBotOptions, getBotMessages, getBotResult, sendBotMessage, performBotAction, retryBotWake, watchBot } from "../cloud-bots";
 
 const request = vi.hoisted(() => vi.fn());
 vi.mock("../cloud-workspaces", () => ({ cloudAccountRequest: request }));
@@ -53,16 +53,6 @@ describe("owner Bot requests", () => {
     expect((await getBot(org, id)).projectId).toBeNull();
   });
 
-  it("changes the model with exactly the Bot's agent, model, effort and Fast", async () => {
-    const change = { expectedRevision: 3, agent: "claude" as const, model: "m", effort: null, fast: false };
-    respond({ bot: { ...profileOf(null), revision: 4 } });
-    expect((await changeBotModel(org, id, change)).revision).toBe(4);
-    expect(request.mock.lastCall?.[0]).toBe(base + "/model");
-    expect(request.mock.lastCall?.[2]).toMatchObject({ method: "PATCH", body: change });
-    respond({ bot: profileOf(null, randomUUID()) });
-    await expect(changeBotModel(org, id, change)).rejects.toThrow();
-  });
-
   it("reads why a Bot failed and whether it ever ran, and accepts a service that says neither", async () => {
     const page = { messages: [{ id: "t", role: "user", text: "Hi", createdAt: new Date().toISOString(), status: "failed", failureReason: "wake_failed" }],
       nextAfter: null, queue: [], activity: "failed", lifecycle: "active", hasRun: true, failureReason: "wake_failed" };
@@ -77,6 +67,15 @@ describe("owner Bot requests", () => {
     const old = await getBot(org, id);
     expect(old.hasRun).toBeUndefined();
     expect(old.failureReason).toBeUndefined();
+  });
+
+  it("retains an unconfirmed Stop only on the message the server marks", async () => {
+    const message = { id: "request", role: "user", text: "Wait", createdAt: new Date().toISOString(), status: "working" };
+    respond({ messages: [{ ...message, stopPending: true }, { ...message, id: "later" }],
+      nextAfter: null, queue: [], activity: "working", lifecycle: "active" });
+    const read = await getBotMessages(org, id);
+    expect(read.messages[0]?.stopPending).toBe(true);
+    expect(read.messages[1]).not.toHaveProperty("stopPending");
   });
 
   it("keeps profile and conversation reads scoped to their destination", async () => {

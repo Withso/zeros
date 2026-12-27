@@ -25,18 +25,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /** The round field at the bottom of the main screens, where the thumb is. */
 @Composable
 public fun ZerosFieldBox(
     modifier: Modifier = Modifier,
+    height: Dp = 48.dp,
     content: @Composable RowScope.() -> Unit,
 ) {
     Row(
         modifier
             .fillMaxWidth()
-            .heightIn(min = 48.dp)
+            .heightIn(min = height)
             .clip(FieldShape)
             .background(ZerosColors.bg2)
             .border(1.dp, ZerosColors.composerBorder, FieldShape),

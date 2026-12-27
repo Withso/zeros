@@ -12,7 +12,7 @@ function fixture() {
     body,
     visibilityState: "visible",
     hasFocus: () => true,
-    getSelection: () => ({ isCollapsed: true }),
+    getSelection: () => ({ isCollapsed: true }) as object,
     querySelectorAll: () => [] as { contains: (target: unknown) => boolean }[],
   };
   const target = {
@@ -107,8 +107,14 @@ describe("deferred focus intent", () => {
   it("preserves selected reading content", () => {
     const { doc, capture } = fixture();
     const mayFocus = capture();
-    doc.getSelection = () => ({ isCollapsed: false });
+    const paragraph = { nodeType: 1, closest: () => null as object | null };
+    doc.getSelection = () => ({ isCollapsed: false, anchorNode: { nodeType: 3, parentElement: paragraph } });
     expect(mayFocus()).toBe(false);
+    doc.getSelection = () => ({ isCollapsed: false, anchorNode: paragraph });
+    expect(mayFocus()).toBe(false);
+    // Left behind in a surface that is now inert or hidden.
+    paragraph.closest = () => ({});
+    expect(mayFocus()).toBe(true);
   });
 });
 
