@@ -108,7 +108,7 @@ function SessionCopyItems({ chat }: { chat: ChatThread }) {
         >
           <Link />
           <span>Copy link</span>
-          {focused && <KbdKeys keys="⇧⌘C" className="ml-auto" />}
+          {focused && <KbdKeys keys="⌃⌘C" className="ml-auto" />}
         </ContextMenuItem>
       )}
     </>

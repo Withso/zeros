@@ -395,12 +395,16 @@ export class CodexDriver implements Driver {
   async interrupt(): Promise<void> {
     const turn = this.active;
     if (!turn) return this.stopCompaction();
-    turn.stopping = true; turn.abort.abort();
+    turn.stopping = true;
     if (turn.retryTimer) {
+      turn.abort.abort();
       this.settle(undefined, "cancelled");
       return;
     }
+    // The interrupt goes out first: the abort releases an open question with an
+    // empty answer, which Codex takes for leave to go on.
     turn.interrupt ??= this.stop(turn);
+    turn.abort.abort();
     return turn.interrupt;
   }
 

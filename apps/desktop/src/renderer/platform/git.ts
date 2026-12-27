@@ -1,5 +1,6 @@
 import type { ChangesHistory } from "@zeros/protocol/changes-history";
 import type { GitBlameResult } from "@zeros/protocol/git-review-actions";
+import type { GithubIssue, GithubIssueList } from "@zeros/protocol/github-issues";
 import type { RemotePullRequestAction } from "@zeros/protocol/remote-github";
 import { parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
 
@@ -78,6 +79,8 @@ import {
   bridgeGhPrMerge,
   bridgeGhPrAutoMerge,
   bridgeGhPrComment,
+  bridgeGhIssueGet,
+  bridgeGhIssueList,
   bridgeGhPrList,
   bridgeGhBranchList,
   bridgeGhRepoList,
@@ -2231,6 +2234,13 @@ export async function ghBranchList(args: { owner: string; repo: string }): Promi
   return bridgeGhBranchList(requireBridge("list GitHub branches"), args);
 }
 
+export async function ghIssueList(args: { originUrl: string; search?: string }): Promise<GithubIssueList> {
+  return bridgeGhIssueList(requireBridge("list GitHub issues"), args);
+}
+export async function ghIssueGet(args: { originUrl: string; number: number }): Promise<GithubIssue> {
+  return bridgeGhIssueGet(requireBridge("read a GitHub issue"), args);
+}
+
 export async function ghPrList(args: {
   workspaceId?: string;
   owner?: string;
@@ -2342,6 +2352,14 @@ export interface PrDeployment {
   url: string | null;
 }
 
+/** A check list read without GitHub's Checks API: GitHub Actions jobs and commit statuses only. */
+export interface PrChecksPartial {
+  /** Permissions the token is missing; each would add checks to the list. */
+  refused: Array<"actions" | "statuses">;
+  /** Required checks missing from the list: not reported yet, or not readable with this token. */
+  unseen: string[];
+}
+
 export interface PrChecksResult {
   checks: PrCheck[];
   deployments: PrDeployment[];
@@ -2349,8 +2367,10 @@ export interface PrChecksResult {
   passed: number;
   failed: number;
   pending: number;
-  /** Required checks that have not reported for the head commit yet. */
+  /** Required checks that have not reported for the head commit yet. Absent from a partial list, which cannot tell. */
   expected?: Array<{ name: string }>;
+  /** Present when the token cannot read every check. */
+  partial?: PrChecksPartial;
 }
 
 export interface PrCommitAuthor {

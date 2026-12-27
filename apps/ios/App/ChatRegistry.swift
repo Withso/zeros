@@ -121,6 +121,7 @@ final class ChatStore {
                held.read.snapshot == next.snapshot { return held }
             return await self.markdown.prepare(next)
         }
+        await sender.chatRead()
     }
 
     /// A notice names a committed history revision. Notices that arrive during a read raise the target of the one
@@ -201,6 +202,8 @@ final class ChatRegistry {
     /// Where you left each chat in this launch, kept past its store: a chat opened again after many others still
     /// starts where you left it.
     private var places: [ChatCacheKey: String] = [:]
+    /// The chat each workspace last showed in this launch.
+    private(set) var lastShown: [ChatCacheKey.Workspace: String] = [:]
     /// Whether the account stream proves a workspace's live states now; nothing without one.
     var provesLive: @MainActor (String) -> Bool = { _ in false }
     /// Whether a workspace's machine was seen stopped after the stream last spoke for it.
@@ -249,13 +252,24 @@ final class ChatRegistry {
             self.drafts.keep(text, files: files, for: key)
         }
         store.sender.lastLive = lastLive[key]
+        store.sender.inChat = { [weak store] id in
+            store?.transcript.value?.read.snapshot.map { $0.rows.values.contains { $0.msgId == id } }
+        }
         store.keepsPlace = { [weak self, weak store] place in
             guard let self, self.valid, let store, self.entries[key]?.store === store else { return }
             self.places[key] = place
         }
         store.sender.liveProven = { [weak self] in self?.provesLive(key.workspace.workspaceID) ?? false }
+        store.sender.pausesAfterError = SessionDesign.isOn
         store.sender.machineStopped = { [weak self] in self?.machineStopped(key.workspace.workspaceID) ?? false }
         return store
+    }
+
+    func shown(_ key: ChatCacheKey) { if valid { lastShown[key.workspace] = key.chatID } }
+
+    /// The chats of a workspace whose agent waits for you.
+    func waiting(in workspace: ChatCacheKey.Workspace) -> Set<String> {
+        Set(live.filter { $0.key.workspace == workspace && $0.value == .waiting }.map(\.key.chatID))
     }
 
     /// A store that is already open, for change notices. Never creates one.
@@ -330,6 +344,7 @@ final class ChatRegistry {
         live = live.filter { !matches($0.key) }
         lastLive = lastLive.filter { !matches($0.key) }
         places = places.filter { !matches($0.key) }
+        lastShown = lastShown.filter { $0.key.workspaceID.lowercased() != id }
         drafts.forget(id)
     }
 
@@ -340,5 +355,6 @@ final class ChatRegistry {
         recent.removeAll()
         live.removeAll()
         places.removeAll()
+        lastShown.removeAll()
     }
 }

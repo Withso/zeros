@@ -22,6 +22,14 @@ it("keeps Codex policy capacity failures out of overload recovery", () => {
   });
 });
 
+it.each([
+  { message: "Selected model is at capacity. Please try a different model.", codexErrorInfo: "serverOverloaded" },
+  { message: "server overloaded" },
+  { message: "unexpected status 503 Service Unavailable: upstream", codexErrorInfo: "other" },
+])("reports a busy or failing OpenAI server as unavailable, not as a rate limit: %j", error => {
+  expect(normalizeProviderError("codex", error).category).toBe("transport-closed");
+});
+
 it.each(["The model `gpt-6.1-terra` was not found.", "Request rejected for model `gpt-6.1-terra`."])("classifies Codex 0.165 modelNotFound with the same model recovery as Local: %s", message => {
   const native = normalizeProviderError("codex", {
     message, codexErrorInfo: "modelNotFound",

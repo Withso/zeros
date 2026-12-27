@@ -25,6 +25,7 @@ import {
   type SessionNotification,
 } from "../../../types";
 import type { AvailableCommand, RequestPermissionRequest } from "@zeros/protocol/agent-events";
+import { PROVIDER_OUTAGE_CODE } from "@zeros/protocol/provider-notice-policy";
 import { applyUpdate } from "@zeros/protocol/agent-messages";
 import type { HookCallback, Options } from "@anthropic-ai/claude-agent-sdk";
 import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../../shared/constants";
@@ -516,6 +517,39 @@ describe("Claude fallback model persistence", () => {
         expect(captured).toHaveLength(2);
       } finally { await adapter.dispose(); }
     });
+  it("sends Google's dated model ID and keeps showing Zeros' own", async () => {
+    const emitted: SessionNotification[] = [];
+    const { queryFn, control, captured } = makeScriptedQuery([[
+      { type: "system", subtype: "init", model: "claude-haiku-4-5@20251001", session_id: "vertex-fixture" },
+      assistantText("Ready"), resultOk("vertex-fixture"),
+    ]], { keepAliveAfterResult: true });
+    const adapter = new ClaudeSdkAdapter(makeCtx(emitted, []), { queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp", env: {
+        CLAUDE_CODE_USE_VERTEX: "1", CLOUD_ML_REGION: "global", ANTHROPIC_MODEL: "claude-haiku-4-5",
+      } });
+      await adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("hi")] });
+      expect(captured[0]?.model).toBe("claude-haiku-4-5@20251001");
+      expect(emitted.some(item => item.update.sessionUpdate === "model_fallback")).toBe(false);
+      await adapter.setModel({ sessionId: session.sessionId, model: "claude-opus-4-8[1m]" });
+      expect(control.models).toContain("claude-opus-4-8[1m]");
+    } finally { await adapter.dispose(); }
+  });
+  it.each([
+    ["auth-required", "Google Cloud credentials expired or invalid · API Error: 401 Request had invalid authentication credentials."],
+    ["protocol-error", "Google Cloud authentication failed · check GCP IAM permissions and Vertex AI model access · API Error: 403 This model requires data sharing to be enabled for your project."],
+  ])("reports a Google Cloud failure as %s, so only a sign-in problem marks Claude as signed out: %s", async (kind, message) => {
+    const { queryFn } = makeScriptedQuery([[initMsg("vertex-failure"),
+      { type: "assistant", error: "authentication_failed", uuid: "vertex-denied", session_id: "vertex-failure",
+        message: { role: "assistant", model: "<synthetic>", content: [{ type: "text", text: message }] } },
+      { type: "result", subtype: "success", is_error: true, result: message, uuid: "vertex-end" }]]);
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp", env: { CLAUDE_CODE_USE_VERTEX: "1" } });
+      await expect(adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("hi")] }))
+        .rejects.toMatchObject({ failure: { kind, message: expect.stringContaining("Google Cloud Vertex AI: ") } });
+    } finally { await adapter.dispose(); }
+  });
   it("explains why an unmapped saved model cannot be used on Bedrock", async () => {
     const mock = makeScriptedQuery([[]]);
     const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn: mock.queryFn });
@@ -7122,6 +7156,37 @@ describe("ClaudeSdkAdapter AskUserQuestion", () => {
     await t.adapter.dispose();
   });
 
+  it("stops with an open question: the interrupt first, then a refusal that doesn't tell Claude to go on", async () => {
+    const order: string[] = [];
+    const emitted: SessionNotification[] = [];
+    const settles: SettleCapture[] = [];
+    const live = makePushableQuery({ interrupt: async () => { order.push("interrupt"); } });
+    const adapter = new ClaudeSdkAdapter(makeCtx(emitted, [], { questions: [], settles }), { queryFn: live.queryFn });
+    const { session } = await adapter.newSession({ cwd: "/tmp" });
+    const turn = adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("hi")] });
+    await tick();
+    live.push(initMsg("sdk-1"), { type: "assistant", message: { content: [
+      { type: "tool_use", id: "toolu_stop", name: "AskUserQuestion", input: QUESTION_INPUT }] } });
+    await tick();
+    const decision = (live.captured[0]!.canUseTool as CanUseTool)("AskUserQuestion", QUESTION_INPUT,
+      { signal: new AbortController().signal, toolUseID: "toolu_stop" });
+    void decision.then(() => order.push("refusal"));
+    await tick();
+    expect(order).toEqual([]);
+
+    await adapter.cancel({ sessionId: session.sessionId });
+
+    const result = await decision;
+    expect(order).toEqual(["interrupt", "refusal"]);
+    expect(result).toMatchObject({ behavior: "deny", interrupt: true });
+    expect(result.message).not.toMatch(/proceed|judgment/);
+    expect(settles.map(({ outcome }) => outcome)).toEqual([{ outcome: "dismissed", stopped: true }]);
+    expect(emitted.map(({ update }) => (update as { rawOutput?: { zerosQuestion?: object } }).rawOutput?.zerosQuestion).filter(Boolean))
+      .toEqual([{ outcome: "skipped", stopped: true }]);
+    await expect(turn).resolves.toMatchObject({ stopReason: "cancelled" });
+    await adapter.dispose();
+  });
+
   it("an engine-side abort settles the question and notifies the renderer (timeout path)", async () => {
     // The 30-min response timeout and the turn-abort both route through
     // settleQuestion(dismissed) — abort is the testable twin (no fake
@@ -8106,6 +8171,41 @@ describe("ClaudeSdkAdapter.steer", () => {
     } finally {
       await adapter.dispose();
     }
+  });
+
+  it.each([
+    [{}, PROVIDER_OUTAGE_CODE],
+    [{ ANTHROPIC_BASE_URL: "https://api.anthropic.com/" }, PROVIDER_OUTAGE_CODE],
+    [{ ANTHROPIC_BASE_URL: "https://gateway.example.test" }, undefined],
+    [{ CLAUDE_CODE_USE_BEDROCK: "1", AWS_REGION: "eu-west-1" }, undefined],
+  ])("points to Anthropic only for a chat that Anthropic serves: %j", async (env, providerCode) => {
+    const { queryFn } = makeScriptedQuery([[initMsg("sdk-outage"),
+      { type: "result", subtype: "error_during_execution", is_error: true, errors: ["API Error: 529 Overloaded"] }]]);
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp", env: env as Record<string, string> });
+      const error = await adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("hi")] as never }).catch((failure: unknown) => failure);
+      expect(error).toMatchObject({ failure: { kind: "transport-closed", message: expect.stringContaining("529 Overloaded") } });
+      expect((error as AgentFailureError).failure.providerCode).toBe(providerCode);
+    } finally { await adapter.dispose(); }
+  });
+
+  it.each([
+    ["https://status.claude.com.", PROVIDER_OUTAGE_CODE],
+    ["your inference gateway (gateway.example.test).", undefined],
+    ["your Google Vertex AI service status.", undefined],
+    ["your Microsoft Foundry service status.", undefined],
+  ])("follows Claude's own words when only its settings choose the server: check %s", async (place, providerCode) => {
+    const said = `API Error: 529 Overloaded. This is a server-side issue, usually temporary — try again in a moment. If it persists, check ${place}`;
+    const { queryFn } = makeScriptedQuery([[initMsg("sdk-outage-words"),
+      { type: "result", subtype: "success", is_error: true, result: said }]]);
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp" });
+      const error = await adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("hi")] as never }).catch((failure: unknown) => failure);
+      expect(error).toMatchObject({ failure: { kind: "transport-closed", message: expect.stringContaining(said) } });
+      expect((error as AgentFailureError).failure.providerCode).toBe(providerCode);
+    } finally { await adapter.dispose(); }
   });
 
   it("classifies provider throttling without immediately replaying the turn", async () => {

@@ -176,6 +176,13 @@ export function withGithubReadScope<T>(work: () => Promise<T>): Promise<T> {
 export class CloudGithubHttp {
   constructor(private readonly options: CloudGithubHttpOptions) {}
 
+  /** GitHub offers fine-grained tokens no Checks permission, so it refuses them check runs in private repositories
+   * whatever the person allows. Any other connection's refusal can be fixed on GitHub and stays an error. */
+  refusedToFineGrainedToken(error: unknown): boolean {
+    return error instanceof HttpError && error.code === "github_cloud_access_denied" &&
+      this.options.token.startsWith("github_pat_");
+  }
+
   async request(
     path: string,
     input: {
@@ -184,6 +191,8 @@ export class CloudGithubHttp {
       text?: boolean;
       mutation?: boolean;
       repositoryLookup?: boolean;
+      /** What was deleted, or moved to another repository, is `github_gone`: no outage, and no question of access. */
+      mayBeGone?: boolean;
     } = {},
   ): Promise<unknown> {
     const reads = readScope.getStore();
@@ -210,6 +219,7 @@ export class CloudGithubHttp {
       text?: boolean;
       mutation?: boolean;
       repositoryLookup?: boolean;
+      mayBeGone?: boolean;
     },
   ): Promise<unknown> {
     if (
@@ -238,7 +248,7 @@ export class CloudGithubHttp {
       try {
         response = await (this.options.fetch ?? fetch)(url, {
           method: input.method ?? "GET",
-          redirect: input.repositoryLookup ? "manual" : "error",
+          redirect: input.repositoryLookup || input.mayBeGone ? "manual" : "error",
           signal: AbortSignal.timeout(15_000),
           headers: {
             authorization: `Bearer ${this.options.token}`,
@@ -295,6 +305,10 @@ export class CloudGithubHttp {
       await this.options.assertCurrent();
       rememberConditional(cacheKey, cached.etag, cached.text);
       return input.text ? cached.text : JSON.parse(cached.text) as unknown;
+    }
+    if (input.mayBeGone && [301, 302, 307, 308, 404, 410].includes(response.status)) {
+      await response.body?.cancel();
+      throw new HttpError(404, "github_gone", "This is no longer in the repository.");
     }
     if (response.status === 406 && input.text) throw await githubDiffUnavailable(response);
     if (!response.ok) throw await githubRefusal(response);
@@ -469,6 +483,7 @@ export const githubRepositorySchema = z.object({
   allow_merge_commit: z.boolean().optional(),
   allow_rebase_merge: z.boolean().optional(),
   delete_branch_on_merge: z.boolean().optional(),
+  has_issues: z.boolean().optional(),
   /** Orders repository pickers, most recently pushed first. */
   pushed_at: z.string().max(64).nullable().optional(),
   permissions: z
@@ -488,6 +503,8 @@ export type CloudGithubRepositoryIdentity = {
   allowedMergeMethods?: Array<"squash" | "merge" | "rebase">;
   /** GitHub deletes merged head branches itself; absent when GitHub did not report it. */
   deleteBranchOnMerge?: boolean;
+  /** The repository has issues turned off. */
+  issuesOff?: true;
 };
 export type CloudGithubRepositoryTarget = {
   repositoryId?: string | null;
@@ -551,5 +568,6 @@ export async function resolveCloudGithubRepository(
       ? { allowedMergeMethods }
       : {}),
     ...(row.delete_branch_on_merge === undefined ? {} : { deleteBranchOnMerge: row.delete_branch_on_merge }),
+    ...(row.has_issues === false ? { issuesOff: true as const } : {}),
   };
 }

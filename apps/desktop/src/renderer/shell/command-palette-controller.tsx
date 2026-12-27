@@ -78,9 +78,13 @@ import {
   getCloudWorkspaceDocuments,
   subscribeCloudWorkspaces,
 } from "../state/cloud-workspace-catalog";
+import { workspaceCanManage } from "../state/cloud-workspace-creators";
 import { requestCloudWorkspaceOpen } from "../state/cloud-workspace-open-intent";
 import { useLiveVisible } from "../state/live-workspace-selectors";
 import { usePendingWorkspacesStore } from "../state/pending-workspaces";
+import { moveToSection, removeFromSection, startNewSection, useShownSections } from "../state/sidebar-section-actions";
+import { ownSectionLookup, sectionWorkspaceId, useOwnSections } from "../state/sidebar-sections";
+import { workspacePinned } from "../state/cloud-workspace-creators";
 import { spawnNewChatTab } from "../state/spawn-default-chat";
 import { spawnTerminalTab } from "../state/spawn-terminal-tab";
 import {
@@ -129,6 +133,7 @@ import {
   filePaletteEntries,
   messagePaletteEntries,
   openInPaletteEntries,
+  sectionPaletteEntries,
   paletteCapabilities,
   paletteWorkspaceForFolder,
   paletteWorkspacesForOwner,
@@ -199,14 +204,6 @@ export function commandPaletteIdentity(): string {
 }
 
 const openElsewhere = (key: string) => void openRemoteWorkspace(key);
-
-/** Team sharing: only people who can manage a cloud workspace archive or
- * restore it, as in its right-click menu. Other rows are the account's own. */
-function workspaceCanManage(workspace: Workspace): boolean {
-  const target = parseCloudWorkspaceKey(workspace.path);
-  const document = target ? cloudWorkspaceDocument(target) : undefined;
-  return !document?.sharing || document.capabilities.canManage;
-}
 
 function joinPath(folder: string, path: string): string {
   return path ? `${folder.replace(/\/+$/, "")}/${path}` : folder;
@@ -506,6 +503,10 @@ function CommandPaletteSession({
         : [],
     [filesEnabled, active.folder, files.files, query, recentFiles],
   );
+  const { owner: sectionOwner, onPage: listOnPage } = useShownSections();
+  const sections = useOwnSections(sectionOwner);
+  const placedIn = ownedActive && !workspacePinned(ownedActive) ? ownSectionLookup(sections)(ownedActive) : null;
+  const currentSection = sections.find((section) => section.id === placedIn) ?? null;
   const entries = [
     ...designEntries,
     ...workspaceEntries,
@@ -514,6 +515,15 @@ function CommandPaletteSession({
     ...messageEntries,
     ...fileEntries,
     ...actionPaletteEntries(capabilities),
+    ...sectionPaletteEntries({
+      sections,
+      current: currentSection,
+      movable: !!ownedActive && page === "workspace" && !workspaceIsReadOnly(ownedActive) && sectionWorkspaceId(ownedActive) !== null,
+      nameable: listOnPage,
+      create: () => startNewSection(sectionOwner),
+      move: (section) => ownedActive && moveToSection(sectionOwner, ownedActive, section),
+      remove: (section) => ownedActive && removeFromSection(sectionOwner, ownedActive, section),
+    }),
     ...(capabilities.macFolder ? openInPaletteEntries(openInApps) : []),
     ...settingsPaletteEntries(settingsAvailability),
     ...projectSettingsEntries,
@@ -791,7 +801,8 @@ function CommandPaletteSession({
         case "open-in":
           return macFolder && openIn(target.app, macFolder);
         case "design":
-          // Its keys go to the canvas, which has them again once this dialog is gone.
+        case "section":
+          // Its keys go to the canvas, or to a new section's name field, which has them once this dialog is gone.
           window.setTimeout(target.run);
           return;
       }

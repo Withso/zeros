@@ -23,7 +23,7 @@ export interface PendingRow {
 
 export interface PendingAction {
   label: string;
-  icon: "send" | "resume" | "retry" | "check" | "reconnect" | "review";
+  icon: "send" | "resume" | "retry" | "check" | "reconnect" | "review" | "archive";
   onClick: () => void;
   busy?: boolean;
   /** Held back (e.g. while a row is being edited), with the reason as its name. */
@@ -39,6 +39,7 @@ const ACTION_ICON: Record<PendingAction["icon"], ReactNode> = {
   check: null,
   reconnect: <PlugZap strokeWidth={1.5} />,
   review: null,
+  archive: null,
 };
 
 export function blockerLead(blocker: SendBlocker): ReactNode {
@@ -50,12 +51,31 @@ export function blockerLead(blocker: SendBlocker): ReactNode {
   }
 }
 
+function CardAction({ label, icon, onClick, busy, disabledReason, primary }: PendingAction) {
+  return (
+    <Button
+      type="button"
+      variant={primary ? "primary" : "ghost"}
+      size="compact"
+      loading={busy}
+      aria-disabled={disabledReason ? true : undefined}
+      aria-description={disabledReason}
+      onClick={() => { if (!disabledReason) onClick(); }}
+      data-bot-pending-action={icon}
+    >
+      {ACTION_ICON[icon]}
+      {label}
+    </Button>
+  );
+}
+
 export function PendingCard({
   title,
   lead,
   detail,
   rows,
   action,
+  secondary = null,
   editingId,
   selectedId,
   onSelect,
@@ -71,6 +91,8 @@ export function PendingCard({
   detail?: string;
   rows: readonly PendingRow[];
   action: PendingAction | null;
+  /** Another way on, quieter and before the action. */
+  secondary?: PendingAction | null;
   editingId: string | null;
   selectedId: string | null;
   onSelect: (id: string | null) => void;
@@ -78,7 +100,7 @@ export function PendingCard({
   onSaveEdit: () => void;
   onCancelEdit: () => void;
   onDelete: (id: string) => void;
-  kind: "queue" | "blocker" | "recovery";
+  kind: "queue" | "blocker" | "recovery" | "wake";
 }) {
   const listId = useId();
   const [collapsed, setCollapsed] = useState(false);
@@ -102,21 +124,8 @@ export function PendingCard({
             {collapsed ? <ChevronUp strokeWidth={1.5} /> : <ChevronDown strokeWidth={1.5} />}
           </IconButton>
         )}
-        {action && (
-          <Button
-            type="button"
-            variant={action.primary ? "primary" : "ghost"}
-            size="compact"
-            loading={action.busy}
-            aria-disabled={action.disabledReason ? true : undefined}
-            aria-description={action.disabledReason}
-            onClick={() => { if (!action.disabledReason) action.onClick(); }}
-            data-bot-pending-action={action.icon}
-          >
-            {ACTION_ICON[action.icon]}
-            {action.label}
-          </Button>
-        )}
+        {secondary && <CardAction {...secondary} />}
+        {action && <CardAction {...action} />}
       </div>
       {detail && <p className="text-fg2 m-0 px-3 pb-2.5 text-3xxs leading-4" data-bot-pending-detail="">{detail}</p>}
       {showRows && rows.length > 0 && (

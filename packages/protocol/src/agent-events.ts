@@ -330,6 +330,9 @@ export interface AvailableCommand {
    *  a command (the conservative default for any source that predates this
    *  field). */
   kind?: "command" | "skill";
+  /** Zeros runs this command itself because the agent doesn't offer it here.
+   *  Never set on an entry that came from an agent, a project or a person. */
+  runsIn?: "zeros";
 }
 
 // Curated built-in command tables + merge helpers. Re-exported here so the
@@ -342,6 +345,7 @@ export {
   claudeAvailableCommands,
   claudeAvailableSubagents,
   slashCommandKind,
+  zerosRunsCommand,
   bareInlineSlashCommand,
 } from "./builtin-commands";
 export type { SlashCommandKind } from "./builtin-commands";
@@ -1164,8 +1168,9 @@ export interface QuestionAnswer {
 export type QuestionOutcome =
   | { outcome: "answered"; answers: QuestionAnswer[] }
   | { outcome: "declined" }
-  /** `unanswerable`: nobody could be shown the question, so asking again is no use. */
-  | { outcome: "dismissed"; unanswerable?: true };
+  /** `unanswerable`: nobody could be shown the question, so asking again is no use.
+   *  `stopped`: the turn was stopped with the question open, so the agent doesn't go on. */
+  | { outcome: "dismissed"; unanswerable?: true; stopped?: true };
 
 export interface QuestionResponse {
   outcome: QuestionOutcome;

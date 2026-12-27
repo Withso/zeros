@@ -16,12 +16,14 @@ vi.mock("../../../shared/ui/primitives/elements", async original => {
 });
 import type { MessageFile } from "../../../../../shared/remote-attachment-contract";
 import { RemoteAttachments } from "../../../platform/bridge/remote-attachments";
+import { withFiles } from "../../../platform/bridge/remote-message-files";
 import { RemoteChatDrafts, type RemoteDraft } from "../../../platform/bridge/remote-chat-drafts";
 import type { RemotePromptAction, RemoteQueueView } from "../../../platform/bridge/remote-chat-queues";
 import { blobBase64 } from "../../../shared/lib/blob-base64";
 import { newRemoteChat } from "../../../state/remote-new-chats";
 import { resetFileAttachmentTransfersForTests } from "../../agent/file-attachment-transfer";
 import { retainedAttachmentSourceIds } from "../../agent/attachment-source-retention";
+import { useSessionsStore } from "../../agent/sessions-store";
 import { setSendKey } from "../../settings/send-key";
 import { RemoteChatDock } from "../remote-chat-dock";
 import { createDrafts } from "../remote-create-drafts";
@@ -333,4 +335,34 @@ it("finds the files of a first message on this device, when the app ended before
   expect(createDrafts.size()).toBe(0);
   await at.send();
   expect(w.acted).toMatchObject([{ do: "save", text: "Look at these", files: files.slice(0, 2) }]);
+});
+
+it("brings the person's own prompts back with ↑, with the files that are still on that computer, and saves none as a draft", async () => {
+  for (const kind of [Element, Range, Text]) Object.assign(kind.prototype, { getClientRects: () => [], getBoundingClientRect: () => new DOMRect() });
+  const w = world(), plan = kept(1), gone = kept(2, "gone.png");
+  w.there.set(plan.attachmentId, plan.name);
+  const wrote = (operationId: string, text: string, files: MessageFile[] = [], accountId?: string) =>
+    withFiles({ id: operationId, kind: "text" as const, role: "user" as const, text, createdAt: 1, sender: { operationId, controllerId: "mac", name: "Mac", ...(accountId && { accountId }) } }, files);
+  useSessionsStore.setState({ sessions: { [chatId]: { messages: [
+    wrote("1", "Look at this", [plan]), wrote("2", "And this", [gone]), wrote("3", "A teammate's", [], "acct_other"), wrote("4", "Open a pull request."),
+  ] } } as never });
+  onTestFinished(() => useSessionsStore.setState({ sessions: {} }));
+  const at = await open(w);
+  const press = async (key: string) => { await act(async () => { at.box().view.dom.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })); }); await at.settle(); };
+  await press("ArrowUp");
+  expect([at.box().getText().trim(), at.pills()]).toEqual(["And this", []]);
+  await press("ArrowUp");
+  expect([at.box().getText().trim(), at.pills()]).toEqual(["Look at this", ["plan.png"]]);
+  expect([at.drafts.get(chatId), h.said, w.did]).toEqual([undefined, [], []]);
+  await press("ArrowDown");
+  await press("ArrowDown");
+  expect([at.box().getText(), at.pills()]).toEqual(["", []]);
+
+  await press("ArrowUp");
+  await press("ArrowUp");
+  await at.type(" again");
+  expect(at.drafts.get(chatId)).toEqual({ text: expect.stringContaining("Look at this again"), files: [plan] });
+  await at.send();
+  expect(w.acted).toEqual([{ do: "save", operationId: expect.any(String), text: "Look at this again", files: [plan] }]);
+  expect(w.did).toEqual([]);
 });

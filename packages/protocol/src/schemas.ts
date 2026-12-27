@@ -32,6 +32,7 @@ export const KNOWN_MESSAGE_TYPES = [
   "AGENT_SET_MODE",
   "AGENT_SET_MODEL",
   "AGENT_COMPACT",
+  "LOCAL_CHAT_QUEUE_STATE",
   "AGENT_UPDATE_CONFIG",
   "AGENT_MEMORY_SETTINGS_READ",
   "AGENT_MEMORY_SETTINGS_UPDATE",
@@ -498,6 +499,10 @@ function assertInboundPayload(env: Record<string, unknown>): void {
     case "AGENT_SET_MODEL":
       if (!isNonEmptyStr(executionRoute(env))) bad("executionId");
       if (!isNonEmptyStr(env.model)) bad("model");
+      break;
+    case "LOCAL_CHAT_QUEUE_STATE":
+      if (!isNonEmptyStr(env.chatId) || env.chatId.length > 512) bad("chatId");
+      if (typeof env.pending !== "boolean") bad("pending");
       break;
     case "AGENT_UPDATE_CONFIG":
       if (env.option !== undefined && !z.object({

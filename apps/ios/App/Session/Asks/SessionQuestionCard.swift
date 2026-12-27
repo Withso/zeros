@@ -190,18 +190,38 @@ struct SessionQuestionSmall: View {
     let draft: LiveAskDraft
     /// What the message field holds: a question without ready answers says where to write until you do.
     let words: String
+    /// Puts the keyboard away and shows the whole card.
+    let open: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+    private let padding = EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)
 
     var body: some View {
+        if typeSize.isAccessibilitySize {
+            SessionCard(padding: padding) { SessionLargeWords { button { lines } } }
+        } else {
+            button { SessionCard(padding: padding) { lines } }
+        }
+    }
+
+    private func button(_ label: () -> some View) -> some View {
+        Button(action: open) { label().contentShape(.rect(cornerRadius: SessionCardMetrics.radius)) }
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .combine)
+            .accessibilityHint("Shows the answers")
+            .accessibilityIdentifier("ask-question-small")
+    }
+
+    private var lines: some View {
         let page = SessionQuestionWords.page(draft, of: question)
-        SessionCard(spacing: 3, padding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)) {
+        return VStack(alignment: .leading, spacing: 3) {
             // Longer words would leave no room for yours.
-            SessionCardTitle(Text(verbatim: SessionQuestionWords.title(of: question, on: page))).lineLimit(3)
+            SessionCardTitle(Text(verbatim: SessionQuestionWords.title(of: question, on: page))).lineLimit(typeSize.sessionLines(3))
             if let line = SessionQuestionWords.small(question, on: page, written: words) {
                 Text(verbatim: line).boardFont(14).foregroundStyle(ZerosColor.secondary)
-                    .lineLimit(1).padding(.horizontal, 2)
+                    .lineLimit(typeSize.sessionLines(1)).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 2)
             }
         }
-        .accessibilityIdentifier("ask-question-small")
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

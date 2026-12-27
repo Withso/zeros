@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -22,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -30,6 +32,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -62,31 +65,52 @@ public fun ZerosButton(
     }
 }
 
-/** A short word at the top of a screen that goes away by itself. With [onClick], a tap does something about it. */
+/**
+ * A short word at the top of a screen that goes away by itself, always on one line. With [onClick], a tap does something
+ * about it, and [action] says what. A name that is too long loses its end, but never the [end] of the sentence.
+ */
 @Composable
 public fun ZerosPill(
     text: String,
     modifier: Modifier = Modifier,
+    end: String = "",
+    action: String? = null,
     onClick: (() -> Unit)? = null,
 ) {
+    val lines = if (LocalDensity.current.fontScale >= 1.5f) Int.MAX_VALUE else 1
     Box(modifier.heightIn(min = 48.dp).padding(horizontal = 24.dp), contentAlignment = Alignment.Center) {
-        Text(
-            text = text,
-            modifier =
-                Modifier
-                    .semantics {
-                        // The title is read when the pill appears, and the live region when its words change.
-                        paneTitle = text
-                        liveRegion = LiveRegionMode.Polite
-                    }.clip(CircleShape)
-                    .background(ZerosColors.bg2)
-                    .border(1.dp, ZerosColors.border2, CircleShape)
-                    .then(if (onClick == null) Modifier else Modifier.clickable(role = Role.Button, onClick = onClick))
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-            color = ZerosColors.fg2,
-            textAlign = TextAlign.Center,
-            style = ZerosType.small,
-        )
+        Row(
+            Modifier
+                .clip(CircleShape)
+                .background(ZerosColors.bg2)
+                .border(1.dp, ZerosColors.border2, CircleShape)
+                .then(if (onClick == null) Modifier else Modifier.clickable(role = Role.Button, onClick = onClick))
+                .semantics(mergeDescendants = true) {
+                    // The title is read when the pill appears, and the live region when its words change.
+                    paneTitle = text + end
+                    liveRegion = LiveRegionMode.Polite
+                }.padding(horizontal = 16.dp, vertical = 8.dp),
+        ) {
+            Text(
+                text,
+                Modifier.weight(1f, fill = false),
+                ZerosColors.fg2,
+                textAlign = TextAlign.Center,
+                overflow = TextOverflow.Ellipsis,
+                maxLines = lines,
+                style = ZerosType.small,
+            )
+            if (end.isNotEmpty()) Text(end, color = ZerosColors.fg2, maxLines = 1, style = ZerosType.small)
+            if (action != null) {
+                Text(
+                    action,
+                    Modifier.padding(start = 12.dp),
+                    ZerosColors.fg1,
+                    maxLines = 1,
+                    style = ZerosType.smallLabel,
+                )
+            }
+        }
     }
 }
 
@@ -117,34 +141,71 @@ public fun ZerosQuiet(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text(text, color = ZerosColors.fg2, textAlign = TextAlign.Center, style = ZerosType.body)
-            if (action != null) ZerosSmallButton(action, busy, onAction)
+            if (action != null) {
+                ZerosSmallButton(
+                    text = action,
+                    onClick = onAction,
+                    modifier = Modifier.widthIn(min = 140.dp),
+                    busy = busy,
+                    height = 40.dp,
+                    side = 24.dp,
+                )
+            }
         }
     }
 }
 
+public enum class ZerosButtonLook {
+    /** The answer most people want. At most one stands in a card. */
+    Main,
+    Quiet,
+
+    /** Without a ground, next to another one. */
+    Plain,
+}
+
+/** A small button in a card, in a row or below a line. While [busy], it shows the loader and can't be pressed. */
 @Composable
-private fun ZerosSmallButton(
+public fun ZerosSmallButton(
     text: String,
-    busy: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    look: ZerosButtonLook = ZerosButtonLook.Quiet,
+    isEnabled: Boolean = true,
+    busy: Boolean = false,
+    height: Dp = 36.dp,
+    /** Between the words and both ends. */
+    side: Dp = if (look == ZerosButtonLook.Plain) 8.dp else 14.dp,
 ) {
+    val ground =
+        when (look) {
+            ZerosButtonLook.Main -> ZerosColors.fg1
+            ZerosButtonLook.Quiet -> ZerosColors.selectedBg
+            ZerosButtonLook.Plain -> Color.Transparent
+        }
+    val words =
+        when (look) {
+            ZerosButtonLook.Main -> ZerosColors.primaryButtonFg
+            ZerosButtonLook.Quiet -> ZerosColors.fg1
+            ZerosButtonLook.Plain -> ZerosColors.fg2
+        }
     Button(
         onClick = onClick,
-        modifier = Modifier.widthIn(min = 140.dp).heightIn(min = 40.dp),
-        enabled = !busy,
+        modifier = modifier.heightIn(min = height),
+        enabled = isEnabled && !busy,
         shape = CircleShape,
         colors =
             ButtonDefaults.buttonColors(
-                containerColor = ZerosColors.selectedBg,
-                contentColor = ZerosColors.fg1,
-                disabledContainerColor = ZerosColors.selectedBg,
-                disabledContentColor = ZerosColors.fg2,
+                containerColor = ground,
+                contentColor = words,
+                disabledContainerColor = if (busy) ground else ZerosColors.selectedBg,
+                disabledContentColor = if (busy) words else ZerosColors.bg5,
             ),
-        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 8.dp),
+        contentPadding = PaddingValues(horizontal = side, vertical = 6.dp),
     ) {
         // The button keeps its size and its name.
         Box(contentAlignment = Alignment.Center) {
-            Text(text, Modifier.alpha(if (busy) 0f else 1f), style = ZerosType.smallLabel)
+            Text(text, Modifier.alpha(if (busy) 0f else 1f), maxLines = 1, style = ZerosType.smallLabel)
             if (busy) ZerosLoader()
         }
     }

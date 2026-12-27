@@ -2,8 +2,10 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { Plus } from "lucide-react";
 import { Button } from "../../shared/ui/primitives/button";
 import { Badge } from "../../shared/ui/primitives/badge";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../shared/ui/primitives/dialog";
 import { MessageRow } from "../../shared/ui/primitives/message-row";
 import { Tabs, TabsList, TabsTrigger } from "../../shared/ui/primitives/tabs";
+import { Tooltip } from "../../shared/ui/primitives/tooltip";
 import { toast } from "../../shared/ui/primitives/elements";
 import { useRecoveringRead } from "../../state/use-recovering-read";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
@@ -27,8 +29,9 @@ const TRANSPORT_LABEL = { stdio: "STDIO", sse: "Legacy SSE", http: "Streamable H
 
 function OrganizationMcpRow({ row, ownerKey, observedAt, busy, onEdit, onConnect, onToggle, onRemove }: {
   row: CloudMcpExtension; ownerKey: string; observedAt: number; busy: boolean; onEdit: () => void; onConnect: () => void;
-  onToggle: (enabled: boolean) => void; onRemove: () => void;
+  onToggle: (enabled: boolean) => void; onRemove: (menuButton: HTMLElement | null) => void;
 }) {
+  const menuButton = useRef<HTMLButtonElement>(null);
   const key = mcpConnectionKey(ownerKey, row.config, row);
   const verification = useSyncExternalStore(useCallback(listener => mcpConnectionCache.subscribe(key, listener), [key]), useCallback(() => mcpConnectionCache.getSnapshot(key), [key]));
   const checked = row.config.auth !== "oauth" || !row.oauth || verification.updatedAt >= observedAt ? verification.data : undefined;
@@ -48,11 +51,46 @@ function OrganizationMcpRow({ row, ownerKey, observedAt, busy, onEdit, onConnect
       : null}
     toggle={row.canEdit ? { checked: row.config.enabled !== false, onCheckedChange: onToggle, disabled: busy } : undefined}
     onOpen={{ label: `Edit ${name}`, onClick: onEdit }}
-    menu={{ disabled: busy, items: [
+    menu={{ disabled: busy, ref: menuButton, items: [
       { label: row.canEdit ? "Edit" : "View", onSelect: onEdit },
-      ...(row.canEdit ? [{ label: "Remove", onSelect: onRemove, destructive: true }] : []),
+      ...(row.canEdit ? [{ label: "Remove", onSelect: () => onRemove(menuButton.current), destructive: true }] : []),
     ] }}
   />;
+}
+
+/** Where a removal takes the server from, for its question and its message. */
+const removedFrom = (row: CloudMcpExtension) => row.repository ? ` from ${row.repository}` : "";
+
+interface McpServerRemoval { row: CloudMcpExtension; menuButton: HTMLElement | null }
+
+function RemoveMcpServerDialog({ removal, organizationName, busy, onCancel, onRemove }: {
+  removal: McpServerRemoval | null; organizationName: string; busy: boolean; onCancel: () => void; onRemove: (row: CloudMcpExtension) => void;
+}) {
+  // The dialog animates out after `removal` clears; keep naming the last one.
+  const last = useRef(removal);
+  if (removal) last.current = removal;
+  const shown = last.current?.row;
+  const remove = () => { if (removal && !busy) onRemove(removal.row); };
+  return <Dialog open={removal !== null} onOpenChange={open => { if (!open && !busy) onCancel(); }}>
+    <DialogContent size="sm" showCloseButton={!busy} onEscapeKeyDown={event => { if (busy) event.preventDefault(); }} onSubmitShortcut={remove} submitDisabled={busy}
+      // The menu item that opened it is gone by now, so focus goes to the menu's button.
+      onCloseAutoFocus={event => {
+        const target = last.current?.menuButton;
+        if (target?.isConnected) { event.preventDefault(); target.focus(); }
+      }}>
+      <DialogHeader>
+        <DialogTitle>{`Remove ${String(shown?.config.name ?? "")}?`}</DialogTitle>
+        <DialogDescription>{shown && `Removes it${removedFrom(shown)} for ${shown.owner === "organization"
+          ? `everyone in ${organizationName}` : `you in ${organizationName}, on every computer and in cloud chats`}, with its keys, tool choices and sign-ins.`}</DialogDescription>
+      </DialogHeader>
+      <DialogFooter>
+        <Button variant="ghost" disabled={busy} onClick={onCancel}>Cancel</Button>
+        <Tooltip label="Remove" shortcut="⌘↩">
+          <Button variant="destructive" loading={busy} onClick={remove} aria-keyshortcuts="Meta+Enter Control+Enter">Remove</Button>
+        </Tooltip>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>;
 }
 
 export function OrganizationMcpPage({ organization, surfaceActive }: { organization: OrganizationSummary; surfaceActive: boolean }) {
@@ -85,6 +123,8 @@ export function OrganizationMcpPage({ organization, surfaceActive }: { organizat
   }, [surfaceActive, recovery, recoveryRow, read.data, read.loading, read.refreshing, read.readError, key, organization.id, view.requestId, githubPlacement]);
   const shownView: typeof view = recovery && recoveryRow ? { kind: "editor", initial: recoveryRow, connect: true, requestId: recovery.id } : view;
   const [busy, setBusy] = useState<string | null>(null);
+  const [removing, setRemoving] = useState<McpServerRemoval | null>(null);
+  useEffect(() => { if (!surfaceActive) setRemoving(null); }, [surfaceActive]);
   const mutating = useRef(false);
   const mounted = useRef(true);
   const refreshServers = read.refresh;
@@ -102,10 +142,13 @@ export function OrganizationMcpPage({ organization, surfaceActive }: { organizat
     try {
       if (remove) await removeCloudMcp(key, row);
       else await saveCloudMcp(key, { id: row.id, owner: row.owner, repository: row.repository, expectedRevision: row.revision, config: { ...row.config, enabled } });
-      if (mounted.current) read.refresh();
+      if (mounted.current) {
+        if (remove) toast.success(`${String(row.config.name)} removed${removedFrom(row)}${row.owner === "organization" ? ` for everyone in ${organization.name}` : ""}`);
+        read.refresh();
+      }
     } catch (error) {
       if (mounted.current) { toast.error(error instanceof Error ? error.message : "Could not update this MCP server."); read.refresh(); }
-    } finally { mutating.current = false; if (mounted.current) setBusy(null); }
+    } finally { mutating.current = false; if (mounted.current) { setBusy(null); setRemoving(null); } }
   };
   return <div className="bg-bg1 flex h-full min-h-0 w-full flex-col overflow-y-auto px-6" {...(!surfaceActive ? { inert: "" } : {})}>
     {/* The Settings shell: one centered 640px column, one title. */}
@@ -156,11 +199,13 @@ export function OrganizationMcpPage({ organization, surfaceActive }: { organizat
                 {shared ? "No shared servers yet." : "No servers of your own yet."}</p>}
               {rows.map(row => <OrganizationMcpRow key={row.id} row={row} ownerKey={key} observedAt={read.updatedAt} busy={busy !== null}
                 onEdit={() => setView({ kind: "editor", initial: row })} onConnect={() => setView({ kind: "editor", initial: row, connect: true })}
-                onToggle={enabled => void mutate(row, false, enabled)} onRemove={() => void mutate(row, true)} />)}
+                onToggle={enabled => void mutate(row, false, enabled)} onRemove={menuButton => setRemoving({ row, menuButton })} />)}
               {addRow && <SettingsAddRow label={shared ? "Add a shared server" : "Add your own server"}
                 onClick={() => setView({ kind: "editor", initial: null, owner })} />}
             </SettingsGroup>;
           })}
+          <RemoveMcpServerDialog removal={removing} organizationName={organization.name} busy={busy !== null}
+            onCancel={() => setRemoving(null)} onRemove={row => void mutate(row, true)} />
         </>}
     </div>
   </div>;

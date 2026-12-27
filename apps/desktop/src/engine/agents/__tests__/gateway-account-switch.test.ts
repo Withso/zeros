@@ -192,6 +192,9 @@ describe("Local provider connection changes", () => {
           "CLAUDE_CODE_USE_BEDROCK",
           "AWS_REGION",
           "AWS_PROFILE",
+          "CLAUDE_CODE_USE_VERTEX",
+          "ANTHROPIC_VERTEX_PROJECT_ID",
+          "CLOUD_ML_REGION",
         ],
         env: expect.objectContaining({
           ANTHROPIC_API_KEY: "",

@@ -12,5 +12,13 @@
             android:theme="@style/Theme.Zeros"
             android:windowSoftInputMode="adjustResize"
             tools:replace="android:theme" />
+
+        <!-- The app with a sample server, to try it by hand without an account. -->
+        <activity
+            android:name=".SampleActivity"
+            android:exported="true"
+            android:label="Zeros sample"
+            android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustResize" />
     </application>
 </manifest>

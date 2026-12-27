@@ -1,7 +1,9 @@
+import { createDraftTarget, editedCreateDraft, useCreateBusy } from "../../state/create-draft-target";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AGENT_PROVIDERS } from "@zeros/protocol/agent-providers";
 import { REMOTE_AGENT_CAPABILITIES, type RemoteAgentProvider } from "@zeros/protocol/remote-agents";
 import { chatSpeed } from "@zeros/protocol/codex-service-tiers";
+import type { GithubIssue } from "@zeros/protocol/github-issues";
 import { type RemoteChatChoice, withPick } from "../../platform/bridge/remote-chat-queues";
 import { activeRemoteHostBridge, type RemoteHostView } from "../../platform/bridge/remote-host-bridge";
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
@@ -22,12 +24,14 @@ import { useMachinePage, useManagesAgents } from "../../features/remote-hosts/us
 import type { RemoteMachine } from "../../features/remote-hosts/remote-workspaces-sync";
 import { useFilesAnswer } from "../../features/remote-hosts/use-takes-files";
 import { useSettingsEscape } from "../../features/settings/settings-escape";
+import { useOpenGithubSettings } from "../../features/settings/use-open-github-settings";
 import { useLatestCallback } from "../../shared/lib/use-latest-callback";
 import { toast } from "../../shared/ui/primitives/elements";
 import { repositoryOriginKey } from "../../state/project-identity";
 import type { Project } from "../../state/projects-store";
 import { goBackInShellHistory } from "../shell-tabs-actions";
 import type { AgentModelSelection } from "./agent-model-picker";
+import { attachIssue } from "./create-issue";
 import { useCreateOpenFocus } from "./create-open-focus";
 import { consumeCreateFromSourceRequest, useCreateFromSourceRequest } from "./create-source-request";
 import type { DispatcherBase } from "./dispatcher-source";
@@ -77,8 +81,13 @@ export function useComputerCreate({ account, machine, active, projects }: { acco
   const repositories = useMemo(() => host ? remoteRepositories(host, rows.filter(row => row.hostId === hostId), projects) : [], [host, hostId, projects, rows]);
   const [, redraw] = useState(0), picked = createPicks(machine.pairing), { choices = {} } = picked;
   const pick = (change: CreatePicks) => { pickForCreate(machine, change); redraw(times => times + 1); };
-  const repository = repositories.find(row => row.repositoryId === picked.repositoryId) ??
-    (repositories.length === 1 || !picked.repositoryId ? repositories.find(row => row.agents) ?? repositories[0] : undefined);
+  const [resume] = useState(() => {
+    const target = createDraftTarget(account);
+    return target?.placement === "remote" && target.hostId === hostId ? target.project : null;
+  });
+  const requested = picked.repositoryId ?? resume;
+  const repository = repositories.find(row => row.repositoryId === requested) ??
+    (repositories.length === 1 || !requested ? repositories.find(row => row.agents) ?? repositories[0] : undefined);
   /** They may run no agent here, so Create makes the workspace alone. */
   const empty = !!repository && !repository.agents;
   const sources = useComputerSources({ account, hostId, name, pairing: machine.pairing, active: active && !!host?.connected, repository: repository && {
@@ -91,12 +100,14 @@ export function useComputerCreate({ account, machine, active, projects }: { acco
   const begins = beginningOf(base, target, sources.defaultBranch);
   const pickBase = (next: DispatcherBase | null) => pick({ base: next && repository ? { repositoryId: repository.repositoryId, base: next } : null });
   const pickTarget = (next: string | null) => pick({ target: next && repository ? { repositoryId: repository.repositoryId, branch: next } : null });
-  const [last, setLast] = useState<RemoteDraftScope | null>(picked.repositoryId ? { account, hostId, repositoryId: picked.repositoryId } : null);
+  const [last, setLast] = useState<RemoteDraftScope | null>(requested ? { account, hostId, repositoryId: requested } : null);
   /** The box's repository isn't offered any more, and words for it stand there. */
   const gone = last?.repositoryId && last.account === account && last.hostId === hostId && createDrafts.get(last) && !repositories.some(row => row.repositoryId === last.repositoryId) ? last : null;
   const goneFlow = gone && createFor(gone)?.snapshot().phase;
   /** Offline its list may be an old one, and a message on its way belongs to its own repository. */
-  const waits = !!gone && (!host?.connected || (!!goneFlow && goneFlow !== "failed"));
+  // While choosing a replacement, the unassigned slot may itself hold another text.
+  const waits = !!gone && (!host?.connected || (!!goneFlow && goneFlow !== "failed") ||
+    (!repository && !!createDrafts.get({ ...gone, repositoryId: null })));
   const shownId = waits ? gone.repositoryId : repository?.repositoryId ?? null;
   const scope = useMemo(() => ({ account, hostId, repositoryId: shownId }), [account, hostId, shownId]);
   const saved = !empty && createDrafts.get(scope) || EMPTY, { text } = saved;
@@ -130,8 +141,10 @@ export function useComputerCreate({ account, machine, active, projects }: { acco
   const preview = useCreateAttachmentPreview(active, remoteDraftKey(scope));
   useSettingsEscape(active, () => { if (!preview.close()) goBackInShellHistory(); });
   const phase = flow?.snapshot().phase, busy = asking || phase === "running" || phase === "done";
+  useCreateBusy(active && busy);
   useEffect(() => active ? showCreate(scope) : undefined, [active, scope]);
   const cycle = useRef<(() => boolean) | null>(null), submitRef = useRef<(hold: boolean) => void>(NOTHING);
+  const openGithubSettings = useOpenGithubSettings();
   const composer = useComposerEditor({
     agentId: agent?.provider ?? null, agentName: null, agentSupportsImage: false, modelId: null, cwd: null, originUrl: null, availableCommands: NO_COMMANDS,
     attachmentImagesActive: active, sourceFilesOpen: false, suggestionPlacement: "caret", ...remoteBox(takesFiles, true), stageIntoContextGraph: false, forComputer: true, portableAttachmentSources: true,
@@ -144,8 +157,11 @@ export function useComputerCreate({ account, machine, active, projects }: { acco
       const typed = serialize();
       if (!typed) return;
       const now = written(typed);
-      if (mark(now) !== drafted) createDrafts.set(scope, { text: now.text, files: takesFiles ? now.files : saved.files,
-        choice: saved.choice ?? (picked.agent && choiceOf(picked.agent, choices[picked.agent] ?? {})) });
+      if (mark(now) !== drafted) {
+        createDrafts.set(scope, { text: now.text, files: takesFiles ? now.files : saved.files,
+          choice: saved.choice ?? (picked.agent && choiceOf(picked.agent, choices[picked.agent] ?? {})) });
+        if (createDrafts.get(scope)) editedCreateDraft(remoteDraftKey(scope));
+      }
       preview.changed(typed.attachments);
     },
     initialContent: useRef(createContent(draft)).current,
@@ -172,17 +188,21 @@ export function useComputerCreate({ account, machine, active, projects }: { acco
       createDrafts.moveInto(scope, next);
     pick({ repositoryId });
   };
-  // Written before a repository was known, here or for another place.
-  useEffect(() => {
-    if (!scope.repositoryId || empty) return;
-    createDrafts.moveInto({ ...scope, repositoryId: null }, scope);
-  }, [scope, empty]);
-  // Where nobody may run an agent the box is hidden, so the words wait for the next repository.
+  // Move the visible text first. Unassigned and other removed drafts
+  // wait for an empty box, one at a time.
   useLayoutEffect(() => {
-    if (waits || (gone && empty)) return;
+    if (waits || empty || busy) return;
     if (gone) createDrafts.moveInto(gone, scope);
+    else if (!createDrafts.get(scope)) {
+      const pending = { ...scope, repositoryId: null };
+      if (!createDrafts.moveInto(pending, scope) && active && host?.connected) {
+        const next = createDrafts.projects(scope).find(from =>
+          !repositories.some(row => row.repositoryId === from.repositoryId) && !createFor(from));
+        if (next) createDrafts.moveInto(next, scope);
+      }
+    }
     setLast(scope);
-  }, [empty, gone, scope, waits]);
+  }, [active, busy, empty, gone, host?.connected, repositories, saved, scope, waits]);
   const holding = phase !== undefined && phase !== "failed";
   const trouble = flow && !busy ? createTrouble(flow) : null, held = holding ? trouble : null;
   const noAgent = !held && host?.connected && repository && !empty && !agent && agents ? noAgentReady(agents, name, manages) : undefined;
@@ -258,7 +278,8 @@ export function useComputerCreate({ account, machine, active, projects }: { acco
   return {
     composer, preview, openFocus, still,
     project: { rows: repositories, selected: repository, open: menuOpen && active && !still, onOpenChange: setMenuOpen, disabled: still || !repositories.length, onSelect: chooseRepository },
-    source: { ...sources, value: base, disabled: still || !host?.connected, onChange: pickBase, request: sourceRequest, onRequestHandled: () => setSourceRequest(null) },
+    source: { ...sources, value: base, disabled: still || !host?.connected, onChange: pickBase, request: sourceRequest, onRequestHandled: () => setSourceRequest(null),
+      issueActions: takesFiles && !empty ? { onPick: (issue: GithubIssue) => attachIssue(composer, issue), onOpenSettings: openGithubSettings } : undefined },
     target: merges ? { value: target, onChange: pickTarget } : null,
     tray: {
       message: said ?? off ?? alone ?? behind,

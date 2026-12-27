@@ -1312,7 +1312,7 @@ export function ChangesList({
   return (
     <div
       ref={listScrollRef}
-      className="min-h-0 flex-1 overflow-auto"
+      className="@container/changes min-h-0 flex-1 overflow-auto"
       role="group"
       aria-label="Changed files"
       data-zeros-arrow-navigation=""
@@ -1544,6 +1544,9 @@ function FileSection({
   );
 }
 
+/** In a narrow list the name gets the room. Screen readers still read what steps back. */
+const NARROW_LIST_HIDES = "@max-xs/changes:sr-only";
+
 const FileRow = React.memo(function FileRow({
   file,
   itemFolder,
@@ -1599,17 +1602,25 @@ const FileRow = React.memo(function FileRow({
         </span>
       )}
       {isRename ? (
-        // Moved file → "old/path → new/path" (both dirs dimmed, names bright).
+        // Moved file → "old/path → new/path" (both dirs dimmed, names bright);
+        // the tree shows only the new name.
         <Tooltip label={`${file.oldPath} → ${file.path}`}>
-          <span className="flex min-w-0 flex-1 items-center">
-            <span className="min-w-0 truncate">
-              <PathLabel path={file.oldPath!} showDir={showDir} viewed={viewed} />
+          {showDir ? (
+            <span className="flex min-w-0 flex-1 items-center">
+              <span className="min-w-0 truncate">
+                <PathLabel path={file.oldPath!} showDir viewed={viewed} />
+              </span>
+              <span className="text-fg2 shrink-0 px-1.5">→</span>
+              <span className="min-w-0 truncate">
+                <PathLabel path={file.path} showDir viewed={viewed} />
+              </span>
             </span>
-            <span className="text-fg2 shrink-0 px-1.5">→</span>
-            <span className="min-w-0 truncate">
-              <PathLabel path={file.path} showDir={showDir} viewed={viewed} />
+          ) : (
+            <span className="relative min-w-0 flex-1 truncate">
+              <span className="sr-only">{file.oldPath} → </span>
+              <PathLabel path={file.path} viewed={viewed} />
             </span>
-          </span>
+          )}
         </Tooltip>
       ) : (
         <Tooltip label={file.path}>
@@ -1627,17 +1638,19 @@ const FileRow = React.memo(function FileRow({
       <div className="grid min-w-5 shrink-0 items-center">
         <span
           className={cn(
-            "col-start-1 row-start-1 flex items-center gap-1.5 transition-opacity",
+            "relative col-start-1 row-start-1 flex items-center justify-end gap-1.5 transition-opacity",
             canDiscard &&
               "pointer-events-none group-hover/change-row:opacity-0",
           )}
         >
-          {!committed && <StatusGlyph status={file.status} />}
-          {file.lineCountsKnown === false ? (
-            <span className="text-2xxs tabular-nums" />
-          ) : (
-            <LineCounts additions={file.additions} deletions={file.deletions} />
-          )}
+          <span className={cn("flex items-center gap-1.5", NARROW_LIST_HIDES)}>
+            {!committed && <StatusGlyph status={file.status} />}
+            {file.lineCountsKnown === false ? (
+              <span className="text-2xxs tabular-nums" />
+            ) : (
+              <LineCounts additions={file.additions} deletions={file.deletions} />
+            )}
+          </span>
           {/* Square COLOUR is per-file when the scope sets it (All changes mixes
               committed + uncommitted), else the section default. */}
           <StatusSquare
@@ -1660,7 +1673,7 @@ const FileRow = React.memo(function FileRow({
     </div>
   );
   return itemFolder ? (
-    <FileItemContextMenu cwd={itemFolder} path={file.path}>
+    <FileItemContextMenu cwd={itemFolder} path={file.path} deleted={file.status === "deleted"}>
       {row}
     </FileItemContextMenu>
   ) : row;
@@ -1935,7 +1948,7 @@ function TreeRow({
         type="button"
         onClick={toggle}
         aria-expanded={expanded}
-        className="text-fg2 hover:bg-bg2-hover/40 flex w-full items-center gap-1.5 py-1 pr-3 text-left text-xs transition-colors"
+        className="text-fg2 hover:bg-bg2-hover/40 relative flex w-full items-center gap-1.5 py-1 pr-3 text-left text-xs transition-colors"
         style={{ paddingLeft: 4 + depth * 14 }} // check:ui ignore-line (tree folder row — same 4+depth*14 indent as FileRow so files/folders align)
       >
         {expanded ? (
@@ -1952,6 +1965,7 @@ function TreeRow({
             <LineCounts
               additions={node.additions ?? 0}
               deletions={node.deletions ?? 0}
+              className={NARROW_LIST_HIDES}
             />
             <span aria-hidden className="size-3 shrink-0" />
           </>

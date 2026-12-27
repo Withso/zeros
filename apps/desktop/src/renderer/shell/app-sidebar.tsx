@@ -50,7 +50,7 @@ import { anyWorkspaceNeedsYou, dockBadgeCount, useDockBadge } from "./dock-badge
 import { isFeatureEnabled } from "../config/release-channel";
 import { useAuth } from "../features/auth";
 import { useAgentSessions } from "../features/agent/sessions-hooks";
-import { newestUnreadChatInFolder } from "../features/agent/chat-unread";
+import { chatFinishedUnread, newestUnreadChatInFolder } from "../features/agent/chat-unread";
 import {
   prefetchSettingsForRepo,
   usePrefetchSettings,
@@ -72,7 +72,7 @@ import { getPrIslandKind, usePrIslandKindsVersion } from "./pr/pr-island-state-s
 import { CONTROL_PLANE_URL } from "../features/team/control-plane";
 import { useArchiveWorkspace } from "../state/archive-actions";
 import { draftChatIdsByWorkspace } from "../state/composer-draft-presence";
-import { createComposerDraftOwner, useCreateComposerHasDraft } from "../state/create-composer-drafts";
+import { createIsBusy, reopenCreateDraft, useCreateDraftPresence, useCreateDraftTarget } from "../state/create-draft-target";
 import {
   dedupePendingCreates,
   useLiveVisible,
@@ -105,6 +105,8 @@ import {
   setSidebarHiddenPlacements, setSidebarGroupCollapsed, setSidebarRepositoryIds, setSidebarWorkspaceSort,
   sidebarHiddenPlacements, sidebarRepositoryFilterOwner, sidebarRepositoryIds, useSidebarListPreferences,
 } from "../state/sidebar-list-preferences";
+import { deleteSection, endNewSection, saveNewSection, setShownSections, useNewSectionDraft, useSectionAnnouncement } from "../state/sidebar-section-actions";
+import { isOwnSectionId, useOwnSections } from "../state/sidebar-sections";
 import {
   notifyProjectsChanged,
   peekWorkspacesFor,
@@ -170,6 +172,7 @@ import {
 } from "./sidebar-workspace-model";
 import { SidebarWorkspaceMenu, type SidebarWorkspaceMenuGroups } from "./sidebar-workspace-menu";
 import { SidebarGroupHeader } from "./sidebar-group-header";
+import { SidebarOwnSectionHeader, SidebarSectionNameInput } from "./sidebar-own-section-header";
 import { REPOSITORY_ICON_CHIP_CLS, RepositoryIcon } from "../features/repositories/repository-icon";
 import { sidebarChatIdsByWorkspace, useSidebarWorkspaceSignals, useWorkspaceStatusSignals } from "./use-sidebar-workspace-signals";
 import { SidebarArchivedSection } from "./sidebar-archived-section";
@@ -181,22 +184,19 @@ import {
   sidebarDefaultGroups,
   pendingGroupOf,
   filterSidebarWorkspaces,
+  sidebarFilterCounts,
   sidebarViewFilters,
-  workspacePullRequests,
   observeSidebarSetupFailures,
   sidebarWorkspaceComparator,
 } from "./sidebar-view-model";
 import {
-  SIDEBAR_AGENT_STATUS_FILTERS,
-  SIDEBAR_PR_FILTERS,
   setSidebarSectionCollapsed,
-  type SidebarAgentStatusFilter,
   type SidebarExtraGrouping,
   type SidebarGroupingId,
   type SidebarOwnerFilter,
-  type SidebarPrFilter,
 } from "../state/sidebar-list-preferences";
 import { useSidebarWorkspaceActivity } from "./sidebar-workspace-activity";
+import { machineShownHere } from "../features/remote-hosts/machine-owner";
 import { remoteMachines, useRemoteMachines } from "../features/remote-hosts/remote-workspaces-sync";
 import { useMachineSignals } from "./use-machine-signals";
 import { isRemoteDestinationValue } from "../state/remote-destination";
@@ -365,17 +365,8 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
   });
   const ownerOrganizationId = getActiveOrganizationIdSnapshot();
   const filterOwner = sidebarRepositoryFilterOwner(userId ?? getTeamStoreState().me?.user.id, ownerOrganizationId);
-  const createDraftOwner = createComposerDraftOwner({
-    backend: CONTROL_PLANE_URL,
-    userId: userId ?? getTeamStoreState().me?.user.id,
-    organizationId: ownerOrganizationId,
-  });
-  // unified-workspaces: Create's This Mac drafts belong to the device under every owner.
-  const hasLocalCreateDraft = useCreateComposerHasDraft(
-    localWorkShowsEverywhere() && createDraftOwner !== "local" ? "local" : null,
-  );
-  const hasCreateDraft = useCreateComposerHasDraft(createDraftOwner) || hasLocalCreateDraft;
-  const showCreateDraft = activePage !== "create" && hasCreateDraft;
+  const account = userId ?? getTeamStoreState().me?.user.id ?? null;
+  const draftTarget = useCreateDraftTarget(account, projects);
   const preferences = useSidebarListPreferences();
   const repositoryIds = sidebarRepositoryIds(filterOwner);
   const unifiedPlacements = localWorkShowsEverywhere();
@@ -450,14 +441,16 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
     isLocalMainWorkspace(activeResolution.workspace)
       ? activeResolution.workspace
       : null;
-  // Team sharing: the sidebar lists Pinned, the viewer's own and Following;
-  // other teammates' workspaces stay on Home (and keep no sidebar effects).
+  // Team sharing: the sidebar lists Pinned, the person's own sections, Following
+  // and the viewer's own; other teammates' workspaces stay on Home (and keep no
+  // sidebar effects).
   // Any organization, a default one included: the server says whether it shares.
   const sharingOrganizationId =
     activeOrganization && !isDeviceOrganizationEntry(activeOrganization) ? activeOrganization.id : null;
   const sharing = useSharingOrganization(sharingOrganizationId);
   const me = useMyUserId();
-  const sectionOf = useSidebarSections(me);
+  const sectionOf = useSidebarSections(me, filterOwner);
+  const personSections = useOwnSections(filterOwner);
   const sharingOwnerOf = useSharingOwners(me);
   const liveVisibleWorkspaces = useLiveVisible(accessibleWorkspaces);
   const realWorkspaces = useMemo(
@@ -524,6 +517,16 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
   const dockBadge = isElectron();
   const signalLookup = useSidebarWorkspaceSignals(activityIdsByWorkspace, chatIdsByWorkspace, draftIdsByWorkspace, true);
   const machines = useRemoteMachines();
+  const shown = (hostId: string) => machines.some(machine =>
+    machine.hostId === hostId && (machine.organizationId === undefined || machineShownHere(machine.organizationId)));
+  const hasDraftTarget = !!draftTarget && (draftTarget.placement !== "remote" || shown(draftTarget.hostId));
+  const anyDraft = useCreateDraftPresence(account, unifiedPlacements, shown);
+  const showCreateDraft = activePage !== "create" && anyDraft;
+  const createProject = useCallback(() => {
+    if (!hasDraftTarget) return contextProject?.id ?? null;
+    reopenCreateDraft();
+    return null;
+  }, [hasDraftTarget, contextProject?.id]);
   const pairedRows = useMemo(() => remote && machines.length ? machineRows(remote, machines, userId, ownerOrganizationId, projects) : NO_MACHINE_WORKSPACES,
     [remote, machines, userId, ownerOrganizationId, projects]);
   const machineSignals = useMachineSignals(pairedRows);
@@ -553,7 +556,11 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
     observeSidebarSetupFailures({
       workspaces: realWorkspaces,
       seen: seenSignalsRef.current,
-      observing: hidden ? null : { signalOf: signalLookup, chatIdsOf: (id) => chatIdsByWorkspace.get(id) },
+      observing: hidden ? null : {
+        // A chat marked unread by hand answers no failure.
+        signalOf: (id) => ({ ...signalLookup(id), unread: !!chatIdsByWorkspace.get(id)?.some(chatFinishedUnread) }),
+        chatIdsOf: (id) => chatIdsByWorkspace.get(id),
+      },
     });
   }, [chatIdsByWorkspace, hidden, realWorkspaces, signalLookup]);
   const ownerOf = useCallback(
@@ -607,16 +614,9 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
       .sort((a, b) => compareWorkspaces(a.workspace, b.workspace));
   }, [compareWorkspaces, pairedRows, repositoryIds, sharing, signalOfWorkspace, view]);
   const menuCounts = useMemo(() => {
-    const statuses = Object.fromEntries(SIDEBAR_AGENT_STATUS_FILTERS.map(status => [status, 0])) as Record<SidebarAgentStatusFilter, number>;
-    const prStates = Object.fromEntries(SIDEBAR_PR_FILTERS.map(state => [state, 0])) as Record<SidebarPrFilter, number>;
-    for (const { workspace } of pairedRows) statuses[agentStatusOf(workspace, signalOfWorkspace(workspace))] += 1;
-    for (const workspace of rowsShownForPlacements(realWorkspaces, hiddenPlacements)) {
-      statuses[agentStatusOf(workspace, signalOfWorkspace(workspace))] += 1;
-      const tones = new Set(workspacePullRequests(workspace, islandOf(workspace)).map(pull => pull.tone));
-      if (tones.size === 0) prStates.none += 1;
-      for (const tone of tones) prStates[tone] += 1;
-    }
-    return { statuses, prStates };
+    const counts = sidebarFilterCounts(rowsShownForPlacements(realWorkspaces, hiddenPlacements), signalOfWorkspace, islandOf);
+    for (const { workspace } of pairedRows) counts.statuses[agentStatusOf(workspace, signalOfWorkspace(workspace))] += 1;
+    return counts;
   }, [hiddenPlacements, islandOf, pairedRows, realWorkspaces, signalOfWorkspace]);
   // The Group menu's list: the current grouping's groups, in painted order,
   // counted over the workspaces the filters leave.
@@ -681,9 +681,11 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
       ...(unifiedPlacements ? { projectGroupOf: projectGroupLookup(projects) } : {}),
       ...viewArgs,
       sectionOf,
+      ownSections: personSections,
+      allWorkspaces: realWorkspaces,
       sharing,
     });
-  }, [dedupedPendingCreates, listFilter, preferences.sort, repositoryIds, hiddenPlacements, activeAtByWorkspaceId, placesMachines, projects, realWorkspaces, remoteRows, sharing, sectionOf, unifiedPlacements, view, signalOfWorkspace, ownerOf, islandOf, viewArgs]);
+  }, [dedupedPendingCreates, listFilter, preferences.sort, repositoryIds, hiddenPlacements, activeAtByWorkspaceId, placesMachines, projects, realWorkspaces, remoteRows, sharing, sectionOf, personSections, unifiedPlacements, view, signalOfWorkspace, ownerOf, islandOf, viewArgs]);
   const sections = useMemo(() => buildSections(expandedWorkspaceIds), [buildSections, expandedWorkspaceIds]);
   const remoteArchived = useMemo(() => remote?.archived?.length ? machineRows({ ...remote, rows: remote.archived }, machines, userId, ownerOrganizationId, projects) : NO_MACHINE_WORKSPACES,
     [remote, machines, userId, ownerOrganizationId, projects]);
@@ -920,19 +922,23 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
   );
 
   const handleCreateWorkspace = useCallback(
-    () => openDispatcher(contextProject?.id),
-    [contextProject?.id, openDispatcher],
+    () => { if (!createIsBusy()) openDispatcher(createProject() ?? undefined); },
+    [createProject, openDispatcher],
   );
-  // ⌘1–9 and ⌥⌘↑/↓ follow the rows on screen: a collapsed section, repository
-  // or group hides its other workspaces from numbering, as from view.
+  const collapsedSections = useMemo<readonly string[]>(
+    () => [...preferences.view.collapsedSections, ...personSections.flatMap(section => section.collapsed ? [section.id] : [])],
+    [personSections, preferences.view.collapsedSections],
+  );
+  // ⌥⌘↑/↓ follow the rows on screen: a collapsed section, repository or group
+  // hides its other workspaces from them, as from view.
   const drawnWorkspaces = useMemo(
     () => sidebarDrawnItems(sections, {
-      collapsedSections: preferences.view.collapsedSections,
+      collapsedSections,
       collapsedGroups: view.collapsedGroups,
       collapsedRepositories,
       activeSelectionKey,
     }).flatMap(item => item.kind === "workspace" ? [item.workspace] : item.kind === "machine" ? [item.row.workspace] : []),
-    [sections, preferences.view.collapsedSections, view.collapsedGroups, collapsedRepositories, activeSelectionKey],
+    [sections, collapsedSections, view.collapsedGroups, collapsedRepositories, activeSelectionKey],
   );
   // ⇧⌘U and its palette row reach the workspaces that the badges count: the
   // selected owner's in every shown placement, past repository and status
@@ -946,10 +952,9 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
     });
     return () => connectNextChatNeedingYou(null);
   }, [countedWorkspaces, openWorkspace, ownerOrganizationId]);
-  // ⌘N opens a new tab on Create for the current repository.
   const handleNewTab = useCallback(
-    () => openNewShellTab(contextProject?.id ?? null),
-    [contextProject?.id],
+    () => { if (!createIsBusy()) openNewShellTab(createProject()); },
+    [createProject],
   );
   // ⇧⌘N does the same with its branch and pull request picker open.
   const handleNewTabFromSource = useCallback(() => {
@@ -1028,9 +1033,27 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
   const sidebarWidthCss = useAppSidebarWidthCss();
   const displayName = session?.user.name ?? null;
 
+  const newSection = useNewSectionDraft();
+  const sectionAnnouncement = useSectionAnnouncement();
+  const listOnPage = sidebarAvailable && activePage !== "settings" && activePage !== "bots";
+  useLayoutEffect(
+    () => setShownSections({ owner: filterOwner, onPage: listOnPage, onScreen: !hidden }),
+    [filterOwner, hidden, listOnPage],
+  );
+
   const archivedStatusGroup = groupingId === "status" &&
     !(view.hiddenGroups.status ?? []).includes(ARCHIVED_STATUS_GROUP.key);
   const listFiltered = repositoryIds.length > 0 || hiddenPlacements.length > 0 || sidebarViewFilters(preferences.view);
+  const newSectionIndex = sections.findIndex(({ id }) => id !== "pinned" && !isOwnSectionId(id));
+  // The filter menu sits on the first header, whichever that is now. Its own
+  // element moves between them, so filtering a section away, or bringing one
+  // back above it, doesn't close the menu that did it.
+  const [menuElement] = useState(() => {
+    const element = typeof document === "undefined" ? null : document.createElement("span");
+    if (element) element.className = "contents";
+    return element;
+  });
+  const menuSlot = useCallback((slot: HTMLElement | null) => { if (menuElement) slot?.append(menuElement); }, [menuElement]);
   const workspaceMenu = hidden ? null : (
     <SidebarWorkspaceMenu
       key={filterOwner}
@@ -1359,10 +1382,9 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
           onWorkspaces={() => {
             // The sidebar belongs to Workspaces: dock or fold it where the
             // page has it, else go back to the workspace tab last on screen.
-            const listPage = sidebarAvailable && activePage !== "settings" && activePage !== "bots";
-            if (listPage && dockSidebarPeek()) return;
+            if (listOnPage && dockSidebarPeek()) return;
             closeSidebarPeek({ instant: true });
-            if (listPage) toggleSidebarCollapsed();
+            if (listOnPage) toggleSidebarCollapsed();
             else showLastWorkspaceTab();
           }}
           onSearch={() => requestAppPalette("commands")}
@@ -1383,6 +1405,9 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
         <div className="sr-only" role="status" aria-live="polite" data-sidebar-status-announcer="">
           {statusAnnouncement}
         </div>
+        <div className="sr-only" role="status" aria-live="polite" data-sidebar-section-announcer="">
+          {sectionAnnouncement}
+        </div>
         <div
           ref={listRef}
           {...folderDrop.handlers}
@@ -1401,29 +1426,72 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
               (no workspaces, or collapsed without the selection) drops out
               of the flex flow so it cannot double that gap. */}
           <div className="flex flex-col gap-0.5">
-            {sections.map((section) => {
+            {sections.flatMap((section, index) => {
               const id = section.id ?? "mine";
-              const collapsed = preferences.view.collapsedSections.includes(id);
+              const collapsed = collapsedSections.includes(id);
               const items = sidebarWorkspaceItems(section.entries);
               const sectionId = `sidebar-section-${id}`;
               const paired = id === "mine" ? unplacedRows : [];
               // One that no project shown here stands for has no header to go under.
               const apart = groupingId === "repository" ? machineGroups(paired.filter(row =>
                 !section.entries.some(entry => entry.kind === "repository" && !entry.concealed && entry.project.id === row.projectId))) : [];
-              return (
-                <React.Fragment key={id}>
+              const personSection = personSections.find(entry => entry.id === id);
+              const naming = index === newSectionIndex && newSection?.owner === filterOwner ? newSection : null;
+              const first = index === 0 && !naming;
+              const headerProps = {
+                count: items.length + paired.length,
+                controls: sectionId,
+                actions: first ? <span ref={menuSlot} className="contents" /> : undefined,
+                className: first ? undefined : "mt-1",
+              };
+              return [
+                naming && (
                   <SidebarGroupHeader
+                    key={`new-${naming.id}`}
                     level="section"
-                    label={section.id === null ? "My workspaces" : section.label}
-                    count={items.length + paired.length}
-                    expanded={!collapsed}
-                    controls={sectionId}
-                    onToggle={() => setSidebarSectionCollapsed(id, !collapsed)}
-                    actions={id === "mine" ? workspaceMenu : undefined}
-                    className={id === "mine" ? undefined : "mt-1"}
-                    data-sidebar-section={id}
+                    label="New section"
+                    expanded
+                    controls="sidebar-section-new"
+                    onToggle={() => {}}
+                    actions={index === 0 ? <span ref={menuSlot} className="contents" /> : undefined}
+                    className={index === 0 ? undefined : "mt-1"}
+                    editor={(
+                      <SidebarSectionNameInput
+                        name=""
+                        failure="Couldn't create section"
+                        onSave={name => saveNewSection(naming, name)}
+                        onDone={endNewSection}
+                      />
+                    )}
+                    data-sidebar-section="new"
                   />
-                  <div id={sectionId} role="group" aria-label={section.id === null ? "My workspaces" : section.label} className="flex flex-col gap-0.5 empty:hidden">
+                ),
+                <React.Fragment key={id}>
+                  {personSection ? (
+                    <SidebarOwnSectionHeader
+                      {...headerProps}
+                      owner={filterOwner}
+                      section={personSection}
+                      total={section.hidden?.length ? items.length + section.hidden.length : undefined}
+                      filterCounts={() => sidebarFilterCounts(section.workspaces ?? [], signalOfWorkspace, islandOf)}
+                      onDelete={() => deleteSection(filterOwner, personSection,
+                        [...items.flatMap(item => item.kind === "workspace" ? [item.workspace] : []), ...section.hidden ?? []]
+                          .map(workspace => sharing ? sharingOwnerOf(workspace) : "mine"))}
+                    />
+                  ) : (
+                    <SidebarGroupHeader
+                      {...headerProps}
+                      level="section"
+                      label={section.label}
+                      expanded={!collapsed}
+                      onToggle={() => { if (!isOwnSectionId(id)) setSidebarSectionCollapsed(id, !collapsed); }}
+                      data-sidebar-section={id}
+                    />
+                  )}
+                  <div id={sectionId} role="group" aria-label={section.label} className="flex flex-col gap-0.5 empty:hidden">
+                    {personSection && !collapsed && !realWorkspaces.some(workspace => sectionOf(workspace) === id) && (
+                      <p className="text-fg3 truncate px-2 text-3xxs leading-7">Right-click a workspace to add</p>
+                    )}
                     {collapsed
                       ? items.filter(item => sidebarItemSelectionKey(item) === activeSelectionKey).map(item => renderItem(item, false))
                       : section.entries.map((entry) => renderEntry(entry, section.id))}
@@ -1445,8 +1513,8 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
                       />
                     )}
                   </div>
-                </React.Fragment>
-              );
+                </React.Fragment>,
+              ];
             })}
             {preferences.view.showArchived && !hidden && groupingId !== "status" && (
               <SidebarArchivedSection
@@ -1472,7 +1540,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
                 <span className="min-w-0 truncate">{pendingOnly.name}</span>
               </div>
             )}
-            {listFiltered && listedItems.length === 0 && remoteRows.length === 0 && !liveLoading && (
+            {(listFiltered || sections.some(section => section.hidden?.length)) && listedItems.length === 0 && remoteRows.length === 0 && !liveLoading && (
               <div className="px-2 py-2 text-xs text-fg3" role="status">
                 No workspaces match these filters
               </div>
@@ -1481,6 +1549,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
         </div>
 
       </Surface>
+      {menuElement && workspaceMenu && createPortal(workspaceMenu, menuElement)}
     </div>
   );
 }

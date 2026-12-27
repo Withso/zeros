@@ -395,6 +395,7 @@ export interface CodexAppServerBootOptions {
 }
 
 export interface CodexAppServerHandle {
+  readonly idle?: boolean;
   /** What initialize returned. Includes userAgent string we parse for
    *  the version check. */
   readonly initializeResponse: CodexInitializeResponse;
@@ -1299,6 +1300,9 @@ export async function bootCodexAppServerRuntime(
   };
 
   return {
+    get idle() {
+      return client.idle && !disposePromise && !turnWaiters.size && !pendingApprovals.size && !pendingUserInputs.size;
+    },
     initializeResponse: initResp,
     cliVersion,
     binarySource,
@@ -1429,6 +1433,7 @@ export async function bootCodexAppServerRuntime(
         }
         for (const w of turnWaiters.values()) w.resolve("cancelled");
         turnWaiters.clear();
+        notifSubscribers.clear();
         client.close("dispose");
         await proc.stop();
       })();

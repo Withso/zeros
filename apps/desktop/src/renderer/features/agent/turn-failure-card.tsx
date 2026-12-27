@@ -113,10 +113,11 @@ export function TurnFailureCard({
   const newChatAction = !readOnly && failure.newChatAllowed && (!reason || reason === "session-expired")
     ? reason === "session-expired" ? onStartNewSession ?? onRetryNewChat : onRetryNewChat : undefined;
   const reconnectAction = !readOnly && display.reconnect ? onReconnect : undefined;
-  const modelAction = !readOnly && (reason === "model-unavailable" || failure.remedy === "model") ? onChooseModel : undefined;
+  const modelAction = !readOnly && (reason === "model-unavailable" || failure.remedy === "model" || failure.remedy === "vertex-model") ? onChooseModel : undefined;
   const binaryNote = customBinaryNote(failure, isCloudWorkspace(folder));
   const binaryProvider = binaryNote ? failure.customBinary?.provider : undefined;
   const binaryAction = !readOnly && binaryProvider && onReconnect ? () => onReconnect(binaryProvider) : undefined;
+  const statusPage = readOnly ? undefined : failure.outage?.statusPage;
   // A cloud VM's terminal isn't the person's own Claude sign-in; offer the web.
   const termsAction = readOnly || !failure.terms ? undefined
     : failure.terms === "terminal" && folder && !isCloudWorkspace(folder) ? "terminal" : "web";
@@ -133,7 +134,7 @@ export function TurnFailureCard({
       className="my-2 first:mt-0"
     >
       {binaryNote && <p className="text-fg2 m-0 mt-1 text-xs">{binaryNote}</p>}
-      {(retryAction || newChatAction || reconnectAction || modelAction || termsAction || binaryAction || (!readOnly && display.reassign)) && (
+      {(retryAction || newChatAction || reconnectAction || modelAction || termsAction || binaryAction || statusPage || (!readOnly && display.reassign)) && (
         <div className="mt-1 flex flex-wrap items-center gap-3">
           {termsAction && <Button type="button" variant="ghost" disabled={busy}
             onClick={() => void retry(() => openClaudeTermsReview(termsAction, folder))} className={action}>
@@ -177,6 +178,13 @@ export function TurnFailureCard({
             >
               {reason === "session-expired" ? "Start a new session" : "Retry in new chat"}{" "}
               <ArrowRight className="size-3.5" aria-hidden="true" />
+            </Button>
+          )}
+          {statusPage && (
+            <Button asChild variant="ghost" className={action}>
+              <a href={statusPage.url} target="_blank" rel="noopener noreferrer">
+                Check {statusPage.company}’s status <ArrowRight className="size-3.5" aria-hidden="true" />
+              </a>
             </Button>
           )}
           {binaryAction && (

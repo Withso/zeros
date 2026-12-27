@@ -103,7 +103,8 @@ describe("app shell navigation", () => {
     const createItem = RAIL.slice(create, RAIL.indexOf("</RailItem>", create));
     expect(createItem).not.toContain("selected=");
     expect(SIDEBAR).toContain("onCreate={handleCreateWorkspace}");
-    expect(SIDEBAR).toContain("() => openDispatcher(contextProject?.id)");
+    expect(SIDEBAR).toContain("openDispatcher(createProject() ?? undefined)");
+    expect(SIDEBAR).toContain("openNewShellTab(createProject())");
     // The sidebar keeps only the workspace list.
     expect(SIDEBAR).not.toContain("<House");
     expect(SIDEBAR).not.toContain('label="Open settings"');
@@ -405,7 +406,7 @@ describe("sidebar collapse and geometry", () => {
     expect(classConstant(GROUP_HEADER, "SIDEBAR_GROUP_HEADER_CLS")).toMatch(/\bh-7\b/);
     expect(SIDEBAR).toContain('<div className="flex flex-col gap-0.5">');
     expect(SIDEBAR).toContain('className="flex flex-col gap-0.5 empty:hidden"');
-    expect(SIDEBAR).toContain('{section.id === null ? "My workspaces" : section.label}');
+    expect(SIDEBAR).toContain("label={section.label}");
     expect(SIDEBAR).toContain("setSidebarSectionCollapsed(id, !collapsed)");
     expect(SIDEBAR).toContain('level="section"');
     const header = classConstant(GROUP_HEADER, "SIDEBAR_GROUP_HEADER_CLS").split(/\s+/);

@@ -1,3 +1,4 @@
+import { LocalRuntimeClocks } from "../../../local-runtime-idle";
 import { mkdir, mkdtemp, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -32,6 +33,68 @@ it("takes only what runs below this chat's Cursor, and is told once", async () =
   await shells.look();
   expect(shells.tasks).toEqual([{ taskId: "cursor-shell-1-301", name: 'say "hi"\nand more', command: 'say "hi"\nand more', taskType: "cursor_shell", startedAt: Date.parse("2026-12-24T09:58:36.180Z"), updatedAt: expect.any(Number) }]);
   expect(changed).toHaveBeenCalledTimes(1);
+});
+
+it("requires a sound scan before certifying that no command runs", async () => {
+  processes.set(301, row(CURSOR)).set(401, row(OTHER));
+  const file = path.join(folder, "1.txt");
+  await writeFile(file, "---\npid: 301\n");
+  await shells.look();
+  expect(commands()).toEqual([]);
+  expect(shells.confirmedIdle).toBe(false);
+
+  await record(1, 301, "watch");
+  await shells.look();
+  expect(commands()).toEqual(["watch"]);
+  expect(shells.confirmedIdle).toBe(false);
+  processes.delete(301);
+  await record(2, 401, "sibling");
+  await writeFile(path.join(folder, "3.txt"), "partial");
+  await utimes(path.join(folder, "3.txt"), new Date(0), new Date(0));
+  await shells.look();
+  expect(commands()).toEqual([]);
+  expect(shells.confirmedIdle).toBe(true);
+  expect(changed).toHaveBeenCalledTimes(2);
+});
+
+it("an unreadable terminal entry does not hide other tasks or certify idle", async () => {
+  const file = path.join(folder, "1.txt");
+  await mkdir(file);
+  await shells.look();
+  expect(shells.confirmedIdle).toBe(false);
+  processes.set(301, row(CURSOR));
+  await record(2, 301, "watch");
+  await shells.look();
+  expect(commands()).toEqual(["watch"]);
+  await rm(file, { recursive: true });
+  processes.delete(301);
+  await shells.look();
+  expect(shells.confirmedIdle).toBe(true);
+});
+
+it("starts a full idle interval when a previously incomplete scan becomes reliable", async () => {
+  vi.useFakeTimers();
+  try {
+    const clocks = new LocalRuntimeClocks(), retire = vi.fn();
+    shells.close();
+    shells = new CursorBackgroundShells({
+      home, cwd, cursor: () => CURSOR, changed, processes: async () => processes,
+      onScanRecovered: () => clocks.changed("chat"),
+    });
+    clocks.arm("chat", () => shells.confirmedIdle, async () => true, retire);
+    await writeFile(path.join(folder, "1.txt"), "---\npid: 301\n");
+    await shells.look();
+    expect(shells.confirmedIdle).toBe(false);
+    await vi.advanceTimersByTimeAsync(1_799_999);
+    await record(1, 301, "ended");
+    await shells.look();
+    expect(shells.confirmedIdle).toBe(true);
+    await vi.advanceTimersByTimeAsync(1_799_999);
+    expect(retire).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(retire).toHaveBeenCalledOnce();
+    expect(changed).not.toHaveBeenCalled();
+  } finally { vi.useRealTimers(); }
 });
 
 it("takes a command that the model gave a title, with its output", async () => {

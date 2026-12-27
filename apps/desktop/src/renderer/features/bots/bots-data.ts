@@ -3,7 +3,7 @@
 // can never paint another account's Bots. Reads keep their last confirmed
 // snapshot while revalidating; writes refresh the keys they affect.
 
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 
 import {
   getBot,
@@ -21,10 +21,13 @@ import { getCloudProjects, type CloudProjects } from "../../platform/cloud-githu
 import { CHANNEL, isFeatureEnabled } from "../../config/release-channel";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
 import { useRecoveringRead } from "../../state/use-recovering-read";
+import { cloudOrganizationConnectionsCache, readCloudOrganizationConnections } from "../settings/cloud-provider-connection";
 import { useInternalFeatureActive, useIsInternalUser } from "../settings/internal-features";
+import { settingsOwnerKey } from "../settings/settings-scope";
 import { ControlPlaneError } from "../team/control-plane";
 import { useActiveOrganizationContext, useTeams } from "../team/team-store";
-import { botsOffered } from "./bots-model";
+import { discardPendingSend } from "./bot-send";
+import { botsOffered, fitChoice, missingBotAgent, modelsDiffer } from "./bots-model";
 
 export interface BotsScope {
   userId: string;
@@ -119,6 +122,35 @@ export function useBotOptions(scope: BotsScope | null) {
   );
 }
 
+/** What New Bot can run on, and why there is nothing: the models, and the
+ * owner's agent connections through Settings' own keyed read. */
+export function useNewBotModels(scope: BotsScope) {
+  const options = useBotOptions(scope);
+  const connections = useRecoveringRead(
+    cloudOrganizationConnectionsCache,
+    settingsOwnerKey(scope.userId, scope.organizationId),
+    (key) => { const [, org] = parseKey(key); return readCloudOrganizationConnections(org); },
+    { maxAgeMs: 30_000 },
+  );
+  // A connection made or removed in Settings changes the models: read them again, once per answer.
+  const connected = connections.readError ? undefined : connections.data?.connections;
+  const outdated = !!options.data && !!connected && options.updatedAt < connections.updatedAt && modelsDiffer(options.data, connected);
+  const outdatedRef = useRef(outdated);
+  outdatedRef.current = outdated;
+  const { refresh } = options;
+  useEffect(() => { if (outdatedRef.current) refresh(); }, [connections.updatedAt, refresh]);
+
+  const none = !!options.data && !fitChoice(options.data);
+  const ready = none && outdated ? null : options.data ?? null;
+  return {
+    options: ready,
+    error: ready ? null : options.readError,
+    retry: refresh,
+    /** Only for an empty list; null while the connections are unknown. */
+    missing: ready && none && connected ? missingBotAgent(connected) : null,
+  };
+}
+
 export function useBotProjects(scope: BotsScope | null, enabled = true) {
   return useRecoveringRead(
     projectsCache,
@@ -135,6 +167,18 @@ export function refreshBot(scope: BotsScope, botId: string): void {
   botHistoryCache.invalidate(botKey(scope, botId));
 }
 
+/** Reads a Bot and its conversation now and shows both, after a write whose own
+ * answer doesn't settle what happened. Null when the conversation can't be read. */
+export async function rereadBot(scope: BotsScope, botId: string): Promise<BotHistory | null> {
+  const [history, profile] = await Promise.all([
+    readWholeHistory(scope.organizationId, botId).catch(() => null),
+    getBot(scope.organizationId, botId).catch(() => null),
+  ]);
+  if (history) botHistoryCache.setData(botKey(scope, botId), history);
+  if (profile) publishProfile(scope, profile);
+  return history;
+}
+
 export function refreshBotsList(scope: BotsScope): void {
   botsListCache.invalidate(scopeKey(scope));
 }
@@ -148,6 +192,7 @@ export function publishProfile(scope: BotsScope, profile: BotProfile): void {
     const summary: BotSummary = {
       id: profile.id, name: profile.name, avatar: profile.avatar, revision: profile.revision,
       updatedAt: profile.updatedAt, lifecycle: profile.lifecycle, activity: profile.activity,
+      hasRun: profile.hasRun, failureReason: profile.failureReason,
     };
     const known = list.some((bot) => bot.id === profile.id);
     botsListCache.setData(key, known ? list.map((bot) => (bot.id === profile.id ? summary : bot)) : [summary, ...list]);
@@ -160,6 +205,7 @@ export function forgetBot(scope: BotsScope, botId: string): void {
   const key = scopeKey(scope);
   const list = botsListCache.peekSnapshot(key).data;
   if (list) botsListCache.setData(key, list.filter((bot) => bot.id !== botId));
+  discardPendingSend(botKey(scope, botId));
   botProfileCache.forget(botKey(scope, botId));
   botHistoryCache.forget(botKey(scope, botId));
   botsListCache.invalidate(key);
