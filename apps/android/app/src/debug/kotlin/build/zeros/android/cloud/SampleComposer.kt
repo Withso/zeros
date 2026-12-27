@@ -123,7 +123,9 @@ internal class SampleComposer {
                 """
                 {"skills": [
                   {"id": "review", "name": "Review", "description": "Look over a change", "path": null},
-                  {"id": "parity", "name": "Parity", "description": "Compare both phones with the desktop", "path": null}
+                  {"id": "parity", "name": "Parity", "description": "Compare both phones with the desktop",
+                   "path": "/home/user/.claude/skills/parity/SKILL.md", "icon": "FileText",
+                   "content": "Match each phone to the desktop.", "body": "Match each phone to the desktop."}
                 ]}
                 """,
             )
