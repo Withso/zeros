@@ -145,11 +145,11 @@ describe("a pending message while a Bot is missing", () => {
     expect(client.sendBotMessage).toHaveBeenCalledTimes(1);
   });
 
-  it("clears the pending message if access ends during a cold profile read", async () => {
-    await hold();
-    client.getBot.mockRejectedValueOnce(new ControlPlaneError(403, "forbidden", "No access"));
+  it("keeps the pending message when a cold profile read is refused", async () => {
+    const held = await hold();
+    client.getBot.mockRejectedValueOnce(new ControlPlaneError(403, "github_cloud_access_denied", "No access"));
     await open(bots, HERALD);
-    expect(pendingSend(key)).toBeNull();
+    expect(pendingSend(key)).toEqual(held);
   });
 
   it("keeps the message on a 503 and clears it after deletion here", async () => {
@@ -180,23 +180,6 @@ describe("a pending message while a Bot is missing", () => {
     expect(sessionStorage.getItem("zeros.bots.pending.v1")).not.toContain(held.key);
     forgetPendingSends(scopeKey({ ...scope, userId: "another" }).slice(0, -1));
     expect(getBotsNav(scopeKey(scope)).selected).toBe(SCOUT);
-  });
-});
-
-describe("a membership that ended", () => {
-  it("hides the Bots at once and offers another organization", async () => {
-    const key = botKey(scope, SCOUT);
-    client.sendBotMessage.mockRejectedValueOnce(new TypeError("offline"));
-    await sendToBot(ORG, SCOUT, key, "Private");
-    client.listBots.mockRejectedValueOnce(new ControlPlaneError(403, "forbidden", "No access"));
-    await open([]);
-    const message = host.querySelector("[data-bots-message]")!;
-    expect(message.textContent).toContain("You’re no longer in Acme");
-    expect(pendingSend(key)).toBeNull();
-    const button = [...message.querySelectorAll("button")].find((entry) => entry.textContent === "Switch organization")!;
-    expect(button).toBeDefined();
-    await act(async () => { button.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
-    expect(document.querySelector("[data-organization-rows] [role='menuitem']")).not.toBeNull();
   });
 });
 

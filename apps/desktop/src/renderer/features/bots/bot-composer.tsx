@@ -38,13 +38,15 @@ export interface BotComposerProps {
   /** ArrowUp in an empty composer selects the newest queued message. */
   onArrowUpEmpty?: () => void;
   disabledReason?: string;
+  /** Takes no text at all; what was typed stays. */
+  closed?: boolean;
   /** Replaces the field's hint while something else has to happen before a send. */
   hint?: string;
 }
 
 export const BotComposer = forwardRef<HTMLTextAreaElement, BotComposerProps>(function BotComposer(props, ref) {
   const { value, editing, running } = props;
-  const canSubmit = value.trim().length > 0 && !props.disabledReason;
+  const canSubmit = value.trim().length > 0 && !props.disabledReason && !props.closed;
   const hint = editing ? "Edit queued message" : props.hint ?? `Message ${props.name}`;
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing) return;
@@ -75,6 +77,7 @@ export const BotComposer = forwardRef<HTMLTextAreaElement, BotComposerProps>(fun
         <PromptInputTextarea
           ref={ref}
           value={value}
+          disabled={props.closed}
           onChange={(event) => props.onChange(event.target.value)}
           onKeyDown={onKeyDown}
           placeholder={hint}
