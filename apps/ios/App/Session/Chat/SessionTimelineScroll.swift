@@ -103,6 +103,9 @@ struct SessionTimelineScroll: View {
         // The end would otherwise win over the place you left, and with the chat already laid out nothing else moves it.
         .defaultScrollAnchor(openedAt == nil ? UnitPoint.bottom : nil, for: .initialOffset)
         .defaultScrollAnchor(.topLeading, for: .alignment)
+        // The end goes up in one movement with the message field and the keyboard. `follow` alone gets there in one step,
+        // before them. A lazy chat has only `follow`: with its guessed heights iOS 27 jumps first, or stops short of the end.
+        .defaultScrollAnchor(model.atEnd && !isLazy ? UnitPoint.bottom : nil, for: .sizeChanges)
         .scrollPosition($position, anchor: .top)
         // `scrolled` closes the field. Left to the scroll view, the field drops to the bottom in one step, with the
         // keyboard still sliding down over it, and closes only after that.
