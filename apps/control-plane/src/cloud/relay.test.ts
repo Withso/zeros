@@ -2534,13 +2534,17 @@ describe("cloud v2 relay", () => {
 
   it.each([false, true])("requests attachment-resume-v1 only for an opted-in socket and worker (worker=%s)", async supported => {
     if (supported) workerServer.on("headers", headers => headers.push("X-Zeros-Worker-Features: attachment-resume-v1"));
-    const w = await worker();
-    for (const features of ["attachment-resume-v10", "other, attachment-resume-v1"]) {
-      const opening = nextMessage(w);
-      await app(false, features);
-      const open = await opening;
-      expect(open).toEqual({ t: "open", clientId: expect.any(String), ...(features.startsWith("other") && supported ? { attachmentResume: true } : {}) });
-    }
+    const opens: unknown[] = [];
+    workerServer.on("connection", socket => socket.on("message", data => {
+      const frame = JSON.parse(String(data));
+      if (frame.t === "open") opens.push(frame);
+    }));
+    await app(false, "attachment-resume-v10");
+    await vi.waitFor(() => expect(opens).toEqual([{ t: "open", clientId: expect.any(String) }]));
+    await app(false, "other, attachment-resume-v1");
+    await vi.waitFor(() => expect(opens[1]).toEqual({
+      t: "open", clientId: expect.any(String), ...(supported ? { attachmentResume: true } : {}),
+    }));
   });
 
   it("relays app frames to the worker verbatim and worker frames back", async () => {

@@ -1,14 +1,32 @@
 import { constants } from "node:fs";
 import { link, lstat, mkdir, open, opendir, realpath, rm, stat, type FileHandle } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { basename, dirname, join, sep } from "node:path";
+import { z } from "zod";
+import { operationEnvironment } from "../sharing/operation-environment";
 import { ATTACHMENT_CHUNK_BYTES, contextAttachmentLocations, contextAttachmentPath, parseContextAttachmentPath, safeAttachmentFilename, validateAttachmentFile, type AttachmentWriteResult } from "@zeros/protocol/attachment-policy";
 import { CheckedFiles, descriptorPath } from "./checked-files";
 import { WorkspaceError, reqString, type WorkspaceScope } from "./scope";
 
 const ID = /^[a-zA-Z0-9_-]{1,128}$/;
 const IDLE_MS = 5 * 60_000;
+// Omit legacy base64 on every checked request so an older worker refuses it before writing.
+const resumeSchema = z.object({ sha256: z.string().regex(/^[a-f0-9]{64}$/), probe: z.literal(true).optional(),
+  chunk: z.string().max(Math.ceil(ATTACHMENT_CHUNK_BYTES / 3) * 4).optional() }).strict();
+
+async function verify(file: FileHandle, total: number, expected: string): Promise<void> {
+  const hash = createHash("sha256"), buffer = Buffer.allocUnsafe(Math.min(256 * 1024, total));
+  for (let position = 0; position < total;) {
+    const { bytesRead } = await file.read(buffer, 0, Math.min(buffer.length, total - position), position);
+    if (!bytesRead) throw invalid("The attachment is incomplete.");
+    hash.update(buffer.subarray(0, bytesRead));
+    position += bytesRead;
+  }
+  if (hash.digest("hex") !== expected) throw invalid("Attachment checksum mismatch. Start the upload again.");
+}
+
 interface Upload {
+  sha256?: string; owner?: string;
   attachmentId: string; filename: string; mimeType: string; total: number; offset: number;
   path: string; file?: FileHandle; busy: boolean; timer?: ReturnType<typeof setTimeout>;
   done?: Promise<AttachmentWriteResult>;
@@ -110,11 +128,20 @@ export class AttachmentTransfers {
   async write(params: Record<string, unknown>): Promise<AttachmentWriteResult> {
     if (this.disposed) throw invalid("The workspace is closing.");
     const attachmentId = reqString(params, "attachmentId"), filename = reqString(params, "filename"), mimeType = reqString(params, "mimeType");
-    if (!ID.test(attachmentId) || params.nativeSourceId !== undefined || typeof params.base64 !== "string") throw invalid("Invalid cloud attachment transfer.");
+    const parsed = resumeSchema.optional().safeParse(params.resume);
+    if (!parsed.success) throw invalid("Invalid upload verification.");
+    const resume = parsed.data;
+    if (resume && (params.base64 !== undefined || params.resolve === true ||
+        [resume.probe, resume.chunk !== undefined, params.abort === true].filter(Boolean).length !== 1))
+      throw invalid("Choose one upload action.");
+    const base64 = resume ? resume.chunk ?? "" : params.base64;
+    if (!ID.test(attachmentId) || params.nativeSourceId !== undefined || typeof base64 !== "string") throw invalid("Invalid cloud attachment transfer.");
     if (params.resolve === true) return this.resolve(attachmentId, filename, mimeType, params.diskPath);
     const id = reqString(params, "uploadId");
     if (!ID.test(id)) throw invalid("Invalid upload identity.");
+    const owner = resume ? operationEnvironment.getStore()?.requester?.userId : undefined;
     let upload = this.uploads.get(id);
+    if (upload && (upload.sha256 !== resume?.sha256 || upload.owner !== owner)) throw invalid("Attachment transfer changed.");
     if (upload && (upload.attachmentId !== attachmentId || upload.filename !== filename || upload.mimeType !== mimeType)) throw invalid("Attachment metadata changed.");
     if (upload?.busy) throw invalid("The attachment upload is busy.");
     if (params.abort === true) {
@@ -124,12 +151,16 @@ export class AttachmentTransfers {
     const total = params.totalBytes as number, offset = params.offset as number;
     const validation = validateAttachmentFile({ name: filename, mimeType, size: total });
     if (!validation.ok) throw invalid(validation.reason!);
+    if (resume?.probe) {
+      if (upload && upload.total !== total) throw invalid("Attachment metadata changed.");
+      return { absolutePath: "", relativePath: "", mimeType, bytes: upload?.offset ?? 0, pending: true };
+    }
+    if (resume && total > 0 && !base64) throw invalid("An upload chunk must contain bytes.");
     if (!Number.isSafeInteger(offset) || offset < 0 || offset > total || (upload && (upload.total !== total || upload.offset !== offset)) || (!upload && offset !== 0)) throw invalid("Unexpected attachment offset.");
-    const base64 = params.base64;
     if (base64.length > Math.ceil(ATTACHMENT_CHUNK_BYTES / 3) * 4 || base64.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(base64) || (!base64 && offset !== 0)) throw invalid("Invalid attachment chunk.");
     if (!upload) {
       if (this.uploads.size >= 4) throw invalid("Too many attachment uploads. Wait for another to finish.");
-      upload = { attachmentId, filename, mimeType, total, offset: 0, path: join(this.directory, `upload-${randomUUID()}.part`), busy: true };
+      upload = { ...(resume ? { sha256: resume.sha256 } : {}), ...(owner ? { owner } : {}), attachmentId, filename, mimeType, total, offset: 0, path: join(this.directory, `upload-${randomUUID()}.part`), busy: true };
       this.uploads.set(id, upload);
     }
     const current = upload;
@@ -153,6 +184,7 @@ export class AttachmentTransfers {
           return { absolutePath: "", relativePath: "", mimeType, bytes: current.offset, pending: true };
         }
         await current.file.sync();
+        if (current.sha256) await verify(current.file, total, current.sha256);
         const relativePath = contextAttachmentPath(attachmentId, safeAttachmentFilename(filename));
         const { parent } = await this.checked.writeParent(relativePath);
         try {

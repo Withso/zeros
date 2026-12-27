@@ -271,7 +271,7 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
     waiting: WaitingAcceptedSchema.optional(),
   }).strict(),
   z.object({ t: z.literal("prompts") }).strict(),
-  z.object({ t: z.literal("open"), clientId, userId: z.uuid().optional(), contextId: z.uuid().optional() }).strict(),
+  z.object({ t: z.literal("open"), clientId, attachmentResume: z.literal(true).optional(), userId: z.uuid().optional(), contextId: z.uuid().optional() }).strict(),
   z.object({ t: z.literal("revoke-context"), contextId: z.uuid(), reason: CloudV2ContextReasonSchema }).strict(),
   z.object({ t: z.literal("close"), clientId }).strict(),
   z.object({ t: z.literal("frame"), clientId, frame }).strict(),

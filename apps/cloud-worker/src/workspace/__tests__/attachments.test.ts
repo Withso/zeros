@@ -108,3 +108,17 @@ it("checks the bytes on disk before publishing and cleans a failed transfer", as
   expect(await readdir(dir)).toEqual([]);
   expect(await readdir(root)).not.toContain(".context");
 });
+
+it("refuses malformed or mixed requests and keeps the existing transfer cap and abort cleanup", async () => {
+  const { service, args, state } = await fixture();
+  const send = (fields: Record<string, unknown>) =>
+    service.handle("attachment.write", { ...args, base64: undefined, resume: { sha256, chunk: "AQ==" }, ...fields });
+  for (const invalid of [{ base64: "AQ==" }, { totalBytes: 500_000_001 }, { resume: { sha256: "bad", probe: true } },
+    { resume: { sha256, probe: true, chunk: "AQ==" } }, { resume: { sha256, chunk: "" } }])
+    await expect(send(invalid)).rejects.toThrow();
+  for (const uploadId of ["one", "two", "three", "four"]) await send({ uploadId });
+  await expect(send({ uploadId: "five" })).rejects.toThrow(/Too many/);
+  await send({ uploadId: "one", resume: { sha256 }, abort: true });
+  expect(await readdir(join(state, "attachment-uploads"))).toHaveLength(3);
+  expect(await send({ uploadId: "five" })).toMatchObject({ bytes: 1 });
+});
