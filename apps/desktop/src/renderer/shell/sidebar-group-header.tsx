@@ -36,6 +36,7 @@ export function SidebarGroupHeader({
   level,
   label,
   count,
+  total,
   icon,
   expanded,
   controls,
@@ -49,6 +50,8 @@ export function SidebarGroupHeader({
   level: SidebarGroupHeaderLevel;
   label: string;
   count?: number;
+  /** How many there are when a filter hides some: "1 of 2". */
+  total?: number;
   icon?: ReactNode;
   expanded: boolean;
   /** Id of the element holding this header's rows. */
@@ -62,6 +65,7 @@ export function SidebarGroupHeader({
   titled?: boolean;
   className?: string;
 } & Record<`data-${string}`, string | undefined>) {
+  const counted = count != null && total != null ? `${count} of ${total}` : count;
   return (
     <div className={cn(SIDEBAR_GROUP_HEADER_CLS, LEVEL_CLS[level], className)} {...data}>
       {!editor && (
@@ -71,7 +75,7 @@ export function SidebarGroupHeader({
           className={TOGGLE_CLS}
           aria-expanded={expanded}
           aria-controls={controls}
-          aria-label={count == null ? label : `${label}, ${count}`}
+          aria-label={counted == null ? label : `${label}, ${counted}`}
           title={titled ? label : undefined}
           onClick={onToggle}
         />
@@ -83,7 +87,7 @@ export function SidebarGroupHeader({
           </span>
         )}
         {editor ? <span className="pointer-events-auto flex min-w-0 flex-1">{editor}</span> : <span className="min-w-0 truncate">{label}</span>}
-        {!editor && count != null && <span className="text-fg3 shrink-0 font-normal tabular-nums">{count}</span>}
+        {!editor && counted != null && <span className="text-fg3 shrink-0 font-normal tabular-nums">{counted}</span>}
       </span>
       {/* Pointer-transparent over the full-row toggle, so a click on the arrow
           (or the gaps) toggles; only the actions take their own clicks. */}

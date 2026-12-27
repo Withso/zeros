@@ -1,7 +1,7 @@
 // The words find in chat searches. A message that is only data and its row in
 // the page are read the same way, so match N in one is match N in the other.
 
-import { FIND_QUERY_LIMIT } from "@/renderer/shared/ui/find-bar";
+import type { FindQuery } from "@/renderer/shared/lib/find-query";
 import type { FindPartName } from "./find-folds";
 
 /** Stands between two blocks. No query matches it, so a phrase is never found
@@ -13,27 +13,6 @@ export const joinFindText = (parts: readonly (string | null | undefined | false)
 
 /** A message that draws several rows names each one after itself. */
 export const findPartKey = (messageId: string, part: string | number): string => `${messageId}#${part}`;
-
-export interface FindQuery {
-  text: string;
-  pattern: RegExp;
-  /** The query's words. A source without them all needs no closer look. */
-  words: RegExp[];
-}
-
-const escape = (text: string) => text.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
-
-/** Plain text, any case. A space matches any run of white space, so a phrase
- * is still found where its line wraps in the source. */
-export function parseFindQuery(query: string): FindQuery | null {
-  const text = query.slice(0, FIND_QUERY_LIMIT).trim();
-  if (!text) return null;
-  return {
-    text,
-    pattern: new RegExp(text.split(/\s+/).map(escape).join("\\s+"), "giu"),
-    words: (text.match(/[\p{L}\p{N}]+/gu) ?? []).map((word) => new RegExp(word, "iu")),
-  };
-}
 
 export function countMatches(text: string, { pattern }: FindQuery): number {
   pattern.lastIndex = 0;

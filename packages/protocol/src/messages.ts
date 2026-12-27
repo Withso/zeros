@@ -38,6 +38,8 @@ import type {
 } from "./containment";
 import type { CloudFailure, CloudProviderFailure } from "./cloud-failure";
 
+export const LOCAL_QUEUE_CAPABILITY = "local.chatQueue.v1";
+
 export type MessageSource = "browser" | "engine";
 
 // Browser-visible registry fields, redeclared so the browser bundle never
@@ -303,7 +305,7 @@ export interface EngineErrorMessage extends BaseMessage {
 export interface ConnectedMessage extends BaseMessage {
   type: "CONNECTED";
   capabilities: string[];
-  /** Client's bridge protocol version. Absent = legacy, assumed compatible. */
+  /** Bridge version required by this greeting. Absent = legacy, assumed compatible. */
   protocolVersion?: number;
   /** Access token for account-binding (relay clients; engine-verified post-
    *  decryption so the relay stays blind). */
@@ -1437,6 +1439,7 @@ export type BridgeMessage =
   | AgentSetModeMessage
   | AgentSetModelMessage
   | AgentCompactMessage
+  | (BaseMessage & { type: "LOCAL_CHAT_QUEUE_STATE"; chatId: string; pending: boolean })
   | AgentUpdateConfigMessage
   | AgentMemorySettingsReadMessage
   | AgentMemorySettingsUpdateMessage

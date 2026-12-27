@@ -13,6 +13,7 @@ public class WorkspaceLinks internal constructor(
     private val clock: Clock,
 ) {
     private val opened = HashMap<String, WorkspaceConnection>()
+    private var running = emptySet<String>()
 
     /** Always the same one for a workspace. It connects once someone needs it. */
     public fun open(workspaceId: String): WorkspaceConnection {
@@ -22,6 +23,13 @@ public class WorkspaceLinks internal constructor(
 
     /** The phone has a connection again, so the next tries don't wait. */
     internal fun retry(): Unit = synchronized(opened) { opened.values.toList() }.forEach { it.retry() }
+
+    /** Which workspaces run now. One that began to can be reached at once, however long its last try is ago. */
+    internal fun heard(workspaceIds: Set<String>) {
+        val began = workspaceIds - running
+        running = workspaceIds
+        synchronized(opened) { opened.filterKeys { it in began }.values.toList() }.forEach { it.retry() }
+    }
 
     /** It was deleted, or this account can't see it any more. */
     internal fun remove(workspaceId: String) {

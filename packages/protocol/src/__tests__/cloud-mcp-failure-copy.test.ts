@@ -19,6 +19,11 @@ describe("MCP failure copy", () => {
     expect(cloudFailureMessage({ source: "provider", provider: "claude", reason: "rate-limited" }, "Linear")).not.toContain("Linear");
   });
 
+  it.each([["claude", "Claude"], ["codex", "Codex"], ["cursor", "Cursor"]] as const)("names the agent that is down: %s", (provider, name) => {
+    expect(cloudFailureMessage({ source: "provider", provider, reason: "provider-unavailable" }))
+      .toBe(`${name} could not be reached or is temporarily unavailable. Try again later.`);
+  });
+
   it("keeps a name to one short line", () => {
     expect(mcpServerLabel("Team\n\u0000docs‮")).toBe("Team docs");
     expect(mcpServerLabel("x".repeat(200))).toHaveLength(80);

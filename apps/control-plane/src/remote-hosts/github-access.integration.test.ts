@@ -438,7 +438,7 @@ test.each([
 });
 
 /** The same for what a new workspace there can go on with. */
-function sources(options: { as?: string; connected?: boolean; status?: number; error?: Error } = {}) {
+function sources(options: { as?: string; connected?: boolean; status?: number; error?: Error; searchedOut?: boolean } = {}) {
   const asked: string[] = [], source = vi.fn(async () => {
     if (options.error) throw options.error;
     return options.connected === false ? null : { accessToken: "own-token", assertCurrent: async () => {} };
@@ -448,6 +448,10 @@ function sources(options: { as?: string; connected?: boolean; status?: number; e
     asked.push(`${new Headers(init?.headers).get("authorization")} ${path}`);
     if (options.status) return Response.json({ message: "Not for you" }, { status: options.status });
     if (path === "/repos/owner/web") return Response.json({ id: 42, name: "web", full_name: "owner/web", owner: { login: "owner" }, default_branch: "main", private: true, archived: false, disabled: false });
+    const issue = { number: 21, title: "Login fails", html_url: "https://github.com/owner/web/issues/21", state: "open", created_at: "2026-12-20T10:00:00Z", user: { login: "mira" }, body: "On Safari.", comments: 0, labels: [] };
+    if (path.startsWith("/search/issues") && options.searchedOut) return new Response(null, { status: 403, headers: { "x-ratelimit-remaining": "0" } });
+    if (path.startsWith("/search/issues")) return Response.json({ total_count: 1, items: [issue] });
+    if (path.includes("/issues")) return Response.json(path.endsWith("/21") ? issue : [issue]);
     return Response.json(path.includes("/branches") ? [{ name: "main", commit: {} }, { name: "ada/fix" }] : [
       { number: 12, title: "Fix the login", html_url: "https://github.com/owner/web/pull/12", draft: true, body: "Secret plan", head: { ref: "ada/fix", repo: { full_name: "owner/web" } }, base: { ref: "main" } },
       { number: 13, title: "From a fork", html_url: "https://github.com/owner/web/pull/13", head: { ref: "main", repo: null }, base: { ref: "main" } }]);
@@ -469,6 +473,26 @@ test("lists the branches or open pull requests of a repository there, seen as th
   expect(f.source.mock.calls).toEqual([[user, org], [user, org]]);
   expect(f.asked.every(line => line.startsWith("Bearer own-token /repos"))).toBe(true);
   expect(f.asked).toHaveLength(4);
+});
+
+test("reads the open issues of a repository there, a search in them and one whole, seen as this person", async () => {
+  await makeOffice();
+  const f = sources(), found = { issues: [{ number: 21, title: "Login fails", createdAt: "2026-12-20T10:00:00Z" }] };
+  expect(await (await f.send({ kind: "issues" })).json()).toEqual(found);
+  expect(await (await f.send({ kind: "issues", search: "login" })).json()).toEqual(found);
+  const reply = await f.send({ kind: "issue", number: 21 });
+  expect(reply.headers.get("cache-control")).toBe("no-store");
+  expect(await reply.json()).toEqual({ number: 21, title: "Login fails", url: "https://github.com/owner/web/issues/21", state: "open", author: "mira", createdAt: "2026-12-20T10:00:00Z", labels: [], body: "On Safari.", comments: [], omittedComments: 0 });
+  expect(f.source.mock.calls).toEqual([[user, org], [user, org], [user, org]]);
+  expect(f.asked.every(line => line.startsWith("Bearer own-token /"))).toBe(true);
+  for (const change of [{ kind: "issue" }, { kind: "issue", number: 0 }, { kind: "branches", search: "login" }, { kind: "issues", search: "x".repeat(201) }]) expect((await f.send(change)).status).toBe(400);
+});
+
+test("asks GitHub for no more searches of a person once it takes none, and still lists", async () => {
+  await makeOffice();
+  const f = sources({ searchedOut: true }), searches = () => f.asked.filter(line => line.includes("/search/")).length;
+  for (const search of ["login", "logout"]) expect([(await f.send({ kind: "issues", search })).status, searches()]).toEqual([429, 1]);
+  expect((await f.send({ kind: "issues" })).status).toBe(200);
 });
 
 test("lists nothing for somebody who may not use that computer, and says what is missing otherwise", async () => {

@@ -90,6 +90,10 @@ public data class OutgoingMessage(
     val content: MessageContent,
     /** False while it is on its way. */
     val hasArrived: Boolean,
+    /** When the person sent it, in milliseconds. */
+    val at: Long = 0,
+    /** The message that it is said instead of. That one and all after it are out of the session. */
+    val replaces: String? = null,
 )
 
 /** Everything a screen shows about sending in one session. */
@@ -120,6 +124,9 @@ public data class SendState(
     /** The phone keeps messages of this session that only another version of the app can read. */
     val hasUnreadable: Boolean = false,
 )
+
+/** Something waits here that the server doesn't have. */
+internal val SendState.isUnsent: Boolean get() = rows.any { !it.isOnServer } || outgoing.any { !it.hasArrived }
 
 internal val LiveState?.isBusy: Boolean
     get() =
@@ -162,8 +169,9 @@ internal fun SendQueue.places(facts: SendFacts): Pair<List<QueueRow>, List<Outgo
             }
 
             message.id !in facts.inChat -> {
+                val hasArrived = message.state == State.Delivered
                 outgoing +=
-                    OutgoingMessage(message.id, message.content, hasArrived = message.state == State.Delivered)
+                    OutgoingMessage(message.id, message.content, hasArrived, message.createdAt, message.replaces)
             }
         }
     }

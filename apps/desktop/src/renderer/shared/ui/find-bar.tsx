@@ -5,6 +5,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { ChevronDown, ChevronUp, Search, X } from "lucide-react";
 
+import { FIND_QUERY_LIMIT } from "@/renderer/shared/lib/find-query";
 import { matchesShortcutLetter } from "@/renderer/shared/lib/shortcut-letter";
 import { useImeEnterGuard } from "@/renderer/shared/lib/use-ime-enter-guard";
 import { cn } from "@/renderer/shared/ui/cn";
@@ -16,8 +17,6 @@ import { Tooltip } from "@/renderer/shared/ui/primitives/tooltip";
 
 /** A very common word is counted up to here and then reads "1,000+". */
 const FIND_COUNT_LIMIT = 1_000;
-/** A longer paste is cut. No search takes a whole file as its word. */
-export const FIND_QUERY_LIMIT = 1_000;
 /** Only a search that takes longer than this shows a spinner. */
 const SPINNER_DELAY_MS = 300;
 

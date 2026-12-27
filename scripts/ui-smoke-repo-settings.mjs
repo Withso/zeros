@@ -108,6 +108,12 @@ export async function runRepoSettingsSmoke({ page, check }) {
   await selectRepo("Local");
   await tab("Paths").click();
   await expect(page.getByRole("heading", { name: "Identity", exact: true })).toBeVisible();
+  const path = "/fixture/settings-local";
+  await page.getByText(path, { exact: true }).hover();
+  await expect(page.getByRole("tooltip")).toHaveText(path);
+  const rootPath = page.locator("[aria-describedby]").filter({ hasText: path });
+  expect(await rootPath.evaluate((node) => node.scrollWidth - node.clientWidth)).toBe(0);
+  await expect(rootPath).toHaveCSS("user-select", "text");
   await expect(page.getByRole("textbox", { name: "Workspaces path" })).toBeVisible();
   await selectRepo("Organization local");
   await expect(tab("Paths")).toHaveAttribute("aria-selected", "true");

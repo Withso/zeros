@@ -78,6 +78,7 @@ import {
   getCloudWorkspaceDocuments,
   subscribeCloudWorkspaces,
 } from "../state/cloud-workspace-catalog";
+import { workspaceCanManage } from "../state/cloud-workspace-creators";
 import { requestCloudWorkspaceOpen } from "../state/cloud-workspace-open-intent";
 import { useLiveVisible } from "../state/live-workspace-selectors";
 import { usePendingWorkspacesStore } from "../state/pending-workspaces";
@@ -203,14 +204,6 @@ export function commandPaletteIdentity(): string {
 }
 
 const openElsewhere = (key: string) => void openRemoteWorkspace(key);
-
-/** Team sharing: only people who can manage a cloud workspace archive or
- * restore it, as in its right-click menu. Other rows are the account's own. */
-function workspaceCanManage(workspace: Workspace): boolean {
-  const target = parseCloudWorkspaceKey(workspace.path);
-  const document = target ? cloudWorkspaceDocument(target) : undefined;
-  return !document?.sharing || document.capabilities.canManage;
-}
 
 function joinPath(folder: string, path: string): string {
   return path ? `${folder.replace(/\/+$/, "")}/${path}` : folder;

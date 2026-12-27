@@ -95,9 +95,7 @@ export function CloudProjectPage({ project, organization, canManage, userKey, co
   return (
     <div className="flex flex-col gap-8" data-cloud-project={project.id}>
       {error && <MessageRow tone="error" role="alert">{error}</MessageRow>}
-      <SettingsPageSection title="Cloud">
-        <ReadyCopySection organizationId={organization.id} projectId={project.id} active={active} />
-      </SettingsPageSection>
+      <ReadyCopySection organizationId={organization.id} projectId={project.id} active={active} canEdit={project.canEdit} />
 
       <SettingsPageSection title="Repositories" description={project.repositories.length > 1
         ? `Cloned into every workspace of this project, on the branch shown. ${SEVERAL_REPOSITORIES_AGENT_LIMIT}`

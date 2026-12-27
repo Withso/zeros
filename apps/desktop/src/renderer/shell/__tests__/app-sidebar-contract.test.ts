@@ -103,7 +103,8 @@ describe("app shell navigation", () => {
     const createItem = RAIL.slice(create, RAIL.indexOf("</RailItem>", create));
     expect(createItem).not.toContain("selected=");
     expect(SIDEBAR).toContain("onCreate={handleCreateWorkspace}");
-    expect(SIDEBAR).toContain("() => openDispatcher(contextProject?.id)");
+    expect(SIDEBAR).toContain("openDispatcher(createProject() ?? undefined)");
+    expect(SIDEBAR).toContain("openNewShellTab(createProject())");
     // The sidebar keeps only the workspace list.
     expect(SIDEBAR).not.toContain("<House");
     expect(SIDEBAR).not.toContain('label="Open settings"');

@@ -25,7 +25,7 @@ public data class DeskState(
 
 /** What the screen has to do itself. Each comes once, and waits while no screen listens. */
 public sealed interface DeskEvent {
-    /** To choose a model, sign in, show the log or open a new session. A model wants [Trouble.Action.TryAgain] then. */
+    /** To choose a model, show the log or open a new session. A model wants [Trouble.Action.TryAgain] then. */
     public data class Asked(
         val trouble: Trouble,
         val action: Trouble.Action,
@@ -39,6 +39,14 @@ public sealed interface DeskEvent {
     ) : DeskEvent {
         /** Without the content, which is the person's. */
         override fun toString(): String = "NewChat ${content.askId}"
+    }
+
+    /** Where the person signs in to a tool. */
+    public data class OpenPage(
+        val address: String,
+    ) : DeskEvent {
+        /** Without the address, which lets one sign in. */
+        override fun toString(): String = "OpenPage"
     }
 
     /** It didn't work, so [trouble] stays. */
