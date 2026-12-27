@@ -1,7 +1,7 @@
 import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
-import { designLayoutChildBounds } from "./design-layout-children";
 import {
   designLayoutActionStyles,
+  designLayoutChildBounds,
   designLayoutPlacedByParent,
   type DesignLayoutAction,
   type DesignLayoutAxis,
