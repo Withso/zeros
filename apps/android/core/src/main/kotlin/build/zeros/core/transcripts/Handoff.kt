@@ -30,8 +30,9 @@ private const val START = Handoff.OPEN + " from=\""
 
 /** A saved title may have been shortened and its line breaks folded. */
 internal val String.isHandoffPreview: Boolean
-    get() = startsWith(START) &&
-        replace('\n', ' ').contains("$SIDE This is a side chat branched from another conversation")
+    get() =
+        startsWith(START) &&
+            replace('\n', ' ').contains("$SIDE This is a side chat branched from another conversation")
 
 /** With separate display and retry fields the visible suffix determines the boundary, even if it quotes the delimiter. */
 internal fun String.handoff(display: String? = null): Handoff? {

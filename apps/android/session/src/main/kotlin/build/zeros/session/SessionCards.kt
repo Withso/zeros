@@ -1,6 +1,5 @@
 package build.zeros.session
 
-import build.zeros.core.send.SendProblem
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.isImeVisible
@@ -38,6 +37,7 @@ import build.zeros.core.markdown.blocksOf
 import build.zeros.core.rooms.Room
 import build.zeros.core.send.ChatSender
 import build.zeros.core.send.SendOptions
+import build.zeros.core.send.SendProblem
 import build.zeros.core.send.asDraft
 import build.zeros.core.send.options
 import build.zeros.core.sharedCheckoutPath
@@ -149,7 +149,14 @@ internal class SessionCards(
                 throw left
             }
         val draft = message.content.asDraft
-        val next = if (message.problem == SendProblem.HistoryChanged) draft.copy(expectedRevision = session.revision) else draft
+        val next =
+            if (message.problem ==
+                SendProblem.HistoryChanged
+            ) {
+                draft.copy(expectedRevision = session.revision)
+            } else {
+                draft
+            }
         change(message.id, next, message.options)
         return true
     }

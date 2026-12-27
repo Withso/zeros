@@ -3,7 +3,11 @@ package build.zeros.core.send
 import build.zeros.core.WireJson
 import build.zeros.core.transcripts.Handoff
 
-internal class EncodedPrompt(val body: String, val localRetry: Handoff? = null, val missing: Boolean = false)
+internal class EncodedPrompt(
+    val body: String,
+    val localRetry: Handoff? = null,
+    val missing: Boolean = false,
+)
 
 /** The worker saves displayText as the message and retryText for editing it on any device. */
 internal fun PromptBody.encodedWithHandoff(
@@ -16,13 +20,20 @@ internal fun PromptBody.encodedWithHandoff(
     val first = prompt.firstOrNull() as? PromptPart.Text
     val rest = if (words.isNotEmpty() && first?.text == words) prompt.drop(1) else prompt
 
-    fun body(prefix: String, retry: Boolean = true) =
-        WireJson.encodeToString(
-            copy(
-                prompt = listOf(PromptPart.Text(prefix + words)) + rest,
-                bubble = visible.copy(retryText = if (retry) prefix + words else null, displayText = visible.displayText ?: words),
-            ),
-        )
+    fun body(
+        prefix: String,
+        retry: Boolean = true,
+    ) = WireJson.encodeToString(
+        copy(
+            prompt = listOf(PromptPart.Text(prefix + words)) + rest,
+            bubble =
+                visible.copy(
+                    retryText = if (retry) prefix + words else null,
+                    displayText =
+                        visible.displayText ?: words,
+                ),
+        ),
+    )
 
     // Both copies are JSON strings. Measure after mentions, file references and inline resources are final.
     val room = limit - body("").encodeToByteArray().size

@@ -208,7 +208,11 @@ public class ChatSender internal constructor(
             val message =
                 QueuedMessage(
                     id = id,
-                    content = content.copy(handoff = content.handoff ?: queue.localRetry?.takeIf { it.id == replaces }?.handoff),
+                    content =
+                        content.copy(
+                            handoff =
+                                content.handoff ?: queue.localRetry?.takeIf { it.id == replaces }?.handoff,
+                        ),
                     options = options,
                     createdAt = clock.millis(),
                     planReview = planReview,

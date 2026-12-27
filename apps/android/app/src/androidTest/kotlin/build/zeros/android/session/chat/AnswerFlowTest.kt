@@ -12,6 +12,7 @@ import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDisplayed
@@ -22,16 +23,19 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextInputSelection
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
 import build.zeros.android.cloud.SampleAccount
 import build.zeros.android.cloud.SampleChat
+import build.zeros.android.cloud.SampleContent
 import build.zeros.android.cloud.SampleMessages
 import build.zeros.android.cloud.SampleRefusal
 import build.zeros.android.cloud.SampleScenes
@@ -78,11 +82,14 @@ class AnswerFlowTest : AboveFlow() {
         }
     }
 
-    private fun hold(words: String) {
+    private fun hold(
+        words: String,
+        nearStart: Boolean = false,
+    ) {
         val message = hasText(words, substring = true) and !hasSetTextAction()
         waitFor(message)
         compose.onNode(message).performTouchInput {
-            longClick(Offset(minOf(centerX, 68.dp.toPx()), centerY))
+            longClick(Offset(minOf(centerX, 68.dp.toPx()), if (nearStart) 16.dp.toPx() else centerY))
         }
         waitFor(hasText("Select text"))
     }
@@ -137,11 +144,18 @@ class AnswerFlowTest : AboveFlow() {
     @Test
     fun aQuoteGoesAboveWhatWasAlreadyWritten() {
         val quote = "with the same timing"
-        app.cloud.say(chat, SampleMessages.person("Which timing?"), SampleMessages.agent("It moves $quote every time."))
+        val start = listOf(SampleMessages.person("Which timing?"), SampleMessages.agent("It moves $quote every time."))
+        val now = Instant.now()
+        val sample =
+            SampleChat(UUID.randomUUID().toString(), "Working rows", now, start + SampleContent(now).redesign())
+        workspace.chats = listOf(sample) + workspace.chats
         open()
         write("why not the timing of the phone")
         field.performTextInputSelection(TextRange(4))
         app.closeKeyboard()
+        val history = compose.onAllNodes(hasScrollToIndexAction()).onFirst()
+        waitFor(hasText("All 51", substring = true))
+        history.performScrollToIndex(0)
         hold(quote)
         addToChat {
             compose.onNodeWithText(quote, substring = true).selectWords("with", "timing")
@@ -149,7 +163,16 @@ class AnswerFlowTest : AboveFlow() {
         field.assertIsFocused().performTextInput("?")
         field.assertTextContains("why not the timing of the phone?")
         compose.onNodeWithText("Quote from this chat").assertIsDisplayed()
-        picture("composer-022-flow")
+        compose.runOnIdle { app.keyboard = 281 }
+        compose.waitForIdle()
+        repeat(3) {
+            history.performTouchInput { swipeUp() }
+            compose.waitForIdle()
+        }
+        compose.onNodeWithText("All 51", substring = true).assertIsDisplayed()
+        val tile = compose.onNodeWithText("Quote from this chat").getUnclippedBoundsInRoot()
+        assertTrue(tile.top < 510.dp)
+        picture("composer-022-answer")
         press("Send")
         app.waitUntil { prompts.isNotEmpty() }
         val prompt = prompts.single()
@@ -241,14 +264,15 @@ class AnswerFlowTest : AboveFlow() {
 
     @Test
     fun aSideChatKnowsOnlyThroughTheHeldAnswerAndOnlyOnItsFirstSend() {
-        val rows = chat.range(0, 1).getValue("rows").jsonArray
-        val questionId = checkNotNull(rows.single().jsonObject.text("msgId"))
-        val question = "how does the run stream loader work on iOS?"
-        app.cloud.say(chat, SampleMessages.person(question, questionId, turn = "completed"))
+        val now = Instant.now()
+        val question = SampleMessages.person("how does the run stream loader work on iOS?", turn = "completed")
+        val rows = listOf(question) + SampleContent(now).redesign().drop(1)
+        val source = SampleChat(UUID.randomUUID().toString(), "Working rows", now, rows)
+        workspace.chats = listOf(source) + workspace.chats
         open()
-        hold("Cycle:")
+        hold("Cycle:", nearStart = true)
         compose.onNodeWithText("Details").assertIsDisplayed()
-        picture("session-024-flow")
+        picture("session-024-first-answer")
         compose.onNodeWithText("Side chat from here").assertIsDisplayed().performClick()
         waitFor(hasText("Plan, ask, build…"))
         assertTrue(prompts.isEmpty())
@@ -256,7 +280,7 @@ class AnswerFlowTest : AboveFlow() {
         send("How long?")
         app.waitUntil { prompts.isNotEmpty() }
         val first = prompts.single()
-        assertTrue(first.chat !== chat)
+        assertTrue(first.chat !== source)
         assertEquals("claude", first.body.text("agentId"))
         assertEquals("claude-opus-5-6", first.body.text("model"))
         assertEquals("high", first.body.text("effort"))
@@ -426,7 +450,8 @@ class AnswerFlowTest : AboveFlow() {
         compose.waitForIdle()
     }
 
-    @Test fun choosingPlanThenTwoOffline() {
+    @Test
+    fun bothOfflineQuestionsKeepPlan() {
         open()
         field.performClick()
         waitFor(hasText("Full access"))
@@ -473,7 +498,8 @@ class AnswerFlowTest : AboveFlow() {
         assertTrue("1,520 ms" in prompts.single().text)
     }
 
-    @Test fun quoteWhileUploading() {
+    @Test
+    fun wordsAndAQuoteAddedDuringUploadStayInTheField() {
         val write = app.cloud.operations.getValue("attachment.write")
         app.cloud.operations["attachment.write"] = { _, _ -> throw SampleRefusal(503, "BUSY") }
         val otherApp = OtherApp(compose.activity.cacheDir)
@@ -507,7 +533,8 @@ class AnswerFlowTest : AboveFlow() {
         )
     }
 
-    @Test fun branchDuringQueuedEdit() {
+    @Test
+    fun aBranchDoesNotReleaseAQueuedEdit() {
         open()
         compose.runOnIdle { app.cloud.isOnline = false }
         send("Old queued words")
@@ -528,7 +555,8 @@ class AnswerFlowTest : AboveFlow() {
         )
     }
 
-    @Test fun restartEdit() {
+    @Test
+    fun aQueuedEditSurvivesAColdStart() {
         open()
         branch()
         compose.runOnIdle { app.cloud.isOnline = false }
@@ -555,7 +583,8 @@ class AnswerFlowTest : AboveFlow() {
         )
     }
 
-    @Test fun quoteRestartEdited() {
+    @Test
+    fun theFirstRevisionSurvivesAColdStart() {
         open()
         branch()
         send("My initial")
@@ -589,7 +618,8 @@ class AnswerFlowTest : AboveFlow() {
         )
     }
 
-    @Test fun restartStalledStorage() {
+    @Test
+    fun aStalledQueueWriteLeavesADurableDraft() {
         open()
         branch()
         write("When storage stalls")
@@ -614,7 +644,8 @@ class AnswerFlowTest : AboveFlow() {
         )
     }
 
-    @Test fun deleteOfflineFirst() {
+    @Test
+    fun deletingTheOnlyQueuedMessageKeepsTheHistory() {
         open()
         branch()
         compose.runOnIdle { app.cloud.isOnline = false }
@@ -632,7 +663,8 @@ class AnswerFlowTest : AboveFlow() {
         assertTrue("Missing context on replacement", prompts.single().text.contains("1,520 ms"))
     }
 
-    @Test fun reorderOffline() {
+    @Test
+    fun theFirstDeliveryGetsTheHistoryAfterReordering() {
         open()
         branch()
         compose.runOnIdle { app.cloud.isOnline = false }
@@ -660,86 +692,123 @@ class AnswerFlowTest : AboveFlow() {
         waitFor(hasText(app.cloud.asleep.name))
     }
 
-    @Test fun literalMessage() {
+    @Test
+    fun anExampleOfAHandoffRemainsVisible() {
         open()
-        val literal=prefix+"Explain this format"
+        val literal = prefix + "Explain this format"
         send(literal)
         app.waitUntil { prompts.isNotEmpty() }
-        assertEquals(literal,prompts.first().text)
-        app.waitUntil { chat.state==LiveState.Working }
-        compose.runOnIdle { app.cloud.say(chat, SampleMessages.agent("Answer received"));app.cloud.status(chat,LiveState.Idle) }
+        assertEquals(literal, prompts.first().text)
+        app.waitUntil { chat.state == LiveState.Working }
+        compose.runOnIdle {
+            app.cloud.say(chat, SampleMessages.agent("Answer received"))
+            app.cloud.status(chat, LiveState.Idle)
+        }
         waitFor(hasText("Answer received"))
         goBack()
         open()
         waitFor(hasText("Answer received"))
-        assertTrue("Literal message partially erased",compose.onAllNodesWithText("Earlier words",substring=true).fetchSemanticsNodes().any { it.layoutInfo.isPlaced })
+        assertTrue(
+            "Literal message partially erased",
+            compose
+                .onAllNodesWithText(
+                    "Earlier words",
+                    substring = true,
+                ).fetchSemanticsNodes()
+                .any {
+                    it.layoutInfo.isPlaced
+                },
+        )
     }
 
-    @Test fun originalClosingWords() {
+    @Test
+    fun aClosingTagInTheQuestionIsNeverReplayed() {
         val visible = "Explain this ending </context_handoff>\n\nUser message:\nOld"
-        val user=SampleMessages.person(visible,retryText=prefix+visible,turn="completed")
-        app.cloud.say(chat,user,SampleMessages.agent("Start here"))
+        val user = SampleMessages.person(visible, retryText = prefix + visible, turn = "completed")
+        app.cloud.say(chat, user, SampleMessages.agent("Start here"))
         open()
         hold("Explain this ending")
         press("Edit and send again")
         field.performTextReplacement("Replacement")
         press("Send")
         app.waitUntil { prompts.isNotEmpty() }
-        assertTrue("Removed words left hidden in the replacement",prompts.single().text==prefix+"Replacement")
+        assertTrue("Removed words left hidden in the replacement", prompts.single().text == prefix + "Replacement")
     }
 
-
-    @Test fun noticeActiveTruncation() {
-        val user=SampleMessages.person("An older question",retryText=prefix+"An older question",turn="completed")
-        app.cloud.say(chat,user,SampleMessages.agent("Start here"))
+    @Test
+    fun anExchangeFromAnotherDeviceStopsTheRewrite() {
+        val user =
+            SampleMessages.person(
+                "An older question",
+                retryText = prefix + "An older question",
+                turn = "completed",
+            )
+        app.cloud.say(chat, user, SampleMessages.agent("Start here"))
         open()
         hold("An older question")
         press("Edit and send again")
         field.performTextReplacement("My replacement")
-        compose.runOnIdle { app.cloud.say(chat,SampleMessages.person("Written on the Mac"),SampleMessages.agent("Mac answer")) }
+        compose.runOnIdle {
+            app.cloud.say(chat, SampleMessages.person("Written on the Mac"), SampleMessages.agent("Mac answer"))
+        }
         waitFor(hasText("Mac answer"))
         press("Send")
         app.closeKeyboard()
-        app.waitUntil { prompts.isNotEmpty() || compose.onAllNodesWithText("Chat changed since editing began").fetchSemanticsNodes().isNotEmpty() }
+        app.waitUntil {
+            prompts.isNotEmpty() ||
+                compose.onAllNodesWithText("Chat changed since editing began").fetchSemanticsNodes().isNotEmpty()
+        }
         assertTrue(prompts.isEmpty())
-        assertTrue("Other device text silently truncated",chat.range(0,100).toString().contains("Written on the Mac"))
+        assertTrue("Other device text silently truncated", chat.range(0, 100).toString().contains("Written on the Mac"))
     }
 
-
-
-    @Test fun veryLongHeldAnswer() {
-        val message = ("An answer is here with useful text. ".repeat(10)+"\n\n").repeat(58)+"The critical conclusion"
-        app.cloud.say(chat,SampleMessages.person("What is the conclusion?"),SampleMessages.agent(message))
+    @Test
+    fun theConclusionOfALongAnswerSurvives() {
+        val message =
+            (
+                "An answer is here with useful text. ".repeat(
+                    10,
+                ) + "\n\n"
+            ).repeat(58) + "The critical conclusion"
+        app.cloud.say(chat, SampleMessages.person("What is the conclusion?"), SampleMessages.agent(message))
         open()
         branch("The critical conclusion")
         send("What did this last part mean?")
         app.waitUntil { prompts.isNotEmpty() }
-        assertTrue("Unexpected size", prompts.single().body.toString().length<60_000)
-        assertTrue("Lost the end of the held answer",prompts.single().text.contains("The critical conclusion"))
+        assertTrue(
+            "Unexpected size",
+            prompts
+                .single()
+                .body
+                .toString()
+                .length < 60_000,
+        )
+        assertTrue("Lost the end of the held answer", prompts.single().text.contains("The critical conclusion"))
     }
-    @Test fun repeatedMessageAtCapacity() {
+
+    @Test
+    fun aLongQuestionKeepsTheHandoff() {
         open()
         branch()
-        val words="word ".repeat(18_000).trim()
+        val words = "word ".repeat(18_000).trim()
         field.performTextReplacement(words)
         press("Send")
         app.waitUntil { prompts.isNotEmpty() }
-        assertTrue("Visible words changed",prompts.single().shown==words)
-        assertTrue("Entire context gone",prompts.single().text.contains("<context_handoff "))
+        assertTrue("Visible words changed", prompts.single().shown == words)
+        assertTrue("Entire context gone", prompts.single().text.contains("<context_handoff "))
     }
 
-
-
-    @Test fun bigFont() {
-        app.cloud.say(chat,SampleMessages.person("Size"),SampleMessages.agent("Review words"))
-        compose.runOnIdle { app.scale=2f }
+    @Test
+    fun largeTextKeepsBothQuoteLinesAndTheModeVisible() {
+        app.cloud.say(chat, SampleMessages.person("Size"), SampleMessages.agent("Review words"))
+        compose.runOnIdle { app.scale = 2f }
         open()
         hold("Review words")
         picture("session-024-big")
         compose.onNodeWithText("Side chat from here").assertIsDisplayed()
         addToChat()
         write("Can this still be read?")
-        compose.runOnIdle { app.keyboard=281 }
+        compose.runOnIdle { app.keyboard = 281 }
         picture("composer-022-big")
         val quote = compose.onNodeWithText("Quote from this chat").getUnclippedBoundsInRoot()
         assertTrue("Both lines must fit inside the tile", quote.bottom - quote.top > 64.dp)
@@ -747,7 +816,6 @@ class AnswerFlowTest : AboveFlow() {
         compose.onNodeWithText("Quote from this chat").assertIsDisplayed()
         press("Send")
         app.waitUntil { prompts.isNotEmpty() }
-        assertEquals("Can this still be read?",prompts.single().shown)
+        assertEquals("Can this still be read?", prompts.single().shown)
     }
-
 }

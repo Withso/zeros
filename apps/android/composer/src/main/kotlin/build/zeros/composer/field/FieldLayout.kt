@@ -139,11 +139,12 @@ internal fun FieldLayout(
         val isNarrow = agentPart.maxIntrinsicWidth(Constraints.Infinity) + modeWidth > rowRoom
         val stack = isNarrow && modeWidth > 0 && fontScale > 1f
         onNarrow(isNarrow && modeWidth > 0 && !stack)
-        val modePlace = when {
-            stack -> modePart.measure(Constraints(maxWidth = rowRoom.coerceAtLeast(0)))
-            isNarrow -> null
-            else -> modePart.measure(free)
-        }
+        val modePlace =
+            when {
+                stack -> modePart.measure(Constraints(maxWidth = rowRoom.coerceAtLeast(0)))
+                isNarrow -> null
+                else -> modePart.measure(free)
+            }
         val beside = if (stack) 0 else modePlace?.width ?: 0
         val agentPlace = agentPart.measure(Constraints(maxWidth = maxOf(rowRoom - beside, 0)))
         // Larger words keep the room above and below them, and the buttons keep their size.

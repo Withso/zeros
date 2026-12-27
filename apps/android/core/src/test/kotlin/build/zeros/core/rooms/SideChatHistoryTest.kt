@@ -63,7 +63,12 @@ class SideChatHistoryTest {
 
     @Test
     fun `an example in an answer or an ordinary message stays intact`() {
-        for (row in listOf(message(prefix, role = "agent"), message("Example $prefix"), message(prefix + "Example"), message("<context_handoff>"))) {
+        for (row in listOf(
+            message(prefix, role = "agent"),
+            message("Example $prefix"),
+            message(prefix + "Example"),
+            message("<context_handoff>"),
+        )) {
             val text = (TranscriptRows.entry(row) as TranscriptEntry.Text).text
             assertEquals(fields(row.payload)?.text("text"), text)
         }

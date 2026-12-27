@@ -14,7 +14,10 @@ internal data class PendingStop(
 
 /** Only needed when the optional retry text would put the request over the byte limit. */
 @Serializable
-internal data class LocalRetry(val id: String, val handoff: Handoff)
+internal data class LocalRetry(
+    val id: String,
+    val handoff: Handoff,
+)
 
 /** Where a message goes in the queue. */
 public enum class SendPlace {

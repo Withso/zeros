@@ -1,7 +1,5 @@
 package build.zeros.composer.field
 
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.foundation.layout.heightIn
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -16,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -39,6 +38,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.ViewConfiguration
@@ -201,11 +201,12 @@ private fun WordsTile(
     val percent = tile.percent
     val edge = if (words.isRed) ZerosColors.redText else ZerosColors.composerBorder
     val isSaid = tile.content is TileContent.Quote || tile.content is TileContent.Comment
-    val mostWidth = when {
-        isSaid && LocalDensity.current.fontScale > 1f -> 360.dp
-        isSaid -> 250.dp
-        else -> 200.dp
-    }
+    val mostWidth =
+        when {
+            isSaid && LocalDensity.current.fontScale > 1f -> 360.dp
+            isSaid -> 250.dp
+            else -> 200.dp
+        }
     Row(
         Modifier
             .heightIn(min = 64.dp)
