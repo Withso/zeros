@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { CloudV2Agent } from "@zeros/protocol/cloud-v2-relay";
 import type { QuestionRequest, QuestionResponse, RequestPermissionRequest, RequestPermissionResponse, SessionNotification } from "@zeros/protocol/agent-events";
+import { validMcpTime } from "@zeros/protocol/mcp-elicitation";
 import { createMessage, type BridgeMessage } from "@zeros/protocol/messages";
 import { CLOUD_INPUT_TIMEOUT_MS } from "./drivers/shared/native-input";
 import type { SessionStore } from "./sessions/session-store";
@@ -210,6 +211,9 @@ function validResponse(value: SavedInteraction, response: InteractionResponse): 
   if (outcome.answers.length !== questions.length || new Set(outcome.answers.map(answer => answer.questionId)).size !== questions.length) return false;
   return outcome.answers.every(answer => {
     const question = questions.find(question => question.id === answer.questionId);
+    // A rejected clock value must leave the question open for correction.
+    if (question?.mcpField?.format === "time" && (answer.selectedOptionIds.length
+      ? !!answer.freeText : !validMcpTime(answer.freeText ?? ""))) return false;
     return !!question && (question.multiSelect || answer.selectedOptionIds.length <= 1) &&
       answer.selectedOptionIds.every(id => question.options.some(option => option.id === id)) &&
       (answer.freeText === undefined || question.allowOther) &&

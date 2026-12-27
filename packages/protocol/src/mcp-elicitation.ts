@@ -1279,6 +1279,11 @@ function optionIndex(id: string | undefined): number | null {
   return Number.isInteger(value) && value >= 0 ? value : null;
 }
 
+/** A time without a calendar date cannot establish an announced leap second. */
+export function validMcpTime(value: string): boolean {
+  return validDateTime("2000-01-01T" + value, false);
+}
+
 function validStringFormat(value: string, format: unknown): boolean {
   switch (format) {
     case "email":
@@ -1294,8 +1299,7 @@ function validStringFormat(value: string, format: unknown): boolean {
     case "date-time":
       return validDateTime(value);
     case "time":
-      // A time without a calendar date cannot establish an announced leap second.
-      return validDateTime("2000-01-01T" + value, false);
+      return validMcpTime(value);
     default:
       return true;
   }
