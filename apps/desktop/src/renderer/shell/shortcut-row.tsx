@@ -8,7 +8,7 @@ import { Button, Kbd } from "../shared/ui/primitives";
 import { CommandItem } from "../shared/ui/primitives/command";
 import { inputVariants } from "../shared/ui/primitives/input";
 import { MessageRow, type MessageTone } from "../shared/ui/primitives/message-row";
-import { replaceText } from "./shortcut-check";
+import { isShortcutChanged, replaceText } from "./shortcut-check";
 import type { useShortcutEditor } from "./use-shortcut-editor";
 
 const SMALL = "text-3xxs leading-4 whitespace-nowrap";
@@ -27,7 +27,8 @@ export function ShortcutAction({ onClick, className, ...props }: React.Component
       // The row under it would start a change.
       onClick={(event) => {
         event.stopPropagation();
-        onClick?.(event);
+        // The second half of a double-click can hit a button that has only just moved there.
+        if (event.detail < 2) onClick?.(event);
       }}
       onKeyDown={(event) => {
         if (event.key === "Enter") event.stopPropagation();
@@ -62,19 +63,21 @@ function limitText({ now, row }: ShortcutState): string | null {
   return row.menu && !press.meta ? "Not in a web page" : null;
 }
 
-function spokenRow(slots: readonly ShortcutState[], limit?: string | null): string {
+function spokenRow(slots: readonly ShortcutState[], words: readonly string[] = []): string {
   const [{ row }] = slots;
   const keys = slots.map(({ now }) => (now ? shortcutWords(now.keys) : "off")).join(", ");
-  return row.fixed ? `${row.label}, ${keys}. ${row.fixed}.` : `Change keys for ${row.label}, ${keys}${limit ? `. ${limit}.` : ""}`;
+  return row.fixed ? `${row.label}, ${keys}. ${row.fixed}.` : `Change keys for ${row.label}, ${keys}${words.map((text) => `. ${text}`).join("")}${words.length ? "." : ""}`;
 }
 
 const Keys = ({ now }: ShortcutState) => (now
   ? <Kbd className={CHIP}>{now.keys}</Kbd>
   : <span className={cn(SMALL, "text-fg2")}>Off</span>);
 
-export function ShortcutRow({ slots, tag, lit, canChange, editor }: {
+export function ShortcutRow({ slots, elsewhere, tag, lit, canChange, editor }: {
   /** The row's sets of keys, usually one. */
   slots: readonly ShortcutState[];
+  /** What the same keys do in a smaller place. */
+  elsewhere: readonly string[];
   /** Its group, where rows of several groups are listed together. */
   tag?: string;
   /** Under the pointer, or chosen with the arrow keys. */
@@ -93,7 +96,7 @@ export function ShortcutRow({ slots, tag, lit, canChange, editor }: {
   React.useEffect(() => {
     if (asked) message.current?.scrollIntoView({ block: "nearest" });
   }, [asked]);
-  const limit = slots.map(limitText).find(Boolean);
+  const limit = slots.map(limitText).find(Boolean), words = limit ? [limit, ...elsewhere] : elsewhere;
   const tabIndex = lit ? undefined : -1;
   const chip = waiting && (waiting.held || asked?.keys.keys);
   const keysOf = (slot: ShortcutState) => (canChange && !fixed && slots.length > 1 ? (
@@ -112,7 +115,7 @@ export function ShortcutRow({ slots, tag, lit, canChange, editor }: {
     <div data-shortcut-row={row.id} data-shortcut-waiting={waiting ? "" : undefined}>
       <CommandItem
         value={row.id}
-        aria-label={canChange ? spokenRow(slots, limit) : undefined}
+        aria-label={canChange ? spokenRow(slots, words) : undefined}
         // The search field keeps the keyboard, also where a click changes nothing.
         onMouseDown={(event) => event.preventDefault()}
         onSelect={() => { if (canChange && !fixed && !waiting) editor.start(id); }}
@@ -120,9 +123,9 @@ export function ShortcutRow({ slots, tag, lit, canChange, editor }: {
         className={cn("gap-2", canChange ? "data-[selected=true]:bg-[var(--selected-glass)]" : "data-[selected=true]:bg-transparent")}
       >
         <span className="flex min-w-0 flex-1 items-baseline gap-2">
-          <span className="text-fg1 min-w-0 truncate text-sm">{row.label}</span>
+          <span className="text-fg1 max-w-full shrink-0 truncate text-sm">{row.label}</span>
           {/* Cut before the name when the row gets tight. */}
-          {limit && !waiting && <span className={cn(SMALL, "text-fg2 min-w-0 shrink-[99] truncate")}>{limit}</span>}
+          {words.length > 0 && !waiting && <span className={cn(SMALL, "text-fg2 min-w-0 truncate")}>{words.join(" · ")}</span>}
         </span>
         <span className="flex h-5 shrink-0 items-center gap-2">
           {waiting ? (
@@ -148,7 +151,7 @@ export function ShortcutRow({ slots, tag, lit, canChange, editor }: {
             </>
           ) : (
             <>
-              {slots.map(({ id, change, now, standard }) => (change || !now) && (
+              {slots.filter(isShortcutChanged).map(({ id, change, now, standard }) => (
                 <React.Fragment key={id}>
                   <span className={cn(SMALL, "text-fg2")}>Was {now ? standard : change?.keys ?? standard}</span>
                   {now

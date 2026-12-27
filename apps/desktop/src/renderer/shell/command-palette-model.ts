@@ -272,6 +272,7 @@ const ACTIONS = [
     group: "Navigation",
     icon: "keyboard",
     shortcutId: "show-shortcuts",
+    keywords: ["change", "remap", "keys", "hotkeys"],
   },
   {
     id: "feedback",
