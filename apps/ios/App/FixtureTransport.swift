@@ -331,10 +331,10 @@ actor FixtureTransport: ShellTransport {
                 return ["index": index, "msgId": own[place].id, "kind": "text", "createdAt": 1_767_225_600_000 + place,
                         "payload": String(decoding: payload, as: UTF8.self)]
             }
-            if Self.quoteBack, key.chatID == "chat-1", index == 5 {
+            if Self.quoteBack, key.chatID == "chat-5", index == 8 {
                 let text = "Beginning of the answer.\n\n" + String(repeating: "Another paragraph in the answer.\n\n", count: 32) + "End of the answer."
                 let payload = try JSONEncoder().encode(["role": "agent", "text": text])
-                return ["index": index, "msgId": "plan-6", "kind": "text", "createdAt": index, "payload": String(decoding: payload, as: UTF8.self)]
+                return ["index": index, "msgId": "run-9", "kind": "text", "createdAt": index, "payload": String(decoding: payload, as: UTF8.self)]
             }
             if key.chatID == "chat-4" {
                 let payload = try JSONEncoder().encode(["toolCallId": "sample", "title": "Read output sample",
