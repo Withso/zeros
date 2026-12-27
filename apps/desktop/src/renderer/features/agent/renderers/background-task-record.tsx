@@ -96,7 +96,7 @@ function InfoRow({
 }) {
   return (
     <div data-background-task-run={run ? "" : undefined} className="grid min-w-0 grid-cols-[88px_minmax(0,1fr)] gap-2">
-      <span className="text-fg3">{label}</span>
+      <span data-find-skip="" className="text-fg3">{label}</span>
       <span
         className={
           mono

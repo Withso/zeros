@@ -362,6 +362,9 @@ export function insertAttachmentsAfter(
   return true;
 }
 
+/** Without a chat to act on, a composer offers only what the agent itself runs. */
+const agentRunsCommand = (command: AvailableCommand) => !command.runsIn;
+
 const attachmentOptions = ({ agentName, agentSupportsImage, modelId, portableAttachmentSources, cwd, forComputer }: UseComposerEditorOpts) =>
   ({ agentName, agentSupportsImage, modelId, portableSources: portableAttachmentSources, computer: forComputer || !!cwd && !!parseRemoteWorkspaceKey(cwd) });
 
@@ -499,7 +502,8 @@ export function useComposerEditor(
   browserSelectionRef.current = browserSelection;
 
   const { slashCommands, skillSources } = useSlashCommands({
-    cwd, agentId, availableCommands, active: attachmentImagesActive, discoverSkills: opts.discoverSkills !== false, offers: opts.offersCommand,
+    cwd, agentId, availableCommands, active: attachmentImagesActive, discoverSkills: opts.discoverSkills !== false,
+    offers: opts.offersCommand ?? (opts.onSlashCommand ? undefined : agentRunsCommand),
   });
   const skillSourcesRef = useRef(skillSources);
   skillSourcesRef.current = skillSources;
@@ -708,8 +712,8 @@ export function useComposerEditor(
         editor.view.focus();
         return;
       }
-      // Inline action / terminal command → run it, insert nothing. /clear and
-      // /compact insert instead, unless the user typed the whole name.
+      // Inline action / terminal command → run it, insert nothing. /clear,
+      // /compact and /restart insert instead, unless the user typed the whole name.
       const typed = editor.state.doc.textBetween(range.from + 1, range.to);
       if (
         (slashCommandRunsOnPick(item.name) || typed === item.name) &&
