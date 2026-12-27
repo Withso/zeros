@@ -39,6 +39,35 @@ database("the person who stopped a shared chat", () => {
     expect(await read()).toMatchObject({ stoppedByUserId: null });
   });
 
+  it.each(["ordinary", "team", "team cache"])("hides a departure during the %s read", async route => {
+    expect((await f.send()).status).toBe(201);
+    expect((await stop()).status).toBe(200);
+    expect(await read()).toMatchObject({ stoppedByUserId: f.viewer.id });
+    let removed = false;
+    const leave = async () => {
+      const result = await pool.query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [f.organizationId, f.viewer.id]);
+      removed = result.rowCount === 1;
+    };
+    // Commit on another connection after authorization, just before the page read
+    // for an ordinary reader, or just after the page read for a team reader.
+    const query = pg.Client.prototype.query;
+    const spy = vi.spyOn(pg.Client.prototype, "query").mockImplementation(function (this: pg.Client, ...args: unknown[]) {
+      const run = () => Reflect.apply(query, this, args);
+      if (typeof args[0] !== "string" || !args[0].includes("FROM cloud_v2_prompt_outbox p JOIN bounded b USING(user_message_id)"))
+        return run();
+      return route === "ordinary" ? leave().then(run) : Promise.resolve(run()).then(async page => { await leave(); return page; });
+    } as typeof query);
+    try {
+      const response = await f.call(`${path()}?chatId=chat&includePayload=false`, "GET", undefined, f.creator, {
+        ...(route === "ordinary" ? {} : team), ...(route === "team cache" ? { "X-Zeros-Chat-Cache": "1" } : {}),
+        "X-Zeros-Client-Features": "prompt-stopper-v1",
+      });
+      expect(response.status).toBe(200);
+      expect(removed).toBe(true);
+      expect((await response.json()).items[0]).toMatchObject({ stoppedByUserId: null });
+    } finally { spy.mockRestore(); }
+  });
+
   it("keeps the first person across repeated Stops on an active turn", async () => {
     const { begin } = await f.dispatch();
     expect(await read()).toMatchObject({ stoppedByUserId: null });
