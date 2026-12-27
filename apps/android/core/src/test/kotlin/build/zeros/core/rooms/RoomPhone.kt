@@ -112,7 +112,10 @@ internal class RoomPhone(
         override suspend fun hold(
             chat: ChatAddress,
             isHeld: Boolean,
-        ) = note(chat, if (isHeld) "held" else "free")
+        ): Boolean {
+            note(chat, if (isHeld) "held" else "free")
+            return true
+        }
 
         override suspend fun clear(chat: ChatAddress): Cleared {
             if (isFull) return Cleared.NotSaved

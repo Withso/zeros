@@ -584,17 +584,19 @@ public class WorkspaceRooms internal constructor(
     }
 
     /** The server never heard of it. Without words in it there is nothing to tell, and nothing to bring back. */
-    private fun drop(
+    private suspend fun drop(
         room: Room,
         hasMessages: Boolean = false,
     ) {
         val draft = drafts[room.id]?.let { if (hasMessages) it.copy(hasWords = true) else it }
+        if (draft?.hasWords == true && !waiting.hold(ChatAddress(address, room.id), true)) {
+            refuse(RoomEdit.Close, room.id, CloudFailure(CloudFailure.Reason.Refused))
+            publish()
+            return
+        }
         val closing = closing(room, draft)
         forgetDraft(room.id)
-        if (draft?.hasWords == true) {
-            scope.launch(start = CoroutineStart.UNDISPATCHED) { waiting.hold(ChatAddress(address, room.id), true) }
-            closed(closing)
-        }
+        if (draft?.hasWords == true) closed(closing)
         showAfter(closing)
     }
 
@@ -717,11 +719,14 @@ public class WorkspaceRooms internal constructor(
         scope.launch {
             val closing = justClosed ?: return@launch
             val id = closing.room.id
-            justClosed = null
-            if (closing.draft != null) {
-                scope.launch(start = CoroutineStart.UNDISPATCHED) { waiting.hold(ChatAddress(address, id), false) }
-                if (!isOnServer(id)) drafts[id] = closing.draft
+            if (closing.draft != null && !waiting.hold(ChatAddress(address, id), false)) {
+                refuse(RoomEdit.Reopen, id, CloudFailure(CloudFailure.Reason.Refused))
+                publish()
+                return@launch
             }
+            if (justClosed !== closing) return@launch
+            justClosed = null
+            if (closing.draft != null && !isOnServer(id)) drafts[id] = closing.draft
             if (closing.wasCurrent) present(id) else publish()
             goOn(closing)
             if (closing.draft == null) change(RoomEdit.Reopen, id, edits.reopen(id))

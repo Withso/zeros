@@ -876,6 +876,46 @@ class AnswerFlowTest : AboveFlow() {
         assertEquals("plan", prompts.single().body.text("permissionMode"))
     }
 
+    private fun closeWithUndo() {
+        open()
+        branch()
+        compose.runOnIdle { app.cloud.isOnline = false }
+        send("Delete me")
+        app.closeKeyboard()
+        waitFor(hasText("Waiting for connection"))
+        press("More")
+        press("Close chat")
+        press("Delete and close")
+        waitFor(hasText("Chat closed"))
+    }
+
+    @Test
+    fun closingDeletesBeforeUndoExpires() {
+        closeWithUndo()
+        app.resetPhone()
+        compose.runOnIdle { app.cloud.isOnline = true }
+        waitFor(hasText(workspace.name))
+        open()
+        compose.mainClock.advanceTimeBy(4000)
+        compose.waitForIdle()
+        assertTrue(prompts.isEmpty())
+        assertTrue(runBlocking { app.sends.messages(owner).isEmpty() })
+    }
+
+    @Test
+    fun undoBringsTheQuestionAndHistoryBackOnce() {
+        closeWithUndo()
+        compose.onNodeWithText("Undo", useUnmergedTree = true).performClick()
+        waitFor(hasText("Waiting for connection"))
+        app.resetPhone()
+        compose.runOnIdle { app.cloud.isOnline = true }
+        waitFor(hasText(workspace.name))
+        open()
+        app.waitUntil { prompts.isNotEmpty() }
+        assertEquals("Delete me", prompts.single().shown)
+        assertTrue("1,520 ms" in prompts.single().text)
+    }
+
     private val owner = AccountKey("alpha", SampleAccount.ID)
 
     @Test

@@ -111,6 +111,7 @@ public class ChatSender internal constructor(
 
     /** The person is closing the session. */
     private var isHeld = false
+    private var discarded = false
 
     /** What wasn't in the queue, or on its way, when that was cleared. It doesn't wait here again. */
     private var cleared = emptySet<String>()
@@ -363,17 +364,28 @@ public class ChatSender internal constructor(
             isNew
         } ?: false
 
-    /**
-     * While the person can still undo closing the session, nothing leaves. This isn't saved: if the app ends meanwhile,
-     * the session was never closed and goes on.
-     */
-    public suspend fun hold(isHeld: Boolean) {
+    /** After Delete and close, only this running app can restore the waiting messages with Undo. */
+    public suspend fun hold(
+        isHeld: Boolean,
+        delete: Boolean = false,
+    ): Boolean =
         here {
+            if (isHeld) {
+                this.isHeld = true
+                preparing?.job?.cancel()
+            }
+            if (delete || discarded) {
+                if (!change(discard = isHeld) { it }) {
+                    if (isHeld) this.isHeld = false
+                    look()
+                    return@here false
+                }
+            }
             this.isHeld = isHeld
-            if (isHeld) preparing?.job?.cancel() else cleared = emptySet()
+            if (!isHeld) cleared = emptySet()
             look()
-        }
-    }
+            true
+        } ?: false
 
     /** Deletes for good what waits here, because its session is closed. What is written after that goes as always. */
     public suspend fun clear(): Cleared =
@@ -385,7 +397,7 @@ public class ChatSender internal constructor(
             withTimeoutOrNull(SETTLING) { news.first { queue.messages.none { it.state == State.Sending } } }
             val before = cleared
             val isSaved =
-                change {
+                change(discard = false) {
                     val others = it.messages.filterNot(QueuedMessage::isHere) + listOfNotNull(deleted?.message)
                     cleared = before + others.map(QueuedMessage::id)
                     it.cleared()
@@ -541,13 +553,20 @@ public class ChatSender internal constructor(
         mustSave: Boolean = true,
         /** What leaves the queue doesn't come back. */
         isLast: Boolean = true,
+        discard: Boolean? = null,
         change: (SendQueue) -> SendQueue,
     ): Boolean =
         saves.withLock {
             val next = change(queue).without(cleared)
             if (hasEnded) return@withLock false
-            val isSaved = next == kept || saved.save(account, chat, next.changeFrom(kept))
-            if (isSaved) kept = next
+            val deleting = discard ?: discarded
+            val durable = if (deleting) next.cleared() else next
+            val isSaved =
+                durable == kept || saved.save(account, chat, durable.changeFrom(kept))
+            if (isSaved) {
+                kept = durable
+                discarded = deleting
+            }
             isPhoneFull = !isSaved
             val isNew = next != queue && (isSaved || !mustSave)
             val before = queue.messages
