@@ -28,6 +28,20 @@ final class OpeningTests: SessionAsksCase {
         return app
     }
 
+    @MainActor func testADeletedChatLeavesTheSavedCopyAndGoesBackHome() {
+        let app = savedChat()
+        app.launchArguments.append("-fixture-opening-deleted")
+        app.launch()
+        open(app)
+        let message = words(app, "You said: What changed in the notebook?")
+        XCTAssertTrue(message.waitForExistence(timeout: 10))
+        event(app, "online 1")
+        XCTAssertTrue(app.staticTexts["This chat is no longer available"].waitForExistence(timeout: 12))
+        XCTAssertFalse(message.exists)
+        press(app.buttons["Back to Home"])
+        XCTAssertTrue(app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"].waitForExistence(timeout: 5))
+    }
+
     @MainActor func testLastChatIsReadableWhileTheWorkspaceAndHistoryRefresh() {
         let app = savedChat()
         app.launchArguments.append("-fixture-opening-news")

@@ -369,7 +369,7 @@ actor FixtureTransport: ShellTransport {
     }
 
     func since(_ key: ChatCacheKey, revision: Int) async throws -> CloudHistoryReply<CloudMessageDeltaResult> {
-        if Self.openingNews, key.chatID == (Self.longChat ? "chat-2" : "chat-1"), revision == 1 { return try await Self.news() }
+        if Self.openingNews || Self.openingDeleted, key.chatID == (Self.longChat ? "chat-2" : "chat-1"), revision == 1 { return try await Self.news() }
         let history = try history(key)
         return try decode(["result": ["resync": revision != history.revision, "revision": history.revision,
                                       "fromRevision": revision, "messageCount": history.messageCount, "rows": []]])
