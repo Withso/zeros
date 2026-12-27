@@ -204,7 +204,7 @@ Object.assign(window, {
       if (cloudEnabled && op === "auth_get_session_user") return { sub: "fixture-user", email: "fixture@example.test", name: "Fixture", provider: "workos" };
       // A cloud create's sources, as main reads them for the cloud connection's GitHub account.
       if (op === "cloud_source_read") {
-        if (params?.kind !== "prs") return ["main", "feature/remote"].map(name => ({ name, isDefault: name === "main" }));
+        if (params?.kind !== "prs") return ["main", "feature/remote", "release"].map(name => ({ name, isDefault: name === "main" }));
         await sourcePrGate;
         return [{ number: 42, title: "Improve the project picker", url: "https://github.com/example/project/pull/42",
           isDraft: false, headBranch: "main", baseBranch: "main", headRepository: "contributor/project" }];
@@ -328,7 +328,7 @@ const fixtureBridge = {
       };
     }
     if (message.op === "gh.branchList") {
-      result = ["main", "feature/remote"].map(name => ({ name, isDefault: name === "main" }));
+      result = ["main", "feature/remote", "release"].map(name => ({ name, isDefault: name === "main" }));
     }
     if (message.op === "gh.prList") {
       await sourcePrGate;

@@ -79,7 +79,7 @@ vi.mock("../cloud-create", () => ({
     const list = s.projects && !s.unread ? { projects: s.projects, limits: {}, canCreateOrganization: true } : undefined, choose = (id: string) => { s.chosen = id; };
     return { reason: null, checking: false, organization: { id: ORG, name: "Acme" }, cloudOrganization: { id: ORG }, computerMode, computerOwner: s.noCloud ? null : JSON.stringify(["member", s.organization]),
       repository: computerMode && row ? { owner: row.owner, repo: row.name } : null, baseBranch: null, computerRepository: computerMode ? row : null, rememberedRepositoryId: null,
-      computerRepositories: s.repositories ?? undefined, listRead: !s.unread && !s.stale && s.repositories !== null, selectComputerRepository: choose, selectProject: choose, projects: computerMode ? list ?? null : null, project: computerMode ? project : null, projectBases: {},
+      computerRepositories: s.repositories ?? undefined, listRead: !s.unread && !s.stale && s.repositories !== null, selectComputerRepository: choose, selectProject: choose, projects: computerMode ? list ?? null : null, project: computerMode ? project : null, projectBases: {}, restoreProjectBases: () => {},
       githubLevels: { key: "levels", connections: s.unread ? undefined : list ? {} : null, projects: list, refresh: () => {} }, sourceOwner: computerMode && row ? "owner" : null, computerBase: null, defaultBranch: "main",
       refreshComputer: () => {}, recoverComputerError: () => null, isCurrentComputerSource: () => true, warm: () => {}, warmAccess: () => {}, warmRepositoryAccess: () => {},
       computerRequired: false, computerReason: null, canManageComputer: false, warmComputer: () => {} };

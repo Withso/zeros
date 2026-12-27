@@ -66,6 +66,8 @@ export function registerVisibleCreateDraft(key: string | null) {
   };
 }
 
+export const visibleCreateDraftKey = () => visibleCreateDraft?.key ?? null;
+
 export function subscribeCloudCreateRecovery(listener: () => void) {
   recoveryListeners.add(listener);
   return () => { recoveryListeners.delete(listener); };
