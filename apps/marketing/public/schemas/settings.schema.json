@@ -306,6 +306,9 @@
         "show_all_steps": {
           "type": "boolean"
         },
+        "resume_at_limit_reset": {
+          "type": "boolean"
+        },
         "terminal_scrollback_bytes": {
           "type": "integer",
           "exclusiveMinimum": 0,

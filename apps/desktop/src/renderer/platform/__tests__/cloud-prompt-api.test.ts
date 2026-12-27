@@ -16,6 +16,11 @@ it("sends the frozen id over HTTPS and never calls connect or wake", async () =>
   expect(fetch.mock.calls.map(call => call[0])).toEqual(Array(2).fill(`https://api.example.test/v1/cloud-v2/workspaces/${target.workspaceId}/prompts`));
   expect(fetch.mock.calls[0]![1]).toMatchObject({ method: "POST", body: JSON.stringify(payload), cache: "no-store" });
 });
+it("names the last Stop that a message sent by the app itself knew of", async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json({ receipt })); vi.stubGlobal("fetch", fetch);
+  const api = cloudPromptApi(target, "chat"); await api.enqueue(payload, null); await api.enqueue(payload, "2026-12-26T01:00:00.000Z");
+  expect(fetch.mock.calls.map(call => String(call[0]).split("/prompts")[1])).toEqual(["?lastStop=none", "?lastStop=2026-12-26T01%3A00%3A00.000Z"]);
+});
 it("bounds recovery separately from ordinary APIs and requests payload-free polling", async () => {
   const big = { epoch: "0", items: [{ receipt, state: "queued", cancelRequested: false,
     payload: { ...payload, prompt: [{ type: "text", text: "x".repeat(5 * 1024 * 1024) }] } }], nextAfter: null };

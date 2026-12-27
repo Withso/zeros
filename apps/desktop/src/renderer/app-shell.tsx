@@ -51,6 +51,7 @@ import { AgentSessionsProvider } from "./features/agent/sessions-provider";
 import { startChatUnreadTracking } from "./features/agent/chat-unread";
 import { requestAiChatTitle } from "./features/agent/chat-title";
 import { startChatTitleBackfill } from "./features/agent/chat-title-backfill";
+import { LimitResumeController } from "./features/agent/limit-resume-controller";
 import { bridgeChatTitleSeedsByOwner } from "./platform/bridge/workspace-bridge";
 import { useAgentSessions } from "./features/agent/sessions-hooks";
 import {
@@ -1239,6 +1240,7 @@ export function AppShellBody() {
           <CloudWorkspaceLifecycle />
           <ChatUnreadTracking />
           <ChatTitleBackfill />
+          <LimitResumeController />
           <McpSignInNotifications />
           <BrowserConfirmationController />
           <AgentControlConfirmationController />

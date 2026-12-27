@@ -130,6 +130,7 @@ import { FollowUpBehaviorSetting } from "./follow-up-behavior-setting";
 import { SendKeySetting } from "./send-key-setting";
 import { setShowInBetweenMessages, useShowInBetweenMessages } from "./in-between-messages";
 import { setShowAllSteps, useShowAllSteps } from "./show-all-steps";
+import { setResumeAtLimitReset, useResumeAtLimitReset } from "./resume-at-limit-reset";
 import { FullDiskAccessRow } from "./full-disk-access-row";
 import {
   setRestartAutomaticallyOnUpdate,
@@ -1165,6 +1166,7 @@ function LocalGeneralPanel({ surfaceActive }: { surfaceActive: boolean }) {
         <FollowUpBehaviorSetting />
         <ShowInBetweenMessagesRow />
         <ShowAllStepsRow />
+        <ResumeAtLimitResetRow />
         <KeepAwakeSetting />
         <ShowHiddenWorkspacesRow />
         <AgentNotificationsSetting />
@@ -1188,6 +1190,7 @@ function PersonalGeneralPanel({ surfaceActive }: { surfaceActive: boolean }) {
         <FollowUpBehaviorSetting />
         <ShowInBetweenMessagesRow />
         <ShowAllStepsRow />
+        <ResumeAtLimitResetRow />
       </SettingsGroup>
       <SettingsGroup title="Dashboard">
         <ShowHiddenWorkspacesRow />
@@ -1236,6 +1239,23 @@ function ShowAllStepsRow() {
         id="show-all-steps"
         checked={showAllSteps}
         onCheckedChange={setShowAllSteps}
+      />
+    </SettingsRow>
+  );
+}
+
+function ResumeAtLimitResetRow() {
+  const resume = useResumeAtLimitReset();
+  return (
+    <SettingsRow
+      label="Resume chats when usage limits reset"
+      hint="Claude and Codex continue by themselves. Zeros must be open."
+      htmlFor="resume-at-limit-reset"
+    >
+      <Switch
+        id="resume-at-limit-reset"
+        checked={resume}
+        onCheckedChange={setResumeAtLimitReset}
       />
     </SettingsRow>
   );

@@ -119,6 +119,8 @@ export const personalPreferencesSchema = z
     show_in_between_messages: z.boolean(),
     // Older documents omit it and read as off.
     show_all_steps: z.boolean(),
+    // Older documents omit it and read as off: resuming spends the plan with nobody there.
+    resume_at_limit_reset: z.boolean(),
     // Scrollback size per terminal in bytes; unknown sizes read as the default.
     terminal_scrollback_bytes: z.number().int().positive(),
     // Older documents omit it and read as off: only required checks hold Merge.
@@ -167,6 +169,7 @@ export const PERSONAL_PREFERENCE_STORAGE: Readonly<
   restart_automatically_on_update: "zeros.restartAutomaticallyOnUpdate",
   show_in_between_messages: "zeros.showInBetweenMessages",
   show_all_steps: "zeros.showAllSteps",
+  resume_at_limit_reset: "zeros.resumeAtLimitReset",
   terminal_scrollback_bytes: "zeros.terminalScrollbackBytes",
   wait_for_all_checks: "zeros.waitForAllChecks",
   delete_branch_after_merge: "zeros.deleteBranchAfterMerge",
