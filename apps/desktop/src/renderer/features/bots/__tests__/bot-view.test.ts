@@ -36,7 +36,7 @@ import { ControlPlaneError } from "../../team/control-plane";
 import { AVATAR_COLORS } from "../avatar";
 import { BotView } from "../bot-view";
 import { discardPendingSend } from "../bot-send";
-import { botHistoryCache, botKey, botProfileCache, clearBotsScope } from "../bots-data";
+import { botHistoryCache, botKey, botProfileCache, clearBotsScope, readWholeHistory } from "../bots-data";
 import { setBotDraft } from "../bots-nav";
 
 const scope = { userId: "user", organizationId: ORG };
@@ -79,6 +79,27 @@ afterEach(() => {
 const settle = () => act(async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); });
 
 describe("BotView", () => {
+  it("never combines previously readable replies with a page fetched after Pro ended", async () => {
+    const expired = { proRequired: true, messages: [{ id: "request", role: "user", text: "Question", replyWithheld: true }], nextAfter: null };
+    client.getBotMessages.mockResolvedValueOnce({ messages: [{ id: "reply", text: "Source" }], nextAfter: 1 })
+      .mockResolvedValueOnce({ ...expired, messages: [] }).mockResolvedValueOnce(expired);
+    expect(await readWholeHistory(ORG, BOT)).toEqual(expired);
+    expect(client.getBotMessages.mock.calls.map(call => call[2])).toEqual([0, 1, 0]);
+  });
+
+  it("explains withheld replies once, keeps the requests and prevents sending without Pro", async () => {
+    client.getBotMessages.mockResolvedValue({ proRequired: true, queue: [], nextAfter: null, lifecycle: "active", activity: "idle",
+      messages: ["First", "Second"].map(text => ({ text, id: text, role: "user", replyWithheld: true, createdAt: summary.updatedAt })) });
+    act(() => root.render(createElement(TooltipProvider, null, createElement(BotView, {
+      scope, summary, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(), onGone: vi.fn(),
+    }))));
+    await settle();
+    expect(host.textContent).toContain("First");
+    expect(host.textContent).toContain("Second");
+    expect(host.textContent?.match(/These answers show again when Pro is active/g)).toHaveLength(1);
+    expect(host.querySelector('[aria-description*="Cloud workspaces need Pro"]')).not.toBeNull();
+  });
+
   it("never clears a hold another window placed; the owner takes it over only by editing", async () => {
     act(() => root.render(createElement(TooltipProvider, null, createElement(BotView, {
       scope, summary, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(), onGone: vi.fn(),
@@ -119,6 +140,77 @@ describe("BotView", () => {
     act(() => root.render(view(false)));
     await act(async () => { resolveFile({ name: "notes.md", markdown: "# Notes" }); await Promise.resolve(); });
     expect(document.querySelector("[role='dialog']")).toBeNull();
+  });
+
+  const FILE = "55555555-5555-4555-8555-555555555555";
+  const withFile = () => client.getBotMessages.mockResolvedValue({
+    messages: [{ id: "t1:reply", role: "bot", text: "Notes", createdAt: summary.updatedAt, file: { id: FILE, name: "secret-plan.md" } }],
+    nextAfter: null, queue: [], lifecycle: "active", activity: "idle",
+  });
+  const openTheFile = async (status: number, message = "You no longer have access to a repository this file was read from.") => {
+    withFile();
+    client.getBotFile.mockRejectedValue(new ControlPlaneError(status, "x", message));
+    act(() => root.render(createElement(TooltipProvider, null, createElement(BotView, {
+      scope, summary, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(), onGone: vi.fn(),
+    }))));
+    await settle();
+    expect(host.querySelector("[data-bot-file-denied]")).toBeNull();
+    act(() => { host.querySelector<HTMLButtonElement>("[data-bot-file] button")!.click(); });
+    await settle();
+  };
+
+  it("names nothing of a file once Open was refused for lack of access", async () => {
+    await openTheFile(403);
+    const card = host.querySelector("[data-bot-file-denied]")!;
+    expect(card.textContent).toBe("File unavailableYou don’t have access to where it’s stored.");
+    expect(card.querySelector("button")).toBeNull();
+    expect(host.innerHTML).not.toContain("secret-plan");
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("Notes");
+  });
+
+  it.each([404, 401, 500])("keeps the file's card and its short notice after %i", async (status) => {
+    await openTheFile(status, "That file is no longer available.");
+    expect(host.querySelector("[data-bot-file-denied]")).toBeNull();
+    expect(host.querySelector("[data-bot-file]")?.textContent).toContain("secret-plan.md");
+    expect(toast.error).toHaveBeenCalledWith("That file is no longer available.");
+  });
+
+  it("says from when the conversation is while the computer is offline, and nothing once it is back", async () => {
+    withFile();
+    const onLine = vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
+    try {
+      await renderView();
+      expect(host.querySelector("[data-bot-offline]")).toBeNull();
+      onLine.mockReturnValue(false);
+      client.getBotMessages.mockRejectedValue(new TypeError("Failed to fetch"));
+      act(() => { window.dispatchEvent(new Event("offline")); });
+      expect(host.querySelector("[data-bot-offline]")?.textContent).toMatch(/^Offline · history from \d{1,2}:\d{2}/);
+      expect(host.textContent).not.toContain("Couldn’t refresh");
+      expect(host.textContent).toContain("Notes");
+      onLine.mockReturnValue(true);
+      act(() => { window.dispatchEvent(new Event("online")); });
+      expect(host.querySelector("[data-bot-offline]")).toBeNull();
+    } finally {
+      onLine.mockRestore();
+    }
+  });
+
+  it("says offline only once when a message couldn't go out", async () => {
+    withFile();
+    const onLine = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    client.sendBotMessage.mockRejectedValue(new TypeError("Failed to fetch"));
+    try {
+      const input = await renderView();
+      expect(host.querySelector("[data-bot-offline]")).not.toBeNull();
+      typeInto(input, "Check refunds");
+      pressEnter(input);
+      await settle();
+      expect(host.querySelector("[data-bot-pending='blocker']")?.textContent).toContain("You’re offline");
+      expect(host.querySelector("[data-bot-offline]")).toBeNull();
+    } finally {
+      onLine.mockRestore();
+    }
   });
 
   it("while paused keeps the draft editable, blocks a new send and keeps Resume and queue edits", async () => {
@@ -466,6 +558,19 @@ describe("BotView", () => {
   };
   const wakeCard = () => host.querySelector("[data-bot-pending='wake']");
   const wakeRetry = () => wakeCard()!.querySelector<HTMLButtonElement>("[data-bot-pending-action='retry']")!;
+
+  it("keeps the failed wake message in Personal history while Pro is inactive", async () => {
+    client.getBotMessages.mockResolvedValue({ ...failedWake("restart"), proRequired: true });
+    const input = await renderView();
+    expect(wakeCard()).toBeNull();
+    expect(host.querySelector("[data-bot-user-message]")?.textContent).toContain(wakeRequest.text);
+    expect(host.querySelector("[data-bot-turn-retry]")).toBeNull();
+    typeInto(input, "Draft");
+    pressEnter(input);
+    await settle();
+    expect(client.sendBotMessage).not.toHaveBeenCalled();
+    expect(client.retryBotWake).not.toHaveBeenCalled();
+  });
 
   it("keeps the first request in the setup card and retries it by ID without a second send", async () => {
     const request = { ...wakeRequest, failureReason: "start_failed" };

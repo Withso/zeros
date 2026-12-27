@@ -94,9 +94,9 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
       return request.fulfill({ status: 409, json: { error: { code: "bot_delivery_unavailable", message: "Unavailable" } } });
     }
     if (path === base + "/stop" && req.method() === "POST") {
-      bot.activity = "idle";
+      // Known now, confirmed by the machine later.
       bot.revision++;
-      message.status = "cancelled";
+      message.stopPending = true;
       return request.fulfill({ json: { ok: true } });
     }
     return request.abort();
@@ -129,6 +129,21 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
       /^oklch\(/.test(bubble.backgroundColor) && bubble.color !== composer.color);
 
     await page.locator("[data-bot-stop]").click();
+    await expect(page.locator("[data-bot-activity-label]")).toHaveText("Stopping");
+    const stopCard = page.locator('[data-bot-pending="stop"]');
+    await expect(stopCard).toHaveCount(0);
+    await page.clock.runFor(10_500);
+    await expect(stopCard).toContainText("Stop not confirmed");
+    await expect(stopCard).toContainText(pending.text);
+    await expect(page.locator("[data-bot-stop]")).toHaveCount(0);
+    await stopCard.getByRole("button", { name: "Check again" }).click();
+    await expect(stopCard).toBeVisible();
+    bot.activity = "idle";
+    message.status = "cancelled";
+    delete message.stopPending;
+    await stopCard.getByRole("button", { name: "Check again" }).click();
+    await expect(stopCard).toHaveCount(0);
+    check("Stop waits for the machine, says when it isn't confirmed and never asks twice", writes.length === 1);
     await expect(page.locator('[data-bot-pending-action="send"]')).toBeVisible();
     await expect(page.locator("[data-bot-activity-label]")).toHaveCount(0);
     await expect(queue).toContainText(pending.text);

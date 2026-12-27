@@ -155,7 +155,8 @@ async function save(key: string, deps: BotEditDeps): Promise<BotSave> {
     const record = records.get(key);
     if (!record) return "saved";
     const profile = deps.profile();
-    if (!profile) return stop("failed");
+    // An archived Bot takes no edits: they wait for Restore, or until the owner discards them.
+    if (!profile || profile.lifecycle === "archived") return stop("failed");
     const latest = confirmed(profile);
     const fields: Fields = { ...record.fields };
     for (const field of savable(fields)) if (same(field, fields[field]!.mine, latest[field])) delete fields[field];

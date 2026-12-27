@@ -13,7 +13,7 @@ import { openingWords } from "./opening-words.js";
 import { hashCloudV2Token } from "./tokens.js";
 import { CloudLocalDevices } from "./local-commands/devices.js";
 import type { LocalDeviceBinding } from "./local-commands/contract.js";
-import { CLOUD_V2_LIVE_ACCESS, CLOUD_V2_LIVE_ACCESS_SQL } from "./workspace-access.js";
+import { CLOUD_V2_LIVE_ACCESS, CLOUD_V2_LIVE_ACCESS_SQL, CLOUD_V2_PERSONAL_PRO_ENDED } from "./workspace-access.js";
 import { sql } from "../sql-fragment.js";
 import { CLOUD_V2_MAX_PROMPT_BYTES, CloudV2PromptSchema, CloudV2SessionNameSchema, type CloudV2Prompt, type CloudV2PromptReceipt,
   type CloudV2PromptCancelCause, type CloudV2PromptPullReply, type CloudV2PromptState, type CloudV2PromptStatus } from "./prompt-contract.js";
@@ -55,7 +55,7 @@ type Row = { user_message_id: string; chat_id: string; creator_user_id: string; 
   created_by_session_id: string | null;
   cancel_requested: boolean; delivery_id: string | null; worker_boot_id: string | null; dispatch_id: string | null; start_failed?: boolean;
   cancel_cause?: CloudV2PromptCancelCause | null; begun?: boolean };
-type WorkerSnapshot = Workspace & { org_id: string; bot_parent: { id: string; chatId: string } | null; handoff: boolean; recoveryHeld: boolean; prompt?: Row; chatEpoch: string | null; chatDeleted: boolean };
+type WorkerSnapshot = Workspace & { expiredBot: boolean; org_id: string; bot_parent: { id: string; chatId: string } | null; handoff: boolean; recoveryHeld: boolean; prompt?: Row; chatEpoch: string | null; chatDeleted: boolean };
 const notFound = () => new HttpError(404, "not_found", "Cloud workspace not found");
 const unauthorized = () => new HttpError(401, "worker_unauthorized", "Worker authorization is no longer current");
 const conflict = () => new HttpError(409, "prompt_conflict", "This message id was already used for a different send");
@@ -108,13 +108,16 @@ export class CloudV2PromptOutbox {
     return { ...rows[0], ...(current.user_message_id ? { previous: current } : {}) };
   }
 
-  private async worker(tx: Tx, token: string, bootId: string, messageId?: string): Promise<WorkerSnapshot> {
+  private async worker(tx: Tx, token: string, bootId: string, messageId?: string, terminalReport = false): Promise<WorkerSnapshot> {
+    // Expiry bars new work. The current boot may still close its own Bot dispatch.
+    const allowed = terminalReport ? `(${CLOUD_V2_LIVE_ACCESS} OR (w.bot_parent IS NOT NULL AND ${CLOUD_V2_PERSONAL_PRO_ENDED}))` : CLOUD_V2_LIVE_ACCESS;
     const { rows } = await tx.query<Workspace & Pick<WorkerSnapshot, "org_id" | "bot_parent">>(`SELECT id, org_id, bot_parent, repository, state, archived_at, access_epoch::text, worker_boot_id, execution_mode
       FROM cloud_v2_workspaces w WHERE worker_token_hash=$1 AND worker_boot_id=$2
-        AND state IN ('running','stopping') AND ${CLOUD_V2_LIVE_ACCESS} FOR UPDATE OF w`, [hashCloudV2Token(token), bootId]);
+        AND state IN ('running','stopping') AND ${allowed} FOR UPDATE OF w`, [hashCloudV2Token(token), bootId]);
     if (!rows[0]) throw unauthorized();
-    const current = (await tx.query<Row & { live: boolean; handoff: boolean; recovery_held: boolean; chat_epoch: string | null; chat_deleted: boolean }>(
+    const current = (await tx.query<Row & { live: boolean; expired: boolean; handoff: boolean; recovery_held: boolean; chat_epoch: string | null; chat_deleted: boolean }>(
       `SELECT p.*,${CLOUD_V2_LIVE_ACCESS} AS live,
+        ${terminalReport ? CLOUD_V2_PERSONAL_PRO_ENDED : "false"} AS expired,
         (${CLOUD_RECOVERY_TURN_HOLD}) AS recovery_held,
         EXISTS (SELECT 1 FROM cloud_worker_runtime_handoffs WHERE workspace_id=w.id AND state IN ('committed','activating','rolling_back')) AS handoff,
         c.epoch::text AS chat_epoch,h.deleted_at IS NOT NULL AS chat_deleted
@@ -123,8 +126,9 @@ export class CloudV2PromptOutbox {
       LEFT JOIN cloud_v2_prompt_chats c ON c.workspace_id=w.id AND c.chat_id=p.chat_id
       LEFT JOIN cloud_v2_chats h ON h.workspace_id=w.id AND h.chat_id=p.chat_id
       WHERE w.id=$1`, [rows[0].id, messageId ?? null])).rows[0];
-    if (!current?.live) throw unauthorized();
-    return { ...rows[0], handoff: current.handoff, recoveryHeld: current.recovery_held, ...(current.user_message_id ? { prompt: current } : {}),
+    if (!current || (!current.live && !(current.expired && rows[0].bot_parent && rows[0].bot_parent.chatId === current.chat_id &&
+        current.worker_boot_id === bootId && current.access_epoch === rows[0].access_epoch))) throw unauthorized();
+    return { ...rows[0], expiredBot: !current.live, handoff: current.handoff, recoveryHeld: current.recovery_held, ...(current.user_message_id ? { prompt: current } : {}),
       chatEpoch: current.chat_epoch, chatDeleted: current.chat_deleted };
   }
 
@@ -553,7 +557,7 @@ export class CloudV2PromptOutbox {
   /** turn-events-v1: the same outcome inside the caller's transaction (a history batch). */
   async outcomeIn(tx: Tx, token: string, bootId: string, input: CloudV2PromptOutcomeInput, retiresBackground = false, completed?: (bot: BotCompletion) => void): Promise<{ state: CloudV2PromptState }> {
     {
-      const workspace = await this.worker(tx, token, bootId, input.userMessageId), row = this.row(workspace);
+      const workspace = await this.worker(tx, token, bootId, input.userMessageId, input.state !== "accepted"), row = this.row(workspace);
       // The current process may repair a saved terminal result from its old
       // boot. That is evidence from disk, never permission to call a provider.
       if (row.dispatch_id) {
@@ -562,10 +566,16 @@ export class CloudV2PromptOutbox {
       } else if (row.worker_boot_id !== bootId || row.delivery_id !== input.deliveryId || input.state === "accepted") throw conflict();
       // Record an intent only. The caller may advance after the whole transaction
       // commits, including the retry of a lost acknowledgement.
-      if (workspace.bot_parent?.chatId === row.chat_id && input.state === "completed" && !row.cancel_requested &&
+      if (!workspace.expiredBot && workspace.bot_parent?.chatId === row.chat_id && input.state === "completed" && !row.cancel_requested &&
           row.worker_boot_id === bootId && (!terminal(row.state) || row.state === "completed"))
         completed?.({ id: workspace.bot_parent.id, org: workspace.org_id, user: row.creator_user_id,
           workspace: workspace.id, boot: bootId, messageId: row.user_message_id });
+      if (workspace.expiredBot && input.state === "completed") {
+        // A lost acknowledgement can replay after renewal. Cancel the continuation,
+        // keeping the delivered answer and the owner's queued message intact.
+        await tx.query("UPDATE cloud_v2_prompt_outbox SET cancel_requested=true WHERE workspace_id=$1 AND user_message_id=$2 AND NOT cancel_requested",
+          [workspace.id, row.user_message_id]);
+      }
       if (row.state === "accepted" && input.state === "accepted" || terminal(row.state) && row.state !== "interrupted") return { state: row.state };
       await tx.query(`UPDATE cloud_v2_prompt_outbox SET state=$3,updated_at=clock_timestamp(),
         terminal_at=CASE WHEN $3='accepted' THEN NULL ELSE clock_timestamp() END

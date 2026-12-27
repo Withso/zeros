@@ -154,6 +154,8 @@ function GeneralBody({ scope, botId, requestCloseRef, onClose, onDeleted }: {
 }) {
   const profile = useBotProfile(scope, botId);
   const bot = profile.data;
+  // An archived Bot is only for reading until Restore.
+  const archived = bot?.lifecycle === "archived";
   const key = botKey(scope, botId);
   const edits = useBotEdits(key);
   const [customizing, setCustomizing] = useState(false);
@@ -167,16 +169,18 @@ function GeneralBody({ scope, botId, requestCloseRef, onClose, onDeleted }: {
 
   const deps = useMemo(() => saving(scope, botId), [botId, scope]);
   const save = useCallback(() => saveBotEdits(key, deps), [deps, key]);
+  const canSave = useCallback(() => hasUnsavedEdits(key) && deps.profile()?.lifecycle !== "archived", [deps, key]);
   const nameRef = useRef("");
   nameRef.current = bot?.name ?? nameRef.current;
 
-  /** Close once nothing is left to save; otherwise show what is in the way. */
+  /** Close once nothing is left to save; otherwise show what is in the way.
+   * What an archived Bot can't take stays for the next time. */
   const finish = useCallback(async () => {
-    while (hasUnsavedEdits(key)) if ((await save()) !== "saved") return setCustomizing(false);
+    while (canSave()) if ((await save()) !== "saved") return setCustomizing(false);
     if (!closingRef.current) return;
-    dropBotEdit(key);
+    if (!hasUnsavedEdits(key)) dropBotEdit(key);
     onClose();
-  }, [key, onClose, save]);
+  }, [canSave, key, onClose, save]);
   const requestClose = useCallback(() => {
     close(true);
     void finish();
@@ -188,12 +192,12 @@ function GeneralBody({ scope, botId, requestCloseRef, onClose, onDeleted }: {
 
   // Left another way (another page or Bot): save what is open. If that fails, General has it when it opens again.
   useEffect(() => () => {
-    if (!hasUnsavedEdits(key)) return;
+    if (!canSave()) return;
     void save().then((result) => {
       if (result === "saved") return;
       toast.error(result === "conflict" ? `${nameRef.current} changed on another device` : generalCopy.saveFailed);
     });
-  }, [key, save]);
+  }, [canSave, save]);
 
   const edit = <F extends BotEditField>(field: F, from: BotEditValues[F], mine: BotEditValues[F]) => {
     close(false);
@@ -226,6 +230,7 @@ function GeneralBody({ scope, botId, requestCloseRef, onClose, onDeleted }: {
   }, [bot, key, onClose, onDeleted, save, scope]);
 
   const name = bot?.name ?? "";
+  const unsettled = !!edits?.problem || (archived && hasUnsavedEdits(key));
   const shownFailure = failed && bot && !applied(failed, bot.lifecycle) ? failed : null;
   return (
     <>
@@ -281,21 +286,26 @@ function GeneralBody({ scope, botId, requestCloseRef, onClose, onDeleted }: {
           ) : (
             <>
               <div className="bg-bg2 flex flex-col items-center gap-3 rounded-xl px-6 pt-7 pb-5">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  aria-label={`Edit ${name}’s appearance`}
-                  className="group/av relative h-auto rounded-2xl p-0 hover:bg-transparent"
-                  onClick={() => setCustomizing(true)}
-                  data-bot-general-avatar=""
-                >
-                  <BotAvatar avatar={bot.avatar} size={96} motion="still" />
-                  <span className="border-border2 bg-bg1 text-fg2 group-hover/av:text-fg1 absolute -right-1 -bottom-1 inline-flex size-6 items-center justify-center rounded-full border shadow-(--shadow-dropdown)">
-                    <Pencil className="size-3" strokeWidth={1.5} aria-hidden="true" />
-                  </span>
-                </Button>
+                {archived ? (
+                  <BotAvatar avatar={edits?.fields.avatar?.mine ?? bot.avatar} size={96} motion="still" />
+                ) : (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    aria-label={`Edit ${name}’s appearance`}
+                    className="group/av relative h-auto rounded-2xl p-0 hover:bg-transparent"
+                    onClick={() => setCustomizing(true)}
+                    data-bot-general-avatar=""
+                  >
+                    <BotAvatar avatar={bot.avatar} size={96} motion="still" />
+                    <span className="border-border2 bg-bg1 text-fg2 group-hover/av:text-fg1 absolute -right-1 -bottom-1 inline-flex size-6 items-center justify-center rounded-full border shadow-(--shadow-dropdown)">
+                      <Pencil className="size-3" strokeWidth={1.5} aria-hidden="true" />
+                    </span>
+                  </Button>
+                )}
                 <NameField
                   name={bot.name}
+                  readOnly={archived}
                   draft={edits?.fields.name?.mine}
                   onDraft={(next) => edit("name", bot.name, next)}
                   onCommit={() => void save()}
@@ -304,9 +314,10 @@ function GeneralBody({ scope, botId, requestCloseRef, onClose, onDeleted }: {
               </div>
               <InstructionsField
                 name={bot.name}
+                readOnly={archived}
                 value={edits?.fields.instructions?.mine ?? bot.instructions ?? ""}
                 onChange={(next) => edit("instructions", bot.instructions ?? "", next)}
-                onLeave={() => { if (hasUnsavedEdits(key)) void save(); }}
+                onLeave={() => { if (canSave()) void save(); }}
               />
               <div className="border-border1 bg-bg1-raised flex flex-col rounded-xl border px-4" data-bot-general-lifecycle="">
                 {bot.lifecycle === "archived" ? (
@@ -346,9 +357,9 @@ function GeneralBody({ scope, botId, requestCloseRef, onClose, onDeleted }: {
             </>
           )}
         </div>
-        {bot && !customizing && (edits?.problem || shownFailure) && (
+        {bot && !customizing && (edits && unsettled || shownFailure) && (
           <div className="border-border1 flex shrink-0 flex-col gap-2 border-t px-5 py-3" data-bot-general-footer="">
-            {edits?.problem && (
+            {edits && unsettled && (
               <EditProblem
                 edits={edits}
                 bot={bot}
@@ -393,7 +404,8 @@ function SettingRow({ title, detail, children }: { title: string; detail: string
   );
 }
 
-/** Unsaved edits that need the owner: a save that failed, or a value another device changed too. */
+/** Unsaved edits that need the owner: a save that failed, a value another device
+ * changed too, or text an archived Bot can't take. */
 function EditProblem({ edits, bot, onDiscard, onRetry, onUseLatest, onSaveMine }: {
   edits: BotEdits;
   bot: BotProfile;
@@ -402,7 +414,8 @@ function EditProblem({ edits, bot, onDiscard, onRetry, onUseLatest, onSaveMine }
   onUseLatest: () => void;
   onSaveMine: () => void;
 }) {
-  const conflicts = edits.problem === "conflict" ? conflictingFields(edits, bot) : [];
+  const archived = bot.lifecycle === "archived";
+  const conflicts = edits.problem === "conflict" && !archived ? conflictingFields(edits, bot) : [];
   if (!conflicts.length) {
     const avatarOnly = Object.keys(edits.fields).join() === "avatar";
     return (
@@ -410,7 +423,7 @@ function EditProblem({ edits, bot, onDiscard, onRetry, onUseLatest, onSaveMine }
         cause={avatarOnly ? generalCopy.avatarFailed : generalCopy.saveFailed}
         busy={edits.saving}
         onDiscard={onDiscard}
-        onRetry={onRetry}
+        onRetry={archived ? undefined : onRetry}
       />
     );
   }
@@ -465,8 +478,9 @@ function ConflictRow({ label, mine, latest }: { label: string; mine: ReactNode; 
 const decides = (event: FocusEvent) => event.relatedTarget instanceof Element && !!event.relatedTarget.closest("[data-bot-general-footer]");
 
 /** The name pill: the name with a pencil; editing turns it into a field saved on Enter or blur. */
-function NameField({ name, draft, onDraft, onCommit, onCancel }: {
+function NameField({ name, readOnly, draft, onDraft, onCommit, onCancel }: {
   name: string;
+  readOnly: boolean;
   /** An unsaved name; the field stays until it is saved or given up. */
   draft: string | undefined;
   onDraft: (name: string) => void;
@@ -482,6 +496,13 @@ function NameField({ name, draft, onDraft, onCommit, onCancel }: {
     if (draft !== undefined) onCommit();
   };
 
+  if (readOnly) {
+    return (
+      <span className="bg-bg1 text-fg1 inline-flex h-8 max-w-full items-center rounded-lg px-3 text-sm font-medium" data-bot-name="">
+        <span className="min-w-0 truncate">{draft?.trim() || name}</span>
+      </span>
+    );
+  }
   if (!open && draft === undefined) {
     return (
       <span className="bg-bg1 text-fg1 inline-flex h-8 max-w-full items-center gap-1 rounded-lg pr-1 pl-3 text-sm font-medium" data-bot-name="">
@@ -515,8 +536,9 @@ function NameField({ name, draft, onDraft, onCommit, onCancel }: {
 }
 
 /** Optional instructions, saved when the field loses focus or General closes. */
-function InstructionsField({ name, value, onChange, onLeave }: {
+function InstructionsField({ name, readOnly, value, onChange, onLeave }: {
   name: string;
+  readOnly: boolean;
   value: string;
   onChange: (text: string) => void;
   onLeave: () => void;
@@ -528,7 +550,8 @@ function InstructionsField({ name, value, onChange, onLeave }: {
         id="bot-general-instructions"
         value={value}
         maxLength={INSTRUCTIONS_MAX}
-        placeholder={generalCopy.instructionsPlaceholder}
+        readOnly={readOnly}
+        placeholder={readOnly ? undefined : generalCopy.instructionsPlaceholder}
         className="min-h-28"
         onChange={(event) => onChange(event.target.value)}
         onBlur={(event) => { if (!decides(event)) onLeave(); }}

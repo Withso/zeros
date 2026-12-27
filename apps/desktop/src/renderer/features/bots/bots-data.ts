@@ -3,7 +3,7 @@
 // can never paint another account's Bots. Reads keep their last confirmed
 // snapshot while revalidating; writes refresh the keys they affect.
 
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
 import {
   getBot,
@@ -25,9 +25,11 @@ import { cloudOrganizationConnectionsCache, readCloudOrganizationConnections } f
 import { useInternalFeatureActive, useIsInternalUser } from "../settings/internal-features";
 import { settingsOwnerKey } from "../settings/settings-scope";
 import { ControlPlaneError } from "../team/control-plane";
+import { cloudOrganizationFor } from "../team/cloud-owner";
 import { useActiveOrganizationContext, useTeams } from "../team/team-store";
 import { forgetBotEdits } from "./bot-edits";
 import { discardPendingSend, forgetPendingSends } from "./bot-send";
+import { forgetStops } from "./bot-stop";
 import { botsOffered, fitChoice, missingBotAgent, modelsDiffer } from "./bots-model";
 
 export interface BotsScope {
@@ -39,20 +41,28 @@ export function useBotsOffered(): boolean {
   return botsOffered(CHANNEL, useIsInternalUser(), useInternalFeatureActive("bots"));
 }
 
-/** Bots exist only for a signed-in member of a non-personal Cloud organization. */
+/** A Personal Cloud owner keeps their history when Pro ends. */
 export function useBotsScope(): BotsScope | null {
   const { me } = useTeams();
   const { organization } = useActiveOrganizationContext();
   const offered = useBotsOffered();
   const userId = me?.user.id ?? null;
-  const organizationId = offered && organization && !organization.isPersonal && isFeatureEnabled("cloud-workspaces")
-    ? organization.id
+  const organizationId = offered && isFeatureEnabled("cloud-workspaces")
+    ? cloudOrganizationFor(organization)?.id
     : null;
   return useMemo(
     () => (userId && organizationId ? { userId, organizationId } : null),
     [organizationId, userId],
   );
 }
+
+function subscribeOnline(listener: () => void): () => void {
+  window.addEventListener("online", listener);
+  window.addEventListener("offline", listener);
+  return () => { window.removeEventListener("online", listener); window.removeEventListener("offline", listener); };
+}
+export const isOnline = () => typeof navigator === "undefined" || navigator.onLine !== false;
+export const useOnline = (): boolean => useSyncExternalStore(subscribeOnline, isOnline, isOnline);
 
 export const scopeKey = (scope: BotsScope) => JSON.stringify([scope.userId, scope.organizationId]);
 export const botKey = (scope: BotsScope, botId: string) => JSON.stringify([scope.userId, scope.organizationId, botId]);
@@ -88,6 +98,7 @@ export function useBotsList(scope: BotsScope | null) {
     const known = new Set(list.data.map(bot => botKey(scope, bot.id)));
     forgetPendingSends(key.slice(0, -1), known);
     forgetBotEdits(key.slice(0, -1), known);
+    forgetStops(key.slice(0, -1), known);
   }, [key, scope, list.data, list.readError]);
   return list;
 }
@@ -104,9 +115,16 @@ export function useBotProfile(scope: BotsScope | null, botId: string | null) {
 /** Every page of one Bot's history, oldest first. Passive: reading never wakes it. */
 export async function readWholeHistory(org: string, id: string): Promise<BotHistory> {
   const messages: BotMessage[] = [];
-  let after = 0;
+  let after = 0, expired = false;
   for (let page = 0; page < 200; page++) {
     const result = await getBotMessages(org, id, after);
+    // A renewal or expiry between pages changes which replies are readable.
+    if (after && expired !== !!result.proRequired) {
+      messages.length = 0;
+      after = 0;
+      continue;
+    }
+    expired = !!result.proRequired;
     messages.push(...result.messages);
     if (result.nextAfter === null || result.nextAfter <= after) return { ...result, messages };
     after = result.nextAfter;
@@ -217,6 +235,7 @@ export function forgetBot(scope: BotsScope, botId: string): void {
   if (list) botsListCache.setData(key, list.filter((bot) => bot.id !== botId));
   discardPendingSend(botKey(scope, botId));
   forgetBotEdits(botKey(scope, botId));
+  forgetStops(botKey(scope, botId));
   botProfileCache.forget(botKey(scope, botId));
   botHistoryCache.forget(botKey(scope, botId));
   botsListCache.invalidate(key);
@@ -229,6 +248,7 @@ export function clearBotsScope(scope: BotsScope): void {
     for (const key of cache.keys()) if (key === scopeKey(scope) || key.startsWith(prefix + ",")) cache.forget(key);
   }
   forgetBotEdits(prefix + ",");
+  forgetStops(prefix + ",");
 }
 
 /** Follow the Bot on screen only; changes refetch its row, profile and history. */

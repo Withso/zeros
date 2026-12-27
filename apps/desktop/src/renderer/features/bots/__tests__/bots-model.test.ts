@@ -11,6 +11,7 @@ import {
   changeModel,
   directoryBots,
   dockKind,
+  offlineLabel,
   fastHint,
   fitChoice,
   fitEffort,
@@ -257,6 +258,9 @@ describe("recovery and retry", () => {
     expect(dockKind(base)).toBeNull();
     expect(dockKind({ ...base, lifecycle: "archived", blocked: true, recovery: "replace", queueLength: 2 })).toBe("restore");
     expect(dockKind({ ...base, blocked: true })).toBe("blocker");
+    // An unconfirmed Stop blocks every send; only an archived Bot has nothing to say about it.
+    expect(dockKind({ ...base, lifecycle: "paused", stopUnconfirmed: true, blocked: true, recovery: "restart", wakeFailed: true, queueLength: 2 })).toBe("stop");
+    expect(dockKind({ ...base, lifecycle: "archived", stopUnconfirmed: true })).toBe("restore");
     // A lost machine refuses every send: nothing replaces Recover, and a held send joins its card.
     expect(dockKind({ ...base, blocked: true, recovery: "replace" })).toBe("recovery");
     // Recover shows with a queue, and the card keeps the queued messages.
@@ -311,4 +315,12 @@ describe("who is offered Bots", () => {
     expect(botsOffered("dev", true, true)).toBe(true);
     expect(botsOffered("dev", true, false)).toBe(false);
   });
+});
+
+it("dates an offline conversation only when it isn't from today", () => {
+  const now = new Date(2026, 11, 27, 18, 0).getTime();
+  const at = (day: number) => offlineLabel(new Date(2026, 11, day, 10, 24).getTime(), now);
+  expect(at(27)).toMatch(/^Offline · history from 10:24( AM)?$/);
+  expect(at(26)).toMatch(/^Offline · history from yesterday at 10:24/);
+  expect(at(24)).toMatch(/^Offline · history from \D*24\D* at 10:24/);
 });

@@ -353,6 +353,25 @@ database("private Bot conversations", () => {
     expect((await pool.query("SELECT id FROM cloud_v2_bot_turns")).rowCount).toBe(1);
   });
 
+  it.each(["stop", "pause", "archive"])("keeps a usage-limit resume out of the private chat after %s", async action => {
+    const { id, config, finish } = await running();
+    const queued = (await (await send("later", randomUUID())).json()).queued;
+    expect((await control(action)).status).toBe(200);
+    await finish("failed");
+    const [{ state, person_stopped_at: stoppedAt }] = await parent();
+    expect(state).toBe(action === "archive" ? "stopping" : "running");
+    expect(stoppedAt !== null).toBe(action === "archive");
+    await f.cp.store.transition(id, [state], "stopped");
+    const lastStop = encodeURIComponent(stoppedAt?.toISOString() ?? "none");
+    const prompt = f.prompt(randomUUID(), { chatId: config.botParent.chatId });
+    const planned = await f.call(`/v1/cloud-v2/workspaces/${id}/prompts?lastStop=${lastStop}`, "POST", prompt);
+    expect(planned.status).toBe(404);
+    expect((await f.call(`/v1/cloud-v2/workspaces/${f.workspace.id}/prompts?lastStop=none`, "POST", prompt)).status).toBe(201);
+    expect((await parent())[0].state).toBe("stopped");
+    expect((await pool.query("SELECT 1 FROM cloud_v2_prompt_outbox WHERE workspace_id=$1", [id])).rowCount).toBe(1);
+    expect(await history()).toMatchObject({ queue: [queued], messages: [{ role: "user", text }] });
+  });
+
   it("permanently deletes only the verified parent, its private queue and history", async () => {
     const { id } = await running();
     await send("later", randomUUID());
