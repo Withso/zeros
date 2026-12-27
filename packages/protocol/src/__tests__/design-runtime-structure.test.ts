@@ -184,6 +184,30 @@ describe("in-place structural generation adoption", () => {
     expect(result).toEqual({ refused: true, empty: true, admitted: true });
   });
 
+  it.each(["head", "layer"])("keeps nested rules from the %s through preview and drop", async where => {
+    const css = "[data-oid=a]{background:teal; & b{color:red} & [data-oid=child]{padding:5px}}";
+    const result = await page.evaluate(async ({ where, css }) => {
+      const ask = (window as unknown as StructureWindow).structureRequest;
+      const sheet = document.createElement("style");
+      sheet.textContent = css;
+      (where === "head" ? document.head : document.querySelector('[data-oid="a"]')!).append(sheet);
+      const operations = [{ type: "duplicate", nodeId: "a", duplicateNodeId: "copy" }];
+      const measure = (id: string) => {
+        const child = getComputedStyle(document.querySelector(`[data-oid="${id}"] b`)!);
+        return [child.color, child.padding];
+      };
+      const before = measure("a");
+      await ask("previewStructure", { previewId: "drag", operations });
+      const preview = measure("copy");
+      await ask("commitStructure", { updates: [], nextSourceVersion: "b".repeat(24),
+        patch: { structure: operations, structurePreviewId: "drag" } });
+      return { before, preview, dropped: measure("copy"), originalRules: sheet.sheet!.cssRules.length };
+    }, { where, css });
+    expect(result.preview).toEqual(result.before);
+    expect(result.dropped).toEqual(result.before);
+    if (where === "layer") expect(result.originalRules).toBe(1);
+  });
+
   it("edits a copy and its original independently, including important values", async () => {
     await page.addStyleTag({ content: "[data-oid=a]{padding:8px !important}" });
     const result = await page.evaluate(async () => {

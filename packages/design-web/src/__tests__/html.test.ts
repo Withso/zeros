@@ -248,6 +248,15 @@ describe("HTML source adapter", () => {
     expect(again).toContain('b:not([data-oid=card],[data-oid="second"],[data-oid="third"]){color:red}');
   });
 
+  it("carries an embedded sheet once and leaves its declaration removable", () => {
+    const source = '<section data-oid="card"><style>[data-oid=card]{padding:8px}</style>Card</section>';
+    const copy = mutateDesignNodeDuplicateSource(source, "card", "second");
+    expect(copy).toBe(source + '<section data-oid="second"><style>[data-oid="second"]{padding:8px}</style>Card</section>');
+    const state = createDesignWebDocumentState({ documentId: "page", entryFile: "index.html", files: { "index.html": copy } });
+    const edited = mutateDesignNodeStyles(state, { nodeId: "second", styles: { padding: null } });
+    expect(edited.files["index.html"]).toBe(copy.replace('[data-oid="second"]{padding:8px}', '[data-oid="second"]{}'));
+  });
+
   it("makes 300 copies without nesting the original selector", () => {
     let page = '<style>[data-oid=card]{color:teal}</style><div data-oid="card">A</div>';
     for (let i = 0; i < 300; i++) page = mutateDesignNodeDuplicateSource(page, "card", "copy-" + i);

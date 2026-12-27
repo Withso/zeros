@@ -6182,7 +6182,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
 
   // Work on the frame's own sheets only. Linked and generated sheets have
   // no corresponding edit in the saved frame.
-  function prepareCopySelectors(plan, ids, commit) {
+  function prepareCopySelectors(plan, ids, commit, copiedSheets) {
     if (!ids.size) return;
     function mapped(text) {
       return text.replace(/\[(data-oid|data-zd-part)="((?:\\.|[^"\\])*)"\]|"(?:\\.|[^"\\])*"/gi, function (attribute, name, value) {
@@ -6216,7 +6216,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
           if (before !== after) {
             // The editor updates an exact top-level rule directly. Give the
             // copy a separate declaration object for those later writes.
-            var own = commit && !rule.parentRule && copies.length === 1 && OWN_RULE.test(copies[0]);
+            var own = commit && !rule.parentRule && !rule.cssRules.length && copies.length === 1 && OWN_RULE.test(copies[0]);
             var bytes = (before.length + after.length + (own ? rule.cssText.length : 0)) * 2;
             plan.bytes += bytes;
             if (plan.bytes > 4 * 1024 * 1024) throw new Error("Structural edits exceed the memory budget.");
@@ -6230,7 +6230,21 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
     for (var sheet of document.styleSheets) {
       var owner = sheet.ownerNode;
       if (!owner || !owner.matches("style:not([data-zeros-source],[data-zeros-style-source],[data-zeros-component])")) continue;
-      visit(sheet.cssRules);
+      var embedded = copiedSheets.get(owner);
+      if (embedded) {
+        // Its copy owns the sheet. Rewrite selectors in that sheet alone,
+        // leaving values and the original layer's rules untouched.
+        var local = new CSSStyleSheet();
+        local.replaceSync(owner.textContent);
+        var remap = function (rules) {
+          for (var rule of rules) {
+            if (rule.selectorText) rule.selectorText = mapped(rule.selectorText);
+            if (rule.cssRules) remap(rule.cssRules);
+          }
+        };
+        remap(local.cssRules);
+        embedded.textContent = Array.from(local.cssRules, function (rule) { return rule.cssText; }).join("\n");
+      } else visit(sheet.cssRules);
     }
   }
 
@@ -6256,6 +6270,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
   function prepareStructure(operations, commit) {
     var result = { inserts: [], deletes: [], elements: new Map(), selectors: [], bytes: 0 };
     var copiedIds = new Map();
+    var copiedSheets = new Map();
     if (operations === undefined) return result;
     if (enabledOptInMethods.indexOf("commitStructure") < 0) throw new Error("Structural commits require commitStructure.");
     if (!Array.isArray(operations) || operations.length < 1 || operations.length > 256) throw new Error("Invalid structural edits.");
@@ -6297,6 +6312,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
       var clone = element.cloneNode(true);
       var copies = [clone].concat(Array.from(clone.getElementsByTagName("*")));
       copies.forEach(function (node, index) {
+        if (node.localName === "style") copiedSheets.set(originals[index], node);
         var oldId = oidOf(node);
         if (!oldId) return;
         var id = index === 0 ? operation.duplicateNodeId : duplicateStructureIdentity(operation.duplicateNodeId, oldId, index, used);
@@ -6307,7 +6323,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
       });
       result.inserts.push({ oid: operation.duplicateNodeId, element: clone, parent: element.parentElement, before: element.nextSibling, bytes: bytes });
     });
-    prepareCopySelectors(result, copiedIds, commit);
+    prepareCopySelectors(result, copiedIds, commit, copiedSheets);
     return result;
   }
 

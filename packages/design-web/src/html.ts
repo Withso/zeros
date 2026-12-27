@@ -574,6 +574,17 @@ export function remapDesignStyleElements(source: string, ids: ReadonlyMap<string
   const edits: Array<{ start: number; end: number; text: string }> = [];
   for (const element of designElements(root)) {
     if (element.tagName !== "style") continue;
+    // A style inside the subtree already travels in the remapped fragment.
+    // Only sheets outside it need extra rules beside the originals.
+    if (keepOriginal) {
+      let parent = element.parentNode;
+      while (parent) {
+        if ("tagName" in parent && ids.has(oid(parent) ?? "")) break;
+        parent = "tagName" in parent ? parent.parentNode :
+          parent.nodeName === "#document-fragment" ? designShadowHostOfContent(parent) : null;
+      }
+      if (parent) continue;
+    }
     const location = element.sourceCodeLocation;
     if (!location?.startTag || !location.endTag) continue;
     const start = location.startTag.endOffset, end = location.endTag.startOffset;
