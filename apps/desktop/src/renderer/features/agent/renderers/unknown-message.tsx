@@ -75,7 +75,7 @@ function previewFor(message: AgentMessage): string {
   return raw.replace(/\s+/g, " ").trim().slice(0, 200);
 }
 
-function safeStringify(value: unknown): string {
+export function safeStringify(value: unknown): string {
   try {
     return JSON.stringify(value, null, 2);
   } catch {
