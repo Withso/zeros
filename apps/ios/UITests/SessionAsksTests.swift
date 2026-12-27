@@ -191,6 +191,16 @@ final class SessionAsksTests: SessionAsksCase {
 
     // MARK: What went wrong
 
+    /// At the largest text size its words once stood above and below the button.
+    @MainActor func testTheButtonOfACardHoldsTheLargestWords() {
+        let app = launch("asks-116", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        let again = app.buttons["trouble-act"]
+        XCTAssertTrue(again.waitForExistence(timeout: 10))
+        shoot(app, "session-116-largest-text", settled: again)
+        XCTAssertGreaterThan(again.frame.height, 60)
+        XCTAssertTrue(again.isHittable)
+    }
+
     @MainActor func testErrors() throws {
         for (sample, name) in [("116", "agent-stopped"), ("122", "answer-cut-off"), ("128", "work-was-lost")] {
             let app = open(sample, "trouble-act", picture: "session-\(sample)-\(name)")
