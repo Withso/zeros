@@ -11,6 +11,8 @@ struct WorkspaceShell: View {
     @Binding var link: WorkspaceLink?
     let scope: OrganizationStores
     @State private var path: [Route] = []
+    /// A link leads to the workspace whose chat is open already.
+    @State private var reopens = false
     @State private var place = HomePlace.home
     @State private var home = HomeState()
     @State private var sheet: Sheet?
@@ -73,7 +75,9 @@ struct WorkspaceShell: View {
         .onChange(of: link, initial: true) { _, destination in
             guard let destination, destination.organizationID == scope.key.organizationID else { return }
             sheet = nil
-            path = [.workspace(scope.key.workspace(destination.workspaceID))]
+            let workspace = scope.key.workspace(destination.workspaceID)
+            if case .chat(let open) = path.last { reopens = open.workspace == workspace }
+            path = [.workspace(workspace)]
             link = nil
         }
         .onChange(of: path) { routed(from: $0, to: $1) }
@@ -226,7 +230,7 @@ extension WorkspaceShell {
                     return true
                 }
             case .workspace(let key):
-                SessionOpener(scope: scope, key: key) { chat in
+                SessionOpener(scope: scope, key: key, waits: reopens) { chat in
                     guard path.last == .workspace(key), scope.authorizes(.chat(chat)) else { return }
                     // The chat takes this screen's place where it stands, as one screen.
                     var swap = Transaction()
@@ -259,6 +263,7 @@ extension WorkspaceShell {
     }
 
     private func routed(from old: [Route], to new: [Route]) {
+        if new.isEmpty { reopens = false }
         // Search's keyboard goes as a result opens: while it stands, iOS 27 brings it back with the screen, over the
         // search field.
         if old.isEmpty, !new.isEmpty {

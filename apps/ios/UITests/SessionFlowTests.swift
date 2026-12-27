@@ -191,7 +191,11 @@ final class SessionFlowTests: SessionAsksCase {
         press(details)
         XCTAssertTrue(element(app, "workspace-details").waitForExistence(timeout: 5))
         press(app.buttons["Close"].firstMatch)
-        choose("Long session", app)
+        press(title(app))
+        let long = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Long session'")).firstMatch
+        XCTAssertTrue(long.waitForExistence(timeout: 5))
+        for _ in 0..<4 where !long.isHittable { app.collectionViews.firstMatch.swipeUp() }
+        press(long)
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Notebook entry 503'")).firstMatch
             .waitForExistence(timeout: 10))
         press(back)

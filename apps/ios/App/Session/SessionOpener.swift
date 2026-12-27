@@ -31,6 +31,9 @@ enum SessionOpening {
 struct SessionOpener: View {
     let scope: OrganizationStores
     let key: ChatCacheKey.Workspace
+    /// The chat that comes was open until now. Put back in the same update, the path ends as it began and nothing moves. From
+    /// Home it comes at once instead: a chat that takes this screen's place while it slides in would end the slide.
+    var waits = false
     let open: (ChatCacheKey) -> Void
     @State private var safeBottom = BottomGap.ofWindow
 
@@ -92,15 +95,15 @@ struct SessionOpener: View {
             }
         }
         .onChange(of: next, initial: true) { _, next in
-            // Not in the update that puts this screen in: a link to the chat you look at would take this screen away again in
-            // the same update, where the path ends as it began and nothing moves.
-            Task {
-                switch next {
-                case .chat(let id): open(ChatCacheKey(workspace: key, chatID: id))
-                case .first: if let chat = workspaces.startSession(in: key) { open(chat) }
-                case nil: break
-                }
-            }
+            if waits { Task { go(to: next) } } else { go(to: next) }
+        }
+    }
+
+    private func go(to next: Next?) {
+        switch next {
+        case .chat(let id): open(ChatCacheKey(workspace: key, chatID: id))
+        case .first: if let chat = workspaces.startSession(in: key) { open(chat) }
+        case nil: break
         }
     }
 
