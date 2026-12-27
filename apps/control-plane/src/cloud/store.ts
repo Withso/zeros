@@ -1314,11 +1314,13 @@ export class CloudV2Store {
         WHERE workspace_id=$1 AND state<>'retired' AND stop_generation<$2::bigint LIMIT 1`, [id, current.stop_generation])).rowCount === 1;
       if (action === "stop" || action === "archive") await cancelExecutionActivation(tx, id);
       else await assertNoExecutionTransition(tx, id);
+      const personStop = options.cause === "user" && (action === "stop" || action === "archive");
       // A create still waiting for its organization's base has no machine to stop: stop ends it, plainly, with none made.
       if (action === "stop" && current.state === "creating" && current.boat_sandbox_id === null && current.waiting_for_base_at) {
         const stopped = (await tx.query<Row>(`UPDATE cloud_v2_workspaces SET state='failed', error_code='cloud_create_stopped',
+            person_stopped_at=CASE WHEN $2::boolean THEN date_trunc('milliseconds',clock_timestamp()) ELSE person_stopped_at END,
             waiting_for_base_at=NULL, attempts=0, next_attempt_at=NULL, updated_at=clock_timestamp()
-          WHERE id=$1 AND state='creating' AND boat_sandbox_id IS NULL AND waiting_for_base_at IS NOT NULL RETURNING ${COLUMNS}`, [id])).rows[0];
+          WHERE id=$1 AND state='creating' AND boat_sandbox_id IS NULL AND waiting_for_base_at IS NOT NULL RETURNING ${COLUMNS}`, [id, personStop])).rows[0];
         if (stopped) return { workspace: workspace(stopped), moved: true };
       }
       const intent = (await tx.query<{ stop_generation: string; restart_stop_generation: string | null; execution_mode: string }>(
@@ -1343,8 +1345,6 @@ export class CloudV2Store {
       const restart = interruptedStop ? intent.stop_generation
         : state === "stopping" && action === "restart" ? (BigInt(intent.stop_generation) + (moved ? 1n : 0n)).toString()
         : state === "stopping" && action === "start" && priorRestart === intent.stop_generation ? priorRestart : null;
-      // Kept to the millisecond, as documents and the apps carry it.
-      const personStop = options.cause === "user" && (action === "stop" || action === "archive");
       if (personStop && !moved && ["stopping", "stopped", "failed"].includes(state)) await cancelWakingPrompts(tx, id);
       if (!moved && archived === (current.archived_at !== null) && restart === priorRestart) {
         if (!personStop) return { workspace: workspace(current), moved };

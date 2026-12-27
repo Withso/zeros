@@ -48,6 +48,21 @@ database("a deferred phone send checks the same stop count on start and enqueue"
     expect((await read()).items).toEqual([]);
   });
 
+  it("rejects a delayed start and send after Stop while waiting for the organization base", async () => {
+    await pool.query(`UPDATE cloud_v2_workspaces SET state='creating', boat_sandbox_id=NULL,
+      worker_token_hash=NULL, waiting_for_base_at=clock_timestamp() WHERE id=$1`, [f.workspace.id]);
+    const before = await read();
+    expect(typeof before.stopCount).toBe("string");
+    expect((await f.call(path()+"/stop", "POST", {})).status).toBe(202);
+    expect(await state()).toBe("failed");
+    const delayed = await start(before.stopCount);
+    expect(delayed.status).toBe(409);
+    expect(await delayed.json()).toMatchObject({ error: { code: "workspace_stopped" } });
+    expect((await (await send(before.stopCount)).json()).error.code).toBe("workspace_stopped");
+    expect((await read()).stopCount).not.toBe(before.stopCount);
+    expect(await state()).toBe("failed");
+  });
+
   it("counts a workspace Stop already asleep and a Stop after the one start, preserving receipt retries", async () => {
     await sleep();
     const before = await read();
