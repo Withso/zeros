@@ -228,10 +228,13 @@ database("cloud GitHub composition", () => {
   });
 
   it("orders verified names for a second repository independently of checkout updates", async () => {
-    const { workspace: { id }, token, boot } = await fixture();
-    const repository = "second/project";
-    await pool.query("UPDATE cloud_v2_workspaces SET source_repositories=array_append(source_repositories,$2) WHERE id=$1", [id, repository]);
-    await pool.query("INSERT INTO cloud_v2_github_sources(workspace_id,source_repository,repository_id) VALUES($1,$2,43)", [id, repository]);
+    const id = randomUUID(), repository = "second/project";
+    await pool.query(`INSERT INTO cloud_v2_workspaces(id,org_id,creator_user_id,name,repository,branch,base_branch,state,source_repositories)
+      VALUES($1,$2,$3,'Workspace','former/project','topic','main','creating',$4)`,
+      [id, organizationId, userId, ["former/project", repository]]);
+    await pool.query("INSERT INTO cloud_v2_github_sources(workspace_id,source_repository,repository_id) VALUES($1,'former/project',42),($1,$2,43)", [id, repository]);
+    const token = await workspaces.rotateWorkerToken(id), boot = randomUUID();
+    await workspaces.acceptWorkerHello(token, boot);
     await pool.query(`INSERT INTO cloud_v2_workspace_repositories(workspace_id,position,repository,repository_id,branch,base_branch)
       VALUES($1,1,$2,43,'topic','main')`, [id, repository]);
     await pool.query(`INSERT INTO cloud_v2_merged_pulls(workspace_id,repository_id,repository,pr_number,merged_at,head_sha)
