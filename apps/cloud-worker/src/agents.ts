@@ -1025,7 +1025,7 @@ export class Agents {
     if (unavailable) throw Object.assign(new Error(cloudFailureMessage(unavailable)), { cloud: unavailable });
     if (route.opening) return route.opening;
     const login = config.agents[route.agentId];
-    // Usage callbacks pin the opening revision. Personal MCP readiness can also change without changing the login.
+    // Reopen idle drivers on revision changes. Personal MCP readiness can also change without changing the login.
     const pinRevision = route.agentId === "claude" || route.agentId === "codex" || this.config.mcpServers?.length;
     const shared = [login, this.config.mcpServers ?? [], pinRevision ? config.loginRevision : undefined, this.config.agentInteractions, this.config.codeReview];
     const key = JSON.stringify(context ? [...shared, context.id] : shared);
@@ -1247,7 +1247,13 @@ export class Agents {
           onLog,
           onPlanUsage: reading => {
             if (route.closed || route.driver !== driver || reading.provider !== route.agentId || context?.ended) return;
-            this.reportPlanUsage?.({ ...reading, loginRevision: config.loginRevision, ...(context && { contextId: context.id }) });
+            // Background work keeps Claude open across configuration changes. Only follow the
+            // new revision when the installed login still matches the driver's setup token.
+            const current = this.config.agents.claude;
+            const sameLogin = !context && !this.acting && "oauthToken" in login && current &&
+              "oauthToken" in current && current.oauthToken === login.oauthToken;
+            const loginRevision = sameLogin ? this.config.loginRevision : config.loginRevision;
+            this.reportPlanUsage?.({ ...reading, loginRevision, ...(context && { contextId: context.id }) });
           },
           onCodexCatalog: models => {
             if (!context && !this.acting && catalogRevision === this.config.loginRevision && !route.closed && route.driver === driver)
