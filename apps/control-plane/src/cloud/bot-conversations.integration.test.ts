@@ -390,6 +390,24 @@ database("private Bot conversations", () => {
     expect(await parent()).toMatchObject([{ id, state: "running" }]);
   });
 
+  it.each(["send", "change"] as const)("serializes a provider switch with Send on a stopped Bot (%s first)", async first => {
+    const { id: credentialId } = await f.login(f.creator, "claude");
+    const choice = { agent: "claude" as const, model: "claude-haiku-5-5" };
+    await f.vault.setOrganizationConnection(f.creator.id, f.organizationId, "claude", { expectedRevision: 1, credentialId,
+      credentialRevision: 1, models: [choice.model], consent: "zeros-managed" });
+    // Only the service accepts confirmed provider changes. The public route stays closed.
+    await raceSelection("stopped", first, choice, async (id, expectedRevision) => {
+      try {
+        await f.cp.routes.bots!.conversations!.changeModel(f.organizationId, f.creator, id,
+          { ...choice, expectedRevision, effort: null, fast: false }, "confirmed-provider-change");
+        return 200;
+      } catch (error) {
+        if (error instanceof HttpError) return error.status;
+        throw error;
+      }
+    });
+  });
+
   async function switchingBot() {
     const { id: credentialId } = await f.login(f.creator, "claude");
     const model = "claude-haiku-5-5";
