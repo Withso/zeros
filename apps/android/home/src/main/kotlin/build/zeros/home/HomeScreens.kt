@@ -127,9 +127,12 @@ public fun HomeScreens(
     modifier: Modifier = Modifier,
     /** Gives the ages of the rows, in the time zone of the phone. */
     clock: () -> ZonedDateTime = ZonedDateTime::now,
+    /** An open workspace, by its ID, with the way back. Null as long as the app can't open one. */
+    workspace: (@Composable (id: String, onBack: () -> Unit) -> Unit)? = null,
 ) {
     var page by rememberSaveable { mutableStateOf(Page.Home) }
     var isInSettings by rememberSaveable { mutableStateOf(false) }
+    var opened by rememberSaveable { mutableStateOf<String?>(null) }
     var viewMenu by rememberSaveable { mutableStateOf<HomeMenu?>(null) }
     var showsOrganizations by rememberSaveable { mutableStateOf(false) }
     val kept = rememberSaveableStateHolder()
@@ -150,7 +153,18 @@ public fun HomeScreens(
         if (!isOutside) return@LaunchedEffect
         viewMenu = null
         page = Page.Home
+        opened = null
     }
+
+    val back = {
+        isInSettings = false
+        opened = null
+    }
+    val front =
+        when {
+            isInSettings -> Front.Settings
+            else -> opened?.takeIf { workspace != null && !isOutside }?.let(Front::Workspace) ?: Front.Lists
+        }
 
     Box(
         modifier
@@ -161,14 +175,18 @@ public fun HomeScreens(
         // Nothing behind an open menu can be reached, by a screen reader neither.
         Box(if (isMenuOpen) Modifier.clearAndSetSemantics {} else Modifier) {
             ZerosBack(
-                current = isInSettings,
-                behind = if (isInSettings) false else null,
-                onBack = { isInSettings = false },
+                current = front,
+                behind = Front.Lists.takeIf { front != Front.Lists },
+                onBack = back,
                 isEnabled = !isMenuOpen,
-            ) { showsSettings ->
+            ) { shown ->
                 when {
-                    showsSettings -> {
-                        SettingsScreen(person.email, isSigningOut, { isInSettings = false }, actions::signOut)
+                    shown == Front.Settings -> {
+                        SettingsScreen(person.email, isSigningOut, back, actions::signOut)
+                    }
+
+                    shown is Front.Workspace -> {
+                        kept.SaveableStateProvider(shown.id) { workspace?.invoke(shown.id, back) }
                     }
 
                     place is HomePlace.Inside -> {
@@ -177,12 +195,13 @@ public fun HomeScreens(
                                 place = place,
                                 page = page,
                                 onPage = { page = it },
-                                takesBack = !isMenuOpen && !isInSettings,
+                                takesBack = !isMenuOpen && front == Front.Lists,
                                 connection = connection,
                                 actions = actions,
                                 clock = clock,
                                 profile = profile,
                                 onViewMenu = { viewMenu = HomeMenu.All },
+                                onOpen = if (workspace == null) null else { id -> opened = id },
                             )
                         }
                     }
@@ -238,6 +257,17 @@ public fun HomeScreens(
 }
 
 internal enum class Page { Home, Search, Reorder }
+
+/** What covers the whole screen. */
+private sealed interface Front {
+    data object Lists : Front
+
+    data object Settings : Front
+
+    data class Workspace(
+        val id: String,
+    ) : Front
+}
 
 @Composable
 private fun OrganizationMenu(

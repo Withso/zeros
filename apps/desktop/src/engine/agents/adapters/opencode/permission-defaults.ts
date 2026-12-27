@@ -62,6 +62,44 @@ const own = /^(automation|browser|machine|opencode)(\\.|$)/;
 const insideCheckout = ${insideCheckout};
 const inside = name => insideCheckout({ lstatSync, realpathSync }, path, process.cwd(), name);
 
+// A host cannot accept a later reply after the turn ends. Even in Full Code Mode
+// keep shell direct: the enclosing execute job has its own background timer.
+function foregroundShell(tool) {
+  tool.options = { ...tool.options, codemode: false };
+  tool.description = "Run a shell command in the foreground and return its output. Commands wait at most eight minutes. A shorter positive timeout in milliseconds applies. Background execution is unavailable.";
+  const execute = tool.execute;
+  tool.execute = async (input, context) => {
+    const limit = Math.min(input.timeout || Infinity, 8 * 60_000);
+    const deadline = new AbortController();
+    const signal = AbortSignal.any([context.signal, deadline.signal]);
+    let timer;
+    try {
+      // OpenCode 2.4.4 detaches on its own timeout. Interrupt first, with
+      // room for cancellation before ACP's ten-minute inactivity limit.
+      const result = await execute({ ...input, background: false, timeout: 9 * 60_000 }, {
+        ...context, signal,
+        progress(update) {
+          // The native shell supplies its ID only after permission and spawn.
+          if (update.shellID && !timer) timer = setTimeout(() => deadline.abort(), limit);
+          return context.progress(update);
+        },
+      });
+      // A cooperative stop may still settle with a result.
+      signal.throwIfAborted();
+      if (result.metadata?.status === "running")
+        throw new Error("The command is still running. Its result won't appear here automatically.");
+      return result;
+    } catch (error) {
+      if (context.signal.aborted) throw new Error("Stopped waiting for the command.");
+      if (deadline.signal.aborted)
+        throw new Error("The command timed out after " + limit + " ms. Cancellation was requested. Check whether it is still running before retrying.");
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+}
+
 export default {
   id: "zeros-opencode-host-questions",
   async setup(context) {
@@ -76,7 +114,10 @@ export default {
       for (const [name, server] of draft.list()) if (name === "zeros") server.codemode = false;
     });
     await context.tool.transform(draft => {
-      for (const { id, options } of draft.list()) if (options?.namespace ? own.test(options.namespace) : !known.has(id)) draft.remove(id);
+      for (const { id, options } of draft.list()) {
+        if (options?.namespace ? own.test(options.namespace) : !known.has(id)) draft.remove(id);
+        else if (id === "shell" && !options?.namespace) draft.update(id, foregroundShell);
+      }
     });
   }
 };

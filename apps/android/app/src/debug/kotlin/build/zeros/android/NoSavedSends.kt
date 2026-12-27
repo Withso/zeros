@@ -7,7 +7,7 @@ import build.zeros.core.send.SavedSendQueue
 import build.zeros.core.send.SavedSends
 import build.zeros.core.send.SendQueueChange
 
-/** Until the database keeps them, no message is taken: one that isn't saved could get lost. */
+/** For samples: no message is taken, because one that isn't saved could get lost. */
 internal object NoSavedSends : SavedSends {
     override suspend fun sendQueue(
         account: AccountKey,

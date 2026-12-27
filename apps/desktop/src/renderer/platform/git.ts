@@ -1,5 +1,6 @@
 import type { ChangesHistory } from "@zeros/protocol/changes-history";
 import type { GitBlameResult } from "@zeros/protocol/git-review-actions";
+import type { GithubIssue, GithubIssueList } from "@zeros/protocol/github-issues";
 import type { RemotePullRequestAction } from "@zeros/protocol/remote-github";
 import { parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
 
@@ -78,6 +79,8 @@ import {
   bridgeGhPrMerge,
   bridgeGhPrAutoMerge,
   bridgeGhPrComment,
+  bridgeGhIssueGet,
+  bridgeGhIssueList,
   bridgeGhPrList,
   bridgeGhBranchList,
   bridgeGhRepoList,
@@ -2229,6 +2232,13 @@ export async function ghRepoList(): Promise<GithubRepositoryRow[]> {
 }
 export async function ghBranchList(args: { owner: string; repo: string }): Promise<GithubBranch[]> {
   return bridgeGhBranchList(requireBridge("list GitHub branches"), args);
+}
+
+export async function ghIssueList(args: { originUrl: string; search?: string }): Promise<GithubIssueList> {
+  return bridgeGhIssueList(requireBridge("list GitHub issues"), args);
+}
+export async function ghIssueGet(args: { originUrl: string; number: number }): Promise<GithubIssue> {
+  return bridgeGhIssueGet(requireBridge("read a GitHub issue"), args);
 }
 
 export async function ghPrList(args: {

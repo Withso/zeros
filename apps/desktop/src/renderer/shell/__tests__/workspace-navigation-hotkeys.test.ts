@@ -28,9 +28,20 @@ import { registerShellTabsActions } from "../shell-tabs-actions";
 const showTabNumber = vi.fn((digit: number) => digit <= 3);
 
 class Target {
+  /** What stands in the message box; only read when `composer` is set. */
+  textContent = "a draft";
+  childElementCount = 1;
+  pill = false;
+  inTurn = false;
+  clientHeight = 40;
+  scrollHeight = 40;
   constructor(readonly overlay = false, readonly composer = false, readonly terminal = false) {}
+  querySelector(selector: string) {
+    return this.pill && selector === '[contenteditable="false"]' ? this : null;
+  }
   closest(selector: string) {
     if (this.terminal && selector === ".xterm") return this;
+    if (selector === "[data-checkpoint-id]") return this.inTurn ? this : null;
     return (this.composer ? selector.includes(".composer-pm") : this.overlay) ? this : null;
   }
 }
@@ -244,6 +255,54 @@ describe("arrow shortcut ownership", () => {
   it.each(["ArrowUp", "ArrowDown"])("leaves Shift+Command+%s to text selection in the composer", (code) => {
     expect(navigationShortcutBlocked(key(code, { shiftKey: true }, new Target(false, true)))).toBe(true);
     expect(navigationShortcutBlocked(key(code, { shiftKey: true }))).toBe(false);
+  });
+
+  const box = (fields: Partial<Target> = {}) => Object.assign(new Target(false, true), { textContent: "", ...fields });
+  const messageKeys = [["ArrowUp", {}], ["ArrowDown", {}], ["ArrowUp", { shiftKey: true }], ["ArrowDown", { shiftKey: true }]] as const;
+
+  it.each(messageKeys)("hands Command+%s %o to the chat only while the message box is empty", (code, options) => {
+    const blocked = (target: Target) => navigationShortcutBlocked(key(code, options, target));
+    expect(blocked(box())).toBe(false);
+    // Blank lines and spaces are places for the cursor.
+    expect(blocked(box({ childElementCount: 2 }))).toBe(true);
+    expect(blocked(box({ textContent: " " }))).toBe(true);
+    expect(blocked(box({ textContent: "a" }))).toBe(true);
+    // A mention, a command, a link or an attachment, also one without words.
+    expect(blocked(box({ pill: true }))).toBe(true);
+    // The box that edits a past prompt.
+    expect(blocked(box({ inTurn: true }))).toBe(true);
+    // A key an input method takes.
+    expect(navigationShortcutBlocked(key(code, { ...options, keyCode: 229 }, box()))).toBe(true);
+  });
+
+  it("keeps the other keys of an empty message box", () => {
+    for (const code of ["ArrowLeft", "ArrowRight"]) expect(navigationShortcutBlocked(key(code, {}, box()))).toBe(true);
+    // Control+Up works with a draft, as before.
+    expect(navigationShortcutBlocked(key("ArrowUp", { metaKey: false, ctrlKey: true }, box({ textContent: "a" })))).toBe(false);
+    // Plain arrows are no shortcut here.
+    expect(resolveNavigationShortcut(key("ArrowUp", { metaKey: false }, box()))).toBeNull();
+  });
+
+  it.each([["PageUp", -1], ["PageDown", 1]])("pages the chat with plain %s from the message box", (code, direction) => {
+    const event = { key: code, code, altKey: false, metaKey: false, ctrlKey: false, shiftKey: false, isComposing: false };
+    expect(resolveNavigationShortcut(event)).toEqual({ kind: "agent-panel-page", direction });
+    for (const field of ["altKey", "metaKey", "ctrlKey", "shiftKey", "isComposing"]) {
+      expect(resolveNavigationShortcut({ ...event, [field]: true }), field).toBeNull();
+    }
+
+    let menu = false;
+    vi.stubGlobal("document", { querySelector: (selector: string) => menu && selector === "[data-composer-suggestions]" ? {} : null });
+    const blocked = (target?: Target) => navigationShortcutBlocked(key(code, { metaKey: false }, target));
+    expect(blocked(box())).toBe(false);
+    expect(blocked(box({ textContent: "a draft" }))).toBe(false);
+    expect(blocked(box({ textContent: "a long draft", scrollHeight: 300, clientHeight: 200 }))).toBe(true);
+    expect(blocked(box({ inTurn: true }))).toBe(true);
+    expect(navigationShortcutBlocked(key(code, { metaKey: false, keyCode: 229 }, box()))).toBe(true);
+    // A terminal, a file, a question's field and the transcript itself.
+    expect(blocked()).toBe(true);
+    expect(blocked(new Target(false, false, true))).toBe(true);
+    menu = true;
+    expect(blocked(box({ textContent: "@" }))).toBe(true);
   });
 
   it.each(["Home", "End"])("retires the %s message shortcut for Command and Control", key => {

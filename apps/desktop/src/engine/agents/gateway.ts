@@ -1602,6 +1602,8 @@ export class AgentGateway {
   private readonly sessionTools: AgentSessionToolRegistry;
   private readonly personAnswersPermissions: boolean;
   private readonly hostPolicy: AgentHostPolicy | undefined;
+  private readonly localRuntimeIdle: AgentGatewayOptions["localRuntimeIdle"];
+  private readonly localRuntimeClocks: AgentGatewayOptions["localRuntimeClocks"];
   private readonly cursorHost: AgentGatewayOptions["cursorHost"];
 
   /** The raw MCP registry (may hold dupes; deduped into the view below). */
@@ -4278,6 +4280,10 @@ export class AgentGateway {
     this.sessionTools = new AgentSessionToolRegistry(opts.sessionToolFactory);
     this.personAnswersPermissions = opts.personAnswersPermissions === true;
     this.hostPolicy = opts.hostPolicy;
+    if (!opts.hostPolicy) {
+      this.localRuntimeIdle = opts.localRuntimeIdle;
+      this.localRuntimeClocks = opts.localRuntimeClocks;
+    }
     this.cursorHost = opts.cursorHost;
   }
 
@@ -7983,6 +7989,13 @@ export class AgentGateway {
       ...(this.hostPolicy?.sandboxDenied ? { hostSandboxDenied: this.hostPolicy.sandboxDenied.bind(this.hostPolicy) } : {}),
       ...(this.hostPolicy?.sandboxShown ? { hostSandboxShown: this.hostPolicy.sandboxShown.bind(this.hostPolicy) } : {}),
       ...(this.hostPolicy?.ownRules ? { hostOwnRules: this.hostPolicy.ownRules.bind(this.hostPolicy) } : {}),
+      ...(this.localRuntimeIdle && (agentId === "codex" || agentId === "cursor") ? {
+        localRuntimeClocks: this.localRuntimeClocks,
+        localRuntimeIdle: (id: string, resumeId: string) =>
+          this.executionToAgent.get(id) === agentId && !this.promptCancellations.has(id) &&
+          !this.localPromptReservations.has(id) && !this.connectionAdoptions.has(id) &&
+          !this.adapterStartupFlights.has(id) && !!this.localRuntimeIdle?.(id, resumeId),
+      } : {}),
       ...(this.cursorHost ? { cursorHost: this.cursorHost } : {}),
     };
     const adapter = entry.createAdapter(ctx);

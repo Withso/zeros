@@ -1,4 +1,5 @@
 import Foundation
+import ZerosCore
 
 // What the card about a trouble says: the title, the line under it, and its one button.
 
@@ -94,6 +95,8 @@ nonisolated extension SessionTrouble {
         let agentName = agent ?? String(localized: "The agent")
         return switch reason {
         case "workspace_start_failed", "workspace_unavailable": String(localized: "The workspace didn’t start")
+        case ChatSendQueue.stoppedEarly: String(localized: "Stopped before it began")
+        case ChatSendQueue.changedTooLate: String(localized: "It went out before your change")
         case "creator_login_required" where !mine: creatorConnects(creator, agent)
         case "agent_login_required", "creator_login_required": String(localized: "\(agentName) isn’t connected")
         case "workspace_creator_required": String(localized: "An admin has to choose a new creator")

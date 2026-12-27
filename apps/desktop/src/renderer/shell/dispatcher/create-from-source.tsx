@@ -12,6 +12,7 @@ import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import {
   Check,
   ChevronDown,
+  CircleDot,
   GitBranch,
   GitPullRequest,
   Laptop,
@@ -21,6 +22,7 @@ import {
 } from "lucide-react";
 import { Button, GithubIcon } from "../../shared/ui";
 import { cn } from "../../shared/ui/cn";
+import { ZerosSpinner } from "../../shared/ui/loading";
 import { Tooltip } from "../../shared/ui/primitives";
 import {
   Popover,
@@ -41,6 +43,7 @@ import {
   type Branch,
   type PR,
 } from "../../platform/git";
+import { LOCAL_ISSUES } from "../../platform/github-issues";
 import type { Project } from "../../state/projects-store";
 import {
   createLocalBranchesCache,
@@ -53,6 +56,8 @@ import {
 import { useRecoveringRead } from "../../state/use-recovering-read";
 import { useBridgeStatus } from "../../platform/bridge/use-bridge";
 import { RepositoryIcon } from "../../features/repositories/repository-icon";
+import { relativeAge } from "../../features/settings/cloud-computer-model";
+import { useDelayedPending } from "../../shared/lib/use-delayed-pending";
 import { toast } from "../../shared/ui/primitives/elements";
 import {
   branchBase,
@@ -65,13 +70,14 @@ import {
 import { rememberCreateSourceTab, rememberedCreateSourceTab } from "./create-source-tab";
 
 import { CreateTargetPicker } from "./create-target-picker";
+import { useCreateIssues, warmIssues, type IssueActions } from "./use-create-issues";
 
 export type { DispatcherBase } from "./dispatcher-source";
 const NO_BRANCHES: Branch[] = [];
 const NO_PRS: PR[] = [];
 const BRANCH_ROW_HEIGHT = 32;
 const BRANCH_VIEWPORT_ROWS = 9; // 300px viewport, including list padding.
-type Tab = "local" | "remote" | "prs";
+type Tab = "local" | "remote" | "prs" | "issues";
 
 function localPullRequestSource(
   pr: PR,
@@ -147,6 +153,7 @@ interface CreateFromSourceProps {
   /** A Create link's branch to choose once this project's branches are read. */
   branchRequest?: { id: number; branch: string } | null;
   onBranchRequestHandled?: (id: number) => void;
+  issueActions: IssueActions;
 }
 
 export function CreateFromSource({
@@ -159,6 +166,7 @@ export function CreateFromSource({
   onOpenRequestHandled,
   branchRequest = null,
   onBranchRequestHandled,
+  issueActions,
 }: CreateFromSourceProps) {
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<Tab | null>(null);
@@ -205,6 +213,7 @@ export function CreateFromSource({
   );
   const selected = value ?? defaultBase;
   const originUrl = remote?.isGitHub ? remote.url : null;
+  const offGithub = remote ? "This repository's remote isn't on GitHub" : "This repository isn't on GitHub";
   const requestedTab =
     tab ??
     (selected?.kind === "pr"
@@ -218,7 +227,7 @@ export function CreateFromSource({
   const openTab = () => (value ? null : rememberedCreateSourceTab("local"));
   const activeTab: Tab =
     (requestedTab === "remote" && !remote) ||
-    (requestedTab === "prs" && !originUrl)
+    ((requestedTab === "prs" || requestedTab === "issues") && !originUrl)
       ? "local"
       : requestedTab;
   const prsRead = useRecoveringRead(
@@ -234,6 +243,16 @@ export function CreateFromSource({
       connected,
     },
   );
+
+  const issues = useCreateIssues({
+    readKey: originUrl,
+    reads: LOCAL_ISSUES,
+    actions: issueActions,
+    query,
+    shown: active && open && activeTab === "issues",
+    connected,
+    close: () => setOpen(false),
+  });
 
   useEffect(() => {
     if (!active || disabled) setOpen(false);
@@ -275,6 +294,7 @@ export function CreateFromSource({
         maxAgeMs: GIT_READ_MAX_AGE_MS,
       })
       .catch(() => {});
+    if (originUrl && openTab() === "issues") warmIssues(originUrl, LOCAL_ISSUES);
   };
   // A requested open behaves like the user clicking the trigger: reset the
   // search and tab, warm the same reads, then open. Keyed by request id only;
@@ -325,12 +345,13 @@ export function CreateFromSource({
       ? searchBranches(catalog.branches, query)
       : [];
   const prs = searchPullRequests(prsRead.data ?? NO_PRS, query);
-  const refreshing = branchesRead.refreshing || remoteRead.refreshing || prsRead.refreshing;
+  const refreshing = branchesRead.refreshing || remoteRead.refreshing || prsRead.refreshing || issues.refreshing;
   const refresh = () => {
     branchesRead.refresh();
     catalogRead.refresh();
     remoteRead.refresh();
     if (activeTab === "prs") prsRead.refresh();
+    if (activeTab === "issues") issues.refresh();
   };
   const sourceName =
     selected?.kind === "pr"
@@ -397,6 +418,7 @@ export function CreateFromSource({
         sideOffset={6}
         className="flex w-[480px] flex-col overflow-hidden p-0"
         aria-label="Create from source"
+        onCloseAutoFocus={issues.onCloseAutoFocus}
         onKeyDown={(event) => {
           if (event.key === "Escape" && !event.defaultPrevented) {
             event.preventDefault();
@@ -411,7 +433,7 @@ export function CreateFromSource({
             aria-label="Search sources"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search by name"
+            placeholder={activeTab === "issues" ? "Search by title or number" : "Search by name"}
             className="text-fg1 placeholder:text-fg3 min-w-0 flex-1 bg-transparent text-xs outline-none"
             spellCheck={false}
           />
@@ -439,6 +461,7 @@ export function CreateFromSource({
         <Tabs
           value={activeTab}
           onValueChange={(next) => {
+            if (!originUrl && (next === "prs" || next === "issues")) return;
             setTab(next as Tab);
             rememberCreateSourceTab("local", next as Tab);
           }}
@@ -474,14 +497,17 @@ export function CreateFromSource({
                 Branches
               </TabsTrigger>
             )}
-            <TabsTrigger value="prs" variant="chrome" disabled={!originUrl}>
-              Pull requests
-            </TabsTrigger>
-            <Tooltip label="Coming soon">
-              <TabsTrigger value="issues" variant="chrome" disabled>
-                Issues
-              </TabsTrigger>
-            </Tooltip>
+            {([["prs", "Pull requests"], ["issues", "Issues"]] as const).map(([value, label]) => (
+              // It stays in reach of the keyboard, so the reason does too.
+              <Tooltip key={value} label={offGithub} disabled={!catalog || !!originUrl}>
+                <span className="inline-flex">
+                  <TabsTrigger value={value} variant="chrome" aria-disabled={!originUrl || undefined}
+                    aria-description={catalog && !originUrl ? offGithub : undefined}>
+                    {label}
+                  </TabsTrigger>
+                </span>
+              </Tooltip>
+            ))}
           </TabsList>
           <div className="flex min-h-0 flex-col">
             <TabsContent value="local" className="m-0 min-h-0 max-h-[300px] flex-col data-[state=active]:flex">
@@ -580,6 +606,9 @@ export function CreateFromSource({
                 />
               </ReadState>
             </TabsContent>
+            <TabsContent value="issues" className="m-0 min-h-0 max-h-[300px] overflow-y-auto overscroll-contain">
+              <IssueList issues={issues} />
+            </TabsContent>
           </div>
         </Tabs>
       </PopoverContent>
@@ -598,9 +627,19 @@ export function UseDefaultBranch({ onClick }: { onClick: () => void }) {
   );
 }
 
-export function SourceIcon({ base }: { base: DispatcherBase | null }) {
+interface IssueBase {
+  kind: "issue";
+  number: number;
+  label: string;
+}
+const rowKey = (base: DispatcherBase | IssueBase) =>
+  base.kind === "issue" ? `issue:${base.number}` : `${base.kind}:${base.prNumber ?? base.branch}`;
+
+export function SourceIcon({ base }: { base: DispatcherBase | IssueBase | null }) {
   const Icon =
-    base?.kind === "pr"
+    base?.kind === "issue"
+      ? CircleDot
+    : base?.kind === "pr"
       ? GitPullRequest
       : base?.source === "github"
         ? GithubIcon
@@ -618,11 +657,14 @@ export function ReadState({
   loading,
   error,
   onRetry,
+  action,
   children,
 }: {
   loading: boolean;
   error: Error | null;
   onRetry: () => void;
+  /** Where the reason of the error can be changed. */
+  action?: { label: string; onClick: () => void };
   children: React.ReactNode;
 }) {
   if (loading)
@@ -637,9 +679,16 @@ export function ReadState({
         <span role="alert" className="text-red-text">
           {error.message}
         </span>
-        <Button type="button" variant="ghost" onClick={onRetry}>
-          Try again
-        </Button>
+        <div className="flex gap-1">
+          <Button type="button" variant="ghost" onClick={onRetry}>
+            Try again
+          </Button>
+          {action && (
+            <Button type="button" variant="ghost" onClick={action.onClick}>
+              {action.label}
+            </Button>
+          )}
+        </div>
       </div>
     );
   return children;
@@ -650,9 +699,12 @@ export function BaseList({
   virtualizeBranches = false,
 }: {
   rows: {
-    base: DispatcherBase;
+    base: DispatcherBase | IssueBase;
     secondary?: string;
-    selected: boolean;
+    /** Left out where a row can't be the chosen one. */
+    selected?: boolean;
+    /** It is being read. */
+    busy?: boolean;
     onClick: () => void;
   }[];
   emptyLabel: string;
@@ -662,7 +714,7 @@ export function BaseList({
   const pendingFocus = useRef<number | null>(null);
   const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
   const virtualized = virtualizeBranches && rows.length > BRANCH_VIEWPORT_ROWS;
-  const getItemKey = useCallback((index: number) => rows[index].base.branch, [rows]);
+  const getItemKey = useCallback((index: number) => rowKey(rows[index].base), [rows]);
   const rangeExtractor = useCallback((range: Parameters<typeof defaultRangeExtractor>[0]) => {
     const indices = defaultRangeExtractor(range);
     // Keep the active button mounted when pointer scrolling leaves it behind.
@@ -679,6 +731,7 @@ export function BaseList({
     rangeExtractor,
   });
   const virtualRows = virtualizer.getVirtualItems();
+  const spinner = useDelayedPending(rows.some(row => row.busy));
 
   useLayoutEffect(() => {
     const index = pendingFocus.current;
@@ -697,16 +750,17 @@ export function BaseList({
       </div>
     );
   const renderRow = (index: number, top?: number) => {
-    const { base, secondary, selected, onClick } = rows[index];
+    const { base, secondary, selected, busy, onClick } = rows[index];
     return (
       <Button
-        key={`${base.kind}:${base.prNumber ?? base.branch}`}
+        key={rowKey(base)}
         type="button"
         variant="ghost"
         onClick={onClick}
         data-source-row={index}
         onFocus={virtualized ? () => setFocusedIndex(index) : undefined}
-        aria-pressed={selected}
+        aria-pressed={busy || selected}
+        aria-busy={busy || undefined}
         title={base.label}
         className={cn(
           "h-8 w-full min-w-0 justify-start gap-2 px-2 font-normal",
@@ -714,7 +768,7 @@ export function BaseList({
         )}
         style={top === undefined ? undefined : { top }}
       >
-        <SourceIcon base={base} />
+        {busy && spinner ? <ZerosSpinner size={14} className="shrink-0" /> : <SourceIcon base={base} />}
         <span className="min-w-0 flex-1 truncate text-left">
           {base.label}
         </span>
@@ -780,6 +834,24 @@ export function BaseList({
         ) : rows.map((_, index) => renderRow(index))}
       </div>
     </div>
+  );
+}
+
+export function IssueList({ issues }: { issues: ReturnType<typeof useCreateIssues> }) {
+  return (
+    <ReadState loading={issues.loading} error={issues.error} onRetry={issues.refresh} action={issues.settingsAction}>
+      {issues.stale && <p role="status" className="text-fg3 px-3 py-2 text-xs">{issues.stale.message}</p>}
+      <BaseList
+        rows={issues.rows.map((row) => ({
+          base: { kind: "issue", number: row.number, label: `#${row.number} · ${row.title}` },
+          secondary: relativeAge(row.createdAt, Date.now()) ?? undefined,
+          busy: issues.reading === row.number,
+          onClick: () => void issues.pick(row.number),
+        }))}
+        emptyLabel={issues.emptyLabel}
+      />
+      {issues.more && <p role="note" className="text-fg3 px-3 pb-2 text-xs">These are the newest {issues.rows.length}. Search to find older ones.</p>}
+    </ReadState>
   );
 }
 

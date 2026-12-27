@@ -18,6 +18,7 @@ import build.zeros.core.chat.ChatAddress
 import build.zeros.core.chat.Chats
 import build.zeros.core.chat.KeptChats
 import build.zeros.core.link.WorkspaceLinks
+import build.zeros.core.link.takeOut
 import build.zeros.core.live.LiveNotice
 import build.zeros.core.live.LiveState
 import build.zeros.core.rooms.Rooms
@@ -110,6 +111,11 @@ public class OrganizationHome internal constructor(
             client = client,
             saved = savedSends,
             files = { _, content -> content },
+            takeOut = { chat, messageId ->
+                val workspaceId = chat.workspace.workspaceId
+                links.open(workspaceId).takeOut(chat.chatId, messageId)
+                chats.open(workspaceId, chat.chatId).askAgain()
+            },
             sends = sends,
             chats = chats,
             isOnline = isOnline,
@@ -185,6 +191,16 @@ public class OrganizationHome internal constructor(
                 .map { active -> active.mapTo(mutableSetOf()) { it.id.lowercase() } }
                 .distinctUntilChanged()
                 .collect(chats::keepOnly)
+        }
+        scope.launch {
+            lists.state
+                .map { lists ->
+                    lists.active.workspaces
+                        .orEmpty()
+                        .filter { it.isRunning }
+                }.map { running -> running.mapTo(mutableSetOf()) { it.id.lowercase() } }
+                .distinctUntilChanged()
+                .collect(links::heard)
         }
     }
 

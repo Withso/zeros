@@ -516,8 +516,7 @@ export function removeProject(projectId: string): void {
   gitRevisions.delete(projectId);
   forgetRepoHistoryPreference(projectId);
   forgetSidebarRepositoryFilter(projectId);
-  createComposerDrafts.prune(scope => scope.placement === "local" && scope.project !== null &&
-    findProjectForFolder(scope.project, projects)?.id === projectId);
+  createComposerDrafts.removeLocalProject(root => findProjectForFolder(root, projects)?.id === projectId);
   createComposerDrafts.flush();
   const next = projects.filter((p) => p.id !== projectId);
   saveProjects(next);
