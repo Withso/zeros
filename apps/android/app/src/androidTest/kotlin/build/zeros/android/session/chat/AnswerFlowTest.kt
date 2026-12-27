@@ -6,6 +6,7 @@ import android.view.Menu
 import android.view.Window
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertTextContains
@@ -611,5 +612,45 @@ class AnswerFlowTest : AboveFlow() {
                 app.drafts.all.value.values
                     .any { it.handoff != null && it.words.text == "When storage stalls" },
         )
+    }
+
+    @Test fun deleteOfflineFirst() {
+        open()
+        branch()
+        compose.runOnIdle { app.cloud.isOnline = false }
+        send("Discard this")
+        app.closeKeyboard()
+        waitFor(hasText("Waiting for connection"))
+        press("More for this message")
+        press("Delete")
+        waitFor(hasText("Message deleted"))
+        send("Replacement question")
+        app.closeKeyboard()
+        compose.runOnIdle { app.cloud.isOnline = true }
+        app.waitUntil { prompts.isNotEmpty() }
+        assertEquals("Replacement question", prompts.single().shown)
+        assertTrue("Missing context on replacement", prompts.single().text.contains("1,520 ms"))
+    }
+
+    @Test fun reorderOffline() {
+        open()
+        branch()
+        compose.runOnIdle { app.cloud.isOnline = false }
+        send("My first")
+        app.closeKeyboard()
+        waitFor(hasText("Waiting for connection"))
+        send("My second")
+        app.closeKeyboard()
+        press("2 queued messages")
+        waitFor(hasText("My second") and !hasSetTextAction())
+        val actions = compose.onNodeWithText("My second").fetchSemanticsNode().config[SemanticsActions.CustomActions]
+        compose.runOnUiThread { actions.first { it.label == "Move up" }.action() }
+        compose.waitForIdle()
+        compose.runOnIdle { app.cloud.isOnline = true }
+        app.waitUntil { prompts.firstOrNull()?.chat?.state == LiveState.Working }
+        assertEquals("My second", prompts.first().shown)
+        compose.runOnIdle { app.cloud.status(prompts.first().chat, LiveState.Idle) }
+        app.waitUntil { prompts.size == 2 }
+        assertEquals(listOf(true, false), prompts.map { it.text.contains("1,520 ms") })
     }
 }

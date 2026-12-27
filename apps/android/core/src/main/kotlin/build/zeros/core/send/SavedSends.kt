@@ -4,6 +4,7 @@ import build.zeros.core.Placement
 import build.zeros.core.WireJson
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.chat.ChatAddress
+import build.zeros.core.transcripts.Handoff
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import java.io.IOException
@@ -70,6 +71,7 @@ private class Head(
     val readFrom: Long,
     val goesOn: Boolean? = null,
     val editing: String? = null,
+    val handoff: Handoff? = null,
 )
 
 /** What [account] still has to send. Null while that isn't known. */
@@ -97,6 +99,7 @@ internal fun SavedSendQueue.queue(): SendQueue {
         readFrom = head.readFrom,
         goesOn = head.goesOn,
         editing = head.editing,
+        handoff = head.handoff,
         unreadable = messages.keys - readable.keys,
     )
 }
@@ -126,7 +129,7 @@ private fun <T> decoded(
 internal fun SendQueue.changeFrom(last: SendQueue): SendQueueChange {
     val before = last.messages.associateBy { it.id }
     val order = messages.map { it.id }
-    val head = Head(order, isPaused, stop, stoppedTurns, readFrom, goesOn, editing)
+    val head = Head(order, isPaused, stop, stoppedTurns, readFrom, goesOn, editing, handoff)
     return SendQueueChange(
         head = WireJson.encodeToString(head).takeUnless { this == SendQueue() },
         messages =

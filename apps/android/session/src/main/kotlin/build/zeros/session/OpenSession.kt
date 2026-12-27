@@ -171,7 +171,7 @@ internal class OpenSession(
             },
         stop = stop,
         agent = room?.agentId,
-        last = room?.last,
+        last = room?.last ?: desk.sender.state.value.pendingChoice,
         commands = commands,
         compact = compact.takeIf { room?.agentId != null && !room.isNew },
         // An answer doesn't wait with the messages.

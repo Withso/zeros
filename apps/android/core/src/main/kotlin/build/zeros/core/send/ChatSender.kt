@@ -227,7 +227,7 @@ public class ChatSender internal constructor(
                     val next = it.with(message, place)
                     if (unavailable) {
                         next.notSent(
-                            message,
+                            checkNotNull(next[id]),
                             Posted.Refused(SendProblem.AgentNotSetUp, options.agent),
                         )
                     } else {
@@ -259,7 +259,9 @@ public class ChatSender internal constructor(
             change(mustSave = false) { if (own != null && it[own]?.isHere == true) it.copy(editing = own) else it }
             if (own == null || queue.editing != own) return@here null
             stopPreparing(own)
-            queue[own]
+            queue[own]?.let { item ->
+                item.copy(content = item.content.copy(handoff = item.content.handoff ?: queue.handoff))
+            }
         }
 
     /** Keeps its place. [ofId] is the message the words are for, so they never replace those of another one. */
@@ -585,6 +587,7 @@ public class ChatSender internal constructor(
         mutableState.value =
             SendState(
                 isReady = true,
+                pendingChoice = queue.handoff?.choice,
                 rows = rows,
                 outgoing = outgoing,
                 isPaused = queue.isPaused,
@@ -696,11 +699,12 @@ public class ChatSender internal constructor(
 
     private suspend fun post(message: QueuedMessage) {
         val stopsBefore = stops
+        val content = message.content.copy(handoff = message.content.handoff ?: queue.handoff)
         val body =
-            message.body ?: if (message.content.handoff == null) {
+            message.body ?: if (content.handoff == null) {
                 WireJson.encodeToString(message.request())
             } else {
-                withContext(Dispatchers.Default) { message.request().encodedWithHandoff(message.content, MOST_BYTES) }
+                withContext(Dispatchers.Default) { message.request().encodedWithHandoff(content, MOST_BYTES) }
             }
         if (body.encodeToByteArray().size > MOST_BYTES) return fail(message, SendProblem.TooLarge)
         // Nothing leaves that isn't on the disk as leaving, or that isn't what is next any more.
@@ -1008,7 +1012,15 @@ public class ChatSender internal constructor(
         change(mustSave = false) { now ->
             // Meanwhile the person may have taken one back.
             val done = over.filter { (message) -> message.id != takenBack && now[message.id]?.state == State.Delivered }
-            var next = now.begun(begun).read(lastOver?.receipt?.sequence?.minus(1) ?: 0)
+            var next =
+                now
+                    .begun(
+                        begun +
+                            done
+                                .map {
+                                    it.first.id
+                                }.filterNot(names::containsKey),
+                    ).read(lastOver?.receipt?.sequence?.minus(1) ?: 0)
             for ((message) in done) {
                 val again = names[message.id]
                 next =

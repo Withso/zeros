@@ -106,7 +106,11 @@ public class Composer internal constructor(
         screen.launch {
             session.news.collect { news ->
                 // From here on the chat itself says what it runs with.
-                if (news.last != null && news.last == desk.choices.chats.value[chatId]) desk.choices.sent(chatId)
+                if (news.agent != null && news.last != null &&
+                    news.last == desk.choices.chats.value[chatId]
+                ) {
+                    desk.choices.sent(chatId)
+                }
             }
         }
         screen.launch {

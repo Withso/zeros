@@ -34,7 +34,7 @@ class SideChatPromptTest {
         runTest {
             val phone = SendPhone(this)
             phone.isOnline.value = false
-            val draft = Draft(Words("first"), handoff = handoff)
+            val draft = Draft(Words("first"), handoff = handoff.copy(choice = OPTIONS.choice))
             val sent = draft.send()
             assertNull(sent.rest.handoff)
             val content = sent.message.message(null)
@@ -47,8 +47,8 @@ class SideChatPromptTest {
             phone.start()
             val changed = assertNotNull(phone.tap { edit(saved.id) }).content
             assertEquals("changed", changed.text)
-            assertEquals(handoff, changed.asDraft.handoff)
-            assertEquals(handoff, changed.asDraft.followedBy(Draft(Words("more"))).handoff)
+            assertEquals(draft.handoff, changed.asDraft.handoff)
+            assertEquals(draft.handoff, changed.asDraft.followedBy(Draft(Words("more"))).handoff)
         }
 
     @Test
