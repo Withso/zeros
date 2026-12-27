@@ -40,8 +40,8 @@ export interface BotsSidebarProps {
   onSelect: (id: string) => void;
   onNew: () => void;
   onToggleAll: () => void;
-  /** The selected Bot's sessions; undefined while its history loads. */
-  sessions: readonly BotSessionRef[] | undefined;
+  /** The selected Bot's sessions; undefined while its history loads, null when it is closed to the owner. */
+  sessions: readonly BotSessionRef[] | null | undefined;
   sessionsError: boolean;
   onRetrySessions: () => void;
   onOpenSession: (session: BotSessionRef) => void;
@@ -84,7 +84,7 @@ export function BotsSidebar(props: BotsSidebarProps) {
           </div>
           <BotRows {...props} />
         </div>
-        {selected && (
+        {selected && props.sessions !== null && (
           <div className="border-border1 mt-2 flex flex-col gap-0.5 border-t pt-2" data-bot-sessions="">
             <SidebarGroupHeader
               level="section"
@@ -161,7 +161,7 @@ function BotRow({ bot, active, onSelect }: { bot: BotSummary; active: boolean; o
 }
 
 function BotSessionRows({ sessions, sessionsError, onRetrySessions, onOpenSession, agent }: BotsSidebarProps) {
-  if (sessions === undefined) {
+  if (!sessions) {
     if (sessionsError) return <BotRetryLine cause="Couldn’t load sessions" onRetry={onRetrySessions} small />;
     return (
       <div aria-busy="true" aria-label="Loading sessions" className="flex flex-col">

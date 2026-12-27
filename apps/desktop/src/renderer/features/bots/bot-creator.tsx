@@ -33,7 +33,7 @@ import {
 import { createOneBot } from "./bot-create";
 import { BotModelMenu } from "./bot-model-menu";
 import { BotRetryLine } from "./bot-retry-line";
-import { BLOCKER_TITLE, botEffortLabel, errorText, fitChoice, missingBotAgentText, modelLabel, type ModelChoice } from "./bots-model";
+import { BLOCKER_TITLE, botEffortLabel, errorText, fitChoice, modelLabel, type ModelChoice } from "./bots-model";
 import { botsListCache, publishProfile, refreshBotsList, scopeKey, useNewBotModels, type BotsScope } from "./bots-data";
 import { newBotDraft, type NewBotDraft } from "./bots-nav";
 
@@ -46,8 +46,6 @@ const ROW_VALUE = cn(
 
 export interface BotCreatorProps {
   scope: BotsScope;
-  /** Named where the owner's agents are connected; null in Personal. */
-  organizationName: string | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onCreated: (profile: BotProfile) => void;
@@ -61,7 +59,7 @@ export function BotCreator(props: BotCreatorProps) {
   );
 }
 
-function CreatorBody({ scope, organizationName, onOpenChange, onCreated }: BotCreatorProps) {
+function CreatorBody({ scope, onOpenChange, onCreated }: BotCreatorProps) {
   // A trip to Settings unmounts the dialog; coming back finds the same Bot.
   const [draft] = useState(() => newBotDraft(scopeKey(scope)));
   const [avatar, setAvatar] = useState<BotAvatarConfig>(() => draft.avatar ?? randomAvatar());
@@ -92,7 +90,7 @@ function CreatorBody({ scope, organizationName, onOpenChange, onCreated }: BotCr
   const trimmed = name.trim();
   const noModels = !!ready && !fitChoice(ready);
   const blocker = noModels
-    ? models.missing ? missingBotAgentText(models.missing, organizationName) : "No models are available to this organization"
+    ? models.missing ? "Bots run on Claude or Cursor." : "No models are available to this organization"
     : !ready ? (models.error ? "Couldn’t load models" : "Loading models")
       : !choice ? "Loading models" : null;
 
@@ -351,7 +349,7 @@ function ModelRow({
   }, [choice, options]);
   if (error) return <BotRetryLine cause="Couldn’t load models" onRetry={onRetry} small className="h-8 px-2" />;
   if (onConnect) {
-    return <Button type="button" variant="secondary" onClick={onConnect} data-bots-connect-agent="">Connect Claude or Cursor</Button>;
+    return <Button type="button" variant="secondary" onClick={onConnect} data-bots-connect-agent="">Connect agents</Button>;
   }
   if (!options || !choice || !summary) {
     return (

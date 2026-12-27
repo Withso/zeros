@@ -145,11 +145,11 @@ describe("a pending message while a Bot is missing", () => {
     expect(client.sendBotMessage).toHaveBeenCalledTimes(1);
   });
 
-  it("clears the pending message if access ends during a cold profile read", async () => {
-    await hold();
-    client.getBot.mockRejectedValueOnce(new ControlPlaneError(403, "forbidden", "No access"));
+  it("keeps the pending message when a cold profile read is refused", async () => {
+    const held = await hold();
+    client.getBot.mockRejectedValueOnce(new ControlPlaneError(403, "github_cloud_access_denied", "No access"));
     await open(bots, HERALD);
-    expect(pendingSend(key)).toBeNull();
+    expect(pendingSend(key)).toEqual(held);
   });
 
   it("keeps the message on a 503 and clears it after deletion here", async () => {
@@ -183,23 +183,6 @@ describe("a pending message while a Bot is missing", () => {
   });
 });
 
-describe("a membership that ended", () => {
-  it("hides the Bots at once and offers another organization", async () => {
-    const key = botKey(scope, SCOUT);
-    client.sendBotMessage.mockRejectedValueOnce(new TypeError("offline"));
-    await sendToBot(ORG, SCOUT, key, "Private");
-    client.listBots.mockRejectedValueOnce(new ControlPlaneError(403, "forbidden", "No access"));
-    await open([]);
-    const message = host.querySelector("[data-bots-message]")!;
-    expect(message.textContent).toContain("You’re no longer in Acme");
-    expect(pendingSend(key)).toBeNull();
-    const button = [...message.querySelectorAll("button")].find((entry) => entry.textContent === "Switch organization")!;
-    expect(button).toBeDefined();
-    await act(async () => { button.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
-    expect(document.querySelector("[data-organization-rows] [role='menuitem']")).not.toBeNull();
-  });
-});
-
 describe("the sidebar beside an archived Bot", () => {
   it("keeps the open archived Bot's Sessions, and its row out of the list", async () => {
     await open([bot(SCOUT, "Scout"), bot(HERALD, "Herald", { lifecycle: "archived" })], HERALD);
@@ -220,6 +203,30 @@ describe("the sidebar beside an archived Bot", () => {
   it("never says so to an owner who has no Bot at all", async () => {
     await open([]);
     expect(slot.textContent).not.toContain("No active Bots");
+  });
+});
+
+describe("All Bots", () => {
+  const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+  const tile = (id: string) => host.querySelector(`[data-bot-tile="${id}"]`)?.textContent;
+
+  it("shows the active Bots with nothing but the time", async () => {
+    await open([
+      bot(SCOUT, "Scout", { activity: "working", updatedAt: ago(3_600_000) }),
+      bot(HERALD, "Herald", { hasRun: false, updatedAt: ago(1_000) }),
+    ]);
+    act(() => slot.querySelector<HTMLButtonElement>("[data-bots-all-toggle]")!.click());
+    expect([...host.querySelectorAll("[role='tab']")].map((tab) => tab.textContent)).toEqual(["Active 2", "Archived 0"]);
+    expect(host.querySelector("[role='tabpanel']")?.getAttribute("aria-label")).toBe("Active Bots");
+    expect(tile(SCOUT)).toBe("Scout1h ago");
+    expect(tile(HERALD)).toBe("HeraldJust now");
+  });
+
+  it("says only that no Bot is active when every Bot is archived", async () => {
+    await open([bot(SCOUT, "Scout", { lifecycle: "archived" })]);
+    expect([...host.querySelectorAll("[role='tab']")].map((tab) => tab.textContent)).toEqual(["Active 0", "Archived 1"]);
+    expect(host.querySelector("[role='tabpanel']")?.textContent).toBe("No active Bots");
+    expect(host.querySelector("[data-bots-empty]")).toBeNull();
   });
 });
 

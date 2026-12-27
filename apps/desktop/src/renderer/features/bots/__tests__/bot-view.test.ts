@@ -91,18 +91,19 @@ describe("BotView", () => {
     client.getBotMessages.mockResolvedValue({ proRequired: true, queue: [], nextAfter: null, lifecycle: "active", activity: "idle",
       messages: ["First", "Second"].map(text => ({ text, id: text, role: "user", replyWithheld: true, createdAt: summary.updatedAt })) });
     act(() => root.render(createElement(TooltipProvider, null, createElement(BotView, {
-      scope, summary, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(), onGone: vi.fn(),
+      scope, summary, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(),
     }))));
     await settle();
     expect(host.textContent).toContain("First");
     expect(host.textContent).toContain("Second");
     expect(host.textContent?.match(/These answers show again when Pro is active/g)).toHaveLength(1);
-    expect(host.querySelector('[aria-description*="Cloud workspaces need Pro"]')).not.toBeNull();
+    expect(host.querySelector("[data-bot-pro-ended]")?.textContent).toBe("You no longer have access to BotsUpgrade");
+    expect(host.querySelector("[data-bot-composer]")).toBeNull();
   });
 
   it("never clears a hold another window placed; the owner takes it over only by editing", async () => {
     act(() => root.render(createElement(TooltipProvider, null, createElement(BotView, {
-      scope, summary, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(), onGone: vi.fn(),
+      scope, summary, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(),
     }))));
     await settle();
     expect(host.querySelector(`[data-bot-queue-row='${heldElsewhere.id}']`)).not.toBeNull();
@@ -131,7 +132,7 @@ describe("BotView", () => {
     });
     client.getBotFile.mockImplementation(() => new Promise((resolve) => { resolveFile = resolve; }));
     const view = (active: boolean) => createElement(TooltipProvider, null, createElement(BotView, {
-      scope, summary, active, onOpenGeneral: vi.fn(), onReconnect: vi.fn(), onGone: vi.fn(),
+      scope, summary, active, onOpenGeneral: vi.fn(), onReconnect: vi.fn(),
     }));
     act(() => root.render(view(true)));
     await settle();
@@ -151,7 +152,7 @@ describe("BotView", () => {
     withFile();
     client.getBotFile.mockRejectedValue(new ControlPlaneError(status, "x", message));
     act(() => root.render(createElement(TooltipProvider, null, createElement(BotView, {
-      scope, summary, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(), onGone: vi.fn(),
+      scope, summary, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(),
     }))));
     await settle();
     expect(host.querySelector("[data-bot-file-denied]")).toBeNull();
@@ -167,6 +168,29 @@ describe("BotView", () => {
     expect(host.innerHTML).not.toContain("secret-plan");
     expect(toast.error).not.toHaveBeenCalled();
     expect(host.textContent).toContain("Notes");
+  });
+
+  it("keeps saying so while the conversation is read again and after another Bot, until the file opens again", async () => {
+    await openTheFile(403);
+    const again = () => act(async () => { botHistoryCache.invalidate(botKey(scope, BOT)); });
+    await again();
+    await settle();
+    expect(host.querySelector("[data-bot-file-denied]")).not.toBeNull();
+    act(() => root.render(createElement("div")));
+    act(() => root.render(createElement(TooltipProvider, null, createElement(BotView, {
+      scope, summary, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(),
+    }))));
+    await settle();
+    expect(host.querySelector("[data-bot-file-denied]")).not.toBeNull();
+    expect(host.innerHTML).not.toContain("secret-plan");
+    client.getBotFile.mockResolvedValue({ name: "secret-plan.md", markdown: "# Plan" });
+    await again();
+    await settle();
+    expect(host.querySelector("[data-bot-file-denied]")).toBeNull();
+    expect(host.querySelector("[data-bot-file]")?.textContent).toContain("secret-plan.md");
+    // Asking is quiet: nothing opens, and nothing is said.
+    expect(document.querySelector("[role='dialog']")).toBeNull();
+    expect(toast.error).not.toHaveBeenCalled();
   });
 
   it.each([404, 401, 500])("keeps the file's card and its short notice after %i", async (status) => {
@@ -217,7 +241,7 @@ describe("BotView", () => {
     const queued = { id: "66666666-6666-4666-8666-666666666666", text: "Check refunds", revision: 5, editing: false };
     client.getBotMessages.mockResolvedValue({ messages: [], nextAfter: null, queue: [queued], lifecycle: "paused", activity: "idle" });
     act(() => root.render(createElement(TooltipProvider, null, createElement(BotView, {
-      scope, summary: { ...summary, lifecycle: "paused" }, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(), onGone: vi.fn(),
+      scope, summary: { ...summary, lifecycle: "paused" }, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(),
     }))));
     await settle();
     const input = host.querySelector<HTMLTextAreaElement>("[data-bot-input]")!;
@@ -265,7 +289,7 @@ describe("BotView", () => {
     });
     client.getBotMessages.mockResolvedValue({ messages: [], nextAfter: null, queue: [], lifecycle: "active", activity: "idle" });
     act(() => root.render(createElement(TooltipProvider, null, createElement(BotView, {
-      scope, summary, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(), onGone: vi.fn(),
+      scope, summary, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(),
     }))));
     await settle();
     act(() => { host.querySelector<HTMLButtonElement>("[data-bot-name-pill]")!.click(); });
@@ -297,7 +321,7 @@ describe("BotView", () => {
     });
     client.getBotMessages.mockResolvedValue({ messages: [], nextAfter: null, queue: [], lifecycle: "active", activity: "failed", recovery: "replace" });
     act(() => root.render(createElement(TooltipProvider, null, createElement(BotView, {
-      scope, summary: { ...summary, activity: "failed" }, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(), onGone: vi.fn(),
+      scope, summary: { ...summary, activity: "failed" }, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(),
     }))));
     await settle();
     const card = host.querySelector("[data-bot-pending='recovery']")!.textContent;
@@ -314,7 +338,7 @@ describe("BotView", () => {
   const renderLost = async () => {
     client.getBotMessages.mockResolvedValue({ messages: [], nextAfter: null, queue: [], lifecycle: "active", activity: "failed", recovery: "replace" });
     act(() => root.render(createElement(TooltipProvider, null, createElement(BotView, {
-      scope, summary: { ...summary, activity: "failed" }, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(), onGone: vi.fn(),
+      scope, summary: { ...summary, activity: "failed" }, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(),
     }))));
     await settle();
   };
@@ -336,7 +360,7 @@ describe("BotView", () => {
     ({ messages: [], nextAfter: null, queue, lifecycle: "active", activity: recovery ? "failed" : "idle", recovery });
   const renderView = async (onReconnect = vi.fn()) => {
     act(() => root.render(createElement(TooltipProvider, null, createElement(BotView, {
-      scope, summary, active: true, onOpenGeneral: vi.fn(), onReconnect, onGone: vi.fn(),
+      scope, summary, active: true, onOpenGeneral: vi.fn(), onReconnect,
     }))));
     await settle();
     return host.querySelector<HTMLTextAreaElement>("[data-bot-input]")!;
@@ -371,7 +395,7 @@ describe("BotView", () => {
     client.getBotMessages.mockResolvedValue({ messages: [], nextAfter: null, queue: [], lifecycle: "archived", activity: "sleeping" });
     client.performBotAction.mockRejectedValueOnce(new TypeError("Failed to fetch"));
     act(() => root.render(createElement(TooltipProvider, null, createElement(BotView, {
-      scope, summary: { ...summary, lifecycle: "archived" }, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(), onGone: vi.fn(),
+      scope, summary: { ...summary, lifecycle: "archived" }, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(),
     }))));
     await settle();
     const bar = () => host.querySelector("[data-bot-restore]");
@@ -561,13 +585,12 @@ describe("BotView", () => {
 
   it("keeps the failed wake message in Personal history while Pro is inactive", async () => {
     client.getBotMessages.mockResolvedValue({ ...failedWake("restart"), proRequired: true });
-    const input = await renderView();
+    await renderView();
     expect(wakeCard()).toBeNull();
     expect(host.querySelector("[data-bot-user-message]")?.textContent).toContain(wakeRequest.text);
     expect(host.querySelector("[data-bot-turn-retry]")).toBeNull();
-    typeInto(input, "Draft");
-    pressEnter(input);
-    await settle();
+    expect(host.querySelector("[data-bot-pro-ended]")).not.toBeNull();
+    expect(host.querySelector("[data-bot-input]")).toBeNull();
     expect(client.sendBotMessage).not.toHaveBeenCalled();
     expect(client.retryBotWake).not.toHaveBeenCalled();
   });

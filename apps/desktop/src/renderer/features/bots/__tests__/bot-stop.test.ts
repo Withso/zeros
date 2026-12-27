@@ -84,7 +84,7 @@ const checkAgain = () => click(find("[data-bot-pending='stop'] [data-bot-pending
 const revisions = () => client.performBotAction.mock.calls.map((call) => call[3]);
 const open = async (active = true) => {
   act(() => root.render(createElement(TooltipProvider, null, createElement(BotView, {
-    scope, summary: { ...summary, lifecycle: server.lifecycle }, active, onOpenGeneral: vi.fn(), onReconnect: vi.fn(), onGone: vi.fn(),
+    scope, summary: { ...summary, lifecycle: server.lifecycle }, active, onOpenGeneral: vi.fn(), onReconnect: vi.fn(),
   }))));
   await settle();
 };
@@ -263,22 +263,23 @@ describe("a Stop that isn't confirmed", () => {
     expect(find<HTMLButtonElement>("[data-bot-send]")!.disabled).toBe(false);
   });
 
-  it("keeps Check again available when Pro ends and blocks Send after Stop is confirmed", async () => {
+  it("keeps Check again available when Pro ends, above the way to Upgrade", async () => {
     faults = ["never arrived"];
     await open();
     await click(stopButton());
     server.proRequired = true;
     await pass(10_250);
-    const send = () => find<HTMLButtonElement>("[data-bot-send]")!;
+    const upgrade = () => find("[data-bot-pro-ended]")?.textContent;
     expect(card()?.textContent).toContain("Stop not confirmed");
-    expect(send().getAttribute("aria-description")).toContain("Stop not confirmed");
+    expect(upgrade()).toBe("You no longer have access to BotsUpgrade");
+    expect(stopButton()).toBeNull();
     await checkAgain();
     expect(revisions()).toEqual([4, 4]);
     confirm();
     await hint();
     expect(card()).toBeNull();
-    expect(send().getAttribute("aria-description")).toContain("Cloud workspaces need Pro");
-    expect(send().disabled).toBe(true);
+    expect(upgrade()).toBe("You no longer have access to BotsUpgrade");
+    expect(find("[data-bot-send]")).toBeNull();
     expect(client.sendBotMessage).not.toHaveBeenCalled();
   });
 
