@@ -716,7 +716,17 @@ it.each([true, "projectless"] as const)("confines Bot parent %s to its private M
   if (botParent === "projectless") names.unshift("ListProjects");
   expect(options.allowedTools).toEqual(names.map(name => "mcp__zeros_workspace__" + name));
   expect(String(options.systemPrompt).includes("ListProjects")).toBe(botParent === "projectless");
+  expect(options.systemPrompt).toMatch(/attachment.*file\.name.*file\.markdown/s);
   expect(await options.canUseTool!("Bash", {}, {} as never)).toMatchObject({ behavior: "deny" });
   expect(options.env).not.toHaveProperty("GIT_ASKPASS");
   query.push(result(sent.uuid)); await turn;
+});
+
+it("does not intercept an ordinary Claude session ending", async () => {
+  const { driver, queries } = setup();
+  await driver.open(input);
+  const turn = driver.prompt(text("ok")), query = queries[0]!, sent = await query.read();
+  expect(query.args.options.hooks?.Stop).toBeUndefined();
+  query.push(result(sent.uuid));
+  await turn;
 });

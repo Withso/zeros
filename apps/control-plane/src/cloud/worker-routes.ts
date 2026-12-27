@@ -1134,7 +1134,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
         if (auth.workspace.botParent && read.prompts.length) {
           if (!deps.botConversations || !supportsParent(features, auth.workspace.botParent)) throw unauthorized();
           try {
-            await deps.botConversations.assignment(auth.workspace);
+            await deps.botConversations.assignment(auth.workspace, read.prompts);
           } catch (error) {
             if (!(error instanceof HttpError) || ![401, 403, 404, 409, 422].includes(error.status)) throw error;
             for (const { payload, deliveryId } of read.prompts)

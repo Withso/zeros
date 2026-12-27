@@ -42,6 +42,8 @@ import path from "node:path";
 
 import {
   copiedDesignOidAttribute,
+  designDuplicateReader,
+  designTransferStyles,
   remapDesignStyleElements,
   createDesignWebDocumentState,
   designSlotOfNodeId,
@@ -1277,8 +1279,13 @@ export async function transferDesignNode(
         .join("");
       fragment = `<div data-oid="${nodeId}"${carried}>${fragment}</div>`;
     }
+    let copies;
     if (input.duplicateNodeId) {
-      fragment = mutateDesignNodeDeleteSource(mutateDesignNodeDuplicateSource(fragment, nodeId, input.duplicateNodeId), nodeId);
+      const duplicate = designDuplicateReader(fragment, linkedComponentCopy ? undefined :
+        (_, ids) => designTransferStyles(record?.element ?? body, ids));
+      const copy = duplicate(nodeId, input.duplicateNodeId);
+      fragment = copy.fragment;
+      if (copy.transfer) copies = [copy.transfer];
       nodeId = input.duplicateNodeId;
     }
     const root =
@@ -1379,7 +1386,7 @@ export async function transferDesignNode(
         );
       source = withPositionedParent(source, destination.file, input.parentId, input.parentStyles);
       if (!linkedComponentCopy)
-        source = carryDesignStyles(sourceDocument, fromSource, sourceFile, [span], source, destination.file);
+        source = carryDesignStyles(sourceDocument, fromSource, sourceFile, [span], source, destination.file, undefined, copies);
       after = { ...destination, source };
     } else {
       const base = "frame";
@@ -1402,13 +1409,20 @@ export async function transferDesignNode(
         "",
         sourceFile,
       );
+      let head = fromSource.slice(0, bodySpan.startTag.endOffset);
+      if (copies) {
+        for (const { element } of elementRecords(sourceDocument).reverse()) {
+          const location = element.sourceCodeLocation;
+          if (element.tagName === "style" && location && location.endOffset <= bodySpan.startTag.endOffset)
+            head = head.slice(0, location.startOffset) + head.slice(location.endOffset);
+        }
+      }
+      const document = head + fragment + fromSource.slice(bodySpan.endTag.startOffset);
       after = {
         file,
         pageId: page.id,
         source: rebaseDesignHtmlReferences(
-          fromSource.slice(0, bodySpan.startTag.endOffset) +
-            fragment +
-            fromSource.slice(bodySpan.endTag.startOffset),
+          copies ? carryDesignStyles(sourceDocument, fromSource, sourceFile, [span], document, sourceFile, undefined, copies) : document,
           sourceFile,
           file,
           { strict: true },

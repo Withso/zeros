@@ -102,6 +102,7 @@ interface Runtime {
   /** This execution's calls to Zeros servers, by tool call: the server's id and a name from its native key. */
   mcpCalls?: Map<string, { serverId: string; keyName?: string }>;
   workspaceTools?: WorkspaceToolGrant;
+  botTools?: BotParentTools;
   /** Team sharing (activated): the person this turn runs as, from its lease. The driver lives only as long as it. */
   context?: { id: string; lease: CloudV2TurnLease; env?: { directory: string; variables: Record<string, string>; unexported?: Unexported }; ended?: CloudV2ContextReason; backgroundHeld?: true };
   contextRetirement?: Promise<void>;
@@ -1214,14 +1215,15 @@ export class Agents {
           if (!this.botParent || context || route.chatId !== parent.chatId || !active?.outbox || route.permissionMode !== "plan" || route.agentId === "codex")
             throw new WorkspaceError("invalid-params", "Invalid Bot turn.");
           const turn = { chatId: route.chatId, userMessageId: active.userMessageId, deliveryId: active.outbox.deliveryId };
-          route.workspaceTools = await this.botParent.mcp.admit(executionId, new BotParentTools(this.botParent, turn, assertToolsCurrent, () => {
+          route.botTools = new BotParentTools(this.botParent, turn, assertToolsCurrent, () => {
             assertToolsCurrent();
             const current = route.active;
             if (!route.nativeRunning || route.activePermissionMode !== "plan" || route.cancelling || current?.cancelRequested ||
                 current?.userMessageId !== turn.userMessageId || current.outbox?.deliveryId !== turn.deliveryId ||
                 !current.outbox.dispatchId || current.outbox.epoch !== this.store.deliveryEpoch(turn.chatId))
               throw new WorkspaceError("session-expired", "Bot delivery ended.");
-          }));
+          });
+          route.workspaceTools = await this.botParent.mcp.admit(executionId, route.botTools);
         } else route.workspaceTools = await this.workspaceToolFactory?.({ coordination, agentId: route.agentId, conversationId: route.chatId, executionId, nativeExecutionId: route.id,
           assertCurrent: assertToolsCurrent, assertExecutionCurrent });
         assertToolsCurrent();
@@ -1235,6 +1237,9 @@ export class Agents {
         const native = await driver.open({ ...(parent ? {
           botParent: parent.projectless ? "projectless" : true, cwd: this.botParent!.directory, sessionId: route.id, model: route.model, effort: route.effort,
           fast: parent.fast, modeId: "plan", mcpServers: route.workspaceTools!.servers,
+          ...(route.agentId === "claude" ? { botReplyReminder: () =>
+            route.driver === driver && !this.lifetime.signal.aborted && !route.turnFailureNotice
+              ? route.botTools?.takeReminder() : undefined } : {}),
         } : { ...(instructions ? { instructions } : {}), reviewModel: this.config.workspace.behavior?.review,
           ...reviewOptions(this.config.workspace.behavior), sessionId: route.id, cwd: this.scope.root, model: route.model, effort: route.effort, fast: route.fast, speed: route.speed, ...(route.modelContext ? { context: route.modelContext } : {}), ...(route.outputStyle ? { outputStyle: route.outputStyle } : {}), ...(route.autoCompactWindow !== undefined ? { autoCompactWindow: route.autoCompactWindow } : {}),
           ...(route.commitCredit !== undefined ? { commitCredit: route.commitCredit } : {}),
@@ -1745,7 +1750,12 @@ export class Agents {
         }
         finally {
           route.nativeRunning = false;
-          if (this.config.botParent) await this.retireWorkspaceTools(route);
+          if (this.config.botParent) {
+            await this.retireWorkspaceTools(route);
+            const line = BotParentTools.missingReplyLog(route.botTools);
+            if (line) this.log?.(line);
+            route.botTools = undefined;
+          }
         }
         const endedAt = Date.now();
         // Cancelled after begin, or its lease refused or rejected: no one will retire that context through route.context,

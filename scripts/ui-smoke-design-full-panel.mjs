@@ -112,11 +112,19 @@ export async function runDesignFullPanelSmoke({ page, check }) {
   check("a row stands at the same place for a layer of the same kind", await place() === first);
 
   const width = panel.getByRole("textbox", { name: "W", exact: true }), kept = await width.inputValue();
+  const error = page.locator('[data-design-field-message="error"]');
   for (const words of ["auto", "calc(100% - 20px)"]) {
     await width.fill(words);
     await page.keyboard.press("Enter");
-    await expect(panel.getByText(`takes a number here. Kept ${kept}.`, { exact: false })).toBeVisible();
+    const refusal = `Width takes a number here. Kept ${kept}.`;
+    await expect(panel.getByRole("status").filter({ hasText: refusal })).toBeVisible();
+    await expect(error).toHaveText(refusal);
+    await expect(error).toBeVisible();
     await page.keyboard.press("Escape");
+    await expect(error).toHaveCount(0);
+    await expect(width).toHaveValue(kept);
+    check(`Escape dismisses the refusal of ${words} and keeps the selected layer`,
+      await page.evaluate(() => window.__zerosHarnessDesignSurface.ui.getState().byWorkspace.ws_design_harness.selectedNodeId) === "home-heading");
   }
   await page.locator('[data-design-frame="pricing.html"] [data-design-frame-label]').click();
   await width.fill("1200px");
