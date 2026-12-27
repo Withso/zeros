@@ -65,7 +65,7 @@ const profilerCommits: Array<{ id: string; phase: string; actualDuration: number
 const requestedEngineDelay = Number(new URLSearchParams(window.location.search).get("engineDelayMs") ?? 400);
 const engineDelayMs = measureContinuityHarness
   ? Math.max(0, Math.min(500, Number.isFinite(requestedEngineDelay) ? requestedEngineDelay : 400)) : 0;
-const delayedOperations = new Set(["design.frames.prepare", "design.navigation.read", "design.frame.create", "design.transaction.apply", "design.node.styles"]);
+const delayedOperations = new Set(["design.frames.prepare", "design.navigation.read", "design.frame.create", "design.transaction.apply", "design.node.html", "design.node.styles"]);
 if (measureManipulationHarness)
   for (const operation of ["design.canvas.update", "design.frames.move", "design.frame.duplicate", "design.node.transfer", "design.history.undo", "design.history.redo"])
     delayedOperations.add(operation);
@@ -1754,8 +1754,10 @@ async function main() {
       }
       if (layoutGestureHarness && message.op === "design.frame.duplicate") {
         const params = message.params!;
-        const original = currentWorkspaceSnapshot.frames.find(frame => frame.file === params.frame)!;
         const kept = typeof params.cutSource === "string" ? params.cutSource : undefined;
+        const original = currentWorkspaceSnapshot.frames.find(frame => frame.file === params.frame)
+          ?? (kept !== undefined ? frameDeletionUndo.find(frame => frame.file === params.frame && frame.sourceVersion === params.sourceVersion) : undefined);
+        if (!original) throw new Error("The original frame is missing.");
         if (kept === undefined && params.sourceVersion && params.sourceVersion !== original.sourceVersion) throw new Error("The copied source changed.");
         if ((window as Window & { __zerosHarnessRejectFrameDuplicate?: boolean }).__zerosHarnessRejectFrameDuplicate)
           throw new Error("The copy was refused.");

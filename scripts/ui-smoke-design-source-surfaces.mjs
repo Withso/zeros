@@ -1,4 +1,5 @@
 import { expect } from "@playwright/test";
+import { designCanvasPoint } from "./ui-smoke-design-helpers.mjs";
 
 // These fixtures have opaque artboards. Verify their displayed pixels rather
 // than the passive hit box: GPU-backed overview roots intentionally have no
@@ -467,7 +468,7 @@ export async function runDesignDrawnInPictureSmoke({ page: parent, check }) {
       await route.fulfill({ status: 200, contentType: "text/html",
         body: (passive ? documents.passive : documents.runtime).replaceAll(documents.version, url.searchParams.get("v")) });
     });
-    await page.goto(`${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?layoutGestures`, { waitUntil: "networkidle" });
+    await page.goto(`${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?layoutGestures&measureContinuity&engineDelayMs=0`, { waitUntil: "networkidle" });
     await expect(page.locator("iframe[data-design-document-ready]").first()).toBeAttached();
     documents = await page.evaluate(async () => {
       const { documents, documentKey, snapshots, ui } = window.__zerosHarnessDesignSurface;
@@ -496,10 +497,34 @@ export async function runDesignDrawnInPictureSmoke({ page: parent, check }) {
     };
     const layers = () => editor.contentFrame().locator('[data-oid="home-main"] > [data-oid]')
       .evaluateAll(nodes => nodes.map(node => node.dataset.oid.replace(/-.{36}$/, "")));
+    const holdSave = op => page.evaluate(op => window.__zerosHarnessDesignSurface.measurement.hold(op), op);
+    const clickAway = async (op, saved) => {
+      await page.waitForFunction(op => window.__zerosHarnessDesignSurface.measurement.requests.some(
+        request => request.op === op && request.released === null), op);
+      const selection = () => page.evaluate(() => {
+        const { selectionEvent, selectedTargets } = window.__zerosHarnessDesignSurface.ui.getState().byWorkspace.ws_design_harness;
+        return { selectionEvent, selectedTargets };
+      });
+      const empty = await designCanvasPoint(page, { empty: true });
+      const before = await selection();
+      await page.mouse.click(empty.x, empty.y);
+      const cleared = await selection();
+      expect(cleared.selectionEvent).not.toBe(before.selectionEvent);
+      expect(cleared.selectedTargets).toEqual([]);
+      await page.evaluate(op => window.__zerosHarnessDesignSurface.measurement.release(op), op);
+      await page.waitForFunction(() => !window.__zerosHarnessDesignSurface.measurement.editing("ws_design_harness"));
+      if (op === "design.frame.create") await expect(page.locator('[data-design-frame-kind="text"]')).toHaveCount(1);
+      else expect(await page.evaluate(() => window.__zerosHarnessHomeSource())).toContain(saved);
+      await expect(page.getByLabel("New canvas text")).toHaveCount(0);
+      await expect(page.locator("iframe[data-design-document-buffer]")).toHaveCount(0);
+      await expect(home.locator("iframe[data-design-source-ready]")).toHaveCount(1);
+      expect(await selection()).toEqual(cleared);
+    };
     await picture();
     const box = await home.boundingBox();
     const at = { x: box.x + box.width * 0.6, y: box.y + box.height * 0.7 };
 
+    await holdSave("design.transaction.apply");
     holdEditing = true;
     await page.getByRole("button", { name: "Rectangle tool", exact: true }).click();
     await page.mouse.move(at.x, at.y);
@@ -516,18 +541,35 @@ export async function runDesignDrawnInPictureSmoke({ page: parent, check }) {
     await expect(page.getByText("Couldn’t create the child frame")).toHaveCount(0);
     check("a rectangle drawn in a frame that shows its picture waits for the editor and lands", true);
 
-    await picture();
+    await clickAway("design.transaction.apply", 'data-oid="rectangle-');
     await page.mouse.move(box.x - 20, box.y - 60);
     await page.mouse.move(at.x, at.y, { steps: 3 });
     await page.waitForTimeout(600);
     await expect(editor).toHaveCount(0);
     await page.mouse.move(box.x - 20, box.y - 60);
+    await holdSave("design.transaction.apply");
     await page.getByRole("button", { name: "Frame tool", exact: true }).click();
     await page.mouse.move(at.x, at.y, { steps: 3 });
     await expect(editor).toHaveCount(1);
     await page.mouse.click(at.x, at.y);
     await expect.poll(layers).toContain("frame");
+    await clickAway("design.transaction.apply", 'data-oid="frame-');
     check("a drawing tool resting on a frame gets its editor ready, a plain pointer doesn't", true);
+
+    for (const op of ["design.node.html", "design.frame.create"]) {
+      const inFrame = op === "design.node.html";
+      const point = inFrame ? at : await designCanvasPoint(page, { empty: true });
+      await holdSave(op);
+      await page.getByRole("button", { name: "Text tool", exact: true }).click();
+      await page.mouse.move(point.x, point.y);
+      if (inFrame) await expect(editor).toHaveCount(1);
+      await page.mouse.click(point.x, point.y);
+      await expect(page.getByLabel("New canvas text")).toBeFocused();
+      await page.keyboard.type("Drawn here");
+      await page.keyboard.press("ControlOrMeta+Enter");
+      await clickAway(op, "Drawn here");
+    }
+    check("clicking away while a rectangle, frame or text saves leaves the frame at rest", true);
   } finally {
     releaseEditing();
     await page.close();
