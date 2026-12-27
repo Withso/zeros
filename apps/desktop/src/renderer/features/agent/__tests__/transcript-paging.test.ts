@@ -196,6 +196,7 @@ function setup(agentId = "claude", strictWindowReceivers = false) {
     captureScrollAnchor,
     restoreTargetTop,
     useSessionsStore: { getState: () => store },
+    probeOlderMessages: vi.fn(() => new Promise<AgentMessage[]>((resolve, reject) => requests.push({ resolve, reject }))),
     ipcWindowOlderMessages: vi.fn(
       () =>
         new Promise<AgentMessage[]>((resolve, reject) =>
@@ -819,6 +820,8 @@ describe("loading history through an indexed prompt", () => {
     const before = test.store.sessions.chat;
     const pending = test.loadThroughCheckpoint("edited-away");
     test.requests[0].resolve(page("p1-", 20));
+    await flushPageEffects();
+    test.requests[1].resolve([]);
     await pending;
     expect(test.store.sessions.chat).toBe(before);
     expect(test.context.invalidateChatPromptIndex).toHaveBeenCalledExactlyOnceWith("chat");
@@ -838,4 +841,21 @@ describe("loading history through an indexed prompt", () => {
     expect(test.store.sessions.chat.transcriptState).toBe("loading");
     expect(test.store.sessions.chat.messages[3].id).toBe("c3");
   });
+});
+
+it("keeps scrolling past a page shorter than the row limit", async () => {
+  const test = setup();
+  const pending = test.loadOlder();
+  test.requests[0].resolve([user("middle")]);
+  await pending;
+  expect(test.context.hasOlder).toBe(true);
+});
+
+it("finds a prompt beyond a short page and stops on an empty page", async () => {
+  const read = async (cursor: string) => ({
+    older: cursor === "last" ? [user("middle")] : cursor === "middle" ? [user("first")] : [], cachedPage: null,
+  });
+  const options = { cursor: "last", targetId: "first", maxPages: 4, isCurrent: () => true };
+  expect(await paging.readHistoryThrough(read, options)).toMatchObject({ found: true, exhausted: false, older: [{ id: "first" }, { id: "middle" }] });
+  expect(await paging.readHistoryThrough(read, { ...options, targetId: "missing" })).toMatchObject({ found: false, exhausted: true });
 });
