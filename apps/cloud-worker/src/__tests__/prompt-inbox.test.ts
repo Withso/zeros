@@ -126,6 +126,29 @@ it.each(["rpc", "event", "claude"])("reports an explicit model overload only on 
   expect(JSON.stringify(saved.rows)).not.toContain("modelOverloaded");
 });
 
+it.each([
+  ["rpc", { data: { status: 429 }, message: 'diagnostic {"code":"serverOverloaded"}' }],
+  ["rpc", { data: { status: 503 }, message: 'diagnostic {"code":"overloaded_error"}' }],
+  ["rpc", { data: { status: 429, codexErrorInfo: "serverOverloaded" } }],
+  ["rpc", { status: 429, data: { codexErrorInfo: "serverOverloaded" } }],
+  ["event", { message: 'diagnostic {"code":"serverOverloaded"}' }],
+  ["event", { message: "fixture", additionalDetails: '{"error":{"code":"serverOverloaded"}}' }],
+  ["event", { message: "fixture", codexErrorInfo: "serverOverloaded", status: 429 }],
+  ["event", { message: "fixture", codexErrorInfo: "serverOverloaded", data: { status: 503 }, statusCode: 429 }],
+])("does not flag diagnostic or rate-limited Codex failures (%s %j)", async (mode, error) => {
+  const checkoutPath = await mkdtemp(join(tmpdir(), "overload-"));
+  directories.push(checkoutPath);
+  const f = await setup({ agent: "codex", checkoutPath, createDriver: () => new CodexDriver({ command: process.execPath,
+    environment: {}, args: [fileURLToPath(new URL("../drivers/codex/__tests__/fixtures/app-server.mjs", import.meta.url))] }) });
+  const item = delivery(randomUUID(), "chat", "0", "1", "codex");
+  item.payload.prompt[0]!.text = mode === "rpc" ? `refusal:${JSON.stringify(error)}`
+    : `fixture:${JSON.stringify([{ method: "error", params: { error, willRetry: false } }])}`;
+  f.relay.enqueue({ prompts: [item], stops: [] });
+  await expect.poll(() => f.relay.calls.some(call => call.op === "outcome" && call.body.state === "failed")).toBe(true);
+  expect(f.relay.calls.some(call => "modelOverloaded" in call.body)).toBe(false);
+  expect((await persisted(f.directory))[0].inbox[0]).not.toHaveProperty("modelOverloaded");
+});
+
 it.each([{ status: 503 }, { code: "ECONNRESET" }, { status: 429 }, { code: "model_not_found" }, {}])(
   "does not infer an overload from a failure message or unrelated native evidence %j", async detail => {
     const f = await setup();
