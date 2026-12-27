@@ -83,6 +83,25 @@ class TroubleTest {
     }
 
     @Test
+    fun `a message from another chat isn't sent again from here`() {
+        fun failed(cloud: String? = null) =
+            facts { prompt("u7", "failed", isFromOtherChat = true).failure(cloud = cloud) }.let(::trouble)
+        assertEquals(emptyList(), assertIs<Trouble.StoppedWorking>(failed()).actions)
+        assertEquals(emptyList(), assertIs<Trouble.UsageLimit>(failed(provider("rate-limited"))).actions)
+        val model = assertIs<Trouble.ModelUnavailable>(failed(provider("model-unavailable")))
+        assertEquals(listOf(Action.ChooseModel), model.actions)
+        val end = end("u7", TurnEnd.State.Failed)
+        val undelivered = facts { prompt("u7", status = null, isFromOtherChat = true) }.copy(ends = listOf(end))
+        assertEquals(Trouble.NotDelivered("u7", emptyList()), trouble(undelivered))
+        assertEquals(
+            listOf(Action.Continue),
+            facts {
+                prompt("u7", stopReason = "max_tokens", isFromOtherChat = true)
+            }.let(::trouble)?.actions,
+        )
+    }
+
+    @Test
     fun `a machine that started again in the middle stopped the agent`() {
         assertEquals(stopped(), ended(end("u7", TurnEnd.State.Interrupted)))
         assertEquals(stopped(), ended(end("u7", TurnEnd.State.Interrupted), "failed"))

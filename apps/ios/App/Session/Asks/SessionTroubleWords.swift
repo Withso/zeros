@@ -9,13 +9,15 @@ nonisolated extension SessionTrouble {
         /// Sends the message by itself at that time.
         case continueThen(Date)
         case chooseModel, compact, goOn
+        /// Shortens the chat once more: the same request as `compact`, after one that failed.
+        case compactAgain
         /// Opens the sign-in page of a connected tool, by the tool's id.
         case signIn(server: String)
         case gotIt
 
         var title: String {
             switch self {
-            case .tryAgain: String(localized: "Try again")
+            case .tryAgain, .compactAgain: String(localized: "Try again")
             case .continueThen: String(localized: "Continue then")
             case .chooseModel: String(localized: "Choose a model")
             case .compact: String(localized: "Compact")
@@ -33,6 +35,7 @@ nonisolated extension SessionTrouble {
         case .signedOut(let agent): String(localized: "\(agent) is signed out")
         case .modelUnavailable(let model): String(localized: "\(model) isn’t available")
         case .tooLong: String(localized: "This chat is too long")
+        case .noRoom: String(localized: "Couldn’t make room")
         case .cutOff: String(localized: "The answer was cut off")
         case .asleep: String(localized: "The workspace fell asleep")
         case .silent: String(localized: "The workspace stopped answering")
@@ -57,7 +60,7 @@ nonisolated extension SessionTrouble {
         case .signedOut: String(localized: "Sign in again in Zeros on your Mac")
         case .workLost:
             String(localized: "The workspace was rebuilt. Work that was never pushed is gone. The chat is complete.")
-        case .limit, .modelUnavailable, .tooLong, .cutOff, .asleep, .silent, .toolSignIn, .notSaved: nil
+        case .limit, .modelUnavailable, .tooLong, .noRoom, .cutOff, .asleep, .silent, .toolSignIn, .notSaved: nil
         }
     }
 
@@ -69,6 +72,7 @@ nonisolated extension SessionTrouble {
         case .signedOut: nil
         case .modelUnavailable: .chooseModel
         case .tooLong: .compact
+        case .noRoom: .compactAgain
         case .cutOff, .asleep, .silent: .goOn
         case .toolSignIn(let server, _): .signIn(server: server)
         case .workLost: .gotIt
@@ -105,7 +109,7 @@ nonisolated extension SessionTrouble {
         case "conversation_deleted": String(localized: "This chat was deleted")
         case "workspace_read_only", "http_403", "http_404", "mismatched_owner":
             String(localized: "You can’t write here any more")
-        case "payload_too_large": String(localized: "Too large to send")
+        case "payload_too_large", "http_413": String(localized: "Too large to send")
         case "prompt_outbox_full", "rate_limited": String(localized: "Too many messages at once")
         default: String(localized: "Couldn’t be sent")
         }

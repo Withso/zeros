@@ -50,6 +50,8 @@ describe("CodeEditor Vim keybindings", () => {
     expect(onChange).toHaveBeenLastCalledWith("two\nthree");
     keys(view, "i");
     expect(vimOf(view)!.insertMode).toBe(true);
+    // Also while it types, its Control keys are not for shortcuts.
+    expect(view.dom.matches("[data-vim-keys]")).toBe(true);
     keys(view, "<Esc>", "u");
     expect(view.state.doc.toString()).toBe("one\ntwo\nthree");
 
@@ -59,6 +61,7 @@ describe("CodeEditor Vim keybindings", () => {
 
     await renderCode({ ...props, keybindings: "default" });
     expect(vimOf(view)).toBeNull();
+    expect(view.dom.matches("[data-vim-keys]")).toBe(false);
     expect(view.state.doc.toString()).toBe("one\ntwo");
   });
 

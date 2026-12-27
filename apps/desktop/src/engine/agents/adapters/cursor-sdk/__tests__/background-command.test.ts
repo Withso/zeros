@@ -1,3 +1,4 @@
+import { TURN_CONTINUATION_PREAMBLE } from "@zeros/protocol/turn-continuation";
 import { createHash } from "node:crypto";
 import { LocalRuntimeClocks } from "../../../local-runtime-idle";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
@@ -52,6 +53,17 @@ describe.skipIf(process.platform === "win32")("a background command of Cursor's 
   const started = (chat: string) => vi.waitFor(async () => expect(await running(chat)).toEqual([true, true]), { timeout: 10_000 });
   const gone = (chat: string) => vi.waitFor(async () => expect(await running(chat)).toEqual([false, false]), { timeout: 5_000 });
 
+  async function retireWhenIdle(sessionId: string, [id, eligible, confirm, retire]: Parameters<LocalRuntimeClocks["arm"]>) {
+    expect(id).toBe(sessionId);
+    // Model discovery can start while the checkpoint is being read. Retry the whole idle check as the clock does.
+    await vi.waitUntil(async () => {
+      if (!eligible() || !await confirm() || !eligible()) return false;
+      clocks.cancel(id);
+      retire();
+      return true;
+    }, { timeout: 10_000 });
+  }
+
   it("resumes the saved checkpoint in a fresh Local SDK host through the gateway", async () => {
     const armed = vi.spyOn(clocks, "arm");
     const answer = { role: "assistant", content: "saved answer" };
@@ -64,15 +76,60 @@ describe.skipIf(process.platform === "win32")("a background command of Cursor's 
     const { sessionId } = await gateway.newSession("cursor", { cwd: checkout });
     const send = () => gateway.prompt("cursor", sessionId, [{ type: "text", text: "continue" }]);
     expect(await send()).toMatchObject({ stopReason: "end_turn" });
-    const [id, eligible, confirm, retire] = armed.mock.calls.at(-1)!;
-    expect(id).toBe(sessionId);
-    await vi.waitFor(() => expect(eligible()).toBe(true), { timeout: 10_000 });
-    expect(await confirm()).toBe(true);
-    expect(eligible()).toBe(true);
-    clocks.cancel(id);
-    retire();
+    await retireWhenIdle(sessionId, armed.mock.calls.at(-1)!);
     expect(await send()).toMatchObject({ stopReason: "end_turn" });
     expect(history).toEqual([false, true]);
+  }, 60_000);
+
+  it.each([[false, true], [true, true], [true, false]])(
+    "continues a saved Stop in a new SDK host (prior answer %s, native continuation %s)", async (prior, retry) => {
+    const armed = vi.spyOn(clocks, "arm");
+    let reached!: () => void;
+    const started = new Promise<void>(resolve => { reached = resolve; });
+    const turns: Buffer[] = [];
+    let continuation = false;
+    play = async (turn, word) => {
+      if (word === "first") turns.push(turn.keepTurn(turn.text, [], "prior answer"));
+      else if (word === "stop-here") {
+        turns.push(turn.keepTurn(turn.text, turns));
+        reached();
+        await new Promise(() => {});
+      } else continuation = (retry ? !turn.text : word === "resume-once") && turns.every(id => turn.request.includes(id));
+    };
+    const { sessionId } = await gateway.newSession("cursor", { cwd: checkout });
+    const send = (text: string) => gateway.prompt("cursor", sessionId, [{ type: "text", text }]);
+    expect(armed).not.toHaveBeenCalled();
+    if (prior) expect(await send("first")).toMatchObject({ stopReason: "end_turn" });
+    armed.mockClear();
+    const pending = send("stop-here");
+    await started;
+    await gateway.cancel("cursor", sessionId);
+    expect(await pending).toMatchObject({ stopReason: "cancelled" });
+    expect(armed).toHaveBeenCalled();
+    await retireWhenIdle(sessionId, armed.mock.calls.at(-1)!);
+    expect(await send((retry ? TURN_CONTINUATION_PREAMBLE : "") + "resume-once")).toMatchObject({ stopReason: "end_turn" });
+    expect(continuation).toBe(true);
+  }, 60_000);
+
+  it("rejects a cancelled run that only inherited its predecessor's checkpoint", async () => {
+    const armed = vi.spyOn(clocks, "arm");
+    let reached!: () => void;
+    const started = new Promise<void>(resolve => { reached = resolve; });
+    play = async (turn, word) => {
+      if (word === "first") turn.keepTurn(turn.text, [], "prior answer");
+      else { reached(); await new Promise(() => {}); }
+    };
+    const { sessionId } = await gateway.newSession("cursor", { cwd: checkout });
+    const send = (text: string) => gateway.prompt("cursor", sessionId, [{ type: "text", text }]);
+    await send("first");
+    armed.mockClear();
+    const pending = send("stop");
+    await started;
+    await gateway.cancel("cursor", sessionId);
+    expect(await pending).toMatchObject({ stopReason: "cancelled" });
+    const [, eligible, confirm] = armed.mock.calls.at(-1)!;
+    await vi.waitFor(() => expect(eligible()).toBe(true), { timeout: 10_000 });
+    expect(await confirm()).toBe(false);
   }, 60_000);
 
   const starts = [

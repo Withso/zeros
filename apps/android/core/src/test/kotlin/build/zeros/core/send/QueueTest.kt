@@ -372,7 +372,38 @@ class QueueTest {
         }
     }
 
+    @Test
+    fun `the files of a message are needed until nothing can bring it back`() =
+        phone { phone ->
+            phone.become(WorkspaceState.Stopped)
+            phone.type("old")
+            assertEquals(listOf("old"), phone.server.texts)
+            // It is here again, under another name.
+            assertNotNull(phone.tap { edit(phone.id("old")) })
+            phone.tap { leaveEdit() }
+            assertEquals(emptyList(), phone.gone)
+            phone.become(WorkspaceState.Running)
+            phone.type("two")
+            phone.type("three")
+            phone.finish()
+            assertEquals(listOf("old", "two", "three"), phone.gone)
+        }
+
     // Deleting
+
+    @Test
+    fun `the files of a deleted message are needed as long as it can come back`() =
+        waiting("one", "two", "three") { phone ->
+            phone.tap { delete(phone.id("one")) }
+            phone.tap { undoDelete() }
+            phone.tap { delete(phone.id("two")) }
+            assertEquals(emptyList(), phone.gone)
+            phone.tap { delete(phone.id("three")) }
+            assertEquals(listOf("two"), phone.gone)
+            phone.tap { forgetDeleted() }
+            phone.tap { forgetDeleted() }
+            assertEquals(listOf("two", "three"), phone.gone)
+        }
 
     @Test
     fun `a deleted message comes back where it was`() =
@@ -455,6 +486,7 @@ class QueueTest {
             phone.tap { sendNow(phone.id("two")) }
             assertEquals(listOf("first", "two"), phone.server.texts)
             assertTrue(phone.server["two"].isSteer)
+            assertEquals(listOf("two" to true), phone.state.outgoing.map { it.content.text to it.joinsTurn })
             assertEquals(listOf("one: Agent"), phone.card)
             // It doesn't let the next one go.
             phone.wait(10.minutes)

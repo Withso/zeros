@@ -810,6 +810,9 @@ export interface ErrorNoticeUpdate {
   /** Epoch ms when the provider's rate limit resets. The renderer shows it in
    *  local time and holds Retry until then. */
   retryAt?: number;
+  /** Epoch ms when the person's own usage limit resets (Claude and Codex). The
+   *  chat can resume by itself then. */
+  limitResetsAt?: number;
   /** Classified provider failure, including autonomous work with no prompt
    * receipt. Does not establish turn ownership or automatic recoverability. */
   failureKind?: string;

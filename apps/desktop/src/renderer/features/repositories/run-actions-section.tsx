@@ -31,6 +31,7 @@ import {
   useSettingsLayer,
 } from "../settings/use-settings";
 import { SettingsEmptyCard, SettingsSection } from "../settings/settings-ui";
+import { useShortcutText } from "../../state/shortcuts";
 import type { Project } from "../../state/projects-store";
 import type { EditableRepoLayer } from "./repositories-panel";
 import { Inline } from "@/renderer/shared/ui/layout/inline";
@@ -421,6 +422,7 @@ export function ActionCard({
   onDelete?: () => void;
   onSave: () => void;
 }) {
+  const runKeys = useShortcutText("run");
   const dirty = !savedDraft || !sameDraft(savedDraft, draft);
   const invalid = !draft.name.trim() || !draft.command.trim();
 
@@ -462,9 +464,9 @@ export function ActionCard({
                 onCheckedChange={(next) => {
                   if (next) onMakeDefault();
                 }}
-                aria-label="Default action (header button + ⌘R)"
+                aria-label={`Default action (header button${runKeys ? ` + ${runKeys}` : ""})`}
               />
-              Default (⌘R)
+              {runKeys ? `Default (${runKeys})` : "Default"}
             </label>
           </div>
           <Inline gap={1} align="center" className="shrink-0">

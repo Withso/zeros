@@ -19,7 +19,7 @@ nonisolated enum Route: Hashable, Codable {
     case chat(ChatCacheKey)
 }
 
-protocol ShellTransport: RepositoryIconReads, SessionTroubleRequests {
+protocol ShellTransport: RepositoryIconReads, SessionTroubleRequests, WorkspaceActions, ComposerRequests, SessionSenderReads {
     func range(_ key: ChatCacheKey, request: CloudHistoryRequest) async throws -> CloudHistoryReply<TranscriptRange>
     func since(_ key: ChatCacheKey, revision: Int) async throws -> CloudHistoryReply<CloudMessageDeltaResult>
     func detail(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse
@@ -93,7 +93,7 @@ struct AppDependencies {
            let group = bundle.object(forInfoDictionaryKey: "ZerosAuthAccessGroup") as? String,
            group.hasSuffix("." + channel.rawValue + ".shared") {
             let config = NativeAuthConfig(channel: channel, version: version, clientID: id)
-            let cache = GRDBChatCache()
+            let cache = GRDBChatCache(shared: SharedInbox(channel: channel, suggestions: ShareSuggestions()))
             let native = NativeAccount(config: config, liveReads: true) { signedOut in
                 AuthSession(config: config, accessGroup: group, cache: cache,
                             savedIdentity: { account in await SavedIdentity.read(cache, account) }, signedOut: signedOut)
@@ -344,18 +344,21 @@ final class SessionStore {
 
     func select(_ id: String) {
         let transport: any ShellTransport
+        var settings: UserDefaults?
         switch credentials {
         case .fixture(let value, _): transport = value
         case .native(let native):
             guard native.phase == .signedIn || outdated, let live = native.live else { return }
             transport = live
+            settings = .standard
         }
         guard let account, let organization = organizations.first(where: { $0.id == id }), scope?.key.organizationID != id else { return }
         scope?.invalidate()
         removed = nil
         let key = OrganizationKey(account: account, organizationID: id)
         let next = OrganizationStores(key: key, generation: uuid(), transport: transport, cache: cache,
-                                      isPersonal: organization.isPersonal, now: now, views: views)
+                                      isPersonal: organization.isPersonal, now: now, views: views, settings: settings)
+        next.organization = { [weak self] in self?.organizations.first { $0.id == id } }
         next.workspaces.accessRefused = { [weak self] in
             Task { await self?.accessMayHaveEnded(key) }
         }
@@ -363,8 +366,8 @@ final class SessionStore {
     }
 }
 
-/// The app keeps queued messages in the same per-account store as transcripts, so sign-out removes both.
-typealias AppCache = ChatCache & SendJournal & CreateJournal & PreferenceJournal & SavedReadJournal
+/// The app keeps queued messages and what you haven't sent beside the transcripts, so sign-out removes all of them.
+typealias AppCache = ChatCache & SendJournal & CreateJournal & PreferenceJournal & SavedReadJournal & AttachmentJournal
 
 enum ShellError: Error { case mismatchedOwner, missingFixture, invalidHistory, historyChanged }
 
@@ -375,17 +378,22 @@ final class OrganizationStores {
     let workspaces: WorkspaceStore
     let chats: ChatRegistry
     let icons: RepositoryIcons
+    /// What you shared into this organization's chats; nil in a build without the share extension.
+    let shared: SharedMessages?
+    /// The organization as the account was last read: its name in links, and what it and you may do.
+    var organization: @MainActor () -> CloudOrganizationSummary? = { nil }
     /// What the cards above a chat's message field ask of the server beside sending a message.
     let recovery: any SessionTroubleRequests
     /// The new workspace being written on Home, for this organization only.
     let newWorkspace: WorkspaceDraft
-    private let cache: any AppCache
+    /// The account's own store: what lies in it goes at sign-out, and with an organization or workspace you lose.
+    let cache: any AppCache
     /// Purges and reactivations of saved workspace data, one at a time in the order access changed.
     private var accessChanges: Task<Void, Never>?
     private var valid = true
 
     init(key: OrganizationKey, generation: UUID, transport: any ShellTransport, cache: any AppCache,
-         isPersonal: Bool, now: @escaping () -> Date, views: ViewPreferences? = nil) {
+         isPersonal: Bool, now: @escaping () -> Date, views: ViewPreferences? = nil, settings: UserDefaults? = nil) {
         self.key = key
         self.generation = generation
         self.cache = cache
@@ -399,7 +407,13 @@ final class OrganizationStores {
         self.workspaces = workspaces
         chats = ChatRegistry(owner: key, cache: cache, transport: transport, metadata: workspaces.session,
                              findSummary: { [weak workspaces] chat in await workspaces?.loadSessions(in: chat.workspace, fresh: true) },
-                             drafts: drafts)
+                             drafts: drafts, settings: settings)
+        let chats = chats
+        shared = cache.shared.map {
+            SharedMessages(owner: key, inbox: $0, files: cache.attachments, workspaces: workspaces, chats: chats)
+        }
+        let bridges = chats.bridges
+        workspaces.ask = { try await bridges[$0].request($1, $2, timeout: .seconds(20)) }
         chats.machineStopped = { [weak workspaces] in workspaces?.stoppedSince($0) ?? false }
         // A list read sent after a removal that names the workspace again confirms access: its saved data reopens,
         // empty, before the row shows.
@@ -435,6 +449,7 @@ final class OrganizationStores {
         workspaces.invalidate()
         chats.invalidate()
         icons.invalidate()
+        shared?.invalidate()
         newWorkspace.invalidate()
     }
 
@@ -456,6 +471,7 @@ final class OrganizationStores {
             let workspace = key.workspace(workspaces.workspaceID(matching: workspaceID) ?? workspaceID)
             workspaces.revoke(workspace.workspaceID)
             chats.invalidate(workspace: workspace)
+            shared?.forget(workspace)
             changeAccess { try await $0.purge(workspace) }
         case .resynced:
             // A turn may have ended while the stream was away; without a read its message would hold the queue.

@@ -8,6 +8,7 @@ import { CODEX_LOCAL_SESSIONS_BLOCKED_MESSAGE, codexAnyModeAllowed, codexApprova
   type ContentBlock, type PromptResponse, type SessionNotification, type QuestionResponse, type RequestPermissionResponse } from "@zeros/protocol/agent-events";
 import type { SteerOutcome } from "@zeros/protocol/messages";
 import { codexModelUnavailableMessage } from "@zeros/protocol/model-rejection";
+import { codexLimitResetsAt, mergeCodexLimits } from "@zeros/protocol/usage-limit-reset";
 import { CODEX_FAST_CATALOG_UNAVAILABLE, chatSpeed, codexSpeedTiers, serviceTierForSpeed, type ChatSpeed, type CodexSpeedTiers } from "@zeros/protocol/codex-service-tiers";
 import { cloudAgentInstructions, logProviderDiagnostic, redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
 import { normalizeProviderError } from "../shared/provider-error";
@@ -69,6 +70,8 @@ const record = (value: unknown): Record<string, unknown> =>
 /** One native app-server process per chat; no Local engine services are loaded. */
 export class CodexDriver implements Driver {
   private readonly listeners = new Set<(event: SessionNotification) => void>();
+  /** The account's usage limits as Codex last sent them, for when the one that stops a turn resets. */
+  private limits: ReturnType<typeof mergeCodexLimits>;
   private rpc?: JsonRpcProcess;
   private inventory?: CodexBackgroundWork;
   get backgroundWork(): boolean { return this.inventory?.busy ?? false; }
@@ -113,7 +116,8 @@ export class CodexDriver implements Driver {
     this.mapper = new CodexEventMapper({ onLog: message => logProviderDiagnostic("codex", input, message), onAsyncQuestion: request => {
       if (this.state !== "ready" || !input.onQuestion) return;
       void input.onQuestion(cleanInteraction({ ...request, expiresAt: Date.now() + CLOUD_INPUT_TIMEOUT_MS }, input), this.lifetime.signal).catch(() => {});
-    }, sessionId: input.sessionId, resumed: !!input.nativeSessionId, emit: (event) => {
+    }, limitResetsAt: code => codexLimitResetsAt(code, this.limits),
+    sessionId: input.sessionId, resumed: !!input.nativeSessionId, emit: (event) => {
       // A configured proxy token must never escape through provider error text
       // or transcript metadata. Native stderr is not observed at all.
       const clean = redactDriverValue(event, this.input);
@@ -460,6 +464,7 @@ export class CodexDriver implements Driver {
 
   private notification(method: string, params: unknown): void {
     const p = record(params);
+    if (method === "account/rateLimits/updated") this.limits = mergeCodexLimits(this.limits, p.rateLimits);
     if (p.threadId !== undefined && p.threadId !== this.nativeSessionId) return;
     const turn = this.active;
     const nativeTurn = p.turnId ?? record(p.turn).id;
@@ -673,7 +678,8 @@ export class CodexDriver implements Driver {
   private error(error: unknown): Error {
     const native = normalizeProviderError("codex", error);
     const rawMessage = this.redact(native.message);
-    const failure = retainProviderFailure("codex", error, native.category === "model-unavailable"
+    const limitResetsAt = codexLimitResetsAt(native.code, this.limits);
+    const failure = retainProviderFailure("codex", limitResetsAt ? { ...native, limitResetsAt } : error, native.category === "model-unavailable"
       ? codexModelUnavailableMessage(native.message) : rawMessage);
     return Object.defineProperty(failure, "rawMessage", { value: rawMessage });
   }

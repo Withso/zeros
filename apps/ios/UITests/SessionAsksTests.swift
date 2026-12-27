@@ -54,6 +54,58 @@ final class SessionAsksTests: SessionAsksCase {
         goes(app, "ask-approval")
     }
 
+    /// Composer 82 to 86 and Session 49 and 98 with the real message field and its keyboard.
+    @MainActor func testWritingUnderACard() throws {
+        var app = open("composer-83", "ask-question-small")
+        write(app)
+        shoot(app, "composer-83-small-question", settled: element(app, "ask-question-small"))
+        press(app.buttons["composer-send"])
+        goes(app, "ask-question-small")
+        goes(app, "ask-question")
+        XCTAssertFalse(app.buttons["queue-card"].exists, "The words were the answer and no message")
+
+        app = open("composer-84", "ask-approval-small")
+        write(app)
+        shoot(app, "composer-84-small-approval", settled: element(app, "ask-approval-small"))
+        press(app.buttons["ask-answer"])
+        press(app.buttons["ask-allow"])
+        goes(app, "ask-approval")
+        XCTAssertTrue(app.buttons["composer-field"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons["composer-field"].value as? String, "and tell me what changed", "Your words stay")
+
+        app = open("composer-86", "ask-question")
+        write(app)
+        XCTAssertTrue(element(app, "ask-question-small").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["queue-card"].exists, "The queue stays under the question")
+        shoot(app, "composer-86-two-cards", settled: element(app, "ask-question-small"))
+        try audit(app, from: element(app, "ask-question-small"))
+
+        app = open("98", "queue-card")
+        write(app)
+        XCTAssertFalse(app.buttons["composer-send"].isEnabled, "A full queue takes no other message")
+        shoot(app, "session-98-queue-is-full", settled: element(app, "queue-card"))
+
+        app = open("91", "queue-card")
+        press(app.buttons["queue-card"])
+        hold(row(app, "then open a pull request"))
+        press(app.buttons["Edit"])
+        let text = app.textViews["composer-text"]
+        XCTAssertTrue(eventually { text.exists && text.value as? String == "then open a pull request" })
+        text.typeText(" as a draft")
+        XCTAssertTrue(app.buttons["queue-card"].waitForNonExistence(timeout: 5), "Only the field shows the message you change")
+        shoot(app, "session-93-change", settled: text)
+        press(app.buttons["composer-send"])
+        XCTAssertTrue(eventually { !text.exists || (text.value as? String ?? "").isEmpty }, "The field is free again")
+        XCTAssertTrue(app.buttons["queue-card"].waitForExistence(timeout: 5), "All three wait again")
+    }
+
+    /// Puts the keyboard into the real message field, behind the words of the sample.
+    @MainActor private func write(_ app: XCUIApplication, line: UInt = #line) {
+        press(app.buttons["composer-field"], line: line)
+        let text = app.textViews["composer-text"]
+        XCTAssertTrue(text.waitForExistence(timeout: 5) && eventually { app.showsKeyboard }, "No keyboard", line: line)
+    }
+
     // MARK: Approvals and plans
 
     @MainActor func testApprovals() throws {
@@ -138,6 +190,16 @@ final class SessionAsksTests: SessionAsksCase {
     }
 
     // MARK: What went wrong
+
+    /// At the largest text size its words once stood above and below the button.
+    @MainActor func testTheButtonOfACardHoldsTheLargestWords() {
+        let app = launch("asks-116", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        let again = app.buttons["trouble-act"]
+        XCTAssertTrue(again.waitForExistence(timeout: 10))
+        shoot(app, "session-116-largest-text", settled: again)
+        XCTAssertGreaterThan(again.frame.height, 60)
+        XCTAssertTrue(again.isHittable)
+    }
 
     @MainActor func testErrors() throws {
         for (sample, name) in [("116", "agent-stopped"), ("122", "answer-cut-off"), ("128", "work-was-lost")] {

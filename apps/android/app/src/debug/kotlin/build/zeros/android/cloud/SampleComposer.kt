@@ -1,0 +1,173 @@
+package build.zeros.android.cloud
+
+import build.zeros.core.WireJson
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
+import java.util.Base64
+
+/** What the message field asks: agents and models, files and skills to name, pull requests, uploads and tools. */
+internal class SampleComposer {
+    /** By file, what arrived of it. */
+    private val arrived = mutableMapOf<String, Arrived>()
+
+    /** Large ones are only counted, because the sample lives in the memory of the phone. */
+    private class Arrived(
+        val total: Long,
+    ) {
+        val bytes = if (total <= KEPT) ByteArray(total.toInt()) else null
+        var size = 0L
+    }
+
+    val operations: Map<String, (SampleWorkspace, JsonObject) -> JsonElement> =
+        mapOf(
+            "attachment.write" to { _, asked -> write(asked) },
+            "file.read" to { _, asked -> read(asked) },
+            "file.readRange" to { _, asked -> readPart(asked) },
+            "file.tree" to { _, asked -> files(asked.text("query").orEmpty()) },
+            "skills.list" to { _, _ -> SKILLS },
+            "tools.session.repositoryInventory" to { _, _ -> TOOLS },
+        )
+
+    /** `GET …/agent-options` */
+    fun options(workspace: SampleWorkspace): JsonObject =
+        JsonObject(OPTIONS + buildJsonObject { put("workspaceId", workspace.id) })
+
+    /** Whole, in parts, or only the question whether it is there already. */
+    private fun write(asked: JsonObject): JsonObject {
+        val file = "${asked.text("attachmentId")}/${asked.text("filename")}"
+        val size = asked["totalBytes"]?.jsonPrimitive?.long
+        if ("abort" in asked) arrived -= file
+        if ("resolve" in asked && file !in arrived) throw SampleRefusal(NOT_FOUND, "ATTACHMENT_UNAVAILABLE")
+        if (size != null) {
+            val upload = arrived[file]?.takeIf { it.total == size } ?: Arrived(size).also { arrived[file] = it }
+            val part = Base64.getDecoder().decode(asked.text("base64").orEmpty())
+            val offset = asked.getValue("offset").jsonPrimitive.long
+            upload.bytes?.let { part.copyInto(it, offset.toInt()) }
+            upload.size = offset + part.size
+        }
+        return buildJsonObject {
+            val bytes = arrived[file]?.size ?: 0L
+            put("bytes", bytes)
+            put("pending", size != null && bytes != size)
+            put("relativePath", "$FOLDER$file")
+            put("absolutePath", "/workspace/$FOLDER$file")
+        }
+    }
+
+    /** Only of what went up. */
+    private fun read(asked: JsonObject): JsonObject =
+        buildJsonObject {
+            val path = asked.text("path").orEmpty()
+            val bytes = arrived[path.removePrefix(FOLDER)]?.bytes
+            put("kind", if (bytes == null) "error" else "image")
+            put("path", path)
+            put("bytes", bytes?.size ?: 0)
+            if (bytes == null) {
+                put("error", "file no longer exists on disk")
+            } else {
+                putJsonObject("media") {
+                    put("mimeType", "image/png")
+                    put("version", "1")
+                }
+            }
+        }
+
+    private fun readPart(asked: JsonObject): JsonObject =
+        buildJsonObject {
+            val bytes = checkNotNull(arrived.getValue(asked.text("path").orEmpty().removePrefix(FOLDER)).bytes)
+            val from = asked.getValue("offset").jsonPrimitive.int
+            val part = bytes.copyOfRange(from, from + asked.getValue("length").jsonPrimitive.int)
+            put("base64", Base64.getEncoder().encodeToString(part))
+        }
+
+    private fun files(typed: String): JsonObject =
+        buildJsonObject {
+            putJsonArray("files") {
+                FILES.filter { it.contains(typed, ignoreCase = true) }.forEach { add(JsonPrimitive(it)) }
+            }
+        }
+
+    private companion object {
+        const val NOT_FOUND = 404
+
+        /** As much as a phone reads of a file. */
+        const val KEPT = 25L * 1024 * 1024
+
+        /** Where the workspace keeps what goes along with messages. */
+        const val FOLDER = ".context/attachments/"
+
+        val FILES =
+            listOf(
+                "desktop/src/renderer/shared/ui/run-stream.tsx",
+                "desktop/src/renderer/shared/ui/loading/agent-puzzle.tsx",
+                "desktop/src/renderer/shared/ui/loading/loader.tsx",
+                "ios/App/Loading/RunStream.swift",
+                "ios/App/Loading/AgentPuzzle.swift",
+                "android/design/src/main/kotlin/build/zeros/design/RunStream.kt",
+                "design/tokens/base.tokens.json",
+                "README.md",
+            )
+
+        val SKILLS =
+            json(
+                """
+                {"skills": [
+                  {"id": "review", "name": "Review", "description": "Look over a change", "path": null},
+                  {"id": "parity", "name": "Parity", "description": "Compare both phones with the desktop", "path": null}
+                ]}
+                """,
+            )
+
+        val TOOLS =
+            json(
+                """
+                {"state": "ready", "entries": [
+                  {"id": "linear", "name": "Linear", "status": "connected", "toolCount": 12},
+                  {"id": "figma", "name": "Figma", "status": "needs-auth"},
+                  {"id": "sentry", "name": "Sentry", "status": "connected", "toolCount": 8}
+                ]}
+                """,
+            )
+
+        val OPTIONS =
+            json(
+                """
+                {"agents": [
+                  {"id": "claude", "name": "Claude Code", "available": true, "defaultModel": "claude-opus-5-6", "models": [
+                    ${model("claude-fable-5-2", "Fable 5.2")},
+                    ${model("claude-opus-5-6", "Opus 5.6")},
+                    ${model("claude-sonnet-5-6", "Sonnet 5.6")},
+                    ${model("claude-haiku-5-5", "Haiku 5.5")}
+                  ]},
+                  {"id": "codex", "name": "Codex", "available": true, "defaultModel": "gpt", "models": [
+                    ${model("gpt", "GPT")}
+                  ]},
+                  {"id": "cursor", "name": "Cursor", "available": true, "defaultModel": "auto", "models": [
+                    ${model("auto", "Auto")}
+                  ]}
+                ],
+                "permissionModes": [{"id": "bypass", "label": "Full access"}, {"id": "plan", "label": "Plan"}],
+                "defaultPermissionMode": "bypass"}
+                """,
+            )
+
+        fun model(
+            id: String,
+            label: String,
+        ) = """
+            {"id": "$id", "label": "$label", "effortLevels": ["low", "medium", "high", "max"], "defaultEffort": "high"}
+            """
+
+        fun json(text: String): JsonObject = WireJson.parseToJsonElement(text).jsonObject
+    }
+}

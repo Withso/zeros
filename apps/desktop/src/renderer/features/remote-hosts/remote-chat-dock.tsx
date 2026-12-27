@@ -39,6 +39,7 @@ import type { AgentTextMessage } from "../agent/use-agent-session";
 import { useAttachFilesShortcut } from "../agent/use-attach-files-shortcut";
 import { useComposerKeyboard, useStopTurnKeys } from "../agent/use-composer-keyboard";
 import { useQueuedEdit, useQueueRows, type QueueActions } from "../agent/use-queued-edit";
+import { useSendKeyNames } from "../settings/send-key";
 import { agentForNewChat, startChoice, startRemoteChat, readyAgents } from "./new-remote-chat";
 import { useHandoutAsks } from "./handout-approval";
 import { agentNeedsHelp, configuredModel, currentRemoteMode, type ModelChange, noAgentReady, offeredAgents, offeredCatalog, pickedModel, sentChoice, shownModel, useAgentsAskedAgain, useOwnModels, useRemoteAgents, waitsForAgent } from "./offered-agents";
@@ -189,6 +190,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     placeholder: started ? FOLLOW_UP_COMPOSER_PLACEHOLDER : "What do you want to work on?",
     onSubmit: () => submitRef.current(),
     onSlashCommand: name => name === "compact" && compactInstead(),
+    onOpenRow: () => keysRef.current.openRow(),
     onEscape: () => keysRef.current.escape(),
     onModEnter: () => keysRef.current.modEnter(),
     onArrowUp: () => keysRef.current.arrowUp() || !!recallRef.current?.older(),
@@ -376,6 +378,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
 
   const guarded = !!choice && !!agent && permissionModeShowsFrame(agent.provider, currentRemoteMode(agent, choice));
   const blocked = !isNew ? undefined : !connected ? firstWaits(host, machine) : agents && !agent && bridge?.agentLists.answered(hostId) ? noAgentReady(agents.agents, host, manages) : undefined;
+  const sendKey = useSendKeyNames();
   const send = composerSendButton({ ...submitState, followUpBehaviorOverride: undefined }, {
     preparing: starting, failed: false, held: false, empty: composer.isEmpty, canSend: !composer.isEmpty && !(isNew && connected && !agent), canSave: !composer.isEmpty,
   });
@@ -457,7 +460,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
           composerEditorContent={composer.editorContent} composerSuggestionPopup={composer.suggestionPopup} dragActive={composer.dragActive} dragHandlers={composer.dragHandlers}
           composerSubmit={submitState} submitComposer={() => void submit()} saveQueuedEdit={edit.saveQueuedEdit}
           edit={editingId ? { onCancel: () => edit.exitQueuedEdit(), canSave: !composer.isEmpty } : undefined}
-          send={{ ...send, blocked }} place={place}
+          send={{ ...send, blocked }} sendKey={sendKey} place={place}
         />
       </div>
     </TooltipProvider>

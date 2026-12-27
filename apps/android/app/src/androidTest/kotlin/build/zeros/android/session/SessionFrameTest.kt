@@ -1,13 +1,18 @@
 package build.zeros.android.session
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -25,12 +30,15 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.OnPhone
 import build.zeros.android.Screenshots
 import build.zeros.android.useAppWindow
+import build.zeros.core.turns.Working
 import build.zeros.design.ZerosCard
+import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosPill
 import build.zeros.design.ZerosTheme
 import build.zeros.design.ZerosType
@@ -55,6 +63,7 @@ class SessionFrameTest {
     private var canWrite by mutableStateOf(true)
     private var notice by mutableStateOf<(@Composable () -> Unit)?>(null)
     private var hasCard by mutableStateOf(false)
+    private var cardHeight by mutableStateOf(Dp.Unspecified)
     private var keyboard by mutableStateOf(0.dp)
 
     @Before
@@ -72,9 +81,28 @@ class SessionFrameTest {
             onMore = { done += "more" },
             isCovered = isCovered,
             notice = notice,
-            above = { if (hasCard) ZerosCard(Modifier.padding(bottom = 6.dp)) { Text(CARD, style = ZerosType.text) } },
-            field = if (canWrite) ({ SessionSamples.Field() }) else null,
-        ) { SessionSamples.Messages(Modifier.fillMaxSize().padding(it)) }
+            above = {
+                if (hasCard) {
+                    ZerosCard(Modifier.padding(bottom = 6.dp).height(cardHeight)) { Text(CARD, style = ZerosType.text) }
+                }
+            },
+            field = if (canWrite) ({ Field() }) else null,
+        ) {
+            Text(
+                MESSAGE,
+                Modifier.fillMaxSize().padding(it).wrapContentHeight(Alignment.Bottom),
+                style = ZerosType.body,
+            )
+        }
+    }
+
+    @Composable
+    private fun Field() {
+        ZerosCard(padding = 0.dp) {
+            Box(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 16.dp), Alignment.CenterStart) {
+                Text("Send follow up", color = ZerosColors.fg3, style = ZerosType.body)
+            }
+        }
     }
 
     private fun save(name: String) {
@@ -135,12 +163,24 @@ class SessionFrameTest {
         save("card")
     }
 
+    /** As on a phone that lies on its side. */
+    @Test
+    fun theFieldStaysHoweverMuchTheCardsNeed() {
+        cardHeight = 2_000.dp
+        hasCard = true
+        compose.onNodeWithText("Send follow up").assertIsDisplayed()
+        compose.onNodeWithText(CARD).assertIsDisplayed()
+        compose.onNodeWithText(title.name).assertIsDisplayed()
+        keyboard = KEYBOARD
+        compose.onNodeWithText("Send follow up").assertIsDisplayed()
+    }
+
     @Test
     fun withoutAFieldTheMessagesReachFurtherDown() {
-        val before = top(SessionSamples.ANSWERED)
+        val before = top(MESSAGE)
         canWrite = false
         compose.onNodeWithText("Send follow up").assertDoesNotExist()
-        assertEquals(true, top(SessionSamples.ANSWERED) > before)
+        assertEquals(true, top(MESSAGE) > before)
         save("no-field")
     }
 
@@ -166,6 +206,20 @@ class SessionFrameTest {
     }
 
     @Test
+    fun aCardWithoutAFieldStandsOnTheKeyboard() {
+        hasCard = true
+        canWrite = false
+        val screen = compose.onAllNodes(isRoot()).fetchSemanticsNodes().maxOf { it.size.height }
+        val low = { compose.onNodeWithText(CARD).getUnclippedBoundsInRoot().bottom + 14.dp }
+        val below = { with(compose.density) { screen.toDp() } - low() }
+        below().assertIsEqualTo(24.dp + 14.dp, "between the card and the end of the screen")
+        keyboard = KEYBOARD
+        compose.waitForIdle()
+        below().assertIsEqualTo(KEYBOARD + 8.dp, "between the card and the keyboard")
+        save("keyboard-card")
+    }
+
+    @Test
     fun belowAMenuNothingCanBeReached() {
         isCovered = true
         compose.onNodeWithContentDescription("Back").assertDoesNotExist()
@@ -173,6 +227,7 @@ class SessionFrameTest {
     }
 
     private companion object {
+        const val MESSAGE = "All 51 tests pass."
         const val CARD = "2 queued messages"
 
         val KEYBOARD = 281.dp

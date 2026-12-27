@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
@@ -28,6 +29,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
@@ -44,30 +46,32 @@ public fun ZerosButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     busy: Boolean = false,
-    height: Dp = 56.dp,
+    isEnabled: Boolean = true,
+    height: Dp = HIGH,
 ) {
     Button(
         onClick = onClick,
         modifier = modifier.fillMaxWidth().heightIn(min = height),
-        enabled = !busy,
+        enabled = isEnabled && !busy,
         shape = CircleShape,
         colors =
             ButtonDefaults.buttonColors(
                 containerColor = ZerosColors.fg1,
                 contentColor = ZerosColors.primaryButtonFg,
                 disabledContainerColor = ZerosColors.selectedBg,
-                disabledContentColor = ZerosColors.fg2,
+                disabledContentColor = if (busy) ZerosColors.fg2 else ZerosColors.bg5,
             ),
         contentPadding = PaddingValues(horizontal = 24.dp, vertical = 8.dp),
     ) {
         if (busy) ZerosLoader(Modifier.padding(end = 12.dp))
-        Text(text, style = ZerosType.label)
+        Text(text, style = if (height < HIGH) SMALLER else ZerosType.label)
     }
 }
 
 /**
  * A short word at the top of a screen that goes away by itself, always on one line. With [onClick], a tap does something
  * about it, and [action] says what. A name that is too long loses its end, but never the [end] of the sentence.
+ * [spoken] says it whole where [text] is cut already.
  */
 @Composable
 public fun ZerosPill(
@@ -75,25 +79,28 @@ public fun ZerosPill(
     modifier: Modifier = Modifier,
     end: String = "",
     action: String? = null,
+    spoken: String? = null,
     onClick: (() -> Unit)? = null,
 ) {
     val lines = if (LocalDensity.current.fontScale >= 1.5f) Int.MAX_VALUE else 1
-    Box(modifier.heightIn(min = 48.dp).padding(horizontal = 24.dp), contentAlignment = Alignment.Center) {
+    Box(modifier.heightIn(min = 44.dp).padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
         Row(
             Modifier
-                .clip(CircleShape)
+                .clip(PILL)
                 .background(ZerosColors.bg2)
-                .border(1.dp, ZerosColors.border2, CircleShape)
+                .border(1.dp, ZerosColors.border2, PILL)
                 .then(if (onClick == null) Modifier else Modifier.clickable(role = Role.Button, onClick = onClick))
                 .semantics(mergeDescendants = true) {
                     // The title is read when the pill appears, and the live region when its words change.
-                    paneTitle = text + end
+                    paneTitle = spoken ?: (text + end)
                     liveRegion = LiveRegionMode.Polite
-                }.padding(horizontal = 16.dp, vertical = 8.dp),
+                }.heightIn(min = 32.dp)
+                .padding(horizontal = 15.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text,
-                Modifier.weight(1f, fill = false),
+                Modifier.weight(1f, fill = false).semantics { spoken?.let { contentDescription = it } },
                 ZerosColors.fg2,
                 textAlign = TextAlign.Center,
                 overflow = TextOverflow.Ellipsis,
@@ -113,6 +120,9 @@ public fun ZerosPill(
         }
     }
 }
+
+/** Round at the ends of one line, and not more than that around several. */
+private val PILL = RoundedCornerShape(20.dp)
 
 /** A screen with nothing to show: one line, and at most one small button, which shows the loader while [busy]. */
 @Composable
@@ -212,3 +222,8 @@ public fun ZerosSmallButton(
 }
 
 private const val QUIET_TOP = 344f / 892
+
+private val HIGH = 56.dp
+
+/** Lower buttons stand inside a card or a sheet. */
+private val SMALLER = ZerosType.text.copy(fontWeight = ZerosType.label.fontWeight)

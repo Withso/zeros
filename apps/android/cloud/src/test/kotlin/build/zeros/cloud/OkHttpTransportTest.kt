@@ -1,6 +1,7 @@
 package build.zeros.cloud
 
 import build.zeros.core.HttpRequest
+import build.zeros.core.ReplyTooLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
@@ -58,6 +59,17 @@ class OkHttpTransportTest {
             assertEquals("7", reply.headers["retry-after"])
             assertEquals("a, b", reply.headers["x-two"])
             assertEquals("{\"error\":1}", reply.body.decodeToString())
+        }
+
+    @Test
+    fun `gives up a reply that is too long for a phone`() =
+        runBlocking {
+            val most = 32 * 1024 * 1024
+            server.enqueue(MockResponse(body = "x".repeat(most)))
+            assertEquals(most, transport.send(request("/v1/me")).body.size)
+            server.enqueue(MockResponse(body = "x".repeat(most + 1)))
+            assertFailsWith<ReplyTooLong> { transport.send(request("/v1/me")) }
+            Unit
         }
 
     @Test

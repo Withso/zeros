@@ -34,13 +34,7 @@ struct SessionCard<Content: View>: View {
 struct SessionCardGlass: View {
     let radius: CGFloat
 
-    var body: some View { Color.clear.glassEffect(glass, in: .rect(cornerRadius: radius)) }
-
-    /// iOS 26 lays the tint over the glass and gives the card its grey. iOS 27 multiplies it into the glass, which makes it
-    /// nearly black; its plain glass has the grey already.
-    private var glass: Glass {
-        if #available(iOS 27, *) { .regular } else { .regular.tint(ZerosColor.surface.opacity(0.86)) }
-    }
+    var body: some View { Color.clear.glassEffect(.board, in: .rect(cornerRadius: radius)) }
 }
 
 /// A card's title, with what stands small in its corner: "2 of 3", or the time that is left.
@@ -81,6 +75,16 @@ struct SessionCardNote: View {
 extension ZerosColor {
     /// The tint of a card's quiet buttons. Apple's bordered style thins it once more, so full ink comes out too light.
     static let quietButton = ink.opacity(0.45)
+    /// Quiet words in a card's rows. iOS 27's glass is lighter, and grey words on the rows' own ground are too faint there.
+    static let quietInRows: Color = if #available(iOS 27, *) { ink.opacity(0.64) } else { secondary }
+}
+
+extension AnyTransition {
+    /// A card that comes, goes or changes its size. What goes fades at once: the place above the message field shrinks from
+    /// its top, and would carry a slow one down behind the field and out below it.
+    static var sessionCard: AnyTransition {
+        .asymmetric(insertion: .opacity, removal: .opacity.animation(.easeOut(duration: 0.1)))
+    }
 }
 
 /// Apple's button in a card, 44 high: the bright one for the answer you most likely want, the quiet one for the others.
@@ -121,6 +125,9 @@ struct SessionCardButtonLabel: View {
             .foregroundStyle(!enabled ? ZerosColor.secondary : bright ? ZerosColor.canvas : ZerosColor.ink)
             .lineLimit(1).minimumScaleFactor(0.8)
             .frame(minHeight: small ? 22 : 30)
+            // Such a frame gives in where its card is short of room, and large words then stood out of the small button. The
+            // big one holds them, and what stands above it needs the room more.
+            .fixedSize(horizontal: false, vertical: small)
     }
 }
 

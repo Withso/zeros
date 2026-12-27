@@ -2,7 +2,7 @@
  * turn reads stay on the relay, whose history mirror and change feed they share. The worker's own filter
  * (isDirectReadFrame) still applies on top of this list. */
 export const MAC_DIRECT_READ_OPS: ReadonlySet<string> = new Set([
-  "fs.listDir", "file.tree", "file.read", "file.readRange", "file.ignored",
+  "fs.listDir", "file.tree", "file.read", "file.readRange", "file.ignored", "file.search",
   "git.status", "git.changeCounts", "git.changeLineCounts", "git.hasChanges", "git.diff", "git.show", "git.blame", "git.log",
   "git.branches", "git.remoteBranches", "git.listAllBranches", "git.stashList", "git.tagList", "git.repoBranchCatalog",
 ]);

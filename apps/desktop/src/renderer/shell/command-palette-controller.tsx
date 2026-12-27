@@ -82,8 +82,9 @@ import { workspaceCanManage } from "../state/cloud-workspace-creators";
 import { requestCloudWorkspaceOpen } from "../state/cloud-workspace-open-intent";
 import { useLiveVisible } from "../state/live-workspace-selectors";
 import { usePendingWorkspacesStore } from "../state/pending-workspaces";
-import { moveToSection, removeFromSection, startNewSection, useShownSections } from "../state/sidebar-section-actions";
-import { ownSectionLookup, sectionWorkspaceId, useOwnSections } from "../state/sidebar-sections";
+import { moveToSection, removeFromSection, setSectionsOff, startNewSection, useShownSections } from "../state/sidebar-section-actions";
+import { useArrangedOwnSections, useSectionLayout } from "../state/sidebar-section-layout";
+import { ownSectionLookup, sectionWorkspaceId } from "../state/sidebar-sections";
 import { workspacePinned } from "../state/cloud-workspace-creators";
 import { spawnNewChatTab } from "../state/spawn-default-chat";
 import { spawnTerminalTab } from "../state/spawn-terminal-tab";
@@ -139,6 +140,7 @@ import {
   paletteWorkspacesForOwner,
   projectPaletteEntries,
   projectSettingsPaletteEntries,
+  searchTextPaletteEntries,
   settingsPaletteEntries,
   unopenedMachineWorkspaces,
   workspacePaletteEntries,
@@ -150,6 +152,7 @@ import {
 import { prepareChatView } from "./conversation/chat-intent";
 import { requestCreateFromSource } from "./dispatcher/create-source-request";
 import { openNextChatNeedingYou } from "./next-chat-needs-you";
+import { requestTextSearch } from "./palette-requests";
 import { requestFeedbackDialog } from "./feedback-controller";
 import { prefetchWorkspaceSurface } from "./prefetch-workspace-surface";
 import { getPrIslandKind, usePrIslandKindsVersion } from "./pr/pr-island-state-store";
@@ -159,7 +162,7 @@ import { sidebarWorkspaceActivity } from "./sidebar-workspace-activity";
 import { canRequestRun, requestRun } from "./terminal/run-shortcut-request";
 import { addWorkbenchTerminal } from "./workbench/open-terminal";
 import { workspaceLabel } from "./workspace-tabs";
-import { buildDirectFileOpenAction } from "./workbench/direct-file-open";
+import { openWorkspaceFile } from "./workbench/open-workspace-file";
 import {
   createChangesTab,
   createEmptyFilesTab,
@@ -209,14 +212,19 @@ function joinPath(folder: string, path: string): string {
   return path ? `${folder.replace(/\/+$/, "")}/${path}` : folder;
 }
 
-export function CommandPaletteController(props: Props) {
-  // Subscriptions belong to the open overlay only. The key resets its search,
-  // async consumers and selection synchronously on every destination change.
+/** The identity as it changes. As a key it resets a palette's search, async
+ * consumers and selection synchronously on every destination change. */
+export function usePaletteIdentity(): string {
   useTeams();
   useActiveOrganization();
   useActivePage();
   useWorkspaceStore(selectActiveFolder);
-  const identity = commandPaletteIdentity();
+  return commandPaletteIdentity();
+}
+
+export function CommandPaletteController(props: Props) {
+  // Subscriptions belong to the open overlay only.
+  const identity = usePaletteIdentity();
   return (
     <CommandPaletteSession key={identity} identity={identity} {...props} />
   );
@@ -504,8 +512,9 @@ function CommandPaletteSession({
     [filesEnabled, active.folder, files.files, query, recentFiles],
   );
   const { owner: sectionOwner, onPage: listOnPage } = useShownSections();
-  const sections = useOwnSections(sectionOwner);
-  const placedIn = ownedActive && !workspacePinned(ownedActive) ? ownSectionLookup(sections)(ownedActive) : null;
+  const sections = useArrangedOwnSections(sectionOwner);
+  const { off: sectionsOff } = useSectionLayout(sectionOwner);
+  const placedIn = ownedActive && !sectionsOff && !workspacePinned(ownedActive) ? ownSectionLookup(sections)(ownedActive) : null;
   const currentSection = sections.find((section) => section.id === placedIn) ?? null;
   const entries = [
     ...designEntries,
@@ -514,15 +523,20 @@ function CommandPaletteSession({
     ...chatEntries,
     ...messageEntries,
     ...fileEntries,
+    ...(category === "files" && capabilities.searchText && files.files.length > 0
+      ? searchTextPaletteEntries(query, fileEntries.length > 0)
+      : []),
     ...actionPaletteEntries(capabilities),
     ...sectionPaletteEntries({
       sections,
       current: currentSection,
+      off: sectionsOff,
       movable: !!ownedActive && page === "workspace" && !workspaceIsReadOnly(ownedActive) && sectionWorkspaceId(ownedActive) !== null,
       nameable: listOnPage,
       create: () => startNewSection(sectionOwner),
       move: (section) => ownedActive && moveToSection(sectionOwner, ownedActive, section),
       remove: (section) => ownedActive && removeFromSection(sectionOwner, ownedActive, section),
+      setOff: (off) => setSectionsOff(sectionOwner, off),
     }),
     ...(capabilities.macFolder ? openInPaletteEntries(openInApps) : []),
     ...settingsPaletteEntries(settingsAvailability),
@@ -567,6 +581,8 @@ function CommandPaletteSession({
         return dispatch({ type: "SET_ACTIVE_PAGE", page: "customize" });
       case "shortcuts":
         return onShowShortcuts();
+      case "search-text":
+        return requestTextSearch();
       case "feedback":
         return requestFeedbackDialog();
       case "open-folder":
@@ -722,6 +738,8 @@ function CommandPaletteSession({
       (!currentCapabilities.workspace || target.folder !== active.folder)
     )
       return false;
+    if (target.type === "search-text" && !currentCapabilities.searchText)
+      return false;
     if (
       target.type === "settings" &&
       !settingsPaletteEntries({
@@ -770,19 +788,11 @@ function CommandPaletteSession({
           return;
         }
         case "file": {
-          const scope = workbenchScopeForFolder(target.folder);
-          const state =
-            useWorkspaceStore.getState().workbenchByScope[scope] ??
-            defaultScopeFor(scope);
-          dispatch(
-            buildDirectFileOpenAction(state.tabs, target.path, {
-              scope,
-              literalPath: true,
-              preferredExistingTabId: state.activeId,
-            }),
-          );
+          openWorkspaceFile(dispatch, target.folder, target.path);
           return revealWorkbench();
         }
+        case "search-text":
+          return requestTextSearch(target.words);
         case "project":
           return addProject.openDispatcher(target.projectId);
         case "project-settings":

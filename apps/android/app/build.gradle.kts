@@ -23,6 +23,7 @@ android {
         // Sending waits for a change of the server.
         buildConfigField("boolean", "SENDS", "false")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        testInstrumentationRunnerArguments["listener"] = "build.zeros.android.SystemStalls"
     }
 
     buildFeatures { buildConfig = true }
@@ -81,6 +82,7 @@ kotlin {
 
 dependencies {
     implementation(project(":cloud"))
+    implementation(project(":composer"))
     implementation(project(":core"))
     implementation(project(":design"))
     implementation(project(":home"))

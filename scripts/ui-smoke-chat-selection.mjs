@@ -120,5 +120,53 @@ export async function runChatSelectionSmoke({ page, check, harnessBase }) {
     (await short.locator("[data-reply-quote]").textContent()) === "“The demo repository is left untouched.”");
   await page.setViewportSize(viewport);
 
+  // Formulas are drawn by the browser's own math layout, so only a real one can
+  // say how a selection across them copies and whether a wide one stays inside.
+  const formulas = page.getByTestId("formula-message");
+  await expect(formulas.locator("math")).toHaveCount(3);
+  await formulas.scrollIntoViewIfNeeded();
+  await drag(page, "[data-testid=formula-message] p:first-child", "[data-testid=formula-message] p:last-child");
+  const display = "\\[\nd_n = \\min\\left(b \\cdot 2^{n},\\ 60\\right) + r_1 + r_2 + r_3 + r_4 + r_5 + r_6 + r_7 + r_8\n\\]";
+  const copy = () => formulas.evaluate((element) => {
+    const clipboardData = new DataTransfer();
+    element.dispatchEvent(new ClipboardEvent("copy", { clipboardData, bubbles: true, cancelable: true }));
+    return clipboardData.getData("text/plain");
+  });
+  const written = `The wait before try $n$ is\n\n${display}\n\nwith \\(b = 0.5\\), for $5 a day.`;
+  const copied = await copy();
+  check("Copying a selection gives its formulas as they were written",
+    copied === written, JSON.stringify(copied));
+  await page.evaluate(() => addEventListener("dragstart", (event) => {
+    window.draggedText = event.dataTransfer.getData("text/plain");
+  }, { once: true }));
+  const letter = await box(formulas.locator("math").first());
+  await page.mouse.move(letter.x + letter.width / 2, letter.y + letter.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(letter.x + 60, letter.y + 40, { steps: 10 });
+  await page.mouse.up();
+  const dragged = await page.evaluate(() => window.draggedText);
+  check("Dragging a selection by a formula gives them as they were written", dragged === written, JSON.stringify(dragged));
+  await drag(page, "[data-testid=formula-message] p:first-child", "[data-testid=formula-message] p:last-child");
+  await page.getByRole("button", { name: "Reply", exact: true }).click();
+  check("Reply quotes the formulas as they were written",
+    (await popup.locator("[data-chat-reply-quote]").textContent()).startsWith("The wait before try $n$ is \\[ d_n = \\min"),
+    await popup.locator("[data-chat-reply-quote]").textContent());
+  // The field takes the selection over once it has the cursor; before that,
+  // the next drag would start inside the selected text and move it instead.
+  await expect(popup.getByRole("textbox")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await drag(page, "[data-testid=formula-message] p:first-child", "[data-testid=user-message]");
+  const across = await copy();
+  check("So does copying more than one turn",
+    across.startsWith(written) && across.trimEnd().endsWith("What do you want to work on?"), JSON.stringify(across));
+  await page.setViewportSize({ width: 320, height: viewport.height });
+  const wide = await formulas.locator(".zeros-md-formula-display").evaluate((element) => {
+    element.scrollLeft = element.scrollWidth;
+    const { scrollWidth, clientWidth } = element.closest("[data-testid=transcript]");
+    return { scrolled: element.scrollLeft, transcript: scrollWidth - clientWidth };
+  });
+  check("A wide formula scrolls by itself, not the transcript", wide.scrolled > 0 && wide.transcript === 0, JSON.stringify(wide));
+  await page.setViewportSize(viewport);
+
   check("Chat selection harness raised no page errors", errors.length === 0, errors.join("; "));
 }

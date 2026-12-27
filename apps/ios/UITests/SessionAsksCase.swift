@@ -21,7 +21,11 @@ class SessionAsksCase: SessionCase {
 
     @MainActor func press(_ element: XCUIElement, line: UInt = #line) {
         guard element.waitForExistence(timeout: 5), (eventually { element.isHittable && element.isEnabled }) else {
-            return XCTFail("Can't be tapped: \(element)", line: line)
+            let why = element.exists ? "\(element.frame), in reach \(element.isHittable), on \(element.isEnabled)" : "it isn't there"
+            let screen = XCTAttachment(string: XCUIApplication().debugDescription)
+            screen.name = "what-stood-there"
+            add(screen)
+            return XCTFail("Can't be tapped: \(element), \(why)", line: line)
         }
         element.tap()
     }
@@ -72,11 +76,14 @@ class SessionAsksCase: SessionCase {
 
     @MainActor private func findings(_ app: XCUIApplication, below top: CGFloat) throws -> Set<String> {
         let bar = app.navigationBars.firstMatch.frame.maxY
+        // The model's name stops growing where the field's row of buttons is full.
+        let model = app.buttons["model-menu"].firstMatch, row = model.exists ? model.frame.insetBy(dx: -2, dy: -2) : .null
         var found: Set<String> = []
         let passes: [XCUIAccessibilityAuditType] = [.all.subtracting([.dynamicType, .contrast]), .contrast, .dynamicType]
         for types in passes {
             try app.performAccessibilityAudit(for: types) { issue in
-                if !Self.isApples(issue, bar: bar), issue.element.map({ $0.frame.maxY > top }) ?? true {
+                let isFull = issue.auditType == .dynamicType && issue.element.map { row.contains($0.frame) } == true
+                if !isFull, !Self.isApples(issue, bar: bar), issue.element.map({ $0.frame.maxY > top }) ?? true {
                     let element = issue.element
                     let name = element.map { "'\($0.identifier)' '\($0.label)'" } ?? issue.detailedDescription
                     found.insert("\(issue.compactDescription) on \(name)")

@@ -405,7 +405,7 @@ private fun MenuRow(
                     if (note != null) {
                         Text(
                             note,
-                            color = if (isEnabled) ZerosColors.fg3 else ZerosColors.bg5,
+                            color = ZerosColors.fg3,
                             overflow = TextOverflow.Ellipsis,
                             maxLines = lines,
                             style = ZerosType.note,

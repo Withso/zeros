@@ -195,15 +195,25 @@ describe("linting what changes a component from outside", () => {
       designMainControlViolations({ file: "f.html", source, elements: [], lineAt, bindings: { layers } });
       designInstanceControlViolations({ file: "f.html", source, lineAt, instances: { components: { x: { elements: [], reach: {}, file: "x.html", frame: true } }, hosts } });
     };
-    // The smallest of five timings each, so one slow sample on a loaded machine cannot decide.
-    const fastest = (size: number) => Math.min(...Array.from({ length: 5 }, () => {
+    const time = (size: number) => {
       const started = performance.now();
       lintSource(size);
       return performance.now() - started;
-    }));
-    // Linear: four times the source costs at most about six times as much (quadratic: sixteen).
-    const small = fastest(6_000);
-    expect(fastest(24_000)).toBeLessThanOrEqual(6 * Math.max(small, 10));
+    };
+    const small = 6_000, large = 5 * small;
+    lintSource(small);
+    lintSource(large);
+
+    // Alternate the order after warmup. A pause in either half of one pair should not decide the result.
+    const growth = Array.from({ length: 5 }, (_, pair) => {
+      const smallFirst = pair % 2 === 0;
+      const first = time(smallFirst ? small : large);
+      const second = time(smallFirst ? large : small);
+      return smallFirst ? second / first : first / second;
+    });
+    growth.sort((a, b) => a - b);
+    // Allow the median twice the linear growth (5×). A quadratic scan grows toward 25×.
+    expect(growth[2]).toBeLessThanOrEqual(10);
   });
 
   it("finds nothing to warn about in the demo components", async () => {

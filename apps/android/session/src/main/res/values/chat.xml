@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The screen without messages. -->
+    <string name="chat_loading">Loading the chat</string>
+    <string name="chat_missed">Couldn’t load this chat</string>
+    <string name="chat_offline">You’re offline</string>
+    <string name="chat_gone">This chat is no longer available</string>
+    <string name="chat_to_home">Back to Home</string>
+    <string name="chat_empty">No messages yet</string>
+
+    <!-- The ends of the history. The first is followed by a day and a time. -->
+    <string name="chat_started">Started %1$s, %2$s</string>
+    <string name="chat_busy">Loading</string>
+    <string name="chat_missing_older">Couldn’t load more</string>
+    <string name="chat_loading_older">Loading earlier messages</string>
+    <string name="chat_to_end">Go to the newest message</string>
+    <string name="chat_new_activity">New activity</string>
+
+    <!-- Lines between the messages. -->
+    <string name="chat_open_steps">Open the steps</string>
+    <string name="chat_writing">Writing</string>
+    <string name="chat_merged">Pull request %1$s merged</string>
+    <string name="chat_finished">Chat finished</string>
+    <string name="chat_made_room">Context compacted</string>
+    <string name="chat_switched">Switched to %1$s</string>
+    <string name="chat_mode_full_access">Full access</string>
+    <string name="chat_plan_approved_in">Plan approved · %1$s</string>
+    <string name="chat_update">Update Zeros to see this message</string>
+
+    <!-- A message of a person. -->
+    <string name="chat_on_its_way">On its way</string>
+    <string name="chat_show_more">Show more</string>
+    <string name="chat_size_bytes">%1$d B</string>
+    <string name="chat_size_kilobytes">%1$d KB</string>
+    <string name="chat_size_megabytes">%1$.1f MB</string>
+
+    <!-- What a person can do with a message. -->
+    <string name="chat_open_menu">Open the menu</string>
+    <string name="chat_menu_of_answer">Menu of the answer</string>
+    <string name="chat_menu_of_asked">Menu of the message</string>
+    <string name="chat_copied">Copied</string>
+    <string name="chat_select_text">Select text</string>
+    <string name="chat_share">Share</string>
+    <string name="chat_side_chat">Side chat from here</string>
+    <string name="chat_details">Details</string>
+    <string name="chat_change">Edit and send again</string>
+</resources>

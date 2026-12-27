@@ -18,7 +18,7 @@ import type { composerSubmitState } from "./composer-submit-action";
 import { ComposerTools } from "./composer-tools";
 import { ContextGauge, type ContextGaugeProps } from "./context-gauge";
 import { QueuedMessagesCard, type QueuedMessagesCardProps } from "./queued-messages-card";
-import { STOP_TURN_ARIA_KEYSHORTCUTS, STOP_TURN_SHORTCUT } from "./stop-turn-shortcut";
+import { useShortcutAriaKeys, useShortcutText } from "../../state/shortcuts";
 
 type ComposerSubmit = ReturnType<typeof composerSubmitState>;
 
@@ -87,6 +87,8 @@ export interface ChatBoxProps {
   send: { label: string; shortcut: string | undefined; status: ComponentProps<typeof PromptInputSubmit>["status"]; disabled: boolean;
     /** Why nothing can be sent from here now, in place of the label. */
     blocked?: string };
+  /** The key that sends, as its tooltip and assistive tech name it. */
+  sendKey: { glyph: string; aria: string };
 }
 
 /**
@@ -97,10 +99,12 @@ export interface ChatBoxProps {
 export function ChatBox({
   place, composerDockRef, composerCardRef, surfaceActive, interactive, composerConcealed, ask, canvasComposerSlot, onBringBack, composerGuarded,
   composerEditorContent, composerSuggestionPopup, dragActive, dragHandlers, composerSubmit, submitComposer, edit, saveQueuedEdit,
-  send: { label: composerSendLabel, shortcut: composerSendShortcut, status, disabled, blocked },
+  send: { label: composerSendLabel, shortcut: hasSendKey, status, disabled, blocked }, sendKey,
 }: ChatBoxProps) {
+  const composerSendShortcut = hasSendKey && sendKey.aria;
   const { collapsed: askCollapsed, onActivate: activateAskPane } = ask;
   const { attach, tools } = place;
+  const stopKeys = useShortcutText("stop-agent"), stopAriaKeys = useShortcutAriaKeys("stop-agent");
   return (<>
     <div ref={composerDockRef} className={cn("relative mx-auto box-border flex w-full max-w-(--chat-column) min-w-0 shrink-0 flex-col gap-2 border-t-0 bg-transparent px-7 pt-0 pb-4", place.instead && "pb-0")}>
       {/* pt-0 puts the column's top on its topmost card, so this one fade
@@ -175,7 +179,7 @@ export function ChatBox({
             <PromptInputBody className="items-stretch rounded-none border-0 bg-transparent p-0 shadow-none has-[[data-slot=input-group-control]:focus-visible]:ring-0">
               {place.notice}
               {/* Queued-edit banner: the composer is temporarily holding a
-              QUEUED message. Cancel restores the stashed draft; Enter / the
+              QUEUED message. Cancel restores the stashed draft; the send key / the
               tick below saves back onto the queue entry. */}
               {/* A 32px row whose text sits on the editor's 14px column. */}
               {edit && (
@@ -244,19 +248,19 @@ export function ChatBox({
                       onClick={() => void saveQueuedEdit()}
                       disabled={!edit.canSave}
                       aria-label="Save queued message"
-                      aria-keyshortcuts="Enter"
+                      aria-keyshortcuts={sendKey.aria}
                       className="disabled:bg-bg2-hover disabled:text-fg2 size-8 shrink-0 rounded-sm p-0 disabled:opacity-100"
                     >
                       <Check className="size-4" />
                     </Button>
                   )}
                   {composerSubmit.stop && (
-                    <Tooltip label={place.stopBlocked ?? "Stop"} shortcut={place.stopBlocked ? undefined : STOP_TURN_SHORTCUT}>
+                    <Tooltip label={place.stopBlocked ?? "Stop"} shortcut={place.stopBlocked ? undefined : stopKeys}>
                       <IconButton
                         type="button"
                         size="compact"
                         label="Stop agent"
-                        aria-keyshortcuts={STOP_TURN_ARIA_KEYSHORTCUTS}
+                        aria-keyshortcuts={stopAriaKeys}
                         aria-disabled={!!place.stopBlocked || undefined}
                         onClick={place.stopBlocked ? undefined : place.onStop}
                       >
@@ -264,7 +268,7 @@ export function ChatBox({
                       </IconButton>
                     </Tooltip>
                   )}
-                  <Tooltip label={blocked ?? composerSendLabel} shortcut={blocked ? undefined : composerSendShortcut && "↵"}>
+                  <Tooltip label={blocked ?? composerSendLabel} shortcut={blocked ? undefined : composerSendShortcut && sendKey.glyph}>
                     <PromptInputSubmit
                       aria-label={composerSendLabel}
                       aria-keyshortcuts={composerSendShortcut}

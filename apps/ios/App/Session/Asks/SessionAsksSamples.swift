@@ -20,6 +20,8 @@ extension SessionSample {
         chat = ["permissionMode": .string(frame.mode)]
         if frame.agent.isEmpty { chat.merge(["agentId": nil, "agentName": nil, "model": nil]) { $1 } }
         workspace["state"] = .string(frame.workspace.rawValue)
+        // The frames have no pull request.
+        workspace["github"] = .null
         if !frame.isYours { workspace.merge(["creatorUserId": "99999999-9999-4999-8999-999999999999", "canExecute": true]) { $1 } }
         if frame.lostWork { workspace["lostWork"] = ["restored": "backup", "stoppedAt": "2026-12-24T10:00:00.000Z"] }
         if !frame.asks.isEmpty {
@@ -104,7 +106,6 @@ extension SessionSample {
 
 /// What the cards' buttons ask the server for.
 extension SessionSampleTransport {
-    func startWorkspace(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse { try await detail(key) }
     func recoverWorkspace(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse { try await detail(key) }
     func dismissLostWork(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse { try await detail(key) }
     func toolSignIn(_ owner: OrganizationKey, server: String) async throws -> URL {

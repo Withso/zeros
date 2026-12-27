@@ -7,6 +7,7 @@ const ORG = "33333333-3333-4333-8333-333333333333";
 const SCOUT = "22222222-2222-4222-8222-222222222222";
 const HERALD = "55555555-5555-4555-8555-555555555555";
 const client = vi.hoisted(() => ({
+  sendBotMessage: vi.fn(),
   listBots: vi.fn(),
   getBot: vi.fn(),
   getBotMessages: vi.fn(),
@@ -20,8 +21,9 @@ import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 import { AuthContext, type AuthContextValue } from "../../auth/auth-context";
 import { ControlPlaneError } from "../../team/control-plane";
 import { AVATAR_COLORS } from "../avatar";
-import { clearBotsScope, scopeKey } from "../bots-data";
-import { forgetBotsScope, openBot } from "../bots-nav";
+import { forgetPendingSends, pendingSend, sendToBot } from "../bot-send";
+import { botKey, clearBotsScope, forgetBot, refreshBot, refreshBotsList, scopeKey } from "../bots-data";
+import { forgetBotsScope, getBotsNav, openBot, setBotDraft } from "../bots-nav";
 import { BotsPageContent } from "../bots-page";
 
 const scope = { userId: "user", organizationId: ORG };
@@ -64,22 +66,133 @@ const open = async (bots: BotSummary[], selected?: string) => {
     nextAfter: null, queue: [], lifecycle: bots.find((entry) => entry.id === id)?.lifecycle ?? "active", activity: "idle", recovery: null,
   }));
   if (selected) openBot(scopeKey(scope), selected);
-  act(() => root.render(createElement(TooltipProvider, null, createElement(BotsPageContent, {
-    scope, organizationName: "Acme", active: true, sidebarSlot: slot, onReconnect: vi.fn(),
-  }))));
+  const auth = { status: "authenticated", accounts: [], refreshAccounts: vi.fn(async () => {}) } as unknown as AuthContextValue;
+  const page = createElement(BotsPageContent, { scope, organizationName: "Acme", active: true, sidebarSlot: slot, onReconnect: vi.fn() });
+  act(() => root.render(createElement(AuthContext.Provider, { value: auth }, createElement(TooltipProvider, null, page))));
   await act(async () => { for (let turn = 0; turn < 10; turn++) await Promise.resolve(); });
 };
 const rows = () => [...slot.querySelectorAll("[data-sidebar-bot]")].map((row) => row.getAttribute("data-sidebar-bot"));
 
+describe("a pending message while a Bot is missing", () => {
+  const key = botKey(scope, HERALD);
+  const bots = [bot(SCOUT, "Scout"), bot(HERALD, "Herald")];
+  const missing = new ControlPlaneError(404, "not_found", "Not found");
+  async function hold(uncertain = true) {
+    client.sendBotMessage.mockRejectedValueOnce(uncertain ? new TypeError("offline")
+      : new ControlPlaneError(409, "bot_delivery_unavailable", "Unavailable"));
+    await sendToBot(ORG, HERALD, key, "Keep this request");
+    return pendingSend(key)!;
+  }
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.clearAllMocks();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    client.getBot.mockReset();
+    forgetPendingSends(scopeKey(scope).slice(0, -1));
+  });
+
+  for (const [read, method] of [["profile", client.getBot], ["history", client.getBotMessages]] as const) {
+    it.each(["unconfirmed", "unavailable"])("keeps the %s message and draft through a " + read + " 404", async kind => {
+      const held = await hold(kind === "unconfirmed");
+      setBotDraft(key, "Next draft");
+      await open(bots, HERALD);
+      method.mockRejectedValueOnce(missing);
+      await act(async () => refreshBot(scope, HERALD));
+      expect(getBotsNav(scopeKey(scope)).selected).toBe(HERALD);
+      expect(rows()).toContain(HERALD);
+      expect(host.textContent).not.toContain(held.text);
+      expect(host.textContent).not.toContain("On it.");
+      expect(slot.textContent).not.toContain(session.title);
+      expect(pendingSend(key)).toEqual(held);
+      await act(async () => vi.advanceTimersByTimeAsync(2_000));
+      expect(host.querySelector("[data-bot-view]")?.getAttribute("data-bot-view")).toBe(HERALD);
+      expect(host.textContent).toContain(held.text);
+      expect(host.querySelector<HTMLTextAreaElement>("[data-bot-input]")?.value).toBe("Next draft");
+      expect(client.sendBotMessage).toHaveBeenCalledTimes(1);
+      if (kind === "unconfirmed") {
+        client.sendBotMessage.mockResolvedValueOnce({ receipt: { id: "saved" } });
+        await act(async () => [...host.querySelectorAll("button")].find(button => button.textContent === "Check again")!.click());
+        expect(client.sendBotMessage.mock.calls[1]).toEqual(client.sendBotMessage.mock.calls[0]);
+      }
+    });
+  }
+
+  it("stops after one silent retry when the Bot is still listed", async () => {
+    const held = await hold();
+    await open(bots, HERALD);
+    client.getBot.mockRejectedValueOnce(missing).mockRejectedValueOnce(missing).mockRejectedValueOnce(missing);
+    await act(async () => refreshBot(scope, HERALD));
+    await act(async () => vi.advanceTimersByTimeAsync(30_000));
+    expect(client.getBot).toHaveBeenCalledTimes(3);
+    expect(client.listBots.mock.calls.length).toBeLessThanOrEqual(3);
+    expect(host.querySelector("[data-bot-retry]")).not.toBeNull();
+    expect(host.textContent).not.toContain(held.text);
+    expect(pendingSend(key)).toEqual(held);
+    expect(client.sendBotMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps cached history hidden if the retry fails differently", async () => {
+    const held = await hold();
+    await open(bots, HERALD);
+    client.getBotMessages.mockRejectedValueOnce(missing).mockRejectedValueOnce(new ControlPlaneError(503, "offline", "Offline"));
+    await act(async () => refreshBot(scope, HERALD));
+    await act(async () => vi.advanceTimersByTimeAsync(2_000));
+    expect(host.textContent).not.toContain(held.text);
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-bot-retry] button")!.click());
+    expect(host.textContent).toContain(held.text);
+    expect(client.sendBotMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears the pending message if access ends during a cold profile read", async () => {
+    await hold();
+    client.getBot.mockRejectedValueOnce(new ControlPlaneError(403, "forbidden", "No access"));
+    await open(bots, HERALD);
+    expect(pendingSend(key)).toBeNull();
+  });
+
+  it("keeps the message on a 503 and clears it after deletion here", async () => {
+    const held = await hold();
+    await open(bots, HERALD);
+    client.getBotMessages.mockRejectedValueOnce(new ControlPlaneError(503, "offline", "Offline"));
+    await act(async () => refreshBot(scope, HERALD));
+    expect(pendingSend(key)).toEqual(held);
+    expect(host.textContent).toContain(held.text);
+    client.listBots.mockResolvedValue([bots[0]]);
+    await act(async () => forgetBot(scope, HERALD));
+    expect(pendingSend(key)).toBeNull();
+  });
+
+  it("clears the message when a fresh list confirms deletion in another window", async () => {
+    const held = await hold();
+    const other = botKey({ ...scope, userId: "another" }, HERALD);
+    client.sendBotMessage.mockRejectedValueOnce(new TypeError("offline"));
+    await sendToBot(ORG, HERALD, other, "Other account");
+    await open(bots, HERALD);
+    client.listBots.mockRejectedValueOnce(new ControlPlaneError(503, "offline", "Offline"));
+    await act(async () => refreshBotsList(scope));
+    expect(pendingSend(key)).toEqual(held);
+    client.listBots.mockResolvedValue([bots[0]]);
+    await act(async () => refreshBotsList(scope));
+    expect(pendingSend(key)).toBeNull();
+    expect(pendingSend(other)?.text).toBe("Other account");
+    expect(sessionStorage.getItem("zeros.bots.pending.v1")).not.toContain(held.key);
+    forgetPendingSends(scopeKey({ ...scope, userId: "another" }).slice(0, -1));
+    expect(getBotsNav(scopeKey(scope)).selected).toBe(SCOUT);
+  });
+});
+
 describe("a membership that ended", () => {
   it("hides the Bots at once and offers another organization", async () => {
-    client.listBots.mockRejectedValue(new ControlPlaneError(403, "forbidden", "No access"));
-    const auth = { status: "authenticated", accounts: [], refreshAccounts: vi.fn(async () => {}) } as unknown as AuthContextValue;
-    const page = createElement(BotsPageContent, { scope, organizationName: "Acme", active: true, sidebarSlot: slot, onReconnect: vi.fn() });
-    act(() => root.render(createElement(AuthContext.Provider, { value: auth }, createElement(TooltipProvider, null, page))));
-    await act(async () => { for (let turn = 0; turn < 10; turn++) await Promise.resolve(); });
+    const key = botKey(scope, SCOUT);
+    client.sendBotMessage.mockRejectedValueOnce(new TypeError("offline"));
+    await sendToBot(ORG, SCOUT, key, "Private");
+    client.listBots.mockRejectedValueOnce(new ControlPlaneError(403, "forbidden", "No access"));
+    await open([]);
     const message = host.querySelector("[data-bots-message]")!;
     expect(message.textContent).toContain("You’re no longer in Acme");
+    expect(pendingSend(key)).toBeNull();
     const button = [...message.querySelectorAll("button")].find((entry) => entry.textContent === "Switch organization")!;
     expect(button).toBeDefined();
     await act(async () => { button.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });

@@ -75,7 +75,7 @@ internal fun PullRequestMark.spoken(): String =
 /** "5 hours ago", "Yesterday". */
 @Composable
 @ReadOnlyComposable
-internal fun RowAge.words(): String =
+public fun RowAge.words(): String =
     when (unit) {
         AgeUnit.Now -> stringResource(R.string.home_age_now)
         AgeUnit.Minutes -> pluralStringResource(R.plurals.home_age_minutes, count, count)
@@ -91,7 +91,7 @@ internal fun RowAge.words(): String =
 /** "5h". A short age has no weeks and no months. */
 @Composable
 @ReadOnlyComposable
-internal fun RowAge.letters(): String =
+public fun RowAge.letters(): String =
     when (unit) {
         AgeUnit.Now -> stringResource(R.string.home_age_short_now)
         AgeUnit.Minutes -> stringResource(R.string.home_age_short_minutes, count)
