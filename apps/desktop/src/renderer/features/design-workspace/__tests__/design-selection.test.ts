@@ -349,6 +349,23 @@ describe("design selection workflows", () => {
       expect(designWorkspaceView("workspace-a").selectedTargets).toEqual([{ frame: FRAME.file, nodeId: "button" }]);
     });
 
+    it("selects a deleted layer on undo even when its live document disappears before showing the restored source", () => {
+      show(BEFORE, ["button", "other"]);
+      select("button");
+      useDesignWorkspaceUiStore.getState().setSelection("workspace-a", FRAME.file, null, [], { removed: true });
+      show(AFTER, ["other"]);
+      // With the pointer away, undo briefly wakes the document that still
+      // shows the deletion. It can go back to its picture without another tree.
+      mocks.designFrameRuntime.mockReturnValue({ sourceVersion: AFTER, isActive: () => true });
+      setDesignSelectionSnapshotReader(() => ({ frames: [{ ...FRAME, sourceVersion: BEFORE }] }) as never);
+      try {
+        settleDesignHistorySelection("workspace-a", FRAME.file, beginDesignHistorySelection("workspace-a"));
+        expect(designWorkspaceView("workspace-a").selectedNodeIds).toEqual(["button"]);
+      } finally {
+        setDesignSelectionSnapshotReader(() => undefined);
+      }
+    });
+
     it("tells a command that waited for the undo what that brought back, though another layer is selected by then", async () => {
       show(BEFORE, ["button", "other"]);
       select("button");

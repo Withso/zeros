@@ -110,6 +110,7 @@ class ComposerRealKeyboardTest {
         shell("input text hi")
         rule.waitUntil(WAIT) { rule.onAllNodesWithText("hi").fetchSemanticsNodes().isNotEmpty() }
         assertTrue(composer.state.isFocused)
+        SystemClock.sleep(LATER)
         pressRealBack()
         waitFor { !composer.state.isFocused }
         assertEquals(0, left)
@@ -140,8 +141,33 @@ class ComposerRealKeyboardTest {
     fun aKeyboardThatIsStillComingLeavesTheCursor() {
         assumeTrue(keyboards.isEmpty())
         rule.onNodeWithText("Send follow up").performClick()
-        listOf(true, false, true).forEach(rule::tellKeyboard)
+        listOf(true, false, true).forEach { rule.tellKeyboard(it) }
         assertTrue(composer.state.isFocused)
+    }
+
+    /** After a quick "Done" in dictation, Android still takes the keyboard of before away. */
+    @Test
+    fun onlyALaterGoodbyeOfTheKeyboardTakesTheCursor() {
+        assumeTrue(keyboards.isEmpty())
+        rule.onNodeWithText("Send follow up").performClick()
+        listOf(true, false).forEach { rule.tellKeyboard(it, HEIGHT) }
+        assertTrue("the keyboard of before took the cursor", composer.state.isFocused)
+        rule.tellKeyboard(isShown = true, HEIGHT)
+        SystemClock.sleep(LATER)
+        rule.mainClock.advanceTimeBy(LATER)
+        assertTrue(composer.state.isFocused)
+        rule.tellKeyboard(isShown = false)
+        assertFalse(composer.state.isFocused)
+    }
+
+    @Test
+    fun withoutAKeyboardTheFieldClosesAMomentLater() {
+        assumeTrue(keyboards.isEmpty())
+        rule.onNodeWithText("Send follow up").performClick()
+        listOf(true, false).forEach { rule.tellKeyboard(it, HEIGHT) }
+        rule.mainClock.advanceTimeBy(LATER)
+        rule.waitForIdle()
+        assertFalse(composer.state.isFocused)
     }
 
     /** Through Android, which asks the keyboard first. */
@@ -155,5 +181,7 @@ class ComposerRealKeyboardTest {
 
     private companion object {
         const val WAIT = 20_000L
+        const val LATER = 1_000L
+        const val HEIGHT = 800
     }
 }

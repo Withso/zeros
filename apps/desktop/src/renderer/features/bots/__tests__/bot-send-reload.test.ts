@@ -69,3 +69,25 @@ it("skips broken cards without losing a long refused message", async () => {
   sessionStorage.setItem(saved, JSON.stringify([{}, ...JSON.parse(sessionStorage.getItem(saved)!)]));
   expect((await reload()).pendingSend(key)?.text).toBe(text);
 });
+
+const haiku = { agent: "claude" as const, model: "claude-haiku-5-5", effort: "high", fast: false };
+it("asks again with the same key and model through a reload, whatever is chosen by then", async () => {
+  const first = await reload();
+  send.mockRejectedValueOnce(new TypeError("offline"));
+  await first.sendToBot("org", "bot", key, "Check once", { choice: haiku });
+  const next = await reload();
+  expect(next.pendingSend(key)?.choice).toEqual(haiku);
+  send.mockResolvedValueOnce({ receipt: { id: "accepted" } });
+  await next.sendToBot("org", "bot", key, "", { retry: "same-key", choice: { ...haiku, model: "claude-opus-5-5" } });
+  expect(send.mock.calls[0]).toEqual(["org", "bot", "Check once", expect.any(String), haiku]);
+  expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
+});
+
+it("asks again without a model for a message an earlier version kept", async () => {
+  const kept = "11111111-1111-4111-8111-111111111111";
+  sessionStorage.setItem("zeros.bots.pending.v1", JSON.stringify([{ bot: key, key: kept, text: "Older", at: 1, kind: "unconfirmed" }]));
+  const next = await reload();
+  send.mockResolvedValueOnce({ receipt: { id: "accepted" } });
+  await next.sendToBot("org", "bot", key, "", { retry: "same-key", choice: haiku });
+  expect(send.mock.calls).toEqual([["org", "bot", "Older", kept]]);
+});

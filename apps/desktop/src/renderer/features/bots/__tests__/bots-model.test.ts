@@ -15,10 +15,13 @@ import {
   fastHint,
   fitChoice,
   fitEffort,
+  isDisconnected,
+  isReallyGone,
   isRefused,
   isRevisionConflict,
   lastActiveLabel,
   liveActivity,
+  modelsDiffer,
   profileModelSummary,
   queueAction,
   queueCountLabel,
@@ -178,6 +181,31 @@ describe("model choices", () => {
     // Too many to say in a menu row, or none at all: the described reason remains.
     expect(hint([model("A 1", true), model("B 1", true), model("C 1", true)])).toBeNull();
     expect(hint([sonnet])).toBeNull();
+  });
+
+  it("tells a disconnected agent from one without a model, and minds only the agents that count", () => {
+    const only = { ...OPTIONS, agents: OPTIONS.agents.filter((entry) => entry.id === "cursor") };
+    const on = (...providers: string[]) => ["claude", "cursor"].map((provider) => ({ provider, connected: providers.includes(provider) }));
+    expect(isDisconnected(only, on("cursor"), "claude")).toBe(true);
+    expect(isDisconnected(only, [], "claude")).toBe(true);
+    expect(isDisconnected(only, on("claude", "cursor"), "claude")).toBe(false);
+    expect(isDisconnected(OPTIONS, on("cursor"), "claude")).toBe(false);
+    expect(modelsDiffer(OPTIONS, on("claude"))).toBe(true);
+    expect(modelsDiffer(OPTIONS, on("claude"), ["claude"])).toBe(false);
+    expect(modelsDiffer(only, on("claude"), ["claude"])).toBe(true);
+    expect(modelsDiffer(only, on("claude"), [])).toBe(false);
+  });
+
+  it("calls a held message's model gone only when its agent is there without it", () => {
+    const opus = { agent: "claude" as const, model: "opus" }, auto = { agent: "cursor" as const, model: "auto" };
+    const only = (id: string) => ({ ...OPTIONS, agents: OPTIONS.agents.filter((entry) => entry.id === id) });
+    expect(isReallyGone(OPTIONS, opus, "claude")).toBe(false);
+    expect(isReallyGone(OPTIONS, { ...opus, model: "older" }, "claude")).toBe(true);
+    // The Bot's own agent has its line. Another one has none, so the card has to say it.
+    expect(isReallyGone(only("cursor"), opus, "claude")).toBe(false);
+    expect(isReallyGone(only("claude"), auto, "claude")).toBe(true);
+    // Not read yet: the service's word stands.
+    expect(isReallyGone(undefined, opus, "claude")).toBe(true);
   });
 
   it("names a saved Bot's model in the catalog's words", () => {

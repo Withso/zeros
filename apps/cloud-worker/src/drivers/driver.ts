@@ -18,6 +18,7 @@ export type CodexCatalog = ReadonlyMap<string, { supportsFast?: boolean; support
 
 interface DriverSession {
   botParent?: BotMode;
+  botReplyReminder?: () => string | undefined;
   sessionId: string;
   cwd: string;
   /** The workspace's first-turn instructions (shared builder), after the machine line. */
