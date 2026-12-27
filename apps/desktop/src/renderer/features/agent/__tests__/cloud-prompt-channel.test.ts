@@ -42,8 +42,9 @@ function fixture(journal = new Journal(), key = owner) {
       return { chatId: key.chatId, epoch };
     }),
   };
-  const make = () => new CloudPromptChannel(key, journal, api, () => current, changed);
-  return { journal, api, rows, order, changed, make, channel: make(), retire: () => { current = false; } };
+  const withdrawn = new Set<string>();
+  const make = () => new CloudPromptChannel(key, journal, api, () => current, changed, undefined, payload => withdrawn.has(payload.userMessageId));
+  return { journal, api, rows, order, changed, make, withdrawn, channel: make(), retire: () => { current = false; } };
 }
 
 describe("durable cloud prompt channel", () => {
@@ -78,6 +79,53 @@ describe("durable cloud prompt channel", () => {
     upload.resolve(prompt("cancelled-file")); await Promise.resolve();
     expect(f.channel.snapshot.entries.map(entry => entry.payload.userMessageId)).toEqual(["running", "future"]);
     expect(f.order).toEqual(["running", "future"]);
+  });
+  it("never sends a withdrawn message, not even after a restart, and sends the next one", async () => {
+    const f = fixture();
+    await f.channel.enqueue(async () => prompt("withdrawn"));
+    f.withdrawn.add("withdrawn");
+    const reopened = f.make();
+    await reopened.enqueue(async () => prompt("next")); await reopened.flush();
+    expect(f.order).toEqual(["next"]); expect(f.api.stop).not.toHaveBeenCalled();
+    expect(reopened.snapshot.entries.map(entry => [entry.payload.userMessageId, entry.phase, entry.state])).toEqual([["withdrawn", "saved", "cancelled"], ["next", "saved", "queued"]]);
+    expect(reopened.needsDelivery).toBe(false);
+  });
+  it("doesn't send a message withdrawn while its send was being saved", async () => {
+    const f = fixture(); await f.channel.enqueue(async () => prompt("withdrawn"));
+    const change = f.journal.change.bind(f.journal);
+    f.journal.change = async (key, update) => { const value = await change(key, update); f.withdrawn.add("withdrawn"); return value; };
+    await f.channel.flush();
+    expect(f.api.enqueue).not.toHaveBeenCalled(); expect(f.api.stop).not.toHaveBeenCalled();
+    expect(f.channel.snapshot.entries[0]).toMatchObject({ phase: "saved", state: "cancelled" });
+  });
+  it.each(["answered", "lost"])("stops a withdrawn message on the server when its request had already left (%s)", async reply => {
+    const f = fixture(), real = f.api.enqueue.getMockImplementation()!;
+    f.api.enqueue.mockImplementationOnce(async body => {
+      const receipt = await real(body); f.withdrawn.add("withdrawn");
+      if (reply === "lost") throw new TypeError("network disconnected");
+      return receipt;
+    });
+    await f.channel.enqueue(async () => prompt("withdrawn")); await f.channel.flush(); await f.channel.flush();
+    expect(f.api.enqueue).toHaveBeenCalledOnce(); expect(f.api.stop).toHaveBeenCalledExactlyOnceWith("0");
+    expect(f.rows.get("withdrawn")!.state).toBe("cancelled");
+    await f.channel.refresh();
+    expect(f.channel.snapshot.entries.find(entry => entry.payload.userMessageId === "withdrawn")?.state).toBe("cancelled");
+    expect([f.channel.snapshot.stop, f.channel.pending]).toEqual([undefined, false]);
+  });
+  it.each(["in flight", "without a reply"])("leaves a message alone that the person sends after withdrawing one %s", async request => {
+    const f = fixture(), real = f.api.enqueue.getMockImplementation()!;
+    f.api.stop.mockImplementation(async () => { for (const row of f.rows.values()) row.state = "cancelled"; return { chatId: owner.chatId, epoch: "1" }; });
+    f.api.enqueue.mockImplementationOnce(async body => {
+      const receipt = await real(body); f.withdrawn.add("withdrawn");
+      if (request === "in flight") await f.channel.enqueue(async () => prompt("new"));
+      else throw new TypeError("network disconnected");
+      return receipt;
+    });
+    await f.channel.enqueue(async () => prompt("withdrawn")); await f.channel.flush();
+    if (request !== "in flight") await f.channel.enqueue(async () => prompt("new"));
+    await f.channel.flush();
+    expect(f.order).toEqual(["withdrawn", "new"]); expect(f.api.stop).toHaveBeenCalledOnce();
+    expect([f.rows.get("withdrawn")!.state, f.rows.get("new")!.state]).toEqual(["cancelled", "queued"]);
   });
   it("commits privately before accepting Send, then submits over HTTPS without any live bridge", async () => {
     const f = fixture(); await f.channel.enqueue(async () => prompt("one"));

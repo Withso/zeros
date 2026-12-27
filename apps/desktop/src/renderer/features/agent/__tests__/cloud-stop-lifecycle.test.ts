@@ -16,6 +16,7 @@ import { cloudPromptHasLegacyActivity } from "../cloud-prompt-presentation";
 import { canSwitchPristineChat } from "../pristine-chat";
 import { agentActivity } from "../agent-activity";
 import { cloudPresentationRunning, definitiveCloudStopFailure } from "../cloud-turn-presentation";
+import { cloudWorkspaceStoppedSince, noteCloudWorkspaceStopped } from "../limit-resume";
 import { remoteGuardGlobals } from "./remote-guard-harness";
 
 const CHAT = "11111111-1111-4111-8111-111111111111";
@@ -118,7 +119,7 @@ function harness(cwd = CLOUD, chat = CHAT) {
   const account = { value: 1 };
   const context = vm.createContext({
     cloudPrompts: { available: () => false }, migrateCloudSends: vi.fn(async () => {}),
-    listAgents: vi.fn(),
+    listAgents: vi.fn(), cloudWorkspaceStoppedSince,
     ...lifecycle, cloudPromptHasLegacyActivity, definitiveCloudStopFailure, isCloudWorkspace, parseCloudScopedId, parseCloudWorkspaceKey, cloudScopedId, hasBackgroundAgentWork, loadedBackgroundTaskState, agentSessionHasActiveWork,
     WorkspaceRuntimeClient: RecoveryBridge, lastUserPrompt, classifyRpcError, Error,
     reconcileChatMessagesRef: { current: reconcile },
@@ -757,4 +758,18 @@ describe("cloud Stop renderer lifetime", () => {
     expect(h.slot().activeTurnStartedAt).toBeNull();
     expect(h.sendQueueRef.current.get(CHAT)).toEqual([h.followUp]);
   });
+});
+
+it.each([[false, 1], [true, 0]] as const)("resumes a message by itself unless its workspace is stopped while the conversation is read again (stopped: %s)", async (stop, sent) => {
+  const values = new Map<string, string>();
+  vi.stubGlobal("localStorage", { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value); }, removeItem: (key: string) => { values.delete(key); } });
+  try {
+    const target = parseCloudWorkspaceKey(CLOUD)!, chat = cloudScopedId(target, CHAT), h = harness(CLOUD, chat);
+    const recover = vi.fn(async () => true);
+    h.context.cloudPrompts = { available: () => true, recover };
+    useSessionsStore.getState().patchSession(chat, { status: "ready", messages: [{ id: "turn-1", kind: "text", role: "user", text: "Build it", createdAt: 1 }] });
+    h.reconcile.mockImplementationOnce(async () => { if (stop) noteCloudWorkspaceStopped(target); });
+    await (h.context.recoverCloudPrompt as (chat: string, turn: string, retry: boolean, resumeAs: string) => Promise<boolean>)(chat, "turn-1", true, "resume-1-turn-1");
+    expect(recover).toHaveBeenCalledTimes(sent);
+  } finally { vi.unstubAllGlobals(); }
 });

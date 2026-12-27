@@ -117,7 +117,9 @@ export class CloudPromptChannel {
   private receipts: Promise<unknown> = Promise.resolve();
   constructor(readonly owner: CloudPromptOwner, private readonly journal: CloudPromptJournal, private readonly api: CloudPromptApi,
     private readonly current: () => boolean, private readonly changed: (record: PromptJournalRecord) => void,
-    private readonly metrics?: Pick<CloudPromptSyncMetrics, "read">) {
+    private readonly metrics?: Pick<CloudPromptSyncMetrics, "read">,
+    /** Checked right before a request leaves and again after it: this message must not run any more. */
+    private readonly withdrawn: (payload: CloudV2Prompt) => boolean = () => false) {
     this.snapshot = emptyPromptJournal(owner);
   }
   private assertOwner(): void { if (!this.current()) throw new Error("The cloud account or owner changed."); }
@@ -227,15 +229,28 @@ export class CloudPromptChannel {
         (!fence || value.order < fence.before));
       if (entry) {
         const id = entry.payload.userMessageId;
+        // Up to this message: one that the person sent since goes out after it.
+        const upTo = { id: crypto.randomUUID(), before: entry.order + 1 };
+        const withdraw = async () => {
+          if (!this.withdrawn(entry.payload)) return false;
+          // An earlier request may have reached the server without its reply, so that one is stopped there too.
+          await this.edit(record => ({ ...record, ...(entry.phase === "uncertain" ? { stop: record.stop ?? upTo } : {}),
+            entries: record.entries.map(value => value.payload.userMessageId === id && !value.receipt
+              ? { ...value, phase: "saved" as const, state: "cancelled" as const, updatedAt: Date.now() } : value) }));
+          return true;
+        };
+        if (await withdraw()) continue;
         // A crash after this fsync retries the exact payload, including if the
         // control plane committed it before the response was lost.
         await this.edit(record => ({ ...record, entries: record.entries.map(value => value.payload.userMessageId === id
           ? { ...value, phase: "uncertain", updatedAt: Date.now() } : value) }));
+        if (await withdraw()) continue;
         try {
           this.assertOwner(); const receipt = await this.api.enqueue(entry.payload); this.ownsReceipt(receipt, id);
           if (!this.current()) return;
           await this.edit(record => ({ ...record, entries: record.entries.map(value => value.payload.userMessageId === id && !value.receipt
             ? { ...value, receipt, phase: "saved", state: value.state ?? "queued", failure: undefined, updatedAt: Date.now() } : value) }));
+          if (this.withdrawn(entry.payload)) await this.edit(record => ({ ...record, stop: record.stop ?? upTo }));
         } catch (error) {
           if (!this.current()) return;
           await this.edit(record => ({ ...record, entries: record.entries.map(value => value.payload.userMessageId === id && !value.receipt

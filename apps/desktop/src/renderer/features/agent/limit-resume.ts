@@ -9,7 +9,7 @@ import { useSyncExternalStore } from "react";
 import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
 import type { AgentMessage, AgentTextMessage } from "@zeros/protocol/agent-messages";
 import type { ChatThread } from "../../state/store";
-import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
+import { cloudWorkspaceKey, isCloudWorkspace, parseCloudScopedId, type CloudWorkspaceTarget } from "../../platform/bridge/cloud-workspace-key";
 import { getSetting, setSetting } from "../../platform/settings";
 import { lastUserPrompt } from "./auth-prompt-recovery";
 import { HARNESS_SWITCH_TOOL_KIND } from "./harness-switch";
@@ -52,6 +52,8 @@ interface Saved {
   sent: Record<string, string>;
   /** When each chat was last resumed. */
   resumed: Record<string, number>;
+  /** When the person last stopped each cloud workspace. */
+  stops: Record<string, number>;
   /** When this device first saw the setting on. Chats that stopped before it stay stopped. */
   onSince?: number;
 }
@@ -80,6 +82,7 @@ function read(): Saved {
     cancelled: Array.isArray(saved?.cancelled) ? saved.cancelled.filter(isText) : [],
     sent: entries(saved?.sent, isText),
     resumed: entries(saved?.resumed, isTime),
+    stops: entries(saved?.stops, isTime),
     ...(isTime(saved?.onSince) ? { onSince: saved.onSince } : {}),
   };
 }
@@ -88,7 +91,7 @@ const newest = <T,>(record: Record<string, T>): Record<string, T> => Object.from
 
 /** False when it could not be saved. */
 function write(next: Saved): boolean {
-  const stored = setSetting(KEY, { ...next, cancelled: next.cancelled.slice(-KEPT), sent: newest(next.sent), resumed: newest(next.resumed) });
+  const stored = setSetting(KEY, { ...next, cancelled: next.cancelled.slice(-KEPT), sent: newest(next.sent), resumed: newest(next.resumed), stops: newest(next.stops) });
   waits = stored ? next.waits : read().waits;
   for (const listener of listeners) listener();
   return stored;
@@ -124,6 +127,21 @@ export function noteCloudMessageSent(chatId: string, turnId: string): void {
   if (saved.sent[chatId] !== turnId) write({ ...saved, sent: { ...without(saved.sent, chatId), [chatId]: turnId } });
 }
 
+/** The person stopped, archived or deleted this cloud workspace. Nothing that waited in it may start it again: only a new message does.
+ * A machine that went to sleep by itself keeps its waits. */
+export function noteCloudWorkspaceStopped(target: CloudWorkspaceTarget): void {
+  const workspace = cloudWorkspaceKey(target), saved = read();
+  const elsewhere = <T,>(record: Record<string, T>) => Object.fromEntries(Object.entries(record).filter(([chatId]) => {
+    const chat = parseCloudScopedId(chatId);
+    return !chat || cloudWorkspaceKey(chat) !== workspace;
+  }));
+  write({ ...saved, waits: elsewhere(saved.waits), sent: elsewhere(saved.sent), stops: { ...without(saved.stops, workspace), [workspace]: Date.now() } });
+}
+
+/** Whether the person stopped this workspace at or after `since`. A resume that began before it must not go out. */
+export const cloudWorkspaceStoppedSince = (target: CloudWorkspaceTarget, since: number): boolean =>
+  (read().stops[cloudWorkspaceKey(target)] ?? 0) >= since;
+
 export interface LimitStop {
   prompt: AgentTextMessage;
   /** What the turn did before it stopped. */
@@ -155,11 +173,13 @@ export function limitStop(session: AgentSessionState | undefined): LimitStop | n
   return null;
 }
 
+const RESUMED = /^resume-(\d{1,6})-/;
 /** The same id on every device: the server keeps one message for each id, so two devices can't both resume a turn. */
 export function resumedMessageId(turnId: string): string {
-  const [prefix, count] = /^resume-(\d{1,6})-/.exec(turnId) ?? [];
+  const [prefix, count] = RESUMED.exec(turnId) ?? [];
   return prefix ? `resume-${Number(count) + 1}-${turnId.slice(prefix.length)}` : `resume-1-${turnId}`;
 }
+export const isResumedMessage = (id: string): boolean => RESUMED.test(id);
 
 export interface LimitResumeHost {
   now(): number;

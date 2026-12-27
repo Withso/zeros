@@ -350,6 +350,57 @@ describe("a cloud chat", () => {
   });
 });
 
+describe("stopping a cloud workspace", () => {
+  const id = PLACES.Cloud.chatId;
+  /** A click, or the setting. */
+  const waiting = (how: string) => {
+    const w = window_({ on: how === "the setting" });
+    module.noteCloudMessageSent(id, "turn");
+    w.stop("Cloud");
+    if (how === "a click") w.resumes.wait(id);
+    expect(waits()).toEqual([id]);
+    return w;
+  };
+  it.each(["a click", "the setting"])("ends a wait started by %s, also for the window opened after it", async (how) => {
+    const w = waiting(how);
+    await w.until(RESET - 1_000);
+    module.noteCloudWorkspaceStopped(target);
+    expect(waits()).toEqual([]);
+    await w.until(RESET + HOUR);
+    const later = window_({ on: w.on });
+    later.stop("Cloud", "turn", RESET, START);
+    await later.until(RESET + 2 * HOUR);
+    expect([w.sent, later.sent, waits()]).toEqual([[], [], []]);
+  });
+  it.each(["a click", "the setting"])("ends one that is getting ready (%s)", async (how) => {
+    const w = waiting(how);
+    w.prepare.mockImplementationOnce(async () => { module.noteCloudWorkspaceStopped(target); return true; });
+    await w.until(RESET + HOUR);
+    expect(w.prepare).toHaveBeenCalledOnce();
+    expect([w.sent, waits()]).toEqual([[], []]);
+  });
+  it("leaves other workspaces and Local alone, and waits again for a message sent afterwards", async () => {
+    const w = window_({ on: true });
+    w.stop("Local");
+    module.noteCloudMessageSent(id, "turn"); w.stop("Cloud");
+    module.noteCloudWorkspaceStopped({ ...target, workspaceId: "33333333-3333-4333-8333-333333333333" });
+    expect(waits().sort()).toEqual([PLACES.Local.chatId, id].sort());
+    module.noteCloudWorkspaceStopped(target);
+    expect(waits()).toEqual([PLACES.Local.chatId]);
+    module.noteCloudMessageSent(id, "new"); w.stop("Cloud", "new");
+    expect(waits()).toContain(id);
+    await w.until(RESET + 2 * MINUTE);
+    expect(w.sent.map((sent) => sent.turnId).sort()).toEqual(["new", "turn"]);
+  });
+  it("still lets the person ask for a resume afterwards", async () => {
+    const w = waiting("a click");
+    module.noteCloudWorkspaceStopped(target);
+    expect(w.resumes.wait(id)).toBe(true);
+    await w.until(RESET + 2 * MINUTE);
+    expect(w.sent).toHaveLength(1);
+  });
+});
+
 describe("limitStop", () => {
   const session = (messages: AgentMessage[], patch: Partial<AgentSessionState> = {}) =>
     ({ ...blank, transcriptState: "resident", status: "ready", messages, ...patch }) as AgentSessionState;

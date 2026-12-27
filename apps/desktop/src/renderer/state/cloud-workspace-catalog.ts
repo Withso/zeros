@@ -107,6 +107,12 @@ function fenceCloudWorkspaceInput(target: CloudWorkspaceTarget): void {
   while (localStopVersions.size > 256) localStopVersions.delete(localStopVersions.keys().next().value!);
   for (const listener of listeners) listener();
 }
+const stopListeners = new Set<(target: CloudWorkspaceTarget) => void>();
+/** A person on this device stops, archives or deletes a workspace. Runs before the request leaves; a machine that stops by itself never gets here. */
+export function subscribeCloudWorkspaceStops(listener: (target: CloudWorkspaceTarget) => void): () => void {
+  stopListeners.add(listener);
+  return () => { stopListeners.delete(listener); };
+}
 type CloudWorkspaceRefreshListener = (
   organizations?: ReadonlySet<string>,
   catalogConfirmed?: boolean,
@@ -843,6 +849,7 @@ export async function manageCloudWorkspace(
 ): Promise<CloudWorkspaceDocument> {
   const workspaceKey = cloudWorkspaceKey(target);
   const key = `${epoch}:${workspaceKey}:${operation}`;
+  if (operation === "stop" || operation === "archive" || operation === "delete") for (const listener of stopListeners) listener(target);
   const owner = operation === "wake"
     ? detailOwnerGenerations.get(workspaceKey) ?? ++nextDetailOwnerGeneration : undefined;
   if (owner !== undefined) detailOwnerGenerations.set(workspaceKey, owner);

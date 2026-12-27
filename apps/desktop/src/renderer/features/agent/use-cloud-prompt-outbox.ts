@@ -20,7 +20,7 @@ import type { BridgeMessage } from "../../platform/bridge/messages";
 import type { CloudPromptReceiptEvent } from "../../platform/bridge/workspace-runtime-client";
 import { accountPresentationOwner, getAccountPresentationOwner } from "../../platform/account-presentation-cache";
 import { noteLocalChatPrompt } from "./chat-transcript-summaries-cache";
-import { noteCloudMessageSent } from "./limit-resume";
+import { cloudWorkspaceStoppedSince, isResumedMessage, noteCloudMessageSent } from "./limit-resume";
 import { permissionModesAvailable } from "./chat-feature-availability";
 import { permissionModeIdForDisplay } from "./permission-mode-display";
 import { watchStoredProgress } from "./cloud-stored-progress";
@@ -87,7 +87,8 @@ export class CloudPromptRuntime {
       owner => chatReceiptsPushed(owner), undefined,
       owner => receiptStream(owner),
       // Open: its session is kept (closing the conversation detaches it).
-      owner => useSessionsStore.getState().sessions[cloudScopedId(owner, owner.chatId)] !== undefined);
+      owner => useSessionsStore.getState().sessions[cloudScopedId(owner, owner.chatId)] !== undefined,
+      (owner, payload) => isResumedMessage(payload.userMessageId) && cloudWorkspaceStoppedSince(owner, payload.startedAt));
   }
   private readyWorkspaces = new Set<string>();
   /** On a catalog change, any workspace that became ready releases its parked status reads (one read each). */
@@ -302,7 +303,7 @@ export class CloudPromptRuntime {
     const agentId = CloudV2PromptSchema.shape.agentId.safeParse(chat?.agentId);
     const selection = { model: chat?.model, effort: chat?.effort || undefined, ...(permissionMode ? { permissionMode } : {}),
       ...(agentId.success ? { agentId: agentId.data } : {}) };
-    const channel = this.channel(owner); await channel.refresh();
+    const channel = this.channel(owner), startedAt = Date.now(); await channel.refresh();
     const entry = channel.snapshot.entries.find(entry => entry.payload.userMessageId === messageId);
     if (!entry) return false;
     if (entry.phase === "pending" || entry.phase === "uncertain" || entry.phase === "saved" && !promptTerminal(entry.state)) {
@@ -311,12 +312,13 @@ export class CloudPromptRuntime {
     if (entry.state === "completed") return true;
     if (!retry) return false;
     // Nobody is there to notice a second copy: a later message, from any of this person's devices, ends the resume.
-    if (resumeAs && (!entry.receipt || BigInt(channel.snapshot.cursor) > BigInt(entry.receipt.sequence) ||
-        channel.snapshot.entries.some(other => !other.receipt))) return true;
+    // So does stopping the workspace meanwhile.
+    if (resumeAs && (cloudWorkspaceStoppedSince(owner, startedAt) || !entry.receipt || BigInt(channel.snapshot.cursor) > BigInt(entry.receipt.sequence) ||
+        channel.snapshot.entries.some(other => other.order > entry.order && !other.receipt))) return true;
     const { permissionMode: _previousMode, ...payload } = entry.payload;
     const retrySelection = payload.planReview ? {} : { ...selection, model: selection.model ?? payload.model };
     const id = resumeAs ?? crypto.randomUUID();
-    await channel.enqueue(async () => ({ ...payload, ...retrySelection, userMessageId: id, startedAt: Date.now(), mode: "prompt" }));
+    await channel.enqueue(async () => ({ ...payload, ...retrySelection, userMessageId: id, startedAt: resumeAs ? startedAt : Date.now(), mode: "prompt" }));
     noteCloudMessageSent(chatId, id);
     this.coordinator.wake(channel); return true;
   }
