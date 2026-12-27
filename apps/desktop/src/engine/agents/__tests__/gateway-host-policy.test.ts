@@ -62,6 +62,7 @@ function fixture(hostPolicy?: AgentHostPolicy, failFirst = false) {
   const boundary = testExecutionBoundary();
   const gateway = new AgentGateway({
     projectRoot: root,
+    localRuntimeIdle: () => true,
     executionBoundary: { ...boundary, backend: "none" },
     events: { onSessionUpdate: () => {}, onPermissionRequest: () => {}, onQuestionRequest: () => {}, onAgentStderr: () => {}, onAgentExit: () => {} },
     ...(hostPolicy ? { hostPolicy } : {}),
@@ -129,6 +130,20 @@ describe("a remote host's session environment", () => {
     front = null;
     await host.gateway.newSession("host-policy-agent", { cwd, workspaceId: "ws", env: {} });
     expect(host.starts.map(start => start.env.PATH)).toEqual([`${root}/programs:/usr/bin:/bin`, `${root}/programs:${bin}:/usr/bin:/bin`, `${bin}:/usr/bin:/bin`]);
+  });
+
+  it.each(["codex", "cursor"])("exposes %s idle retirement only to the Local gateway", async agentId => {
+    vi.stubEnv("ZEROS_DATA_DIR", path.join(root, "data"));
+    const context = async (gateway: AgentGateway) =>
+      (await (gateway as unknown as { adapterFor(id: string): Promise<{ ctx: AgentAdapterContext }> }).adapterFor(agentId)).ctx;
+    expect((await context(fixture(policy).gateway)).localRuntimeIdle).toBeUndefined();
+    const gateway = fixture().gateway;
+    const local = await context(gateway);
+    expect(local.localRuntimeIdle?.("unowned", "native")).toBe(false);
+    gateway["executionToAgent"].set("owned", agentId);
+    expect(local.localRuntimeIdle?.("owned", "native")).toBe(true);
+    gateway["promptCancellations"].set("owned", new Set([new AbortController()]));
+    expect(local.localRuntimeIdle?.("owned", "native")).toBe(false);
   });
 
   it("hands each provider adapter the host's sandbox denies, and Local adapters none", async () => {
