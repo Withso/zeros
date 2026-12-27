@@ -30,7 +30,7 @@ class TurningTest {
             Story().apply {
                 asks("plan it first")
                 says(" The plan has four steps. ")
-                calls("switch_mode", "plan", fields("plan" to "1. Look"), title = "ExitPlanMode")
+                decides("Four steps")
                 says("All four steps are done.")
             }
         val ends = story.page().items.filterIsInstance<TurnEnd>()
@@ -42,11 +42,11 @@ class TurningTest {
     @Test
     fun `a turn that ends with its plan has one end`() =
         assertEquals(
-            listOf("> plan it", "Four steps.", "end", "-- PlanApproved(mode=null)"),
+            listOf("> plan it", "Four steps.", "end", "plan Look: Yes"),
             line {
                 asks("plan it")
                 says("Four steps.")
-                calls("switch_mode", "plan", fields("plan" to "1. Look"), title = "ExitPlanMode")
+                decides("Look")
             },
         )
 
@@ -151,7 +151,7 @@ class TurningTest {
                 switches("plan")
                 reads("a.kt")
                 says("The plan has four steps.")
-                calls("switch_mode", "plan", fields("plan" to "1. Look"), title = "ExitPlanMode")
+                decides("Look")
                 switches("bypassPermissions")
                 edits("a.kt")
                 says("All four steps are done.")
@@ -166,7 +166,8 @@ class TurningTest {
                 "[Explored 1]",
                 "The plan has four steps.",
                 "end",
-                "-- PlanApproved(mode=FullAccess)",
+                "plan Look: Yes",
+                "-- ToMode(mode=FullAccess)",
                 "[Edited 1]",
                 "answer: All four steps are done.",
                 "end",

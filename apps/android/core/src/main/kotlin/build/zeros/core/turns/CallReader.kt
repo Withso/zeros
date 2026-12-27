@@ -40,7 +40,7 @@ internal class CallReader(
             "question" -> question()
             "compaction" -> madeRoom()
             "background_task" -> inBackground()
-            "switch_mode" -> plan()
+            PLAN -> plan()
             "tool_search" -> step(Kind.Other, title = "Looked for tools", boxes = answer())
             "budget_stop" -> step(Kind.Other, title = "Stopped at the spending limit")
             else -> other()

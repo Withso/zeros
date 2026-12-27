@@ -1,6 +1,7 @@
 package build.zeros.core.turns
 
 import build.zeros.core.WireJson
+import build.zeros.core.asks.isCodexPlan
 import build.zeros.core.chat.Message
 import build.zeros.core.chat.TurnOpening
 import kotlinx.serialization.SerializationException
@@ -146,6 +147,7 @@ private fun JsonObject.toWords(
     isRetracted = this["retracted"].flag == true,
     isQuiet = isQuiet(),
     updatedAt = this["updatedAt"].whole,
+    isPlan = isCodexPlan,
 )
 
 private fun JsonObject.toThought(

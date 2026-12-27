@@ -20,9 +20,12 @@
     <string name="chat_picture">Picture</string>
     <string name="chat_text_no_picture">This picture can’t be shown</string>
     <string name="chat_text_save">Save</string>
+    <string name="chat_text_saved">Saved</string>
+    <string name="chat_text_not_saved">Couldn’t save it</string>
 
     <!-- A file. -->
     <string name="chat_text_file_loading">Loading the file</string>
     <string name="chat_text_file_unreadable">Couldn’t read this file</string>
     <string name="chat_text_file_too_large">This file is too large to show here</string>
+
 </resources>

@@ -1,6 +1,8 @@
 package build.zeros.core.turns
 
+import build.zeros.core.asks.Answered
 import build.zeros.core.markdown.Block
+import build.zeros.core.trouble.Stopped
 
 /** One thing that a chat shows, in the order in which it stands there. */
 public sealed interface ChatItem {
@@ -144,6 +146,12 @@ public sealed interface Now {
     ) : Now
 
     public data object WaitingForTasks : Now
+
+    /** The person tapped Stop, and the agent hasn't stopped yet. */
+    public data object Stopping : Now
+
+    /** The agent lost its connection to the model and tries again by itself. */
+    public data object Reconnecting : Now
 }
 
 /** Something that this version of the app can't show. */
@@ -179,3 +187,15 @@ public data class Details(
     val cost: Double?,
     val isCostEstimated: Boolean = false,
 )
+
+/** Questions of the agent with the answers to them, or a plan that the person approved or rejected. */
+public data class Decided(
+    override val id: String,
+    val answered: Answered,
+) : ChatItem
+
+/** Below the last thing that a turn did before somebody stopped it. */
+public data class StoppedTurn(
+    override val id: String,
+    val stopped: Stopped,
+) : ChatItem

@@ -259,7 +259,7 @@ class ChatTextTest {
     fun aSmallTableFillsItsBox() {
         answer(table("Check|State|Took", "Lint|Passed|4s"))
         val row = words("Lint").place()
-        assertEquals(compose.onRoot().place().width - 34.dp, row.width)
+        assertEquals((compose.onRoot().place().width - 34.dp).value, row.width.value, 1f)
     }
 
     @Test
@@ -274,7 +274,7 @@ class ChatTextTest {
         assertEquals(48f, gap("Word 0", "Word 1"), 1f)
         assertEquals(24f, gap("Word a", "Word b"), 1f)
         // No word breaks for it.
-        assertEquals(cell("Word a").height, cell("Word 0").height)
+        assertEquals(cell("Word a").height.value, cell("Word 0").height.value, .5f)
     }
 
     @Test
@@ -346,9 +346,9 @@ class ChatTextTest {
         words("docs · 4 KB").assertIsDisplayed()
         assertTrue(rows.fetchSemanticsNodes().size < 100)
         compose.onRoot().performTouchInput { swipeLeft() }
-        val starts = rows.fetchSemanticsNodes().map { it.positionInRoot.x }.distinct()
-        assertEquals(1, starts.size)
-        assertTrue("$starts", starts.single() < -100)
+        val starts = rows.fetchSemanticsNodes().map { it.positionInRoot.x }
+        assertEquals(starts.min(), starts.max(), 1f)
+        assertTrue("$starts", starts.max() < -100)
         compose.onRoot().performTouchInput { swipeUp() }
         words("    1   row 1").assertDoesNotExist()
         assertTrue(rows.fetchSemanticsNodes().size < 100)

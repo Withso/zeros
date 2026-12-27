@@ -127,7 +127,7 @@ class TurnsTest {
                 runs("test")
                 turn(ask, "cancelled")
             }
-        assertEquals(listOf("> go", "I run the tests.", "[Ran 1]"), story.sketch())
+        assertEquals(listOf("> go", "I run the tests.", "[Ran 1]", "-- stopped Unknown"), story.sketch())
     }
 
     @Test

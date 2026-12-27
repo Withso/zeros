@@ -51,6 +51,8 @@ internal sealed interface Entry {
         /** Bookkeeping that no chat shows. */
         val isQuiet: Boolean,
         val updatedAt: Long?,
+        /** Codex asks the person about a plan with a message. */
+        val isPlan: Boolean = false,
     ) : Entry
 
     data class Thought(
