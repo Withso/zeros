@@ -229,6 +229,84 @@ database("private Bot conversations", () => {
     expectedRevision, agent: "cursor", model: "default", effort: null, fast: false, ...patch,
   }, user);
 
+  // Send reads its selection before taking FOR SHARE. Let that preflight
+  // through when Send leads, or hold it behind the change before VM setup.
+  async function raceOnBot(id: string, changeFirst: boolean, post: () => Promise<number>, change: () => Promise<number>) {
+    const holder = await pool.connect();
+    const waiting = (blocker: number, lock: "SHARE" | "UPDATE") => vi.waitFor(async () => {
+      const { rows } = await pool.query<{ pid: number }>(`SELECT pid FROM pg_stat_activity
+        WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid))
+          AND query LIKE '%FROM cloud_v2_bots WHERE id=%FOR ' || $2`, [blocker, lock]);
+      expect(rows).toHaveLength(1);
+      return rows[0]!.pid;
+    }, { timeout: 5000 });
+    const requests: Promise<number>[] = [];
+    try {
+      await holder.query("BEGIN");
+      const lock = changeFirst ? "UPDATE" : "KEY SHARE";
+      const { rows } = await holder.query(`SELECT pg_backend_pid() AS pid FROM cloud_v2_bots WHERE id=$1 FOR ${lock}`, [id]);
+      requests.push(changeFirst ? change() : post());
+      const leader = await waiting(rows[0].pid, "UPDATE");
+      requests.push(changeFirst ? post() : change());
+      await waiting(leader, changeFirst ? "SHARE" : "UPDATE");
+    } finally {
+      await holder.query("ROLLBACK");
+      holder.release();
+      await Promise.allSettled(requests);
+    }
+    return Promise.all(requests);
+  }
+
+  async function raceSelection(machine: "new" | "stopped", first: "send" | "change",
+    choice: { agent: string; model: string }, change: (id: string, revision: number) => Promise<number>) {
+    if (machine === "stopped") {
+      const { id, answer, finish } = await running();
+      expect((await answer()).status).toBe(200);
+      expect((await finish()).status).toBe(200);
+      await f.cp.store.stopIdle(id, new Date(Date.now() + 60_000));
+      await f.cp.store.transition(id, ["stopping"], "stopped", { revoke: true });
+      expect(await parent()).toMatchObject([{ id, state: "stopped" }]);
+    } else expect(await parent()).toEqual([]);
+    const bot = await profile(), request = randomUUID();
+    const post = async () => (await send("Race", request)).status;
+    const select = () => change(bot.id, bot.revision);
+    const changeFirst = first === "change";
+    const results = await raceOnBot(bot.id, changeFirst, post, select);
+    expect(results).toEqual([changeFirst ? 200 : 202, 409]);
+    const expected = changeFirst ? choice : { agent: bot.agent, model: bot.model };
+    expect(await profile()).toMatchObject({ ...expected, revision: bot.revision + 1 });
+    const counts = async () => (await pool.query(`SELECT
+      (SELECT count(*)::int FROM cloud_v2_bot_turns WHERE bot_id=$1) AS turns,
+      (SELECT count(*)::int FROM cloud_v2_bot_queue WHERE bot_id=$1) AS waiting,
+      (SELECT count(*)::int FROM cloud_v2_prompt_outbox p JOIN cloud_v2_workspaces w ON w.id=p.workspace_id
+        WHERE w.bot_parent->>'id'=$1::text) AS deliveries`, [bot.id])).rows[0];
+    const prior = machine === "new" ? 0 : 1;
+    if (changeFirst) {
+      expect(await counts()).toEqual({ turns: prior, waiting: 0, deliveries: prior });
+      expect(await parent()).toMatchObject(machine === "new" ? [] : [{ state: "stopped" }]);
+      expect(await post()).toBe(202);
+    }
+    const sent = { turns: prior + 1, waiting: 0, deliveries: prior + 1 };
+    expect(await counts()).toEqual(sent);
+    const { receipt } = await (await send("Race", request)).json();
+    expect(await counts()).toEqual(sent);
+    const active = (await parent()).filter(row => row.state !== "deleting");
+    expect(active).toHaveLength(1);
+    const { worker } = await bootParent(active[0].id);
+    const { prompts } = await (await worker("prompts/pull", { waitMs: 0 })).json();
+    expect(prompts).toMatchObject([{ payload: { userMessageId: receipt.id, agentId: expected.agent, model: expected.model } }]);
+    expect(JSON.parse(prompts[0].payload.prompt[0].text).message).toBe("Race");
+  }
+
+  for (const machine of ["new", "stopped"] as const) {
+    it.each(["send", "change"] as const)(`serializes a model change with Send on a ${machine} Bot (%s first)`, async first => {
+      const choice = { agent: "cursor", model: "grok-4.7" };
+      await pool.query(`UPDATE cloud_agent_organization_connections SET models=ARRAY['default','grok-4.7']
+        WHERE org_id=$1 AND owner_user_id=$2 AND provider='cursor'`, [f.organizationId, f.creator.id]);
+      await raceSelection(machine, first, choice, async (_id, revision) => (await modelChange(revision, choice)).status);
+    });
+  }
+
   it("validates the owner, revision and selected model without starting the Bot", async () => {
     const initial = await profile();
     expect((await modelChange(1, {}, f.admin)).status).toBe(404);
