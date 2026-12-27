@@ -22,6 +22,7 @@
     <string name="chat_text_save">Save</string>
     <string name="chat_text_saved">Saved</string>
     <string name="chat_text_not_saved">Couldn’t save it</string>
+    <string name="chat_text_not_shared">Couldn’t share it</string>
 
     <!-- A file. -->
     <string name="chat_text_file_loading">Loading the file</string>

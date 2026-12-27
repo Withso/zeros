@@ -8,6 +8,7 @@ import kotlinx.coroutines.test.runTest
 import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
@@ -19,6 +20,7 @@ class LiveAgentTest {
     private val nothing = LiveBackground(emptyList())
     private val unknown = AgentNow()
     private val resting = AgentNow(isWorking = false, nothing)
+    private val gone = resting.copy(isGone = true)
 
     @Test
     fun `nothing is known before the workspace answered`() =
@@ -46,7 +48,9 @@ class LiveAgentTest {
         chat { chat ->
             chat.phone.open("chat")
             chat.refuse(chat.phone.received().single(), "session-expired")
-            assertEquals(resting, chat.now)
+            assertEquals(gone, chat.now)
+            chat.turn("one", "running")
+            assertFalse(chat.now.isGone, "it began again")
         }
 
     @Test
@@ -176,7 +180,7 @@ class LiveAgentTest {
             chat.phone.machine.refusal = 409 to "cloud_workspace_not_running"
             chat.phone.show("chat")
             assertEquals(LinkState.Asleep, chat.phone.state)
-            assertEquals(resting, chat.now)
+            assertEquals(gone, chat.now)
         }
 
     @Test
@@ -231,7 +235,7 @@ class LiveAgentTest {
             chat.refuse(chat.phone.received().single(), "session-expired")
             chat.wait(2.seconds)
             chat.refuse(chat.phone.received().single(), "session-expired")
-            assertEquals(resting, chat.now)
+            assertEquals(gone, chat.now)
             chat.wait(60.seconds)
             assertTrue(chat.phone.received().isEmpty())
         }

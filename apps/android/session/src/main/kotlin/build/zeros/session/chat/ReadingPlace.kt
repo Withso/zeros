@@ -75,7 +75,10 @@ internal class ReadingPlace private constructor(
         return Snapshot.withoutReadObservation {
             when {
                 next === chat -> start
-                follows(next) -> 0
+
+                // A finger that still scrolls needs its lines where they are.
+                follows(next) && !list.isScrollInProgress -> 0
+
                 else -> anchor(next)?.let { maxOf(0, it.place - ((it.index ?: 1) - 1) - STEP) } ?: 0
             }
         }
@@ -265,7 +268,8 @@ internal class ReadingPlace private constructor(
                 save = { place -> place.keep()?.let { listOf(it.key, it.offset, it.size) }.orEmpty() },
                 restore = { saved ->
                     val key = saved.getOrNull(0) as? String
-                    val place = chat.place(key)
+                    // A group that was cut by the first page is called after its first step there.
+                    val place = key?.let(chat::placeOf) ?: -1
                     if (key == null || place < 0) {
                         ReadingPlace(chat)
                     } else {
@@ -308,7 +312,7 @@ internal fun GoTo(
     state: ChatContentState.Messages,
     onLoad: () -> Unit,
 ) {
-    LaunchedEffect(goal, state.chat, state.isLoadingOlder, state.isMissingOlder) {
+    LaunchedEffect(goal, state.chat, state.isLoadingOlder, state.isMissingOlder, state.isGettingNews) {
         if (goal == null || goal.isMissing || goal.line != null) return@LaunchedEffect
         val line = state.chat.placeOf(goal.message)
         when {
@@ -324,7 +328,8 @@ internal fun GoTo(
             }
 
             !state.hasOlder || state.isMissingOlder -> {
-                goal.isMissing = true
+                // It may be among the news.
+                goal.isMissing = !state.isGettingNews
             }
 
             !state.isLoadingOlder -> {
@@ -338,23 +343,25 @@ internal fun GoTo(
 @Composable
 internal fun LoadOlder(
     place: ReadingPlace,
-    chat: ShownChat,
-    /** Where the list begins in [chat]. */
+    state: ChatContentState.Messages,
+    /** Where the list begins in the chat. */
     start: Int,
-    hasOlder: Boolean,
-    isLoading: Boolean,
     onLoad: () -> Unit,
 ) {
-    val isBusy by rememberUpdatedState(isLoading)
+    val isBusy by rememberUpdatedState(state.isLoadingOlder)
     val load by rememberUpdatedState(onLoad)
-    LaunchedEffect(place, chat.lines.firstOrNull()?.key, start, hasOlder) {
+    val first =
+        state.chat.lines
+            .firstOrNull()
+            ?.key
+    LaunchedEffect(place, first, state.oldest, start, state.hasOlder) {
         val list = place.list
         snapshotFlow { list.firstVisibleItemIndex <= AHEAD }.first { it }
         if (start > 0) {
             place.showEarlier()
             return@LaunchedEffect
         }
-        while (hasOlder) {
+        while (state.hasOlder) {
             if (!isBusy) load()
             // It may not come. Then the next scroll up here asks again.
             snapshotFlow { list.isScrollInProgress }.first { !it }

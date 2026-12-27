@@ -31,6 +31,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 
@@ -98,8 +100,8 @@ public fun rememberLiveChat(
     val opened = rememberOpenedChat(id, sources, requests, clock)
     val current by rememberUpdatedState(facts)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(opened, chat, agent, lifecycle) {
-        val pages = Pages()
+    val pages = remember(chat) { Pages() }
+    LaunchedEffect(opened, pages, chat, agent, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             combine(chat.state, agent?.now ?: flowOf(AgentNow()), snapshotFlow { current }, ::Triple)
                 .conflate()
@@ -109,15 +111,22 @@ public fun rememberLiveChat(
     return opened
 }
 
-/** Makes the pages of one chat, each from the one before. */
+/** Makes the pages of one chat, each from the one before. Another agent may come while one is being made. */
 private class Pages {
     private val reader = ChatReader()
     private var last: Page? = null
+    private val turn = Mutex()
 
     /** The first message is in the field or in the queue until the server has it, so there is nothing to wait for. */
     private var hasBegunHere = false
 
     suspend fun contentOf(
+        state: ChatState,
+        now: AgentNow,
+        facts: ChatFacts,
+    ): ChatContentState = turn.withLock { make(state, now, facts) }
+
+    private suspend fun make(
         state: ChatState,
         now: AgentNow,
         facts: ChatFacts,
@@ -143,6 +152,7 @@ private class Pages {
                 isStopping = facts.isStopping,
                 reconnectingSince = facts.reconnectingSince,
                 inCards = facts.inCards,
+                isGone = now.isGone,
             )
         val page =
             last?.takeIf { it.transcript === transcript && it.live == live && it.isOf(facts) }
@@ -153,6 +163,7 @@ private class Pages {
         return ChatContentState.Messages(
             chat = page.shown,
             hasOlder = !transcript.isComplete,
+            oldest = transcript.messages.firstOrNull()?.id,
             isLoadingOlder = state.isLoadingOlder,
             isGettingNews = state.readAt == null && state.failure == null,
             changing = facts.changing,

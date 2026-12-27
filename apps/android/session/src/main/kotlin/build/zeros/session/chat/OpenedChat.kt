@@ -2,7 +2,9 @@ package build.zeros.session.chat
 
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -20,7 +22,9 @@ import build.zeros.core.turns.ChatPage
 import build.zeros.core.turns.Said
 import build.zeros.session.R
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -69,14 +73,17 @@ public interface ChatRequests {
 @Stable
 public class OpenedChat internal constructor(
     internal val id: String,
-    internal val sources: ChatSources,
-    private val requests: ChatRequests,
+    sources: ChatSources,
+    private var requests: ChatRequests,
     internal val phone: Phone,
     internal val stack: OpenedStack,
     internal val clock: () -> Long,
     private val scope: CoroutineScope,
-) : ChatActions,
-    ChatRequests by requests {
+) : ChatActions {
+    /** Others when the connection, the agent or a repository is another one. What the person opened stays open. */
+    internal var sources: ChatSources by mutableStateOf(sources)
+        private set
+
     /** What is known of the chat. */
     public var state: ChatContentState by mutableStateOf(ChatContentState.Loading)
 
@@ -88,7 +95,10 @@ public class OpenedChat internal constructor(
         }
 
     internal val held = HeldMessage()
-    internal val pictures = KeptPictures(sources) { page?.thumbnail(it) }
+    private val drawn = DrawnPictures()
+
+    /** Other sources may have what these didn't. */
+    internal val pictures by derivedStateOf { KeptPictures(this.sources, drawn) { page?.thumbnail(it) } }
 
     internal val page: ChatPage? get() = (state as? ChatContentState.Messages)?.chat?.page
 
@@ -106,6 +116,14 @@ public class OpenedChat internal constructor(
     internal var stopping: Set<String> by mutableStateOf(emptySet())
         private set
 
+    internal fun use(
+        sources: ChatSources,
+        requests: ChatRequests,
+    ) {
+        this.sources = sources
+        this.requests = requests
+    }
+
     /** Shows this message of the chat, also one that isn't on the phone yet. Nothing happens if it is gone. */
     public fun goTo(messageId: String) {
         // What failed before says nothing about now.
@@ -121,6 +139,14 @@ public class OpenedChat internal constructor(
     override fun tryAgain() {
         scope.launch { sources.refresh() }
     }
+
+    override fun change(asked: Asked): Unit = requests.change(asked)
+
+    override fun branch(said: Said): Unit = requests.branch(said)
+
+    override fun updateApp(): Unit = requests.updateApp()
+
+    override fun goHome(): Unit = requests.goHome()
 
     override fun openGroup(id: String): Unit = open(Opened.Kind.Steps, id)
 
@@ -143,12 +169,32 @@ public class OpenedChat internal constructor(
         scope.launch { if (!phone.copy(text)) say(R.string.chat_text_too_long_to_copy) }
     }
 
-    override fun share(text: String) {
-        scope.launch { phone.share(text) }
-    }
+    override fun share(text: String): Unit = shareOnce { phone.share(text) }
 
     internal fun share(photo: Block.Picture) {
-        scope.launch { sources.bytesOf(photo.address)?.let { phone.share(photo.fileName(it), it) } }
+        val page = stack.page
+        shareOnce {
+            val bytes = sources.bytesOf(photo.address)
+            // It may take a while, and then the person can be somewhere else.
+            if (stack.page != page) return@shareOnce true
+            bytes != null && phone.share(photo.fileName(bytes), bytes)
+        }
+    }
+
+    internal fun share(
+        name: String,
+        text: String,
+    ): Unit = shareOnce { phone.share(name, text.toByteArray()) }
+
+    private var sharing: Job? = null
+
+    /** Two quick taps open one share sheet. */
+    private fun shareOnce(share: suspend () -> Boolean) {
+        if (sharing?.isActive == true) return
+        sharing =
+            scope.launch {
+                if (share()) delay(SECOND_TAP) else say(R.string.chat_text_not_shared)
+            }
     }
 
     /** Goes on when the person leaves the photo, or turns the phone. */
@@ -201,6 +247,8 @@ public class OpenedChat internal constructor(
     }
 }
 
+private const val SECOND_TAP = 500L
+
 /** Saying the same twice says it twice. */
 internal class ChatNotice(
     @param:StringRes val text: Int,
@@ -219,7 +267,10 @@ public fun rememberOpenedChat(
     val context = LocalContext.current
     val clipboard = LocalClipboard.current
     val phone = remember(context, clipboard) { Phone(context, clipboard) }
-    return remember(chatId, stack, sources, requests, phone, clock, scope) {
-        OpenedChat(chatId, sources, requests, phone, stack, clock, scope)
-    }
+    val opened =
+        remember(chatId, stack, phone, clock, scope) {
+            OpenedChat(chatId, sources, requests, phone, stack, clock, scope)
+        }
+    SideEffect { opened.use(sources, requests) }
+    return opened
 }

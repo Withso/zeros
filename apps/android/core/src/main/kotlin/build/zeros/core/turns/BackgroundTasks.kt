@@ -30,11 +30,15 @@ internal class BackgroundTasks(
     /** The newest of those that are over, so that an open page can say how its task ended. */
     val ended: List<BackgroundTask>
 
+    /** Those that went on when the workspace was last heard of, while nobody knows more. */
+    val unheard: List<BackgroundTask>
+
     init {
         if (live != null) seen.update(running)
         val isRunning = running.mapTo(HashSet()) { it.id }
         val over = seen.ended + saved.filterValues { it.state != Step.State.Running }
         ended = over.values.filter { it.id !in isRunning }.takeLast(MOST_ENDED)
+        unheard = if (live == null) seen.running.values.filter { it.id !in isRunning } else emptyList()
     }
 
     /** A helper has a row of its own already. */
@@ -47,7 +51,8 @@ internal class BackgroundTasks(
 
 /** The tasks that went on while somebody looked. A terminal stands in no message, so nothing else says that it ended. */
 internal class SeenTasks {
-    private var running = emptyMap<String, BackgroundTask>()
+    var running = emptyMap<String, BackgroundTask>()
+        private set
 
     var ended = emptyMap<String, BackgroundTask>()
         private set

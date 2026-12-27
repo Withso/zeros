@@ -52,6 +52,7 @@ class ChatPlacesTest {
     private var state: ChatContentState by mutableStateOf(ChatContentState.Loading)
     private var pages = 0
     private var isOffline = false
+    private var next = { page: Int -> page(from = OLDEST - PAGE * (page + 1)) }
 
     /** Has [OLDEST] turns, of which the newest ones are here already. */
     private val sources =
@@ -59,7 +60,7 @@ class ChatPlacesTest {
             override suspend fun loadOlder(): Boolean {
                 pages++
                 if (isOffline || pages > MOST) return false
-                state = page(from = OLDEST - PAGE * (pages + 1))
+                state = next(pages)
                 return true
             }
         }
@@ -126,6 +127,49 @@ class ChatPlacesTest {
         goTo("nobody wrote this")
         compose.onNodeWithText("question ${PAGE - 1}").assertIsDisplayed()
         assertEquals(0, pages)
+    }
+
+    @Test
+    fun aMessageThatMayBeAmongTheNewsIsWaitedFor() {
+        val saved = messages(*turns(PAGE).toTypedArray()).copy(isGettingNews = true)
+        show(saved)
+        goTo("question ${PAGE + 5}")
+        state = messages(*turns(PAGE * 2).toTypedArray())
+        compose.waitForIdle()
+        // The loader was above it.
+        assertTrue("${top("question ${PAGE + 5}")}", top("question ${PAGE + 5}") < 80)
+    }
+
+    @Test
+    fun olderMessagesThatShowNothingAreFollowedByMore() {
+        val shown = page(from = OLDEST - PAGE)
+        next = { page -> if (page < 3) shown.copy(oldest = "hidden $page") else page(from = OLDEST - PAGE * 2) }
+        show(shown.copy(oldest = "first"))
+        list.performScrollToIndex(0)
+        compose.waitForIdle()
+        compose.waitUntil(5_000) { pages >= 3 }
+    }
+
+    @Test
+    fun aFingerAtTheEndKeepsItsLinesWhenSomethingNewComes() {
+        show(page(from = OLDEST - PAGE))
+        // Now the list doesn't begin with the first line that is here.
+        list.performScrollToIndex(60)
+        state = page(from = 0)
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription(TO_THE_END).performClick()
+        compose.waitForIdle()
+        list.performTouchInput {
+            down(center)
+            repeat(4) { moveBy(Offset(0f, -30f)) }
+        }
+        val before = top("question ${OLDEST - 1}")
+        state = messages(*turns(OLDEST).toTypedArray(), said("One more answer.", id = "more"))
+        compose.waitForIdle()
+        assertEquals(before, top("question ${OLDEST - 1}"), 1f)
+        list.performTouchInput { up() }
+        compose.waitForIdle()
+        assertEquals(before, top("question ${OLDEST - 1}"), 1f)
     }
 
     @Test

@@ -7,7 +7,9 @@ import build.zeros.core.turns.Asked
 import build.zeros.core.turns.ChatItem
 import build.zeros.core.turns.ChatPage
 import build.zeros.core.turns.Details
+import build.zeros.core.turns.Group
 import build.zeros.core.turns.Said
+import build.zeros.core.turns.Step
 import build.zeros.core.turns.TurnEnd
 import build.zeros.core.turns.Turning
 import kotlin.test.Test
@@ -50,6 +52,20 @@ class ShownChatTest {
             assertEquals(same, after.take(same.size).map { it.key to it.blocks })
             assertEquals(before.last().key, after[same.size].key)
             assertTrue(after.size - before.size in 0..1)
+        }
+    }
+
+    @Test
+    fun `a person reads on in a group that has another name now`() {
+        val step = Step("step 5", Step.Kind.Command, startedAt = 0)
+        // One message can change several files.
+        val steps = listOf(step.copy(id = "step 1"), step, step.copy(id = "step 6/0"), step.copy(id = "step 6/1"))
+        val group = Group("step 1", steps, counts = emptyList())
+        val chat = chat(said(id = "first"), said(id = "second"), group)
+        // The space above the first line is a line of the list too.
+        val saver = ReadingPlace.saver(chat)
+        for ((key, place) in listOf("second" to 2, "step 1" to 3, "step 5" to 3, "step 6" to 3)) {
+            assertEquals(place, saver.restore(listOf(key, 0, 40))?.list?.firstVisibleItemIndex, key)
         }
     }
 

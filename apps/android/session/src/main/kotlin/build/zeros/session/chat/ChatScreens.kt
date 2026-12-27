@@ -205,13 +205,14 @@ private fun Notice(chat: OpenedChat) {
 }
 
 @Composable
-private fun rememberStepLook(chat: OpenedChat): StepLook =
-    remember(chat) {
+private fun rememberStepLook(chat: OpenedChat): StepLook {
+    val pictures = chat.pictures
+    return remember(chat, pictures) {
         StepLook(
             words = { step, blocks -> Answer(step, blocks, chat) },
             picture = { step, picture ->
                 val seen = picture.asSeen()
-                PictureBox(seen, remember(step, chat) { chat.pictures.of(step) }, {
+                PictureBox(seen, remember(step, pictures) { pictures.of(step) }, {
                     val number =
                         chat.page
                             ?.pictures(step)
@@ -222,6 +223,7 @@ private fun rememberStepLook(chat: OpenedChat): StepLook =
             },
         )
     }
+}
 
 @Composable
 internal fun ChatHelpers(

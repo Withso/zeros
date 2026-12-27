@@ -34,7 +34,7 @@ public class ShownChat(
         if (place >= 0) return place
         return lines.indexOfFirst { line ->
             when (val item = line.item) {
-                is Group -> item.steps.any { it.id == id }
+                is Group -> item.has(id)
                 is Helpers -> item.helpers.any { it.id == id }
                 else -> false
             }

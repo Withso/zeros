@@ -172,7 +172,8 @@ private fun TaskRow(
                     task.name.withShortWords(),
                     color = ZerosColors.fg1,
                     overflow = TextOverflow.Ellipsis,
-                    maxLines = nameLines(),
+                    // It may be a whole script.
+                    maxLines = minOf(nameLines(), MOST_LINES),
                     style = ZerosType.text,
                 )
                 if (isLarge) TaskState(task, now)
@@ -210,14 +211,14 @@ private fun StopTask(
         }
 
         isStopping -> {
-            val label = stringResource(R.string.chat_task_stopping, task.name)
+            val label = stringResource(R.string.chat_task_stopping, task.shortName)
             Box(size.semantics { contentDescription = label }, Alignment.Center) { ZerosLoader(size = 16.dp) }
         }
 
         else -> {
             ZerosIconButton(
                 R.drawable.ic_chat_stop_task,
-                stringResource(R.string.chat_task_stop, task.name),
+                stringResource(R.string.chat_task_stop, task.shortName),
                 onStop,
                 size,
                 18.dp,
@@ -226,3 +227,10 @@ private fun StopTask(
         }
     }
 }
+
+/** What a screen reader says of it. */
+private val BackgroundTask.shortName: String
+    get() = if (name.length > MOST_SPOKEN) name.take(MOST_SPOKEN).trimEnd() + "…" else name
+
+private const val MOST_LINES = 4
+private const val MOST_SPOKEN = 80

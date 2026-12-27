@@ -13,7 +13,6 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -29,7 +28,8 @@ import build.zeros.core.turns.ChatPage
 import build.zeros.core.turns.Said
 import build.zeros.session.above.DecidedPlanScreen
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.Date
 
 /** What an agent wrote, with everything that can be opened from it. */
@@ -41,8 +41,9 @@ internal fun Answer(
     chat: OpenedChat,
     selection: SelectionState? = null,
 ) {
+    val pictures = chat.pictures
     val actions =
-        remember(owner, chat) {
+        remember(owner, chat, pictures) {
             AnswerActions(
                 open = chat::follow,
                 openWide = {
@@ -61,7 +62,7 @@ internal fun Answer(
                             .indexOf(it)
                     chat.open(Opened.Kind.Photos, owner, number)
                 },
-                pictures = chat.pictures.of(owner),
+                pictures = pictures.of(owner),
             )
         }
     AnswerText(blocks, actions, selection = selection)
@@ -174,11 +175,13 @@ private fun FilePage(
     content: @Composable () -> Unit,
 ) {
     val path = opened.id
-    val scope = rememberCoroutineScope()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     var state by rememberFile(path, chat)
     LaunchedEffect(state) {
         if (state != FileState.Foreign) return@LaunchedEffect
         val bytes = chat.sources.bytes(path)
+        // Android opens nothing for an app that isn't on the screen, and doesn't say so.
+        lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.RESUMED) }
         if (bytes != null && chat.phone.open(path.fileName, bytes)) close() else state = FileState.Unreadable
     }
     FileScreen(
@@ -186,9 +189,7 @@ private fun FilePage(
         folder = path.folder,
         state = state,
         onShare = {
-            (state as? FileState.Words)?.let { words ->
-                scope.launch { chat.phone.share(path.fileName, words.text.toByteArray()) }
-            }
+            (state as? FileState.Words)?.let { chat.share(path.fileName, it.text) }
         },
         onBack = close,
         line = opened.number,
@@ -205,7 +206,8 @@ private fun PhotoPage(
     chat: OpenedChat,
     close: () -> Unit,
 ) {
-    val pictures = remember(owner, chat) { chat.pictures.of(owner) }
+    val kept = chat.pictures
+    val pictures = remember(owner, kept) { kept.of(owner) }
     PhotoScreen(photos, first, pictures, chat::save, chat::share, close)
 }
 
@@ -247,7 +249,7 @@ private fun <T> rememberCollected(
 ): MutableState<T> {
     val state = remember(chat, id) { mutableStateOf(first) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(chat, id, lifecycle) {
+    LaunchedEffect(chat, chat.sources, id, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             // It was read before the person left the app.
             var isKept = isContent(state.value)
@@ -265,7 +267,13 @@ private val String.folder: String get() = substringBeforeLast('/', "").trim('/')
 
 /** Other apps know a picture by the end of its name. */
 internal fun Block.Picture.fileName(bytes: ByteArray): String {
-    val name = (if (address.startsWith("data:")) description else address.substringBefore('?')).fileName
+    val name =
+        when {
+            address.startsWith("data:") -> description
+
+            // There a name is written with percent signs.
+            else -> address.toHttpUrlOrNull()?.pathSegments?.lastOrNull { it.isNotEmpty() } ?: address
+        }.fileName
     if (isPicture(name)) return name
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
