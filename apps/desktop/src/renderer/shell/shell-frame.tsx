@@ -29,7 +29,7 @@ import React, {
   type ReactNode,
 } from "react";
 
-import { handleShortcutLetter } from "../shared/lib/shortcut-letter";
+import { handleShortcut } from "../state/shortcuts";
 import { cn } from "../shared/ui/cn";
 import { useAppSidebarMinPx, useAppSidebarWidthCss } from "./app-sidebar-width";
 import { HOME_SIDEBAR_DEFAULT_PX, setHomeSidebarWidth } from "./home-sidebar-width";
@@ -168,14 +168,13 @@ export function ShellFrame({
     setSidebarOnPage(sidebarAvailable);
     return () => setSidebarOnPage(true);
   }, [sidebarAvailable]);
-  // ⌘B toggles the sidebar from anywhere, text fields included (Shell
+  // The sidebar's key toggles it from anywhere, text fields included (Shell
   // decision 7, 16 Dec). A surface that claims the chord first (the Design
   // canvas bolds selected text) has already prevented its default.
   useEffect(() => {
     const controller = new AbortController();
     const handler = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.defaultPrevented) return;
-      handleShortcutLetter(e, "b", toggleSidebar, controller.signal);
+      handleShortcut(e, "toggle-sidebar", toggleSidebar, controller.signal);
     };
     window.addEventListener("keydown", handler);
     return () => {

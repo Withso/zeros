@@ -18,6 +18,9 @@ describe("sideKey", () => {
 
   it("knows them on a keyboard without Latin letters, and with Caps Lock", () => {
     expect(command({ ...press, key: "и" })).toBe("toggle-sidebar");
+    // Thai writes a vowel sign there, Arabic two letters.
+    expect(command({ ...press, key: "ิ" })).toBe("toggle-sidebar");
+    expect(command({ ...press, key: "لا" })).toBe("toggle-sidebar");
     expect(command({ ...press, key: "B" })).toBe("toggle-sidebar");
     expect(command({ ...period, key: "ю" })).toBe("toggle-both-sides");
     // Dvorak writes x where others write b, and v where others write a full stop.
