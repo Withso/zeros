@@ -173,7 +173,9 @@ export function readKeysFirst(reader: KeyReader): () => void {
 const placeRows = (place: ShortcutDef["place"]) => SHORTCUT_CATEGORIES.flatMap(({ shortcuts }) => shortcuts.filter((row) => row.place === place));
 const DESIGN = "[data-design-workspace-surface]";
 const PLACES: readonly { selector: string; keys: () => readonly string[] }[] = [
-  { selector: "[data-terminal-session], [data-terminal-id]", keys: () => placeRows("terminal").flatMap((row) => row.keys) },
+  { selector: "[data-terminal-session], [data-terminal-id]", keys: () => placeRows("terminal").filter(({ id }) => id !== "clear-terminal").flatMap((row) => row.keys) },
+  // Not every terminal can be cleared, and one that a chat runs in leaves ⌘W and ⌘T to its tabs.
+  { selector: "[data-clearable-terminal]", keys: () => stateOf("clear-terminal").row.keys },
   { selector: "[data-composer-ask], [data-dispatcher-composer]", keys: () => placeRows("composer").flatMap((row) => row.keys) },
   {
     selector: `${DESIGN}, [data-design-popover], [data-design-directory-workspace]`,

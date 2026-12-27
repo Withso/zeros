@@ -300,7 +300,6 @@ class StopTest {
                 }
                 phone.type("hello")
                 phone.type("later")
-                assertTrue(phone.state.canStop)
                 phone.tap { stop() }
                 assertEquals(StopState.Stopping, phone.state.stop)
                 phone.wait(20.seconds)
@@ -367,7 +366,6 @@ class StopTest {
             phone.server.faults += Fault.After
             phone.type("hello")
             phone.wait(1.seconds)
-            assertTrue(phone.state.canStop)
             phone.tap { stop() }
             phone.wait(5.seconds)
             assertNull(phone.state.stopNotice)

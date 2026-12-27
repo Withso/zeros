@@ -499,6 +499,13 @@ const CATEGORIES = [
         keywords: ["terminal", "shell", "tab"],
       },
       {
+        id: "clear-terminal",
+        label: "Clear terminal (in a terminal)",
+        keys: ["⌘K"],
+        place: "terminal",
+        keywords: ["terminal", "shell", "screen", "scrollback", "output", "history"],
+      },
+      {
         id: "workspace-by-number",
         label: "Go to tab 1–8, ⌘9 for the last",
         keys: ["⌘1–9"],

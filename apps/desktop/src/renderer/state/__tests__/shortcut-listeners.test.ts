@@ -141,6 +141,7 @@ describe("a smaller place keeps its own keys", () => {
     ["Design", COMMAND_D, "⌘D", '<div data-design-workspace-surface=""><button></button></div>', "button"],
     ["Design, which can't tell a letter with Option before the layout is read", { key: "©", code: "KeyG", metaKey: true, altKey: true }, "⌥⌘G", '<div data-design-workspace-surface=""><button></button></div>', "button"],
     ["a terminal", { key: "t", code: "KeyT", metaKey: true }, "⌘T", '<div data-terminal-session="a"><textarea></textarea></div>', "textarea"],
+    ["a terminal that ⌘K clears", { key: "k", code: "KeyK", metaKey: true }, "⌘K", '<div data-clearable-terminal=""><textarea></textarea></div>', "textarea"],
     ["the composer", { key: "u", code: "KeyU", metaKey: true }, "⌘U", '<div data-composer-ask=""><textarea></textarea></div>', "textarea"],
     ["the composer of a new workspace", { key: "u", code: "KeyU", metaKey: true }, "⌘U", '<div data-dispatcher-composer=""><textarea></textarea></div>', "textarea"],
     ["the new Design tab", { key: ".", code: "Period", metaKey: true }, "⌘.", '<div data-design-workspace-surface=""><b data-design-new-tab=""></b><button></button></div>', "button"],

@@ -38,6 +38,27 @@ interface Active {
   close(): void;
 }
 
+function forgetBefore(session: Active, position: number) {
+  if (position > session.next) throw unavailable();
+  const start = session.next - session.output.length;
+  const shown = Math.max(0, position - start);
+  session.output = stillShown(session.output.slice(0, shown)) + session.output.slice(shown);
+}
+
+/** What a cleared terminal goes on showing: the line its cursor is on, or a
+ * full-screen program, in the modes set before it. */
+function stillShown(output: string): string {
+  const last = (end: "h" | "l") => Math.max(...[47, 1047, 1049].map(mode => output.lastIndexOf(`\x1b[?${mode}${end}`)));
+  const at = last("h") > last("l") ? last("h") : output.lastIndexOf("\n") + 1;
+  const modes = new Map<string, string>();
+  // eslint-disable-next-line no-control-regex -- terminal modes are escape sequences
+  for (const [set, mode] of output.slice(0, at).matchAll(/\x1b\[\?([\d;]+)[hl]/g)) {
+    modes.delete(mode);
+    modes.set(mode, set);
+  }
+  return [...modes.values()].join("") + output.slice(at);
+}
+
 /** The process lifetime belongs to a single grant and binding. Output is
  * bounded in memory, never broadcast or written to the operation journal. */
 export class HostTerminals {
@@ -160,7 +181,10 @@ export class HostTerminals {
     const { terminalId } = command.params;
     const session = this.get(scope, terminalId);
     switch (command.operation) {
-      case "PTY_WRITE": session.pty.write(command.params.data); break;
+      case "PTY_WRITE":
+        if ("clear" in command.params) forgetBefore(session, command.params.clear);
+        else session.pty.write(command.params.data);
+        break;
       case "PTY_RESIZE": session.pty.resize(command.params.cols, command.params.rows); break;
       case "PTY_KILL": session.close(); break;
     }

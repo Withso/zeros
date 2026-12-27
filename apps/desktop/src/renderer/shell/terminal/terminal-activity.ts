@@ -87,7 +87,9 @@ export function useTerminalBusy(sessionId: string, enabled: boolean): boolean {
       return;
     }
     const tracker = createBusyTracker((next) => setBusy(next));
-    const unbind = bindPtyWriter(sessionId, () => tracker.ping());
+    const unbind = bindPtyWriter(sessionId, (_data, _outputOffset, clear) => {
+      if (!clear) tracker.ping();
+    });
     return () => {
       unbind();
       tracker.dispose();

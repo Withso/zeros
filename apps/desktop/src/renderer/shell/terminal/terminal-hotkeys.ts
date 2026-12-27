@@ -1,4 +1,5 @@
 import { matchesShortcutLetter } from "../../shared/lib/shortcut-letter";
+import { isShortcut } from "../../state/shortcuts";
 
 export type TerminalHotkey =
   | { kind: "focus" }
@@ -48,6 +49,22 @@ export function resolveTerminalHotkey(
   if (event.code === "KeyW") return { kind: "close" };
   if (matchesShortcutLetter(event, "t")) return { kind: "new" };
   return null;
+}
+
+/** Command only: Control+K is the shell's "delete to the end of the line". */
+export function matchesClearTerminalHotkey(
+  event: TerminalHotkeyEvent & Pick<KeyboardEvent, "repeat">,
+): boolean {
+  return !event.repeat && !event.isComposing && isShortcut(event, "clear-terminal");
+}
+
+/** The focused terminal takes this key, so the command palette leaves it. */
+export function clearsFocusedTerminal(event: KeyboardEvent): boolean {
+  return (
+    matchesClearTerminalHotkey(event) &&
+    event.target instanceof Element &&
+    event.target.closest("[data-clearable-terminal]") !== null
+  );
 }
 
 /** Ids of the bottom panel's tabs in strip order: Setup, Run, then shells. */

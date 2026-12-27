@@ -65,6 +65,8 @@ public data class TurnRecord(
     val model: String?,
     /** The Mac sent it to go on with an interrupted turn. A message that was only sent again carries no mark. */
     val isContinuation: Boolean,
+    /** An agent of another chat wrote the message, so nobody can send it again from here. As on the Mac. */
+    val isFromOtherChat: Boolean,
     /** The oldest first, without those of helper agents and those that are only for the logs. */
     val notices: List<TurnNotice>,
     val compactions: List<Compaction>,
@@ -107,6 +109,7 @@ public data class TurnRecord(
                 agent = summary?.value("agentId"),
                 model = summary?.part("run")?.text("model")?.ifBlank { null },
                 isContinuation = listOf("text", "retryText").any { CONTINUATION in fields.text(it).orEmpty() },
+                isFromOtherChat = fields.part("localFrom") != null,
                 notices = TurnNotice.of(opening.id, rows),
                 compactions = rows.mapNotNull { row -> row.compaction?.takeIf { row.isOf(opening.id) } },
             )

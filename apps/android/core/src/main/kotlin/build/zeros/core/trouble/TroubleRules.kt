@@ -183,7 +183,7 @@ private class TroubleRules(
             }
 
             end.startFailed -> {
-                Trouble.DidNotStart(true, end.messageId, sending(Action.TryAgain))
+                Trouble.DidNotStart(true, end.messageId, tryingAgain(end.messageId))
             }
 
             end.cancelCause?.known == TurnEnd.CancelCause.Sleep -> {
@@ -224,7 +224,7 @@ private class TroubleRules(
         notice: TurnNotice,
     ): Trouble? {
         // The answer to the message is there. Only what ran behind it is missing.
-        val again = sending(if (notice.isOfBackground) Action.Continue else Action.TryAgain)
+        val again = if (notice.isOfBackground) sending(Action.Continue) else tryingAgain(turn.id)
         val cause = notice.cause as? TurnNotice.Cause.Provider
         if (cause == null) {
             return when (notice.code) {
@@ -315,12 +315,15 @@ private class TroubleRules(
         return open.firstOrNull { it.isWaiting } ?: open.firstOrNull()
     }
 
-    private fun stoppedWorking(id: String) = Trouble.StoppedWorking(id, null, sending(Action.TryAgain))
+    private fun stoppedWorking(id: String) = Trouble.StoppedWorking(id, null, tryingAgain(id))
 
-    private fun notDelivered(id: String) = Trouble.NotDelivered(id, sending(Action.TryAgain))
+    private fun notDelivered(id: String) = Trouble.NotDelivered(id, tryingAgain(id))
 
     /** An agent that never began has nothing to go on with. */
     private fun goOn(turn: TurnRecord?) = sending(if (turn == null) Action.TryAgain else Action.Continue)
+
+    private fun tryingAgain(id: String) =
+        sending(Action.TryAgain.takeUnless { turn?.id == id && turn?.isFromOtherChat == true })
 
     /** The server refuses it from someone who only reads. */
     private fun sending(action: Action?): List<Action> = listOfNotNull(action.takeIf { canSend })

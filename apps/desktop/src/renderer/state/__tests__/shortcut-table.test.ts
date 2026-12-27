@@ -43,10 +43,10 @@ describe("SHORTCUT_CATEGORIES", () => {
     expect(shortcut?.keys).toEqual(["⌥⌘/"]);
   });
 
-  it("reserves Command+K for the command palette", () => {
+  it("reserves Command+K for the command palette and, in a terminal, for clearing it", () => {
     const matches = SHORTCUT_CATEGORIES.flatMap(category => category.shortcuts)
       .filter(shortcut => shortcut.keys.includes("⌘K"));
-    expect(matches.map(shortcut => shortcut.id)).toEqual(["command-palette"]);
+    expect(matches.map(shortcut => shortcut.id)).toEqual(["command-palette", "clear-terminal"]);
   });
 
   it("lists Command+E as the file viewer's preview and code switch", () => {
@@ -117,9 +117,11 @@ describe("SHORTCUT_CATEGORIES", () => {
       ["terminal-tab-by-number", ["⇧⌘1–9"]],
       ["close-terminal", ["⌘W"]],
       ["new-terminal", ["⌘T"]],
+      ["clear-terminal", ["⌘K"]],
     ] as const) expect(shortcuts.get(id)?.keys).toEqual(keys);
     expect(shortcuts.get("close-terminal")?.label).toBe("Close terminal (in a terminal)");
     expect(shortcuts.get("new-terminal")?.label).toBe("New terminal (in a terminal)");
+    expect(shortcuts.get("clear-terminal")?.label).toBe("Clear terminal (in a terminal)");
   });
 
   it("lists the arrows that bring earlier prompts back, beside the caret's own", () => {
@@ -156,6 +158,7 @@ describe("SHORTCUT_CATEGORIES", () => {
     // header or message, and an open find bar takes ⇧⌘G. Add a pair only with
     // such a place.
     expect(shared).toEqual({
+      "⌘K": ["command-palette", "clear-terminal"],
       "⌘T": ["new-chat", "new-terminal"],
       "⌘W": ["close-tab", "close-terminal"],
       "⌘←": ["previous-chat", "composer-line-boundary"],
