@@ -919,6 +919,7 @@ export interface AgentSessionsListMessage extends BaseMessage {
 
 export interface AgentSessionLoadedMessage extends BaseMessage {
   type: "AGENT_SESSION_LOADED";
+  actingUserId?: string;
   requestId: string;
   agentId: string;
   sessionId: string;
@@ -1010,6 +1011,7 @@ export interface AgentBoundaryPortOpenedMessage extends BaseMessage {
 
 export interface AgentPermissionRequestMessage extends BaseMessage {
   type: "AGENT_PERMISSION_REQUEST";
+  actingUserId?: string;
   agentId: string;
   permissionId: string;
   request: RequestPermissionRequest;
@@ -1031,6 +1033,8 @@ export interface CardAnsweredBy {
  * exists and advance any concurrently queued helper gate. */
 export interface AgentPermissionSettledMessage extends BaseMessage {
   type: "AGENT_PERMISSION_SETTLED";
+  permission?: import("./cloud-v2-relay").PermissionRecord;
+  result?: import("./cloud-v2-relay").InteractionResult;
   agentId: string;
   permissionId: string;
   sessionId: string;
@@ -1045,6 +1049,7 @@ export interface AgentPermissionSettledMessage extends BaseMessage {
  *  and answers via AGENT_QUESTION_RESPONSE. */
 export interface AgentQuestionRequestMessage extends BaseMessage {
   type: "AGENT_QUESTION_REQUEST";
+  actingUserId?: string;
   agentId: string;
   questionId: string;
   request: QuestionRequest;
@@ -1061,6 +1066,7 @@ export interface AgentQuestionRequestMessage extends BaseMessage {
  *  already dequeued by answering. */
 export interface AgentQuestionSettledMessage extends BaseMessage {
   type: "AGENT_QUESTION_SETTLED";
+  result?: import("./cloud-v2-relay").InteractionResult;
   agentId: string;
   questionId: string;
   outcome: QuestionOutcome;

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { cloudV2BoatSnapshotName } from "./resource-names.js";
 import { WORKSPACE_NAME_LIMIT } from "./workspace-display-name.js";
 import { executionIntentAuthority, type ExecutionAdmission, type ExecutionIntentAuthority } from "./execution/authority.js";
@@ -716,6 +717,11 @@ export type CloudV2HealCandidate = { id: string; stopGeneration: string; fence: 
 /** cause: who asked, recorded on the sends a stop cancels. Only a person's or an admin's request names one. */
 type LifecycleOptions = { recover?: boolean; cause?: "user" };
 
+function interactionRecord(row: CloudV2MessageRow) {
+  if (row.kind !== "tool" || !row.result && !row.permission) return null;
+  return { ...(row.result && { result: row.result }), ...(row.permission && { permission: row.permission }) };
+}
+
 /** A replacement frame (`messages.replace`) makes the chat's rows exactly `rows`, in order, with later frames of the same
  * replacement appending. A worker replaces a whole chat on every reconnect after any change since its last digest stamp,
  * so most replacements resend rows the mirror already holds. The stored rows that match the replacement's leading rows
@@ -725,14 +731,15 @@ type LifecycleOptions = { recover?: boolean; cause?: "user" };
  * message row, so its history cache revision and its readers' snapshots stay put. The caller holds the workspace lock. */
 async function replaceStoredMessages(tx: Tx, workspaceId: string, chatId: string, rows: readonly CloudV2MessageRow[]): Promise<readonly CloudV2MessageRow[]> {
   // One row past the replacement shows whether stored rows remain after it.
-  const { rows: stored } = await tx.query<{ msg_id: string; kind: string; created_at_ms: string; payload_sha256: string; ord: string }>(
-    `SELECT msg_id,kind,created_at_ms::text,encode(sha256(convert_to(payload,'UTF8')),'hex') AS payload_sha256,ord::text
+  const { rows: stored } = await tx.query<{ msg_id: string; kind: string; created_at_ms: string; payload_sha256: string; interaction_result: unknown; ord: string }>(
+    `SELECT msg_id,kind,created_at_ms::text,encode(sha256(convert_to(payload,'UTF8')),'hex') AS payload_sha256,interaction_result,ord::text
      FROM cloud_v2_messages m WHERE workspace_id=$1 AND chat_id=$2 ORDER BY m.ord LIMIT $3`,
     [workspaceId, chatId, rows.length + 1]);
   let kept = 0;
   while (kept < rows.length && kept < stored.length) {
     const row = rows[kept]!, existing = stored[kept]!;
     if (existing.msg_id !== row.msgId || existing.kind !== row.kind || existing.created_at_ms !== String(row.createdAt)
+      || !isDeepStrictEqual(existing.interaction_result, interactionRecord(row))
       || existing.payload_sha256 !== createHash("sha256").update(row.payload, "utf8").digest("hex")) break;
     kept++;
   }
@@ -3075,13 +3082,15 @@ export class CloudV2Store {
       );
       if (batch && rows?.length) {
         await tx.query(
-          `INSERT INTO cloud_v2_messages (workspace_id, chat_id, msg_id, kind, payload, created_at_ms)
-           SELECT $1, $2, r.msg_id, r.kind, r.payload, r.created_at_ms
-           FROM jsonb_to_recordset($3::jsonb) AS r(msg_id text, kind text, payload text, created_at_ms bigint)
+          `INSERT INTO cloud_v2_messages (workspace_id, chat_id, msg_id, kind, payload, created_at_ms, interaction_result)
+           SELECT $1, $2, r.msg_id, r.kind, r.payload, r.created_at_ms, r.interaction_result
+           FROM jsonb_to_recordset($3::jsonb) AS r(msg_id text, kind text, payload text, created_at_ms bigint, interaction_result jsonb)
            ON CONFLICT (workspace_id, chat_id, msg_id) DO UPDATE
-             SET kind = EXCLUDED.kind, payload = EXCLUDED.payload, created_at_ms = EXCLUDED.created_at_ms`,
+             SET kind = EXCLUDED.kind, payload = EXCLUDED.payload, created_at_ms = EXCLUDED.created_at_ms,
+                 interaction_result = EXCLUDED.interaction_result`,
           [workspaceId, batch.chatId, JSON.stringify(rows.map(row => ({
             msg_id: row.msgId, kind: row.kind, payload: row.payload, created_at_ms: row.createdAt,
+            interaction_result: interactionRecord(row),
           })))],
         );
       }
@@ -3126,16 +3135,16 @@ export class CloudV2Store {
     return withSystemTx(this.pool, tx => mirrorPromptIndex(tx, workspaceId, chatId), { consistentRead: true });
   }
 
-  messageRange(workspaceId: string, chatId: string, fromIndex: number, toIndex: number, includeSenders = false) {
-    return withSystemTx(this.pool, tx => mirrorMessageRange(tx, workspaceId, chatId, fromIndex, toIndex, includeSenders), { consistentRead: true });
+  messageRange(workspaceId: string, chatId: string, fromIndex: number, toIndex: number, includeSenders = false, includeResults = false) {
+    return withSystemTx(this.pool, tx => mirrorMessageRange(tx, workspaceId, chatId, fromIndex, toIndex, includeSenders, includeResults), { consistentRead: true });
   }
 
-  messageTail(workspaceId: string, chatId: string, tail: number, includeSenders = false) {
-    return withSystemTx(this.pool, tx => mirrorMessageTail(tx, workspaceId, chatId, tail, includeSenders), { consistentRead: true });
+  messageTail(workspaceId: string, chatId: string, tail: number, includeSenders = false, includeResults = false) {
+    return withSystemTx(this.pool, tx => mirrorMessageTail(tx, workspaceId, chatId, tail, includeSenders, includeResults), { consistentRead: true });
   }
 
-  messageSince(workspaceId: string, chatId: string, revision: number, includeSenders = false) {
-    return withSystemTx(this.pool, tx => mirrorMessageDelta(tx, workspaceId, chatId, revision, includeSenders), { consistentRead: true });
+  messageSince(workspaceId: string, chatId: string, revision: number, includeSenders = false, includeResults = false) {
+    return withSystemTx(this.pool, tx => mirrorMessageDelta(tx, workspaceId, chatId, revision, includeSenders, includeResults), { consistentRead: true });
   }
 
   messageSenders(workspaceId: string, chatId: string, userMessageIds: string[]) {

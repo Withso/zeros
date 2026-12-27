@@ -203,6 +203,18 @@ export const CloudV2HistoryDigestsReplySchema = z.object({ chats: z.array(z.obje
   .refine(value => { const live = new Set(value.chats.map(chat => chat.chatId)); return !(value.deleted ?? []).some(id => live.has(id)); },
     "A chat cannot be both live and deleted");
 export type CloudV2HistoryDigestsReply = z.infer<typeof CloudV2HistoryDigestsReplySchema>;
+export const INTERACTION_RESULT_FEATURE = "interaction-result-v1";
+/** The choice made on the card, independent of later provider output or successful rule installation. */
+export const PermissionRecordSchema = z.union([
+  z.object({ state: z.literal("waiting") }).strict(),
+  z.object({ state: z.enum(["allowed", "denied"]), scope: z.enum(["session", "chat", "project", "rule"]).optional() }).strict(),
+]);
+export type PermissionRecord = z.infer<typeof PermissionRecordSchema>;
+export const InteractionResultSchema = z.union([
+  z.object({ reason: z.literal("answered"), replyId: z.string().min(1).max(256).optional() }).strict(),
+  z.object({ reason: z.enum(["expired", "stopped", "rule", "turn-ended", "parked"]) }).strict(),
+]);
+export type InteractionResult = z.infer<typeof InteractionResultSchema>;
 export const CloudV2MessageRowSchema = WorkspaceMessageRowSchema.extend({ payload: z.string().max(1_000_000) });
 export type CloudV2MessageRow = z.infer<typeof CloudV2MessageRowSchema>;
 
@@ -220,7 +232,7 @@ export const CloudV2HistoryFrameSchema = z.object({
     chatDeletions: z.array(z.string().min(1).max(256)).max(CLOUD_V2_MAX_HISTORY_ROWS).optional(),
     messages: z.object({
       chatId: z.string().min(1).max(256),
-      rows: z.array(CloudV2MessageRowSchema).max(CLOUD_V2_MAX_HISTORY_ROWS),
+      rows: z.array(CloudV2MessageRowSchema.extend({ result: InteractionResultSchema.optional(), permission: PermissionRecordSchema.optional() })).max(CLOUD_V2_MAX_HISTORY_ROWS),
       replace: z.literal(true).optional(),
       historyState: CloudV2HistoryStateSchema.optional(),
       /** history-digest-v1: only on the final frame of a chat's replacement (the control plane stamps it there). */
@@ -338,7 +350,7 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
   }).strict(),
   z.object({ t: z.literal("prompts") }).strict(),
   /** passive (Order 3): a syncing Mac; never activity, never in the census, sync reads only. */
-  z.object({ t: z.literal("open"), clientId, passive: z.literal(true).optional(),
+  z.object({ t: z.literal("open"), clientId, interactionResults: z.literal(true).optional(), passive: z.literal(true).optional(),
     /** The worker's own inbound bridge only: the syncing Mac's device id (never from the control plane). */
     device: z.string().uuid().optional(),
     /** The worker's own inbound bridge only: a Mac's direct terminal socket, limited to `PTY_*` frames. */
@@ -388,6 +400,7 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
     historyBatch: z.literal(1).optional(),
     /** turn-events-v1: outcomes and retirements ride in the history batch (only with historyBatch). */
     turnEvents: z.literal(1).optional(),
+    interactionResults: z.literal(1).optional(),
     /** history-cadence-v1: the running turn's server-copy cadence (CLOUD_V2_HISTORY_CADENCE=conductor). */
     historyCadence: z.literal("turn-30s").optional(),
     /** history-gzip-v1: history/batch accepts a gzip body (CLOUD_V2_HISTORY_GZIP_ENABLED). */

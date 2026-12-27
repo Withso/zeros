@@ -651,8 +651,8 @@ export class Agents {
           const userId = this.acting ? client.userId : undefined;
           if (this.acting && (!userId || userId !== route.context?.lease.userId || route.context.ended || !this.contexts?.live(route.context.id)))
             throw new WorkspaceError("session-expired", "This request is no longer waiting for your answer.");
-          if (message.type === "AGENT_QUESTION_RESPONSE") await route.interactions.reply("question", message.questionId, message.response, message.nativeRequestId, userId);
-          else await route.interactions.reply("permission", message.permissionId, message.response, undefined, userId);
+          if (message.type === "AGENT_QUESTION_RESPONSE") await route.interactions.reply("question", message.questionId, message.response, message.nativeRequestId, userId, message.id);
+          else await route.interactions.reply("permission", message.permissionId, message.response, undefined, userId, message.id);
           await client.send(createMessage({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: message.id,
             op: message.type, result: { accepted: true } }));
           return;
@@ -1001,6 +1001,8 @@ export class Agents {
     if (message.type === "AGENT_NEW_SESSION") await client.send(createMessage({ type: "AGENT_SESSION_CREATED", source: "engine", requestId: message.id, agentId, session, initialize: this.initialized(agentId) }));
     else await client.send(createMessage({ type: "AGENT_SESSION_LOADED", source: "engine", requestId: message.id, agentId,
       sessionId: route.id, executionId: route.id, response: session, promptActive: !!route.active,
+      ...(route.active && this.acting && route.context && !route.context.ended && this.contexts?.live(route.context.id)
+        ? { actingUserId: route.context.lease.userId } : {}),
       ...(route.active ? { activeTurnStartedAt: route.active.startedAt, promptId: route.active.promptId } : {}) }));
     // Delivered once: a later binding update must not ask for the replay again.
     if ("resumedFresh" in session) route.resumedFresh = false;
@@ -1875,7 +1877,7 @@ export class Agents {
     const tools = this.stopWorkspaceTools(route);
     // Claim the dismissal first, then interrupt before any provider callback
     // can continue while the control-plane Stop receipt is in flight.
-    const dismissed = route.interactions?.dismiss(reason);
+    const dismissed = route.interactions?.dismiss(reason, byPerson);
     const interrupted = stopBackground && route.driver?.stopRoute ? route.driver.stopRoute() : route.driver?.interrupt();
     void interrupted?.catch(() => {});
     try {

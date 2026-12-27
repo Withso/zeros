@@ -113,7 +113,9 @@ export function createCloudTeamRoutes(sharing: CloudTeamSharing, document: (c: C
     const tailRange = options.historyTailRange === true;
     const result = await sharing.read(id,c.get("user"),proof => {
       workspace = named(c,proof);
-      return readCloudV2SharingHistory(sharing.workspaces,id,request,{ tailRange, desktop: () => {
+      return readCloudV2SharingHistory(sharing.workspaces,id,request,{ tailRange,
+      ...(c.req.header("X-Zeros-Client-Features")?.split(",").some(item => item.trim() === "interaction-result-v1") ? { includeResults: true } : {}),
+      desktop: () => {
         const device = localDeviceHeaders(c,true);
         return device && { device, user: proof.user };
       } });

@@ -14,13 +14,13 @@ const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of cleanups.splice(0)) await close(); vi.restoreAllMocks(); vi.useRealTimers(); });
 const until = (read: () => unknown) => expect.poll(read, { timeout: 2000, interval: 5 });
 
-async function fixture(enabled = true) {
+async function fixture(enabled = true, results = false) {
   const directory = await mkdtemp(join(tmpdir(), "zeros-input-")), relay = new FakeRelay(), driver = new FakeDriver();
   let nextDriver = driver;
   const worker = new CloudWorker({ directory, transport: relay, prepareCheckout: async () => {}, drivers: { codex: () => nextDriver } });
   cleanups.push(async () => { await worker.dispose(); await rm(directory, { recursive: true, force: true }); });
-  worker.start(); await relay.receive({ ...config, ...(enabled ? { agentInteractions: 1 } : {}) });
-  await relay.receive({ t: "open", clientId: CLIENT_A });
+  worker.start(); await relay.receive({ ...config, ...(enabled ? { agentInteractions: 1 } : {}), ...(results ? { interactionResults: 1 } : {}) });
+  await relay.receive({ t: "open", clientId: CLIENT_A, ...(results ? { interactionResults: true } : {}) });
   const opening = browserFrame("AGENT_NEW_SESSION", { agentId: "codex", chatId: "chat", cwd: config.workspace.checkoutPath });
   await relay.request(CLIENT_A, opening);
   const created = relay.response(opening.id) as Extract<BridgeMessage, { type: "AGENT_SESSION_CREATED" }>;
@@ -40,6 +40,58 @@ async function fixture(enabled = true) {
   return { directory, relay, driver, worker, executionId, created, request, history, answer,
     replaceDriver: () => (nextDriver = new FakeDriver()) };
 }
+
+it("keeps the winning reply on retry and in saved history, without changing released frames", async () => {
+  const f = await fixture(true, true);
+  await f.relay.receive({ t: "open", clientId: CLIENT_B });
+  const pending = f.driver.opened!.onQuestion!(f.request);
+  await until(() => f.relay.bridge("AGENT_QUESTION_REQUEST").length).toBeGreaterThan(0);
+  await f.answer({ id: "first" });
+  await pending;
+  await f.answer({ id: "retry" });
+  const result = { reason: "answered", replyId: "first" };
+  const receipts = f.relay.bridge("AGENT_QUESTION_SETTLED");
+  expect(receipts.filter(r => r.clientId === CLIENT_A)).toMatchObject([{ frame: { result } }, { frame: { result } }]);
+  expect(receipts.filter(r => r.clientId === CLIENT_B)).toHaveLength(2);
+  for (const r of receipts.filter(r => r.clientId === CLIENT_B)) expect(r.frame).not.toHaveProperty("result");
+  const saved = await f.history();
+  f.driver.complete();
+  await until(() => f.relay.bridge("AGENT_PROMPT_COMPLETE").length).toBe(1);
+  const row = saved.rows.find((r: { kind: string }) => r.kind === "tool");
+  expect(JSON.parse(row.payload)).not.toHaveProperty("result");
+  const store = await SessionStore.open(join(f.directory, "sessions"), saved.workspaceKey);
+  expect(store.interactionResult("chat", row.msgId)).toEqual({ result });
+});
+
+it.each([
+  ["acceptForSession", "allow_always", { state: "allowed", scope: "session" }],
+  ["allow_project", "allow_always_project", { state: "allowed", scope: "project" }],
+  ["decline", "reject_once", { state: "denied" }],
+  ["cancel", "reject_always", { state: "denied" }],
+] as const)("keeps a permission (%s) separate from tool progress on replay", async (optionId, kind, permission) => {
+  const f = await fixture(true, true);
+  const pending = f.driver.opened!.onPermission!({ sessionId: f.executionId, nativeRequestId: "command",
+    toolCall: { toolCallId: "step", title: "Run", kind: "execute" }, options: [{ optionId, name: "Choose", kind }] });
+  await until(() => f.relay.bridge("AGENT_PERMISSION_REQUEST").length).toBe(1);
+  const ask = f.relay.bridge("AGENT_PERMISSION_REQUEST")[0].frame as Extract<BridgeMessage, { type: "AGENT_PERMISSION_REQUEST" }>;
+  const mirrored = () => f.relay.frames.flatMap(frame => frame.t === "history" ? frame.messages?.rows ?? [] : [])
+    .filter(row => row.kind === "tool").at(-1);
+  await until(mirrored).toMatchObject({ permission: { state: "waiting" } });
+  await f.relay.request(CLIENT_A, browserFrame("AGENT_PERMISSION_RESPONSE", {
+    chatId: "chat", executionId: f.executionId, permissionId: ask.permissionId, response: { outcome: { outcome: "selected", optionId } },
+  }));
+  await pending;
+  const result = { reason: "answered", replyId: expect.any(String) };
+  expect(f.relay.bridge("AGENT_PERMISSION_SETTLED")[0]?.frame).toMatchObject({ result, permission });
+  f.driver.emit({ sessionUpdate: "tool_call_update", toolCallId: "step", status: "failed", rawOutput: "later output" });
+  f.driver.complete(); // End the turn to flush its streaming tail.
+  await until(() => mirrored()?.payload.includes("later output")).toBe(true);
+  expect(mirrored()).toMatchObject({ result, permission });
+  const saved = await f.history();
+  const store = await SessionStore.open(join(f.directory, "sessions"), saved.workspaceKey);
+  expect(store.interactionResult("chat", mirrored()!.msgId)).toEqual({ result, permission });
+  expect(store.window("chat").messages.find(row => row.kind === "tool")).not.toHaveProperty("permission");
+});
 
 it("saves a pending question before publication, replays it on reconnect and settles only its exact owner", async () => {
   const f = await fixture();
@@ -65,7 +117,7 @@ it("saves a pending question before publication, replays it on reconnect and set
 });
 
 it("bounds a blocking input to 15 minutes and interrupts the turn with a durable dismissal", async () => {
-  const timers = vi.spyOn(globalThis, "setTimeout"), f = await fixture();
+  const timers = vi.spyOn(globalThis, "setTimeout"), f = await fixture(true, true);
   expect(f.driver.opened?.onQuestion).toBeTypeOf("function");
   const pending = f.driver.opened!.onQuestion!(f.request);
   await until(() => f.relay.bridge("AGENT_QUESTION_REQUEST").length).toBe(1);
@@ -74,6 +126,7 @@ it("bounds a blocking input to 15 minutes and interrupts the turn with a durable
   expect(expiry).toBeTypeOf("function"); expiry!();
   await expect(pending).resolves.toMatchObject({ outcome: { outcome: "dismissed" } });
   await until(() => f.driver.interrupts).toBe(1);
+  expect(f.relay.bridge("AGENT_QUESTION_SETTLED")[0]?.frame).toMatchObject({ result: { reason: "expired" } });
   await until(async () => (await f.history()).inbox[0].state).toBe("cancelled");
   expect((await f.history()).rows.map((row: { payload: string }) => JSON.parse(row.payload))).toContainEqual(expect.objectContaining({
     toolCallId: "ask-tool", rawOutput: { zerosQuestion: { outcome: "skipped", stopped: true, summary: "dismissed after 15 minutes without an answer" } },
@@ -82,7 +135,7 @@ it("bounds a blocking input to 15 minutes and interrupts the turn with a durable
 });
 
 it("interrupts the turn before it lets go of its question when the person stops, and refuses an answer that comes later", async () => {
-  const f = await fixture(), order: string[] = [], interrupt = f.driver.interrupt.bind(f.driver);
+  const f = await fixture(true, true), order: string[] = [], interrupt = f.driver.interrupt.bind(f.driver);
   f.driver.interrupt = () => { order.push("interrupt"); return interrupt(); };
   const pending = f.driver.opened!.onQuestion!(f.request).then(response => { order.push("question"); return response; });
   await until(() => f.relay.bridge("AGENT_QUESTION_REQUEST").length).toBe(1);
@@ -91,6 +144,7 @@ it("interrupts the turn before it lets go of its question when the person stops,
   await Promise.all([stop("stop"), stop("stop")]);
   expect(await pending).toEqual({ outcome: { outcome: "dismissed", stopped: true } });
   expect(order).toEqual(["interrupt", "question"]);
+  expect(f.relay.bridge("AGENT_QUESTION_SETTLED").find(r => r.clientId === CLIENT_A)?.frame).toMatchObject({ result: { reason: "stopped" } });
   await until(async () => (await f.history()).inbox[0].state).toBe("cancelled");
   expect(f.relay.bridge("AGENT_QUESTION_SETTLED").map(({ frame }) => frame)).toEqual(
     expect.arrayContaining([expect.objectContaining({ questionId: "question", outcome: { outcome: "dismissed", stopped: true } })]));
@@ -282,7 +336,7 @@ it.each([true, false])("rejects foreign and unoffered permission choices, then a
 });
 
 it.each([true, false])("changing to full access selects only an offered native once-only choice (offered=%s)", async offered => {
-  const f = await fixture(); let resolved = false;
+  const f = await fixture(true, true); let resolved = false;
   const pending = f.driver.opened!.onPermission!({ sessionId: f.executionId, nativeRequestId: "native-command",
     toolCall: { toolCallId: "command", title: "Run command", kind: "execute" },
     options: [{ optionId: "acceptForSession", name: "Allow for session", kind: "allow_always" },
@@ -293,6 +347,7 @@ it.each([true, false])("changing to full access selects only an offered native o
     await f.relay.request(CLIENT_A, browserFrame("AGENT_SET_MODE", { agentId: "codex", chatId: "chat", sessionId: f.executionId,
       executionId: f.executionId, modeId: "full-access" }));
     expect(resolved).toBe(offered);
+    if (offered) expect(f.relay.bridge("AGENT_PERMISSION_SETTLED")[0]?.frame).toMatchObject({ result: { reason: "rule" }, permission: { state: "allowed" } });
     if (offered) expect(await pending).toMatchObject({ outcome: { outcome: "selected", optionId: "accept" } });
   } finally { await f.worker.dispose(); await pending; }
 });
@@ -311,7 +366,7 @@ it("recovers a crash snapshot with a dismissal instead of a dangling native reso
 });
 
 it("retires pending input before replacing a driver and refuses callbacks from that retired driver", async () => {
-  const f = await fixture(), oldCallback = f.driver.opened!.onQuestion!;
+  const f = await fixture(true, true), oldCallback = f.driver.opened!.onQuestion!;
   const pending = oldCallback({ ...f.request, blocking: false });
   await until(() => f.relay.bridge("AGENT_QUESTION_REQUEST").length).toBe(1);
   f.driver.complete(); await until(() => f.relay.bridge("AGENT_PROMPT_COMPLETE").length).toBe(1);
@@ -323,6 +378,7 @@ it("retires pending input before replacing a driver and refuses callbacks from t
   await until(() => replacement.prompts.length).toBe(1);
   expect(f.driver.disposed).toBe(true); expect(f.driver.prompts).toHaveLength(1);
   expect(await pending).toMatchObject({ outcome: { outcome: "dismissed" } });
+  expect(f.relay.bridge("AGENT_QUESTION_SETTLED")[0]?.frame).toMatchObject({ result: { reason: "turn-ended" } });
   const count = f.relay.bridge("AGENT_QUESTION_REQUEST").length;
   expect(await oldCallback({ ...f.request, questionId: "retired", nativeRequestId: "retired" })).toMatchObject({ outcome: { outcome: "dismissed" } });
   expect(f.relay.bridge("AGENT_QUESTION_REQUEST")).toHaveLength(count);
