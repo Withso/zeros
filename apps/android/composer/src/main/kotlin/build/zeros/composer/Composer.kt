@@ -575,6 +575,8 @@ public class Composer internal constructor(
         val options =
             desk.agents.state.value.options
                 ?: return chosen?.takeIf { news.agent == null || it.agent == news.agent }
+        // An established chat still submits to its own agent and receives the server's refusal.
+        if (news.agent != null && edit == null) return options.choice(chosen, news.agent)
         if (news.agent == null && options.offered.isEmpty()) return null
         // A side chat can keep its history in a locally refused queue entry until an agent is chosen.
         if (pinned != null && draft.now.handoff == null) return options.choice(pinned, pinned.agent)
