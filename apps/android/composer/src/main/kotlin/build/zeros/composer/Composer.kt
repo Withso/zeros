@@ -33,6 +33,7 @@ import build.zeros.core.composer.pick
 import build.zeros.core.composer.send
 import build.zeros.core.composer.sendState
 import build.zeros.core.composer.typedAt
+import build.zeros.core.send.followedBy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.SupervisorJob
@@ -219,13 +220,26 @@ public class Composer internal constructor(
                 return
             }
 
-            now.sendState == SendState.Waiting -> {
-                val changed = message.changed
-                desk.waitFor(message, draft, session::startWorkspace) { go(changed, asked) }
-            }
-
             else -> {
-                go(message.changed, asked)
+                val tapped = message
+                val selected = choice()
+                val unavailable =
+                    selected != null &&
+                        desk.agents.state.value.options
+                            ?.offered
+                            ?.none { it.id == selected.agent } == true
+                if (unavailable && tapped.changed != null) return showAgents()
+                if (tapped.changed == null && now.handoff != null &&
+                    selected != null
+                ) {
+                    desk.choices.keep(chatId, selected)
+                }
+                val send = { ready: Draft -> go(tapped.changed, asked, ready, selected, unavailable) }
+                if (now.sendState == SendState.Waiting) {
+                    desk.waitFor(tapped, draft, now, session::startWorkspace, send)
+                } else {
+                    send(now)
+                }
             }
         }
     }
@@ -234,24 +248,30 @@ public class Composer internal constructor(
     private fun go(
         changed: String?,
         asked: String?,
+        ready: Draft,
+        choice: AgentChoice?,
+        unavailable: Boolean,
     ) {
-        val ready = draft.of(changed)?.takeIf { it.sendState == SendState.Ready } ?: return
+        if (ready.sendState != SendState.Ready) return
+        val current = draft.of(changed) ?: return
         val sent = ready.send()
-        val choice = choice()
-        val unavailable =
-            choice != null && desk.agents.state.value.options
-                ?.offered
-                ?.none { it.id == choice.agent } == true
-        if (unavailable && changed != null) return showAgents()
+        val ids = sent.message.tiles.mapTo(mutableSetOf()) { it.id }
+        val left = current.words.copy(text = current.words.text.removePrefix(ready.words.text))
+        val rest =
+            current.copy(
+                words = if (left.isBlank) Words() else left,
+                tiles = current.tiles.filterNot { it.id in ids },
+                handoff = null,
+            )
         if (changed == null) {
             // First out of the field, because what can't be sent comes back into it.
-            draft.changeOwn { sent.rest }
-            if (sent.message.handoff != null && choice != null) desk.choices.keep(chatId, choice)
+            draft.changeOwn { rest }
             session.send(sent.message, choice, asked, unavailable)
         } else {
             val message = draft.changing.value?.asked
             draft.begin(null)
             attaching.settle()
+            if (!rest.isEmpty) draft.changeOwn { it.followedBy(rest) }
             message?.onSave(sent.message, choice)
         }
         takeWords(draft.now.words)

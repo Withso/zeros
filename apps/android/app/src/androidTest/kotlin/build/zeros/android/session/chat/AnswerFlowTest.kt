@@ -1,5 +1,6 @@
 package build.zeros.android.session.chat
 
+import android.content.Intent
 import android.view.ActionMode
 import android.view.Menu
 import android.view.Window
@@ -28,11 +29,14 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
+import build.zeros.android.cloud.SampleAccount
 import build.zeros.android.cloud.SampleChat
 import build.zeros.android.cloud.SampleMessages
+import build.zeros.android.cloud.SampleRefusal
 import build.zeros.android.cloud.SampleScenes
 import build.zeros.android.cloud.text
 import build.zeros.android.session.above.AboveFlow
+import build.zeros.android.session.composer.OtherApp
 import build.zeros.core.live.LiveState
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
@@ -466,5 +470,39 @@ class AnswerFlowTest : AboveFlow() {
         app.waitUntil { prompts.isNotEmpty() }
         assertEquals("codex", prompts.single().body.text("agentId"))
         assertTrue("1,520 ms" in prompts.single().text)
+    }
+
+    @Test fun quoteWhileUploading() {
+        val write = app.cloud.operations.getValue("attachment.write")
+        app.cloud.operations["attachment.write"] = { _, _ -> throw SampleRefusal(503, "BUSY") }
+        val otherApp = OtherApp(compose.activity.cacheDir)
+        val file = otherApp.offer(ByteArray(4000), "sample.md", "text/markdown")
+        val id = "cloud/${SampleAccount.ORGANIZATION}/${workspace.id}/${chat.id}"
+        val receive =
+            Intent(
+                Intent.ACTION_SEND,
+            ).setType("text/markdown").putExtra(Intent.EXTRA_STREAM, file.uri).putExtra(Intent.EXTRA_SHORTCUT_ID, id)
+        compose.runOnUiThread { app.share.take(receive) }
+        waitFor(hasText("Cycle:", substring = true))
+        waitFor(hasText("sample.md"))
+        write("Already approved")
+        press("Send")
+        app.closeKeyboard()
+        hold("Cycle:")
+        addToChat()
+        compose.onNodeWithText("Quote from this chat").assertIsDisplayed()
+        assertEquals(0, prompts.size)
+        field.performTextReplacement("New question")
+        compose.runOnIdle { app.cloud.operations["attachment.write"] = write }
+        compose.mainClock.advanceTimeBy(4000)
+        compose.waitForIdle()
+        app.waitUntil { prompts.isNotEmpty() }
+        assertEquals("Already approved", prompts.single().shown)
+        field.assertTextContains("New question")
+        compose.onNodeWithText("Quote from this chat").assertIsDisplayed()
+        assertFalse(
+            "Added quote left without a new Send",
+            prompts.any { it.body.toString().contains("chat-selection-") },
+        )
     }
 }
