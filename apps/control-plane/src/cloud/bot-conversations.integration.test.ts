@@ -219,6 +219,21 @@ database("private Bot conversations", () => {
     return { ...boot, answer, finish, batch };
   }
 
+  it("rolls back a legacy server retiring a queued choice without delivering it", async () => {
+    const { id, config } = await running();
+    const queued = (await (await send("Later", randomUUID())).json()).queued;
+    const bot = await profile();
+    await pool.query("UPDATE cloud_v2_bot_queue SET choice=$2 WHERE id=$1",
+      [queued.id, { agent: "cursor", model: "default", effort: null, fast: true }]);
+    await expect(withSystemTx(pool, async tx => {
+      await tx.query("SELECT set_config('app.user_id',$1,true),set_config('app.bot_org_id',$2,true)", [f.creator.id, f.organizationId]);
+      await tx.query("UPDATE cloud_v2_bot_queue SET message=NULL WHERE id=$1", [queued.id]);
+      await tx.query(`INSERT INTO cloud_v2_bot_turns (bot_id,id,ordinal,request_id,workspace_id,chat_id,profile_revision,message)
+        VALUES ($1,$2,2,'legacy',$3,$4,1,'Later')`, [bot.id, queued.id, id, config.botParent.chatId]);
+    })).rejects.toMatchObject({ code: "42501" });
+    expect(await history()).toMatchObject({ queue: [{ id: queued.id, text: "Later" }] });
+  });
+
   it("allows another choice before the next send even while the old machine names the previous provider", async () => {
     const { answer, finish } = await running();
     expect((await answer()).status).toBe(200);

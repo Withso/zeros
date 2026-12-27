@@ -106,6 +106,29 @@ database("private Cloud Bot identity", () => {
     await expect(bots.create(elsewhere, member, key, input, project)).rejects.toMatchObject(hidden);
   });
 
+  it("permits only the saved choice of the unedited queue head during dispatch", async () => {
+    const mine = await create();
+    const choice = { agent: "cursor", model: "default", effort: null, fast: false };
+    const first = randomUUID(), second = randomUUID();
+    for (const id of [first, second]) {
+      await pool.query(`INSERT INTO cloud_v2_bot_queue(bot_id,id,request_id,request_hash,message,choice)
+        VALUES ($1,$2,$2::uuid::text,repeat('a',64),'Later',$3)`, [mine.id, id, choice]);
+    }
+    const select = (id: string, model = choice.model) => withSystemTx(pool, async tx => {
+      await tx.query(`SELECT set_config('app.user_id',$1,true),set_config('app.bot_org_id',$2,true),
+        set_config('app.bot_model_change',$3,true),set_config('app.bot_queue_head',$4,true)`, [member, org, mine.id + ":1", id]);
+      return (await tx.query(`UPDATE cloud_v2_bots SET agent='cursor',model=$2,effort=NULL,fast=false,
+        revision=revision+1,updated_at=now() WHERE id=$1`, [mine.id, model])).rowCount;
+    });
+    const denied = { code: "42501" };
+    await expect(select(second)).rejects.toMatchObject(denied);
+    await expect(select(first, "other")).rejects.toMatchObject(denied);
+    await pool.query("UPDATE cloud_v2_bot_queue SET editing=true WHERE id=$1", [second]);
+    await expect(select(first)).rejects.toMatchObject(denied);
+    await pool.query("UPDATE cloud_v2_bot_queue SET editing=false WHERE id=$1", [second]);
+    expect(await select(first)).toBe(1);
+  });
+
   it("only lets the idle owner change the selected model at the expected revision and preserves the create receipt", async () => {
     const mine = await create();
     const change = (user: string, revision: number, extra = "") => withSystemTx(pool, async tx => {
