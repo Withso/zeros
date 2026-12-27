@@ -60,7 +60,7 @@ nonisolated final class ComposerPillAttachment: NSTextAttachment {
     override func attachmentBounds(for attributes: [NSAttributedString.Key: Any], location: any NSTextLocation,
                                    textContainer: NSTextContainer?, proposedLineFragment: CGRect,
                                    position: CGPoint) -> CGRect {
-        let width = max(style.line, min(style.width(of: pill), (proposedLineFragment.width * 0.82).rounded(.down)))
+        let width = max(style.line, style.width(of: pill, limit: (proposedLineFragment.width * 0.82).rounded(.down)))
         return CGRect(x: 0, y: -style.below, width: width, height: style.line)
     }
 
@@ -82,10 +82,10 @@ nonisolated extension ComposerTextStyle {
     private var scale: CGFloat { line / 24 }
     private var pillFont: UIFont { .systemFont(ofSize: 15 * scale) }
 
-    /// How wide a pill is when nothing of its name is cut.
-    func width(of pill: ComposerPill) -> CGFloat {
-        let name = (pill.label as NSString).size(withAttributes: [.font: pillFont]).width.rounded(.up)
-        return (6 + ComposerPillIcon(pill).side + 5 + 8) * scale + name
+    func width(of pill: ComposerPill, limit: CGFloat = .infinity) -> CGFloat {
+        let around = (6 + ComposerPillIcon(pill).side + 5 + 8) * scale
+        let name = (shortened(pill.label, to: limit - around) as NSString).size(withAttributes: [.font: pillFont])
+        return min(limit, around + name.width.rounded(.up))
     }
 
     /// Light with dark words when it is selected. A name that doesn't fit loses its middle: the beginning and the kind
@@ -125,13 +125,17 @@ nonisolated extension ComposerTextStyle {
     /// take more than half stays whole, and is cut in its middle as it is drawn.
     func shortened(_ name: String, to width: CGFloat) -> String {
         func fits(_ name: String) -> Bool { (name as NSString).size(withAttributes: [.font: pillFont]).width <= width }
+        func begins(_ letter: Character) -> Bool { letter.isUppercase || "-_/ ".contains(letter) }
         guard !fits(name) else { return name }
         let end = name.lastIndex(of: ".") ?? name.endIndex
-        guard let start = name[..<end].lastIndex(where: { $0.isUppercase || "-_/ ".contains($0) }),
+        guard let start = name[..<end].lastIndex(where: begins),
               name.distance(from: start, to: name.endIndex) * 2 < name.count else { return name }
         let last = "…" + name[start...]
         var first = name[..<start]
         while !first.isEmpty, !fits(first + last) { first.removeLast() }
+        // Keep a partial word if dropping it would cost at least half the visible prefix.
+        if first.endIndex < start, !begins(name[first.endIndex]), let word = first.lastIndex(where: begins),
+           first.distance(from: first.startIndex, to: word) * 2 > first.count { first = first[..<word] }
         return first.isEmpty ? name : first + last
     }
 

@@ -55,8 +55,9 @@ final class ComposerFieldTests: SessionAsksCase {
         }
         // Three light dots across the middle of a dark circle, with room on both sides.
         let row = grey[(h / 2 * w)..<((h / 2 + 1) * w)]
-        let dots = row.split(whereSeparator: { $0 < 150 })
-        XCTAssertEqual(dots.count, 3)
+        for part in 0..<3 {
+            XCTAssertTrue(row.dropFirst(part * w / 3).prefix(w / 3).contains { $0 >= 150 })
+        }
         XCTAssertFalse(row.prefix(w / 10).contains { $0 >= 150 } || row.suffix(w / 10).contains { $0 >= 150 })
         press(more)
         XCTAssertTrue(app.buttons["Allow for this chat"].waitForExistence(timeout: 5))

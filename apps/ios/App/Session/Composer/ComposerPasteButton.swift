@@ -84,11 +84,7 @@ private struct PasteOffering: ViewModifier {
             .onDisappear { offer.leave() }
             .onChange(of: scenePhase) { before, now in
                 if before == .active { offer.leave() }
-                switch now {
-                case .active: offer.look()
-                case .background: offer.close()
-                default: break
-                }
+                if now == .active { offer.look() }
             }
     }
 }

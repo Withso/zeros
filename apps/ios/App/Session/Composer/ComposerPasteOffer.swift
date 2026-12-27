@@ -36,15 +36,20 @@ import Observation
     @discardableResult func look() -> Task<Void, Never> {
         let before = closes
         return ask { offer, now in
-            if let seen = offer.seen, now.count != seen { offer.isShown = now.isPicture && offer.closes == before }
+            if !now.isPicture { offer.isShown = false }
+            else if let seen = offer.seen, now.count != seen { offer.isShown = offer.closes == before }
             offer.seen = now.count
         }
     }
 
     /// You leave the chat. The count can also go up by itself while you write, so it is read again here.
-    @discardableResult func leave() -> Task<Void, Never> { ask { $0.seen = $1.count } }
+    @discardableResult func leave() -> Task<Void, Never> {
+        ask { offer, now in
+            if offer.seen != now.count { offer.isShown = false }
+            offer.seen = now.count
+        }
+    }
 
-    /// You pasted, you write, or Zeros is no longer on the screen.
     func close() {
         closes += 1
         isShown = false

@@ -73,6 +73,8 @@ struct ComposerAddLab: View {
         case "add-20": showsFiles = true
         case "add-21": showsChats = true
         case "add-25":
+            // The first read establishes the baseline, even on a fresh install.
+            await offer.look().value
             UIPasteboard.general.image = UIGraphicsImageRenderer(size: CGSize(width: 60, height: 60)).image { context in
                 UIColor.systemOrange.setFill()
                 context.fill(CGRect(x: 0, y: 0, width: 60, height: 60))

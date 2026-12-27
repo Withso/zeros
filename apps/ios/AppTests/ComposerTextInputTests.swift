@@ -242,13 +242,17 @@ struct ComposerTextInputTests {
         let name = "ComposerAttachmentUploadAndRetryTests.swift"
         for size in categories {
             let style = ComposerTextStyle(UITraitCollection(preferredContentSizeCategory: size))
-            func width(_ label: String) -> CGFloat {
-                style.width(of: ComposerPill(kind: .file, value: label)) - 34 * style.line / 24
+            func width(_ label: String, limit: CGFloat = .infinity) -> CGFloat {
+                style.width(of: ComposerPill(kind: .file, value: label), limit: limit)
             }
-            #expect(style.shortened(name, to: width("ComposerAttachmentUp…Tests.swift")) == "ComposerAttachment…Tests.swift",
-                    "\(size.rawValue)")
-            #expect(style.shortened(name, to: width("ComposerAttachmentUpload…Tests.swift")) == "ComposerAttachmentUpload…Tests.swift")
-            #expect(style.shortened(name, to: width(name)) == name)
+            let around = 34 * style.line / 24
+            let partial = width("ComposerAttachmentUp…Tests.swift")
+            let whole = "ComposerAttachmentUpload…Tests.swift"
+            #expect(style.shortened(name, to: partial - around) == "ComposerAttachment…Tests.swift", "\(size.rawValue)")
+            #expect(width(name, limit: partial) == width("ComposerAttachment…Tests.swift"))
+            #expect(style.shortened(name, to: width(whole) - around) == whole)
+            #expect(style.shortened(name, to: width(name) - around) == name)
+            #expect(width(name, limit: 277) <= 277)
         }
     }
 
