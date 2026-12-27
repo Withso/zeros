@@ -130,6 +130,7 @@ const CATEGORIES = [
         id: "move-sidebar-group",
         label: "Move sidebar group (on its header)",
         keys: ["⌥↑", "⌥↓"],
+        fixed: TEXT_CURSOR,
         keywords: ["repository", "status", "reorder", "order", "up", "down"],
       },
       {
