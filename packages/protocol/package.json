@@ -51,6 +51,8 @@
     "./composer-mode": "./src/composer-mode.ts",
     "./attachment-policy": "./src/attachment-policy.ts",
     "./file-media": "./src/file-media.ts",
+    "./file-search": "./src/file-search.ts",
+    "./file-search-pages": "./src/file-search-pages.ts",
     "./tool-artwork": "./src/tool-artwork.ts",
     ".": "./src/index.ts",
     "./messages": "./src/messages.ts",

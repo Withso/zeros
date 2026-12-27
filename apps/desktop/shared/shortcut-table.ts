@@ -55,9 +55,15 @@ const CATEGORIES = [
       },
       {
         id: "search-files",
-        label: "Search files",
+        label: "Search files by name",
         keys: ["⌘P"],
         keywords: ["open", "find", "go to file", "quick open", "palette"],
+      },
+      {
+        id: "search-text",
+        label: "Search text in files",
+        keys: ["⇧⌘F"],
+        keywords: ["find", "grep", "code", "content", "lines", "workspace"],
       },
       {
         id: "show-shortcuts",

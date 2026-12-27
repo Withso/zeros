@@ -433,7 +433,7 @@ export interface ResolveFilesToCopyOptions {
 // concurrently, and every one of them would otherwise miss the cache and fork
 // its own `git config` on first use.
 const ignoreCaseByRepo = new Map<string, Promise<boolean>>();
-function repoIgnoresCase(repoRoot: string): Promise<boolean> {
+export function repoIgnoresCase(repoRoot: string): Promise<boolean> {
   const cached = ignoreCaseByRepo.get(repoRoot);
   if (cached) return cached;
   const pending = runFile(

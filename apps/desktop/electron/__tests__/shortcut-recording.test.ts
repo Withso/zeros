@@ -3,7 +3,7 @@ import type { BrowserWindow, Input } from "electron";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ emitEvent: vi.fn(), pause: vi.fn() }));
-vi.mock("../ipc/events", () => ({ emitEvent: mocks.emitEvent }));
+vi.mock("../ipc/events", () => ({ emitEvent: mocks.emitEvent, getMainWindow: () => null }));
 vi.mock("../menu", () => ({ setMenuKeysPaused: mocks.pause }));
 vi.mock("../shortcuts-store", async () => {
   const { resolveShortcuts } = await vi.importActual<typeof import("../../shared/shortcut-changes")>("../../shared/shortcut-changes");
@@ -15,7 +15,7 @@ import { guardWindowKeys } from "../window-keys";
 
 function fakeWindow() {
   const ignore = vi.fn();
-  const contents = Object.assign(new EventEmitter(), { setIgnoreMenuShortcuts: ignore });
+  const mainFrame = {}, contents = Object.assign(new EventEmitter(), { setIgnoreMenuShortcuts: ignore, mainFrame, focusedFrame: mainFrame as object | null });
   const win = Object.assign(new EventEmitter(), { webContents: contents, isDestroyed: () => false });
   guardWindowKeys(win as unknown as BrowserWindow);
   /** Whether the press was kept from the window. */
@@ -53,6 +53,21 @@ describe("the window doesn't get", () => {
     const { press } = fakeWindow();
     expect(press({ key: "b", code: "KeyB" })).toBe(false);
     expect(press({ key: "b", code: "KeyB", isAutoRepeat: true })).toBe(true);
+  });
+
+  it("⇧⌘F while the page of a Browser tab has the keyboard: it hears of it in words", () => {
+    const { press, contents } = fakeWindow(), search = { key: "F", code: "KeyF", shift: true };
+    expect(press(search)).toBe(false);
+    contents.focusedFrame = null;
+    expect(press(search)).toBe(false);
+    contents.focusedFrame = {};
+    // The menu bar runs this one there.
+    expect(press({ key: "b", code: "KeyB" })).toBe(false);
+    expect(mocks.emitEvent).not.toHaveBeenCalled();
+    expect(press(search)).toBe(true);
+    expect(press({ ...search, isAutoRepeat: true })).toBe(true);
+    expect(press({ key: "f", code: "KeyF" })).toBe(false);
+    expect(mocks.emitEvent.mock.calls).toEqual([["menu-app-command", { command: "search-text" }]]);
   });
 });
 

@@ -11,13 +11,13 @@ import { editHistoryItem } from "./edit-history";
 import { emitEvent, getMainWindow } from "./ipc/events";
 import { IS_DEV, IS_LOCAL_DEVELOPMENT } from "./runtime-mode";
 import { shortcutStates } from "./shortcuts-store";
-import type { SideCommand } from "./side-key";
 import {
   getUpdaterStatus,
   installStagedUpdate,
   subscribeUpdaterStatus,
   type UpdaterStatusSnapshot,
 } from "./updater";
+import { runWindowCommand, type WindowCommand } from "./window-command";
 
 /** Available and downloading share a phase because autoDownload starts immediately. */
 export function updateMenuItemView(status: UpdaterStatusSnapshot): {
@@ -38,19 +38,16 @@ export function updateMenuItemView(status: UpdaterStatusSnapshot): {
   }
 }
 
-/** Commands the renderer runs for these items (menu-app-commands.ts). */
-type MenuAppCommand = "settings" | SideCommand;
-
 function appCommandItem(
   label: string,
   shortcut: ShortcutId,
-  command: MenuAppCommand,
+  command: WindowCommand,
   options: { windowOwnsKey?: boolean } = {},
 ): MenuItemConstructorOptions {
   return {
     label,
     ...menuKeys(shortcut, options.windowOwnsKey),
-    click: () => emitEvent("menu-app-command", { command }),
+    click: () => runWindowCommand(command),
   };
 }
 
@@ -244,6 +241,9 @@ export function installAppMenu(): void {
           { role: "copy" },
           { role: "paste" },
           { role: "selectAll" },
+          { type: "separator" },
+          // Without its key: macOS would run a key of the menu bar before the window has seen it.
+          { label: "Search Text in Files…", click: () => runWindowCommand("search-text") },
         ],
       },
 
