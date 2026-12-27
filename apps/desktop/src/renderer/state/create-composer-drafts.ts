@@ -159,6 +159,11 @@ export class CreateComposerDraftStore {
     }
   }
   get(key: string): CreateDraftRecord | undefined { return this.records.get(key)?.record; }
+  /** Where a text stands now. It keeps its revision when it moves. */
+  keyOf(revision: number): string | null {
+    for (const [key, { record }] of this.records) if (record.revision === revision) return key;
+    return null;
+  }
   drafts(): CreateComposerDraft[] { return [...this.records.values()].map(value => value.record.draft); }
   hasDraft(owner: string | null): boolean { return owner !== null && (this.ownerCounts.get(owner) ?? 0) > 0; }
   /** Publish only empty/nonempty transitions, not every composer keystroke. */

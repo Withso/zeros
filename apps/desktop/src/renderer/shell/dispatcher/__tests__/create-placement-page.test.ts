@@ -26,7 +26,7 @@ const s = vi.hoisted(() => ({
   toastInfo: vi.fn(),
   localSource: null as null | { openRequestId?: number | null },
   cloudSource: null as null | { openRequestId?: number | null },
-  cloudTarget: null as null | { value: string | null; onChange(branch: string | null): void },
+  cloudTarget: null as null | { value: string | null; disabled: boolean; onChange(branch: string | null): void },
   goBack: vi.fn(() => true),
   createCloud: vi.fn(),
   watchOutcome: vi.fn(),
@@ -235,6 +235,8 @@ beforeEach(() => {
   s.cloudSource = null;
   s.cloudTarget = null;
   resetCreateFromSourceRequestForTests();
+  // Cleared words also end what an earlier test left unconfirmed.
+  createComposerDrafts.set(cloudDraft(), { text: "Earlier test", json: null, attachments: [] });
   for (const key of [localDraft, cloudDraft()]) createComposerDrafts.delete(key);
 });
 afterEach(() => {
@@ -658,6 +660,31 @@ describe("Create in the cloud hands the prompt to the new workspace's chat", () 
       expect(actions().filter(action => action.type === "MERGE_CHATS")).toHaveLength(1);
       expect(createComposerDrafts.get(cloudDraft())?.draft.text).toBe("A newer prompt");
       expect(page().busy).toBe(false);
+    });
+
+    it.each(["release", null])("retries an unconfirmed Create on the branch it shows (Merge into: %s)", async branch => {
+      s.settings.set("create:placement:v1", "cloud");
+      render();
+      if (branch) act(() => s.cloudTarget!.onChange(branch));
+      let refuse!: (error: Error) => void;
+      s.createCloud.mockReturnValueOnce(new Promise((_, reject) => { refuse = reject; }));
+      let sent!: Promise<void>;
+      act(() => { sent = page().onCreate(); });
+      leave();
+      render();
+      expect(s.cloudTarget).toMatchObject({ value: branch, disabled: true });
+      await act(async () => { refuse(new Error("Connection lost")); await sent; });
+      expect(s.cloudTarget).toMatchObject({ value: branch, disabled: false });
+      s.createCloud.mockRejectedValue(new Error("Connection lost"));
+      await act(async () => { await page().onCreate(); });
+      const bodies = s.createCloud.mock.calls.map(([{ onNotice: _, ...input }]) => input);
+      expect(bodies[0]).toMatchObject(branch ? { baseBranch: branch } : { repository: { owner: "withso", name: "zeros" } });
+      expect(bodies[1]).toEqual(bodies[0]);
+      // Another branch, chosen now, is another request.
+      act(() => s.cloudTarget!.onChange("next"));
+      await act(async () => { await page().onCreate(); });
+      expect(s.createCloud.mock.calls[2]![0]).toMatchObject({ baseBranch: "next" });
+      expect(s.createCloud.mock.calls[2]![0].idempotencyKey).not.toBe(bodies[0]!.idempotencyKey);
     });
 
     it("leaves This Mac free, and does not copy a sent prompt to it", async () => {

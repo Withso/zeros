@@ -157,6 +157,7 @@ export function useCloudCreate(
       if (branch) bases[repository.toLowerCase()] = branch; else delete bases[repository.toLowerCase()];
       setOtherBases({ projectId: project.id, bases });
     },
+    restoreProjectBases: setOtherBases,
     selectProject: projectSelection.select,
     rememberedProjectId: projectSelection.rememberedId,
     warmProject,
