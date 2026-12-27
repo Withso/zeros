@@ -81,7 +81,7 @@ export const PICKER_SCRIPT = `
   var MSG_PREFIX = ${JSON.stringify(MSG_PREFIX)};
   var PICK_COLORS = ${JSON.stringify(ANNOTATE_PICK_COLORS)};
   var SENTINEL = "__zerosPickerInstalled__";
-  var PICKER_VERSION = 15;
+  var PICKER_VERSION = 16;
   // Upgrade path: tear down older picker installs so fork handlers
   // stay in sync after hot reload / electron restart without
   // requiring a full page navigation. The page can define or replace the
@@ -2099,11 +2099,11 @@ export const PICKER_SCRIPT = `
         try { posters[p].setAttribute("poster", new URL(poster, baseUrl).href); } catch (e) { /* */ }
       }
     }
-    var svgRefs = body.querySelectorAll("image[href], image[xlink\\:href], use[href], use[xlink\\:href]");
+    var svgRefs = body.querySelectorAll("image, use");
     for (var r = 0; r < svgRefs.length; r++) {
       var hrefAttr = svgRefs[r].hasAttribute("href") ? "href" : "xlink:href";
       var hrefVal = svgRefs[r].getAttribute(hrefAttr);
-      if (hrefVal && hrefVal.indexOf("data:") !== 0 && hrefVal.indexOf("http") !== 0) {
+      if (hrefVal && !hrefVal.startsWith("#") && hrefVal.indexOf("data:") !== 0 && hrefVal.indexOf("http") !== 0) {
         try { svgRefs[r].setAttribute(hrefAttr, new URL(hrefVal, baseUrl).href); } catch (e) { /* */ }
       }
     }
@@ -2446,6 +2446,8 @@ export const PICKER_SCRIPT = `
       var origEl = origNodes[i];
       var cloneEl = cloneNodes[i];
       if (!origEl || origEl.nodeType !== 1 || !cloneEl || cloneEl.nodeType !== 1) continue;
+      // A span inside SVG makes the HTML parser close the SVG before its children.
+      if (origEl instanceof SVGElement) continue;
       try {
         var beforeCs = window.getComputedStyle(origEl, "::before");
         var beforeStyle = pseudoStylesToInline(beforeCs);
