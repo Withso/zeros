@@ -5,8 +5,17 @@ import SwiftUI
 @MainActor final class SessionScrollTrack {
     /// The first thing on screen.
     var top: String?
+    /// The row that reaches over the top of the screen, and how far below that top it begins: less than zero.
+    var edge: (id: String, top: CGFloat)?
+    /// Where the row begins that the chat opens at, while it is brought there.
+    var opened: CGFloat?
+    var isOpening = false
+    /// How far the chat is scrolled, and where the last step to the exact place went.
+    var offset: CGFloat?
+    var aim: CGFloat?
     /// Where the last scroll stopped: what was first on screen then, or nil at the end.
     var place: String?
+    var placeTop: CGFloat?
     /// A scroll stopped on this visit. Until one does, a chat you only looked at keeps the place it opened at.
     var moved = false
     /// You moved the chat yourself, so opening it no longer pulls it to where it opens.
@@ -32,6 +41,34 @@ import SwiftUI
     var isByHandNow: Bool { phase == .tracking || phase == .interacting || phase == .decelerating }
     /// Something other than a jump to the latest moves it, so it isn't held at its end.
     var isLeaving: Bool { isScrolling && !toLatest }
+}
+
+/// Says where a row begins while it reaches over the top of the screen, or always for the one the chat opens at.
+struct SessionRowPlace: ViewModifier {
+    let id: String
+    let gap: CGFloat
+    let isOpened: Bool
+    let track: SessionScrollTrack
+    /// The chat opens at this row, and it stands somewhere else now.
+    let opened: () -> Void
+
+    private nonisolated struct Top: Equatable {
+        let y: CGFloat
+        let isEdge: Bool
+    }
+
+    func body(content: Content) -> some View {
+        content.onGeometryChange(for: Top?.self) { [gap, isOpened] row in
+            let frame = row.frame(in: .scrollView(axis: .vertical)), isEdge = frame.minY <= 0 && frame.maxY + gap > 0
+            return isOpened || isEdge ? Top(y: frame.minY, isEdge: isEdge) : nil
+        } action: { top in
+            if let top, top.isEdge { track.edge = (id, top.y) } else if track.edge?.id == id { track.edge = nil }
+            if isOpened, let top {
+                track.opened = top.y
+                opened()
+            }
+        }
+    }
 }
 
 /// How far the end of the chat is, with what changes it besides scrolling.

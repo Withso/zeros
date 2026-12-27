@@ -170,13 +170,71 @@ final class SessionTimelineTests: SessionCase {
         }
     }
 
-    @MainActor private func staysAbove(_ end: XCUIElement, _ field: XCUIElement, _ what: String, line: UInt = #line) {
+    /// `isShown`: there is room for it below the title.
+    @MainActor private func staysAbove(_ end: XCUIElement, _ field: XCUIElement, _ what: String, isShown: Bool = true,
+                                       line: UInt = #line) {
         let deadline = Date().addingTimeInterval(4)
-        while Date() < deadline, end.frame.maxY > field.frame.minY || !end.isHittable {
+        while Date() < deadline, end.frame.maxY > field.frame.minY || (isShown && !end.isHittable) {
             RunLoop.current.run(until: Date().addingTimeInterval(0.2))
         }
         XCTAssertLessThanOrEqual(end.frame.maxY, field.frame.minY, "\(what): the end is behind the field", line: line)
-        XCTAssertTrue(end.isHittable, "\(what): the end is out of sight", line: line)
+        if isShown { XCTAssertTrue(end.isHittable, "\(what): the end is out of sight", line: line) }
+    }
+
+    /// A field with sixteen lines leaves the chat hardly any room, and none of its lines stands cut at the field's edge.
+    @MainActor func testTheEndGoesAboveAFieldAsTallAsTheScreen() {
+        let app = launch("tall-11")
+        let end = app.buttons.matching(identifier: "copy-answer").allElementsBoundByIndex.last, field = element(app, "composer")
+        guard let end, end.isHittable else { return XCTFail("The chat didn’t open at its end") }
+        app.buttons["composer-field"].tap()
+        wait(app.keyboards.firstMatch, "The field has no keyboard")
+        staysAbove(end, field, "The tall field", isShown: false)
+        shoot(app, "session-11-tall-field", settled: field)
+        app.buttons["composer-add"].tap()
+        let photos = app.buttons.matching(NSPredicate(format: "label == 'Photos'")).firstMatch
+        wait(photos, "The menu has no photos")
+        photos.tap()
+        wait(app.buttons["photos-close"], "The photos didn’t open")
+        if app.buttons["OK"].waitForExistence(timeout: 4) { app.buttons["OK"].tap() }
+        app.buttons["photos-close"].tap()
+        XCTAssertTrue(app.buttons["photos-close"].waitForNonExistence(timeout: 5), "The photos stayed")
+        staysAbove(end, field, "Closed again")
+        XCTAssertFalse(app.buttons["jump-latest"].exists, "The chat stands at its end")
+    }
+
+    /// The card of what waits comes while the keyboard is open, and grows with the Stop.
+    @MainActor func testTheEndStaysInSightAboveTheQueueAndItsStop() {
+        let app = launch("stop-11")
+        let last = text(app, "in Search still uses the old"), card = element(app, "queue-card")
+        wait(last, "The chat didn’t open at its end")
+        app.buttons["composer-field"].tap()
+        wait(app.keyboards.firstMatch, "The field has no keyboard")
+        app.typeText("then the title")
+        app.buttons["composer-send"].tap()
+        wait(card, "What you sent doesn’t wait")
+        staysAbove(last, card, "The queue")
+        app.buttons["stop"].firstMatch.tap()
+        let stopped = element(app, "stop-line")
+        wait(stopped, "The chat doesn’t say that you stopped it")
+        staysAbove(stopped, card, "The Stop")
+        shoot(app, "session-11-stopped-above-the-queue", settled: card)
+        XCTAssertFalse(app.buttons["jump-latest"].exists)
+    }
+
+    /// Wherever you read, what you send yourself is what you see next.
+    @MainActor func testYourOwnMessageBringsTheChatToItsEnd() {
+        let app = launch("reading-11")
+        wait(text(app, "start with the row on Home"), "The chat didn’t show")
+        app.swipeDown()
+        wait(app.buttons["jump-latest"], "The chat didn’t leave its end")
+        app.buttons["composer-field"].tap()
+        wait(app.keyboards.firstMatch, "The field has no keyboard")
+        app.typeText("go on with the title")
+        app.buttons["composer-send"].tap()
+        let mine = text(app, "go on with the title")
+        wait(mine, "What you sent isn’t there")
+        staysAbove(mine, element(app, "composer"), "Your message")
+        for button in ["new-activity", "jump-latest"] { XCTAssertFalse(app.buttons[button].exists, "\(button) stands over your message") }
     }
 
     @MainActor func testTheChatSaysThatSomethingIsNewAndDoesntPullYouDown() {
@@ -199,11 +257,24 @@ final class SessionTimelineTests: SessionCase {
     @MainActor func testTheChatOpensAgainWhereYouLeftIt() {
         let app = launch("reading-11")
         wait(text(app, "start with the row on Home"), "The chat didn’t show")
-        app.swipeDown()
-        wait(app.buttons["jump-latest"], "The chat didn’t leave its end")
-        app.navigationBars.buttons.firstMatch.tap()
-        openFromHome(app)
-        wait(app.buttons["jump-latest"], "The chat opened at its end, not where you left it")
+        // Two places, so that a row's middle is at the top at least once.
+        for up in [0.35, 0.12] {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4 + up)),
+                       withVelocity: .slow, thenHoldForDuration: 0.3)
+            wait(app.buttons["jump-latest"], "The chat didn’t leave its end")
+            let read = app.staticTexts.allElementsBoundByIndex.first {
+                $0.label.count > 25 && $0.frame.minY > 250 && $0.isHittable
+            }
+            guard let read else { return XCTFail("No words are in sight") }
+            let words = String(read.label.prefix(25)), place = read.frame.minY
+            app.navigationBars.buttons.firstMatch.tap()
+            openFromHome(app)
+            wait(app.buttons["jump-latest"], "The chat opened at its end, not where you left it")
+            let again = text(app, words), deadline = Date().addingTimeInterval(3)
+            while Date() < deadline, abs(again.frame.minY - place) > 2 { RunLoop.current.run(until: Date().addingTimeInterval(0.2)) }
+            XCTAssertEqual(again.frame.minY, place, accuracy: 2, "\(words): it stands somewhere else than you left it")
+        }
     }
 
     @MainActor func testTheLargestText() {

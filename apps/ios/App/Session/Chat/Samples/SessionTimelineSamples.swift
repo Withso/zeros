@@ -19,6 +19,8 @@ extension SessionSample {
         case "earlier-failed-10": SessionSample(messages: long, failing: [.earlier])
         case "long-9": SessionSample(messages: long)
         case "reading-11": SessionSample(messages: answered + reading)
+        case "tall-11": SessionSample(messages: answered + reading, draft: (1...16).map { "Line \($0) of what comes next" }.joined(separator: "\n"))
+        case "stop-11": SessionSample(messages: answered + writing, live: .working)
         case "activity-12": SessionSample(messages: answered + reading, later: [
             .agent("Home is done. Search asks for the same view now, and the chat’s title is next."),
         ])

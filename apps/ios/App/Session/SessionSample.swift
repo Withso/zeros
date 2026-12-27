@@ -107,6 +107,8 @@ nonisolated extension SessionSample.Message {
         return Self(id: id ?? "", kind: kind, payload: text, createdAt: ago.map { SessionSample.time(ago: $0) } ?? 0)
     }
 
+    var isYours: Bool { kind == "text" && payload.contains(#""role":"user""#) }
+
     static func user(_ text: String, id: String? = nil, ago: Double? = nil, _ more: [String: CloudJSONValue] = [:]) -> Self {
         raw("text", more.merging(["role": "user", "text": .string(text)]) { $1 }, id: id, ago: ago)
     }
@@ -241,7 +243,11 @@ actor SessionSampleTransport: ShellTransport {
             "revision": 1, "messageCount": .integer(Int64(rows.count)), "fromIndex": .integer(Int64(bounds.lowerBound)),
             "toIndex": .integer(Int64(bounds.upperBound)), "rows": .array(rows[bounds].map { .object($0) }),
         ]
-        if !bounds.isEmpty, bounds.lowerBound > 0, let first = rows.first { result["turnOpening"] = .object(first) }
+        // Your message that the first of these answers, when it stands further up.
+        if !bounds.isEmpty, !sample.messages[bounds.lowerBound].isYours,
+           let opening = sample.messages[..<bounds.lowerBound].lastIndex(where: \.isYours) {
+            result["turnOpening"] = .object(rows[opening])
+        }
         return try answer(["result": .object(result)])
     }
 
