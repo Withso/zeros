@@ -21,7 +21,11 @@ class SessionAsksCase: SessionCase {
 
     @MainActor func press(_ element: XCUIElement, line: UInt = #line) {
         guard element.waitForExistence(timeout: 5), (eventually { element.isHittable && element.isEnabled }) else {
-            return XCTFail("Can't be tapped: \(element)", line: line)
+            let why = element.exists ? "\(element.frame), in reach \(element.isHittable), on \(element.isEnabled)" : "it isn't there"
+            let screen = XCTAttachment(string: XCUIApplication().debugDescription)
+            screen.name = "what-stood-there"
+            add(screen)
+            return XCTFail("Can't be tapped: \(element), \(why)", line: line)
         }
         element.tap()
     }

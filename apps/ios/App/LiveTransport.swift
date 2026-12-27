@@ -196,7 +196,7 @@ actor LiveTransport: ShellTransport {
         }
     }
 
-    private func history<T>(_ route: CloudReadRoute, _ op: CloudHistoryRequest,
+    func history<T>(_ route: CloudReadRoute, _ op: CloudHistoryRequest,
                             _ key: ChatCacheKey.Workspace) async throws -> CloudHistoryReply<T> {
         var request = try URLRequest(url: workspace(key).appending(component: "history"))
         request.httpMethod = "POST"

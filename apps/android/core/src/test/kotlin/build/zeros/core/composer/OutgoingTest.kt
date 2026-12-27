@@ -22,7 +22,7 @@ class OutgoingTest {
         words: Words,
         vararg tiles: Tile,
         checkoutPath: String? = null,
-    ) = Draft(words, tiles.asList()).outgoing(now, checkoutPath) { "The words of ${it.chatId}" }
+    ) = Draft(words, tiles.asList()).outgoing(now, checkoutPath) { chat, _ -> "The words of ${chat.chatId}" }
 
     private fun ready(
         content: TileContent,
@@ -269,20 +269,62 @@ class OutgoingTest {
             The checks are green.
 
             """.trimIndent(),
-            conciseTranscript("Working rows", turns, Instant.parse("2026-12-26T09:05:07Z")),
+            conciseTranscript("Working rows", turns, Instant.parse("2026-12-26T09:05:07Z"), room = 1_000),
         )
-        assertTrue(conciseTranscript(" ", emptyList(), Instant.EPOCH).startsWith("# Untitled chat\n"))
+        assertTrue(conciseTranscript(" ", emptyList(), Instant.EPOCH, room = 0).startsWith("# Untitled chat\n"))
     }
 
     @Test
     fun `a chat that is too long keeps its newest part`() {
-        val turns = (1..150).map { ChatTurn("$it " + "a".repeat(30_000)) }
-        val text = conciseTranscript("Long", turns, Instant.EPOCH)
+        val turns = (1..150).map { ChatTurn("$it " + "ä".repeat(30_000)) }
+        val text = conciseTranscript("Long", turns, Instant.EPOCH, room = 190_000)
 
-        assertTrue(text.length in 1_950_000..2_000_100)
+        assertTrue(text.encodeToByteArray().size in 150_000..190_000)
         assertTrue("_… earlier messages omitted" in text)
         assertTrue("## User\n\n150 " in text)
-        assertFalse("## User\n\n1 a" in text)
+        assertFalse("## User\n\n1 ä" in text)
         assertTrue("more characters)" in text)
     }
+
+    @Test
+    fun `the end of a turn that is too long is better than nothing`() {
+        val turns =
+            listOf(
+                ChatTurn("Fix it"),
+                ChatTurn(
+                    "And now?",
+                    answers =
+                        listOf("\uD83D\uDE80".repeat(5_000) + "Done"),
+                ),
+            )
+        val text = conciseTranscript("Long", turns, Instant.EPOCH, room = 1_000)
+
+        assertTrue(text.encodeToByteArray().size in 990..1_000)
+        assertTrue(text.endsWith("\uD83D\uDE80Done\n"))
+        assertTrue("_… earlier messages omitted" in text)
+        assertFalse("\uFFFD" in text.encodeToByteArray().decodeToString())
+    }
+
+    /** The server refuses more than that. */
+    @Test
+    fun `however long its chats are, a message has 256 KiB at most`() =
+        runTest {
+            val words = Words("Look \"here\"\nand there. ".repeat(1_000))
+            val tiles =
+                List(3) { Tile("chat-$it", TileContent.Chat("w", "$it", "Working rows"), TileState.Ready()) } +
+                    Tile("quote", TileContent.Quote("m", "Said ".repeat(2_000)), TileState.Ready()) +
+                    List(20) {
+                        val name = "a-photo-of-the-rows-$it.jpg"
+                        val file = TileContent.File(name, "image/jpeg", 2_000_000, "/copies/$it")
+                        Tile("file-$it", file, TileState.Ready(".context/local/attachments/file-$it/$name"))
+                    }
+            val turns = List(500) { ChatTurn("$it " + "a".repeat(3_000)) }
+            val sent =
+                Draft(words, tiles).outgoing(now) { chat, room ->
+                    conciseTranscript(chat.title, turns, Instant.EPOCH, room)
+                }
+
+            val size = WireJson.encodeToString(sent.prompt).length + WireJson.encodeToString(sent.bubble).length
+            assertTrue(size in 180 * 1024..256 * 1024 - 1_000, "$size")
+        }
 }

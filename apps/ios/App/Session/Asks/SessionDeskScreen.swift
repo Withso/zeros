@@ -7,11 +7,8 @@ extension SessionDesk {
         self.init(store: model.store, workspaces: model.workspaces, requests: model.scope.recovery)
         hooks.say = { [weak model] in model?.say(SessionNotice(id: $0, words: $0)) }
         hooks.restore = { [weak model] in model?.restore($0, $1) }
-        hooks.clear = { [weak model] in model?.store.draft = "" }
-        hooks.edit = { [weak model] request in
-            let (text, files) = PromptAttachment.recover(request)
-            model?.edit(.queued(id: request.userMessageId), text: text, attachments: files)
-        }
+        hooks.clear = { [weak model] in model?.composer.clear() }
+        hooks.edit = { [weak model] in model?.edit(queued: $0.userMessageId, $0) }
         hooks.newChat = { [weak model] in model?.startChat(with: $0, options: $1) }
         hooks.open = { UIApplication.shared.open($0) }
         hooks.fold = { [weak model] in model?.showCards() }

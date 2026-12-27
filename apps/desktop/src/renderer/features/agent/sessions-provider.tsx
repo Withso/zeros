@@ -39,7 +39,6 @@ import type {
   AgentAgentInitializedMessage,
   AgentErrorMessage,
   AgentGoalChangedMessage,
-  AgentSessionUpdateMessage,
   AgentConfigurationProvenanceMessage,
   AgentModeChangedMessage,
   AgentMemoryResetCompleteMessage,
@@ -84,7 +83,9 @@ import { chatChangeTargets } from "../../state/chat-change-targets";
 import { TranscriptRereads, transcriptNoticeReader } from "./transcript-rereads";
 import { CloudCatchUp, isCloudCatchUp } from "./cloud-catch-up";
 import { mergeStreamingWindow } from "./cloud-stream-gap";
-import { subscribeChatsInView } from "./chat-unread";
+import type { LocalToolFrame } from "../../../../shared/local-tool-output";
+import { LocalToolResults } from "./local-tool-results";
+import { chatInView, subscribeChatsInView } from "./chat-unread";
 import { BackgroundTaskSnapshots, backgroundBlocksPrompt, hasBackgroundAgentWork, loadedBackgroundTaskState } from "./background-task-state";
 import { cloudSessionMetadata } from "./cloud-session-metadata";
 import {
@@ -938,9 +939,15 @@ export function AgentSessionsProvider({
     });
     const unsubChats = useWorkspaceStore.subscribe((next, previous) => { if (next.chats !== previous.chats) adoption.chatsChanged(); });
 
+    const readTool = (bridge as Partial<Pick<WorkspaceRuntimeClient, "readLocalTool">>).readLocalTool?.bind(bridge);
+    const localTools = readTool ? new LocalToolResults(getStore,
+      chatId => document.visibilityState !== "hidden" && chatInView(chatId),
+      readTool, useSessionsStore.subscribe) : null;
+    const offTools = localTools && subscribeChatsInView(localTools.shown);
+    if (localTools) document.addEventListener("visibilitychange", localTools.shown);
     const unsubUpdate = bridge.on("AGENT_SESSION_UPDATE", (raw) => {
       cloudPrompts.observe(raw);
-      const msg = raw as AgentSessionUpdateMessage;
+      const msg = raw as LocalToolFrame;
       const state = useSessionsStore.getState();
       const sessionUpdate = msg.notification.update as {
         sessionUpdate?: string;
@@ -1106,6 +1113,31 @@ export function AgentSessionsProvider({
         )
           turnProducedOutputRef.current.set(chatId, true);
       }
+      const update = msg.notification.update;
+      if (localTools && chatId && (update.sessionUpdate === "tool_result_retraction" || update.sessionUpdate === "message_retraction")) {
+        localTools.retract(chatId, sourceExecution,
+          update.sessionUpdate === "tool_result_retraction" ? update.toolCallIds : update.messageIds);
+      }
+      if (localTools && chatId && (update.sessionUpdate === "tool_call_update" || update.sessionUpdate === "tool_call")) {
+        const start = update.sessionUpdate === "tool_call";
+        const settled = update.status === "completed" || update.status === "failed";
+        if (settled) localTools.completed(chatId, sourceExecution, update.toolCallId);
+        const slot = state.sessions[chatId];
+        const loading = slot?.transcriptState === "loading" && (start || settled);
+        const compact = msg.localToolResult === `tool-${update.toolCallId}`;
+        if ((compact || loading) && !parseCloudScopedId(chatId) && !isCloudWorkspace(slot?.cwd ?? "") &&
+            !isRemoteSession(chatId, sourceExecution, ...slotIdentities(slot))) {
+          if (loading) localTools.duringLoad(chatId, sourceExecution, update.toolCallId, msg.notification);
+          // Mark a cold/loading transcript dirty before hydration can finish.
+          // A resident start must likewise precede its saved result.
+          const resident = slot?.transcriptState === "resident";
+          if (!resident || start) updateBuffer.push({ ...msg.notification, chatId } as SessionNotification);
+          scheduler.flushNow();
+          if (resident && msg.localToolResult)
+            localTools.changed(chatId, sourceExecution, msg.localToolResult, update.toolCallId, msg.notification);
+          return;
+        }
+      }
       // Carry the engine's chatId through the rAF buffer so applyBridgeUpdate
       // routes by it too (same anti-drop reasoning as above).
       updateBuffer.push(
@@ -1113,7 +1145,6 @@ export function AgentSessionsProvider({
           ? ({ ...msg.notification, chatId: msg.chatId } as SessionNotification)
           : msg.notification,
       );
-      const update = msg.notification.update;
       const tail = chatId ? state.sessions[chatId]?.messages.at(-1) : undefined;
       const firstLocalText = update.sessionUpdate === "agent_message_chunk" && update.content.type === "text" &&
         !!update.content.text && (tail?.kind !== "text" || tail.role !== "agent" || !tail.text ||
@@ -1285,6 +1316,11 @@ export function AgentSessionsProvider({
       scheduler.flushNow();
       unsubChats();
       unsubUpdate();
+      offTools?.();
+      if (localTools) {
+        document.removeEventListener("visibilitychange", localTools.shown);
+        localTools.stop();
+      }
       unsubCreated();
       unsubLoaded();
       unsubOutboxReady();

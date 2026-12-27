@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
-import { nativeListen } from "../platform/runtime";
+import { nativeInvoke, nativeListen } from "../platform/runtime";
+import { useShortcut } from "../state/shortcuts";
 
 // Main sends these from the app menu (electron/menu.ts): Zeros → Settings…
 // and the View menu's panel toggles. The window claims the toggles' keys
@@ -42,4 +43,6 @@ export function useMenuAppCommands(handlers: MenuAppCommandHandlers): void {
       unlisten?.();
     };
   }, []);
+  useShortcut("open-settings", () => handlers.openSettings());
+  useShortcut("close-window", () => void nativeInvoke("window_close"));
 }

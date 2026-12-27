@@ -19,10 +19,14 @@ import {
   agentStatusOf,
   extraGroupOf,
   filterSidebarWorkspaces,
+  moveSidebarGroup,
+  orderSidebarGroups,
   pendingGroupOf,
+  sidebarDefaultGroups,
   sidebarWorkspaceComparator,
   type SidebarWorkspaceSignal,
 } from "./sidebar-view-model";
+import type { SidebarPlace } from "./sidebar-reorder-list";
 import type { OwnSectionView } from "../state/sidebar-section-view";
 import type { OwnSectionProjection, SidebarSubgroupKey, SidebarWorkspaceItem } from "./sidebar-workspace-model";
 import { workspaceLabel } from "./workspace-tabs";
@@ -113,4 +117,21 @@ export function sidebarProjectionArgs(ctx: SidebarProjectionContext) {
         }
       : {}),
   };
+}
+
+/** The grouping's order once the group `key` went to its new place. It names every group, also those that a filter or an
+ *  empty list leaves out: an order puts a group that it doesn't name last. */
+export function sidebarGroupOrderAfterMove(
+  ctx: Pick<SidebarProjectionContext, "projects" | "unifiedPlacements"> & { view: Pick<SidebarViewPreferences, "groupOrder">; groupingId: SidebarGroupingId },
+  key: string,
+  place: SidebarPlace,
+): string[] {
+  const { groupingId, projects } = ctx;
+  const headOf = ctx.unifiedPlacements ? projectGroupLookup(projects) : null;
+  const keys = groupingId === "repository"
+    ? [...new Set(projects.filter((project) => project.isGitRepository !== false).map((project) => headOf?.(project.id)?.[0]?.id ?? project.id))]
+    : sidebarDefaultGroups(groupingId).map((group) => group.key);
+  const order = orderSidebarGroups(keys, (entry) => entry, ctx.view.groupOrder[groupingId]);
+  const beside = order.indexOf(place.key);
+  return beside < 0 ? order : moveSidebarGroup(order, key, place.side === "after" ? beside + 1 : beside);
 }

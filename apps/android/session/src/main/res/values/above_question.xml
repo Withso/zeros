@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="above_question_decline">Decline</string>
+    <string name="above_question_next">Next</string>
+    <string name="above_question_open">Open the question</string>
+    <string name="above_question_remove">Remove your words</string>
+    <string name="above_question_send">Send answer</string>
+    <string name="above_question_send_all">Send answers</string>
+    <plurals name="above_question_send_count">
+        <item quantity="one">Send %1$d answer</item>
+        <item quantity="other">Send %1$d answers</item>
+    </plurals>
+    <string name="above_question_skip">Skip the question</string>
+    <!-- The minutes and the seconds that are left. -->
+    <string name="above_question_skips">Skips in %1$d:%2$02d</string>
+    <string name="above_question_write">Type something…</string>
+    <!-- What a tap does, as in "double tap to …". -->
+    <string name="above_question_write_label">write your own answer</string>
+
+    <string name="above_secret_hide">Hide the value</string>
+    <string name="above_secret_hint">Enter a value…</string>
+    <string name="above_secret_note">It goes to the agent and is hidden in the chat and in the logs.</string>
+    <string name="above_secret_send">Send</string>
+    <string name="above_secret_show">Show the value</string>
+
+    <string name="above_form_choose">Choose…</string>
+    <string name="above_form_leave_empty">Leave empty</string>
+    <string name="above_form_missing">This is needed</string>
+    <string name="above_form_not_a_number">Write a number, such as 12 or 3.5</string>
+    <string name="above_form_not_allowed">This can’t be sent</string>
+    <!-- The name of a field that may stay empty. -->
+    <string name="above_form_optional">%1$s, not needed</string>
+    <string name="above_form_skip">Skip the form</string>
+    <string name="above_form_title">%1$s needs a few details</string>
+    <string name="above_form_title_unknown">A tool needs a few details</string>
+    <string name="above_form_unknown">This can’t be filled in here</string>
+
+    <string name="above_mac_command">Run a command on %1$s</string>
+    <string name="above_mac_command_here">Run a command on your Mac</string>
+    <string name="above_mac_command_workspace">Run a command in %1$s</string>
+    <string name="above_mac_note">Answer this in Zeros on your Mac.</string>
+    <string name="above_mac_unknown">%1$s needs an answer</string>
+
+    <string name="above_answered_declined">Declined</string>
+    <string name="above_answered_late">Not answered in time</string>
+    <string name="above_answered_secret">Value sent</string>
+    <string name="above_answered_stopped">Stopped before an answer</string>
+</resources>

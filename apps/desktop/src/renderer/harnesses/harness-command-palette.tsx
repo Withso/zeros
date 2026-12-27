@@ -9,6 +9,7 @@ import type { RuntimeClient } from "../platform/bridge/ws-client";
 import type { SessionsActions } from "../features/agent/sessions-context";
 import type { AuthContextValue } from "../features/auth/auth-context";
 import type { CloudWorkspaceDocument } from "../platform/cloud-workspaces";
+import { patchShortcutChanges, type ShortcutChanges, type ShortcutPatch } from "../../../shared/shortcut-changes";
 
 localStorage.clear();
 const organizationA = "11111111-1111-4111-8111-111111111111";
@@ -76,6 +77,8 @@ localStorage.setItem(
 );
 
 const requests: { op: string; params?: Record<string, unknown> }[] = [];
+let shortcutChanges: ShortcutChanges = {};
+let failShortcutSaves = false;
 let cloudRows: readonly Workspace[] = [];
 const held = new Set<string>();
 const failed = new Set<string>();
@@ -118,6 +121,11 @@ Object.assign(window, {
           arch: "arm64",
         };
       if (op === "git_list_files") return listing(String(params?.cwd));
+      if (op === "shortcuts_get") return shortcutChanges;
+      if (op === "shortcuts_save") {
+        if (failShortcutSaves) throw new Error("Fixture shortcuts can't be written");
+        return (shortcutChanges = patchShortcutChanges(shortcutChanges, params?.patch as ShortcutPatch));
+      }
       return null;
     },
   },
@@ -198,6 +206,8 @@ const { AddProjectProvider } = await import("../shell/add-project-provider");
 const { CommandPaletteController } =
   await import("../shell/command-palette-controller");
 const { ShortcutsPalette } = await import("../shell/shortcuts-palette");
+const { loadShortcuts } = await import("../state/shortcuts");
+await loadShortcuts();
 const { useCommandPaletteHotkey } =
   await import("../shell/use-command-palette-hotkey");
 const { useShortcutsHotkey } = await import("../shell/use-shortcuts-hotkey");
@@ -316,6 +326,9 @@ Object.assign(window, {
     organizationB,
     cloudPath,
     requests,
+    failShortcutSaves: (fail: boolean) => {
+      failShortcutSaves = fail;
+    },
     owner: (id: string | null) =>
       setActiveOrganizationSelection(id, id === null),
     navigate: (id: string) => {

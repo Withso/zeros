@@ -22,6 +22,7 @@ import {
   Copy,
   Check,
   GitFork,
+  Laptop,
   MessageCircle,
   MoreHorizontal,
   Play,
@@ -68,6 +69,9 @@ import { ContextFullCard } from "./context-full-card";
 import { turnFailureForCard, turnFailureRecovered, WORKSPACE_START_FAILED, type TurnFailure } from "./turn-failure";
 import { openCodeCommandCompletionLabel } from "./transcript-notices";
 import { useSessionsStore } from "./sessions-store";
+import { latestForkableTurn, turnInFlight } from "./fork-chat-tab";
+import { useForkToWorkspace } from "./fork-to-workspace";
+import { useWorkspaceStore } from "@/renderer/state/workspace-store";
 import { filesFromTurnOnward } from "./turn-reset-files";
 import { useAgentSessions } from "./sessions-hooks";
 import type { AgentFailure } from "../../platform/bridge/failure";
@@ -469,6 +473,27 @@ export const TurnChangesCard = memo(function TurnChangesCard({
   );
 });
 
+/** Mounted only while the menu is open, so its workspace reads cost nothing at
+ * rest. The files are today's, so only the latest finished answer offers it. */
+function ForkToWorkspaceItem({ chatId, promptId }: { chatId: string; promptId: string }) {
+  const chat = useWorkspaceStore((state) => state.chats.find((candidate) => candidate.id === chatId));
+  const item = useForkToWorkspace(chat);
+  const messages = useSessionsStore.getState().sessions[chatId]?.messages ?? [];
+  if (!item || latestForkableTurn(messages, turnInFlight(chatId)) !== promptId) return null;
+  return (
+    <DropdownMenuItem
+      disabled={item.disabled}
+      disabledReason={item.disabledReason}
+      onPointerEnter={item.warm}
+      onFocus={item.warm}
+      onSelect={item.fork}
+    >
+      <Laptop className="size-3.5" />
+      Fork to new workspace
+    </DropdownMenuItem>
+  );
+}
+
 interface TurnFooterProps {
   /** Painted from a cached, not yet validated transcript: shows only cached
    * turn metadata, reads nothing, and is inert. */
@@ -526,6 +551,8 @@ interface TurnFooterProps {
   onFork?: () => void;
   /** Warm the exact historical transcript when the menu item gains intent. */
   onForkIntent?: () => void;
+  /** This turn's prompt. The latest finished turn also forks to a new workspace. */
+  promptId?: string;
   /** Opens a side chat branched at this turn's answer. */
   onSideChat?: () => void;
   onSideChatIntent?: () => void;
@@ -565,6 +592,7 @@ export const TurnFooter = memo(function TurnFooter({
   onContinue,
   onFork,
   onForkIntent,
+  promptId,
   onSideChat,
   onSideChatIntent,
 }: TurnFooterProps) {
@@ -932,6 +960,7 @@ export const TurnFooter = memo(function TurnFooter({
                     Fork to new tab
                   </DropdownMenuItem>
                 )}
+                {onFork && promptId && <ForkToWorkspaceItem chatId={chatId} promptId={promptId} />}
                 {turnId && (
                   <DropdownMenuItem
                     disabled={resetting}

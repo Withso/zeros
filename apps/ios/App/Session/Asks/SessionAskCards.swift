@@ -16,6 +16,7 @@ struct SessionAskCards: SessionDockCard {
 
     var body: some View {
         card
+            .transition(.sessionCard)
             .background(alignment: .top) { if desk.place != nil { SessionCardBehind() } }
             .padding(.top, desk.place == nil ? 0 : SessionCardBehind.height)
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
@@ -68,8 +69,10 @@ private struct SessionAskQuestion: View {
     var body: some View {
         // What you write in the message field is the answer, so only the question stays above it. A form and a secret have
         // fields of their own, and stay whole.
-        if form == .small, desk.takesWords, desk.state == nil {
+        if form == .small, desk.takesWords, desk.mayFold {
             SessionQuestionSmall(question: question, draft: desk.draft(for: question), words: desk.words) { desk.hooks.fold() }
+                .sessionAnswering(desk.state)
+                .transition(.sessionCard)
         } else {
             SessionQuestionCard(question: question, state: desk.state, place: place, draft: draft, maxHeight: maxHeight) {
                 desk.send($0, to: question)
@@ -78,6 +81,7 @@ private struct SessionAskQuestion: View {
             } again: {
                 desk.again()
             }
+            .transition(.sessionCard)
         }
     }
 
@@ -94,8 +98,10 @@ private struct SessionAskApproval: View {
     @Environment(\.sessionCardForm) private var form
 
     var body: some View {
-        if form == .small, desk.state == nil {
+        if form == .small, desk.mayFold {
             SessionApprovalSmall(approval: approval, workspace: desk.folder) { desk.hooks.fold() }
+                .sessionAnswering(desk.state)
+                .transition(.sessionCard)
         } else {
             SessionApprovalCard(approval: approval, state: desk.state, place: place, workspace: desk.folder,
                                 row: desk.row(of: approval), maxHeight: maxHeight) {
@@ -103,6 +109,7 @@ private struct SessionAskApproval: View {
             } again: {
                 desk.again()
             }
+            .transition(.sessionCard)
         }
     }
 }
@@ -115,16 +122,19 @@ private struct SessionAskPlan: View {
     @Environment(\.sessionCardForm) private var form
 
     var body: some View {
-        if form == .small, desk.state == nil {
+        if form == .small, desk.mayFold {
             SessionPlanSmall(plan: plan.plan, hasWords: !desk.words.isEmpty) {
                 let note = desk.words
                 desk.hooks.clear()
                 desk.answer(plan, .approve, note: note)
             }
+            .sessionAnswering(desk.state)
+            .transition(.sessionCard)
         } else {
             SessionPlanCard(plan: plan.plan, state: desk.state, place: place, newChat: newChat, maxHeight: maxHeight) {
                 desk.answer(plan, $0)
             }
+            .transition(.sessionCard)
         }
     }
 

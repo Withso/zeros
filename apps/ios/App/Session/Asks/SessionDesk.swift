@@ -64,7 +64,7 @@ final class SessionDesk {
     var sender: ChatSender { store.sender }
     var asks: LiveAskConnection { store.asks }
     /// The words in the field.
-    var words: String { store.draft }
+    var words: String { store.composer.text.sent }
 
     // MARK: The chat around it
 
@@ -120,7 +120,8 @@ final class SessionDesk {
         var shown: Set<SessionDockPlan.Slot> = []
         if front != nil { shown.insert(.ask) }
         if asksAboutStop || trouble != nil { shown.insert(.error) }
-        if queue != nil { shown.insert(.queue) }
+        // Nothing goes while you change a waiting message; the field is all there is of the queue then.
+        if queue != nil, sender.editing == nil { shown.insert(.queue) }
         return shown
     }
 
@@ -167,6 +168,9 @@ final class SessionDesk {
     }
 
     var state: LiveAskSession.AnswerState? { asks.waiting.first.flatMap(asks.state) }
+
+    /// While you write the front card is small, also when its answer is on its way. One that didn't arrive needs all of it.
+    var mayFold: Bool { state == nil || state == .sending }
 
     static func front(_ ask: LiveAsk) -> Front {
         switch ask {
@@ -341,9 +345,10 @@ final class SessionDesk {
 
     // MARK: Words from the field
 
-    /// What the empty field asks for: nil for its usual words, which also stand under a question until you write.
+    /// What the empty field asks for: nil for its usual words, which also stand under a question until you write and as
+    /// soon as your answer is on its way.
     func placeholder(writing: Bool) -> String? {
-        guard takesWords, sender.editing == nil else { return nil }
+        guard takesWords, sender.editing == nil, state != .sending else { return nil }
         guard case .question(let question) = front else { return String(localized: "Say what to change") }
         let page = SessionQuestionWords.page(draft(for: question), of: question)
         return writing || question.items[page].options.isEmpty ? String(localized: "Your answer") : nil
@@ -522,7 +527,7 @@ final class SessionDesk {
         case .continueThen(let time): perform { try await self.goOn(from: trouble, at: time) }
         // The button's menu has set the model before.
         case .chooseModel: perform { try await self.goOn(from: trouble) }
-        case .compact:
+        case .compact, .compactAgain:
             perform {
                 guard await self.asks.compact() else { return self.hooks.say(String(localized: "Couldn’t compact this chat")) }
                 self.close(trouble)

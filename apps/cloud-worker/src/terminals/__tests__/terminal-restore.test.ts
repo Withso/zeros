@@ -74,6 +74,23 @@ it("restores a plain shell's screen and directory in the next worker as a reatta
   expect(b.frames.some(message => message.type === "PTY_DATA" && message.data === "$ ")).toBe(true);
 });
 
+it("does not bring a cleared screen back after the computer slept, even when it stopped at once", async () => {
+  const { records, start } = await workspace();
+  const before = start({ recordDelayMs: 10 }), a = client("a");
+  await before.service.handle(a.client, frame("PTY_CREATE", { sessionId: "plain", restore: true }));
+  before.natives[0]!.emit("secret\r\n$ ");
+  const saved = async () => (await Promise.all((await readdir(records)).filter(name => name.endsWith(".json")).map(name => readFile(join(records, name), "utf8")))).join();
+  await expect.poll(saved).toContain("secret");
+  await before.service.handle(a.client, frame("PTY_WRITE", { sessionId: "plain", data: "", clear: true }));
+  expect(await saved()).not.toContain("secret");
+
+  const after = start(), b = client("b");
+  await after.service.handle(b.client, frame("PTY_CREATE", { sessionId: "plain", restore: true }));
+  const created = b.created();
+  if (created?.type !== "PTY_CREATED") throw new Error("Missing create reply");
+  expect(created.replay).toContain("Previous terminal session restored"); expect(created.replay).not.toContain("secret");
+});
+
 it("saves a restorable shell shortly after output, so a VM stopped without a shutdown keeps it", async () => {
   const { records, start } = await workspace();
   const before = start({ recordDelayMs: 10 }), a = client("a");

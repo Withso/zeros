@@ -3,6 +3,7 @@ package build.zeros.cloud
 import build.zeros.core.HttpRequest
 import build.zeros.core.HttpResponse
 import build.zeros.core.HttpTransport
+import build.zeros.core.ReplyTooLong
 import build.zeros.core.SocketClosed
 import build.zeros.core.StreamRefused
 import build.zeros.core.StreamTransport
@@ -152,8 +153,11 @@ private fun Response.complete(): HttpResponse =
     HttpResponse(
         status = code,
         headers = headers.toMultimap().mapValues { (_, all) -> all.joinToString(", ") },
-        body = body.bytes(),
+        body = body.source().use { if (it.request(LONGEST_REPLY + 1)) throw ReplyTooLong() else it.readByteArray() },
     )
+
+/** In bytes. The app holds it once more as text and once in parts. */
+private const val LONGEST_REPLY = 32L * 1024 * 1024
 
 /**
  * OkHttp repeats a request by itself when a connection breaks. One with a body may have reached the server already, and

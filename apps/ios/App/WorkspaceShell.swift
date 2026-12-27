@@ -89,11 +89,13 @@ struct WorkspaceShell: View {
                 reads.hide()
             } else if phase == .active {
                 scope.chats.nudge()
+                Task { await scope.shared?.send() }
             }
         }
         .task(id: scope.generation) {
             await scope.chats.restoreDrafts()
             await scope.chats.resumeSaved()
+            await scope.shared?.send()
             #if DEBUG
             if FixtureTransport.lists {
                 // Two agents at work and one asking you something, as the account stream would say.
@@ -128,13 +130,18 @@ struct WorkspaceShell: View {
                 scope.chats.connectivity(online: false)
                 return
             }
+            // The phone's own network would bring an offline sample back at once.
+            if SessionSample.chosen?.online == false { return }
             #endif
             for await online in networkPathUpdates() {
                 let back = online && !scope.chats.online
                 scope.chats.connectivity(online: online)
                 guard back else { continue }
                 session.native?.stream?.networkReturned()
-                Task { await scope.icons.reconnected() }
+                Task {
+                    await scope.icons.reconnected()
+                    await scope.shared?.send()
+                }
             }
         }
         .task(id: scenePhase == .active) { if scenePhase == .active { await scope.icons.refresh() } }
@@ -166,7 +173,7 @@ extension WorkspaceShell {
         path = [.workspace(workspace)]
         for _ in 0..<100 where scope.workspaces.session(chat) == nil { try? await Task.sleep(for: .milliseconds(50)) }
         guard scope.authorizes(.chat(chat)) else { return }
-        scope.apply(.live([workspace.workspaceID: [chat.chatID: sample.live]]), visibleChat: nil)
+        for live in sample.stream { scope.apply(.live([workspace.workspaceID: live]), visibleChat: nil) }
         if !sample.draft.isEmpty { scope.chats.store(for: chat)?.draft = sample.draft }
         path = [.chat(chat)]
         for text in sample.queued {
@@ -255,12 +262,16 @@ extension WorkspaceShell {
                     }
                 }
             }
+        } else if SessionDesign.isOn, case .chat = route {
+            SessionGone(leave: leaveGone)
         } else {
-            WorkspaceGone {
-                place = .home
-                path.removeAll()
-            }
+            WorkspaceGone(leave: leaveGone)
         }
+    }
+
+    private func leaveGone() {
+        place = .home
+        path.removeAll()
     }
 
     private func routed(from old: [Route], to new: [Route]) {

@@ -12,6 +12,7 @@ export interface RemoteTerminalPort {
   /** Answers as `PTY_CREATED`; output and the end come as `PTY_DATA` and `PTY_EXIT` frames. */
   create(sessionId: string, cwd: string, size: { cols: number; rows: number }): Promise<RemoteWireRecord>;
   write(sessionId: string, data: string): void;
+  clear(sessionId: string): void;
   resize(sessionId: string, size: { cols: number; rows: number }): void;
   kill(sessionId: string): void;
   /** One that ends for good, so a one-time view may show it. */

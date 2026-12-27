@@ -33,8 +33,11 @@ final class LiveAskConnection {
     /// When this phone first saw each ask, by ask id, for "Waiting for you · 1m". The workspace doesn't say when it
     /// asked; like the drafts, these outlive the socket and the screen, so reopening the chat doesn't restart the time.
     @ObservationIgnored private var seen: [String: Date] = [:]
-    /// What you picked and wrote on each card of the Session screen, kept like `drafts`.
+    /// What you picked and wrote on each card of the Session screen, kept like `drafts`. A card still shows it while it
+    /// fades away, so it goes when the next ask comes.
     private var kept: [String: LiveAskDraft] = [:]
+    /// Asks that are over, whose drafts are still in `kept`.
+    @ObservationIgnored private var over: Set<String> = []
     /// The last answer to each ask, for "Try again": the same one goes out, never another.
     @ObservationIgnored private var last: [String: BridgeClientFrame] = [:]
     /// "Allow for this chat", as on the Mac kept by the phone: the workspace itself remembers nothing. It lasts while the
@@ -208,6 +211,7 @@ final class LiveAskConnection {
             tellEndings()
             for reply in replies { try await socket.send(reply.encoded(id: nextID(), at: now())) }
             if case .loaded = frame { settleMissing(run: run) }
+            if case .ask(let ask) = frame { forgetDrafts(before: ask) }
             if case .ask(.approval(let approval)) = frame { allowQuietly(approval) }
         }
     }
@@ -216,7 +220,7 @@ final class LiveAskConnection {
         for ending in session?.takeEndings() ?? [] {
             if let text = followUps.removeValue(forKey: ending.ask.id), ending.how == .answeredHere { says(text) }
             ended(ending)
-            kept[ending.ask.id] = nil
+            over.insert(ending.ask.id)
         }
         // Taken, and its end is still to come: the message goes now.
         guard let session else { return }
@@ -241,10 +245,17 @@ final class LiveAskConnection {
             }
             for (askID, ask) in missing where !asks.contains(where: { $0.id == askID }) {
                 ended(LiveAskSession.Ending(ask: ask, how: away.contains(askID) ? .answeredHere : .ended))
-                kept[askID] = nil
+                over.insert(askID)
             }
             missing = [:]
         }
+    }
+
+    private func forgetDrafts(before ask: LiveAsk) {
+        // One that was thought to be over, and is asked again.
+        over.remove(ask.id)
+        for askID in over { kept[askID] = nil }
+        over = []
     }
 
     private func allowQuietly(_ approval: LiveApproval) {
@@ -307,6 +318,7 @@ final class LiveAskConnection {
         writing = []
         drafts = [:]
         kept = [:]
+        over = []
         last = [:]
         allowances = []
         quiet = []
@@ -338,7 +350,8 @@ nonisolated final class WebSocketBridge: BridgeSocket, @unchecked Sendable {
 
     init(url: URL, protocols: [String], session: URLSession = .shared) {
         task = session.webSocketTask(with: url, protocols: protocols)
-        task.maximumMessageSize = 4 << 20
+        // The largest frame the workspace sends.
+        task.maximumMessageSize = 16 << 20
         task.resume()
     }
 

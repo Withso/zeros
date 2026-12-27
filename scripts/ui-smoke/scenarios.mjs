@@ -95,6 +95,8 @@ export const scenarioRegistry = [
     780,
   ),
   fresh("cloud-create-failure", "create-composer", "runCloudCreateFailureSmoke", 1100, 780),
+  fresh("cloud-create-return", "create-composer", "runCloudCreateReturnSmoke", 1100, 780),
+  fresh("cloud-create-branches", "create-composer", "runCloudCreateBranchesSmoke", 1100, 780),
   fresh("cloud-create-agent", "create-composer", "runCloudCreateAgentSmoke", 1100, 780),
   fresh("create-shortcut-typing", "create-drafts", "runCreateShortcutTypingSmoke", 1280, 800),
   fresh(
@@ -142,6 +144,7 @@ export const scenarioRegistry = [
   fresh("draft-indicators", "draft-indicators", "runDraftIndicatorsSmoke"),
   fresh("app-sidebar", "app-sidebar", "runAppSidebarSmoke", 1280, 800),
   fresh("sidebar-sections", "sidebar-sections", "runSidebarSectionsSmoke", 1280, 800, "app-sidebar"),
+  fresh("sidebar-add-workspaces", "sidebar-add-workspaces", "runSidebarAddWorkspacesSmoke", 1280, 800, "app-sidebar"),
   fresh("bots", "bots", "runBotsSmoke", 1280, 800),
   fresh("chat-titles", "chat-titles", "runChatTitlesSmoke"),
   shared(
@@ -359,6 +362,7 @@ export const scenarioRegistry = [
   shared("tools", "tools", "runToolsSmoke"),
   shared("native-tools", "native-tools", "runNativeToolsSmoke"),
   shared("codex-transcript", "codex-transcript", "runCodexTranscriptSmoke"),
+  fresh("settings-saved-project", "settings-saved-project", "runSettingsSavedProjectSmoke"),
   fresh("settings-project-scroll", "settings-scroll", "runSettingsProjectScrollSmoke", 1100, 480),
   shared("repo-settings", "repo-settings", "runRepoSettingsSmoke"),
   fresh("settings-script-fields", "settings-scripts", "runSettingsScriptFieldsSmoke", 1100, 900),
@@ -379,6 +383,7 @@ export const scenarioRegistry = [
   ),
   shared("folder-create", "folder-create", "runFolderCreateSmoke"),
   shared("folder-design-setup", "folder-create", "runFolderDesignSetupSmoke"),
+  fresh("shortcuts-list", "shortcuts-list", "runShortcutsListSmoke", 1000, 640),
   shared("dialog-chrome", "project-folder-setup", "runDialogChromeSmoke"),
   shared(
     "terminal-workbench",

@@ -268,13 +268,9 @@ private struct SessionLabEditing: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Editing queued message").boardFont(15, weight: .medium).foregroundStyle(ZerosColor.ink)
-                Text("Nothing is sent while you change it").boardFont(13, relativeTo: .footnote)
-                    .foregroundStyle(ZerosColor.secondary)
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            Text("Editing queued message").boardFont(14).foregroundStyle(ZerosColor.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
             Button(action: leave) {
                 Image("lucide-x").font(.subheadline.weight(.medium)).foregroundStyle(ZerosColor.ink)
                     .frame(width: 44, height: 44).contentShape(.rect)

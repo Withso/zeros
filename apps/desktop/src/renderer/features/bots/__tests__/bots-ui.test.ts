@@ -126,6 +126,14 @@ describe("dock", () => {
     click(host.querySelector("[data-bot-restore-action]")!);
     expect(onRestore).toHaveBeenCalledTimes(1);
   });
+
+  it("says when Restore failed, with Retry", () => {
+    const onRestore = vi.fn();
+    render(createElement(RestoreBar, { name: "Scout", busy: false, failed: true, onRestore }));
+    expect(host.textContent).toBe("Couldn’t restore ScoutRetry");
+    click(host.querySelector("button")!);
+    expect(onRestore).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("BotsSidebar", () => {

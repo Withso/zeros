@@ -376,7 +376,13 @@ public class ChatDesk internal constructor(
     ): Boolean {
         val content = contents[messageId] ?: message?.content
         val text = message?.text
+        val turn = visit?.turn?.takeIf { it.id == messageId }
         return when {
+            // Another model or more room is all that helps there.
+            turn?.isFromOtherChat == true -> {
+                true
+            }
+
             content != null -> {
                 send(content.copy(draft = content.draft.takeIf { Decision.of(content) == null }))
             }

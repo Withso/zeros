@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { safeToolImageSource } from "@zeros/protocol/tool-artwork";
 import { KeyedAsyncCache } from "../shared/lib/keyed-async-cache";
 import { isElectron, nativeInvoke, useNativeRuntime } from "./runtime";
@@ -118,6 +118,32 @@ export function useNativeAppName(
   useNativeRuntime();
   const resource = currentResource("native_app_names");
   return useCachedArtwork(resource, nativeBundleId(bundleId), active);
+}
+
+/** The names of a whole list, in its order, so rows that share one can be told apart.
+ * An inactive surface keeps the names it has, without reading or subscribing. */
+export function useNativeAppNames(
+  bundleIds: readonly string[],
+  active: boolean,
+): readonly (string | null)[] {
+  useNativeRuntime();
+  const resource = currentResource("native_app_names");
+  const key = bundleIds.map(nativeBundleId).join("\n");
+  const ids = useMemo(() => key.split("\n"), [key]);
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      const stops = (active ? ids.filter(Boolean) : []).map((id) => resource.cache.subscribe(id, listener));
+      return () => stops.forEach((stop) => stop());
+    },
+    [resource, ids, active],
+  );
+  // One string is a stable snapshot; a fresh array would render forever.
+  const read = () => JSON.stringify(ids.map((id) => (id && resource.cache.getSnapshot(id).data) || null));
+  const names = useSyncExternalStore(subscribe, read, read);
+  useEffect(() => {
+    if (active) for (const id of ids) if (id) void resource.load(id);
+  }, [ids, active, resource]);
+  return useMemo(() => JSON.parse(names) as (string | null)[], [names]);
 }
 
 export function useToolArtworkImage(

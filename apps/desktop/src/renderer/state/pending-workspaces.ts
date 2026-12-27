@@ -31,6 +31,7 @@ import { useMemo, useSyncExternalStore } from "react";
 import { cloudWorkspaceDocument, subscribeCloudWorkspaces } from "./cloud-workspace-catalog";
 import { parseCloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
 import type { Workspace } from "../platform/git";
+import type { OwnSectionId } from "./sidebar-sections";
 import { create } from "zustand";
 
 export interface PendingWorkspaceCreate {
@@ -55,6 +56,8 @@ export interface PendingWorkspaceCreate {
   branch?: string;
   /** The number prepare reserved (`w-<n>`), known from the first frame. */
   number?: number;
+  /** The own sidebar section chosen in Create: the row shows there from the first frame. */
+  sectionId?: OwnSectionId;
   startedAt: number;
 }
 
@@ -113,6 +116,7 @@ export function beginPendingCreate(args: {
   path?: string;
   branch?: string;
   number?: number;
+  sectionId?: OwnSectionId;
 }): string {
   const { token = `pwc-${Date.now().toString(36)}-${++tokenCounter}`, ...row } = args;
   usePendingWorkspacesStore.setState((s) => s.creates.some(create => create.token === token) ? s : ({

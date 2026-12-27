@@ -70,7 +70,8 @@ internal class MenuPlacing(
     val maxHeight: Int = maxOf(roomAbove, roomBelow, 0)
 
     fun spot(menu: IntSize): MenuSpot {
-        val isAtEnd = button.center.x > screen.center.x
+        // In the middle of the screen a wide menu may have no room before its button. It goes beyond it then.
+        val isAtEnd = button.center.x > screen.center.x && button.right - menu.width >= screen.left
         val x = if (isAtEnd) button.right - menu.width else button.left
         val isAbove = menu.height <= roomAbove || roomAbove >= roomBelow
         val y =

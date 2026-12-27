@@ -136,7 +136,7 @@ allows a short grace period before closing the events stream; transient failures
 retain cached data. Resume uses the last complete event ID. Clean reconnects
 do not refresh the catalog or snapshot, and the app does not poll either one.
 
-| Channel | Keychain access group | Reserved future App Group |
+| Channel | Keychain access group | App Group, with the share extension only |
 | --- | --- | --- |
 | Alpha | `$(AppIdentifierPrefix)build.zeros.ios.alpha.shared` | `group.build.zeros.ios.alpha` |
 | Production | `$(AppIdentifierPrefix)build.zeros.ios.shared` | `group.build.zeros.ios` |
@@ -155,8 +155,9 @@ The access token is memory-only. Items are add-or-update, non-synchronizable
 and `AfterFirstUnlockThisDeviceOnly`. Do not put credentials in an App Group.
 
 Future notification and Live Activity extensions share the same Keychain
-group. Reserve the App Group for an account-scoped, app-written title index
-they can read; **no App Group entitlement yet**. Push payloads contain IDs,
+group. The App Group holds the titles of the last 50 chats of the signed-in account
+and what waits to be sent from the share extension (`SharedInbox`), never a sign-in;
+its entitlement comes with the extension (see **Share extension**). Push payloads contain IDs,
 state, event kind, timestamps and counts, not titles. Once push ships, delete
 registrations before revoking; fence writers and purge the title index along
 with ChatCache on sign-out.
@@ -207,6 +208,25 @@ Run XCTest and XCUITest with **Zeros Alpha**. Both channels have Debug and
 Release optimization; the scheme determines the channel name and bundle ID.
 Set the marketing version in `project.yml` independently of desktop releases.
 Simulator builds use the project build number; TestFlight uses its own sequence.
+
+## Share extension
+
+`ShareExtension/` is **Zeros** in the share sheet of other apps. It leaves what you share in the App Group, and the app
+sends it when it opens. The extension never signs in: the refresh token works once, so a second user of it would sign
+the app out. It also can't open the app, as Apple gives share extensions no way to.
+
+Its target is in `project-share.yml`, which `project.yml` includes only with `ZEROS_SHARE=YES`. Without it the project is
+the same as without the extension, since a device build can't be signed before Arun has made the App Group and the
+extension's App ID at developer.apple.com. To try it in a simulator, which needs neither:
+
+```sh
+ZEROS_SHARE=YES xcodegen generate
+gh workflow run ios.yml --ref <branch> -f share=true -f tests="ZerosUITests/ShareExtensionTests"
+```
+
+After Arun's clicks, write `enable: YES` in `project.yml` in place of `enable: ${ZEROS_SHARE}`. The next TestFlight run
+makes the two new profiles by itself. Don't switch it on before the app sends what waits (`SharedInbox.messages`): until
+then a shared message would only lie there.
 
 ## Install the simulator build
 

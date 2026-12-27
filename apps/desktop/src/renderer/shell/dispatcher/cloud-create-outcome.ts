@@ -12,7 +12,9 @@ import type { ComposerDraft } from "../../state/store";
 import { createComposerDrafts, pendingCreateComposerDraftKey } from "../../state/create-composer-drafts";
 import { clearWorkspaceSettling } from "../../state/pending-workspaces";
 import { selectActiveFolder, useWorkspaceStore } from "../../state/workspace-store";
+import { forgetSectionWorkspaces, type OwnSectionId } from "../../state/sidebar-sections";
 import { rememberCreatePlacement } from "./create-placement";
+import { openCreateSection, restoreCreateSection } from "./create-section";
 import type { DispatcherComposerConfiguration, DispatcherCreatePayload } from "./dispatcher-composer";
 
 export function showCloudCreateFailure(
@@ -64,6 +66,8 @@ export function registerVisibleCreateDraft(key: string | null) {
   };
 }
 
+export const visibleCreateDraftKey = () => visibleCreateDraft?.key ?? null;
+
 export function subscribeCloudCreateRecovery(listener: () => void) {
   recoveryListeners.add(listener);
   return () => { recoveryListeners.delete(listener); };
@@ -81,7 +85,7 @@ createComposerDrafts.subscribe(key => {
 });
 
 export function watchCloudCreateOutcome({
-  target, repository, chatId, repoRoot, payload, emptyDraftKey, projectId, backgroundOrganization,
+  target, repository, chatId, repoRoot, payload, emptyDraftKey, projectId, sectionId = null, backgroundOrganization,
 }: {
   target: CloudWorkspaceTarget;
   repository: string;
@@ -90,6 +94,8 @@ export function watchCloudCreateOutcome({
   payload?: DispatcherCreatePayload;
   emptyDraftKey?: string;
   projectId?: string | null;
+  /** The section Create was given: it comes back with the page. */
+  sectionId?: OwnSectionId | null;
   backgroundOrganization?: string;
 }) {
   const generation = getOrganizationStoreGeneration(), catalog = cloudCatalogGeneration();
@@ -147,6 +153,7 @@ export function watchCloudCreateOutcome({
           if (getLiveChatDraft(chat.id)) setLiveChatDraft(chat.id, null);
         }
         current.dispatch({ type: "PRUNE_CLOUD_WORKSPACES", folders: [folder] });
+        forgetSectionWorkspaces([folder]);
         if (activeOwner) showCloudCreateFailure(repository, failure, target.workspaceId);
         void manageCloudWorkspace(target, "delete").catch(() => {
           if (currentAccount()) void manageCloudWorkspace(target, "delete").catch(() => {});
@@ -185,6 +192,7 @@ export function watchCloudCreateOutcome({
               removeFailedWorkspace();
             },
           });
+          restoreCreateSection(draftKey, sectionId);
           if (showingAnotherDraft) {
             removeFailedWorkspace();
             return;
@@ -196,6 +204,7 @@ export function watchCloudCreateOutcome({
         retained("Your prompt is still in the failed chat while Create loads.");
         if (showingFailedWorkspace) {
           rememberCreatePlacement("cloud");
+          openCreateSection();
           state.dispatch({ type: "OPEN_CREATE_PAGE", projectId: projectId ?? null, clearWorkspaceTarget: true });
         }
         for (const listener of recoveryListeners) listener();
@@ -204,6 +213,7 @@ export function watchCloudCreateOutcome({
       } else {
         if (showingFailedWorkspace) {
           rememberCreatePlacement("cloud");
+          openCreateSection(sectionId);
           state.dispatch({ type: "OPEN_CREATE_PAGE", projectId: projectId ?? null, clearWorkspaceTarget: true });
         }
         removeFailedWorkspace();

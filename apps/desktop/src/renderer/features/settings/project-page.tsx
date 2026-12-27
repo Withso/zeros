@@ -111,7 +111,11 @@ export function ProjectPage({
           {main ? (
             project.local.map((folder, index) => (
               <SettingsRow key={folder.id} label={<PlaceLabel place="mac" />}
-                hint={project.local.length > 1 && index === 0 ? `${folder.repoRoot} · Default for new workspaces` : folder.repoRoot} />
+                hint={
+                  <span className="wrap-anywhere select-text">
+                    {project.local.length > 1 && index === 0 ? `${folder.repoRoot} · Default for new workspaces` : folder.repoRoot}
+                  </span>
+                } />
             ))
           ) : (
             <SettingsRow label={<PlaceLabel place="mac" />} hint="Not on this Mac">

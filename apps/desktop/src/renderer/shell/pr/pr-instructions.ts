@@ -112,6 +112,11 @@ function commitStep(uncommittedCount: number | null, placement?: "local" | "clou
   return `- Commit them: ${scope}`;
 }
 
+/** `gh pr create --body` ignores a template, so the agent fills it in. GitHub
+ *  reads one from these three folders only; a copy elsewhere is not this repository's. */
+const TEMPLATE_STEP =
+  "- Look for a pull request template in the repository's root, `docs/` or `.github/` (`git ls-files ':(top,icase)pull_request_template*' ':(top,icase)docs/pull_request_template*' ':(top,icase).github/pull_request_template*'`). If there is one, base the description on it and fill in every section truthfully. If a section does not apply or was not done, say so, or delete it if the template says to. Tick only checklist items that are true, and leave out notes meant for the author. Of several, use the one that fits this change, else the default. The user's instructions and this repository's instructions for this action come first.";
+
 /** Build the agent-facing PR-creation brief. Pure — no I/O — so it's unit
  *  tested directly. */
 export function buildPrInstructions(input: PrInstructionInputs): string {
@@ -166,7 +171,8 @@ export function buildPrInstructions(input: PrInstructionInputs): string {
     `- Push with \`git push -u ${shellQuote(destination)} ${input.pushBranch ? shellQuote(`HEAD:refs/heads/${head}`) : `HEAD:${shellQuote(head)}`}\`.`,
     "- Review the full PR diff (target branch to HEAD, after committing) before writing the description.",
     "- Before creating anything, check whether this branch already has an open PR. If it does, report its URL and do not create a duplicate.",
-    `- Use \`${createCmd}\` with non-interactive \`--title\` and \`${input.placement === "cloud" ? "--body-file" : "--body"}\` arguments to create a PR onto the target branch. Keep the title under 80 characters. Keep the description under five sentences, unless the user instructed you otherwise. Describe not just changes made in this session but ALL committed changes in the branch diff.`,
+    TEMPLATE_STEP,
+    `- Use \`${createCmd}\` with non-interactive \`--title\` and \`${input.placement === "cloud" ? "--body-file" : "--body"}\` arguments to create a PR onto the target branch. Keep the title under 80 characters. Without a template, keep the description under five sentences, unless the user instructed you otherwise. Describe not just changes made in this session but ALL committed changes in the branch diff.`,
     "",
     "If any of these steps fail, ask the user for help.",
   ].join("\n");

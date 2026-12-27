@@ -93,6 +93,7 @@ import { onWorktreeContentChange, type GitWatcher } from "./git/watch";
 import { createLocalWatchHost, type WatchHostClient } from "./git/watch-host-client";
 import { invalidateWorkspaceChangeProbes } from "./git/workspace-change-probe";
 import { fetchCreatedWorkspaceSubmodules } from "./git/submodules";
+import { savedTool } from "./transport/local-tool-result";
 import { LocalTransport } from "./transport/local";
 import type { Transport, TransportClient } from "./transport/types";
 import {
@@ -4899,6 +4900,7 @@ export class ZerosEngine {
         // the only gate is the per-workspace restriction (remote clients refused
         // for a restricted/unknown workspace; local desktop always allowed).
         if (this.mayOperateTerminal(client, msg.sessionId)) {
+          if (msg.clear) this.clearTerminal(msg.sessionId);
           this.pty.write(msg.sessionId, msg.data);
         }
         break;
@@ -7816,12 +7818,16 @@ export class ZerosEngine {
 
   private deliverSessionUpdate(agentId: string, notification: SessionNotification): void {
     const executionId = notification.executionId ?? notification.sessionId;
+    const kind = notification.update.sessionUpdate;
+    const tool = kind === "tool_call" || kind === "tool_call_update";
+    const saved = tool && this.persistSessionUpdate(executionId, notification);
     this.routeSessionScoped(executionId, createMessage({
+      ...(saved && { [savedTool]: saved }),
       type: "AGENT_SESSION_UPDATE", source: "engine", agentId, executionId,
       notification: notification as never,
       ...(this.sessionChat.get(executionId) ? { chatId: this.sessionChat.get(executionId) } : {}),
     }));
-    if (notification.update.sessionUpdate !== "turn_usage_update") this.persistSessionUpdate(executionId, notification);
+    if (!tool && kind !== "turn_usage_update") this.persistSessionUpdate(executionId, notification);
   }
 
   /** Some adapters never echo prompts; persist now and use the shared reducer
@@ -8077,7 +8083,7 @@ export class ZerosEngine {
      *  prior list) — lets persistUserPrompt stamp inline pills/chips onto the
      *  fresh user bubble without touching already-persisted earlier turns. */
     enrichNew?: (m: AgentMessage) => AgentMessage,
-  ): void {
+  ): string | undefined {
     const chatId = this.sessionChat.get(sessionId);
     if (!chatId) return;
     try {
@@ -8116,6 +8122,7 @@ export class ZerosEngine {
       // AGENT_SESSION_UPDATE is dropped (no slot / mid force-respawn) — the
       // "messages don't sync Mac↔web" fix.
       this.scheduleMessagesChanged(chatId);
+      return changed[0]?.id;
     } catch {
       // Persistence must never disturb the live stream.
     }
@@ -8617,7 +8624,7 @@ export class ZerosEngine {
       const lifecycleMutationWorkspaceId =
         this.workspace.lifecycleMutationWorkspaceId(op, params);
       const isTranscriptWindow =
-        op === "messages.window" || op === "messages.windowOlder";
+        op === "messages.window" || op === "messages.windowOlder" || op === "messages.rowPart";
       const metadata = params.localTranscript === true &&
         (op === "chats.list" || op === "chats.bulkUpsert" || op === "chats.upsert");
       const pinned = isTranscriptWindow && typeof params.localTranscript === "string";
@@ -10074,6 +10081,15 @@ export class ZerosEngine {
     return this.terminals.remoteMayOperate(
       sessionId,
       listRemoteRestrictedWorkspaceIds(),
+    );
+  }
+
+  /** Every copy the engine keeps, then every view, at the same point of the output. */
+  private clearTerminal(sessionId: string): void {
+    this.pty.clear(sessionId);
+    this.runs.clearData(sessionId);
+    this.broadcast(
+      createMessage({ type: "PTY_DATA", source: "engine", sessionId, data: "", clear: true }),
     );
   }
 

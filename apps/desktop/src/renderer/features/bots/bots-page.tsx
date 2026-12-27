@@ -18,15 +18,15 @@ import { useActiveOrganizationContext } from "../team/team-store";
 import { BotCreator } from "./bot-creator";
 import { BotGeneral, lifecycleErrorText, runBotAction } from "./bot-general";
 import { openBotResult, useCurrentGate } from "./bot-open";
-import { forgetPendingSends } from "./bot-send";
+import { forgetPendingSends, usePendingSend } from "./bot-send";
 import { BotView } from "./bot-view";
 import { BotRetryLine } from "./bot-retry-line";
 import { BotsDirectory } from "./bots-directory";
 import { BotsEmpty } from "./bots-empty";
-import { botSessions, errorText, isAccessLost, selectedBot, sidebarBots, type BotSessionRef } from "./bots-model";
+import { botSessions, errorText, isAccessLost, isMissing, selectedBot, sidebarBots, type BotSessionRef } from "./bots-model";
 import {
+  botKey,
   clearBotsScope,
-  forgetBot,
   refreshBot,
   scopeKey,
   useBotHistory,
@@ -138,24 +138,39 @@ export function BotsPageContent({ scope, organizationName, personal = false, act
     setAccessLost(true);
   }, [key, scope]);
 
-  useEffect(() => {
-    if (list.readError && isAccessLost(list.readError)) loseAccess();
-  }, [list.readError, loseAccess]);
-
   const onGone = useCallback((reason: "access" | "missing") => {
-    if (reason === "access") return loseAccess();
-    if (selected) forgetBot(scope, selected.id);
-  }, [loseAccess, scope, selected]);
+    if (reason === "access") loseAccess();
+  }, [loseAccess]);
 
-  const sessionsSource = useBotHistory(scope, !allOpen ? selected?.id ?? null : null);
-  const profile = useBotProfile(scope, !allOpen ? selected?.id ?? null : null);
+  const id = !allOpen ? selected?.id ?? null : null;
+  const sessionsSource = useBotHistory(scope, id);
+  const profile = useBotProfile(scope, id);
+  const pending = usePendingSend(id ? botKey(scope, id) : "");
+  const denied = [list.readError, profile.readError, sessionsSource.readError].some(isAccessLost);
+  useEffect(() => {
+    if (denied && !accessLost) loseAccess();
+  }, [accessLost, denied, loseAccess]);
+
+  const [missingId, setMissingId] = useState<string | null>(null);
+  const missing = isMissing(profile.readError) || isMissing(sessionsSource.readError);
+  const confirmed = !!profile.data && !!sessionsSource.data && !profile.readError && !sessionsSource.readError;
+  const { refresh: refreshList } = list;
+  // A 404 can be temporary. Keep the selection and let the existing readers
+  // retry once. Only the list can confirm that this Bot has gone.
+  useEffect(() => {
+    if (missing) {
+      setMissingId(id);
+      refreshList();
+    } else if (confirmed) setMissingId(null);
+  }, [id, missing, confirmed, refreshList]);
+  const hidden = missing || (!!id && id === missingId && !confirmed) || (!!pending && (!profile.data || !sessionsSource.data));
   const sessions = useMemo(
     () => (sessionsSource.data ? botSessions(sessionsSource.data.messages) : undefined),
     [sessionsSource.data],
   );
 
   // Bound to the owner, organization, page and selected Bot the row was opened from.
-  const gate = useCurrentGate(active && !allOpen, scope.userId, scope.organizationId, selected?.id ?? null);
+  const gate = useCurrentGate(active && !allOpen && !hidden, scope.userId, scope.organizationId, selected?.id ?? null);
   const openSession = useCallback((session: BotSessionRef) => {
     if (!selected) return;
     const isCurrent = gate();
@@ -185,7 +200,7 @@ export function BotsPageContent({ scope, organizationName, personal = false, act
     else openAllBots(key);
   };
 
-  if (accessLost) {
+  if (accessLost || denied) {
     return (
       <PageMessage
         icon
@@ -210,11 +225,11 @@ export function BotsPageContent({ scope, organizationName, personal = false, act
       onSelect={(id) => openBot(key, id)}
       onNew={() => updateBotsNav(key, { creator: true })}
       onToggleAll={toggleAll}
-      sessions={sessions}
-      sessionsError={!sessionsSource.data && !!sessionsSource.readError}
+      sessions={hidden ? undefined : sessions}
+      sessionsError={!hidden && !sessionsSource.data && !!sessionsSource.readError}
       onRetrySessions={sessionsSource.refresh}
       onOpenSession={openSession}
-      agent={profile.data?.agent ?? null}
+      agent={hidden ? null : profile.data?.agent ?? null}
     />
   );
 
@@ -253,6 +268,14 @@ export function BotsPageContent({ scope, organizationName, personal = false, act
         />
       </div>
     );
+  } else if (hidden) {
+    main = (
+      <div className="flex flex-1 items-center justify-center px-8" aria-busy={!profile.error && !sessionsSource.error}>
+        {profile.error || sessionsSource.error
+          ? <BotRetryLine cause={profile.error ? "Couldn’t load details" : `Couldn’t load ${selected.name}’s history`} onRetry={() => refreshBot(scope, selected.id)} />
+          : <SkeletonLine className="w-24" />}
+      </div>
+    );
   } else {
     main = (
       <BotView
@@ -280,7 +303,7 @@ export function BotsPageContent({ scope, organizationName, personal = false, act
       />
       <BotGeneral
         scope={scope}
-        botId={active ? nav.general : null}
+        botId={active && !hidden ? nav.general : null}
         onOpenChange={(open) => { if (!open) updateBotsNav(key, { general: null }); }}
         onDeleted={(id) => updateBotsNav(key, {
           general: null,

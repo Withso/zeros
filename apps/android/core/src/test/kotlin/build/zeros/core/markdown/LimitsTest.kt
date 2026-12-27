@@ -1,10 +1,11 @@
 package build.zeros.core.markdown
 
+import java.lang.management.ManagementFactory
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.nanoseconds
 import kotlin.time.Duration.Companion.seconds
-import kotlin.time.measureTimedValue
 
 class LimitsTest {
     private val megabyte = 1_000_000
@@ -14,17 +15,19 @@ class LimitsTest {
         length: Int = megabyte,
     ) = piece.repeat(length / piece.length)
 
-    /** On the small stack that a thread of the app has. */
+    /** On the small stack that a thread of the app has. Only its own work counts, because other tests run beside it. */
     private fun <T> inTime(
         name: String,
         work: () -> T,
     ): T {
         var result: Result<T>? = null
-        val (_, time) =
-            measureTimedValue {
-                Thread(null, { result = runCatching(work) }, "reader", 512 * 1024).apply { start() }.join()
-            }
-        assertTrue(time < 1.seconds, "$name took $time")
+        var time = 0L
+        val read = {
+            result = runCatching(work)
+            time = ManagementFactory.getThreadMXBean().currentThreadCpuTime
+        }
+        Thread(null, read, "reader", 512 * 1024).apply { start() }.join()
+        assertTrue(time.nanoseconds < 3.seconds, "$name took ${time.nanoseconds}")
         return result!!.getOrThrow()
     }
 
