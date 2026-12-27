@@ -170,6 +170,30 @@ describe("the desktop Design engine on a VM checkout", () => {
     expect(await changed()).toBe(20);
   });
 
+  it("says that a step is lost after an agent changed the frame, and keeps the steps after a shared file changed", async () => {
+    type Reply = { snapshot: { directory: string }; frame: { file: string }; summary: { documentId: string; revision: string } };
+    const call = (op: string, params: Record<string, unknown> = {}) =>
+      engine.handle(op, { workspaceId: KEY, snapshotMode: "scoped", ...params }, admission) as Promise<Reply>;
+    const { directory } = (await call("design.initialize")).snapshot;
+    const { file } = (await call("design.frame.create", { title: "Screen" })).frame;
+    const at = join(root, directory, file), source = () => readFile(at, "utf8");
+    await writeFile(at, '<!doctype html>\n<html><head></head><body><h1 data-oid="title">Hello</h1></body></html>\n');
+    for (const color of ["red", "green"]) {
+      const { summary } = await call("design.foundation.open", { frame: file });
+      await call("design.transaction.apply", { frame: file, transaction: { schemaVersion: 1, transactionId: color,
+        documentId: summary.documentId, baseRevision: summary.revision, actor: { kind: "human", id: "person" }, intent: "Color", createdAt: 1,
+        operations: [{ operationId: color, type: "node.set-styles", nodeId: "title", styles: { color } }] } });
+    }
+    await writeFile(join(root, directory, "tokens.css"), ":root { --accent: green; }\n");
+    await call("design.foundation.open", { frame: file });
+    await call("design.history.undo");
+    expect(await source()).toContain("red");
+
+    await writeFile(at, (await source()).replace("Hello", "Hello by an agent"));
+    await expect(call("design.history.undo")).rejects.toMatchObject({ code: "DESIGN_STEP_LOST" });
+    expect(await source()).toMatch(/red.*Hello by an agent/);
+  });
+
   it("switches the active Design directory from the directory menu, keeping the pointer out of the checkout", async () => {
     const git = (...args: string[]) => execFileSync("git", args, { cwd: root, stdio: "pipe" }).toString();
     const first = (await engine.handle("design.initialize", { workspaceId: KEY }, admission) as { snapshot: { directory: string } }).snapshot.directory;
