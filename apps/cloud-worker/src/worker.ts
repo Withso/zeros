@@ -148,7 +148,11 @@ function releasedInteractionFrame(frame: BridgeMessage): BridgeMessage {
     const { actingUserId: _actor, ...released } = frame;
     return released;
   }
-  if (frame.type === "AGENT_PERMISSION_SETTLED" || frame.type === "AGENT_QUESTION_SETTLED") {
+  if (frame.type === "AGENT_PERMISSION_SETTLED") {
+    const { permission: _permission, result: _result, ...released } = frame;
+    return released;
+  }
+  if (frame.type === "AGENT_QUESTION_SETTLED") {
     const { result: _result, ...released } = frame;
     return released;
   }

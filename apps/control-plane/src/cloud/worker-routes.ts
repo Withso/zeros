@@ -807,7 +807,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       throw new HttpError(400, "invalid_request", "Unsupported worker history fields");
     const { t: _t, bootId, sequence, ...history } = input;
     await measureHistory(bootId, [history], () => deps.store.writeWorkerHistory(auth.token, bootId, sequence, history,
-      workerFeatures(c).has(HISTORY_DIGEST_FEATURE) && workerFeatures(c).has("history-replace-v1")));
+      workerFeatures(c).has(HISTORY_DIGEST_FEATURE) && workerFeatures(c).has("history-replace-v1"), workerFeatures(c).has(INTERACTION_RESULT_FEATURE)));
     return c.json({ sequence });
   });
   /** Batches being read or written, per worker token and boot, in this process. */
@@ -834,7 +834,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       if (events.length && !turnEventsOffered(deps, features)) throw new HttpError(400, "invalid_request", "Unsupported worker history fields");
       const completed: BotCompletion[] = [];
       const results = await measureHistory(input.bootId, input.frames, () => deps.store.writeWorkerHistoryBatch!(auth.token, input.bootId, input.sequence, input.frames, digests,
-        events.length ? tx => applyTurnEvents(deps, tx, auth, events, features, completed) : undefined));
+        events.length ? tx => applyTurnEvents(deps, tx, auth, events, features, completed) : undefined, features.has(INTERACTION_RESULT_FEATURE)));
       for (const bot of completed) await deps.botConversations?.advance(bot);
       return c.json({ sequence: input.sequence + input.frames.length - 1, ...(results ? { events: results } : {}) });
     } finally { historyBatches.delete(slot); }

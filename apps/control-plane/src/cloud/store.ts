@@ -722,6 +722,45 @@ function interactionRecord(row: CloudV2MessageRow) {
   return { ...(row.result && { result: row.result }), ...(row.permission && { permission: row.permission }) };
 }
 
+type SavedDecision = {
+  msg_id: string; created_at_ms: string; step: string;
+  interaction_result: Pick<CloudV2MessageRow, "result" | "permission">;
+};
+
+// A released worker has no field for settled decisions. Match before the replacement cuts the suffix.
+// An updated tool can change its output. Without a call ID, require exactly the same payload.
+async function replayDecisions(tx: Tx, workspaceId: string, batch: NonNullable<HistoryInput["messages"]>,
+  continuation: boolean, split: boolean) {
+  const ids = batch.rows.filter(row => row.kind === "tool" && !interactionRecord(row)).map(row => row.msgId);
+  if (!ids.length && !split && !continuation) return { rows: batch.rows, remaining: null };
+  const prior = continuation ? (await tx.query<{ interaction_replay: SavedDecision[] | null }>(
+    "SELECT interaction_replay FROM cloud_v2_chats WHERE workspace_id=$1 AND chat_id=$2 AND history_replacement_started",
+    [workspaceId, batch.chatId])).rows[0]?.interaction_replay : null;
+  const saved = new Map(prior?.map(item => [item.msg_id, item]));
+  if (ids.length || split) {
+    const matches = await tx.query<SavedDecision>(`SELECT msg_id,created_at_ms::text,interaction_result,
+      encode(sha256(convert_to(CASE WHEN jsonb_typeof(call_id)='string' AND call_id #>> '{}' <> ''
+        THEN 'call:' || (call_id #>> '{}') ELSE 'payload:' || payload END,'UTF8')),'hex') AS step
+      FROM (SELECT msg_id,created_at_ms,interaction_result,payload,
+        CASE WHEN pg_input_is_valid(payload,'jsonb') THEN payload::jsonb->'toolCallId' END AS call_id
+        FROM cloud_v2_messages WHERE workspace_id=$1 AND chat_id=$2 AND kind='tool'
+          AND (interaction_result ? 'result' OR interaction_result->'permission'->>'state' IN ('allowed','denied')) AND ($3::boolean OR msg_id=ANY($4::text[]))) m`,
+      [workspaceId, batch.chatId, split, ids]);
+    for (const item of matches.rows) saved.set(item.msg_id, item);
+  }
+  const rows = batch.rows.map(row => {
+    const item = saved.get(row.msgId);
+    if (!item) return row;
+    saved.delete(row.msgId);
+    if (row.kind !== "tool" || item.created_at_ms !== String(row.createdAt) || interactionRecord(row)) return row;
+    let call: unknown;
+    try { call = JSON.parse(row.payload)?.toolCallId; } catch { /* Opaque legacy payload. */ }
+    const step = typeof call === "string" && call ? "call:" + call : "payload:" + row.payload;
+    return createHash("sha256").update(step).digest("hex") === item.step ? { ...row, ...item.interaction_result } : row;
+  });
+  return { rows, remaining: saved.size && !batch.digest ? JSON.stringify([...saved.values()]) : null };
+}
+
 /** A replacement frame (`messages.replace`) makes the chat's rows exactly `rows`, in order, with later frames of the same
  * replacement appending. A worker replaces a whole chat on every reconnect after any change since its last digest stamp,
  * so most replacements resend rows the mirror already holds. The stored rows that match the replacement's leading rows
@@ -1850,8 +1889,8 @@ export class CloudV2Store {
 
   /** Sequence and rows commit together. A retry after a lost HTTP response is
    * a no-op, while a gap or a conflicting reuse cannot overwrite newer rows. */
-  async writeWorkerHistory(token: string, bootId: string, sequence: number, input: HistoryInput, historyDigests = false): Promise<void> {
-    await withSystemTx(this.pool, tx => this.applyWorkerHistory(tx, token, bootId, sequence, input, historyDigests));
+  async writeWorkerHistory(token: string, bootId: string, sequence: number, input: HistoryInput, historyDigests = false, results = false): Promise<void> {
+    await withSystemTx(this.pool, tx => this.applyWorkerHistory(tx, token, bootId, sequence, input, historyDigests, results));
   }
 
   /** history-batch-v1: frames that queued together (any chats) commit in one transaction. Frame i takes sequence
@@ -1859,14 +1898,14 @@ export class CloudV2Store {
   /** events (turn-events-v1) run after the frames in the same transaction; a replayed batch (frames already applied)
    * still runs them, since each event is idempotent. */
   async writeWorkerHistoryBatch<T = void>(token: string, bootId: string, first: number, frames: readonly HistoryInput[], historyDigests = false,
-    events?: (tx: Tx) => Promise<T>): Promise<T | undefined> {
+    events?: (tx: Tx) => Promise<T>, results = false): Promise<T | undefined> {
     return withSystemTx(this.pool, async tx => {
-      for (const [index, frame] of frames.entries()) await this.applyWorkerHistory(tx, token, bootId, first + index, frame, historyDigests);
+      for (const [index, frame] of frames.entries()) await this.applyWorkerHistory(tx, token, bootId, first + index, frame, historyDigests, results);
       return events ? events(tx) : undefined;
     });
   }
 
-  private async applyWorkerHistory(tx: Tx, token: string, bootId: string, sequence: number, input: HistoryInput, historyDigests: boolean): Promise<void> {
+  private async applyWorkerHistory(tx: Tx, token: string, bootId: string, sequence: number, input: HistoryInput, historyDigests: boolean, results: boolean): Promise<void> {
     const digest = createHash("sha256").update(JSON.stringify(input)).digest("hex");
     {
       // Invalidation may preserve only this boot's immediately preceding
@@ -1890,12 +1929,12 @@ export class CloudV2Store {
       if (sequence === previous && digest !== row.worker_history_digest) throw new HttpError(409, "history_sequence_conflict", "History request was already used");
       if (sequence <= previous) return;
       if (sequence !== previous + 1) throw new HttpError(409, "history_sequence_gap", "History sequence is not contiguous");
-      await this.mirrorHistory(tx, row.id, input);
+      const remaining = await this.mirrorHistory(tx, row.id, input, results, historyDigests && row.history_replacement);
       const batch = input.messages;
       const prepare = historyDigests && !batch ? input.chats?.filter(chat =>
         !input.chatDeletions?.includes(chat.id) && !input.chatEditAcks?.some(ack => ack.chatId === chat.id)).map(chat => chat.id) : undefined;
       if (prepare?.length) await tx.query(`UPDATE cloud_v2_chats h SET history_digest=NULL,
-          history_replacement_boot_id=$3,history_replacement_sequence=$4,history_replacement_started=false
+          history_replacement_boot_id=$3,history_replacement_sequence=$4,history_replacement_started=false,interaction_replay=NULL
         WHERE workspace_id=$1 AND chat_id=ANY($2::text[]) AND deleted_at IS NULL
           AND NOT EXISTS (SELECT 1 FROM cloud_v2_chat_edits e WHERE e.workspace_id=h.workspace_id AND e.chat_id=h.chat_id
             AND e.version>e.acknowledged_version)`, [row.id, prepare, bootId, sequence]);
@@ -1905,13 +1944,13 @@ export class CloudV2Store {
         await tx.query(`UPDATE cloud_v2_chats h SET history_digest=$3,
             history_replacement_boot_id=CASE WHEN $3::text IS NULL THEN $4::uuid ELSE NULL END,
             history_replacement_sequence=CASE WHEN $3::text IS NULL THEN $5::bigint ELSE NULL END,
-            history_replacement_started=CASE WHEN $3::text IS NULL THEN true ELSE NULL END
+            history_replacement_started=CASE WHEN $3::text IS NULL THEN true ELSE NULL END, interaction_replay=$7::jsonb
           WHERE workspace_id=$1 AND chat_id=$2 AND deleted_at IS NULL
             AND history_replacement_boot_id=$4 AND history_replacement_sequence=$5::bigint-1
             AND history_replacement_started=NOT $6::boolean
             AND NOT EXISTS (SELECT 1 FROM cloud_v2_chat_edits e WHERE e.workspace_id=h.workspace_id AND e.chat_id=h.chat_id
               AND e.version>e.acknowledged_version)`,
-        [row.id, batch.chatId, batch.digest ?? null, bootId, sequence, batch.replace === true]);
+        [row.id, batch.chatId, batch.digest ?? null, bootId, sequence, batch.replace === true, remaining]);
       }
       const advance = sql`UPDATE cloud_v2_workspaces SET worker_history_sequence=$2, worker_history_digest=$3 WHERE id=$1`;
       if (this.devChatWrites && input.chats?.length) {
@@ -3043,7 +3082,7 @@ export class CloudV2Store {
     });
   }
 
-  private async mirrorHistory(tx: Tx, workspaceId: string, input: HistoryInput): Promise<void> {
+  private async mirrorHistory(tx: Tx, workspaceId: string, input: HistoryInput, results = false, chain = false) {
       const ids = new Set(input.chats?.map(chat => chat.id));
       if (input.chatEditAcks?.some(ack => !ids.has(ack.chatId)))
         throw new HttpError(400, "invalid_request", "A chat edit acknowledgement requires its row in the same history batch");
@@ -3074,7 +3113,10 @@ export class CloudV2Store {
         );
       }
       const batch = input.messages;
-      const rows = batch?.replace ? await replaceStoredMessages(tx, workspaceId, batch.chatId, batch.rows) : batch?.rows;
+      const replay = batch && !results ? await replayDecisions(tx, workspaceId, batch, chain && !batch.replace,
+        chain && !!batch.replace && !batch.digest) : undefined;
+      const incoming = replay?.rows ?? batch?.rows;
+      const rows = batch?.replace ? await replaceStoredMessages(tx, workspaceId, batch.chatId, incoming!) : incoming;
       if (batch?.historyState) await tx.query(
         `INSERT INTO cloud_v2_chats (workspace_id, chat_id, row) VALUES ($1, $2, jsonb_build_object('id', $2::text, 'historyState', $3::jsonb))
          ON CONFLICT (workspace_id, chat_id) DO UPDATE SET row = jsonb_set(cloud_v2_chats.row, '{historyState}', $3::jsonb), updated_at = clock_timestamp()`,
@@ -3096,6 +3138,7 @@ export class CloudV2Store {
       }
       if (batch?.digest) await letGoOfTakenBack(tx, workspaceId, batch.chatId);
       await acknowledgeCloudChatEdits(tx, workspaceId, input.chatEditAcks ?? []);
+      return replay?.remaining ?? null;
   }
 
   async listChats(workspaceId: string, includeActor = false, includeCache = false, desktop?: HistoryDesktop) {
