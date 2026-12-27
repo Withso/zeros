@@ -766,7 +766,7 @@ export class CloudWorker {
           this.clients.delete(message.clientId);
         });
       }
-      const client: Client = { id: message.clientId, attachmentResume: message.attachmentResume === true, rejected: false, ...(message.passive ? { passive: true } : {}), ...(message.terminal ? { terminal: true } : {}), ...(message.reader ? { reader: true } : {}),
+      const client: Client = { id: message.clientId, attachmentResume: message.attachmentResume === true, contextCompact: message.contextCompact === true, rejected: false, ...(message.passive ? { passive: true } : {}), ...(message.terminal ? { terminal: true } : {}), ...(message.reader ? { reader: true } : {}),
         ...(message.passive && message.device ? { device: message.device } : {}),
         ...(message.passive && message.repository ? { repository: message.repository } : {}),
         ...(message.link ? { link: { id: message.link.id, role: message.link.role, paths: new Set(message.link.paths), folders: new Set(message.link.folders), each: message.link.v === 2, reads: 0, writes: 0,

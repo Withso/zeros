@@ -35,10 +35,11 @@ const attachment = z.object({ name: z.string().max(1024), mimeType: z.string().m
   delivery: z.literal("reference").optional(), size: z.number().nonnegative().optional(), thumbnailUri: text.optional(),
   diskPath: z.string().max(2048).optional(), attachmentId: z.string().max(256).optional() }).strict();
 const attachmentGroup = z.object({ id: z.string().min(1).max(160), name: z.string().min(1).max(512) }).strict().optional();
+export const CLOUD_PROMPT_SPEED_FEATURE = "prompt-speed-v1";
 export const CloudV2PromptSchema = z.object({
   chatId: CloudV2PromptIdSchema, userMessageId: CloudV2PromptIdSchema,
   agentId: CloudV2AgentSchema, model: z.string().max(256).optional(), effort: z.string().max(64).optional(),
-  mode: z.enum(["prompt", "steer"]).optional(),
+  speed: z.enum(["off", "fast"]).optional(), mode: z.enum(["prompt", "steer"]).optional(),
   permissionMode: z.enum(["plan", "bypass"]).optional(),
   planReview: z.object({ id: z.string().uuid(), decision: z.enum(["approve", "reject"]) }).strict().optional(),
   prompt: z.array(content).min(1).max(256), startedAt: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
@@ -71,12 +72,15 @@ export const CloudV2PromptCancelCauseSchema = z.enum(["user", "worker_silent", "
 export type CloudV2PromptCancelCause = z.infer<typeof CloudV2PromptCancelCauseSchema>;
 /** X-Zeros-Client-Features opt-in for `begun`, so released strict decoders never receive it. */
 export const CLOUD_PROMPT_BEGUN_FEATURE = "prompt-begun-v1";
+export const CLOUD_MODEL_OVERLOAD_FEATURE = "model-overload-v1";
+/** On an individual failed outcome only. Older control planes reject extra body fields. */
+export const MODEL_OVERLOADED_HEADER = "x-zeros-model-overloaded";
 /** startFailed: cancelled because the workspace failed to start, not by a Stop. cancelCause: a cancelled message's
  * recorded cause; absent when none was recorded, which reads as a Stop. begun: a failed message whose turn began, so
  * an agent ran it; absent for one refused before any agent ran (never delivered). */
 export const CloudV2PromptStatusSchema = z.object({ receipt: CloudV2PromptReceiptSchema, state: CloudV2PromptStateSchema,
   payload: CloudV2PromptSchema.nullable(), cancelRequested: z.boolean(), startFailed: z.literal(true).optional(),
-  cancelCause: CloudV2PromptCancelCauseSchema.optional(), begun: z.literal(true).optional() }).strict();
+  cancelCause: CloudV2PromptCancelCauseSchema.optional(), begun: z.literal(true).optional(), modelOverloaded: z.literal(true).optional() }).strict();
 export type CloudV2PromptStatus = z.infer<typeof CloudV2PromptStatusSchema>;
 
 /** Live prompt receipt status on the app bridge. The relay selects the subprotocol below, which keeps explicit-wake

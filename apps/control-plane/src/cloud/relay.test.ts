@@ -2532,6 +2532,17 @@ describe("cloud v2 relay", () => {
     expect(activity).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])("requests context-compact-v1 only for an opted-in socket and worker (worker=%s)", async supported => {
+    if (supported) workerServer.on("headers", headers => headers.push("X-Zeros-Worker-Features: context-compact-v1"));
+    const w = await worker();
+    for (const features of ["context-compact-v10", "other, context-compact-v1"]) {
+      const opening = nextMessage(w);
+      await app(false, features);
+      const open = await opening;
+      expect(open).toEqual({ t: "open", clientId: expect.any(String), ...(features.startsWith("other") && supported ? { contextCompact: true } : {}) });
+    }
+  });
+
   it.each([false, true])("requests attachment-resume-v1 only for an opted-in socket and worker (worker=%s)", async supported => {
     if (supported) workerServer.on("headers", headers => headers.push("X-Zeros-Worker-Features: attachment-resume-v1"));
     const opens: unknown[] = [];
