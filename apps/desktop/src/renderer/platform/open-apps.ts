@@ -4,7 +4,7 @@ import { getSetting, setSetting } from "./settings";
 import { isNativeRuntime, nativeInvoke } from "./runtime";
 import { canOpenPathLocally, openInTerminal, revealInFinder } from "./app";
 
-import type { DetectedOpenApp, OpenAppChoice } from "../../../shared/open-apps";
+import type { DetectedOpenApp, OpenAppChoice, OpenAppDetection } from "../../../shared/open-apps";
 export type { DetectedOpenApp, OpenAppKind } from "../../../shared/open-apps";
 
 export const FINDER_APP_ID = "finder";
@@ -29,10 +29,8 @@ const REGISTRY_REVISION = 3;
 
 type Listener = () => void;
 const listeners = new Set<Listener>();
-let revision = 0;
 
 function notify(): void {
-  revision++;
   for (const fn of listeners) {
     try {
       fn();
@@ -53,11 +51,12 @@ export function getDetectedOpenApps(): DetectedOpenApp[] | null {
   return [...raw.slice(0, index), ...added, ...raw.slice(index)];
 }
 
-function cacheApps(apps: DetectedOpenApp[]) {
-  const icons = new Map(getDetectedOpenApps()?.map(app => [app.id, app.iconDataUrl]));
-  const rows = apps.map(app => {
-    const previous = icons.get(app.id);
-    return !app.iconDataUrl && previous ? { ...app, iconDataUrl: previous } : app;
+function cacheApps(apps: OpenAppDetection[]) {
+  const cached = new Map(getDetectedOpenApps()?.map(app => [app.id, app]));
+  const rows = apps.flatMap(app => {
+    const previous = cached.get(app.id);
+    if ("uncertain" in app) return previous && !previous.added ? [previous] : [];
+    return !app.iconDataUrl && previous?.iconDataUrl ? { ...app, iconDataUrl: previous.iconDataUrl } : app;
   });
   const known = setSetting(DETECTED_KEY, rows.filter(app => !app.added));
   const added = setSetting(ADDED_KEY, rows.filter(app => app.added));
@@ -114,7 +113,7 @@ export function refreshDetectedOpenApps(): Promise<void> {
   lastProbe = Date.now();
   const pending = (async () => {
     try {
-      const apps = await nativeInvoke<DetectedOpenApp[]>("detect_open_apps");
+      const apps = await nativeInvoke<OpenAppDetection[]>("detect_open_apps");
       if (Array.isArray(apps) && change === getSetting(CHANGE_KEY, "")) {
         cacheApps(apps);
         setSetting(DETECTED_REGISTRY_KEY, REGISTRY_REVISION);
@@ -223,13 +222,12 @@ export function resolveOpenInDefault(
 async function launch(appId: string, target: Record<string, unknown>) {
   // The same ID can have been picked again (even for another copy) while
   // the first launch was waiting for the Mac.
-  const started = revision;
   const change = getSetting(CHANGE_KEY, "");
   try {
     await nativeInvoke<void>("open_in_app", { ...target, appId });
   } catch (error) {
     if (error && typeof error === "object" && "code" in error && error.code === "appGone") {
-      if (started === revision && change === getSetting(CHANGE_KEY, "")) forgetOpenApp(appId);
+      if (change === getSetting(CHANGE_KEY, "")) forgetOpenApp(appId);
     }
     throw error;
   }

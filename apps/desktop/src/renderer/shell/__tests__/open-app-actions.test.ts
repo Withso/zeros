@@ -197,11 +197,14 @@ it("reports the failed click even when menu detection finishes first", async () 
   invoke.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
   const search = refreshDetectedOpenApps();
   invoke.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+  setOpenInDefaultId(app.id);
   const opening = openPathWithApp(app.id, "/original").catch(error => openAppFailure(app, "folder", error));
-  finish([]);
+  finish([app]);
   await search;
   fail(Error("NativeCommandError(appGone): missing"));
   await opening;
+  expect(getDetectedOpenApps()).not.toContainEqual(app);
+  expect(resolveOpenInDefault(getDetectedOpenApps(), getOpenInDefaultId()).id).toBe("finder");
   expect(toast.error).toHaveBeenCalledExactlyOnceWith("Example isn't on this Mac any more.");
 });
 
@@ -222,4 +225,16 @@ it("keeps artwork by ID when a refresh cannot read it and replaces it when avail
   invoke.mockResolvedValueOnce([{ ...app, iconDataUrl: "updated" }]);
   await refreshDetectedOpenApps();
   expect(getDetectedOpenApps()?.[0].iconDataUrl).toBe("updated");
+});
+
+it("retains only known rows already present when detection is inconclusive", async () => {
+  const known = { id: "rider", name: "Rider", kind: "ide", iconDataUrl: "cached" };
+  invoke.mockResolvedValueOnce([known, app]);
+  await refreshDetectedOpenApps();
+  invoke.mockResolvedValueOnce([{ id: "rider", uncertain: true }, { id: "phpstorm", uncertain: true }]);
+  await refreshDetectedOpenApps();
+  expect(getDetectedOpenApps()).toEqual([known]);
+  invoke.mockResolvedValueOnce([]);
+  await refreshDetectedOpenApps();
+  expect(getDetectedOpenApps()).toEqual([]);
 });

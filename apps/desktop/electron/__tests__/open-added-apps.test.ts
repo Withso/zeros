@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { chooseOpenApp, detectOpenApps, openInApp, removeOpenApp, undoRemoveOpenApp } from "../ipc/commands/open-apps";
 import { setCloudItemFolderResolver } from "../ipc/commands/shell";
@@ -44,8 +44,8 @@ vi.mock("node:child_process", async original => ({
     if (path.startsWith("/Volumes/slow")) { mac.slowStarted(); return; }
     if (cmd.endsWith("osascript") && args.some(arg => arg.includes("NSBundle"))) {
       mac.folderQueries++;
-      const parent = args.at(-2)!;
-      const match = [...mac.bundles].find(([location, id]) => location.startsWith(parent + "/") && id === last);
+      const parents = args.slice(4, -1);
+      const match = [...mac.bundles].find(([location, id]) => parents.includes(dirname(location)) && id === last);
       return queueMicrotask(() => done(null, match?.[0] ?? ""));
     }
     const id = path === mac.unreadable ? undefined : mac.bundles.get(path);
@@ -387,4 +387,57 @@ it("allows time to read artwork even after a slow lookup", async () => {
   const apps = list();
   await vi.advanceTimersByTimeAsync(5100);
   expect(await apps).toContainEqual(expect.objectContaining({ id: "rider", iconDataUrl: "data:image/png;base64,aWNvbg==" }));
+});
+
+it("searches both folders in one call when a moved app is renamed", async () => {
+  const { app } = await pick();
+  const moved = "/Other/Example.app";
+  mac.bundles.delete(path);
+  mac.bundles.set(moved, bundle);
+  mac.registered.set(bundle, moved);
+  await list();
+  expect(saved()[0].foundPath).toBe(moved);
+  mac.bundles.delete(moved);
+  mac.bundles.set("/Other/Renamed.app", bundle);
+  expect(await list()).toContainEqual(expect.objectContaining({ id: app.id, name: "Renamed" }));
+  expect(mac.folderQueries).toBe(1);
+  expect(saved()[0]).toMatchObject({ path, foundPath: "/Other/Renamed.app" });
+});
+
+it("marks only unpicked built-ins as uncertain on a stalled lookup", async () => {
+  await pick();
+  const data = saved();
+  data[0].path = "/Volumes/slow/Old.app";
+  writeFileSync(file(), JSON.stringify({ version: 1, apps: data }));
+  mac.stalled = "/Applications/Rider.app";
+  vi.useFakeTimers();
+  const rows = list();
+  await vi.advanceTimersByTimeAsync(5100);
+  expect(await rows).toContainEqual({ id: "rider", uncertain: true });
+  expect((await rows).some(row => row.id === data[0].id)).toBe(false);
+});
+
+it("reuses the exact named installation when the picker finds an early-access ID", async () => {
+  const location = "/Applications/Rider.app";
+  const { app } = await pick(location, "com.jetbrains.rider.eap");
+  expect(app).toMatchObject({ id: "rider", name: "Rider" });
+  expect(readdirSync(root)).toEqual([]);
+  expect((await list()).filter(row => row.name === "Rider")).toHaveLength(1);
+  await launch(app.id);
+  expect(spawn).toHaveBeenCalledWith("open", ["-a", location, root], expect.anything());
+  const other = await pick("/Elsewhere/Rider.app", "com.jetbrains.rider.eap");
+  expect(other.app.id).toMatch(/^added:/);
+});
+
+it("verifies Spotlight hits through the 32nd result and stops there", async () => {
+  const hits = Array.from({ length: 33 }, (_, index) => "/Other/App" + index + ".app");
+  mac.spotlight = hits.join("\n");
+  for (const hit of hits) mac.bundles.set(hit, "org.example.Unrelated");
+  mac.bundles.set(hits[31], "com.jetbrains.rider");
+  mac.bundles.set(hits[32], "com.jetbrains.rider");
+  await launch("rider");
+  expect(spawn).toHaveBeenCalledWith("open", ["-a", hits[31], root], expect.anything());
+  mac.bundles.delete(hits[31]);
+  await expect(launch("rider")).rejects.toMatchObject({ code: "openFailed" });
+  expect(spawn).toHaveBeenCalledTimes(1);
 });

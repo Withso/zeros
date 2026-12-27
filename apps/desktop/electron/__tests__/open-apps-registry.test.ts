@@ -30,7 +30,7 @@ const bundles = new Map([
 vi.mock("node:fs/promises", async original => ({
   ...await original<typeof import("node:fs/promises")>(),
   access: async (p: string) => {
-    if (!installed.apps.has(p)) throw Error("missing");
+    if (!installed.apps.has(p)) throw Object.assign(Error("missing"), { code: "ENOENT" });
   },
   stat: async (p: string) => ({ isFile: () => p === XED && installed.xed }),
 }));
@@ -45,7 +45,7 @@ vi.mock("node:child_process", async (original) => ({
     return child;
   }),
   execFile: vi.fn((cmd: string, args: string[], _options: unknown, done: (err: Error | null, stdout?: string) => void) => {
-    if (cmd === "mdfind" && args[0].includes("com.apple.dt.Xcode")) return queueMicrotask(() => done(null, XCODE));
+    if (cmd === "mdfind") return queueMicrotask(() => done(null, args[0].includes("com.apple.dt.Xcode") ? XCODE : ""));
     if (args.includes("CFBundleIdentifier")) {
       return queueMicrotask(() => done(null, bundles.get(args.at(-1)!.split("/").at(-3)!)));
     }

@@ -8,6 +8,9 @@ export interface DetectedOpenApp {
   added?: boolean;
 }
 
+// An unfinished lookup may keep a cached built-in, never introduce a row.
+export type OpenAppDetection = DetectedOpenApp | { id: string; uncertain: true };
+
 export interface OpenAppChoice {
   app: DetectedOpenApp;
   unsaved?: boolean;

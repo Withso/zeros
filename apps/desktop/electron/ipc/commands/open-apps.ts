@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { dialog } from "electron";
 import { NativeCommandError } from "@zeros/protocol/native-error";
-import type { DetectedOpenApp, OpenAppChoice, OpenAppKind } from "../../../shared/open-apps";
+import type { DetectedOpenApp, OpenAppChoice, OpenAppDetection, OpenAppKind } from "../../../shared/open-apps";
 import { changeOpenApps, MAX_ADDED_APPS, savedOpenApps, validBundleId, type SavedOpenApp } from "../../open-apps-store";
 import { pickApplication } from "./app-picker";
 import { execFile, spawn } from "node:child_process";
@@ -291,8 +291,9 @@ async function isFile(p: string): Promise<boolean> {
   return stat(p).then(info => info.isFile(), () => false);
 }
 
-/** Spotlight lookup by bundle id. Resolves [] on any failure (Spotlight
- *  disabled, timeout, non-darwin) — detection then just reports "not found". */
+const SPOTLIGHT_LIMIT = 32;
+
+/** Report failed queries separately from a confirmed empty result. */
 function mdfind(bundleId: string, uncertain?: () => void): Promise<string[]> {
   return new Promise((resolve) => {
     execFile(
@@ -315,16 +316,19 @@ function mdfind(bundleId: string, uncertain?: () => void): Promise<string[]> {
   });
 }
 
+function usualPaths(spec: OpenAppSpec) {
+  return [
+    ...(spec.fixedPaths ?? []),
+    ...APP_SEARCH_DIRS.flatMap(dir => (spec.bundleNames ?? []).map(name => path.join(dir, name))),
+  ];
+}
+
 // Conventional names also cover preview builds with other IDs. Spotlight
 // results and explicit picks must match their bundle IDs.
 async function probeApp(spec: OpenAppSpec): Promise<LaunchTarget | null | undefined> {
   let uncertain = false;
   const markUncertain = () => { uncertain = true; };
-  const paths = [
-    ...(spec.fixedPaths ?? []),
-    ...APP_SEARCH_DIRS.flatMap(dir => (spec.bundleNames ?? []).map(name => path.join(dir, name))),
-  ];
-  for (const candidate of paths) {
+  for (const candidate of usualPaths(spec)) {
     try {
       await access(candidate);
       return { appPath: candidate };
@@ -335,7 +339,7 @@ async function probeApp(spec: OpenAppSpec): Promise<LaunchTarget | null | undefi
   if (process.platform === "darwin") {
     const hits = await Promise.all((spec.bundleIds ?? []).map(async bundleId => {
       const candidates = await mdfind(bundleId, markUncertain);
-      const appPath = await verifiedBundlePath(bundleId, candidates, markUncertain);
+      const appPath = await verifiedBundlePath(bundleId, candidates, markUncertain, SPOTLIGHT_LIMIT);
       return appPath ? { appPath, bundleId } : null;
     }));
     const hit = hits.find(Boolean);
@@ -468,12 +472,12 @@ async function appPathByBundleId(bundleId: string, uncertain?: () => void): Prom
     "--", bundleId,
   ], 2000).catch(() => { uncertain?.(); return ""; });
   const match = await verifiedBundlePath(bundleId, registered.trim().split("\n"), uncertain);
-  return match ?? verifiedBundlePath(bundleId, await mdfind(bundleId, uncertain), uncertain);
+  return match ?? verifiedBundlePath(bundleId, await mdfind(bundleId, uncertain), uncertain, SPOTLIGHT_LIMIT);
 }
 
-async function verifiedBundlePath(bundleId: string, candidates: string[], uncertain?: () => void) {
-  if (candidates.length > 8) uncertain?.();
-  for (const candidate of candidates.slice(0, 8)) {
+async function verifiedBundlePath(bundleId: string, candidates: string[], uncertain?: () => void, limit = 8) {
+  if (candidates.length > limit) uncertain?.();
+  for (const candidate of candidates.slice(0, limit)) {
     if (!candidate.endsWith(".app") || !path.isAbsolute(candidate)) continue;
     const actual = await appBundleIdentifier(candidate, uncertain);
     if (actual?.toLowerCase() === bundleId.toLowerCase()) return candidate;
@@ -565,19 +569,27 @@ async function readBundle(location: string): Promise<SavedOpenApp | null> {
 // A single Foundation query covers even a large Applications folder while
 // Launch Services still knows the old name. Only return a verified match.
 async function renamedBundle(row: SavedOpenApp, uncertain: () => void): Promise<string | null> {
-  const parent = path.dirname(row.path);
+  const parents = new Set([path.dirname(row.path)]);
+  if (row.foundPath) parents.add(path.dirname(row.foundPath));
   const candidate = (await execFileText("/usr/bin/osascript", [
     "-l", "JavaScript", "-e",
     `ObjC.import("Foundation");
      function run(argv) {
-       const names = ObjC.deepUnwrap($.NSFileManager.defaultManager.contentsOfDirectoryAtPathError(argv[0], null));
+       const expected = argv.pop().toLowerCase();
        let incomplete = false;
-       for (const name of names) {
-         if (!name.endsWith(".app")) continue;
-         const location = argv[0] + "/" + name;
+       for (const parent of argv) {
          try {
-           const id = ObjC.unwrap($.NSBundle.bundleWithPath(location).bundleIdentifier);
-           if (id && id.toLowerCase() === argv[1].toLowerCase()) return location;
+           const names = ObjC.deepUnwrap($.NSFileManager.defaultManager.contentsOfDirectoryAtPathError(parent, null));
+           for (const name of names) {
+             if (!name.endsWith(".app")) continue;
+             const location = parent + "/" + name;
+             try {
+               const id = ObjC.unwrap($.NSBundle.bundleWithPath(location).bundleIdentifier);
+               if (id && id.toLowerCase() === expected) return location;
+             } catch {
+               incomplete = true;
+             }
+           }
          } catch {
            incomplete = true;
          }
@@ -585,10 +597,10 @@ async function renamedBundle(row: SavedOpenApp, uncertain: () => void): Promise<
        if (incomplete) throw Error("Incomplete folder lookup");
        return "";
      }`,
-    parent, row.bundleId,
+    ...parents, row.bundleId,
   ], 2000)).trim();
   if (!candidate) return null;
-  const match = path.dirname(candidate) === parent && await verifiedBundlePath(row.bundleId, [candidate]);
+  const match = parents.has(path.dirname(candidate)) && await verifiedBundlePath(row.bundleId, [candidate]);
   if (!match) uncertain();
   return match || null;
 }
@@ -607,10 +619,9 @@ function locate(row: SavedOpenApp): Promise<SavedOpenApp | null | undefined> {
   })());
 }
 
-async function publicRow(row: SavedOpenApp): Promise<DetectedOpenApp> {
-  const spec = knownBundle(row.bundleId);
+async function publicRow(row: SavedOpenApp, spec = knownBundle(row.bundleId)): Promise<DetectedOpenApp> {
   return {
-    id: row.id, name: spec?.name ?? row.name, kind: spec?.kind ?? "ide",
+    id: spec?.id ?? row.id, name: spec?.name ?? row.name, kind: spec?.kind ?? "ide",
     iconDataUrl: await bounded(appIconDataUrl(row.path)),
     ...(spec ? {} : { added: true }),
   };
@@ -630,10 +641,18 @@ export const chooseOpenApp: CommandHandler = async (_, event): Promise<OpenAppCh
     const row = await bounded(readBundle(location));
     if (!row) throw new NativeCommandError("That app can't be added.", "invalidApp");
     if (isZeros(row.bundleId)) throw new NativeCommandError("You can't add Zeros.", "ownApp");
+    const saved = registrations();
+    if (isAdded(row)) {
+      const named = OPEN_APPS.find(spec => usualPaths(spec).includes(location));
+      if (named && !saved.some(entry => entry.id === named.id) &&
+          (await bounded(probeApp(named)))?.appPath === location) {
+        return { app: await publicRow(row, named) };
+      }
+    }
     const app = await publicRow(row);
     if (app.kind === "system") return { app };
 
-    const previous = registrations().filter(isAdded);
+    const previous = saved.filter(isAdded);
     let evictedId: string | undefined;
     if (isAdded(row) && previous.length >= MAX_ADDED_APPS &&
         !previous.some(entry => entry.bundleId.toLowerCase() === row.bundleId.toLowerCase())) {
@@ -704,10 +723,10 @@ export const undoRemoveOpenApp: CommandHandler = async ({ token }) => {
 export const detectOpenApps: CommandHandler = async () => {
   if (process.platform !== "darwin") return [];
   const saved = registrations();
-  const builtIns = Promise.all(OPEN_APPS.map(async spec => {
+  const builtIns = Promise.all(OPEN_APPS.map(async (spec): Promise<OpenAppDetection | null> => {
     if (saved.some(row => row.id === spec.id)) return null;
     const target = await bounded(probeApp(spec));
-    if (!target && spec.kind !== "system") return null;
+    if (!target && spec.kind !== "system") return target === null ? { id: spec.id, uncertain: true } : null;
     const iconDataUrl = target?.appPath ? await bounded(appIconDataUrl(target.appPath)) : null;
     return { id: spec.id, name: spec.name, kind: spec.kind, iconDataUrl };
   }));
@@ -740,7 +759,7 @@ export const detectOpenApps: CommandHandler = async () => {
   const picks = resolved.map(hit => hit?.app ?? null);
   const entries = OPEN_APPS.map((spec, index) => picks.find(row => row?.id === spec.id) ?? known[index]);
   entries.splice(-1, 0, ...picks.filter(row => row?.added));
-  return entries.filter((entry): entry is DetectedOpenApp => entry !== null);
+  return entries.filter((entry): entry is OpenAppDetection => entry !== null);
 };
 
 /** POSIX single-quote so the path survives the Terminal shell verbatim. */
