@@ -915,9 +915,18 @@ interface SdkSession {
 
 const SDK_SESSION_FILE = "claude-sdk.json";
 
+/** Another server's fault says nothing about Anthropic's own service. Claude's
+ * settings file can choose that server unseen, but its words name what to check. */
+function anthropicServes(message: string, env?: Record<string, string>): boolean {
+  if (/\bif it persists, check (?!https:\/\/status\.(?:claude|anthropic)\.com\b)/i.test(message)) return false;
+  const base = (env?.ANTHROPIC_BASE_URL ?? process.env.ANTHROPIC_BASE_URL)?.trim();
+  return !base || /^https:\/\/api\.anthropic\.com\/?$/i.test(base);
+}
+
 function normalizeClaudeError(error: unknown, env?: Record<string, string>) {
-  const normalized = normalizeProviderError("claude", error);
+  const native = normalizeProviderError("claude", error);
   const route = claudeRoute(env);
+  const normalized = !route && anthropicServes(native.message, env) ? native : { ...native, outage: undefined };
   if (!route) return normalized;
   const detail = `${error instanceof Error ? error.name : ""} ${normalized.code ?? ""} ${normalized.message}`;
   const credentials = normalized.category === "cloud-credentials-unavailable" ||

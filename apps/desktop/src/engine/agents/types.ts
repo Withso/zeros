@@ -69,9 +69,9 @@ export type AgentFailureKind =
    *  to an explicit close. The provider conversation is still valid; callers
    *  must not discard its durable binding or cold-start a replacement. */
   | "lifecycle-superseded"
-  /** Provider/account throttling. Terminal for this send (we do not amplify
-   *  a 429 with an immediate automatic replay), but the composer stays usable
-   *  and the UI presents calm retry-later copy. */
+  /** Provider/account throttling, or an overloaded Codex server. Terminal for
+   *  this send (we do not amplify a 429 with an immediate automatic replay),
+   *  but the composer stays usable and the UI presents calm retry-later copy. */
   | "rate-limited"
   /** The kernel fence was installed, but the exact execution's asynchronous
    * behavioral proof failed. That process tree is stopped; sibling executions

@@ -293,7 +293,7 @@ import { AgentFailureError, type AgentGatewayOptions, type McpServerRegistration
 import { providerBinaryOverrideInfo } from "./agents/provider-binary-override";
 import { bundledRuntimeVersion } from "./agents/registry";
 import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
-import { isQuietProviderUpdate, providerBinaryMayExplain } from "@zeros/protocol/provider-notice-policy";
+import { isQuietProviderUpdate, PROVIDER_OUTAGE_CODE, providerBinaryMayExplain } from "@zeros/protocol/provider-notice-policy";
 import {
   detectFramework,
   findProjectRoot,
@@ -5920,7 +5920,8 @@ export class ZerosEngine {
                   message: sanitizeProviderDisplayText(failure?.message ?? rawMessage).slice(0, 8000) || "The agent stopped before confirming completion.",
                   rawMessage,
                   ...(startupCode ? { code: startupCode }
-                    : failure?.providerCode === CURSOR_MCP_SERVERS_BLOCKED ? { code: failure.providerCode } : {}),
+                    : failure?.providerCode === CURSOR_MCP_SERVERS_BLOCKED || failure?.providerCode === PROVIDER_OUTAGE_CODE
+                      ? { code: failure.providerCode } : {}),
                   turnFailure: {
                     turnId: activePrompt.turnId,
                     kind: failure?.kind ?? "protocol-error",
