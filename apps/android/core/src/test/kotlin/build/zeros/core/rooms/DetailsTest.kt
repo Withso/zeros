@@ -36,7 +36,7 @@ class DetailsTest {
         assertEquals(DetailsState.Asleep, details.state)
         assertTrue(details.isMine)
         assertEquals(Instant.parse("2026-01-01T00:00:00Z"), details.madeAt)
-        assertNull(details.setup)
+        assertEquals(emptyList(), details.setups)
         assertNull(details.failure)
     }
 

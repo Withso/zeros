@@ -16,10 +16,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -72,15 +75,41 @@ public fun SetupCard(
         enter = fadeIn() + expandVertically(),
         exit = fadeOut() + shrinkVertically(),
     ) {
-        val run = last.run ?: return@AnimatedVisibility
-        ZerosCard(modifier, padding = 0.dp) {
-            val mayAct = last.rights?.mayWrite == true
-            if (run.state == SetupRun.State.Running) {
-                RunningLine(run, last.command, clock, onShow.takeIf { mayAct })
-            } else {
-                FailedCard(last, run, clock, mayAct, onShow, onRepair)
+        ZerosCard(modifier, padding = 0.dp) { SetupLine(last, clock, onShow, onRepair) }
+    }
+}
+
+@Composable
+internal fun RepositorySetups(
+    states: List<SetupState>,
+    onShow: (String?) -> Unit,
+    onRepair: (String?) -> (() -> Unit)?,
+    modifier: Modifier,
+) {
+    if (states.isEmpty()) return
+    ZerosCard(modifier.padding(bottom = 6.dp), padding = 0.dp) {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            for (state in states) {
+                val name = state.run?.repository
+                key(name) { SetupLine(state, Clock.systemDefaultZone(), { onShow(name) }, onRepair(name)) }
             }
         }
+    }
+}
+
+@Composable
+private fun SetupLine(
+    state: SetupState,
+    clock: Clock,
+    onShow: () -> Unit,
+    onRepair: (() -> Unit)?,
+) {
+    val run = state.run ?: return
+    val mayAct = state.rights?.mayWrite == true
+    if (run.state == SetupRun.State.Running) {
+        RunningLine(run, state.command, clock, onShow.takeIf { mayAct })
+    } else {
+        FailedCard(state, run, clock, mayAct, onShow, onRepair)
     }
 }
 
@@ -154,7 +183,11 @@ private fun FailedCard(
         Column(modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
             OneLine(stringResource(run.state.title), color = ZerosColors.redText, style = FailedTitle)
             if (state.repair == SetupState.Repair.Failed) {
-                OneLine(stringResource(R.string.workspace_setup_not_given), color = ZerosColors.fg3, style = CardNote)
+                OneLine(
+                    run.named(stringResource(R.string.workspace_setup_not_given)).orEmpty(),
+                    color = ZerosColors.fg3,
+                    style = CardNote,
+                )
             } else {
                 SetupNote(run, state.command, clock, ZerosColors.fg3, CardNote)
             }
@@ -173,6 +206,7 @@ private fun FailedCard(
                 stringResource(R.string.chat_try_again),
                 onRepair,
                 busy = state.repair == SetupState.Repair.Sending,
+                isEnabled = state.repair != SetupState.Repair.Given,
             )
         }
     }

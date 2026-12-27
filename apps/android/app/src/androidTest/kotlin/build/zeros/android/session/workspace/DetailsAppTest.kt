@@ -14,6 +14,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
@@ -396,13 +397,61 @@ class DetailsAppTest {
     // The setup.
 
     @Test
+    fun eachRepositoryHasItsOwnSetupOutputAndRepair() {
+        val other = "withso/tools"
+        running.repositories = mapOf(running.repository to "first", other to "second")
+        setup.begin(running)
+        setup.begin(running, "make", other)
+        setup.print(running, "tools output", repository = other)
+        open()
+        waitForLine("zeros · pnpm install")
+        waitForLine("tools · make")
+        line("tools · make").assertIsDisplayed()
+        save("session-135-several")
+        line("tools · make").performClick()
+        waitFor("tools output")
+        setup.end(running, SampleSetup.State.Failed, exitCode = 1, repository = other)
+        waitFor("Let the agent fix it")
+        tap("Let the agent fix it")
+        waitForSession()
+        app.waitUntil { prompts.isNotEmpty() }
+        val job = prompts.single().text
+        assertTrue(other in job && "tools output" in job && "pnpm install" !in job)
+        setup.end(running, SampleSetup.State.Succeeded, exitCode = 0)
+        waitWithout("Setting up")
+        text("The setup failed").assertIsDisplayed()
+        save("session-136-tools")
+        text("Try again").assertIsNotEnabled()
+        openDetails()
+        tap("Setup failed")
+        waitFor("tools output")
+        reopen()
+        waitFor("tools · make, exit 1")
+        text("Try again").assertIsNotEnabled()
+        assertEquals(1, prompts.size)
+    }
+
+    @Test
+    fun theSameRepositoryNameFromTwoOwnersShowsWhoOwnsEach() {
+        val other = "example/zeros"
+        running.repositories = mapOf(running.repository to "first", other to "second")
+        setup.begin(running)
+        setup.begin(running, repository = other)
+        setup.print(running, "second checkout", repository = other)
+        open()
+        waitForLine("$other · pnpm install")
+        line("$other · ").assertIsDisplayed().performClick()
+        waitFor("second checkout")
+    }
+
+    @Test
     fun theSetupIsFollowedUntilItIsDone() {
         open()
         text("Setting up").assertDoesNotExist()
         setup.begin(running)
         waitFor("Setting up")
         waitForLine("pnpm install")
-        save("setup-runs")
+        save("session-135-running")
         tap("Setting up")
         waitFor("Nothing printed yet")
         setup.print(running, "Packages: +1284")
@@ -425,6 +474,12 @@ class DetailsAppTest {
         compose.onAllNodes(hasText("Show")).onFirst().performClick()
     }
 
+    private fun reopen() {
+        compose.activityRule.scenario.recreate()
+        app.close()
+        open()
+    }
+
     private fun failSetup() {
         setup.begin(running)
         // In red, as the computer has it.
@@ -439,7 +494,7 @@ class DetailsAppTest {
         open()
         waitFor("The setup failed")
         waitFor(OUR_CARD)
-        save("setup-failed")
+        save("session-136-failed")
 
         setup.readRefusal = SampleRefusal(500, "INTERNAL_ERROR")
         showSetup()
@@ -484,24 +539,38 @@ class DetailsAppTest {
     }
 
     @Test
-    fun theAgentGetsTheFailedSetupAndTheCardNeverComesBack() {
+    fun theFailureStaysAfterAssignmentAndReopeningUntilSuccess() {
         failSetup()
         open()
         waitFor("The setup failed")
         tap("Try again")
         app.waitUntil { prompts.isNotEmpty() }
         assertEquals(chat, prompts.single().chat)
-        assertTrue(prompts.single().text, ERROR in prompts.single().text)
+        assertTrue(ERROR in prompts.single().text)
         waitFor(JOB)
-        waitWithout("The setup failed")
-        save("setup-given")
+        compose.mainClock.advanceTimeBy(A_NOTICE)
+        text("The setup failed").assertIsDisplayed()
+        save("session-136-given")
 
         compose.pressBack()
         enter()
         waitFor(JOB)
         compose.mainClock.advanceTimeBy(A_NOTICE)
-        text("The setup failed").assertDoesNotExist()
+        text("The setup failed").assertIsDisplayed()
+        compose.runOnIdle { app.cloud.status(chat, LiveState.Idle) }
+        compose.mainClock.advanceTimeBy(A_NOTICE)
+        text("The setup failed").assertIsDisplayed()
+        reopen()
+        waitFor(OUR_CARD)
+        text("Try again").assertIsNotEnabled()
         assertEquals(1, prompts.size)
+
+        setup.begin(running)
+        setup.end(running, SampleSetup.State.Succeeded, exitCode = 0)
+        waitWithout("The setup failed")
+        waitWithout("Setting up")
+        openDetails()
+        waitFor("Setup finished")
     }
 
     @Test
@@ -515,12 +584,12 @@ class DetailsAppTest {
         tap("Let the agent fix it")
         waitWithout(ERROR)
         waitFor(JOB)
-        text(OUR_CARD).assertDoesNotExist()
+        text(OUR_CARD).assertIsDisplayed()
         save("setup-waits")
         assertEquals(0, prompts.size)
         compose.runOnIdle { app.cloud.status(chat, LiveState.Idle) }
         app.waitUntil { prompts.size == 1 }
-        waitWithout("The setup failed")
+        text("The setup failed").assertIsDisplayed()
     }
 
     @Test

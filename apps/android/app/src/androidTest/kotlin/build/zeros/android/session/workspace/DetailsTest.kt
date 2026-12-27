@@ -440,7 +440,8 @@ class DetailsTest {
         text("The setup failed").assert(hasText("Couldn’t give it to the agent"))
         tap("Try again")
         setup = setup.copy(repair = SetupState.Repair.Given)
-        assertMissing("The setup failed")
+        text("The setup failed").assertIsDisplayed()
+        text("Try again").assertIsNotEnabled()
         assertDone("show", "repair", "repair")
     }
 

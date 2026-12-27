@@ -62,16 +62,23 @@ internal fun SetupNote(
             code == null || run.state != SetupRun.State.Failed -> name
             else -> stringResource(R.string.workspace_setup_exit_command, name, code)
         }
-    if (words == null) return
+    val note = run.named(words) ?: return
     val lines = if (isLargeType()) Int.MAX_VALUE else 1
     // How the command ended stands at the end, so that stays.
     Text(
-        words.withShortWords(),
+        note.withShortWords(),
         color = color,
         overflow = TextOverflow.MiddleEllipsis,
         maxLines = lines,
         style = style,
     )
+}
+
+@Composable
+@ReadOnlyComposable
+internal fun SetupRun.named(note: String?): String? {
+    val name = repositoryName ?: return note
+    return if (note == null) name else stringResource(R.string.chat_task_for, name, note)
 }
 
 /** What went wrong, without the command. */
