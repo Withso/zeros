@@ -363,6 +363,61 @@ class ComposerFlowTest {
         assertEquals("nothing waits any more", listOf("start"), desk.session.done)
     }
 
+    /** Whoever stops the workspace after the tap on Send, on another device too, has the last word. */
+    @Test
+    fun aLaterStopKeepsTheMessageOnThePhone() {
+        desk.workspace.isTaking.value = false
+        attach("spec.md")
+        type("Read this first")
+        waitFor { tiles.singleOrNull()?.state is TileState.Uploading }
+        onMain { composer.send() }
+        assertEquals(SendLook.Waits, composer.look.value.send)
+        onMain { desk.workspace.state.value = LinkState.Asleep }
+        staysAsADraft()
+        waitFor { desk.stays == 0 }
+
+        // Someone starts it again. The file goes up, but the message is still the person's to send.
+        desk.workspace.isTaking.value = true
+        onMain { desk.workspace.state.value = LinkState.Open }
+        waitFor { tiles.single().state is TileState.Ready }
+        staysAsADraft()
+        assertEquals("nobody asked for a start", emptyList<String>(), desk.session.done)
+        onMain { composer.send() }
+        assertEquals(listOf("Read this first"), desk.session.words)
+    }
+
+    @Test
+    fun aStopWhileTheWorkspaceStartsCountsToo() {
+        desk.workspace.state.value = LinkState.Asleep
+        attach("spec.md")
+        type("Read this first")
+        waitFor {
+            tiles.size == 1 &&
+                desk.composers.intake.coming.value
+                    .isEmpty()
+        }
+        onMain { composer.send() }
+        assertEquals(listOf("start"), desk.session.done)
+        onMain { desk.workspace.state.value = LinkState.Opening }
+        assertEquals(SendLook.Waits, composer.look.value.send)
+        onMain { desk.workspace.state.value = LinkState.Asleep }
+        staysAsADraft()
+        assertEquals("a tap starts it once", listOf("start"), desk.session.done)
+
+        onMain { composer.send() }
+        assertEquals("the next tap starts it again", listOf("start", "start"), desk.session.done)
+        onMain { desk.workspace.state.value = LinkState.Open }
+        waitFor { desk.session.words == listOf("Read this first") }
+    }
+
+    private fun staysAsADraft() {
+        rule.waitForIdle()
+        assertEquals(SendLook.On, composer.look.value.send)
+        assertEquals("Read this first", composer.state.words.words.text)
+        assertEquals(listOf("spec.md"), names)
+        assertTrue(desk.session.sent.isEmpty())
+    }
+
     @Test
     fun aTileComesBack() {
         attach("spec.md")
