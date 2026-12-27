@@ -60,6 +60,7 @@ export const scenarioRegistry = [
   fresh("local-links", "local-links", "runLocalLinksSmoke", 1080, 1000),
   fresh("text-selection", "text-selection", "runTextSelectionSmoke", 1440, 1100),
   fresh("chat-selection", "chat-selection", "runChatSelectionSmoke", 1100, 760),
+  fresh("chat-find", "chat-find", "runChatFindSmoke", 1200, 820),
   fresh(
     "git-review-actions",
     "git-review-actions",
@@ -140,6 +141,7 @@ export const scenarioRegistry = [
   ),
   fresh("draft-indicators", "draft-indicators", "runDraftIndicatorsSmoke"),
   fresh("app-sidebar", "app-sidebar", "runAppSidebarSmoke", 1280, 800),
+  fresh("sidebar-sections", "sidebar-sections", "runSidebarSectionsSmoke", 1280, 800, "app-sidebar"),
   fresh("bots", "bots", "runBotsSmoke", 1280, 800),
   fresh("chat-titles", "chat-titles", "runChatTitlesSmoke"),
   shared(
@@ -357,7 +359,9 @@ export const scenarioRegistry = [
   shared("tools", "tools", "runToolsSmoke"),
   shared("native-tools", "native-tools", "runNativeToolsSmoke"),
   shared("codex-transcript", "codex-transcript", "runCodexTranscriptSmoke"),
+  fresh("settings-project-scroll", "settings-scroll", "runSettingsProjectScrollSmoke", 1100, 480),
   shared("repo-settings", "repo-settings", "runRepoSettingsSmoke"),
+  fresh("settings-script-fields", "settings-scripts", "runSettingsScriptFieldsSmoke", 1100, 900),
   shared("folder-workspace", "folder-workspace", "runFolderWorkspaceSmoke"),
   shared(
     "workspace-recovery-navigation",

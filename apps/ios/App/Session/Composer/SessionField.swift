@@ -23,8 +23,10 @@ final class SessionField {
     /// The list of "@", "/" and "#".
     var picking: ComposerPicking?
 
-    /// Where the chat ends at the top, under the title.
-    var top: CGFloat = 0
+    /// Where the chat is on the screen: from right under the title to the keyboard, or to the home indicator.
+    var room = Room()
+    /// The field's height with everything right above it, while it isn't as high as the chat.
+    @ObservationIgnored var small: CGFloat = 0
     /// The whole field, and its words, in the window.
     @ObservationIgnored var frame = CGRect.zero
     @ObservationIgnored var words = CGRect.zero
@@ -38,6 +40,25 @@ final class SessionField {
         return safeBottom < 50 ? BottomGap.of(safeBottom) : 12
     }
 
+    nonisolated struct Room: Equatable, Sendable {
+        var top: CGFloat = 0
+        var bottom: CGFloat = 0
+        /// The safe area below it.
+        var safeBottom: CGFloat = 0
+    }
+
+    /// As high as the chat. Not measured on the field itself: that moves while it grows, and would grow on.
+    var tall: CGFloat { max(200, room.bottom - gap(room.safeBottom) - room.top - Self.edge) }
+
+    /// How high the field and everything right above it stand while it grows to the whole chat and back, from 0 to 1. Nil
+    /// leaves it to what they hold. Growing has a height from its very first moment: without one the field would be as
+    /// high as the chat for that moment, and SwiftUI would then bring its words back from as far below.
+    func height(grown: CGFloat) -> CGFloat? {
+        isFull || grown > 0 ? small + (tall - small) * min(max(grown, 0), 1) : nil
+    }
+
+    /// Between the title and a field that is as high as the chat.
+    static let edge: CGFloat = 4
     /// Between the open field's words and its buttons, and below those.
     static let barGap: CGFloat = 13
     static let barEdge: CGFloat = 10

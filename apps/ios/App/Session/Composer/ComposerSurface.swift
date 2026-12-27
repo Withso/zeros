@@ -36,6 +36,18 @@ extension View {
     func composerTouch(_ side: CGFloat = ComposerSize.button) -> some View { padding((side - ComposerSize.touch) / 2) }
 }
 
+extension View {
+    /// iOS 26 makes a half-high sheet of glass, and draws no glass on it: a search field and the × would have no ground.
+    @ViewBuilder func composerSheetGround() -> some View {
+        if #available(iOS 27, *) {
+            self
+        } else {
+            let ground = Color(uiColor: .systemGroupedBackground)
+            scrollContentBackground(.hidden).background { ground.ignoresSafeArea() }.presentationBackground(ground)
+        }
+    }
+}
+
 /// A round button of the field: +, the microphone, the arrow that opens it to its whole height.
 struct ComposerRoundButton: View {
     let image: String

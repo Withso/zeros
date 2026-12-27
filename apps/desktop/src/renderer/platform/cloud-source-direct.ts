@@ -20,7 +20,7 @@ const RECONNECT = "Cloud's GitHub connection expired. Reconnect it in Settings �
 export const RATE_LIMITED = "GitHub's rate limit was reached. Try again in a few minutes.";
 const REPOSITORY_UNAVAILABLE = "Cloud's GitHub connection can't read this repository. Check repository access in Settings → GitHub.";
 // The route's codes are a fixed set; its message text is never shown.
-const ROUTE_COPY: Record<string, string> = {
+export const CLOUD_COPY: Record<string, string> = {
   not_found: CLOUD_SOURCE_UNAVAILABLE,
   github_connection_required: "Connect GitHub for Cloud in Settings → GitHub to list branches and pull requests.",
   github_authorization_expired: RECONNECT,
@@ -46,9 +46,9 @@ export const PrsSchema = z.object({ pullRequests: z.array(z.object({
 }).strip().refine(pr => pr.url.endsWith(`/pull/${pr.number}`))).max(50) });
 
 export const sourceErrorCode = (error: unknown) => (error as { code?: unknown } | null)?.code;
-export function sourceError(error: unknown, copy: Readonly<Record<string, string>> = ROUTE_COPY): Error {
+export function sourceError(error: unknown, copy: Readonly<Record<string, string>> = CLOUD_COPY, otherwise = TRY_AGAIN): Error {
   const code = sourceErrorCode(error);
-  return new Error(typeof code === "string" && Object.hasOwn(copy, code) ? copy[code] : TRY_AGAIN);
+  return new Error(typeof code === "string" && Object.hasOwn(copy, code) ? copy[code] : otherwise);
 }
 
 async function throughZeros<T>(organizationId: string, repository: string, kind: "branches" | "prs"): Promise<T> {

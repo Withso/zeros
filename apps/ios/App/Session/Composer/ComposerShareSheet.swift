@@ -19,25 +19,13 @@ struct ComposerShareSheet: View {
         NavigationStack {
             List(found) { chat in row(chat) }
                 .contentMargins(.top, 10, for: .scrollContent)
-                .modifier(Ground())
+                .composerSheetGround()
                 .overlay { if found.isEmpty, !share.chats.isEmpty { ContentUnavailableView.search(text: search) } }
                 .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always),
                             prompt: "Search chats")
                 .safeAreaInset(edge: .bottom, spacing: ComposerSize.cardGap) { message }
                 .navigationTitle("Add to a chat").navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .topBarLeading) { Button(role: .close, action: close) } }
-        }
-    }
-
-    /// iOS 26 makes a half-high sheet of glass, and draws no glass on it: the field and the button would have no ground.
-    private struct Ground: ViewModifier {
-        func body(content: Content) -> some View {
-            if #available(iOS 27, *) {
-                content
-            } else {
-                content.scrollContentBackground(.hidden)
-                    .background { Color(uiColor: .systemGroupedBackground).ignoresSafeArea() }
-            }
         }
     }
 

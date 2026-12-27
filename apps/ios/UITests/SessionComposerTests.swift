@@ -55,8 +55,12 @@ final class SessionComposerTests: SessionCase {
     @MainActor func testTheFieldOpensAndClosesAgain() {
         let app = open(1)
         XCTAssertTrue(closed(app).waitForExistence(timeout: 5))
-        // XCTest counts what stands in the field, not its glass: the + is 10 from the edge, which is 14 from the screen's.
         XCTAssertEqual(closed(app).frame.height, 60, accuracy: 1)
+        // VoiceOver looks for the words only where the whole field says it is.
+        XCTAssertEqual(composer(app).frame.minX, 14, accuracy: 1)
+        XCTAssertEqual(composer(app).frame.width, app.frame.width - 28, accuracy: 1)
+        XCTAssertEqual(composer(app).frame.height, 60, accuracy: 1)
+        XCTAssertTrue(closed(app).isHittable)
         XCTAssertEqual(app.buttons["composer-add"].frame.midX, 14 + 10 + 20, accuracy: 1)
         XCTAssertFalse(send(app).exists)
         shoot(app, "composer-01-at-rest")
@@ -129,6 +133,17 @@ final class SessionComposerTests: SessionCase {
         // Right under the title: 4 to the field, and 14 to its words.
         XCTAssertEqual(text(app).frame.minY, app.navigationBars.firstMatch.frame.maxY + 18, accuracy: 3)
         XCTAssertEqual(composer(app).frame.maxY, small.maxY, accuracy: 1)
+        // It stays there while you write, also with the list of "@" above it.
+        let full = composer(app).frame
+        app.typeText(" and ")
+        XCTAssertEqual(composer(app).frame, full)
+        app.typeText("@act")
+        XCTAssertTrue(app.descendants(matching: .any)["composer-list"].firstMatch.waitForExistence(timeout: 10))
+        waitFor("the list and the field share the room") { composer(app).frame.minY > full.minY + 40 }
+        shoot(app, "composer-05-whole-height-with-a-list", settled: composer(app))
+        XCTAssertEqual(composer(app).frame.maxY, full.maxY, accuracy: 1)
+        for _ in 0..<9 { app.typeText(XCUIKeyboardKey.delete.rawValue) }
+        waitFor("the field has the whole room again") { abs(composer(app).frame.minY - full.minY) < 1 }
         size.tap()
         waitFor("and six lines again") { abs(composer(app).frame.height - small.height) < 1 }
     }
@@ -206,10 +221,8 @@ final class SessionComposerTests: SessionCase {
         XCTAssertTrue(tile(app, "Screenshot").waitForExistence(timeout: 10))
         tile(app, "Screenshot").coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.8)).tap()
         waitFor("Apple's viewer covers the chat") { !composer(app).isHittable }
-        // Its bars come a moment after the picture, or with a tap.
-        let done = app.navigationBars.buttons.firstMatch
-        if !done.waitForExistence(timeout: 3) { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
-        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        app.waitForTheViewersPicture()
+        XCTAssertNotNil(app.closeOfTheViewer())
         shoot(app, "composer-41-a-picture-opened")
     }
 
@@ -230,7 +243,10 @@ final class SessionComposerTests: SessionCase {
         let pictures = app.scrollViews.images
         waitFor("the pictures are there", seconds: 20) { pictures.count > 2 }
         shoot(app, "composer-16-photos", settled: composer(app))
-        XCTAssertLessThan(composer(app).frame.maxY, app.buttons["photos-close"].frame.minY)
+        // The × stands in the panel's corner, also once the pictures are there.
+        let close = app.buttons["photos-close"].frame
+        XCTAssertEqual(close.minY, composer(app).frame.maxY + 8 + 14, accuracy: 2)
+        XCTAssertGreaterThan(close.minX, 14)
 
         // Dragged up into the chat.
         let first = pictures.element(boundBy: 1).frame, origin = app.coordinate(withNormalizedOffset: .zero)
@@ -275,7 +291,10 @@ final class SessionComposerTests: SessionCase {
         text(app).typeText("change @puz")
         waitFor("the files are listed") { rows(app).count == 4 }
         shoot(app, "composer-52-files", settled: rows(app).firstMatch)
-        XCTAssertLessThanOrEqual(rows(app).element(boundBy: 3).frame.maxY, composer(app).frame.minY)
+        // The keyboard may still come up between the two questions.
+        waitFor("the list stands on the field") {
+            rows(app).element(boundBy: 3).frame.maxY <= composer(app).frame.minY
+        }
         rows(app).element(boundBy: 3).tap()
         waitFor("the list is closed") { rows(app).count == 0 }
         text(app).typeText("like #16")
@@ -303,8 +322,12 @@ final class SessionComposerTests: SessionCase {
         XCTAssertTrue(item(app, "Copy path").waitForExistence(timeout: 5))
         shoot(app, "composer-62-pill-menu")
         item(app, "Open").tap()
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'struct ActivityLead'")).firstMatch
-            .waitForExistence(timeout: 10))
+        // A text view has its words as its value.
+        let label = NSPredicate(format: "label CONTAINS 'struct ActivityLead'")
+        let value = NSPredicate(format: "value CONTAINS 'struct ActivityLead'")
+        waitFor("the file is open") {
+            app.staticTexts.matching(label).firstMatch.exists || app.textViews.matching(value).firstMatch.exists
+        }
         shoot(app, "composer-62-a-pill-opened")
     }
 

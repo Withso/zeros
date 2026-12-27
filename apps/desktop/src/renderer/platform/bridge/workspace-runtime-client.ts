@@ -428,7 +428,8 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     if (workspaceAccessEnded(target)) throw new Error("Cloud transcript access ended");
     if (!WorkspaceScopeSchema.options.some(schema => schema.shape.placement.value === "cloud" &&
         schema.shape.chatId.safeParse(target.id).success)) return "legacy";
-    const list = () => this.history.peekSnapshot(this.historyKey(target, "chats.list", {})).data;
+    const listKey = this.historyKey(target, "chats.list", {});
+    const list = () => this.history.peekSnapshot(listKey).data;
     const contains = (snapshot: WireRecord) => Array.isArray(snapshot.chats) &&
       snapshot.chats.some(row => record(row).id === chatId) &&
       !(Array.isArray(snapshot.chatDeletions) && snapshot.chatDeletions.includes(chatId));
@@ -441,6 +442,8 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       if (lifetime.signal.aborted || !live?.transcriptOwner || this.historySource(live) !== "control-plane" || !contains(live)) return null;
       const peer = this.peers.get(cloudWorkspaceKey(target));
       if (peer && !peer.retired && peer.ownRead && !contains(peer.snapshot)) return null;
+      // Counts as a use: many older pages must not push out the list they need.
+      this.history.getSnapshot(listKey);
       return resolve(target, live.transcriptOwner);
     } };
   }

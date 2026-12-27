@@ -6,6 +6,16 @@ import {
 } from "../shortcuts-catalog";
 import { PALETTE_ACTION_SHORTCUTS } from "../command-palette-model";
 
+/** Every chord a catalog entry stands for: ⌘1–9 is nine of them, and the order
+ *  the modifiers are written in makes no difference. */
+function pressedChords(text: string): string[] {
+  const [, written, key] = /^([⌃⌥⇧⌘]*)(.+)$/.exec(text)!;
+  const modifiers = [..."⌃⌥⇧⌘"].filter((glyph) => written.includes(glyph)).join("");
+  const range = /^(\d)–(\d)$/.exec(key);
+  if (!range) return [modifiers + key.toUpperCase()];
+  return Array.from({ length: Number(range[2]) - Number(range[1]) + 1 }, (_, index) => modifiers + (Number(range[1]) + index));
+}
+
 describe("SHORTCUT_CATEGORIES", () => {
   it("exposes the four review categories in order", () => {
     expect(SHORTCUT_CATEGORIES.map((c) => c.label)).toEqual([
@@ -64,6 +74,7 @@ describe("SHORTCUT_CATEGORIES", () => {
       ["toggle-sidebar", ["⌘B"]],
       ["previous-workspace", ["⌥⌘↑"]],
       ["next-workspace", ["⌥⌘↓"]],
+      ["archive-workspace", ["⇧⌘A"]],
       ["previous-chat", ["⌘←"]],
       ["next-chat", ["⌘→"]],
       ["cycle-chat-tabs", ["⇧⌘[", "⇧⌘]"]],
@@ -72,15 +83,17 @@ describe("SHORTCUT_CATEGORIES", () => {
       ["next-side-tab", ["⌥⌘→"]],
       ["scroll-agent-panel-top", ["⇧⌘↑"]],
       ["scroll-agent-panel-bottom", ["⇧⌘↓"]],
+      ["scroll-agent-panel-page", ["Page Up", "Page Down"]],
       ["copy-chat", ["⌥⌘C"]],
       ["fork-chat", ["⌥⌘↵"]],
-      ["copy-link", ["⇧⌘C"]],
+      ["copy-link", ["⌃⌘C"]],
+      ["git-show-uncommitted", ["⇧⌘C"]],
     ] as const) expect(shortcuts.get(id)?.keys).toEqual(keys);
     for (const id of ["previous-message", "next-message"]) {
-      expect(shortcuts.get(id)?.label).toContain("user message");
+      expect(shortcuts.get(id)?.label).toContain("user message (when the message box is empty)");
     }
-    expect(shortcuts.get("scroll-agent-panel-top")?.label).toBe("Scroll agent panel to top");
-    expect(shortcuts.get("scroll-agent-panel-bottom")?.label).toBe("Scroll agent panel to bottom");
+    expect(shortcuts.get("scroll-agent-panel-top")?.label).toBe("Scroll agent panel to top (when the message box is empty)");
+    expect(shortcuts.get("scroll-agent-panel-bottom")?.label).toBe("Scroll agent panel to bottom (when the message box is empty)");
     expect(shortcuts.has("first-message")).toBe(false);
     expect(shortcuts.has("last-message")).toBe(false);
     // Workspace tabs (decision 7): ⌘1–⌘8 by position, ⌘9 the last tab.
@@ -108,6 +121,11 @@ describe("SHORTCUT_CATEGORIES", () => {
     expect(shortcuts.get("new-terminal")?.label).toBe("New terminal (in a terminal)");
   });
 
+  it("lists the arrows that bring earlier prompts back, beside the caret's own", () => {
+    const shortcut = SHORTCUT_CATEGORIES.find(category => category.id === "chats")!.shortcuts.find(entry => entry.id === "recall-prompts");
+    expect(shortcut).toMatchObject({ label: "Bring back earlier prompts (in empty composer)", keys: ["↑", "↓"] });
+  });
+
   it("lists every chord the command palette shows", () => {
     const listed = new Set(SHORTCUT_CATEGORIES.flatMap((category) => category.shortcuts.flatMap((shortcut) => shortcut.keys)));
     expect(PALETTE_ACTION_SHORTCUTS.length).toBeGreaterThan(0);
@@ -124,6 +142,26 @@ describe("SHORTCUT_CATEGORIES", () => {
       ["save-file", ["⌘S"]],
       ["toggle-right-panel", ["⌥⌘B"]],
     ] as const) expect(shortcuts.get(id)?.keys).toEqual(keys);
+  });
+
+  it("never gives two shortcuts the same keys in the same place", () => {
+    const owners = new Map<string, string[]>();
+    for (const { id, keys } of SHORTCUT_CATEGORIES.flatMap((category) => category.shortcuts)) {
+      for (const chord of new Set(keys.flatMap(pressedChords))) owners.set(chord, [...(owners.get(chord) ?? []), id]);
+    }
+    const shared = Object.fromEntries([...owners].filter(([, ids]) => ids.length > 1));
+    // Each pair is told apart by where the keyboard is: a terminal takes ⌘T and
+    // ⌘W, the composer takes the arrows, an open find bar takes ⇧⌘G. Add a pair
+    // only with such a place.
+    expect(shared).toEqual({
+      "⌘T": ["new-chat", "new-terminal"],
+      "⌘W": ["close-tab", "close-terminal"],
+      "⌘←": ["previous-chat", "composer-line-boundary"],
+      "⌘→": ["next-chat", "composer-line-boundary"],
+      "⌘↑": ["previous-message", "composer-document-boundary"],
+      "⌘↓": ["next-message", "composer-document-boundary"],
+      "⇧⌘G": ["find-step", "git-open-on-github"],
+    });
   });
 
   it("gives every shortcut a label and non-empty key chords", () => {

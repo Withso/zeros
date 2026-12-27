@@ -57,12 +57,13 @@ const repository = { id: "example/repo", owner: "example", name: "repo", default
 const pr: DispatcherBase = { kind: "pr", label: "#7 Fix it", branch: "refs/heads/fix", prNumber: 7, prUrl: "https://github.com/example/repo/pull/7" } as DispatcherBase;
 const feature: DispatcherBase = { kind: "branch", label: "feature", branch: "refs/heads/feature", source: "github" } as DispatcherBase;
 
-const local = (value: DispatcherBase | null, onChange = vi.fn()) => createElement(CreateFromSource, { project, value, onChange });
+const issueActions = { onPick: () => {}, onOpenSettings: () => {} };
+const local = (value: DispatcherBase | null, onChange = vi.fn()) => createElement(CreateFromSource, { project, value, onChange, issueActions });
 const cloud = (value: DispatcherBase | null, onChange = vi.fn()) =>
-  createElement(CloudComputerSourcePicker, { readKey: "source", repository, defaultBranch: "main", value, onChange, active: true, disabled: false });
+  createElement(CloudComputerSourcePicker, { readKey: "source", repository, defaultBranch: "main", value, onChange, active: true, disabled: false, issueActions });
 /** A computer's own menu, with GitHub's lists. */
 const computer = (value: DispatcherBase | null, onChange = vi.fn()) =>
-  createElement(CloudComputerSourcePicker, { readKey: "source", placement: "computer", repository, defaultBranch: "main", value, onChange, active: true, disabled: false });
+  createElement(CloudComputerSourcePicker, { readKey: "source", placement: "computer", repository, defaultBranch: "main", value, onChange, active: true, disabled: false, issueActions });
 
 const trigger = () => document.querySelector<HTMLElement>("[data-create-source-trigger]")!;
 const clear = () => document.querySelector<HTMLElement>("[data-create-source-clear]");
@@ -78,6 +79,16 @@ describe.each([
   ["cloud", cloud, "Pull requests", "cloud"],
   ["another computer's", computer, "Pull requests", "computer"],
 ])("%s 'Create from'", (_, picker, prsLabel, placement) => {
+  it("remembers the issues too, though none becomes the source", () => {
+    render(picker(null));
+    openPicker();
+    press(tab("Issues"));
+    closePicker();
+    expect(JSON.parse(localStorage.getItem(createSourceTabStorageKey)!)[placement]).toBe("issues");
+    openPicker();
+    expect(activeTab()).toBe("Issues");
+  });
+
   it("reopens on the tab used last when no source is chosen", () => {
     render(picker(null));
     openPicker();

@@ -118,7 +118,6 @@ final class SharedMessages {
             models[id] = nil
             going.remove(id)
         }
-        if suggests { ShareSuggestions.forget(workspace) }
     }
 
     func invalidate() {

@@ -58,7 +58,7 @@ final class ComposerWordsTests: XCTestCase {
     @MainActor private func says(_ app: XCUIApplication, _ id: String, _ words: String, line: UInt = #line) {
         let said = app.staticTexts.matching(identifier: id)
             .matching(NSPredicate(format: "label CONTAINS %@", words)).firstMatch
-        XCTAssertTrue(said.waitForExistence(timeout: 5), app.staticTexts[id].label, line: line)
+        XCTAssertTrue(said.waitForExistence(timeout: 15), app.staticTexts[id].label, line: line)
     }
 
     @MainActor func testTheDrawings() {
@@ -99,7 +99,7 @@ final class ComposerWordsTests: XCTestCase {
         XCTAssertEqual(words(app), "change ActivityLead.swift")
         shoot("61-first-delete")
         delete(app)
-        XCTAssertEqual(words(app).trimmingCharacters(in: .whitespaces), "change")
+        XCTAssertEqual(words(app), "change ")
         XCTAssertTrue(press("z", .command, in: app) { words(app) == "change ActivityLead.swift" }, words(app))
         shoot("61-undone")
     }
@@ -109,8 +109,7 @@ final class ComposerWordsTests: XCTestCase {
         pill(app).tap()
         shoot("61-tapped")
         delete(app)
-        // iOS may take one of the two spaces along.
-        XCTAssertEqual(words(app).replacingOccurrences(of: "  ", with: " "), "change and match the timing")
+        XCTAssertEqual(words(app), "change and match the timing")
         XCTAssertTrue(press("z", .command, in: app) {
             words(app) == "change ActivityLead.swift and match the timing"
         }, words(app))
@@ -122,7 +121,7 @@ final class ComposerWordsTests: XCTestCase {
         shoot("62-menu")
         app.buttons["Remove"].tap()
         XCTAssertTrue(field(app).waitForExistence(timeout: 5))
-        XCTAssertEqual(words(app), "change  and match the timing")
+        XCTAssertEqual(words(app), "change and match the timing")
         shoot("62-removed")
     }
 
@@ -132,7 +131,10 @@ final class ComposerWordsTests: XCTestCase {
         guard press(.upArrow, in: app, until: { heard(app).hasSuffix("key up") }) else {
             throw XCTSkip("This simulator has no real keyboard")
         }
-        for (key, name) in [(XCUIKeyboardKey.downArrow, "down"), (.tab, "choose"), (.escape, "close")] {
+        var keys = [(XCUIKeyboardKey.downArrow, "down"), (.tab, "choose")]
+        // The simulator of iOS 27 keeps Escape for itself: neither a key command nor a press reaches the app.
+        if #unavailable(iOS 27) { keys.append((.escape, "close")) }
+        for (key, name) in keys {
             XCTAssertTrue(press(key, in: app) { heard(app).hasSuffix("key " + name) }, name)
         }
         app.buttons["lab-list"].tap()

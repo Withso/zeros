@@ -3,6 +3,7 @@ import { runNewTabEnvironmentSmoke } from "./ui-smoke-new-tab-environment.mjs";
 import { runSetupSidebarSmoke } from "./ui-smoke-setup-sidebar.mjs";
 import { runTerminalLifecycleSmoke } from "./ui-smoke-terminal-lifecycle.mjs";
 import { runTerminalHotkeysSmoke } from "./ui-smoke-terminal-hotkeys.mjs";
+import { runTerminalFindSmoke } from "./ui-smoke-terminal-find.mjs";
 
 function lastRunFor(page, workspaceId) {
   return page.evaluate(
@@ -1307,4 +1308,5 @@ export async function runTerminalWorkbenchSmoke({ page, check }) {
   await runNewTabEnvironmentSmoke({ page, check });
   await runTerminalLifecycleSmoke({ page, check });
   await runTerminalHotkeysSmoke({ page, check });
+  await runTerminalFindSmoke({ page, check });
 }

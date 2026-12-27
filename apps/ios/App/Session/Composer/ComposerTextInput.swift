@@ -15,6 +15,8 @@ final class ComposerTextInput: UITextView {
     private var isPlacing = false
     private var measured: (width: CGFloat, height: CGFloat)?
     private var isOver = false
+    /// How high it was when it was last laid out.
+    private var lastHeight: CGFloat = 0
 
     private let hint = UILabel()
     private let touch = ComposerPillTouch()
@@ -35,6 +37,8 @@ final class ComposerTextInput: UITextView {
         // Else a pasted picture would land among the words.
         allowsEditingTextAttributes = false
         allowedWritingToolsResultOptions = .plainText
+        // UIKit puts the keyboard's grey guess at the next word among those you wrote, so it would be sent with them.
+        inlinePredictionType = .no
         accessibilityIdentifier = "composer-text"
         hint.numberOfLines = 0
         hint.isAccessibilityElement = false
@@ -133,7 +137,7 @@ final class ComposerTextInput: UITextView {
         invalidateIntrinsicContentSize()
     }
 
-    /// The space beside a deleted pill may go along, and undo selects both. Selected is the pill.
+    /// A space beside a deleted pill may have gone along, and undo selects both. Selected is the pill.
     private func undone() {
         guard isFirstResponder, selectedRange.length == 2 else { return }
         let places = [selectedRange.location, selectedRange.location + 1]
@@ -191,15 +195,21 @@ final class ComposerTextInput: UITextView {
         }
     }
 
-    /// Puts words where the cursor is, as if you had typed them.
-    private func insert(_ new: ComposerText) {
-        let place = selectedRange.location
+    /// Puts words where the cursor is, or in place of a range, as if you had typed them.
+    private func insert(_ new: ComposerText, over range: NSRange? = nil) {
+        let range = range ?? selectedRange
         isPlacing = true
-        replace(selectedRange, with: new)
-        selectedRange = NSRange(location: place + new.string.utf16.count, length: 0)
+        replace(range, with: new)
+        selectedRange = NSRange(location: range.location + new.string.utf16.count, length: 0)
         isPlacing = false
         wordsChanged()
         scrollRangeToVisible(selectedRange)
+    }
+
+    /// UIKit would take the space before a selected pill along, also from the end, where the next word needs it.
+    override func deleteBackward() {
+        guard selectedPill != nil else { return super.deleteBackward() }
+        insert(ComposerText(), over: held.rangeToRemove(pillAt: selectedRange.location))
     }
 
     private func restyle() {
@@ -255,9 +265,12 @@ final class ComposerTextInput: UITextView {
         // While it still grows it doesn't scroll: UIKit would move the words up for the new line, and down again once
         // the field has grown.
         let scrolls = words > bounds.height + 0.5
-        if scrolls != isScrollEnabled {
+        let isLower = bounds.height < lastHeight - 0.5
+        lastHeight = bounds.height
+        if scrolls != isScrollEnabled || isLower {
             isScrollEnabled = scrolls
-            if scrolls { scrollRangeToVisible(selectedRange) }
+            // UIKit keeps the first line it shows, and the cursor would be below the last one.
+            if scrolls { showCursor(among: words) }
         }
         // The selection's handles stand out above the first line.
         clipsToBounds = scrolls
@@ -270,6 +283,17 @@ final class ComposerTextInput: UITextView {
             // SwiftUI may be in the middle of its layout.
             Task { field.overflows(isOver) }
         }
+    }
+
+    /// Scrolls to the cursor's line, at once: UIKit's own way there takes a while, and shows other lines meanwhile.
+    private func showCursor(among words: CGFloat) {
+        guard let end = selectedTextRange?.end else { return }
+        let cursor = caretRect(for: end)
+        guard !cursor.isNull, !cursor.isInfinite else { return }
+        // In whole lines, so that none is cut.
+        let top = ((cursor.minY + 1) / style.line).rounded(.down) * style.line
+        let bottom = ((cursor.maxY - 1) / style.line).rounded(.up) * style.line
+        contentOffset.y = min(max(min(contentOffset.y, top), bottom - bounds.height), max(0, words - bounds.height))
     }
 
     /// The light pill says what is selected, so UIKit's blue ground and handles go.

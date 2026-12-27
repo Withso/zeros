@@ -36,7 +36,7 @@ import {
 } from "..";
 // Not on the barrel: the process-local login cache is an internal hint for
 // branch prefixing, not part of the git layer's public surface.
-import { canDeletePublishedBranch, listRepositoryBranches, listUserRepositories, cachedGithubLogin } from "../github";
+import { canDeletePublishedBranch, getIssue, listIssues, listRepositoryBranches, listUserRepositories, cachedGithubLogin } from "../github";
 
 const execFileAsync = promisify(execFile);
 
@@ -1030,6 +1030,37 @@ describe("github", () => {
         { owner: "ada", name: "dotfiles", private: false, pushedAt: null },
       ]);
       expect(calls).toEqual([{ sort: "pushed", direction: "desc", per_page: 100, page: 1 }]);
+    });
+  });
+
+  describe("a repository's issues", () => {
+    const row = (number: number) => ({ number, title: `Issue ${number}`, html_url: `https://github.com/acme/atlas/issues/${number}`, state: "open", created_at: "2026-12-20T10:00:00Z", user: { login: "mira" }, body: "It fails.", comments: 0, labels: [] });
+    let asked: string[];
+    const answer = (reply: (path: string) => unknown) => { Object.assign(mock.octokit, { request: async (path: string) => { asked.push(path); return { data: reply(path) }; } }); };
+    beforeEach(() => {
+      asked = [];
+      store.setToken("test-read-credential");
+      // It was renamed since: GitHub answers with its current name.
+      mock.setRepoGetResponse(() => ({ data: { full_name: "acme/atlas", has_issues: true } }));
+    });
+    it("lists, searches and reads them under the repository's current name", async () => {
+      answer(path => path.includes("/search/") ? { total_count: 1, items: [row(4)] } : path.endsWith("/9") ? row(9) : [row(9), { ...row(8), pull_request: {} }]);
+      expect((await listIssues({ owner: "acme", repo: "former" })).issues.map(issue => issue.number)).toEqual([9]);
+      expect((await listIssues({ owner: "acme", repo: "former", search: "login :x {y}" })).issues.map(issue => issue.number)).toEqual([4]);
+      expect(await getIssue({ owner: "acme", repo: "former", number: 9 })).toMatchObject({ number: 9, author: "mira", body: "It fails." });
+      expect(asked).toEqual(["GET /repos/acme/atlas/issues?state=open&sort=created&direction=desc&per_page=100&page=1", expect.stringMatching(/^GET \/search\/issues\?q=repo%3Aacme%2Fatlas\+is%3Aissue[^:{}]*$/), "GET /repos/acme/atlas/issues/9"]);
+    });
+    it("says that they are off, that one is gone, and that the connection may not read them", async () => {
+      answer(() => ({ ...row(9), pull_request: {} }));
+      await expect(getIssue({ owner: "acme", repo: "atlas", number: 9 })).rejects.toMatchObject({ message: "This issue is no longer in this repository." });
+      for (const status of [404, 410]) {
+        Object.assign(mock.octokit, { request: async () => { throw makeGithubError(status, "Gone"); } });
+        await expect(getIssue({ owner: "acme", repo: "atlas", number: 9 })).rejects.toMatchObject({ message: "This issue is no longer in this repository." });
+      }
+      Object.assign(mock.octokit, { request: async () => { throw makeGithubError(403, "Resource not accessible by integration"); } });
+      await expect(listIssues({ owner: "acme", repo: "atlas" })).rejects.toMatchObject({ code: "GITHUB_FORBIDDEN_SCOPE" });
+      mock.setRepoGetResponse(() => ({ data: { full_name: "acme/atlas", has_issues: false } }));
+      expect(await listIssues({ owner: "acme", repo: "atlas" })).toEqual({ issues: [], off: true });
     });
   });
 

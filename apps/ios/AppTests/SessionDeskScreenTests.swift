@@ -140,6 +140,26 @@ import ZerosCore
         await screen.close()
     }
 
+    @Test func aFieldAsHighAsTheChatStaysBetweenTheTitleAndTheKeyboard() {
+        let field = SessionField()
+        for (bottom, safeBottom) in [(CGFloat(840), CGFloat(34)), (538, 336)] {
+            field.room = .init(top: 116, bottom: bottom, safeBottom: safeBottom)
+            #expect(field.room.top + SessionField.edge + field.tall + field.gap(safeBottom) == bottom)
+        }
+    }
+
+    /// Without a height for its first moment it had the whole chat at once, and its words came back from below.
+    @Test func aFieldGrowsFromTheHeightItHas() {
+        let field = SessionField()
+        field.room = .init(top: 116, bottom: 538, safeBottom: 336)
+        field.small = 240
+        #expect(field.height(grown: 0) == nil)
+        field.isFull = true
+        #expect([0, 1, 1.1].map { field.height(grown: $0) } == [240, field.tall, field.tall])
+        field.isFull = false
+        #expect([1, 0, -0.1].map { field.height(grown: $0) } == [field.tall, nil, nil])
+    }
+
     // MARK: What the buttons do
 
     @Test(.timeLimit(.minutes(1))) func aPlanGoesToANewChatAndTheScreenFollows() async throws {

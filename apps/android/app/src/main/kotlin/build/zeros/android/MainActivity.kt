@@ -16,6 +16,7 @@ import build.zeros.cloud.isOnline
 import build.zeros.core.auth.SignInFlow
 import build.zeros.design.ZerosTheme
 import build.zeros.home.AccountScreen
+import build.zeros.session.SessionScreen
 
 class MainActivity : ComponentActivity() {
     private val model: AccessModel by viewModels { AccessModel.Factory }
@@ -58,7 +59,20 @@ class MainActivity : ComponentActivity() {
                 ) { person ->
                     // After a change of the account, the last one's home may end a moment later.
                     home?.takeIf { it.accountId == person.id }?.let {
-                        AccountScreen(it, person, isBusy, model::signOut)
+                        AccountScreen(
+                            home = it,
+                            person = person,
+                            isSigningOut = isBusy,
+                            onSignOut = model::signOut,
+                            workspace =
+                                if (BuildConfig.SESSIONS) {
+                                    { organization, id, connection, onBack ->
+                                        SessionScreen(organization, id, connection, onBack)
+                                    }
+                                } else {
+                                    null
+                                },
+                        )
                     }
                 }
             }

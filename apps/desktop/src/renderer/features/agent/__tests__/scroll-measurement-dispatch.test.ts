@@ -19,7 +19,7 @@ vi.mock("react", async original => ({
 }));
 
 import { CheckpointRail } from "../checkpoint-rail";
-import { scrollChatToBoundary } from "../chat-scroll-navigation";
+import { scrollChatByPage, scrollChatToBoundary } from "../chat-scroll-navigation";
 import { useStickyBottom } from "../use-sticky-bottom";
 
 const cleanups: Array<() => void> = [];
@@ -135,6 +135,58 @@ describe("scroll measurements with an idle React parent", () => {
     expect(el.scrollTop).toBe(1988);
     navigateRef.current!("first");
     expect(el.scrollTop).toBe(0);
+  });
+
+  it.each([true, undefined])("Previous leads to the prompt of the answer being read, and Next stays below the last one (local=%s)", local => {
+    hooks.scope = local;
+    const el = scroller();
+    el.scrollHeight = 5000;
+    const navigateRef = { current: null as ((direction: "previous" | "next" | "first" | "last") => boolean) | null };
+    CheckpointRail({
+      scrollEl: el as unknown as HTMLElement,
+      checkpoints: [0, 1, 2].map(index => ({ id: `prompt-${index}`, text: `Prompt ${index}` })),
+      bottomSpacerPx: 0, onBottomSpacerChange: vi.fn(), navigateRef,
+    });
+    commit();
+    // The end of a long last answer.
+    el.scrollTop = 4400;
+    expect(navigateRef.current!("next")).toBe(true);
+    expect(el.scrollTop).toBe(4400);
+    navigateRef.current!("previous");
+    expect(el.scrollTop).toBe(1988);
+    navigateRef.current!("previous");
+    expect(el.scrollTop).toBe(988);
+    // Paging away releases the prompt the jump had selected.
+    scrollChatByPage(el as unknown as HTMLElement, 1); scrollChatByPage(el as unknown as HTMLElement, 1);
+    expect(el.scrollTop).toBe(988 + 2 * 525);
+    navigateRef.current!("previous");
+    expect(el.scrollTop).toBe(1988);
+  });
+
+  it.each([true, undefined])("a page key leaves a growing answer and sticks again at its end (local=%s)", local => {
+    hooks.scope = local;
+    const el = scroller(1800), page = (direction: -1 | 1) => scrollChatByPage(el as unknown as HTMLElement, direction);
+    useStickyBottom(el as unknown as HTMLElement, []); commit();
+    page(-1);
+    expect(el.scrollTop).toBe(1275);
+    grow(el, 3);
+    expect(el.scrollTop).toBe(1275);
+    page(1); page(1);
+    grow(el, 3);
+    expect(el.scrollTop).toBe(el.scrollHeight - el.clientHeight);
+    // Nothing to scroll: a page key must not stop a short chat from following.
+    page(1);
+    grow(el, 3);
+    expect(el.scrollTop).toBe(el.scrollHeight - el.clientHeight);
+  });
+
+  it("a page key in a chat that fits its pane still follows the next answer", () => {
+    const el = scroller();
+    el.scrollHeight = 600;
+    useStickyBottom(el as unknown as HTMLElement, []); commit();
+    scrollChatByPage(el as unknown as HTMLElement, -1);
+    grow(el, 3);
+    expect(el.scrollTop).toBe(60);
   });
 
   it.each(["Personal Local", "organization-local"])("%s follows 100 growth rounds without retaining no-op updaters", () => {

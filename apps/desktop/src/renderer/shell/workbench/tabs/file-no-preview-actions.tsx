@@ -5,8 +5,8 @@ import { toast } from "@/renderer/shared/ui/primitives/elements";
 import {
   canDownloadWorkspaceFile,
   canOpenWorkspaceFile,
-  downloadWorkspaceFile,
   openWorkspaceFile,
+  saveWorkspaceFile,
 } from "../file-download";
 
 /** The way out of a file Zeros can't show: save it, or open it on this Mac. */
@@ -23,11 +23,7 @@ export function FileNoPreviewActions({ cwd, path }: { cwd?: string; path: string
           loading={downloading}
           onClick={() => {
             setDownloading(true);
-            void downloadWorkspaceFile(download, path)
-              .catch((error: unknown) =>
-                toast.error(error instanceof Error && /too large/.test(error.message)
-                  ? error.message : "Couldn't download this file."))
-              .finally(() => setDownloading(false));
+            void saveWorkspaceFile(download, path).finally(() => setDownloading(false));
           }}
         >
           <Download />

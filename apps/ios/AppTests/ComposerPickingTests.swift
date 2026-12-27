@@ -26,7 +26,7 @@ private actor Desk {
     private let desk = Desk()
 
     private static let files = #"""
-    {"files":["apps/desktop/src/renderer/shared/puzzle/index.ts","apps/desktop/src/renderer/shared/ui/puzzle-motion.ts",
+    {"files":["Mac/desktop/src/renderer/shared/puzzle/index.ts","Mac/desktop/src/renderer/shared/ui/puzzle-motion.ts",
     "apps/ios/Tests/puzzle-vectors.json","apps/ios/App/Design/PuzzleGlyph.swift","README.md"]}
     """#
     private static let skills = #"""
@@ -86,7 +86,7 @@ private actor Desk {
         #expect(!picking.isOpen)
         try await until("rows") { picking.isOpen && !picking.rows.isEmpty }
         let best = PathRanking.mentions(PathRanking.entries(files: [
-            "apps/desktop/src/renderer/shared/puzzle/index.ts", "apps/desktop/src/renderer/shared/ui/puzzle-motion.ts",
+            "Mac/desktop/src/renderer/shared/puzzle/index.ts", "Mac/desktop/src/renderer/shared/ui/puzzle-motion.ts",
             "apps/ios/Tests/puzzle-vectors.json", "apps/ios/App/Design/PuzzleGlyph.swift", "README.md",
         ]), query: "puz").map(\.pill.label)
         #expect(names(picking) == best.reversed())

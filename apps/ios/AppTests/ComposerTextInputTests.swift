@@ -146,10 +146,20 @@ struct ComposerTextInputTests {
         #expect(page.input.selectedRange == pill && page.selection == pill)
         #expect(page.deletes(pill))
         page.input.deleteBackward()
-        #expect(page.text.pills.isEmpty)
+        #expect(page.text == ComposerText("change ") && page.selection == NSRange(location: 7, length: 0))
 
         try #require(page.input.undoManager).undo()
         #expect(page.text == ComposerText("change \(mark)", pills: [file]))
+    }
+
+    @Test func aDeletedPillLeavesOneSpace() throws {
+        let page = try Page(ComposerText("change \(mark) now", pills: [file]))
+        page.input.selectedRange = NSRange(location: 7, length: 1)
+        page.input.deleteBackward()
+        #expect(page.text == ComposerText("change now") && page.selection == NSRange(location: 7, length: 0))
+
+        try #require(page.input.undoManager).undo()
+        #expect(page.text == ComposerText("change \(mark) now", pills: [file]))
     }
 
     @Test func wordsBehindAPillHaveNothingOfIt() throws {
@@ -226,6 +236,27 @@ struct ComposerTextInputTests {
         page.input.insertText("\n7")
         page.layOut()
         #expect(page.input.frame.height == 6 * line && page.input.isScrollEnabled)
+    }
+
+    @Test(arguments: [0, 38]) func theCursorsLineStaysInSightWhenItGetsLower(cursor: Int) async throws {
+        let page = try Page(ComposerText((1...16).map(String.init).joined(separator: "\n")))
+        let input = page.input, line = input.style.line
+        page.selection.location = cursor
+        page.update()
+        // As high as all of them, and as high as most of them.
+        for lines in [20, 13] {
+            input.frame.size.height = CGFloat(lines) * line
+            input.layoutIfNeeded()
+            page.layOut()
+            #expect(input.frame.height == 6 * line)
+            // At once, and it stays there.
+            for pause in [0, 400] {
+                try await Task.sleep(for: .milliseconds(pause))
+                let place = input.caretRect(for: try #require(input.selectedTextRange).end)
+                #expect(place.minY > input.bounds.minY - 2 && place.maxY < input.bounds.maxY + 2,
+                        "\(lines) lines, after \(pause): \(place) in \(input.bounds)")
+            }
+        }
     }
 
     @Test func moreThanSixLinesAreTold() async throws {

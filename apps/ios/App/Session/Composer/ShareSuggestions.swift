@@ -4,7 +4,7 @@ import ZerosCore
 
 /// Your last chats in the top row of Apple's share sheet. iOS shows them by itself, from the messages it was told you
 /// sent; the app and the extension both tell it.
-enum ShareSuggestions {
+nonisolated struct ShareSuggestions: ShareSuggesting {
     /// You sent a message to this chat.
     static func sent(to chat: SharedChat) {
         let intent = INSendMessageIntent(
@@ -18,13 +18,11 @@ enum ShareSuggestions {
         interaction.donate(completion: nil)
     }
 
-    /// Access to the workspace ended.
-    static func forget(_ workspace: ChatCacheKey.Workspace) {
-        INInteraction.delete(with: group(workspace), completion: nil)
+    func forget(_ workspace: ChatCacheKey.Workspace) {
+        INInteraction.delete(with: Self.group(workspace), completion: nil)
     }
 
-    /// You signed out.
-    static func forgetAll() { INInteraction.deleteAll(completion: nil) }
+    func forgetAll() { INInteraction.deleteAll(completion: nil) }
 
     private static func group(_ workspace: ChatCacheKey.Workspace) -> String {
         [workspace.organizationID, workspace.workspaceID].joined(separator: "/").lowercased()

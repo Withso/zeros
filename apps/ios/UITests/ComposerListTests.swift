@@ -76,7 +76,7 @@ final class ComposerListTests: XCTestCase {
         // A folder ends with a slash.
         type("@puzzle", app)
         choose(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'puzzle/'")).firstMatch)
-        XCTAssertTrue(sent(app).contains("`apps/desktop/src/renderer/shared/puzzle/`"), sent(app))
+        XCTAssertTrue(sent(app).contains("`Mac/desktop/src/renderer/shared/puzzle/`"), sent(app))
     }
 
     @MainActor func testRestingLinesWhileTheListLoads() {

@@ -191,4 +191,34 @@ struct SharedInboxTests {
         #expect(await inbox.chats().map(\.title) == ["kept"])
         #expect(try await inbox.messages(of: person).isEmpty)
     }
+
+    // MARK: Apple's share sheet
+
+    /// Writes down what iOS is told to forget.
+    private final class Suggestions: ShareSuggesting, @unchecked Sendable {
+        private let lock = NSLock()
+        private var list: [String] = []
+        var forgotten: [String] { lock.withLock { list } }
+
+        func forget(_ workspace: ChatCacheKey.Workspace) { lock.withLock { list.append(workspace.workspaceID) } }
+        func forgetAll() { lock.withLock { list.append("all") } }
+    }
+
+    /// Through the saved data that a sign-out, a session that ended elsewhere and a lost access all erase.
+    @Test func whatYouLoseAlsoLeavesApplesShareSheet() async throws {
+        defer { clean() }
+        let suggestions = Suggestions()
+        let inbox = SharedInbox(directory: shared, suggestions: suggestions)
+        let cache = GRDBChatCache.inMemory(shared: inbox)
+        for (name, organization) in [("a", "Org"), ("b", "Org"), ("c", "Other"), ("d", "Other")] {
+            try await inbox.use(chat(key("chat", workspace: name, organization: organization)))
+        }
+        try await cache.purge(key("chat", workspace: "A").workspace)
+        #expect(suggestions.forgotten == ["a"])
+        try await cache.purgeOrganizations(of: person, keeping: ["org"])
+        #expect(suggestions.forgotten.dropFirst().sorted() == ["c", "d"])
+        #expect(await inbox.chats().map(\.key.workspace.workspaceID) == ["b"])
+        try await cache.purge(person)
+        #expect(suggestions.forgotten.last == "all")
+    }
 }

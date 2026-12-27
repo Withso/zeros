@@ -15,6 +15,7 @@ import { assertNoRemoteIdentity, remoteUnavailableError } from "./cloud-runtime-
 import { DESIGN_COMPONENT_BINDINGS_CAPABILITY, DESIGN_COMPONENT_BINDINGS_PARAM, DESIGN_INSTANCE_SLOT_TEXT_CAPABILITY, DESIGN_INSTANCE_SLOT_TEXT_PARAM, DESIGN_OPTIONS_SHOW_NOTHING_CAPABILITY, DESIGN_OPTIONS_SHOW_NOTHING_PARAM } from "@zeros/protocol/design-catalog";
 import { CLOUD_GITHUB_PR_OPERATIONS } from "@zeros/protocol/cloud-github-pr";
 import type { GitBlameResult } from "@zeros/protocol/git-review-actions";
+import type { GithubIssue, GithubIssueList } from "@zeros/protocol/github-issues";
 import { WORKSPACE_NAME_LIMIT, WORKSPACE_TITLE_CODE_POINTS_FEATURE } from "@zeros/protocol/workspace-display-name";
 import { isWorkspaceNumber } from "@zeros/protocol/local-orchestration";
 import { MCP_SERVER_OUTPUT_OP, mcpServerOutputSchema, type McpServerOutput } from "@zeros/protocol/agent-extensions";
@@ -562,6 +563,25 @@ export async function bridgeWorkspaceCreate(
 ): Promise<unknown> {
   // A full checkout can outlive the default, and the engine continues even after the client times out.
   return workspaceOp(bridge, "workspace.create", { ...args }, 60_000);
+}
+
+export interface WorkspaceForkCheckWire {
+  /** Git repositories inside the folder that a fork doesn't copy. */
+  repositories: string[];
+  /** An agent is at work in the folder right now. */
+  agentsWorking: boolean;
+}
+
+export async function bridgeWorkspaceForkCheck(
+  bridge: RuntimeClient,
+  /** `agentsOnly` reads no files and names no repositories. */
+  args: { workspaceId: string; agentsOnly?: true },
+): Promise<WorkspaceForkCheckWire> {
+  // Git reads the whole folder once; a large one can outlive the default.
+  const r = (await workspaceOp(bridge, "workspace.forkCheck", { ...args }, 30_000)) as Partial<WorkspaceForkCheckWire> | undefined;
+  if (!Array.isArray(r?.repositories) || !r.repositories.every((name) => typeof name === "string") || typeof r.agentsWorking !== "boolean")
+    throw new Error("workspace.forkCheck: malformed engine response");
+  return { repositories: r.repositories, agentsWorking: r.agentsWorking };
 }
 
 export interface PreparedWorkspaceCreateWire {
@@ -1279,13 +1299,23 @@ export async function bridgeGitDiff(
       base: args.base,
       head: args.head,
       rawPatch: args.rawPatch,
+      // The desktop's raw patch readers parse the text themselves. Older
+      // engines ignore the extra flag and still return both representations.
+      ...(args.rawPatch ? { patchOnly: true } : {}),
       ...(args.fullContext ? { fullContext: true } : {}),
       ...(args.ignoreWhitespace ? { ignoreWhitespace: true } : {}),
       summaryLimit: args.summaryLimit,
       ...(args.history ? { history: args.history } : {}),
     },
     GIT_READ_TIMEOUT_MS,
-  )) as {
+  ).catch((error: unknown) => {
+    // Even a single patch can overflow the frame after JSON escaping.
+    // Keep the list usable and let each visible file load independently.
+    if (args.summaryLimit && error instanceof WorkspaceOpError && error.code === "GIT_OUTPUT_TOO_LARGE") {
+      return bridgeGitDiff(bridge, { ...args, summaryLimit: 0 });
+    }
+    throw error;
+  })) as {
     hunks: Hunk[];
     patch?: string;
     files?: DiffFileSummary[];
@@ -1895,6 +1925,14 @@ export async function bridgeGhBranchList(
 /** The Mac's GitHub account's repositories, most recently pushed first (Local only). */
 export async function bridgeGhRepoList(bridge: RuntimeClient): Promise<import("../git").GithubRepositoryRow[]> {
   return (await workspaceOp(bridge, "gh.repoList", {})) as import("../git").GithubRepositoryRow[];
+}
+
+/** A repository's open issues, or one of them whole, through the Mac's GitHub account (Local only). */
+export async function bridgeGhIssueList(bridge: RuntimeClient, args: { originUrl: string; search?: string }): Promise<GithubIssueList> {
+  return (await workspaceOp(bridge, "gh.issueList", { ...args }, NETWORK_GIT_TIMEOUT_MS)) as GithubIssueList;
+}
+export async function bridgeGhIssueGet(bridge: RuntimeClient, args: { originUrl: string; number: number }): Promise<GithubIssue> {
+  return (await workspaceOp(bridge, "gh.issueGet", { ...args }, NETWORK_GIT_TIMEOUT_MS)) as GithubIssue;
 }
 
 export async function bridgeGhPrList(

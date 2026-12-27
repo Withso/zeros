@@ -32,20 +32,22 @@ final class ShareExtensionTests: XCTestCase {
 
         let photos = XCUIApplication(bundleIdentifier: "com.apple.mobileslideshow")
         photos.launch()
-        // On a new iPhone Photos first shows what's new, some seconds late, and iOS asks about its notifications.
+        // On a new iPhone Photos first shows what's new, some seconds late. Then iOS asks about its notifications, over
+        // a picture that still counts as one you can tap.
         let news = photos.buttons["Continue"]
         if news.waitForExistence(timeout: 12) { news.tap() }
-        let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let picture = photos.images.matching(NSPredicate(format: "label BEGINSWITH 'Photo'")).firstMatch
-        for _ in 0..<5 where !picture.waitForExistence(timeout: 5) || !picture.isHittable {
-            for title in ["Continue", "Not Now", "Don’t Allow"] {
-                for app in [photos, system] where app.buttons[title].exists { app.buttons[title].tap() }
-            }
-        }
+        let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Don’t Allow"]
+        if no.waitForExistence(timeout: 5) { no.tap() }
+        let picture = photos.images["PXGGridLayout-Info"].firstMatch, share = photos.buttons["Share"].firstMatch
+        XCTAssertTrue(picture.waitForExistence(timeout: 30))
         shoot("31-photos", photos)
-        picture.tap()
-        let share = photos.buttons["Share"].firstMatch
-        XCTAssertTrue(share.waitForExistence(timeout: 10))
+        for _ in 0..<3 where !share.exists {
+            for title in ["Continue", "Not Now"] where photos.buttons[title].exists { photos.buttons[title].tap() }
+            // By its place: on iOS 26.5 a picture in full sight never counts as one you can tap.
+            picture.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            _ = share.waitForExistence(timeout: 8)
+        }
+        XCTAssertTrue(share.exists)
         share.tap()
 
         let zeros = photos.cells.matching(NSPredicate(format: "label == 'Zeros Alpha'")).firstMatch

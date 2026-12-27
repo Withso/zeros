@@ -89,6 +89,15 @@ extension ComposerText {
         return NSRange(string.unicodeScalars.index(before: cursor)..<cursor, in: string)
     }
 
+    /// What goes with a pill that is taken away: of two spaces around it the one behind it, so that one is left.
+    public func rangeToRemove(pillAt place: Int) -> NSRange {
+        let pill = bounds(NSRange(location: place, length: 1)), scalars = string.unicodeScalars
+        guard scalars[..<pill.lowerBound].last == " ", scalars[pill.upperBound...].first == " " else {
+            return NSRange(pill, in: string)
+        }
+        return NSRange(pill.lowerBound..<scalars.index(after: pill.upperBound), in: string)
+    }
+
     /// A piece of the message with the pills in it.
     public subscript(range: NSRange) -> ComposerText { self[bounds(range)] }
 

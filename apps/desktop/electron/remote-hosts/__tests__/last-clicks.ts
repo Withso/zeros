@@ -51,7 +51,7 @@ export async function archiveWithSubmodule({ page, data, root, chatId, stage, pi
     if (await archive.count() !== 1) throw new Error("Not one workspace to archive");
     await archive.locator("xpath=ancestor::*[.//button[starts-with(@aria-label, 'Open workspace ')]][1]").hover({ timeout });
     await archive.click({ timeout });
-    await question.getByText("An archive can't keep files or commits that exist only in a submodule.").waitFor({ timeout });
+    await question.getByText("can't keep files or commits that exist only in a submodule.").waitFor({ timeout });
   };
   await ask();
   await picture("archive question");

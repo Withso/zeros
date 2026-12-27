@@ -21,6 +21,8 @@ import {
 import { selectActiveFolder, useWorkspaceStore } from "../store";
 import { commitWorkspaceDeleted, peekArchivedWorkspaces, peekWorkspacesFor, setWorkspaceRowsForTesting } from "../use-projects";
 import { pinnedWorkspaceIds, resetPinnedWorkspacesForTests, setLocalWorkspacePinned } from "../pinned-workspaces";
+import { createOwnSection, placeInOwnSection, resetOwnSectionsForTests, setOwnSectionView } from "../sidebar-sections";
+import type { OwnSectionView } from "../sidebar-section-view";
 import { resetSidebarView, setSidebarGroupHidden, setSidebarGroupOrder, setSidebarRepositoryIds, setSidebarView, setSidebarWorkspaceSort } from "../sidebar-list-preferences";
 import { useComposerDraftPresence } from "../composer-draft-presence";
 import { isFileViewed, setFileViewed } from "../../shell/workbench/tabs/use-viewed-files";
@@ -192,6 +194,8 @@ describe("sidebar archive presentation", () => {
       children: ReactElement<{ children: string; onClick(): void }>[];
     }>;
     expect(actions.props.children.map(button => button.props.children)).toEqual(["Archive and keep branch", "Archive and delete branch"]);
+    // The question can come up over another workspace.
+    expect(vi.mocked(toast.info).mock.lastCall?.[1]?.description).toContain('"target" has unpushed commits.');
     actions.props.children[keepBranch ? 0 : 1].props.onClick();
     expect(workspaceArchive).toHaveBeenLastCalledWith({
       workspaceId: target.id, stashUncommitted: true, confirmedUnpushedHead: unpushedHead, ...(keepBranch ? { keepBranch: true } : {}),
@@ -206,7 +210,7 @@ describe("sidebar archive presentation", () => {
     await archiveWorkspaceWithFeedback(target, dispatch);
     const [title, options] = vi.mocked(toast.info).mock.lastCall!;
     expect(title).toBe(`Archive workspace with unsaved work in ${shown}?`);
-    expect(options?.description).toBe("An archive can't keep files or commits that exist only in a submodule.");
+    expect(options?.description).toBe('An archive of "target" can\'t keep files or commits that exist only in a submodule.');
     // Nothing is archived until the person says so.
     expect(visible()).toContainEqual(target);
     expect(workspaceArchive).toHaveBeenCalledOnce();
@@ -292,6 +296,26 @@ describe("sidebar archive presentation", () => {
       // Created paints Pinned: right; then left, target.
       expect(selectActiveFolder(useWorkspaceStore.getState())).toBe(right.path);
     } finally { resetPinnedWorkspacesForTests(); }
+  });
+
+  it.each<[string, Partial<OwnSectionView>, Workspace]>([
+    ["order", {}, left],
+    ["own order", { group: "none", sort: "created", direction: "asc" }, right],
+    ["own filter", { statuses: ["needs-you"] }, right],
+  ])("repoints inside a section by its %s", async (_name, view, lands) => {
+    setSidebarWorkspaceSort("created");
+    setWorkspaceRowsForTesting(target.repoSlug, [left, target, { ...right, setupState: "failed" }]);
+    pinLocally();
+    resetOwnSectionsForTests();
+    const made = createOwnSection("local", "This week", left.id);
+    if (!made.ok) throw new Error(made.reason);
+    for (const row of [target, right]) placeInOwnSection("local", row.id, made.value.id);
+    setOwnSectionView("local", made.value.id, view);
+    vi.mocked(workspaceArchive).mockResolvedValue(result());
+    try {
+      await archiveWorkspaceWithFeedback(target, dispatch);
+      expect(selectActiveFolder(useWorkspaceStore.getState())).toBe(lands.path);
+    } finally { resetOwnSectionsForTests(); }
   });
 
   it("keeps an archived workspace's pin for its restore, and drops a deleted one's", async () => {

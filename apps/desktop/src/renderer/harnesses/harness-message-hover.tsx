@@ -31,6 +31,19 @@ const messages: AgentMessage[] = [
   reply("a4", "apps/desktop/src/renderer/features/agent/use-agent-session.ts holds the session store and its reducer.", "final_answer"),
 ];
 
+const wide = Array.from({ length: 9 }, (_, index) => `Measured result ${index + 1}`);
+const table = (cells: string[]) => [cells, cells.map(() => "---"), cells.map((_, index) => `Row value ${index + 1}`)]
+  .map((row) => `| ${row.join(" | ")} |`);
+/** `?tables`: a reply that opens with a table wider than its column, then tables in a list and a quote. */
+const tables: AgentMessage[] = [
+  prompt("p1", "Compare the results in tables."),
+  reply("a1", [
+    ...table(wide), "", "A paragraph long enough to fill the whole line above the next table, so its copy button could reach the words that end the line at the right edge.", "",
+    ...table(["Browser", "Result"]), "", "- In a list:", "", ...table(["Case", "Result"]).map((line) => `  ${line}`), "",
+    "> In a quote:", ">", ...table(["Suite", "Result"]).map((line) => `> ${line}`),
+  ].join("\n"), "final_answer"),
+];
+
 const ctx: RendererContext = {
   isStreaming: false,
   lastMessageId: null,
@@ -50,11 +63,11 @@ const ctx: RendererContext = {
   warmSideChat: () => {},
 };
 
-const turns = groupMessagesIntoTurns(messages);
+const turns = groupMessagesIntoTurns(new URLSearchParams(location.search).has("tables") ? tables : messages);
 
 createRoot(document.getElementById("root")!).render(
   <TooltipProvider>
-    <main className="bg-bg1 text-fg1 min-h-screen">
+    <main data-zeros-root="" className="bg-bg1 text-fg1 min-h-screen">
       <div id="message-hover-transcript" className="zeros-agent-messages mx-auto flex w-full max-w-(--chat-column) min-w-0 flex-col gap-5 px-7 pt-8 pb-8">
         {turns.map((turn, index) => (
           <TurnContainer key={turnKey(turn)} turn={turn} isActive={index === turns.length - 1}>

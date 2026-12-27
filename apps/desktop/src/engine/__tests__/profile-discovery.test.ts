@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { discoverProfile, profileIdentity, requireProfileRuntime } from "../profile-discovery";
+import { listenForDesktop, connectProfile } from "../profile-service";
 import { claimProfile } from "../profile-owner";
 import { realProfileRoots } from "../db/paths";
 
@@ -57,6 +58,28 @@ describe.skipIf(process.platform === "win32")("Local service admission", () => {
       endpoint.key.fill(0);
       expect(existsSync(crashed)).toBe(false);
       expect(existsSync(kept)).toBe(true);
+    } finally { owner.release(); }
+  });
+
+  it.runIf(process.platform === "linux")("attaches in both directions across the bridge bump without retiring a working v22 owner", async () => {
+    const data = join(home, "fixture");
+    mkdirSync(data, { mode: 0o700 });
+    const owner = claimProfile(data, "service");
+    try {
+      for (const previousOwner of [true, false]) {
+        const endpoint = await discoverProfile(home, owner.bootId, true, owner);
+        const shutdown = vi.fn();
+        const server = await listenForDesktop(previousOwner ? { ...endpoint, protocol: 22 } : endpoint, owner, {
+          port: 24293, instance: "fixture", isIdle: () => false, shutdown, attach: () => ({ accept() {}, detach() {} }),
+        });
+        try {
+          const client = await discoverProfile(home, owner.bootId, true);
+          const attached = await connectProfile(previousOwner ? client : { ...client, protocol: 22 }, "attach");
+          attached.close();
+          expect(attached.ready.protocol).toBe(22);
+          expect(shutdown).not.toHaveBeenCalled();
+        } finally { await server.close(); }
+      }
     } finally { owner.release(); }
   });
 

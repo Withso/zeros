@@ -22,6 +22,8 @@ struct SessionComposer: View {
             main
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { field.frame = $0 }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if !field.isFull { field.small = $0 } }
+        .modifier(Growing(grown: field.isFull ? 1 : 0, field: field))
         .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: model.fieldIsOpen)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.35), value: composer.items.isEmpty)
         .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: field.isFull)
@@ -53,6 +55,21 @@ struct SessionComposer: View {
         .sheet(isPresented: $showsFiles) { ComposerFiles { composer.add($0) }.ignoresSafeArea() }
         .sheet(isPresented: $showsChats) { SessionChatsToAdd(model: model) }
         .composerViewer($field.viewing, items: composer.items, url: composer.url) { composer.drew($0, $1) }
+    }
+
+    /// SwiftUI moves where a view is but jumps to its new height, so the buttons would leave the screen and come back.
+    private struct Growing: ViewModifier, Animatable {
+        var grown: CGFloat
+        let field: SessionField
+
+        var animatableData: CGFloat {
+            get { grown }
+            set { grown = newValue }
+        }
+
+        func body(content: Content) -> some View {
+            content.frame(height: field.height(grown: grown), alignment: .bottom)
+        }
     }
 
     // MARK: Above the field
@@ -96,6 +113,9 @@ struct SessionComposer: View {
             }
             .glassEffect(.board, in: .rect(cornerRadius: model.fieldIsOpen ? ComposerSize.openCorner : ComposerSize.closedHeight / 2,
                                              style: .continuous))
+            // Without this iOS 27 takes the last round button's place for the whole field's, and a finger on the words
+            // finds nothing with VoiceOver.
+            .contentShape(.accessibility, .rect)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("composer")
         }
@@ -152,7 +172,6 @@ struct SessionComposer: View {
             if model.changesSent { SessionFilesSwitch(model: model).padding(.top, SessionField.barGap).padding(.horizontal, 16) }
             buttons.padding(.top, SessionField.barGap).padding([.horizontal, .bottom], SessionField.barEdge)
         }
-        .frame(height: field.isFull ? max(200, field.frame.maxY - field.top - 4) : nil)
         .overlay(alignment: .topTrailing) {
             if showsArrow {
                 ComposerRoundButton(image: field.isFull ? "lucide-minimize-2" : "lucide-maximize-2",
@@ -215,6 +234,9 @@ struct SessionComposer: View {
             if SessionStopButton.isShown(model) { SessionStopButton(model: model, side: ComposerSize.button) }
             sendButton(ComposerSize.button)
         }
+        // A button that fades after your tap would take its new place just as slowly, and leave the field for that long
+        // when a sent message makes it lower.
+        .geometryGroup()
     }
 
     private var savesTheChange: Bool { model.editing != nil && !model.changesSent }
@@ -299,7 +321,7 @@ struct SessionComposer: View {
         })
         let remove = UIAction(title: String(localized: "Remove"), image: UIImage(named: "lucide-trash-2"),
                               attributes: .destructive) { _ in
-            composer.apply(composer.text.replacing(NSRange(location: place, length: 1), with: ComposerText()))
+            composer.apply(composer.text.replacing(composer.text.rangeToRemove(pillAt: place), with: ComposerText()))
         }
         return UIMenu(children: first + [UIMenu(options: .displayInline, children: [remove])])
     }

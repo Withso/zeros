@@ -543,7 +543,10 @@ const WorkbenchPane = shortcutHarness
   ? (await import("../shell/workbench/workbench-pane")).WorkbenchPane : null;
 const { selectWorkbench } = await import("../state/workspace-store");
 const { ShortcutsPalette } = await import("../shell/shortcuts-palette");
+const { CommandPaletteController } = await import("../shell/command-palette-controller");
+const { useCommandPaletteHotkey } = await import("../shell/use-command-palette-hotkey");
 const { useShortcutsHotkey } = await import("../shell/use-shortcuts-hotkey");
+const { useArchiveWorkspaceHotkey } = await import("../shell/use-archive-workspace-hotkey");
 const { DispatcherPage } = await import("../shell/dispatcher/dispatcher-modal");
 // The real Settings page is opt-in (?settings) so navigation checks stay light.
 const SettingsPage = params.has("settings")
@@ -892,6 +895,15 @@ function ShortcutReference() {
   return <ShortcutsPalette open={open} onOpenChange={setOpen} />;
 }
 
+/** `?palette`: ⌘K over the sidebar, mounted as in AppShell. */
+function CommandReference({ revealWorkbench, toggleWorkbench }: { revealWorkbench: () => void; toggleWorkbench: () => void }) {
+  const [open, setOpen] = useState(false);
+  const toggle = useCallback(() => setOpen(value => !value), []);
+  useCommandPaletteHotkey(toggle, toggle);
+  return open && <CommandPaletteController onDismiss={() => setOpen(false)} onShowShortcuts={() => {}}
+    revealWorkbench={revealWorkbench} toggleWorkbench={toggleWorkbench} />;
+}
+
 function Harness() {
   const [workbenchCollapsed, setWorkbenchCollapsed] = useState(false);
   const toggleWorkbench = useCallback(() => setWorkbenchCollapsed(value => !value), []);
@@ -905,6 +917,7 @@ function Harness() {
   const folder = useWorkspaceStore((state) => state.lastWorkspaceFolder);
   const repoProject = registered.find((row) => row.id === activeRepoId);
   const { workspace: activeWorkspace } = useActiveWorkspace();
+  useArchiveWorkspaceHotkey(activeWorkspace, page === "workspace");
   // Mirrors MainShellBody: the title bar, sidebar column and island panel.
   const collapsed = useSidebarCollapsed();
   // Home and Customize have no sidebar, as in MainShellBody.
@@ -919,6 +932,7 @@ function Harness() {
     <div className="bg-nav-bg text-fg1 fixed inset-0 flex flex-col overflow-hidden font-sans text-sm">
       <Toaster />
       {shortcutHarness && <ShortcutReference />}
+      {params.has("palette") && <CommandReference revealWorkbench={revealWorkbench} toggleWorkbench={toggleWorkbench} />}
       <ShellFrame
         sidebar={<>
           <AppSidebar hidden={page === "settings" || page === "bots" || ((collapsed || !sidebarAvailable) && !peeking)} />

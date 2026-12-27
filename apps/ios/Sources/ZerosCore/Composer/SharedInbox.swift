@@ -48,6 +48,14 @@ public enum SharedInboxError: Error, Sendable, Equatable {
     case chatGone
 }
 
+/// The names of your chats that iOS itself keeps, for the top row of its share sheet.
+public protocol ShareSuggesting: Sendable {
+    /// Access to the workspace ended.
+    func forget(_ workspace: ChatCacheKey.Workspace)
+    /// Nobody is signed in any more.
+    func forgetAll()
+}
+
 /// The one folder the app and its share extension have in common. The app keeps the names of your last chats there, and
 /// the extension leaves what you share. It never holds a sign-in: the refresh token works once, so an extension that
 /// used it would sign the app out.
@@ -56,19 +64,24 @@ public actor SharedInbox {
     static let messageName = "message.json"
 
     private let directory: URL
+    /// They go with the chats here.
+    private let suggestions: (any ShareSuggesting)?
     private var purgedAccounts = Set<ChatCacheKey.Account>()
     private var purgedWorkspaces = Set<ChatCacheKey.Workspace>()
 
     #if canImport(Darwin)
     /// Nil in a build without the share extension: iOS gives it no such folder.
-    public init?(channel: AppChannel) {
+    public init?(channel: AppChannel, suggestions: (any ShareSuggesting)? = nil) {
         guard let group = FileManager.default.containerURL(
             forSecurityApplicationGroupIdentifier: "group." + channel.rawValue) else { return nil }
-        self.init(directory: group.appending(path: "Share", directoryHint: .isDirectory))
+        self.init(directory: group.appending(path: "Share", directoryHint: .isDirectory), suggestions: suggestions)
     }
     #endif
 
-    public init(directory: URL) { self.directory = directory }
+    public init(directory: URL, suggestions: (any ShareSuggesting)? = nil) {
+        self.directory = directory
+        self.suggestions = suggestions
+    }
 
     // MARK: The extension
 
@@ -127,6 +140,7 @@ public actor SharedInbox {
     public func purge(_ workspace: ChatCacheKey.Workspace) throws {
         let gone = Self.plain(workspace)
         purgedWorkspaces.insert(gone)
+        suggestions?.forget(gone)
         try erase { $0 == gone }
     }
 
@@ -135,12 +149,17 @@ public actor SharedInbox {
     /// Erases every organization of the account except these, its complete membership list.
     public func purgeOrganizations(of account: ChatCacheKey.Account, keeping organizationIDs: Set<String>) throws {
         let kept = Set(organizationIDs.map { $0.lowercased() })
-        try erase { $0.account == account && !kept.contains($0.organizationID) }
+        func isGone(_ workspace: ChatCacheKey.Workspace) -> Bool {
+            workspace.account == account && !kept.contains(workspace.organizationID)
+        }
+        for workspace in Set(chats().map { Self.plain($0.key.workspace) }) where isGone(workspace) { suggestions?.forget(workspace) }
+        try erase(isGone)
     }
 
     /// Sign-out: refused until sign-in activates the account.
     public func purge(_ account: ChatCacheKey.Account) throws {
         purgedAccounts.insert(account)
+        suggestions?.forgetAll()
         try erase { $0.account == account }
     }
 

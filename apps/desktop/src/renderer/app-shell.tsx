@@ -31,6 +31,7 @@ import { ChatEngineMirror } from "./state/chat-engine-mirror";
 import { useAddChildSessionHotkey } from "./shell/use-add-child-session-hotkey";
 import { useCopyChatHotkey } from "./shell/use-copy-chat-hotkey";
 import { useForkChatHotkey } from "./shell/use-fork-chat-hotkey";
+import { useArchiveWorkspaceHotkey } from "./shell/use-archive-workspace-hotkey";
 import { useCopyLinkHotkey } from "./shell/use-copy-link-hotkey";
 import { chatSyncMetrics } from "./state/chat-sync-metrics";
 import { hydrateAiApiKey } from "./shared/lib/openai";
@@ -189,6 +190,7 @@ import { archivedSyncCleanupMessage, keepArchivedSyncFiles, removeArchivedSyncFi
 import { Button } from "./shared/ui/primitives/button";
 import { ReassignDialogHost } from "./features/team/reassign-dialog";
 import { LinkFilesDialogHost } from "./shell/file-links/link-files-dialog";
+import { ForkToWorkspaceDialogHost } from "./features/agent/fork-to-workspace-dialog";
 import { TooltipProvider } from "./shared/ui/primitives/tooltip";
 import { useInstantViewSwitch } from "./shared/ui/use-instant-view-switch";
 import {
@@ -942,6 +944,7 @@ function MainShellBody({
   // Read-only history copies too, as the chat menus do.
   useCopyChatHotkey(activePage === "workspace");
   useCopyLinkHotkey(activeWorkspace, activePage === "workspace");
+  useArchiveWorkspaceHotkey(activeWorkspace, activePage === "workspace" && !activeAccessEnded);
   // With no repositories, Home and the workspace page open the Create page
   // beside the sidebar (its start banners add the first repository); so does
   // the workspace page with nothing chosen. Routing only: the saved page is
@@ -1382,6 +1385,7 @@ export function AppShell() {
         {/* Team sharing 3B: one Reassign dialog, opened from a row, the details or a no-Creator refusal. */}
         <ReassignDialogHost />
         <LinkFilesDialogHost />
+        <ForkToWorkspaceDialogHost />
         <GithubAppNotifications />
         {/* Above the gate so a main-process-staged update can notify on the
             login screen too. Main owns checking/downloading even with no

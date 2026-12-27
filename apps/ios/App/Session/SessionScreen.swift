@@ -66,7 +66,7 @@ struct SessionScreen: View {
             if model.canWrite { SessionComposer(model: model) }
         }
         .padding(.horizontal, model.fieldIsOpen ? SessionMetrics.dockMarginWriting : SessionMetrics.dockMargin)
-        .padding(.top, SessionMetrics.dockGap)
+        .padding(.top, model.field.isFull ? SessionField.edge : SessionMetrics.dockGap)
         .padding(.bottom, model.field.gap(safeBottom))
         .animation(.snappy(duration: 0.25), value: model.fieldIsOpen)
         .animation(.snappy(duration: 0.3), value: model.field.gap(safeBottom))

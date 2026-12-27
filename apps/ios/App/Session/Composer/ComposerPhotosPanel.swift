@@ -13,14 +13,18 @@ struct ComposerPhotosPanel: View {
     /// Nil without a camera.
     let camera: (() -> Void)?
     let close: () -> Void
+    /// How high it stands, counted from the screen's bottom, for what has to stay above it.
+    let measured: (CGFloat) -> Void
     @State private var detent = PresentationDetent.height(Self.height)
+    /// The panel in the window while it is half as high as the page. Once Apple's picker has its pictures, the views
+    /// in the panel are as large as the screen, and can't tell any more where it is.
+    @State private var place: CGRect?
     /// The larger picker has its pictures.
     @State private var isLargeReady = false
 
     private var isFull: Bool { detent == .large }
 
     var body: some View {
-        // The buttons stand on the panel, not on the picker: that one gets larger once it has its pictures.
         Color.clear
             .overlay {
                 // It makes room for the large one's bar at once, so its pictures only move, and don't jump.
@@ -40,14 +44,24 @@ struct ComposerPhotosPanel: View {
                 }
             }
             .overlay {
-                if !isFull { ComposerPhotosButtons(close: close, camera: camera, search: { detent = .large }) }
+                if !isFull { ComposerPhotosButtons(place: place, close: close, camera: camera, search: { detent = .large }) }
             }
+            .background { ComposerPlaceReader { read($0) } }
             .ignoresSafeArea()
             .presentationDetents([.height(Self.height), .large], selection: $detent)
             .presentationBackgroundInteraction(.enabled(upThrough: .height(Self.height)))
             .presentationDragIndicator(.visible)
             .presentationContentInteraction(.scrolls)
             .onChange(of: isFull) { isLargeReady = false }
+    }
+
+    private func read(_ place: CGRect) {
+        guard let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return }
+        // Pulled up to its full height it covers the field, which stays where it was.
+        let height = window.screen.bounds.height - place.minY
+        guard height > 0, height < 500, place != self.place else { return }
+        self.place = place
+        measured(height)
     }
 
     /// How high the large picker's title and search field are.
@@ -68,6 +82,7 @@ struct ComposerPhotosPanel: View {
 /// The panel's three round buttons, of UIKit's glass. SwiftUI's stood outside of the panel on iOS 26.5, over the clock:
 /// it lays glass out on the whole screen while the panel is only half as high.
 private struct ComposerPhotosButtons: UIViewRepresentable {
+    let place: CGRect?
     let close: () -> Void
     let camera: (() -> Void)?
     let search: () -> Void
@@ -77,11 +92,16 @@ private struct ComposerPhotosButtons: UIViewRepresentable {
     func updateUIView(_ view: Buttons, context: Context) {
         view.actions = ["photos-close": close, "photos-search": search]
         view.actions["photos-camera"] = camera
+        view.place = place
     }
 
     final class Buttons: UIView {
         var actions: [String: () -> Void] = [:] {
             didSet { camera.isHidden = actions["photos-camera"] == nil }
+        }
+        /// The panel in the window.
+        var place: CGRect? {
+            didSet { if place != oldValue { setNeedsLayout() } }
         }
         private lazy var close = button("lucide-x", String(localized: "Close"), id: "photos-close")
         private lazy var camera = button("lucide-camera", String(localized: "Camera"), id: "photos-camera")
@@ -109,22 +129,12 @@ private struct ComposerPhotosButtons: UIViewRepresentable {
 
         override func layoutSubviews() {
             super.layoutSubviews()
-            let seen = seen.insetBy(dx: Self.edge, dy: Self.edge)
-            guard window != nil, seen.width > 0, seen.height > 0 else { return }
+            let panel = (place.map { bounds.intersection(convert($0, from: nil)) } ?? bounds).insetBy(dx: Self.edge, dy: Self.edge)
+            guard window != nil, panel.width > 0, panel.height > 0 else { return }
             let size = CGSize(width: Self.side, height: Self.side)
-            close.frame = CGRect(origin: seen.origin, size: size)
-            camera.frame = CGRect(origin: CGPoint(x: seen.minX, y: seen.maxY - Self.side), size: size)
-            search.frame = CGRect(origin: CGPoint(x: seen.maxX - Self.side, y: seen.maxY - Self.side), size: size)
-        }
-
-        /// The part of this view that lies within every view around it: the panel, also where this one is larger.
-        private var seen: CGRect {
-            var seen = bounds, around = superview
-            while let view = around, !(view is UIWindow) {
-                if !view.bounds.isEmpty { seen = seen.intersection(convert(view.bounds, from: view)) }
-                around = view.superview
-            }
-            return seen
+            close.frame = CGRect(origin: panel.origin, size: size)
+            camera.frame = CGRect(origin: CGPoint(x: panel.minX, y: panel.maxY - Self.side), size: size)
+            search.frame = CGRect(origin: CGPoint(x: panel.maxX - Self.side, y: panel.maxY - Self.side), size: size)
         }
 
         /// The pictures between the buttons stay in reach.

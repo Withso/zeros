@@ -14,7 +14,9 @@ struct ComposerTileList: UIViewRepresentable {
     func makeUIView(context: Context) -> ComposerTileRowView {
         let layout = UICollectionViewFlowLayout()
         layout.scrollDirection = .horizontal
+        // Between tiles of different widths UIKit takes the second one, which is 10 when nobody sets it.
         layout.minimumLineSpacing = ComposerSize.tileGap
+        layout.minimumInteritemSpacing = ComposerSize.tileGap
         let margin = ComposerTileRow.margin
         layout.sectionInset = UIEdgeInsets(top: 0, left: margin, bottom: 0, right: margin)
         let row = ComposerTileRowView(frame: .zero, collectionViewLayout: layout)
