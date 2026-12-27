@@ -126,6 +126,9 @@ public class WorkspaceRooms internal constructor(
     private var rights: RoomRights? = null
 
     private var question: String? = null
+
+    /** What [RoomsState.unsent] says. */
+    private var atStake = 0
     private var refusal: RoomRefusal? = null
     private var justClosed: Closing? = null
 
@@ -534,14 +537,19 @@ public class WorkspaceRooms internal constructor(
         }
     }
 
-    /** Closes it at once. Where that would end the work of its agent, the state has a question first. */
+    /**
+     * Closes it at once. Where that would end the work of its agent, or delete messages that only this phone has, the
+     * state has a question first.
+     */
     public fun close(id: String) {
         scope.launch {
-            val room = state.value.room(id)?.takeUnless { it.isClosed } ?: return@launch
-            if (room.isNew) {
+            val waits = if (openRoom(id)?.isNew == true) waiting.count(ChatAddress(address, id)) else 0
+            // One that waited can have arrived by now.
+            val room = openRoom(id) ?: return@launch
+            if (room.isNew && waits == 0) {
                 drop(room)
-            } else if (canEdit && room.isAtWork) {
-                question = id
+            } else if (room.isNew || (canEdit && room.isAtWork)) {
+                ask(id, if (room.isNew) waits else 0)
                 publish()
             } else if (canEdit) {
                 close(room, stopsAgent = false)
@@ -552,16 +560,33 @@ public class WorkspaceRooms internal constructor(
     /** The answer to [RoomsState.question]. */
     public fun answer(closes: Boolean) {
         scope.launch {
-            val room = question?.let { state.value.room(it) }
+            val room = state.value.question
             question = null
             publish()
-            if (closes && room != null && canEdit) close(room, stopsAgent = true)
+            when {
+                !closes || room == null -> Unit
+                room.isNew -> drop(room, hasMessages = true)
+                canEdit -> close(room, stopsAgent = true)
+            }
         }
     }
 
+    private fun openRoom(id: String): Room? = state.value.room(id)?.takeUnless { it.isClosed }
+
+    private fun ask(
+        id: String,
+        unsent: Int = 0,
+    ) {
+        question = id
+        atStake = unsent
+    }
+
     /** The server never heard of it. Without words in it there is nothing to tell, and nothing to bring back. */
-    private fun drop(room: Room) {
-        val draft = drafts[room.id]
+    private fun drop(
+        room: Room,
+        hasMessages: Boolean = false,
+    ) {
+        val draft = drafts[room.id]?.let { if (hasMessages) it.copy(hasWords = true) else it }
         val closing = closing(room, draft)
         forgetDraft(room.id)
         if (draft?.hasWords == true) {
@@ -614,7 +639,7 @@ public class WorkspaceRooms internal constructor(
         val isWaiting = !closing.isNextNew || drafts[closing.nextId]?.hasWords == false
         if (closing.wasCurrent && currentId == closing.nextId && isWaiting) present(id)
         // The server knows of a turn that this phone hasn't heard of.
-        if (failed.code == RoomEdits.BUSY && !wasStopped) question = id else refuse(RoomEdit.Close, id, failed)
+        if (failed.code == RoomEdits.BUSY && !wasStopped) ask(id) else refuse(RoomEdit.Close, id, failed)
         publish()
     }
 
@@ -810,6 +835,8 @@ public class WorkspaceRooms internal constructor(
         val rooms = rooms()
         // With none on screen it is still open which one comes, except where nobody may begin one.
         val isOpenKnown = currentId != null || rights?.canStart == false
+        // Once a message of a new one arrived, there is nothing to delete any more.
+        val asked = rooms?.firstOrNull { it.id == question && !it.isClosed && it.isNew == (atStake > 0) }
         mutableState.value =
             RoomsState(
                 open = rooms?.filter { !it.isClosed }?.takeIf { isOpenKnown },
@@ -819,7 +846,8 @@ public class WorkspaceRooms internal constructor(
                 readAt = readAt,
                 isLoading = reading.isLoading,
                 failure = failure,
-                question = question?.let { id -> rooms?.firstOrNull { it.id == id && !it.isClosed } },
+                question = asked,
+                unsent = if (asked == null) 0 else atStake,
                 justClosed = justClosed?.room,
                 refusal = refusal,
             )

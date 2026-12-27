@@ -5,6 +5,9 @@ import build.zeros.core.send.Cleared
 
 /** What the person sent in a session and this phone still has. */
 internal interface WaitingMessages {
+    /** How many there are that the server doesn't have. */
+    suspend fun count(chat: ChatAddress): Int
+
     /** While it is held, none of it leaves the phone. That ends with the app. */
     suspend fun hold(
         chat: ChatAddress,

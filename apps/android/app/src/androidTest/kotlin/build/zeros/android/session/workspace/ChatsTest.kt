@@ -3,6 +3,7 @@ package build.zeros.android.session.workspace
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsActions
@@ -449,6 +450,23 @@ class ChatsTest {
         assertEquals(1, cancelled)
     }
 
+    @Test
+    fun whatIsNotSentIsDeletedOnlyWithAYes() {
+        val answers = mutableListOf<String>()
+        var unsent by mutableIntStateOf(1)
+        stage.show {
+            CloseQuestion(ChatsSamples.rows, { answers += "close" }, { answers += "cancel" }, unsent = unsent)
+        }
+        val heading = SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)
+        row("1 message isn’t sent yet. Delete it and close?").assert(heading)
+        row("This chat is only on this phone.").assertIsDisplayed()
+        unsent = 2
+        row("2 messages aren’t sent yet. Delete them and close?").assertIsDisplayed()
+        tap("Cancel")
+        tap("Delete and close")
+        assertEquals(listOf("cancel", "close"), answers)
+    }
+
     // For every finger and every screen reader.
 
     private fun assertRoomForAFinger() {
@@ -474,6 +492,8 @@ class ChatsTest {
         dialog = { RenameDialog(ChatsSamples.rows, {}, {}) }
         assertRoomForAFinger()
         dialog = { CloseQuestion(ChatsSamples.rows, {}, {}) }
+        assertRoomForAFinger()
+        dialog = { CloseQuestion(ChatsSamples.rows, {}, {}, unsent = 2) }
         assertRoomForAFinger()
     }
 

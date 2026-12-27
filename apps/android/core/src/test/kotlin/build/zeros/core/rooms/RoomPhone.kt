@@ -62,6 +62,9 @@ internal class RoomPhone(
 
     /** What became of the messages that wait in a session. */
     val waiting = mutableMapOf<String, String>()
+
+    /** How many messages wait in a session. */
+    val unsent = mutableMapOf<String, Int>()
     var isFull = false
     private var scope = newScope()
     private var made = 0
@@ -104,6 +107,8 @@ internal class RoomPhone(
     }
 
     private inner class Waiting : WaitingMessages {
+        override suspend fun count(chat: ChatAddress) = unsent[chat.chatId] ?: 0
+
         override suspend fun hold(
             chat: ChatAddress,
             isHeld: Boolean,

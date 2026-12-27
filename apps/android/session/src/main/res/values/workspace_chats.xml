@@ -64,6 +64,12 @@
     <string name="workspace_chat_close_text">Closing “%1$s” ends its current turn.</string>
     <string name="workspace_chat_close_text_unnamed">Closing this chat ends its current turn.</string>
     <string name="workspace_chat_stop_and_close">Stop and close</string>
+    <plurals name="workspace_chat_close_unsent">
+        <item quantity="one">%1$d message isn’t sent yet. Delete it and close?</item>
+        <item quantity="other">%1$d messages aren’t sent yet. Delete them and close?</item>
+    </plurals>
+    <string name="workspace_chat_only_here">This chat is only on this phone.</string>
+    <string name="workspace_chat_delete_and_close">Delete and close</string>
 
     <!-- What the server didn’t take. -->
     <string name="workspace_chat_not_renamed">Couldn’t rename the chat</string>

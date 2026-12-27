@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -90,13 +91,25 @@ public fun RenameDialog(
     }
 }
 
-/** Closing ends what the agent of [room] does, so it takes a yes. */
+/** Closing ends what the agent of [room] does, or deletes [unsent] messages, so it takes a yes. */
 @Composable
 public fun CloseQuestion(
     room: Room,
     onClose: () -> Unit,
     onCancel: () -> Unit,
+    unsent: Int = 0,
 ) {
+    if (unsent > 0) {
+        WorkspaceDialog(
+            title = pluralStringResource(R.plurals.workspace_chat_close_unsent, unsent, unsent),
+            confirm = stringResource(R.string.workspace_chat_delete_and_close),
+            onConfirm = onClose,
+            onCancel = onCancel,
+        ) {
+            Text(stringResource(R.string.workspace_chat_only_here), color = ZerosColors.fg2, style = DialogText)
+        }
+        return
+    }
     WorkspaceDialog(
         title = stringResource(R.string.workspace_chat_close_title),
         confirm = stringResource(R.string.workspace_chat_stop_and_close),

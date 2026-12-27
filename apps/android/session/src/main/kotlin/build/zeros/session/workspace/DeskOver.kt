@@ -367,6 +367,7 @@ private fun WorkspaceDesk.Questions() {
             room = it,
             onClose = { rooms.answer(closes = true) },
             onCancel = { rooms.answer(closes = false) },
+            unsent = sessions.unsent,
         )
     }
 }

@@ -139,7 +139,9 @@ public data class SendState(
 )
 
 /** Something waits here that the server doesn't have. */
-internal val SendState.isUnsent: Boolean get() = rows.any { !it.isOnServer } || outgoing.any { !it.hasArrived }
+internal val SendState.isUnsent: Boolean get() = unsent > 0
+
+internal val SendState.unsent: Int get() = rows.count { !it.isOnServer } + outgoing.count { !it.hasArrived }
 
 internal val LiveState?.isBusy: Boolean
     get() =
