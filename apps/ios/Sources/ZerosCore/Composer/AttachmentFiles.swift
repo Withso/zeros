@@ -114,6 +114,40 @@ public actor AttachmentFiles {
         Self.isID(name) ? folder(chat).appending(path: name) : nil
     }
 
+    /// The workspace only needs the Markdown. Keep its source here for reopening a tile
+    /// and for recovering a queued attachment, which comes back with just its id.
+    public struct Review: Codable, Sendable {
+        public let comment: ReviewComment
+        public let reference: ReviewComment.Reference
+        let label: String?
+        let detail: String
+    }
+
+    public func saveReview(_ comment: ReviewComment, item: ComposerItem, in chat: ChatCacheKey) throws {
+        guard Self.isID(item.id), let reference = item.review else { throw AttachmentFilesError.failed }
+        let review = Review(comment: comment, reference: reference, label: item.label, detail: item.detail)
+        try put(item.id + ".review", in: chat) { url in
+            try Self.create(url).write(contentsOf: JSONEncoder().encode(review))
+        }
+    }
+
+    public func review(_ id: String, in chat: ChatCacheKey) -> Review? {
+        guard let file = try? existing(id, in: chat) else { return nil }
+        let url = file.appendingPathExtension("review")
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(Review.self, from: data)
+    }
+
+    public func restoringReviews(_ items: [ComposerItem], in chat: ChatCacheKey) -> [ComposerItem] {
+        items.map { item in
+            guard item.kind == .comment, let saved = review(item.id, in: chat) else { return item }
+            var copy = ComposerItem(id: item.id, kind: .comment, name: item.name, label: saved.label, detail: saved.detail,
+                                    mimeType: item.mimeType, size: item.size, file: item.file, group: item.group, state: item.state)
+            copy.review = saved.reference
+            return copy
+        }
+    }
+
     public func delete(_ name: String, in chat: ChatCacheKey) throws {
         try Self.remove(existing(name, in: chat))
     }
@@ -133,6 +167,7 @@ public actor AttachmentFiles {
             do { draft = try savedDraft(in: folder)?.draft } catch { continue }
             let kept = Set(draft?.items.compactMap(\.file) ?? []).union(others)
             for file in try Self.contents(folder) where !kept.contains(file.lastPathComponent) {
+                if file.pathExtension == "review", kept.contains(file.deletingPathExtension().lastPathComponent) { continue }
                 guard file.lastPathComponent != Self.draftName, let placed = Self.placed(file),
                       placed < date else { continue }
                 try? Self.remove(file)

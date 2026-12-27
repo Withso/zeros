@@ -10,7 +10,7 @@ public struct CloudReviewEvent: Decodable, Sendable {
 }
 
 public struct CloudReviewThreads: Decodable, Sendable {
-    struct Thread: Decodable, Sendable {
+    struct Thread: Codable, Sendable {
         let id: String
         let path: String
         let side: String
@@ -33,7 +33,7 @@ public struct CloudReviewThreads: Decodable, Sendable {
     }
 }
 
-public struct ReviewComment: Identifiable, Sendable {
+public struct ReviewComment: Codable, Identifiable, Sendable {
     public struct Reference: Codable, Sendable, Equatable {
         public let repository: String
         public let number: Int
@@ -45,8 +45,8 @@ public struct ReviewComment: Identifiable, Sendable {
         Reference(repository: repository, number: number, id: id, url: first.url)
     }
 
-    public struct Message: Decodable, Identifiable, Sendable {
-        public struct Author: Decodable, Sendable {
+    public struct Message: Codable, Identifiable, Sendable {
+        public struct Author: Codable, Sendable {
             public let login: String
             let kind: String
         }
@@ -83,16 +83,59 @@ public struct ReviewComment: Identifiable, Sendable {
         return rows.sorted { $0.first.createdAt < $1.first.createdAt }
     }
 
-    /// Hidden markers can span several paragraphs. The attachment keeps the original Markdown.
+    /// Hide GitHub's multi-line annotations in both the reader and the attachment.
+    /// Literal markers in code examples are part of the example.
     public static func visibleBody(_ body: String) -> String {
-        var rest = body[...], result = ""
-        while let start = rest.range(of: "<!--") {
-            result += rest[..<start.lowerBound]
-            result += "\n"
-            guard let end = rest[start.upperBound...].range(of: "-->") else { rest = ""; break }
-            rest = rest[end.upperBound...]
+        guard body.contains("<!--") else { return body.trimmingCharacters(in: .whitespacesAndNewlines) }
+        var result = "", hidden = false
+        var fence: (mark: Character, length: Int)?
+        for line in body.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+            if !hidden {
+                let text = line.drop(while: { $0 == " " || $0 == ">" || $0 == "\t" })
+                if let open = fence {
+                    let marks = text.prefix(while: { $0 == open.mark })
+                    if marks.count >= open.length, text[marks.endIndex...].allSatisfy(\.isWhitespace) { fence = nil }
+                    result += line + "\n"
+                    continue
+                }
+                if line.hasPrefix("    ") || line.first == "\t" {
+                    result += line + "\n"
+                    continue
+                }
+                if let mark = text.first, mark == "`" || mark == "~" {
+                    let count = text.prefix(while: { $0 == mark }).count
+                    if count >= 3 {
+                        fence = (mark, count)
+                        result += line + "\n"
+                        continue
+                    }
+                }
+            }
+            var rest = line
+            while !rest.isEmpty {
+                if hidden {
+                    guard let end = rest.range(of: "-->") else { break }
+                    rest = rest[end.upperBound...]
+                    hidden = false
+                } else if rest.hasPrefix("<!--") {
+                    hidden = true
+                    rest = rest.dropFirst(4)
+                    result += "\n"
+                } else if rest.first == "`" {
+                    let open = rest.prefix(while: { $0 == "`" })
+                    result += open
+                    rest = rest[open.endIndex...]
+                    if let end = rest.range(of: open) {
+                        result += rest[..<end.upperBound]
+                        rest = rest[end.upperBound...]
+                    }
+                } else {
+                    result.append(rest.removeFirst())
+                }
+            }
+            if !hidden { result += "\n" }
         }
-        return (result + rest).trimmingCharacters(in: .whitespacesAndNewlines)
+        return result.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Matches the desktop's Markdown attachment, including quoted blank lines in replies.
@@ -106,11 +149,11 @@ public struct ReviewComment: Identifiable, Sendable {
             lines.append("Status: unresolved")
         }
         if let url = first.url { lines.append("Link: " + url) }
-        lines += ["", first.body.trimmingCharacters(in: .whitespacesAndNewlines)]
+        lines += ["", Self.visibleBody(first.body)]
         if !replies.isEmpty { lines += ["", "## Replies"] }
         for reply in replies {
             lines += ["", "**\(reply.author.login)**:"]
-            let body = reply.body.trimmingCharacters(in: .whitespacesAndNewlines)
+            let body = Self.visibleBody(reply.body)
             lines += body.components(separatedBy: "\n").map { $0.isEmpty ? ">" : "> " + $0 }
         }
         if commentsTruncated { lines += ["", "More replies are available on GitHub"] }

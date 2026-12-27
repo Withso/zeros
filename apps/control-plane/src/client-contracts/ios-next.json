@@ -6255,8 +6255,14 @@
       "response": {
         "properties": {
           "authority": {
-            "properties": {},
-            "required": [],
+            "properties": {
+              "repository": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "repository"
+            ],
             "type": "object"
           },
           "result": {
@@ -6419,8 +6425,14 @@
       "response": {
         "properties": {
           "authority": {
-            "properties": {},
-            "required": [],
+            "properties": {
+              "repository": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "repository"
+            ],
             "type": "object"
           },
           "result": {

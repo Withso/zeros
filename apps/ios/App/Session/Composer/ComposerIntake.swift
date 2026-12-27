@@ -297,15 +297,15 @@ extension ComposerModel {
         }
     }
 
-    /// Reserve the tile before making its file. A second tap, even during the write, is the same comment.
+    /// Add again to stage a newer copy of the same conversation.
     func addReview(_ comment: ReviewComment, reference: ReviewComment.Reference, label: String, detail: String) {
-        guard !items.contains(where: {
+        let previous = items.first {
             $0.review?.id == reference.id && $0.review?.number == reference.number && $0.review?.repository == reference.repository
-        }) else { return }
+        }
         var tile = ComposerItem(id: ComposerIntake.newID(), kind: .comment, name: comment.fileName(number: reference.number),
                                 label: label, detail: detail, mimeType: "text/markdown", size: 0)
         tile.review = reference
-        guard hold(tile) else {
+        guard previous.map({ replaceReview($0.id, with: tile) }) ?? hold(tile) else {
             note = .leftOut(1)
             return
         }
@@ -318,6 +318,10 @@ extension ComposerModel {
         var item = await ComposerIntake.read(Data(words.utf8), id: tile.id, kind: .comment, name: tile.name, label: tile.label,
                                              detail: tile.detail, mimeType: tile.mimeType, into: files, of: key)
         item.review = reference
+        if item.file != nil {
+            do { try await files.saveReview(comment, item: item, in: key) }
+            catch { item.state = .notFound }
+        }
         return item
     }
 

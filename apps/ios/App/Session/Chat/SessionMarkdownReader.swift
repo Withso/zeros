@@ -11,9 +11,12 @@ nonisolated extension SessionBlock {
         var lines = source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(SessionMarkdownLine.init)
         let addresses = SessionLinkNames(&lines)
         return withoutActuallyEscaping(inline) { inline in
-            var reader = SessionMarkdownReader { inline(addresses.filled($0)) }
+            // A single long address can occur thousands of times, across many blocks.
+            var remaining = 1_000_000 - source.utf8.count
+            var reader = SessionMarkdownReader { inline(addresses.filled($0, remaining: &remaining)) }
             reader.picturesAsText = picturesAsText
-            return reader.blocks(lines, level: 0)
+            let blocks = reader.blocks(lines, level: 0)
+            return remaining < 0 ? [.text(AttributedString(source))] : blocks
         }
     }
 }

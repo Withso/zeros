@@ -83,6 +83,8 @@ import ZerosCore
         let sent = ComposerMessage(ComposerText("Please fix"), items: [item])
         let request = CloudPromptRequest(chatId: "chat", userMessageId: "queued", agentId: .claude, prompt: sent.prompt,
                                          startedAt: 0, bubble: sent.bubble)
+        await model.settled()
+        try await model.files.sweep(chat.workspace.account, keeping: [item.id], before: .distantFuture)
         let editing = ComposerModel(key: chat, files: model.files)
         await editing.beginEditing(request)
         #expect(editing.items.first?.review == first.reference)
@@ -139,7 +141,7 @@ private actor ReviewScript: WorkspaceActions {
 
     func github<Answer: Decodable & Sendable>(_ key: ChatCacheKey.Workspace, _ call: CloudGithubCall) async throws -> CloudGithubReply<Answer> {
         calls.append(call)
-        if denied { throw CloudRefusal(status: 409, code: "github_authorization_expired") }
+        if denied && call.op == .inlineReview { throw CloudRefusal(status: 409, code: "github_authorization_expired") }
         let result: CloudJSONValue
         if call.op == .reviews {
             if resolved { throw URLError(.timedOut) }

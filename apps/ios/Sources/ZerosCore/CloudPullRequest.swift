@@ -68,6 +68,11 @@ public struct CloudGithubReply<Answer: Decodable & Sendable>: Decodable, Sendabl
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: Keys.self)
         authority = try values.decode(CloudGithubAuthority.self, forKey: .authority)
+        if Answer.self == CloudReviewThreads.self || Answer.self == [CloudReviewEvent].self {
+            guard case .string = authority.fields["repository"] else {
+                throw DecodingError.dataCorruptedError(forKey: .authority, in: values, debugDescription: "Missing review repository")
+            }
+        }
         result = try values.decode(Answer.self, forKey: .result)
     }
 

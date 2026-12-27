@@ -25,7 +25,10 @@ final class ReviewWork {
     }
 
     func read(_ pull: PullRequestWork, transport: any WorkspaceActions) async {
-        guard let number = pull.number else { return }
+        guard let number = pull.number else {
+            reads.removeValue(forKey: pull.repository)?.page.invalidate()
+            return
+        }
         let key = pull.workspace, repository = pull.repository
         if reads[repository]?.number != number {
             reads[repository]?.page.invalidate()
@@ -34,9 +37,13 @@ final class ReviewWork {
         guard let page = reads[repository]?.page else { return }
         let previous = page.value
         await page.load {
-            async let threads = Self.ask(transport, key, .inlineReview(number, repository: repository), previous?.inline)
-            async let events = Self.ask(transport, key, .reviews(number, repository: repository), previous?.timeline)
-            let (lines, history) = await (threads, events)
+            async let threads: Answer<CloudReviewThreads> = Self.ask(transport, key, .inlineReview(number, repository: repository))
+            async let events: Answer<[CloudReviewEvent]> = Self.ask(transport, key, .reviews(number, repository: repository))
+            let (thread, event) = await (threads, events)
+            // Losing access invalidates both cached halves, even if the other request timed out.
+            let cached = thread.refused || event.refused ? nil : previous
+            let lines = thread.reply ?? cached?.inline
+            let history = event.reply ?? cached?.timeline
             guard pull.number == number else { throw CancellationError() }
             guard let authority = lines?.authority ?? history?.authority,
                   case .string(let name) = authority.fields["repository"] else {
@@ -49,12 +56,19 @@ final class ReviewWork {
         }
     }
 
-    /// Either answer can arrive alone. A temporary failure keeps that source's last answer, a refusal takes it away.
-    private nonisolated static func ask<T>(_ transport: any WorkspaceActions, _ key: ChatCacheKey.Workspace, _ call: CloudGithubCall,
-                                           _ previous: CloudGithubReply<T>?) async -> CloudGithubReply<T>? {
-        do { return try await transport.github(key, call) }
-        catch let refusal as CloudRefusal where [401, 403, 404].contains(refusal.status) { return nil }
-        catch { return previous }
+    private nonisolated struct Answer<T: Decodable & Sendable>: Sendable {
+        var reply: CloudGithubReply<T>?
+        var refused = false
+    }
+
+    private nonisolated static func ask<T>(_ transport: any WorkspaceActions, _ key: ChatCacheKey.Workspace,
+                                           _ call: CloudGithubCall) async -> Answer<T> {
+        do { return Answer(reply: try await transport.github(key, call)) }
+        catch let refusal as CloudRefusal {
+            return Answer(refused: refusal.status < 500 && ![408, 429].contains(refusal.status))
+        } catch {
+            return Answer(refused: !NativeAccount.unreachable(error) && !(error is CancellationError))
+        }
     }
 
     @concurrent private nonisolated static func page(_ repository: String, _ number: Int, _ inline: CloudGithubReply<CloudReviewThreads>?,
