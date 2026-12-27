@@ -190,6 +190,23 @@ describe("a saved cloud project", () => {
     expect(shown()).toContain("agents-fixture");
   });
 
+  it("keeps the way forward when Back reaches a project that is gone", async () => {
+    const list = later<CloudProjects>();
+    state.list.mockReturnValue(list.promise);
+    await open("project:cloud:shop");
+    act(() => entry("Environment").click());
+    await act(async () => { list.resolve(answer(SITE)); });
+    await settle();
+    const next = choice();
+    act(() => { stepSettingsHistory(-1); });
+    await settle();
+    expect(shown()).toContain("agents-fixture");
+    act(() => { expect(stepSettingsHistory(1)).toBe(true); });
+    await settle();
+    expect(choice()).toBe(next);
+    expect(shown()).not.toContain("agents-fixture");
+  });
+
   it("asks again before an older list may say that it is gone", async () => {
     cloudProjects.setData(githubLevelsKey("member", "org-a"), answer(SITE));
     await vi.advanceTimersByTimeAsync(60_000);

@@ -33,6 +33,9 @@ export async function runSettingsSavedProjectSmoke({ page, check, harnessBase })
   const link = selection => page.evaluate(value => window.repoSettingsOpenSelection(value), selection);
   const top = () => scroller.evaluate(element => Math.round(element.scrollTop));
   const scrollTo = async value => { await scroller.hover(); await page.mouse.wheel(0, value - await top()); await expect.poll(top).toBe(value); };
+  // What the title bar's Back and Forward call.
+  const step = direction => page.evaluate(async direction =>
+    (await import("/apps/desktop/src/renderer/shell/settings-navigation-history.ts")).stepSettingsHistory(direction), direction);
   const open = async selection => {
     await page.goto(`${harnessBase}/harness-repo-settings.html`);
     await page.waitForFunction(() => typeof window.repoSettingsOpenSelection === "function");
@@ -99,6 +102,25 @@ export async function runSettingsSavedProjectSmoke({ page, check, harnessBase })
     await heading("Agents");
     expect([reads, writes, await kept()]).toEqual([1, 0, false]);
     check("A list without the project leads to the usual first page, also from an old link", true);
+
+    // The list says so only after another page was chosen. Back finds the project gone, and Forward still leads on.
+    holdList();
+    await open(saved);
+    await expect(loading).toBeVisible();
+    await entry("Appearance").click();
+    await heading("Appearance");
+    release();
+    await expect(entry(site.name)).toBeVisible();
+    await heading("Appearance");
+    expect(await step(-1)).toBe(true);
+    await heading("Agents");
+    expect(await step(1)).toBe(true);
+    await heading("Appearance");
+    expect(await step(1)).toBe(false);
+    expect(await step(-1)).toBe(true);
+    await heading("Agents");
+    expect([reads, writes, await kept()]).toEqual([1, 0, false]);
+    check("Back to a project that is gone keeps the way forward", true);
   } finally {
     release();
     await page.unrouteAll({ behavior: "wait" });
