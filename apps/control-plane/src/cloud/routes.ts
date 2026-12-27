@@ -135,6 +135,7 @@ export type CloudV2RouteDeps = {
   store: Pick<CloudV2Store, "activeComputer" | "legacyComputer" | "createWorkspace" | "createWorkspaceOnce" | "readCreateReceipt" | "get" | "assertHistoryAccess" | "promptContext" | "list" | "requestLifecycle" | "transition" | "issueToken" | "listChats" | "messageWindow" | "searchMessages" | "messageRange" | "messageSince" | "markMachinePersonActivity" | "rename"> & Partial<Pick<CloudV2Store, "messageTail" | "promptIndex" | "promptGate" | "prompts" | "getByNumber" | "chatEdits" | "requestExecutionLifecycle" | "dismissLostWork" | "personActivity" | "setKeep" | "setPinned" | "recoverFailedWorkspace">>;
   /** Roll out only with a runtime that advertises durable prompt delivery. */
   promptOutbox?: boolean;
+  promptSpeedReady?: () => Promise<boolean | undefined>;
   /** CLOUD_V2_AGENT_HANDOVERS: work from an agent on one of the person's computers (agent-handovers.ts). */
   agentHandovers?: CloudAgentHandovers;
   agentHandoverReads?: CloudAgentHandoverReads;
@@ -321,7 +322,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     } : activeWorkspace;
     app.route("/", createCloudV2PromptRoutes(deps.store.prompts, async (id, userId) => {
       await deps.store.promptContext(id, userId);
-    }, admitted));
+    }, admitted, deps.promptSpeedReady));
     if (deps.agentHandovers) app.route("/", createCloudAgentHandoverRoutes(deps.agentHandovers));
     if (deps.agentHandoverReads) app.route("/", createCloudAgentHandoverReadRoutes(deps.agentHandoverReads));
   }
