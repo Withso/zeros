@@ -120,6 +120,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keywords: ["column", "sidebar", "workspace", "collapse"],
       },
       {
+        id: "toggle-both-sides",
+        label: "Toggle sidebar and right panel",
+        keys: ["⌘."],
+        keywords: ["both", "sides", "hide", "show", "focus", "zen", "full width"],
+      },
+      {
         id: "open-browser",
         label: "Open Browser",
         keys: ["⇧⌘B"],
@@ -243,6 +249,18 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         label: "Next chat that needs you",
         keys: ["⇧⌘U"],
         keywords: ["unread", "question", "approval", "attention", "waiting", "jump"],
+      },
+      {
+        id: "find-in-chat",
+        label: "Find in chat",
+        keys: ["⌘F"],
+        keywords: ["search", "words", "text", "conversation", "output"],
+      },
+      {
+        id: "find-step",
+        label: "Next or previous match (while finding)",
+        keys: ["⌘G", "⇧⌘G"],
+        keywords: ["search", "find", "again"],
       },
       {
         id: "previous-message",
@@ -451,7 +469,7 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
       {
         id: "copy-link",
         label: "Copy chat or workspace link",
-        keys: ["⇧⌘C"],
+        keys: ["⌃⌘C"],
         keywords: ["share", "url", "deep link", "clipboard"],
       },
       {

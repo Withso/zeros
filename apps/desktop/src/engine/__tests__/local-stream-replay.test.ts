@@ -205,4 +205,28 @@ describe("Local provider synthetic replay", () => {
       console.info("synthetic replay", JSON.stringify({ provider, chats, before: before.metrics, after: after.metrics }));
     },
   );
+
+  it("saves what Claude kept with each compaction's own row, one of them after its turn ended", () => {
+    const sessionId = "execution-0", events: Event[] = [];
+    let at = START;
+    const translator = new ClaudeStreamTranslator({ sessionId, emit: (notification) =>
+      events.push({ at: at += 4, agentId: "claude", notification: structuredClone(notification) }) });
+    const compact = (summary?: string) => {
+      translator.feed({ type: "system", subtype: "status", status: "compacting" });
+      if (summary) translator.noteCompactionSummary(`<summary>${summary}</summary>`);
+      translator.feed({ type: "system", subtype: "status", status: null, compact_result: "success" });
+      translator.feed({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "auto", pre_tokens: 168_000 } });
+    };
+    translator.beginTurn();
+    compact("first");
+    compact();
+    translator.feed({ type: "result", subtype: "success", result: "", session_id: sessionId });
+    translator.noteCompactionSummary("<summary>late</summary>");
+    const { feed, persisted } = replay(events, true);
+    expect(persisted.get(sessionId)).toEqual(feed.get(sessionId));
+    expect(persisted.get(sessionId)!.filter((row) => row.kind === "tool")).toEqual(["first", "late"].map((text) => expect.objectContaining({
+      toolKind: "compaction", title: "Context compacted", status: "completed", rawInput: { trigger: "auto", preTokens: 168_000 },
+      content: [{ type: "content", content: { type: "text", text } }],
+    })));
+  });
 });

@@ -41,6 +41,22 @@ import { EventRow, type EventMeta } from "./event-row";
 
 type ExitPlanStatus = "pending" | "approved" | "rejected" | "dismissed";
 
+const planDismissal = ({ rawOutput }: AgentToolMessage) => rawOutput && typeof rawOutput === "object" && "zerosInputDismissal" in rawOutput &&
+  typeof rawOutput.zerosInputDismissal === "string" ? rawOutput.zerosInputDismissal : undefined;
+
+/** `asking`: its permission request still waits for the person. */
+function planStatus(tool: AgentToolMessage, asking: boolean): ExitPlanStatus {
+  if (planDismissal(tool)) return "dismissed";
+  if (asking) return "pending";
+  return tool.status === "completed" ? "approved" : tool.status === "failed" ? "rejected" : "pending";
+}
+
+export function planRowLabel(tool: AgentToolMessage, asking = false): string {
+  if (isCursorPlan(tool)) return tool.status === "completed" ? "Plan created" : tool.status === "failed" ? "Plan creation failed" : "Creating plan";
+  const status = planStatus(tool, asking);
+  return status === "pending" ? "Plan ready for review" : status === "approved" ? "Plan approved" : status === "dismissed" ? "Plan dismissed" : "Plan rejected";
+}
+
 /** Copy and the new-chat hand-off under the plan body. */
 export function PlanRowActions({ planText, onImplementInNewChat }: {
   planText: string;
@@ -59,7 +75,7 @@ export function PlanRowActions({ planText, onImplementInNewChat }: {
     }, () => {});
   };
   return (
-    <div data-plan-row-actions="" className="flex items-center gap-1 px-1.5 pb-1">
+    <div data-plan-row-actions="" data-find-skip="" className="flex items-center gap-1 px-1.5 pb-1">
       <Button type="button" variant="ghost" size="compact" onClick={copy}>
         {copied ? <Check /> : <Copy />}
         {copied ? "Copied" : "Copy"}
@@ -78,8 +94,7 @@ export const ExitPlanModeCard: Renderer<AgentToolMessage> = memo(
   function ExitPlanModeCard({ message, ctx }) {
     const tool = message;
     const cursor = isCursorPlan(tool);
-    const dismissal = tool.rawOutput && typeof tool.rawOutput === "object" && "zerosInputDismissal" in tool.rawOutput &&
-      typeof tool.rawOutput.zerosInputDismissal === "string" ? tool.rawOutput.zerosInputDismissal : undefined;
+    const dismissal = planDismissal(tool);
     const planText = readPlan(tool.rawInput);
     const planHtml = useMemo(
       () => (planText ? renderMarkdown(planText, { workspaceImages: true }) : null),
@@ -96,24 +111,11 @@ export const ExitPlanModeCard: Renderer<AgentToolMessage> = memo(
       !!permId &&
       (permId === tool.toolCallId || permId === tool.nativeToolCallId);
 
-    const status: ExitPlanStatus = dismissal ? "dismissed" : pending
-      ? "pending"
-      : tool.status === "completed"
-        ? "approved"
-        : tool.status === "failed"
-          ? "rejected"
-          : "pending";
+    const status = planStatus(tool, pending);
 
     const meta: EventMeta = {
       Icon: ClipboardList,
-      label:
-        cursor
-          ? tool.status === "completed" ? "Plan created" : tool.status === "failed" ? "Plan creation failed" : "Creating plan"
-          : status === "pending"
-          ? "Plan ready for review"
-          : status === "approved"
-            ? "Plan approved"
-            : status === "dismissed" ? "Plan dismissed" : "Plan rejected",
+      label: planRowLabel(tool, pending),
       expandable: true,
     };
 
@@ -145,7 +147,7 @@ export const ExitPlanModeCard: Renderer<AgentToolMessage> = memo(
         workspaceActive={ctx.attachmentImagesActive}
       />
     ) : (
-      <div className="text-fg2 px-3 py-2.5 text-xs leading-4.5">
+      <div data-find-skip="" className="text-fg2 px-3 py-2.5 text-xs leading-4.5">
         (the agent invoked ExitPlanMode without a plan body)
       </div>
     );
@@ -156,7 +158,7 @@ export const ExitPlanModeCard: Renderer<AgentToolMessage> = memo(
         ctx={ctx}
         meta={meta}
         detail={<>
-          {dismissal ? <div className="text-fg3 mb-2 text-xs">{dismissal}</div> : null}
+          {dismissal ? <div data-find-skip="" className="text-fg3 mb-2 text-xs">{dismissal}</div> : null}
           {detail}
           {planText && (!cursor || tool.status === "completed") && (
             <PlanRowActions planText={planText}

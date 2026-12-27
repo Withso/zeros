@@ -87,6 +87,7 @@ import {
   type WorkbenchColumnEvent,
   type WorkbenchColumnState,
 } from "./shell/workbench/workbench-visibility-controller";
+import { useToggleWorkbenchHotkey } from "./shell/workbench/use-toggle-workbench-hotkey";
 import { useWorkbenchHideFocusHandoff } from "./shell/workbench/workbench-hide-focus";
 import { isFeedbackConfigured } from "./features/feedback/submit-feedback";
 import { BrowserConfirmationController } from "./features/browser/browser-confirmation-controller";
@@ -102,6 +103,7 @@ import { AppSidebar } from "./shell/app-sidebar";
 import { useMachineWorkspaceList } from "./features/remote-hosts/machine-workspaces";
 import { RemoteComputerExpired, useRemoteComputerExpired } from "./features/remote-hosts/remote-computer-expired";
 import { openRemoteWorkspace } from "./features/remote-hosts/open-remote-workspace";
+import { toggleBothSides, useBothSidesToggle } from "./shell/both-sides";
 import { useSidebarCollapsed } from "./shell/sidebar-collapsed";
 import { useMenuAppCommands } from "./shell/menu-app-commands";
 import { useGitShortcutKeys } from "./shell/use-git-shortcut-keys";
@@ -715,23 +717,7 @@ function ShellRouter() {
     recordShellTabWorkbench(workbenchCollapsed);
   }, [workbenchCollapsed]);
 
-  // ⌥⌘B toggles Workbench.
-  React.useEffect(() => {
-    const controller = new AbortController();
-    const handler = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || !e.altKey || e.shiftKey) return;
-      // Skipped inside editable surfaces — but NOT inside a focused
-      // terminal (xterm's hidden textarea would otherwise swallow this
-      // global chord). See apps/desktop/src/renderer/shell/editable-target.ts.
-      if (isEditableHotkeyTarget(e.target)) return;
-      handleShortcutLetter(e, "b", toggleWorkbench, controller.signal);
-    };
-    window.addEventListener("keydown", handler);
-    return () => {
-      controller.abort();
-      window.removeEventListener("keydown", handler);
-    };
-  }, [toggleWorkbench]);
+  useToggleWorkbenchHotkey(toggleWorkbench);
 
   // Zeros → Settings… (⌘,) and the View menu's panel toggles.
   const dispatchMenuCommand = useWorkspaceDispatch();
@@ -739,6 +725,7 @@ function ShellRouter() {
     openSettings: () => dispatchMenuCommand({ type: "SET_ACTIVE_PAGE", page: "settings" }),
     toggleSidebar,
     toggleRightPanel: toggleWorkbench,
+    toggleBothSides,
   });
 
   // Git keys (⇧⌘P, ⇧⌘K, ⌥⌘L, ⇧⌘M, ⇧⌘X, ⇧⌘G, ⇧⌘C) act on the repository the
@@ -1037,6 +1024,15 @@ function MainShellBody({
   // Home and Customize have no sidebar (Shell-Icon-Rail, 16 Dec): the island
   // takes the width from the rail.
   const sidebarAvailable = activeHomePageId !== "dashboard" && activeHomePageId !== "customize";
+  useBothSidesToggle({
+    available: {
+      sidebar: sidebarAvailable,
+      panel: activeHomePageId === null && workspaceToolsAvailable && !expiredComputer && !activeAccessEnded,
+    },
+    workbenchCollapsed,
+    toggleWorkbench,
+    revealWorkbench,
+  });
   // The rail's Workspaces can slide the list out over the island.
   const sidebarPeeking = sidebarPeekShown(useSidebarPeekPhase());
 

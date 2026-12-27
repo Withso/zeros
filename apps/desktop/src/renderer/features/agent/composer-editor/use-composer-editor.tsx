@@ -16,6 +16,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { captureDeferredFocus } from "@/renderer/shared/ui/deferred-focus";
+import { leavesBoldKeyToTheApp, refusesBoldText } from "@/renderer/shared/lib/plain-text-editor-keys";
 import { createImeEnterGuard } from "@/renderer/shared/lib/use-ime-enter-guard";
 import { EditorContent, useEditor } from "@tiptap/react";
 import type { Editor, Range } from "@tiptap/core";
@@ -361,6 +362,9 @@ export function insertAttachmentsAfter(
   return true;
 }
 
+/** Without a chat to act on, a composer offers only what the agent itself runs. */
+const agentRunsCommand = (command: AvailableCommand) => !command.runsIn;
+
 const attachmentOptions = ({ agentName, agentSupportsImage, modelId, portableAttachmentSources, cwd, forComputer }: UseComposerEditorOpts) =>
   ({ agentName, agentSupportsImage, modelId, portableSources: portableAttachmentSources, computer: forComputer || !!cwd && !!parseRemoteWorkspaceKey(cwd) });
 
@@ -498,7 +502,8 @@ export function useComposerEditor(
   browserSelectionRef.current = browserSelection;
 
   const { slashCommands, skillSources } = useSlashCommands({
-    cwd, agentId, availableCommands, active: attachmentImagesActive, discoverSkills: opts.discoverSkills !== false, offers: opts.offersCommand,
+    cwd, agentId, availableCommands, active: attachmentImagesActive, discoverSkills: opts.discoverSkills !== false,
+    offers: opts.offersCommand ?? (opts.onSlashCommand ? undefined : agentRunsCommand),
   });
   const skillSourcesRef = useRef(skillSources);
   skillSourcesRef.current = skillSources;
@@ -707,8 +712,8 @@ export function useComposerEditor(
         editor.view.focus();
         return;
       }
-      // Inline action / terminal command → run it, insert nothing. /clear and
-      // /compact insert instead, unless the user typed the whole name.
+      // Inline action / terminal command → run it, insert nothing. /clear,
+      // /compact and /restart insert instead, unless the user typed the whole name.
       const typed = editor.state.doc.textBetween(range.from + 1, range.to);
       if (
         (slashCommandRunsOnPick(item.name) || typed === item.name) &&
@@ -869,7 +874,8 @@ export function useComposerEditor(
       handleDOMEvents: {
         compositionstart: () => { ime.onCompositionStart(); return false; },
         compositionend: () => { ime.onCompositionEnd(); return false; },
-        keydown: (_view, event) => ime.shouldIgnoreKeyDown(event),
+        keydown: (_view, event) => ime.shouldIgnoreKeyDown(event) || leavesBoldKeyToTheApp(event),
+        beforeinput: (_view, event) => refusesBoldText(event),
         keyup: (_view, event) => { ime.onKeyUp(event); return false; },
         copy: (view, event) => copyComposerSelection(view, event, optsRef.current.cwd, id => attachmentMapRef.current.get(id)),
         cut: (view, event) => copyComposerSelection(view, event, optsRef.current.cwd, id => attachmentMapRef.current.get(id)),

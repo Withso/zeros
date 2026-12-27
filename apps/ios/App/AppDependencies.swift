@@ -19,7 +19,7 @@ nonisolated enum Route: Hashable, Codable {
     case chat(ChatCacheKey)
 }
 
-protocol ShellTransport: RepositoryIconReads {
+protocol ShellTransport: RepositoryIconReads, SessionTroubleRequests {
     func range(_ key: ChatCacheKey, request: CloudHistoryRequest) async throws -> CloudHistoryReply<TranscriptRange>
     func since(_ key: ChatCacheKey, revision: Int) async throws -> CloudHistoryReply<CloudMessageDeltaResult>
     func detail(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse
@@ -108,8 +108,10 @@ struct AppDependencies {
     static func fixture() -> Self {
         var counter: UInt32 = 0
         let cache = GRDBChatCache.inMemory(), fixture = FixtureTransport()
+        let sample = SessionSample.chosen
         let transport: any ShellTransport = OfflineLaunchTransport.enabled
-            ? OfflineLaunchTransport(saving: fixture, into: cache) : fixture
+            ? OfflineLaunchTransport(saving: fixture, into: cache)
+            : sample.map { SessionSampleTransport($0, base: fixture) } ?? fixture
         return Self(transport: transport, credentials: { FixtureTransport.account },
                     cache: cache, now: { Date(timeIntervalSince1970: 0) }, uuid: {
                         counter += 1

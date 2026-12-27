@@ -48,7 +48,7 @@ export function useImeEnterGuard() {
   const guard = ref.current ??= createImeEnterGuard();
   return {
     ...guard,
-    onKeyUp: (event: KeyboardEvent<HTMLInputElement>) => guard.onKeyUp(event.nativeEvent),
-    shouldIgnoreKeyDown: (event: KeyboardEvent<HTMLInputElement>) => guard.shouldIgnoreKeyDown(event.nativeEvent),
+    onKeyUp: (event: KeyboardEvent) => guard.onKeyUp(event.nativeEvent),
+    shouldIgnoreKeyDown: (event: KeyboardEvent) => guard.shouldIgnoreKeyDown(event.nativeEvent),
   };
 }

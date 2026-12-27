@@ -83,8 +83,9 @@ import { listKnownRepoRoots } from "../db/projects";
 import { maxChatMessageOrd } from "../db/messages";
 import { resolveWorkspaceTargetRef } from "../git/target-branch";
 import { mergeSpawnEnv } from "../settings/spawn-env";
-import { bedrockCredentialFileSignal, isBedrockEnvKey, resolveBedrockRegion } from "../settings/bedrock-env";
-import { claudeUsesBedrock } from "@zeros/protocol/claude-bedrock";
+import { bedrockCredentialFileSignal, isBedrockEnvKey, readClaudeUserSettings, resolveBedrockRegion } from "../settings/bedrock-env";
+import { isVertexEnvKey, vertexCredentialFileSignal, vertexRegion, vertexSignInMissing } from "../settings/vertex-env";
+import { claudeRoute, type ClaudeRoute } from "@zeros/protocol/claude-route";
 import { AGENT_PROVIDERS, agentProviderHas, isAgentProviderId } from "@zeros/protocol/agent-providers";
 import {
   applyUserProviderConfig,
@@ -466,11 +467,27 @@ const PROVIDER_CONNECTION_ENV: Readonly<Record<string, readonly string[]>> = {
     "CLAUDE_CODE_USE_BEDROCK",
     "AWS_REGION",
     "AWS_PROFILE",
+    "CLAUDE_CODE_USE_VERTEX",
+    "ANTHROPIC_VERTEX_PROJECT_ID",
+    "CLOUD_ML_REGION",
   ],
   codex: ["OPENAI_API_KEY", "CODEX_HOME", CODEX_AUTH_ENV],
   // SDK 1.5.1 prefers GROK_BUILD_API_KEY over CURSOR_API_KEY.
   cursor: ["CURSOR_API_KEY", "GROK_BUILD_API_KEY"],
 };
+
+type ClaudeCloud = { route: ClaudeRoute; region: string };
+
+function claudeCloudFor(route: string | undefined, env: Record<string, string> | undefined): ClaudeCloud | undefined {
+  if (route === "bedrock") return { route, region: resolveBedrockRegion(env?.AWS_REGION, env?.AWS_PROFILE) };
+  if (route === "vertex") return { route, region: vertexRegion(env) };
+}
+
+/** A change here means the person refreshed the company cloud's sign-in. */
+function claudeRouteFileSignal(route: ClaudeRoute): string {
+  return route === "bedrock" ? bedrockCredentialFileSignal()
+    : vertexCredentialFileSignal(readClaudeUserSettings(providerAccountProfile("claude")?.configDir ?? undefined));
+}
 
 export function agentTerritoryAuthorityIdentity(
   territory: AgentFilesystemTerritory | undefined,
@@ -1842,7 +1859,7 @@ export class AgentGateway {
    *  so a long-running app doesn't get stuck. */
   private readonly runtimeAuthFailed = new Map<
     string,
-    { at: number; secretFingerprint: string | null; configFingerprint: string; bedrockFileSignal?: string }
+    { at: number; secretFingerprint: string | null; configFingerprint: string; routeFiles?: { route: ClaudeRoute; signal: string } }
   >();
   /** Last provider-owned auth verdict. A utility-boundary outage is not an auth
    * event, so revalidation retains this per-provider snapshot instead of
@@ -1856,14 +1873,14 @@ export class AgentGateway {
     this.registryGeneration++;
     this.cachedAgents = null;
     this.cachedAgentsAt = null;
-    const bedrock = agentId === "claude" && (this.claudeBedrockRegion !== undefined ||
-      claudeUsesBedrock(applyUserProviderConfig(this.projectRoot, agentId, {}).env?.CLAUDE_CODE_USE_BEDROCK));
+    const route = agentId === "claude"
+      ? claudeRoute(applyUserProviderConfig(this.projectRoot, agentId, {}).env) ?? this.claudeCloud?.route : undefined;
     this.lastConfirmedAuthentication.set(agentId, false);
     const entry = {
       at: Date.now(),
       secretFingerprint: null as string | null,
       configFingerprint: this.providerAuthConfigFingerprint(agentId),
-      ...(bedrock ? { bedrockFileSignal: bedrockCredentialFileSignal() } : {}),
+      ...(route ? { routeFiles: { route, signal: claudeRouteFileSignal(route) } } : {}),
     };
     this.runtimeAuthFailed.set(agentId, entry);
     // Snapshot the credential blob AT failure time (secret-account probes
@@ -4001,8 +4018,8 @@ export class AgentGateway {
       this.runtimeAuthFailed.delete(agentId);
       return false;
     }
-    if (entry.bedrockFileSignal !== undefined) {
-      if (entry.bedrockFileSignal === bedrockCredentialFileSignal()) return true;
+    if (entry.routeFiles) {
+      if (entry.routeFiles.signal === claudeRouteFileSignal(entry.routeFiles.route)) return true;
       this.runtimeAuthFailed.delete(agentId);
       return false;
     }
@@ -4052,6 +4069,9 @@ export class AgentGateway {
             "CLAUDE_CODE_USE_BEDROCK",
             "AWS_REGION",
             "AWS_PROFILE",
+            "CLAUDE_CODE_USE_VERTEX",
+            "ANTHROPIC_VERTEX_PROJECT_ID",
+            "CLOUD_ML_REGION",
           ]
         : agentId === "codex"
           ? ["OPENAI_API_KEY"]
@@ -4204,13 +4224,15 @@ export class AgentGateway {
     );
     const env =
       this.sanitizeProviderEnv(stripBrowserServiceCredentials(spawn.env)) ?? {};
-    // A live switch to Bedrock replaces the same AWS variables a fresh launch
+    // A live switch to a company cloud replaces the same variables a fresh launch
     // would filter, including any that were removed from the projected env.
-    if (agentId === "claude" && claudeUsesBedrock(env.CLAUDE_CODE_USE_BEDROCK)) {
+    const route = agentId === "claude" ? claudeRoute(env) : undefined;
+    if (route) {
+      const routeKey = route === "bedrock" ? isBedrockEnvKey : isVertexEnvKey;
       keys = [...new Set([
         ...keys,
-        ...Object.keys(source?.env ?? {}).filter(isBedrockEnvKey),
-        ...Object.keys(env).filter(isBedrockEnvKey),
+        ...Object.keys(source?.env ?? {}).filter(routeKey),
+        ...Object.keys(env).filter(routeKey),
       ])];
     }
     const connection: Record<string, string> = {};
@@ -4778,7 +4800,9 @@ export class AgentGateway {
     const flight = this.listAgentsImpl()
       .then((result) => {
         if (generation === this.registryGeneration) {
-          this.claudeBedrockRegion = result.find((agent) => agent.id === "claude")?.bedrockRegion;
+          const claude = result.find((agent) => agent.id === "claude");
+          this.claudeCloud = claude?.bedrockRegion ? { route: "bedrock", region: claude.bedrockRegion }
+            : claude?.vertexRegion ? { route: "vertex", region: claude.vertexRegion } : undefined;
           this.programVersions = new Map(result.map((agent) => [agent.id, agent.installedVersion ?? null]));
           this.cachedAgents = result;
           this.cachedAgentsAt = Date.now();
@@ -4794,8 +4818,7 @@ export class AgentGateway {
 
   private async listAgentsImpl(): Promise<EnrichedRegistryAgent[]> {
     const claudeEnv = applyUserProviderConfig(this.projectRoot, "claude", {}).env;
-    let bedrockRegion = claudeUsesBedrock(claudeEnv?.CLAUDE_CODE_USE_BEDROCK)
-      ? claudeEnv?.AWS_REGION : undefined;
+    let claudeCloud = claudeCloudFor(claudeRoute(claudeEnv), claudeEnv);
     const apiKeySources = new Map<
       string,
       NonNullable<EnrichedRegistryAgent["apiKeySource"]>
@@ -4875,16 +4898,16 @@ export class AgentGateway {
                 }
               }
               let confirmed = false;
-              if (m.id === "claude" && (bedrockRegion || this.claudeBedrockRegion || (!invalidated && !profile && !usesKey))) {
+              if (m.id === "claude" && (claudeCloud || this.claudeCloud || (!invalidated && !profile && !usesKey))) {
                 const status = await this.probeClaudeAuth(m.cliBinary);
                 if (status.apiProvider) {
-                  bedrockRegion = status.apiProvider === "bedrock"
-                    ? resolveBedrockRegion(claudeEnv?.AWS_REGION, claudeEnv?.AWS_PROFILE)
-                    : undefined;
+                  claudeCloud = claudeCloudFor(status.apiProvider, claudeEnv);
                 }
-                const useNativeAuth = bedrockRegion !== undefined || (!profile && !usesKey);
+                const useNativeAuth = claudeCloud !== undefined || (!profile && !usesKey);
                 confirmed = !invalidated && (useNativeAuth
-                  ? status.authenticated
+                  // A route from managed or project settings may bring its own sign-in.
+                  ? status.authenticated && !(claudeRoute(claudeEnv) === "vertex" &&
+                    vertexSignInMissing(readClaudeUserSettings(claudeEnv?.CLAUDE_CONFIG_DIR)))
                   : profile ? profile.state === "connected" : Boolean(effectiveKey));
               } else if (!invalidated) {
                 confirmed = profile ? profile.state === "connected" :
@@ -4971,13 +4994,14 @@ export class AgentGateway {
       AGENT_MANIFEST,
       authenticationUnavailable,
     ).map((agent) => {
-      if (agent.id === "claude" && bedrockRegion) return { ...agent, bedrockRegion };
+      if (agent.id === "claude" && claudeCloud) return { ...agent,
+        ...(claudeCloud.route === "bedrock" ? { bedrockRegion: claudeCloud.region } : { vertexRegion: claudeCloud.region }) };
       const apiKeySource = apiKeySources.get(agent.id);
       return apiKeySource ? { ...agent, apiKeySource } : agent;
     });
   }
 
-  private claudeBedrockRegion: string | undefined;
+  private claudeCloud: ClaudeCloud | undefined;
   private programVersions: ReadonlyMap<string, string | null> = new Map();
 
   /** The program version the last agent list reported, or null while unknown. */
