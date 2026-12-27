@@ -47,30 +47,56 @@ const form = (properties: Record<string, unknown>, fieldHints = true) => buildMc
   request: { mode: "form", requestedSchema: { type: "object", properties } },
 });
 
-it("offers checked tool form fields on the opted-in socket and replay, with the original text form on other devices", async () => {
+const delivered = (f: Awaited<ReturnType<typeof fixture>>, client: string) =>
+  f.relay.bridge("AGENT_QUESTION_REQUEST").filter(r => r.clientId === "*" || r.clientId === client)
+    .flatMap(r => r.frame.type === "AGENT_QUESTION_REQUEST" ? [r.frame.request] : []);
+
+it.each([false, true])("delivers and replays the original form on released devices and hints on opted-in devices (time %s)", async time => {
   const f = await fixture();
   await f.relay.receive({ t: "open", clientId: CLIENT_B, mcpFormFields: true });
   const fields = {
     date: { type: "string", format: "date" }, at: { type: "string", format: "date-time" },
     email: { type: "string", format: "email", minLength: 4, maxLength: 80 },
     count: { type: "integer", minimum: 0, maximum: 10 }, cost: { type: "number", minimum: -1.5, maximum: 2 },
+    ...(time ? { clock: { type: "string", format: "time" } } : {}),
   };
   const request = form(fields), original = form(fields, false);
   const pending = f.driver.opened!.onQuestion!(request);
-  const asks = () => f.relay.bridge("AGENT_QUESTION_REQUEST");
-  await until(() => asks().length).toBe(2);
-  expect(asks().find(r => r.clientId === CLIENT_A)?.frame).toMatchObject({ request: { questions: original.questions } });
-  const first = asks().find(r => r.clientId === CLIENT_A)!.frame;
-  if (first.type !== "AGENT_QUESTION_REQUEST") throw new Error("Expected question");
-  expect(first.request.questions).toEqual(original.questions);
-  const expected = { request: { questions: Object.values(fields).map(field => ({ mcpField: field })) } };
-  expect(asks().find(r => r.clientId === CLIENT_B)?.frame).toMatchObject(expected);
-  await f.relay.request(CLIENT_B, browserFrame("AGENT_LOAD_SESSION", { chatId: "chat", agentId: "codex", sessionId: f.executionId,
-    executionId: f.executionId, cwd: config.workspace.checkoutPath }));
-  expect(asks().at(-1)?.frame).toMatchObject(expected);
-  expect(JSON.stringify((await f.history()).rows)).not.toContain("minimum");
+  for (const id of [CLIENT_A, CLIENT_B]) await until(() => delivered(f, id).length).toBeGreaterThan(0);
+  const check = () => {
+    const released = delivered(f, CLIENT_A).at(-1)!;
+    expect(released.questions).toEqual(original.questions);
+    expect(released.mcpForm).toEqual(original.mcpForm);
+    expect(delivered(f, CLIENT_B).at(-1)?.questions).toMatchObject(Object.values(fields).map(field => ({ mcpField: field })));
+  };
+  check();
+  for (const id of [CLIENT_A, CLIENT_B]) {
+    const before = delivered(f, id).length;
+    await f.relay.request(id, browserFrame("AGENT_LOAD_SESSION", { chatId: "chat", agentId: "codex", sessionId: f.executionId,
+      executionId: f.executionId, cwd: config.workspace.checkoutPath }));
+    expect(delivered(f, id)).toHaveLength(before + 1);
+  }
+  check();
+  const inputs = (await f.history()).rows.map((row: { payload: string }) => JSON.parse(row.payload).rawInput?.questions).filter(Boolean);
+  expect(inputs).toEqual([original.questions.map(q => ({ ...q, question: q.prompt }))]);
   await f.answer({ questionId: request.questionId, response: { outcome: { outcome: "declined" } } });
   await pending;
+  f.driver.complete();
+});
+
+it("accepts a released device's cancel-only choice for an optional time field and replays its receipt", async () => {
+  const f = await fixture();
+  const fields = { clock: { type: "string", format: "time" } };
+  const request = form(fields), fallback = form(fields, false).questions[0];
+  const pending = f.driver.opened!.onQuestion!(request);
+  await until(() => delivered(f, CLIENT_A).length).toBe(1);
+  const cancel = () => f.answer({ questionId: request.questionId, response: { outcome: { outcome: "answered",
+    answers: [{ questionId: fallback.id, selectedOptionIds: ["cancel"] }] } } });
+  await cancel();
+  expect(f.relay.bridge("AGENT_QUESTION_SETTLED")).toHaveLength(1);
+  expect(answerMcpElicitation({ mode: "form", requestedSchema: { type: "object", properties: fields } }, await pending, true).response.action).toBe("cancel");
+  await cancel();
+  expect(f.relay.bridge("AGENT_QUESTION_SETTLED")).toHaveLength(2);
   f.driver.complete();
 });
 
@@ -81,6 +107,8 @@ it("does not forward arbitrary schema content or unsafe limits, and validates ti
     { outcome: { outcome: "answered", answers: [{ questionId: "at", selectedOptionIds: [], freeText }] } }, true).response;
   expect(answer("10:15:30Z")).toEqual({ _meta: null, action: "accept", content: { at: "10:15:30Z" } });
   expect(answer("25:99:00Z").action).toBe("cancel");
+  expect(answer("10:15:59.9+04:30").action).toBe("accept");
+  for (const invalid of ["10:15:60Z", "10:15:60.1+04:30", "23:59:60Z"]) expect(answer(invalid).action).toBe("cancel");
   expect(form({ n: { type: "number", minimum: -1e90, maximum: 1e90 } }).questions[0].mcpField).toEqual({ label: "N", type: "number" });
   expect(form({ n: { type: "number", minimum: 2, maximum: 1 } }).mcpForm).toBeUndefined();
   expect(form({ n: { type: "integer", maximum: Infinity } }).mcpForm).toBeUndefined();
