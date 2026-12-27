@@ -704,8 +704,7 @@ final class SessionAsksRoom {
             guard case .approval(let approval) = try await asked(), let once = approval.allowOnce else { return }
             desk.choose(.option(once), for: approval)
         case .send(let words):
-            // Only a message that can't be saved stays in the field. Words put there and taken away at once stayed in
-            // Apple's field.
+            // Only a message that can't be saved stays in the field.
             if sample.isFull { text = words }
             post(SendContent(text: words))
         case .stop: desk.stop()
