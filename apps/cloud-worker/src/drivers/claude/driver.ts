@@ -1,6 +1,7 @@
 import { botParentRole, BOT_TOOLS, PROJECT_TOOLS, requireBotGrant } from "../bot-parent";
 import { randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
+import { claudePlanUsage } from "../plan-usage";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import type { Options, Query, Settings, SDKUserMessage, PermissionResult, PermissionUpdate, UserDialogRequest, UserDialogResult, ElicitationRequest, ElicitationResult } from "@anthropic-ai/claude-agent-sdk";
@@ -635,6 +636,10 @@ export class ClaudeDriver implements Driver {
       for await (const raw of process.query) {
         if (this.process !== process || this.disposed) break;
         const frame = record(raw), root = !frame.parent_tool_use_id && !frame.agent_id;
+        if (root && frame.type === "rate_limit_event" && this.input?.onPlanUsage) {
+          const reading = claudePlanUsage(frame.rate_limit_info);
+          if (reading) this.input.onPlanUsage(reading);
+        }
         if (this.input?.botParent && this.active && root && (frame.type === "assistant" && frame.error ||
             frame.type === "rate_limit_event" && record(frame.rate_limit_info).status === "rejected")) this.active.botFailed = true;
         if (frame.type === "system" && frame.subtype === "init") {

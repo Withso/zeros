@@ -9,7 +9,7 @@ import type { CommandTarget, LocalCommandInput } from "@zeros/protocol/local-com
 import { requestLocalCommand, requestLocalCommandTargets, type LocalCommandCall } from "./local-commands/client";
 import type { AgentHandoverCall } from "./handovers";
 import { activityBody, helloBody, WORKER_FEATURES_HEADER, WorkerConfigReplySchema } from "./control-plane-contract";
-import { CLOUD_V2_HISTORY_GZIP_MAX_RATIO, CLOUD_V2_MAX_FRAME_BYTES, CloudV2ControlFrameSchema, CloudV2WorkerActivityReplySchema,
+import { type CloudPlanObservation, CLOUD_V2_HISTORY_GZIP_MAX_RATIO, CLOUD_V2_MAX_FRAME_BYTES, CloudV2ControlFrameSchema, CloudV2WorkerActivityReplySchema,
   CloudV2WorkerFrameSchema, CloudV2WorkerTimingSchema, type CloudV2WorkerTiming, CloudV2WorkerBootTimingSchema, type CloudV2WorkerBootTiming, CloudV2WorkerTimingRequestSchema, type CloudV2ControlFrame, type CloudV2WorkerFrame, CloudV2ContextErrorCodeSchema, CLOUD_V2_MAX_TURN_EVENTS, CloudV2WorkerHistoryBatchReplySchema, CloudV2TurnEventSchema, type CloudV2TurnEvent, type CloudV2TurnFailure, CloudV2TurnFailureSchema } from "@zeros/protocol/cloud-v2-relay";
 import { InboundBridge, type SyncContexts, type SyncLayout } from "./inbound-bridge";
 import { readWorkerToken, WORKER_TOKEN_FILE } from "./worker-token";
@@ -121,6 +121,8 @@ export class HybridTransport implements Transport {
   private waitingSeq = 0;
   private waitingSent: number | null = null;
   private waitingConfirmed: number | null = null;
+  private planUsageEnabled = false;
+  private readonly planUsage = new Map<string, CloudPlanObservation>();
   private readonly queuedEvents: QueuedTurnEvent[] = [];
   private eventsTimer: ReturnType<typeof setTimeout> | undefined;
   /** A control plane refused a batch carrying events (an N-1 schema, a withdrawn offer): no more events this boot. */
@@ -420,7 +422,22 @@ export class HybridTransport implements Transport {
     return this.request(path, body);
   }
 
-  /** turn-events-v1: on only with history batches; off for good once the control plane refused a batch or its events. */
+  reportPlanUsage(reading: CloudPlanObservation): void {
+    if (!this.planUsageEnabled || this.stopped) return;
+    // A sparse Codex update can omit the plan or a sibling window. Give each its own timestamp.
+    const queue = (field: string, value: CloudPlanObservation) => {
+      const key = reading.provider + "/" + field;
+      const prior = this.planUsage.get(key);
+      if (prior && (prior.loginRevision === reading.loginRevision ? prior.observedAt > reading.observedAt
+        : BigInt(prior.loginRevision) > BigInt(reading.loginRevision))) return;
+      if (!prior && this.planUsage.size >= 8) this.planUsage.delete(this.planUsage.keys().next().value!);
+      this.planUsage.set(key, value);
+    };
+    if (reading.plan) queue("plan", { ...reading, windows: null });
+    else if (!reading.windows) queue("login", reading);
+    for (const window of reading.windows ?? []) queue("window/" + window.id, { ...reading, plan: null, windows: [window] });
+  }
+
   setLiveWaiting(on: boolean): void {
     if (on === this.liveWaiting) return;
     this.liveWaiting = on; this.waitingSent = this.waitingConfirmed = null;
@@ -761,6 +778,8 @@ export class HybridTransport implements Transport {
   private async configuration(value: Record<string, unknown>): Promise<void> {
     const frame = WorkerConfigReplySchema.parse(value).config;
     if (frame.t !== "config") throw new Error("Invalid worker configuration.");
+    this.planUsageEnabled = frame.planUsage === 1;
+    if (!this.planUsageEnabled) this.planUsage.clear();
     this.bootTimings = frame.bootTimings === 1; this.flushBootMarks();
     await this.control(frame);
   }
@@ -798,8 +817,20 @@ export class HybridTransport implements Transport {
         const waiting = this.waitingDue() ? { seq: this.waitingSeq, chats: this.waiting } : undefined;
         if (waiting) this.waitingSent = waiting.seq;
         const { pushed, reply } = await (async () => {
-          const pushed = await this.listener.activity(idle, waiting);
-          return { pushed, reply: pushed ?? CloudV2WorkerActivityReplySchema.parse(await this.request("activity", activityBody(idle, waiting))) };
+          // Keep observations on the authenticated HTTP activity route, even while a relay is attached.
+          const readings = [...this.planUsage.values()];
+          this.planUsage.clear();
+          const pushed = readings.length ? null : await this.listener.activity(idle, waiting);
+          if (pushed) return { pushed, reply: pushed };
+          let response;
+          try { response = await this.request("activity", activityBody(idle, waiting, readings)); }
+          catch (error) {
+            if (!readings.length || !(error instanceof HttpFailure) || error.status !== 400) throw error;
+            this.planUsageEnabled = false;
+            this.planUsage.clear();
+            response = await this.request("activity", activityBody(idle, waiting));
+          }
+          return { pushed, reply: CloudV2WorkerActivityReplySchema.parse(response) };
         })().catch(error => { if (!idle) this.lastBusy = reported; throw error; });
         if (waiting && reply.waiting === waiting.seq) this.waitingConfirmed = waiting.seq;
         if (this.pendingCompletionAt === completedAt) this.pendingCompletionAt = undefined;

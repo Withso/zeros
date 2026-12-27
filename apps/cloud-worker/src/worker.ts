@@ -166,7 +166,7 @@ const stableJson = (value: unknown): string => Array.isArray(value) ? `[${value.
 function configurationSections(config: WorkerConfig): Map<string, string> {
   // Transport flags applied directly (messageAuthority is one-way; historyBatch only picks the history route): a
   // configuration differing only in them, as the relay's and HTTP's may, is not a change that reconfigures agents.
-  const { agents: { codex, ...agents }, workspace, messageAuthority: _authority, historyBatch: _batch, turnEvents: _events, liveWaiting: _waiting, historyCadence: _cadence, historyGzip: _gzip, ...rest } = config;
+  const { agents: { codex, ...agents }, workspace, messageAuthority: _authority, historyBatch: _batch, turnEvents: _events, liveWaiting: _waiting, planUsage: _usage, historyCadence: _cadence, historyGzip: _gzip, ...rest } = config;
   const digest = (value: unknown) => createHash("sha256").update(stableJson(value)).digest("hex");
   const sections = new Map<string, string>();
   for (const [key, value] of Object.entries(rest)) sections.set(key, digest(value));
@@ -1321,6 +1321,7 @@ export class CloudWorker {
         config.botParent ? { directory: parentDirectory, mcp: this.workspaceMcp,
           ...(projectless ? { source: this.options.transport.botSource!.bind(this.options.transport) } : { scope }),
           send: (body, signal) => this.options.transport.botReply!(body, signal) } : undefined);
+      agents.reportPlanUsage = reading => this.options.transport.reportPlanUsage?.(reading);
       agents.instructions = () => workspaceAgentInstructions(scope, entry => (entry.checkoutPath === scope.workspace.checkoutPath ? workspace
         : repositories.get(entry.repository.toLowerCase())?.service)?.agentInstructionContext());
       this.notifyUserService = new NotifyUserService({ activeTurn: executionId => agents!.activeTurn(executionId),

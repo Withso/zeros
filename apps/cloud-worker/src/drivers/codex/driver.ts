@@ -1,6 +1,7 @@
 import type { SessionToolsInventorySnapshot } from "@zeros/protocol/agent-extensions";
 import { legacyCodexConnections, readCodexConnections, type McpStatusPage } from "@zeros/protocol/codex-mcp-inventory";
 import { randomUUID } from "node:crypto";
+import { codexPlanUsage } from "../plan-usage";
 import { createRequire } from "node:module";
 import path, { dirname, join } from "node:path";
 import { CODEX_LOCAL_SESSIONS_BLOCKED_MESSAGE, codexAnyModeAllowed, codexApprovalsReviewer, codexLocalSessionsAllowed, codexModeAllowed, codexModePolicy, codexPolicyBlockedMessage, resolveCodexMode, type CodexPolicyRequirements, codexQuestionFeatureArgs, mapCodexUserInputToQuestion, mapNativeQuestionAnswerToCodex, isCodexApprovalMethod,
@@ -464,7 +465,11 @@ export class CodexDriver implements Driver {
 
   private notification(method: string, params: unknown): void {
     const p = record(params);
-    if (method === "account/rateLimits/updated") this.limits = mergeCodexLimits(this.limits, p.rateLimits);
+    if (method === "account/rateLimits/updated") {
+      this.limits = mergeCodexLimits(this.limits, p.rateLimits);
+      const reading = codexPlanUsage(p.rateLimits);
+      if (reading) this.input?.onPlanUsage?.(reading);
+    }
     if (p.threadId !== undefined && p.threadId !== this.nativeSessionId) return;
     const turn = this.active;
     const nativeTurn = p.turnId ?? record(p.turn).id;

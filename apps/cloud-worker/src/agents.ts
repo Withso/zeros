@@ -158,6 +158,7 @@ export class Agents {
   turnsHeld?: () => boolean;
   /** Set by the worker: the workspace's first-turn instructions for a driver that opens. */
   instructions?: () => Promise<string | undefined>;
+  reportPlanUsage?: (reading: import("@zeros/protocol/cloud-v2-relay").CloudPlanObservation) => void;
   private outboxDispatch?: OutboxDispatch;
   private contexts?: ExecutionContexts;
   private personal?: PersonalEnvironments;
@@ -1244,6 +1245,10 @@ export class Agents {
           ...reviewOptions(this.config.workspace.behavior), sessionId: route.id, cwd: this.scope.root, model: route.model, effort: route.effort, fast: route.fast, speed: route.speed, ...(route.modelContext ? { context: route.modelContext } : {}), ...(route.outputStyle ? { outputStyle: route.outputStyle } : {}), ...(route.autoCompactWindow !== undefined ? { autoCompactWindow: route.autoCompactWindow } : {}),
           ...(route.commitCredit !== undefined ? { commitCredit: route.commitCredit } : {}),
           onLog,
+          onPlanUsage: reading => {
+            if (route.closed || route.driver !== driver || reading.provider !== route.agentId || context?.ended) return;
+            this.reportPlanUsage?.({ ...reading, loginRevision: config.loginRevision, ...(context && { contextId: context.id }) });
+          },
           onCodexCatalog: models => {
             if (!context && !this.acting && catalogRevision === this.config.loginRevision && !route.closed && route.driver === driver)
               this.codexCatalog = models;
@@ -1270,6 +1275,11 @@ export class Agents {
           ...("oauthToken" in login ? { oauthToken: login.oauthToken } : "apiKey" in login
             ? { apiKey: login.apiKey } : { proxy: { baseUrl: login.baseUrl, token: login.token } }) });
         if (route.closed) { await driver.dispose(); throw new WorkspaceError("session-expired", "This execution has ended."); }
+        // Only the control plane can tell whether a Codex proxy uses an API key. Opening it supplies no numbers.
+        if (!parent && (route.agentId === "codex" || (route.agentId === "claude" && "apiKey" in login))) {
+          this.reportPlanUsage?.({ provider: route.agentId, loginRevision: config.loginRevision, ...(context && { contextId: context.id }),
+            observedAt: Date.now(), plan: null, windows: null });
+        }
         if (native.resumedFresh) route.resumedFresh = true;
         route.idleClosed = false;
         this.markUsed(route);

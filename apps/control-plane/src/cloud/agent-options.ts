@@ -6,6 +6,8 @@ import { cloudAgentPickerCatalog } from "../agent-credentials/agent-models.js";
 import { CLOUD_V2_AGENTS, CloudV2AgentSchema, type CloudV2Agent } from "./agent-providers.js";
 import { selectedAgentLoginAvailability, type CloudExecutionLogins } from "./execution/logins.js";
 import { cloudV2OwnedWorkspace } from "./store.js";
+import { PLAN_USAGE_FEATURE } from "./contract.js";
+import { type CloudPlanUsage, PlanUsageSchema } from "./plan-usage.js";
 import type { CloudExecutionContexts } from "./execution/store.js";
 
 /** The values CloudV2PromptSchema.permissionMode accepts, labelled as the desktop's cloud mode menu
@@ -17,6 +19,7 @@ export const CloudAgentOptionsSchema = z.object({
   workspaceId: z.string().uuid(),
   agents: z.array(z.object({
     id: CloudV2AgentSchema, name: z.string(), available: z.boolean(), defaultModel: z.string().nullable(),
+    usage: PlanUsageSchema.nullable().optional(),
     models: z.array(z.object({ id: z.string().max(256), label: z.string(), effortLevels: z.array(z.string().max(64)),
       defaultEffort: z.string().max(64).optional() }).strict()),
   }).strict()),
@@ -61,13 +64,13 @@ export function cloudAgentOptions(workspaceId: string, presentation: CloudAgentP
   };
 }
 
-type ReadDeps = { pool: pg.Pool; logins: Pick<CloudExecutionLogins, "presentation">;
+type ReadDeps = { pool: pg.Pool; planUsage: CloudPlanUsage; logins: Pick<CloudExecutionLogins, "presentation">;
   execution?: Pick<CloudExecutionContexts, "active" | "workspace"> & { deps: Pick<CloudExecutionContexts["deps"], "authority"> } };
 
 /** Database only: the worker is never asked, so a sleeping workspace stays asleep. Access is a send's: an activated
  * workspace admits its members, any other only its creator (the API's owned()). The access check and the read share
  * one snapshot, and access is checked again after it, outside that snapshot, so a removal during the read is refused. */
-export async function readCloudAgentOptions(deps: ReadDeps, workspaceId: string, user: AuthedUser): Promise<CloudAgentOptions> {
+export async function readCloudAgentOptions(deps: ReadDeps, workspaceId: string, user: AuthedUser, features?: readonly string[]): Promise<CloudAgentOptions> {
   const { presentation, proof } = await withSystemTx(deps.pool, async tx => {
     if (deps.execution && await deps.execution.active(workspaceId, tx, user.id)) {
       const { workspace, proof } = await deps.execution.workspace(workspaceId, user.id, user, tx);
@@ -79,9 +82,14 @@ export async function readCloudAgentOptions(deps: ReadDeps, workspaceId: string,
       ? await selectedAgentLoginAvailability(tx, workspace.organizationId, workspace.creatorUserId) : {} },
     workspace.organizationId, workspace.creatorUserId) };
   }, { consistentRead: true });
-  if (proof) await deps.execution!.deps.authority.assert(proof);
-  else await withSystemTx(deps.pool, tx => cloudV2OwnedWorkspace(tx, workspaceId, user.id));
-  return CloudAgentOptionsSchema.parse(cloudAgentOptions(workspaceId, presentation));
+  const usage = await withSystemTx(deps.pool, async tx => {
+    if (proof) await deps.execution!.deps.authority.assert(proof, tx);
+    else await cloudV2OwnedWorkspace(tx, workspaceId, user.id);
+    return features?.includes(PLAN_USAGE_FEATURE) ? deps.planUsage.read(tx, workspaceId, user.id) : undefined;
+  });
+  const options = cloudAgentOptions(workspaceId, presentation);
+  if (usage) for (const agent of options.agents) agent.usage = agent.id === "cursor" ? null : usage[agent.id] ?? null;
+  return CloudAgentOptionsSchema.parse(options);
 }
 
 /** An expired Cursor key refuses every new turn (worker providerAvailability, execution login selection); Codex

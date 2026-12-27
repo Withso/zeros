@@ -10,6 +10,7 @@ import type { BackupProbe } from "./checkpoint.js";
 import type { ExecutionConnectAuthority } from "./execution/clients.js";
 import type pg from "pg";
 import { createHash } from "node:crypto";
+import { CloudPlanUsage } from "./plan-usage.js";
 import { CloudApiReads } from "./api/reads.js";
 import { acknowledgeCloudChatEdits, CloudV2ChatEdits, overlayCloudChatEdits } from "./chat-edits.js";
 import type { ApiWorkspaceList } from "./api/contract.js";
@@ -20,7 +21,7 @@ import type { CloudAgentCredentialKeys } from "../agent-credentials/agent-creden
 import type { DevChatWriteProbe } from "./dev-chat-write-probe.js";
 import { SECURITY_STREAM_AUTHORITY, securityStreamAuthority, securityStreamParameters } from "../security-events.js";
 import { HttpError } from "../authz.js";
-import { CloudV2HistoryDigestsReplySchema, type CloudV2HistoryState, type CloudV2MessageRow } from "./contract.js";
+import { type CloudPlanObservation, CloudV2HistoryDigestsReplySchema, type CloudV2HistoryState, type CloudV2MessageRow } from "./contract.js";
 import { hashCloudV2Token, newCloudV2Token } from "./tokens.js";
 import { CLOUD_V2_CREATOR_ON_HOLD, CLOUD_V2_CREATOR_ACCESS_SQL, CLOUD_V2_LIVE_ACCESS as LIVE_ACCESS, CLOUD_V2_LIVE_ACCESS_SQL, cloudV2ActorAccess, requireArchiveManager, requireWorkspaceCreator, CLOUD_V2_PERSONAL_PRO_ENDED } from "./workspace-access.js";
 import { memberOnHoldSql, organizationMemberOnHold } from "../organization-seats.js";
@@ -862,6 +863,7 @@ function relayProof(binding: CloudV2WorkerBinding): SqlFragment {
 }
 
 export class CloudV2Store {
+  readonly planUsage = new CloudPlanUsage();
   readonly prompts: CloudV2PromptOutbox;
   readonly api: CloudApiReads;
   readonly chatEdits: CloudV2ChatEdits;
@@ -1947,7 +1949,7 @@ export class CloudV2Store {
 
   /** A worker's activity report: its session read and the active mark in one transaction. The login refresh stays a
    * separate serializable transaction after this one commits (an outage must never undo the active mark). */
-  async workerActivity(token: string, bootId: string, idle: boolean, waiting?: CloudV2WaitingReport): Promise<CloudV2WorkerSession | null> {
+  async workerActivity(token: string, bootId: string, idle: boolean, waiting?: CloudV2WaitingReport, readings?: CloudPlanObservation[]): Promise<CloudV2WorkerSession | null> {
     return withSystemTx(this.pool, async tx => {
       const session = await this.workerSessionIn(tx, token, bootId);
       if (session && !idle) await markActiveIn(tx, session.id);
@@ -1961,6 +1963,7 @@ export class CloudV2Store {
             AND p.state IN ('dispatching','accepted') AND p.awaiting_input))`, [session.id, !!waiting, bootId]);
       if (session && waiting) await tx.query(sql`WITH ${waitingCtes(waiting, session.id, bootId, sql`w.worker_token_hash=decode(${
         SqlFragment.text(hashCloudV2Token(token).toString("hex"), /^[0-9a-f]{64}$/)},'hex') AND w.state NOT IN ('deleting','deleted') AND ${CLOUD_V2_LIVE_ACCESS_SQL}`)} SELECT 1`.text);
+      if (session && readings) await this.planUsage.observe(tx, session, bootId, readings);
       return session;
     });
   }

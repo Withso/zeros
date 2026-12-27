@@ -563,7 +563,7 @@ it("ignores an older control plane that rejects a newer timing phase", async () 
 });
 it("advertises outbox support without changing the strict hello body, and rereads credentials on pull", async () => {
   const f = await fixture();
-  expect(new Headers(vi.mocked(f.fetcher).mock.calls[0]![1]?.headers).get("x-zeros-worker-features")).toBe("repository-behavior-v1,prompt-outbox-v1,mcp-v1,workspace-setup-v1,checkout-v2,agent-interactions-v1,plan-review-v1,answer-receipts-v1,github-pr-v1,git-identity-v1,github-user-token-v1,code-review-v1,history-replace-v1,workspace-environment-v1,repository-setup-v1,runtime-update-v1,worker-push-v1,workspace-api-v1,session-name-v1,chat-edit-v1,local-commands-v1,setup-status-v1,notify-user-v1,sync-v1,local-commands-reason-v1,acting-user-v1,sync-context-v1,creator-agent-logins-v1,creator-agent-models-v1,creator-commit-identity-v1,push-signals-v1,recovery-quiesce-v1,history-digest-v1,history-digest-deletions-v1,boot-timings-v1,message-authority-v1,history-batch-v1,begin-lease-v1,turn-events-v1,workspace-repositories-v1,workspace-submodules-v1,checkout-source-v1,workspace-environment-reload-v1,shared-turn-follow-ups-v1,prompt-activity-v1,dev-fixture-git-v1,live-waiting-v1,mcp-keep-running-v1,mcp-off-here-v1,mcp-tool-permissions-v1,mcp-member-tool-rules-v1,mcp-always-allow-v1,mcp-tool-account-v1,checkout-failure-cause-v1,checkout-upstream-v1,direct-terminals-v1,direct-reads-v1,direct-grant-life-v1,direct-github-v1,github-token-hold-v1,history-cadence-v1,history-gzip-v1,prompt-begin-ack-v1,github-token-hold-v2,prompt-sender-name-v1,review-effort-v1,repository-run-actions-v1,bot-parent-v1,bot-projects-v1,bot-claude-56-v1,sync-repositories-v1,file-link-v1,file-link-v2,device-commands-v1,workspace-commands-v1,agent-handovers-v1");
+  expect(new Headers(vi.mocked(f.fetcher).mock.calls[0]![1]?.headers).get("x-zeros-worker-features")).toBe("repository-behavior-v1,prompt-outbox-v1,mcp-v1,workspace-setup-v1,checkout-v2,agent-interactions-v1,plan-review-v1,answer-receipts-v1,github-pr-v1,git-identity-v1,github-user-token-v1,code-review-v1,history-replace-v1,workspace-environment-v1,repository-setup-v1,runtime-update-v1,worker-push-v1,workspace-api-v1,session-name-v1,chat-edit-v1,local-commands-v1,setup-status-v1,notify-user-v1,sync-v1,local-commands-reason-v1,acting-user-v1,sync-context-v1,creator-agent-logins-v1,creator-agent-models-v1,creator-commit-identity-v1,push-signals-v1,recovery-quiesce-v1,history-digest-v1,history-digest-deletions-v1,boot-timings-v1,message-authority-v1,history-batch-v1,begin-lease-v1,turn-events-v1,workspace-repositories-v1,workspace-submodules-v1,checkout-source-v1,workspace-environment-reload-v1,shared-turn-follow-ups-v1,prompt-activity-v1,dev-fixture-git-v1,live-waiting-v1,plan-usage-v1,mcp-keep-running-v1,mcp-off-here-v1,mcp-tool-permissions-v1,mcp-member-tool-rules-v1,mcp-always-allow-v1,mcp-tool-account-v1,checkout-failure-cause-v1,checkout-upstream-v1,direct-terminals-v1,direct-reads-v1,direct-grant-life-v1,direct-github-v1,github-token-hold-v1,history-cadence-v1,history-gzip-v1,prompt-begin-ack-v1,github-token-hold-v2,prompt-sender-name-v1,review-effort-v1,repository-run-actions-v1,bot-parent-v1,bot-projects-v1,bot-claude-56-v1,sync-repositories-v1,file-link-v1,file-link-v2,device-commands-v1,workspace-commands-v1,agent-handovers-v1");
   expect(Object.keys(f.requests[0]!.body).sort()).toEqual(["bootId", "protocol", "runtimeSha256"]);
   await f.rotate();
   vi.mocked(f.fetcher).mockImplementationOnce(async (_url, init) => {
@@ -1111,6 +1111,10 @@ describe("worker → control plane context parity", () => {
     /** Where the sample sits in the request body when it is not the body itself. */
     within?: (body: any) => unknown };
   const REQUESTS: Record<string, Case> = {
+    "CloudV2WorkerActivitySchema.planUsage": { schema: relayProtocol.CloudV2WorkerActivitySchema.shape.planUsage.unwrap().element, path: "activity",
+      sample: { provider: "codex", loginRevision: "0", contextId: C, observedAt: 1800014400000, plan: "plus", windows: null },
+      send: (transport, sample) => { transport.reportPlanUsage(sample); return transport.send({ t: "idle", idle: true }); },
+      within: body => body.planUsage[0] },
     "CloudV2WorkerFrameSchema[t=request]": { schema: relayProtocol.CloudV2WorkerFrameSchema, framing: ["t", "id", "kind"], path: "github-token",
       sample: { t: "request", id: M, kind: "github-token", purpose: "gh", failedTokenSha256: "a".repeat(64), contextId: C, repository: "withso/web" },
       send: (transport, sample) => transport.send(sample) },
@@ -1144,7 +1148,7 @@ describe("worker → control plane context parity", () => {
     const shape = (schema._zod.def.type === "object" ? schema : schema._zod.def.options.find((option: any) => [...(option._zod.def.shape.t?._zod.def.values ?? [])].includes(sample.t)))._zod.def.shape;
     // The sample sets every field the schema allows, so a new field is compared too.
     expect(Object.keys(shape).filter(key => !(key in sample))).toEqual([]);
-    const f = await fixture();
+    const f = await fixture(path === "activity" ? { config: { planUsage: 1 } } : {});
     await send(f.transport, sample).catch(() => {});
     await expect.poll(() => f.requests.find(request => request.path === path)).toBeDefined();
     const expected = Object.fromEntries(Object.entries(sample).filter(([key]) => !framing.includes(key)));
@@ -1316,4 +1320,54 @@ it("posts project reads with the authenticated worker boot and delivery", async 
   const call = vi.mocked(fetcher).mock.calls.find(([url]) => String(url).endsWith("/v2/cloud/worker/bot-source"))!;
   expect(call[1]?.method).toBe("POST");
   expect(new Headers(call[1]?.headers).get("X-Zeros-Worker-Boot")).toBe(transport.bootId);
+});
+
+describe("plan-usage-v1", () => {
+  const reading = { loginRevision: "0", provider: "claude" as const, observedAt: Date.now(), plan: null,
+    windows: [{ id: "five-hour", usedPercent: 90, resetsAt: null }] };
+  it.each([false, true])("sends observations once over private activity only with an offer (%s)", async offered => {
+    const f = await fixture({ config: offered ? { planUsage: 1 } : {} });
+    f.transport.reportPlanUsage(reading);
+    await f.transport.send({ t: "idle", idle: true });
+    const reports = () => f.requests.filter(r => r.path === "activity").map(r => r.body);
+    await expect.poll(reports).toEqual([offered ? { idle: true, planUsage: [reading] } : { idle: true }]);
+    await f.transport.send({ t: "idle", idle: true });
+    await expect.poll(() => reports().length).toBe(2);
+    expect(reports()[1]).toEqual({ idle: true });
+  });
+
+  it("keeps a sparse weekly window through a burst of updates and never sends it to the relay", async () => {
+    const f = await fixture({ config: { planUsage: 1 } });
+    const socket = await connectRelay(f), frames: unknown[] = [];
+    socket.on("message", raw => frames.push(JSON.parse(String(raw))));
+    socket.send(JSON.stringify({ t: "push", prompts: true }));
+    await socketBoundary(socket);
+    const weekly = { ...reading, windows: [{ id: "weekly", usedPercent: 5, resetsAt: null }] };
+    f.transport.reportPlanUsage(weekly);
+    for (let n = 0; n <= 90; n++) f.transport.reportPlanUsage({ ...reading, windows: [{ ...reading.windows[0]!, usedPercent: n }] });
+    await f.transport.send({ t: "idle", idle: true });
+    await expect.poll(() => f.requests.find(r => r.path === "activity")?.body.planUsage).toEqual([weekly, reading]);
+    expect(JSON.stringify(frames)).not.toMatch(/usedPercent|planUsage/);
+  });
+
+  it("keeps the plan's own observation time when the next Codex update only has a window", async () => {
+    const f = await fixture({ config: { planUsage: 1 } });
+    const early = { ...reading, provider: "codex" as const, plan: "plus" };
+    const later = { ...early, plan: null, observedAt: early.observedAt + 1000 };
+    f.transport.reportPlanUsage(early);
+    f.transport.reportPlanUsage(later);
+    f.transport.reportPlanUsage({ ...later, windows: null });
+    await f.transport.send({ t: "idle", idle: true });
+    await expect.poll(() => f.requests.some(r => r.path === "activity")).toBe(true);
+    expect(f.requests.find(r => r.path === "activity")?.body.planUsage)
+      .toEqual(expect.arrayContaining([{ ...early, windows: null }, later]));
+  });
+
+  it("retries ordinary activity without readings on a rolled-back control plane", async () => {
+    const f = await fixture({ config: { planUsage: 1 }, activityStatus: body => body.planUsage ? 400 : undefined });
+    f.transport.reportPlanUsage(reading);
+    await f.transport.send({ t: "idle", idle: false });
+    await expect.poll(() => f.requests.filter(r => r.path === "activity").map(r => r.body))
+      .toEqual([{ idle: false, planUsage: [reading] }, { idle: false }]);
+  });
 });

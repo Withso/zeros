@@ -376,6 +376,7 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
     pushSignals: z.literal(1).optional(),
     /** live-waiting-v1: activity reports may name the chats whose turn waits for a person. */
     liveWaiting: z.literal(1).optional(),
+    planUsage: z.literal(1).optional(),
     agentInteractions: z.literal(1).optional(),
     codeReview: z.object({
       userId: z.uuid(),
@@ -569,7 +570,18 @@ export const CloudV2TurnEventResultSchema = z.union([
 ]);
 export const CloudV2WorkerHistoryBatchReplySchema = z.object({ sequence: z.number().int().nonnegative(),
   events: z.array(CloudV2TurnEventResultSchema).max(CLOUD_V2_MAX_TURN_EVENTS).optional() }).strict();
-export const CloudV2WorkerActivitySchema = z.object({ idle: z.boolean(), waiting: CloudV2WaitingSchema.optional() }).strict();
+export const PLAN_USAGE_FEATURE = "plan-usage-v1";
+const usageTime = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+const usageId = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/);
+/** Only the private HTTP activity request carries readings. The server determines the payer and whether a login has plan limits. */
+const CloudPlanObservationSchema = z.object({
+  provider: z.enum(["claude", "codex"]), loginRevision: z.string().regex(/^(0|[1-9][0-9]{0,19})$/), contextId: z.uuid().optional(),
+  observedAt: usageTime, plan: usageId.nullable(),
+  windows: z.array(z.object({ id: usageId, usedPercent: z.number().min(0).max(100).nullable(), resetsAt: usageTime.nullable() }).strict()).min(1).max(2).nullable(),
+}).strict();
+export type CloudPlanObservation = z.infer<typeof CloudPlanObservationSchema>;
+export const CloudV2WorkerActivitySchema = z.object({ idle: z.boolean(), waiting: CloudV2WaitingSchema.optional(),
+  planUsage: z.array(CloudPlanObservationSchema).min(1).max(8).optional() }).strict();
 export const CloudV2WorkerActivityReplySchema = z.object({
   loginRevision: z.string().regex(/^(0|[1-9][0-9]{0,19})$/),
   state: z.enum(["creating", "starting", "running", "stopping", "stopped", "failed", "deleting", "deleted"]),
