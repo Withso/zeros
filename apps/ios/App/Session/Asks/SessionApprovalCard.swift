@@ -159,7 +159,7 @@ struct SessionValueRows: View {
             if shown.count < values.count {
                 Button { all = true } label: {
                     Text(String(localized: "\(values.count - shown.count) more")).boardFont(16, relativeTo: .callout)
-                        .foregroundStyle(ZerosColor.secondary)
+                        .foregroundStyle(ZerosColor.quietInRows)
                         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                         .padding(.horizontal, 14).contentShape(.rect)
                 }
@@ -186,7 +186,7 @@ private struct SessionValueRow: View {
         layout {
             Text(verbatim: value.name).foregroundStyle(ZerosColor.ink)
                 .frame(width: large ? nil : column, alignment: .leading)
-            Text(verbatim: value.text).foregroundStyle(ZerosColor.secondary)
+            Text(verbatim: value.text).foregroundStyle(ZerosColor.quietInRows)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .boardFont(16, relativeTo: .callout)

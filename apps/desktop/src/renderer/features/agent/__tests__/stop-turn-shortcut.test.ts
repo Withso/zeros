@@ -13,7 +13,7 @@ import {
   listenForStopTurnShortcut,
   STOP_TURN_SHORTCUT,
 } from "../stop-turn-shortcut";
-import { SHORTCUT_CATEGORIES } from "../../../shell/shortcuts-catalog";
+import { SHORTCUT_CATEGORIES } from "../../../../../shared/shortcut-table";
 
 const chord = { key: "Backspace", shiftKey: true, metaKey: true, ctrlKey: false, altKey: false, isComposing: false };
 

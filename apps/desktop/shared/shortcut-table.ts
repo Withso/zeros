@@ -1,21 +1,9 @@
-// ──────────────────────────────────────────────────────────
-// Shortcuts catalog — the app's first central keybinding registry
-// ──────────────────────────────────────────────────────────
+// Every shortcut Zeros lists under ⌥⌘/ and the keys it has by default. The list
+// renders this in order, and the window and the main process ask it which keys a
+// command answers to. A key of General or View written elsewhere would go stale.
 //
-// Until now every shortcut was hand-rolled in its own component and its UI
-// hint string was duplicated inline. This file is the single source of truth
-// for the ⌥⌘/ shortcuts palette: a flat, data-only list of the shortcuts we
-// ship today, grouped into the four review buckets — General, View, Chats,
-// Workspace. It intentionally describes shortcuts (label + chord + category)
-// rather than wiring their actions; the palette is a discovery / review
-// surface for now, and executing a row from here is a follow-up. Add, retitle,
-// and recategorize entries here — the palette renders whatever this exports,
-// in order.
-//
-// Chord glyphs use the macOS convention (⌃⌥⇧⌘ ordering, then the key):
-//   ⌘ Command · ⇧ Shift · ⌥ Option · ⌃ Control · ↵ Return
-//   ← → ↑ ↓ arrows
-// ──────────────────────────────────────────────────────────
+// Keys are written the macOS way, modifiers first: ⌃⌥⇧⌘, then the key (↵ Return,
+// ← → ↑ ↓ arrows).
 
 export interface ShortcutDef {
   /** Stable, unique, kebab-case id. */
@@ -24,9 +12,14 @@ export interface ShortcutDef {
   label: string;
   /** One or more key-combo chords, each rendered as its own <Kbd> chip.
    *  Usually a single chord, e.g. ["⌘T"]. */
-  keys: string[];
+  keys: readonly string[];
+  /** Control works in place of Command too: everywhere, or only off macOS,
+   *  where text fields and terminals on a Mac need it. Never shown. */
+  control?: "everywhere" | "off-mac";
+  /** Further keys that work and are never shown. */
+  also?: readonly string[];
   /** Extra never-shown search terms that widen fuzzy matching. */
-  keywords?: string[];
+  keywords?: readonly string[];
 }
 
 export interface ShortcutCategory {
@@ -34,10 +27,10 @@ export interface ShortcutCategory {
   id: string;
   /** Group heading / tab label shown for the category. */
   label: string;
-  shortcuts: ShortcutDef[];
+  shortcuts: readonly ShortcutDef[];
 }
 
-export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
+const CATEGORIES = [
   {
     id: "general",
     label: "General",
@@ -46,6 +39,7 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         id: "command-palette",
         label: "Open command palette",
         keys: ["⌘K"],
+        control: "off-mac",
         keywords: ["search", "commands", "workspaces", "chats", "files", "actions", "settings"],
       },
       {
@@ -58,6 +52,8 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         id: "show-shortcuts",
         label: "Show all shortcuts",
         keys: ["⌥⌘/"],
+        control: "everywhere",
+        also: ["⇧⌥⌘/"],
         keywords: ["keyboard", "keys", "cheatsheet", "help", "palette"],
       },
       {
@@ -76,6 +72,7 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         id: "send-feedback",
         label: "Send feedback",
         keys: ["⌥⌘F"],
+        control: "everywhere",
         keywords: ["bug", "report", "issue", "logs", "support", "help"],
       },
       {
@@ -111,6 +108,7 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         id: "toggle-sidebar",
         label: "Toggle sidebar",
         keys: ["⌘B"],
+        control: "everywhere",
         keywords: ["navigation", "left", "panel", "collapse", "hide", "show"],
       },
       {
@@ -123,24 +121,28 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         id: "toggle-right-panel",
         label: "Toggle right panel",
         keys: ["⌥⌘B"],
+        control: "everywhere",
         keywords: ["column", "sidebar", "workspace", "collapse"],
       },
       {
         id: "toggle-both-sides",
         label: "Toggle sidebar and right panel",
         keys: ["⌘."],
+        control: "off-mac",
         keywords: ["both", "sides", "hide", "show", "focus", "zen", "full width"],
       },
       {
         id: "open-browser",
         label: "Open Browser",
         keys: ["⇧⌘B"],
+        control: "everywhere",
         keywords: ["web", "url", "site", "internet", "right panel"],
       },
       {
         id: "browser-design-mode",
         label: "Toggle Design Mode (in Browser)",
         keys: ["⇧⌘D"],
+        control: "everywhere",
         keywords: ["browser", "annotate", "pick", "element", "inspect"],
       },
       {
@@ -165,6 +167,7 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         id: "toggle-theme",
         label: "Toggle theme",
         keys: ["⇧⌥⌘T"],
+        control: "everywhere",
         keywords: ["dark", "light", "appearance", "mode"],
       },
       {
@@ -570,7 +573,17 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
       },
     ],
   },
-];
+] as const satisfies readonly ShortcutCategory[];
+
+export type ShortcutId = (typeof CATEGORIES)[number]["shortcuts"][number]["id"];
+
+export const SHORTCUT_CATEGORIES: readonly ShortcutCategory[] = CATEGORIES;
+
+const BY_ID = new Map(SHORTCUT_CATEGORIES.flatMap(({ shortcuts }) => shortcuts.map((shortcut) => [shortcut.id, shortcut] as const)));
+
+export function shortcutById(id: ShortcutId): ShortcutDef {
+  return BY_ID.get(id)!;
+}
 
 /** The cmdk `value` a row filters on: label + chords + keywords + category
  *  + id, joined into one blob (cmdk lowercases and subsequence-matches).

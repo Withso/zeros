@@ -935,7 +935,7 @@ export async function bridgeMessagePrompts(
 }
 
 async function readTranscriptPage(
-  bridge: RuntimeClient, chatId: string, limit: number, cursor: { before?: number; beforeMsgId?: string }, timeoutMs: number,
+  bridge: RuntimeClient, chatId: string, limit: number, cursor: { before?: number; beforeMsgId?: string; probe?: true }, timeoutMs: number,
 ): Promise<MessageWindowSnapshot> {
   const op = cursor.beforeMsgId === undefined ? "messages.window" : "messages.windowOlder";
   const params = { chatId, limit, ...cursor };
@@ -966,6 +966,12 @@ export async function bridgeMessageWindowSnapshot(
   timeoutMs = CONTEXT_GRAPH_QUEUE_TIMEOUT_MS,
 ): Promise<MessageWindowSnapshot> {
   return readTranscriptPage(bridge, chatId, limit, before === undefined ? {} : { before }, timeoutMs);
+}
+
+export async function bridgePreviousMessageId(bridge: RuntimeClient, chatId: string, beforeMsgId: string) {
+  const local = !parseCloudScopedId(chatId) && !isRemoteDestinationValue(chatId);
+  const page = await readTranscriptPage(bridge, chatId, 1, { beforeMsgId, ...(local && { probe: true }) }, CONTEXT_GRAPH_QUEUE_TIMEOUT_MS);
+  return page.messages[0]?.msgId;
 }
 
 export async function bridgeMessageWindowOlder(
