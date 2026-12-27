@@ -102,6 +102,7 @@ function designCssEditorTheme(dark: boolean): Extension {
       ".cm-scroller": {
         overflow: "auto",
         fontFamily: "var(--font-mono)",
+        fontVariantLigatures: "none",
         lineHeight: "1.75",
       },
       // As wide as the panel: a long declaration or its computed value ends
