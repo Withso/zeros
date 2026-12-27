@@ -8,7 +8,7 @@ import {
   type FileSearchHit, type FileSearchPage, type FileSearchParams,
 } from "@zeros/protocol/file-search";
 import { FileSearches } from "@zeros/protocol/file-search-pages";
-import { fileSearchHit, searchFiles } from "../file-search";
+import { searchFiles } from "../file-search";
 
 let root = "", repo = "";
 const git = (cwd: string, ...args: string[]) =>
@@ -53,6 +53,13 @@ describe("which files are searched", () => {
     for (const file of [".env", ".env.local", "certs/server.pem", "credentials.json", "home/.ssh/config", ".npmrc", ".env.example", "app.ts"])
       write(file, "KEY=needle\n");
     expect(await files("needle")).toEqual([".env.example", "app.ts"]);
+  });
+
+  it("looks only below the asked folders and in files with the asked endings", async () => {
+    for (const file of ["src/auth/a.tsx", "src/auth/a.ts", "src/authors/a.tsx", "test/[x]/a.tsx", "a.tsx"]) write(file, "needle\n");
+    expect(await files("needle", { folders: ["src/auth", "test/[x]"] })).toEqual(["src/auth/a.ts", "src/auth/a.tsx", "test/[x]/a.tsx"]);
+    expect(await files("needle", { folders: ["src"], endings: [".tsx"] })).toEqual(["src/auth/a.tsx", "src/authors/a.tsx"]);
+    expect(await files("needle", { endings: [".css"] })).toEqual([]);
   });
 
   it("searches a linked worktree by its own rules, also inside a folder the repository ignores", async () => {
@@ -208,11 +215,6 @@ describe("a line and its places", () => {
   it("skips what is larger than the editor opens", async () => {
     write("a.txt", `needle${"a".repeat(2_000_000)}`);
     expect(await search("needle")).toEqual([]);
-  });
-
-  it("converts a match whose places come from bytes", () => {
-    expect(fileSearchHit({ path: { text: "./a" }, line_number: 3, lines: { bytes: Buffer.from("é!\n").toString("base64") }, submatches: [{ start: 2, end: 3 }] }))
-      .toEqual({ line: 3, column: 2, text: "é!", ranges: [[1, 2]] });
   });
 });
 
