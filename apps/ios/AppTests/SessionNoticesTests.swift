@@ -42,6 +42,51 @@ import ZerosCore
         #expect(asleep.notice == nil && asleep.isAsleep && asleep.canWrite)
     }
 
+    @Test(arguments: ["view-only", "archived", "chat-closed", "cloud-off", "hold", "unknown"])
+    func aStoredQuestionNeedsNoWriteAccess(_ rights: String) async throws {
+        let sample = ["cloud-off", "hold", "unknown"].contains(rights) ? "chats-idle" : rights
+        let model = try await open(sample) {
+            $0.live = .working
+            $0.messages = [.user("Check the tests"), .tool("User input", kind: "question", input: [
+                "questions": [["id": "runner", "prompt": "Which runner?", "question": "Which runner?", "options": []]],
+            ], status: "in_progress")]
+        }
+        if rights == "cloud-off" { model.scope.organization = { Self.organization(cloud: false) } }
+        if rights == "hold" { model.scope.organization = { Self.organization(seat: "hold") } }
+        if rights == "unknown" { model.scope.organization = { nil } }
+        let reading = Task { await model.chat.follow(model) }
+        defer { reading.cancel() }
+        try await sessionWait { model.chat.page != nil }
+        #expect(!model.canWrite && !model.desk.canAct)
+        #expect(model.listensTo == nil && model.taskWatch == .rest)
+        #expect(SessionAskCards.isShown(model))
+        #expect(model.status(of: model.key.chatID) == .needsYou)
+        #expect(model.chat.page?.items.count == 1)
+    }
+
+    @Test func onlyAnOpenRequestBelongsInTheDock() async throws {
+        let question = SessionSample.Message.tool("User input", kind: "question", input: [
+            "questions": [["id": "runner", "prompt": "Which runner?", "question": "Which runner?"]],
+        ], status: "in_progress")
+        let ask = SessionSample.Message.user("Check the tests")
+        let ended = SessionSample.Message.user("Check the tests", ago: 60, ["turnSummary": ["endedAt": .integer(Int64(SessionSample.time()))]])
+        let command = ["command": CloudJSONValue.string("pnpm test")]
+        let approval = SessionSample.Message.tool("Run: pnpm test", kind: "execute",
+            input: ["command": "pnpm test", "approvalKind": "command"], status: "pending")
+        for (rows, shown) in [
+            ([ask, approval], true), ([ask, question], true), ([ended, question], false),
+            ([ask, question, .user("Next turn")], false), ([ask, .tool("Bash", kind: "execute", input: command, status: "pending")], false),
+            ([ask, .tool("Bash", kind: "execute", input: command, status: "in_progress")], false),
+        ] {
+            let model = try await open("view-only") { $0.messages = rows }
+            let reading = Task { await model.chat.follow(model) }
+            defer { reading.cancel() }
+            try await sessionWait { model.chat.page != nil }
+            #expect(SessionAskCards.isShown(model) == shown)
+            if shown { #expect(model.chat.page?.items.count == 1) }
+        }
+    }
+
     /// A workspace that needs a newer app opens on its chat, to read.
     @Test func aWorkspaceForANewerAppCanBeRead() async throws {
         let app = AppDependencies(transport: FixtureTransport(), credentials: { FixtureTransport.account },

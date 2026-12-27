@@ -101,7 +101,9 @@ actor FixtureTransport: ShellTransport {
         archived["name"] = "Archived workspace"
         archived["createdAt"] = "2025-11-01T00:00:00.000Z"
         archived["archivedAt"] = sample.createdAt
-        return [template, shared, archived] + (Self.gone.withLock { $0 } ? [] : [revisited]) + created + (Self.lists ? try Self.listRows(sample) : [])
+        var viewer = template
+        if Self.viewerAsk { viewer["state"] = "running" }
+        return [viewer, shared, archived] + (Self.gone.withLock { $0 } ? [] : [revisited]) + created + (Self.lists ? try Self.listRows(sample) : [])
     }
 
     /// `-fixture-lists`: the Home board's rows in two repositories, dated from the real clock so their times read as on
@@ -314,6 +316,44 @@ actor FixtureTransport: ShellTransport {
         return chat.historyCache.map { ($0.revision, $0.messageCount) } ?? (0, 0)
     }
 
+    private static let viewerApproval = ProcessInfo.processInfo.arguments.contains("-fixture-viewer-approval")
+    private static let viewerAsk = viewerApproval || ProcessInfo.processInfo.arguments.contains("-fixture-viewer-question")
+
+    /// The viewer gets the question and its later answer at the same index, without a bridge frame.
+    private func viewerRow(answered: Bool) throws -> [String: Any] {
+        let id = Self.viewerApproval ? "command" : "runner-question"
+        let prompt = "Which runner should the parity tests use?"
+        let question: [String: Any] = [
+            "id": "runner", "prompt": prompt, "question": prompt, "allowOther": true, "defaultOptionIds": ["vitest"],
+            "options": [["id": "vitest", "label": "Vitest", "description": "Matches the rest of the repo."],
+                        ["id": "jest", "label": "Jest", "description": "Keeps the old config."]],
+        ]
+        var fields: [String: Any] = [
+            "id": "tool-" + id, "kind": "tool", "toolCallId": id, "nativeToolCallId": "native-7",
+            "createdAt": 1700000220000, "updatedAt": 1700000220000,
+        ]
+        if Self.viewerApproval {
+            fields["title"] = "Run: pnpm test:parity"
+            fields["toolKind"] = "execute"
+            fields["status"] = "pending"
+            fields["rawInput"] = ["approvalKind": "command", "command": "pnpm test:parity", "reason": "Check the new runner."]
+        } else {
+            fields["title"] = "User input"
+            fields["toolKind"] = "question"
+            fields["status"] = answered ? "completed" : "in_progress"
+            fields["rawInput"] = ["questions": [question]]
+            if answered {
+                fields["settledAt"] = 1700000230000
+                fields["updatedAt"] = 1700000230000
+                fields["rawOutput"] = ["zerosQuestion": ["outcome": "answered", "summary": "Vitest",
+                                                       "answers": [["prompt": prompt, "value": "Vitest"]]]]
+            }
+        }
+        let data = try JSONSerialization.data(withJSONObject: fields)
+        return ["index": 2, "msgId": "tool-" + id, "kind": "tool", "createdAt": 1700000220000,
+                "payload": String(decoding: data, as: UTF8.self)]
+    }
+
     func range(_ key: ChatCacheKey, request: CloudHistoryRequest) throws -> CloudHistoryReply<TranscriptRange> {
         let history = try history(key)
         guard case let .range(chat, from, to) = request, chat == key.chatID,
@@ -324,6 +364,9 @@ actor FixtureTransport: ShellTransport {
             ?? "FixtureTranscript")
         let own = written.filter { $0.workspace == key.workspace.workspaceID && $0.chat == key.chatID }
         func row(_ index: Int) throws -> [String: Any] {
+            if Self.viewerAsk, key.workspace.workspaceID == workspaceID, key.chatID == "chat-7", index == 2 {
+                return try viewerRow(answered: false)
+            }
             let place = index - (history.messageCount - own.count)
             if place >= 0 {
                 let payload = try JSONEncoder().encode(["role": "user", "text": own[place].text])
@@ -356,6 +399,10 @@ actor FixtureTransport: ShellTransport {
 
     func since(_ key: ChatCacheKey, revision: Int) throws -> CloudHistoryReply<CloudMessageDeltaResult> {
         let history = try history(key)
+        if Self.viewerAsk, !Self.viewerApproval, key.workspace.workspaceID == workspaceID, key.chatID == "chat-7" {
+            return try decode(["result": ["resync": false, "fromRevision": revision, "revision": 2,
+                                          "messageCount": 3, "rows": revision == 1 ? [try viewerRow(answered: true)] : []]])
+        }
         return try decode(["result": ["resync": revision != history.revision, "revision": history.revision,
                                       "fromRevision": revision, "messageCount": history.messageCount, "rows": []]])
     }

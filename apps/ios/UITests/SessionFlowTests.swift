@@ -121,6 +121,51 @@ final class SessionFlowTests: SessionAsksCase {
 
     // MARK: Reading
 
+    @MainActor func testViewerReadsTheQuestionThenItsAnswer() throws {
+        let app = try open("Needs you", in: Self.readOnly, "-fixture-viewer-question")
+        XCTAssertTrue(app.staticTexts["View only"].waitForExistence(timeout: 10))
+        let prompt = "Which runner should the parity tests use?"
+        let card = element(app, "ask-question")
+        XCTAssertTrue(card.waitForExistence(timeout: 10), "The agent’s question is missing")
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == %@", prompt)).count, 1)
+        XCTAssertTrue(app.staticTexts["Vitest"].exists && app.staticTexts["Jest"].exists)
+        XCTAssertTrue(card.buttons.count == 0 && !element(app, "composer").exists)
+        XCTAssertTrue((title(app).value as? String ?? "").contains("Needs you"))
+        XCTAssertGreaterThan(card.frame.midY, app.frame.midY)
+        shoot(app, "session-132-question", settled: card)
+        try audit(app, from: card)
+
+        choose("Planning session", app)
+        XCTAssertTrue(message(app, "What changed in the notebook?").waitForExistence(timeout: 5))
+        goes(app, "ask-question")
+        choose("Needs you", app)
+        XCTAssertTrue(element(app, "answered-questions").waitForExistence(timeout: 10))
+        goes(app, "ask-question")
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS 'Vitest'", prompt)).count, 1)
+        shoot(app, "session-132-answered")
+    }
+
+    @MainActor func testViewerReadsTheApprovalWithoutActions() throws {
+        let app = try open("Needs you", in: Self.readOnly, "-fixture-viewer-approval")
+        let card = element(app, "ask-approval")
+        XCTAssertTrue(card.waitForExistence(timeout: 10), "The command awaiting approval is missing")
+        XCTAssertTrue(app.staticTexts["pnpm test:parity"].exists)
+        XCTAssertTrue(card.buttons.count == 0 && !element(app, "composer").exists)
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'work-'")).firstMatch.exists)
+        shoot(app, "session-132-approval", settled: card)
+    }
+
+    @MainActor func testViewerOpensTheWholePlan() throws {
+        let app = try open("Plan review", in: Self.readOnly)
+        XCTAssertTrue(element(app, "ask-plan").waitForExistence(timeout: 10), "The plan is missing")
+        XCTAssertFalse(element(app, "composer").exists || app.buttons["plan-approve"].exists || app.buttons["plan-reject"].exists)
+        shoot(app, "session-132-plan")
+        press(app.buttons["plan-open"])
+        XCTAssertTrue(app.navigationBars["Plan"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["plan-approve"].exists || app.buttons["plan-reject"].exists || app.buttons["plan-more"].exists)
+        shoot(app, "session-132-plan-sheet")
+    }
+
     @MainActor func testWhatYouMayOnlyRead() throws {
         var app = try open("Plan review", in: Self.readOnly)
         XCTAssertTrue(app.staticTexts["View only"].waitForExistence(timeout: 10))
