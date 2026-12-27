@@ -3,8 +3,8 @@ import { act, createElement, createRef, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { BotSummary } from "../../../platform/cloud-bots";
-import { AVATAR_COLORS } from "../avatar";
+import type { BotMessage, BotSummary } from "../../../platform/cloud-bots";
+import { AVATAR_COLORS, type LooseBotAvatar } from "../avatar";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 import { BotComposer, type BotComposerProps } from "../bot-composer";
 import { PendingCard, RestoreBar } from "../bot-dock";
@@ -222,5 +222,39 @@ describe("recovery and retry surfaces", () => {
     expect(buttons).toHaveLength(1);
     click(buttons[0]!);
     expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the conversation", () => {
+  const thread = (messages: BotMessage[], look: LooseBotAvatar = avatar) => createElement(BotThread, {
+    name: "Scout", avatar: look, pending: null, live: null, onOpenFile: vi.fn(), onOpenResult: vi.fn(), opening: new Set<string>(), messages,
+  });
+  const at = "2026-12-18T10:00:00.000Z";
+
+  it("says the words first, then shows the session and the file", () => {
+    render(thread([{
+      id: "r1", role: "bot", text: "I started a session.", createdAt: at,
+      results: [{ id: "s1", kind: "session", title: "Trace the timeout", repository: "acme/ledger" }],
+      file: { id: "f1", name: "timeout.md" },
+    }]));
+    const order = [...host.querySelectorAll(".zeros-agent-md, [data-bot-session-ref], [data-bot-file]")].map((part) => part.textContent);
+    expect(order).toEqual(["I started a session.\n", expect.stringContaining("Trace the timeout"), expect.stringContaining("timeout.md")]);
+  });
+
+  it("gives an answer the chat's paragraph and code styling", () => {
+    render(thread([{ id: "r1", role: "bot", text: "First.\n\nThen `run()`.", createdAt: at }]));
+    const words = host.querySelector(".zeros-agent-md")!;
+    expect(words.querySelectorAll("p")).toHaveLength(2);
+    // Those rules live under the app root's attribute (runtime-content.css).
+    expect(words.closest("[data-zeros-root]")).not.toBeNull();
+  });
+
+  it("colours the owner's messages after the Bot, and an unknown colour after its fallback", () => {
+    const colour = () => (host.querySelector("[data-bot-user-message]")!.closest("[data-bot-color]") as HTMLElement).style.getPropertyValue("--bot-color");
+    const ask: BotMessage = { id: "t1", role: "user", text: "Why?", status: "answered", createdAt: at };
+    render(thread([ask], { ...avatar, color: AVATAR_COLORS[6] }));
+    expect(colour()).toBe(AVATAR_COLORS[6]);
+    render(thread([ask], { ...avatar, color: "red;}" }));
+    expect(colour()).toBe(AVATAR_COLORS[0]);
   });
 });

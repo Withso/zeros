@@ -524,6 +524,30 @@ describe("chats kept on this device", () => {
     expect(service.hosts(OWNER).hosts[0]).toMatchObject({ connected: true, expired: true });
   });
 
+  it.each(["enrolled", "unenrolled"] as const)("remembers a chat limit reached without an answer across a restart (%s)", async shared => {
+    const world = await kept({ shared }), { service, h, away, chat } = world;
+    const limited = shared === "enrolled", account = limited ? uuid(34) : A.account;
+    expect(await world.save()).toEqual({ ok: true });
+    away.on = true;
+    await disconnect(world);
+    h.clock.now += 86_400_000;
+    await service.savedChats(OWNER);
+    expect(service.hosts(OWNER).hosts[0]?.expired).toBe(limited ? true : undefined);
+    service.contentsEnded(OWNER.contents);
+
+    const { restarted } = await restart(world, account);
+    expect(restarted.hosts(OWNER).hosts[0]?.expired).toBe(limited ? true : undefined);
+    expect(await restarted.savedHistory(OWNER, chat)).toEqual(limited ? { ok: false, reason: "not-available" } : { ok: true, result: page });
+    away.on = false;
+    await world.update(permissions, allowed);
+    expect(await restarted.connect(OWNER, HOST)).toEqual({ ok: true });
+    expect(restarted.hosts(OWNER).hosts[0]).not.toHaveProperty("expired");
+    await disconnect({ ...world, service: restarted });
+    restarted.contentsEnded(OWNER.contents);
+    const { restarted: later } = await restart(world, account);
+    expect(later.hosts(OWNER).hosts[0]).not.toHaveProperty("expired");
+  });
+
   it("keeps a computer's chats closed after it said it can't tell who may use it, until it answers", async () => {
     const world = await kept(), { service } = world;
     await world.save();

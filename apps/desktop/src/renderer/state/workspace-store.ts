@@ -1,3 +1,4 @@
+import { workspaceWork } from "./create-draft-notes";
 import { create } from "zustand";
 import { bindActiveWorkspaceFolder } from "./active-workspace-folder";
 import { buildDirectFileOpenAction } from "../shell/workbench/direct-file-open";
@@ -2580,7 +2581,8 @@ if (cloudPlaces.size) {
 
 /** Record one meaningful action or confirmed workspace metadata update.
  * Selection-only surfaces must never call this helper. */
-export function recordWorkspaceActivity(folder: string): void {
+export function recordWorkspaceActivity(folder: string, source: "user" | "metadata" = "user"): void {
+  if (source === "user") workspaceWork(folder);
   useWorkspaceStore.getState().dispatch({
     type: "RECORD_WORKSPACE_ACTIVITY",
     folder,

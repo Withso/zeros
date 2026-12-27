@@ -52,7 +52,7 @@ const TabsTrigger = React.forwardRef<
       // One tab recipe for every strip and one segmented control: 13px, flat,
       // 6px corners, the accent keyboard border; active is medium fg1 on a fill, never
       // an edge.
-      "focus-visible:border-accent data-[state=active]:text-fg1 inline-flex items-center justify-center gap-1.5 rounded-md border border-transparent px-2.5 text-xs leading-4.5 whitespace-nowrap focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50 data-[state=active]:font-medium [&_svg]:size-3.5 [&_svg]:shrink-0",
+      "focus-visible:border-accent data-[state=active]:text-fg1 inline-flex items-center justify-center gap-1.5 rounded-md border border-transparent px-2.5 text-xs leading-4.5 whitespace-nowrap focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50 aria-disabled:opacity-50 aria-disabled:hover:bg-transparent aria-disabled:hover:text-fg2 data-[state=active]:font-medium [&_svg]:size-3.5 [&_svg]:shrink-0",
       variant === "chrome"
         ? "hover:bg-bg1-hover hover:text-fg1 data-[state=active]:bg-selected-bg data-[state=active]:hover:bg-selected-bg h-7 transition-none"
         : variant === "pill"

@@ -158,6 +158,20 @@
   --chat-lane: 1200px;
 }
 
+/* The owner's messages to a Bot, in the Bot's own colour: --bot-color is the
+   avatar colour, set beside this attribute (features/bots/bot-thread.tsx). Only
+   its hue and part of its chroma are kept; the lightness is fixed per theme, so
+   the text stays readable whatever the colour. bot-message-color.test.ts checks
+   all of them. */
+[data-bot-color] {
+  --bot-message-bg: oklch(from var(--bot-color) 0.27 calc(c * 0.36) h);
+  --bot-message-fg: oklch(from var(--bot-color) 0.85 calc(c * 0.55) h);
+}
+[data-theme="light"] [data-bot-color] {
+  --bot-message-bg: oklch(from var(--bot-color) 0.95 calc(c * 0.18) h);
+  --bot-message-fg: oklch(from var(--bot-color) 0.44 calc(c * 0.95) h);
+}
+
 /* ── Light theme ── */
 [data-theme="light"] {
   --composer-tool-action-hover: hsl(from var(--accent-text) h s calc(l - 10));

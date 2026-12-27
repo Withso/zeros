@@ -73,6 +73,18 @@ function slowBridge(delayMs: number) {
 afterEach(() => vi.useRealTimers());
 
 describe("Git and GitHub observation budgets", () => {
+  it("falls back once to the same comparison's file list when the patch cannot fit", async () => {
+    const request = vi.fn()
+      .mockResolvedValueOnce({ type: "WORKSPACE_ERROR", op: "git.diff", code: "GIT_OUTPUT_TOO_LARGE", message: "This result is too large." })
+      .mockResolvedValueOnce({ type: "WORKSPACE_RESPONSE", op: "git.diff", result: { summary: true, files: [], hunks: [] } });
+    const result = await bridgeGitDiff({ request } as unknown as RuntimeClient, {
+      workspaceId: "ws-a", mode: "index-vs-head", rawPatch: true, summaryLimit: 100,
+    });
+    expect(result.summary).toBe(true);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[1]![0].params).toEqual({ ...request.mock.calls[0]![0].params, summaryLimit: 0 });
+  });
+
   it.each(reads)(
     "keeps a slow %s pending through the old 10s cutoff",
     async (_op, read) => {

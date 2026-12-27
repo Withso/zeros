@@ -24,7 +24,7 @@ export function useRemoteChatAgent({ bridge, chatId, provider, isNew, active, co
   const compacts = said?.compaction !== undefined && COMPACTS.has(provider), canCompact = connected && !!said?.compact;
   // What a chat here does by itself or in a terminal, that computer can't do for it.
   const offersCommand = useCallback((command: AvailableCommand) => command.kind === "skill" ? commands.includes(command)
-    : slashCommandKind(provider, command.name) === "text" || (command.name === "compact" && compacts), [commands, compacts, provider]);
+    : (!command.runsIn && slashCommandKind(provider, command.name) === "text") || (command.name === "compact" && compacts), [commands, compacts, provider]);
   const context = useMemo(() => older ? undefined : { usage: told ? { ...told, autoCompactAt: told.autoCompactAt ?? undefined } : null, planAgentId: null,
     onCompactNow: compacts ? onCompact : undefined, compactDisabled: !canCompact }, [canCompact, compacts, older, onCompact, told]);
   return { commands, offersCommand, compacts, canCompact, context };

@@ -31,6 +31,20 @@ export function sidebarBots(bots: readonly BotSummary[]): BotSummary[] {
   return bots.filter((bot) => bot.lifecycle !== "archived");
 }
 
+/** The Bot the page shows: a remembered or chosen one that is still listed,
+ * else the first active Bot. */
+export function selectedBot(bots: readonly BotSummary[] | null | undefined, selected: string | null): BotSummary | null {
+  return bots?.find((bot) => bot.id === selected) ?? bots?.find((bot) => bot.lifecycle !== "archived") ?? null;
+}
+
+/** The Bot in the main area; null in All Bots and where there is none to show. */
+export function shownBot(
+  bots: readonly BotSummary[] | null | undefined,
+  nav: { selected: string | null; view: "bot" | "all" },
+): BotSummary | null {
+  return nav.view === "all" ? null : selectedBot(bots, nav.selected);
+}
+
 export function directoryBots(bots: readonly BotSummary[], tab: BotsTab, query: string): BotSummary[] {
   const needle = query.trim().toLocaleLowerCase();
   return bots.filter((bot) =>
@@ -42,17 +56,24 @@ export function botIsBusy(activity: BotActivity): boolean {
   return activity === "waking" || activity === "working";
 }
 
+/** The service says that the machine didn't come up for the newest message. */
+export function wakeFailed(state: { failureReason?: string | null } | null | undefined): boolean {
+  return state?.failureReason === "wake_failed";
+}
+
 /** All Bots tile metadata: what the Bot did last, never a status sentence. */
-export function lastActiveLabel(bot: Pick<BotSummary, "activity" | "updatedAt">, now = Date.now()): string {
+export function lastActiveLabel(bot: Pick<BotSummary, "activity" | "updatedAt" | "hasRun">, now = Date.now()): string {
   if (botIsBusy(bot.activity)) return "Active now";
+  // Only a service that knows says so; an older one sends nothing.
+  if (bot.hasRun === false) return "Not started";
   const age = formatCompactAge(Date.parse(bot.updatedAt), now);
   return !age || age === "now" ? "Just now" : `${age} ago`;
 }
 
 /** The sidebar row's trailing word: only states the owner must act on. */
-export function sidebarWord(bot: Pick<BotSummary, "lifecycle" | "activity">): { label: string; tone: "fg3" | "red" } | null {
+export function sidebarWord(bot: Pick<BotSummary, "lifecycle" | "activity" | "failureReason">): { label: string; tone: "fg3" | "red" } | null {
   if (bot.lifecycle === "paused") return { label: "Paused", tone: "fg3" };
-  if (bot.activity === "failed") return { label: "Needs attention", tone: "red" };
+  if (bot.activity === "failed") return { label: wakeFailed(bot) ? "Wake failed" : "Needs attention", tone: "red" };
   return null;
 }
 
@@ -104,16 +125,19 @@ export function recoveryOf(history: unknown): BotRecovery | null {
 /** What sits above the composer, in priority order: one surface at a time.
  * A paused Bot and a lost machine refuse new sends, so nothing may cover
  * Resume or Recover: a message a blocker kept joins that card instead. */
-export type DockKind = "restore" | "blocker" | "recovery" | "queue" | "paused" | null;
+export type DockKind = "restore" | "blocker" | "recovery" | "wake" | "queue" | "paused" | null;
 
 export function dockKind(state: {
   lifecycle: BotLifecycle;
   blocked: boolean;
   recovery: BotRecovery | null;
+  /** The machine didn't come up for the newest message. */
+  wakeFailed?: boolean;
   queueLength: number;
 }): DockKind {
   if (state.lifecycle === "archived") return "restore";
   if (state.lifecycle === "paused") return state.queueLength > 0 || state.blocked ? "queue" : "paused";
+  if (state.wakeFailed && state.recovery !== "replace") return "wake";
   if (state.recovery) return "recovery";
   if (state.blocked) return "blocker";
   if (state.queueLength > 0) return "queue";
@@ -244,10 +268,26 @@ export function modelLabel(options: BotOptions | undefined, agent: string, model
   return modelOf(options, agent, model)?.label ?? model;
 }
 
+const shortModelLabel = (label: string) => label.replace(/^Claude\s+/i, "");
+const modelFamily = (label: string) => shortModelLabel(label).replace(/\s+[\d.]+$/, "");
+
+/** Beside a Fast switch that cannot be used: "Opus only". It names the chosen
+ * agent's Fast models, or any agent's when that one has none, and a whole
+ * family once when all of it is Fast. Null when there are too many to name. */
+export function fastHint(options: BotOptions, agent: ModelChoice["agent"]): string | null {
+  const own = options.agents.find((entry) => entry.id === agent)?.models ?? [];
+  const models = own.some((model) => model.supportsFast) ? own : options.agents.flatMap((entry) => entry.models);
+  const wholeFamily = (family: string) => models.every((model) => model.supportsFast || modelFamily(model.label) !== family);
+  const names = new Set(models.filter((model) => model.supportsFast).map((model) => {
+    const family = modelFamily(model.label);
+    return wholeFamily(family) ? family : shortModelLabel(model.label);
+  }));
+  return names.size === 1 || names.size === 2 ? `${[...names].join(" and ")} only` : null;
+}
+
 /** The model pill: the short model name, its effort and Fast. */
 export function modelSummary(label: string, effort: string | null, fast: boolean, agent: string | null = null): string {
-  const short = label.replace(/^Claude\s+/i, "");
-  return [short, effort ? botEffortLabel(agent, effort) : null, fast ? "Fast" : null].filter(Boolean).join(" ");
+  return [shortModelLabel(label), effort ? botEffortLabel(agent, effort) : null, fast ? "Fast" : null].filter(Boolean).join(" ");
 }
 
 /** A saved Bot's model in the chat catalog's words, without waiting on the
