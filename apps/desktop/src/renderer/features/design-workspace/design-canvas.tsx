@@ -6497,11 +6497,11 @@ export const DesignCanvas = React.memo(function DesignCanvas({
               );
             },
             detach: folder
-              ? (origin, movedDetails, presented, canWrite, pointer, duplicateNodeId) =>
+              ? (origin, movedDetails, presented, canWrite, pointer, duplicateNodeId, measuredFrame) =>
                   transferDesignLayerAtRelease({
                     workspaceId,
                     folder,
-                    frame,
+                    frame: measuredFrame,
                     details: movedDetails,
                     duplicateNodeId,
                     origin: { x: frame.x + origin.x, y: frame.y + origin.y },
