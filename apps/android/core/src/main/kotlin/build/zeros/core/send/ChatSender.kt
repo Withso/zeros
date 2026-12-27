@@ -12,6 +12,7 @@ import build.zeros.core.link.LinkProtocol
 import build.zeros.core.live.LiveState
 import build.zeros.core.send.QueuedMessage.State
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -22,6 +23,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.time.Clock
@@ -258,7 +260,8 @@ public class ChatSender internal constructor(
             val message = queue[id] ?: return@here SendResult.NotSaved
             if (content.isEmpty) return@here SendResult.Empty
             if (message.copy(content = content, options = options).isTooLarge) return@here SendResult.TooLarge
-            val isSaved = change { it.edited(id, content, options) }
+            val updated = content.copy(handoff = message.content.handoff)
+            val isSaved = change { it.edited(id, updated, options) }
             if (isSaved && queue[id] != null) SendResult.Saved(id) else SendResult.NotSaved
         } ?: SendResult.NotSaved
 
@@ -680,7 +683,12 @@ public class ChatSender internal constructor(
 
     private suspend fun post(message: QueuedMessage) {
         val stopsBefore = stops
-        val body = message.body ?: message.request()
+        val body =
+            message.body ?: if (message.content.handoff == null) {
+                WireJson.encodeToString(message.request())
+            } else {
+                withContext(Dispatchers.Default) { message.request().encodedWithHandoff(message.content, MOST_BYTES) }
+            }
         if (body.encodeToByteArray().size > MOST_BYTES) return fail(message, SendProblem.TooLarge)
         // Nothing leaves that isn't on the disk as leaving, or that isn't what is next any more.
         val isSaved =
@@ -1219,30 +1227,28 @@ public class ChatSender internal constructor(
     // The request
 
     private val QueuedMessage.isTooLarge: Boolean
-        get() = !content.waitsForFiles && request().encodeToByteArray().size > MOST_BYTES
+        get() = !content.waitsForFiles && WireJson.encodeToString(request()).encodeToByteArray().size > MOST_BYTES
 
-    private fun QueuedMessage.request(): String {
+    private fun QueuedMessage.request(): PromptBody {
         val isAnswer = planReview != null
-        return WireJson.encodeToString(
-            PromptBody(
-                chatId = chat.chatId,
-                userMessageId = id,
-                agentId = options.agent,
-                // The answer to a plan names nothing that the plan has settled.
-                model = options.model.takeUnless { isAnswer },
-                effort = options.effort.takeUnless { isAnswer },
-                mode =
-                    when {
-                        isAnswer -> PromptMode.Prompt
-                        joinsTurn -> PromptMode.Steer
-                        else -> null
-                    },
-                permissionMode = options.permissionMode.takeUnless { isAnswer },
-                planReview = planReview,
-                prompt = content.parts,
-                startedAt = createdAt,
-                bubble = content.bubble,
-            ),
+        return PromptBody(
+            chatId = chat.chatId,
+            userMessageId = id,
+            agentId = options.agent,
+            // The answer to a plan names nothing that the plan has settled.
+            model = options.model.takeUnless { isAnswer },
+            effort = options.effort.takeUnless { isAnswer },
+            mode =
+                when {
+                    isAnswer -> PromptMode.Prompt
+                    joinsTurn -> PromptMode.Steer
+                    else -> null
+                },
+            permissionMode = options.permissionMode.takeUnless { isAnswer },
+            planReview = planReview,
+            prompt = content.parts,
+            startedAt = createdAt,
+            bubble = content.bubble,
         )
     }
 

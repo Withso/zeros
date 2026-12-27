@@ -1,5 +1,6 @@
 package build.zeros.core.composer
 
+import build.zeros.core.transcripts.Handoff
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -8,6 +9,7 @@ import kotlinx.serialization.Serializable
 public data class Draft(
     val words: Words = Words(),
     val tiles: List<Tile> = emptyList(),
+    val handoff: Handoff? = null,
 ) {
     /** Spaces and empty lines alone are no message, as on the Mac. */
     public val isEmpty: Boolean

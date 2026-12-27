@@ -4,6 +4,7 @@ import build.zeros.core.asks.AsksState
 import build.zeros.core.asks.FollowUp
 import build.zeros.core.send.SendOptions
 import build.zeros.core.send.SendState
+import build.zeros.core.transcripts.Handoff
 import build.zeros.core.trouble.Reconnecting
 import build.zeros.core.trouble.Stopped
 import build.zeros.core.trouble.Trouble
@@ -60,6 +61,7 @@ public sealed interface DeskEvent {
         val text: String,
         /** Files belong to it that only the person can add again. */
         val hadFiles: Boolean,
+        val handoff: Handoff? = null,
     ) : DeskEvent {
         /** Without the content, which is the person's. */
         override fun toString(): String = "Returned"

@@ -161,7 +161,7 @@ public class Drafts(
 
     private fun show(drafts: Map<ChatAddress, Draft>) {
         mutableAll.value = drafts.filterValues { it != Draft() }
-        mutableUnsent.value = drafts.filterValues { !it.isEmpty }.mapValues { it.value.unsent }
+        mutableUnsent.value = drafts.filterValues { !it.isEmpty || it.handoff != null }.mapValues { it.value.unsent }
     }
 
     private fun save() {
@@ -203,7 +203,7 @@ public class Drafts(
 /** What a later launch can go on with, or null. */
 private val Draft.lasting: Draft?
     get() {
-        if (isEmpty) return null
+        if (isEmpty && handoff == null) return null
         return copy(
             tiles = tiles.map { if (it.state is TileState.Uploading) it.copy(state = TileState.Waiting) else it },
         )

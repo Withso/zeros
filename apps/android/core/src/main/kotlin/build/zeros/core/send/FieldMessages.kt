@@ -18,6 +18,8 @@ import build.zeros.core.composer.Words
 import build.zeros.core.composer.conciseTranscript
 import build.zeros.core.composer.outgoing
 import build.zeros.core.pulls.AgentJob
+import build.zeros.core.transcripts.handoff
+import build.zeros.core.transcripts.withoutHandoff
 import build.zeros.core.turns.Asked
 import build.zeros.core.turns.Attachment
 import build.zeros.core.turns.ChatReader
@@ -40,7 +42,8 @@ public suspend fun Draft.message(
 ): MessageContent {
     val isWhole = tiles.none { it.content is TileContent.Chat }
     return outgoing(now, checkoutPath) { _, _ -> "" }.content.copy(
-        draft = WireJson.encodeToString(this),
+        draft = WireJson.encodeToString(copy(handoff = null)),
+        handoff = handoff,
         waitsForFiles = !isWhole,
     )
 }
@@ -67,11 +70,11 @@ public val AgentJob.message: MessageContent
 public val MessageContent.asDraft: Draft
     get() =
         try {
-            draft?.let { WireJson.decodeFromString<Draft>(it) }
+            draft?.let { WireJson.decodeFromString<Draft>(it).copy(handoff = handoff) }
         } catch (_: IllegalArgumentException) {
             // Another part of the app keeps something else there.
             null
-        } ?: Draft(Words(bubble?.retryText ?: text))
+        } ?: (bubble?.retryText ?: text).let { Draft(Words(it.withoutHandoff()), handoff = handoff ?: it.handoff()) }
 
 /** A message that comes back into the field, with [rest], which was written since, behind it. */
 public fun Draft.followedBy(rest: Draft): Draft {
@@ -80,6 +83,7 @@ public fun Draft.followedBy(rest: Draft): Draft {
     return Draft(
         words = EditedWords(start, start.text.length).insert(rest.words).words,
         tiles = (tiles + rest.tiles).distinctBy { it.id },
+        handoff = handoff ?: rest.handoff,
     )
 }
 
@@ -108,6 +112,7 @@ public val OutgoingMessage.asked: Asked
                 },
             isOnItsWay = !hasArrived,
             canChange = !joinsTurn,
+            handoff = content.handoff,
         )
 
 /** A message of the session, for the field. Its files are in the workspace already. */
@@ -115,6 +120,7 @@ public val Asked.asDraft: Draft
     get() =
         Draft(
             words = Words(text),
+            handoff = handoff,
             tiles =
                 attachments.mapIndexedNotNull { index, file ->
                     val path = file.path ?: return@mapIndexedNotNull null
@@ -157,7 +163,7 @@ internal class AttachedChats(
         content.asDraft
             .outgoing(LocalDateTime.now(clock), checkoutPath(chat.workspace.workspaceId), ::transcript)
             .content
-            .copy(draft = content.draft)
+            .copy(draft = content.draft, handoff = content.handoff)
 
     private suspend fun transcript(
         content: TileContent.Chat,

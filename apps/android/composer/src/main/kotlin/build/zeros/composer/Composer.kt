@@ -237,8 +237,8 @@ public class Composer internal constructor(
     ) {
         val ready = draft.of(changed)?.takeIf { it.sendState == SendState.Ready } ?: return
         val sent = ready.send()
+        val choice = choice()
         if (changed == null) {
-            val choice = choice()
             // First out of the field, because what can't be sent comes back into it.
             draft.changeOwn { sent.rest }
             session.send(sent.message, choice, asked)
@@ -246,7 +246,7 @@ public class Composer internal constructor(
             val message = draft.changing.value?.asked
             draft.begin(null)
             attaching.settle()
-            message?.onSave(sent.message, choice())
+            message?.onSave(sent.message, choice)
         }
         takeWords(draft.now.words)
     }
@@ -451,7 +451,8 @@ public class Composer internal constructor(
     /** What the next message runs with. */
     private fun choice(): AgentChoice? {
         val news = session.news.value
-        val chosen = desk.choices.chats.value[chatId] ?: news.last ?: desk.choices.last.value
+        val chosen =
+            desk.choices.chats.value[chatId] ?: news.last ?: draft.now.handoff?.choice ?: desk.choices.last.value
         val options = desk.agents.state.value.options
         return if (options == null) {
             chosen?.takeIf { news.agent == null || it.agent == news.agent }
