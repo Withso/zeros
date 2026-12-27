@@ -25,6 +25,24 @@ class CommandsTest {
     ) = slashCommands(agent, emptyList(), found.asList()).map { it.name }
 
     @Test
+    fun `skills from different repositories keep their own file even when the agent gives only the id`() {
+        val files =
+            listOf("android", "ios").map {
+                SlashCommand("parity", "steps for $it", SlashCommand.Kind.Skill, "$it:Parity", "$it/SKILL.md")
+            }
+        for (agent in listOf("claude", "codex")) {
+            val rows = slashCommands(agent, files, listOf(skill("parity"))).matching("par")
+            assertEquals(files, rows)
+            assertEquals(listOf("android:Parity", "ios:Parity"), rows.map { it.row(agent, "par").title.text })
+            val ios = skill("ios:Parity", "new steps")
+            assertEquals(
+                listOf(files[0], files[1].copy(description = "new steps")),
+                slashCommands(agent, files, listOf(ios)).matching("par"),
+            )
+        }
+    }
+
+    @Test
     fun `every agent has a list before it runs`() {
         assertEquals(listOf("compact", "mcp", "model", "review", "visualize"), names("codex"))
         assertTrue("context" in names("claude"))
