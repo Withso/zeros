@@ -33,7 +33,7 @@ import type { WorkspaceToolFactory, WorkspaceToolGrant } from "./mcp/workspace-t
 import { TurnService } from "./workspace/turns";
 import type { AgentTextMessage } from "@zeros/protocol/agent-messages";
 import { authoredPathsFromMessages, backgroundWritePathsFromShellCommand } from "@zeros/protocol/turn-attribution";
-import { nativeFailure, programError, providerAvailability, providerFailure, type NativeFailure } from "./provider-failure";
+import { isModelOverload, nativeFailure, programError, providerAvailability, providerFailure, type NativeFailure } from "./provider-failure";
 import { ApplicationEnvironment } from "./credentials/application-environment";
 import { parseEnv } from "node:util";
 import type { WorkspaceApiEnvironment } from "./credentials/workspace-api";
@@ -1786,7 +1786,7 @@ export class Agents {
                 turnFailure: { turnId: entry.userMessageId, kind: failure.kind }, at: Date.now() } }
             : undefined;
           await this.store.finish(route.chatId, entry.requestId, response ? { ...response, userMessageId: entry.userMessageId } : undefined, error, notice,
-            failure && error ? { ...failure, message: error } : failure);
+            failure && error ? { ...failure, message: error } : failure, isModelOverload(failure, native));
           const receipt = this.store.receipt(route.chatId, entry.requestId)!;
           const context = route.context;
           if (context && (context === reusedContext || context.id === begun &&

@@ -56,6 +56,8 @@ export interface InboxEntry extends PromptInput {
   response?: PromptResponse;
   error?: string;
   failure?: BridgeAgentFailure;
+  // N-1 workers reject new keys inside outbox. This stays private to the receipt.
+  modelOverloaded?: true;
   cancelRequested?: boolean;
   /** The control plane stopped accepting this machine while the turn ran: it ends interrupted, not as a Stop. */
   accessEnded?: true;
@@ -1265,7 +1267,7 @@ export class SessionStore {
     });
   }
 
-  async finish(chatId: string, requestId: string, response?: PromptResponse, error?: string, failureNotice?: SessionNotification, failure?: BridgeAgentFailure): Promise<void> {
+  async finish(chatId: string, requestId: string, response?: PromptResponse, error?: string, failureNotice?: SessionNotification, failure?: BridgeAgentFailure, modelOverloaded = false): Promise<void> {
     await this.update(chatId, (draft) => {
       const entry = draft.inbox.find((entry) => entry.requestId === requestId);
       if (!entry || (entry.state !== "running" && !(entry.outbox && entry.state === "queued"))) return;
@@ -1274,6 +1276,7 @@ export class SessionStore {
       entry.response = entry.state === "cancelled" ? { ...response, stopReason: "cancelled" } : response;
       entry.error = error;
       if (entry.state === "failed" && failure) entry.failure = failure;
+      if (entry.state === "failed" && entry.outbox && modelOverloaded) entry.modelOverloaded = true;
       if (entry.state === "failed" && failureNotice) {
         // The reporter observes this terminal state as soon as change() saves
         // it. Commit the user row and notice in that same durable snapshot.

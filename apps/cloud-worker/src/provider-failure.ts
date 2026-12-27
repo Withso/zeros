@@ -96,6 +96,13 @@ export function providerFailure(provider: CloudV2Agent, error: unknown, stage?: 
     message: cloud ? cloudFailureMessage(cloud) : ownWords(error) ?? UNEXPLAINED, ...(cloud ? { cloud } : {}), ...(Number.isSafeInteger(limitResetsAt) ? { limitResetsAt: limitResetsAt as number } : {}) };
 }
 
+export function isModelOverload(failure: BridgeAgentFailure | undefined, native: NativeFailure | undefined): boolean {
+  if (failure?.cloud?.source !== "provider" || failure.cloud.reason !== "provider-unavailable") return false;
+  // A streamed Codex notice omits the code that its terminal error still carries.
+  const code = native?.code ?? failure.providerCode;
+  return code === "serverOverloaded" || code === "overloaded" || code === "overloaded_error";
+}
+
 /** One verdict for advertised readiness and every new native admission. */
 export function providerAvailability(provider: CloudV2Agent, config: WorkerConfig, installed: boolean): CloudProviderFailure | undefined {
   // Creator pays: an activated workspace's agents run on the current Creator's logins, which the config names (no secret).

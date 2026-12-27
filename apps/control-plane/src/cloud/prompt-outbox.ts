@@ -54,7 +54,7 @@ type Row = { user_message_id: string; chat_id: string; creator_user_id: string; 
   payload_hash: string; payload: CloudV2Prompt | null; receipt: CloudV2PromptReceipt; state: CloudV2PromptState;
   created_by_session_id: string | null;
   cancel_requested: boolean; delivery_id: string | null; worker_boot_id: string | null; dispatch_id: string | null; start_failed?: boolean;
-  cancel_cause?: CloudV2PromptCancelCause | null; begun?: boolean };
+  cancel_cause?: CloudV2PromptCancelCause | null; begun?: boolean; model_overloaded?: boolean | null };
 type WorkerSnapshot = Workspace & { expiredBot: boolean; org_id: string; bot_parent: { id: string; chatId: string } | null; handoff: boolean; recoveryHeld: boolean; prompt?: Row; chatEpoch: string | null; chatDeleted: boolean };
 const notFound = () => new HttpError(404, "not_found", "Cloud workspace not found");
 const unauthorized = () => new HttpError(401, "worker_unauthorized", "Worker authorization is no longer current");
@@ -62,9 +62,9 @@ const conflict = () => new HttpError(409, "prompt_conflict", "This message id wa
 const terminal = (state: CloudV2PromptState) => !["queued", "inboxed", "dispatching", "accepted"].includes(state);
 const status = (row: Row): CloudV2PromptStatus => ({ receipt: row.receipt, state: row.state, payload: row.payload, cancelRequested: row.cancel_requested,
   ...(row.start_failed ? { startFailed: true as const } : {}), ...(row.cancel_cause ? { cancelCause: row.cancel_cause } : {}),
-  ...(row.begun ? { begun: true as const } : {}) });
+  ...(row.begun ? { begun: true as const } : {}), ...(row.model_overloaded ? { modelOverloaded: true as const } : {}) });
 export type CloudV2PromptOutcomeInput = { userMessageId: string; dispatchId?: string | undefined; deliveryId?: string | undefined;
-  state: "accepted" | "completed" | "failed" | "cancelled" | "interrupted" };
+  state: "accepted" | "completed" | "failed" | "cancelled" | "interrupted"; modelOverloaded?: true };
 const notify = (tx: Tx, id: string) => tx.query("SELECT pg_notify('zeros_cloud_v2_prompts', $1)", [id]);
 
 /** No VM or provider I/O under these transactions. Workspace-row locking gives
@@ -390,7 +390,8 @@ export class CloudV2PromptOutbox {
         SELECT p.receipt,p.state,p.cancel_requested,p.sequence,CASE WHEN $6::boolean THEN p.payload ELSE NULL END AS payload,
           ${fields.startFailed ? "p.state='cancelled' AND p.start_failed" : "false"} AS start_failed,
           ${fields.cancelCause ? "CASE WHEN p.state='cancelled' THEN p.cancel_cause END" : "NULL::text"} AS cancel_cause,
-          ${fields.begun ? "p.state='failed' AND p.begun_at IS NOT NULL" : "false"} AS begun
+          ${fields.begun ? "p.state='failed' AND p.begun_at IS NOT NULL" : "false"} AS begun,
+          ${fields.modelOverloaded ? "p.state='failed' AND p.model_overloaded" : "false"} AS model_overloaded
         FROM cloud_v2_prompt_outbox p JOIN bounded b USING(user_message_id)
         WHERE p.workspace_id=$1 AND b.bytes<=$5 ORDER BY p.sequence`, [id, chatId, after, limit, this.limits.readBytes, includePayload, ...(cache ? [cache.userId] : [])]);
       const last = rows.at(-1)?.sequence;
@@ -578,8 +579,9 @@ export class CloudV2PromptOutbox {
       }
       if (row.state === "accepted" && input.state === "accepted" || terminal(row.state) && row.state !== "interrupted") return { state: row.state };
       await tx.query(`UPDATE cloud_v2_prompt_outbox SET state=$3,updated_at=clock_timestamp(),
-        terminal_at=CASE WHEN $3='accepted' THEN NULL ELSE clock_timestamp() END
-        WHERE workspace_id=$1 AND user_message_id=$2`, [workspace.id, input.userMessageId, input.state]);
+        terminal_at=CASE WHEN $3='accepted' THEN NULL ELSE clock_timestamp() END,
+        model_overloaded=CASE WHEN $3='failed' AND $4 AND begun_at IS NOT NULL AND NOT cancel_requested THEN true END
+        WHERE workspace_id=$1 AND user_message_id=$2`, [workspace.id, input.userMessageId, input.state, input.modelOverloaded === true]);
       // A capable worker retires the lease when the driver and any remaining background work actually stop.
       if (input.state !== "accepted" && !(retiresBackground && row.worker_boot_id === bootId && input.state === "completed"))
         await this.execution?.ended(tx, workspace.id, row.chat_id, row.user_message_id);

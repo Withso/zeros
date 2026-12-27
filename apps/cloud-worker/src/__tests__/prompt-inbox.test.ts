@@ -1,3 +1,6 @@
+import { fileURLToPath } from "node:url";
+import type { Driver } from "../drivers/driver";
+import { CodexDriver } from "../drivers/codex/driver";
 import { ClaudeDriver } from "../drivers/claude/driver";
 import { harness, result, tick } from "../drivers/claude/__tests__/fake-query";
 import * as parent from "../bot-parent";
@@ -68,14 +71,15 @@ class PullRelay extends FakeRelay {
   }
 }
 
-async function setup(options: { relay?: PullRelay; driver?: FakeDriver; createDriver?: () => FakeDriver; directory?: string; enabled?: boolean; interactions?: boolean; agent?: "codex" | "claude"; refresh?: CheckoutRefresh } = {}) {
+async function setup(options: { relay?: PullRelay; driver?: FakeDriver; createDriver?: () => Driver; checkoutPath?: string; directory?: string; enabled?: boolean; interactions?: boolean; agent?: "codex" | "claude"; refresh?: CheckoutRefresh } = {}) {
   const directory = options.directory ?? await mkdtemp(join(tmpdir(), "zeros-outbox-"));
   if (!options.directory) directories.push(directory);
   const relay = options.relay ?? new PullRelay(), driver = options.driver ?? new FakeDriver();
   const worker = new CloudWorker({ directory, transport: relay, workspaceId: WORKSPACE_ID,
     prepareCheckout: async () => ({ createdBranch: true, refresh: options.refresh }), drivers: { [options.agent ?? "codex"]: options.createDriver ?? (() => driver) } });
   workers.push(worker); worker.start();
-  await relay.receive({ ...config, ...(options.interactions ? { agentInteractions: 1 } : {}),
+  await relay.receive({ ...config, ...(options.checkoutPath ? { workspace: { ...config.workspace, checkoutPath: options.checkoutPath } } : {}),
+    ...(options.interactions ? { agentInteractions: 1 } : {}),
     ...(options.agent === "claude" ? { agents: { claude: { apiKey: "fixture-claude-token" } } } : {}),
     ...(options.enabled === false ? {} : { promptOutbox: 1 }) });
   return { worker, relay, driver, directory };
@@ -90,6 +94,47 @@ afterEach(async () => {
   await Promise.all(directories.splice(0).map(directory => rm(directory, { recursive: true, force: true })));
   vi.restoreAllMocks();
 });
+
+it.each(["rpc", "event", "claude"])("reports an explicit model overload only on the failed outcome (%s)", async mode => {
+  const sdk = harness();
+  const agent = mode === "claude" ? "claude" : "codex";
+  const checkoutPath = await mkdtemp(join(tmpdir(), "overload-"));
+  directories.push(checkoutPath);
+  const f = await setup({ agent, checkoutPath, createDriver: () => agent === "claude"
+    ? new ClaudeDriver({ query: sdk.query, executable: "/fixture/claude", environment: {} })
+    : new CodexDriver({ command: process.execPath, environment: {},
+        args: [fileURLToPath(new URL("../drivers/codex/__tests__/fixtures/app-server.mjs", import.meta.url))] }) });
+  const item = delivery(randomUUID(), "chat", "0", "1", agent);
+  const error = { message: "fixture", codexErrorInfo: "serverOverloaded", data: { codexErrorInfo: "serverOverloaded" } };
+  if (agent === "codex") item.payload.prompt[0]!.text = mode === "rpc" ? `refusal:${JSON.stringify(error)}`
+    : `fixture:${JSON.stringify([{ method: "error", params: { error, willRetry: false } }])}`;
+  f.relay.enqueue({ prompts: [item], stops: [] });
+  if (agent === "claude") {
+    await expect.poll(() => sdk.queries.length).toBe(1);
+    const query = sdk.queries[0]!, { uuid } = await query.read();
+    query.push({ type: "assistant", uuid: "busy", error: "overloaded", message: {
+      id: "busy", role: "assistant", model: "<synthetic>", content: [{ type: "text", text: "fixture" }] } });
+    query.push(result(uuid, { is_error: true, result: "fixture" }));
+  }
+  await expect.poll(() => f.relay.calls.some(call => call.op === "outcome" && call.body.state === "failed")).toBe(true);
+  expect(f.relay.calls.filter(call => call.body.modelOverloaded)).toEqual([{ op: "outcome", body: {
+    userMessageId: item.receipt.userMessageId, deliveryId: item.deliveryId, dispatchId: expect.any(String), state: "failed", modelOverloaded: true,
+  } }]);
+  const saved = (await persisted(f.directory))[0];
+  expect(saved.inbox[0].failure.cloud).toEqual({ source: "provider", provider: agent, reason: "provider-unavailable" });
+  expect(saved.inbox[0].modelOverloaded).toBe(true);
+  expect(JSON.stringify(saved.rows)).not.toContain("modelOverloaded");
+});
+
+it.each([{ status: 503 }, { code: "ECONNRESET" }, { status: 429 }, { code: "model_not_found" }, {}])(
+  "does not infer an overload from a failure message or unrelated native evidence %j", async detail => {
+    const f = await setup();
+    f.relay.enqueue({ prompts: [delivery()], stops: [] });
+    await until(() => f.driver.prompts.length).toBe(1);
+    f.driver.fail(Object.assign(new Error("Server overloaded"), detail));
+    await until(() => f.relay.calls.some(call => call.op === "outcome" && call.body.state === "failed")).toBe(true);
+    expect(f.relay.calls.some(call => "modelOverloaded" in call.body)).toBe(false);
+  });
 
 it("fences outbox delivery before driver startup without treating empty polls as activity", async () => {
   const gate = defer(), touch = vi.fn(() => gate.promise);
