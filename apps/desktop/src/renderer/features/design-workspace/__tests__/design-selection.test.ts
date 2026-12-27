@@ -305,6 +305,41 @@ describe("design selection workflows", () => {
       expect(designWorkspaceView("workspace-a").selectedTargets).toEqual([{ frame: FRAME.file }]);
     });
 
+    it.each(["layer", "frame"])("remembers a quick %s click against the save it follows", async (clicked) => {
+      show(BEFORE, ["first", "second"]);
+      select("first");
+      rememberDesignEditSelection("workspace-a", FRAME.file, BEFORE);
+      let version = BEFORE;
+      let finish!: () => void;
+      const saving = new Promise<void>(resolve => { finish = resolve; });
+      setDesignSelectionSnapshotReader(
+        () => ({ frames: [{ ...FRAME, sourceVersion: version }] }) as never,
+        () => saving,
+      );
+      try {
+        if (clicked === "layer") select("second");
+        else {
+          // Delete cleared the selection. The next click picked the frame,
+          // then Delete cleared it again before the first save returned.
+          const ui = useDesignWorkspaceUiStore.getState();
+          ui.setSelectedTargets("workspace-a", []);
+          ui.setSelection("workspace-a", FRAME.file, null, [], { frameSelected: true });
+          ui.setSelectedTargets("workspace-a", []);
+        }
+        version = AFTER;
+        finish();
+        await saving;
+      } finally {
+        setDesignSelectionSnapshotReader(() => undefined);
+      }
+      if (clicked === "frame") show(AFTER, ["second"]);
+      settleDesignHistorySelection("workspace-a", FRAME.file, beginDesignHistorySelection("workspace-a"));
+      show(clicked === "layer" ? BEFORE : AFTER, ["first", "second"]);
+      expect(designWorkspaceView("workspace-a").selectedTargets).toEqual([
+        clicked === "layer" ? { frame: FRAME.file, nodeId: "first" } : { frame: FRAME.file },
+      ]);
+    });
+
     it("brings back the selection an edit was made with, though the runtime still showed the newer generation", () => {
       duplicate();
       // Undo back to BEFORE is still showing AFTER when the person selects the button and edits it.
