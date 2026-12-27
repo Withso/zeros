@@ -184,6 +184,9 @@ export interface UseComposerEditorOpts {
   placeholder: string;
   /** Plain Enter / ⌘Enter. */
   onSubmit: () => void;
+  /** Enter while ⌘Enter sends and no picker is open, tried before a line is
+   *  added — e.g. "open the selected queued row". */
+  onOpenRow?: () => boolean;
   /** Escape when no picker is open; return false to fall through to the editor
    *  default. */
   onEscape?: () => void | boolean;
@@ -757,6 +760,10 @@ export function useComposerEditor(
     if (store.isOpen) return;
     optsRef.current.onSubmit();
   }, [store]);
+  const handleOpenRow = useCallback(
+    () => !store.isOpen && (optsRef.current.onOpenRow?.() ?? false),
+    [store],
+  );
   const handleEscape = useCallback(() => optsRef.current.onEscape?.(), []);
   const handleModEnter = useCallback(() => {
     if (store.isOpen) return false;
@@ -810,6 +817,7 @@ export function useComposerEditor(
       SlashCommandDecoration.configure({ commands: () => optsRef.current.without?.commands ? [] : slashCommandsRef.current }),
       ComposerKeymap.configure({
         onSubmit: handleSubmit,
+        onOpenRow: handleOpenRow,
         onEscape: handleEscape,
         onModEnter: handleModEnter,
         onAltEnter: handleAltEnter,

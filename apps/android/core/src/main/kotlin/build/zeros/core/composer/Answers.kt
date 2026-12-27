@@ -33,28 +33,42 @@ internal class Answers<K : Any, V : Any>(
     private var running: K? = null
     private var waiting: K? = null
 
+    /** Goes up each time everything is forgotten, and as it was when the running request began. */
+    private var epoch = 0
+    private var began = 0
+
     operator fun get(key: K): Answer<V> = answers[key] ?: Answer()
 
     fun want(key: K) {
         if (running != null) {
-            waiting = key.takeIf { it != running }
+            waiting = key.takeIf { it != running || began != epoch }
             return
         }
         val last = this[key]
         val isFresh = last.at != null && Duration.between(last.at, clock.instant()) < fresh
         if (isFresh && !last.hasFailed) return
         running = key
+        began = epoch
         keep(key, last.copy(hasFailed = false))
         scope.launch {
             val value = answered(key)
             running = null
-            keep(key, if (value == null) this@Answers[key].copy(hasFailed = true) else Answer(value, clock.instant()))
-            changed(key)
+            if (began == epoch) {
+                val failed = this@Answers[key].copy(hasFailed = true)
+                keep(key, if (value == null) failed else Answer(value, clock.instant()))
+                changed(key)
+            }
             waiting?.let { next ->
                 waiting = null
                 want(next)
             }
         }
+    }
+
+    /** The answers were about something else. One that is on its way still comes, and then it isn't the last one. */
+    fun forget() {
+        answers.clear()
+        epoch++
     }
 
     /** Nobody reads the list any more, so what waits is not asked. */

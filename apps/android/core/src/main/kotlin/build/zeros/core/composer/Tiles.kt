@@ -60,6 +60,17 @@ public fun Draft.find(id: String): Placed? =
 
 public fun Draft.remove(id: String): Draft = copy(tiles = tiles.filterNot { it.id == id })
 
+/** Others in the place of a tile, as far as there is room. Nothing happens once the tile is gone. */
+public fun Draft.replace(
+    id: String,
+    others: List<Tile>,
+): Draft {
+    val index = find(id)?.index ?: return this
+    val room = AttachmentPolicy.MAX_COUNT - tiles.size + 1
+    val new = others.take(room).map { it.checked() }
+    return copy(tiles = tiles.take(index) + new + tiles.drop(index + 1))
+}
+
 /** Takes back a [remove]. */
 public fun Draft.putBack(taken: Placed): Draft {
     if (tiles.size >= AttachmentPolicy.MAX_COUNT || find(taken.tile.id) != null) return this

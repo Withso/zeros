@@ -10,10 +10,7 @@ vi.mock("../../../platform/app", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   shellOpenUrl: f.open,
 }));
-vi.mock("../../../platform/external-links", async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  isMacPlatform: () => true,
-}));
+vi.mock("../../../platform/mac", () => ({ isMacPlatform: () => true }));
 
 import { PrPill } from "../pr-pill";
 import { ViewPrChip } from "../pr-status-island";

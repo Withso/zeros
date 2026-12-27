@@ -6,14 +6,15 @@ Opening one is being built.
 
 ## Parts
 
-| Part      | Holds                                                                                                                                                           |
-| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `core`    | What the server sends, what the app decides from it, and the sign-in. Plain Kotlin, no Android.                                                                 |
-| `cloud`   | The network, the file that keeps the sign-in, and one database for each account.                                                                                |
-| `design`  | The colors, the type, the mark with its start animation, and the controls that screens share. A test compares the colors with `styles/tokens/base.tokens.json`. |
-| `home`    | Home and Search of a signed-in person, with their menus.                                                                                                        |
-| `session` | An open workspace: its messages, what stands above the field, and its menus and sheets.                                                                         |
-| `app`     | The application `build.zeros.android.alpha`, named Zeros Alpha, with the screens around the sign-in.                                                            |
+| Part       | Holds                                                                                                                                                           |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `core`     | What the server sends, what the app decides from it, and the sign-in. Plain Kotlin, no Android.                                                                 |
+| `cloud`    | The network, the file that keeps the sign-in, and one database for each account.                                                                                |
+| `design`   | The colors, the type, the mark with its start animation, and the controls that screens share. A test compares the colors with `styles/tokens/base.tokens.json`. |
+| `home`     | Home and Search of a signed-in person, with their menus.                                                                                                        |
+| `composer` | The message field of a session, and what gets into it: photos and files, things from other apps, and the voice.                                                 |
+| `session`  | An open workspace: its messages, what stands above the field, and its menus and sheets.                                                                         |
+| `app`      | The application `build.zeros.android.alpha`, named Zeros Alpha, with the screens around the sign-in.                                                            |
 
 Each group of screens is a part of its own, as `home` is. A new part comes with its first content. Every part but `app`
 declares every public name (`explicitApi`), so what it offers to the others is a decision.

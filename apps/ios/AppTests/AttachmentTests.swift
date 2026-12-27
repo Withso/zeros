@@ -52,11 +52,8 @@ struct AttachmentTests {
     }
 
     @Test func aFileThatWouldTakeTheMessageOverTheLimitStaysOut() throws {
-        let key = ChatCacheKey(environment: "fixture", accountID: "11111111-1111-4111-8111-111111111111",
-                               organizationID: "22222222-2222-4222-8222-222222222222",
-                               workspaceID: "44444444-4444-4444-8444-444444444444", chatID: "chat")
-        let store = ChatStore(key: key, cache: GRDBChatCache.inMemory(), transport: FixtureTransport(), metadata: { _ in nil })
-        let half = PromptAttachment.maxRequestBytes / 2
+        let store = WorkspaceDraft()
+        let half = PromptAttachment.maxHeldBytes / 2
         let first = PromptAttachment(id: "a", name: "a.jpg", content: .image(Data(count: half / 4 * 3), mimeType: "image/jpeg"))
         let second = PromptAttachment(id: "b", name: "b.jpg", content: .image(Data(count: half / 4 * 3), mimeType: "image/jpeg"))
         store.attachments = [DraftAttachment(id: "a", name: "a.jpg", state: .preparing),
@@ -74,10 +71,7 @@ struct AttachmentTests {
     }
 
     @Test func theHundredAndFirstAttachmentWaitsInTheComposer() {
-        let key = ChatCacheKey(environment: "fixture", accountID: "11111111-1111-4111-8111-111111111111",
-                               organizationID: "22222222-2222-4222-8222-222222222222",
-                               workspaceID: "44444444-4444-4444-8444-444444444444", chatID: "chat")
-        let store = ChatStore(key: key, cache: GRDBChatCache.inMemory(), transport: FixtureTransport(), metadata: { _ in nil })
+        let store = WorkspaceDraft()
         func add(_ index: Int) -> PromptAttachment {
             let file = PromptAttachment(id: "\(index)", name: "\(index).txt", content: .text("x"))
             store.attachments.append(DraftAttachment(id: file.id, name: file.name, state: .preparing))

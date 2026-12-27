@@ -113,6 +113,9 @@ export function queueCountLabel(count: number): string {
   return `${count} queued message${count === 1 ? "" : "s"}`;
 }
 
+/** A pause lets the running request finish first. */
+export const pausedLabel = (activity: BotActivity): string => (botIsBusy(activity) ? "Pauses after this request" : "Paused");
+
 /** How a Bot whose machine is lost comes back, as history reports it.
  * Only these offer Recover; an ordinary failed turn does not. */
 export type BotRecovery = "replace" | "restart";
@@ -124,8 +127,9 @@ export function recoveryOf(history: unknown): BotRecovery | null {
 
 /** What sits above the composer, in priority order: one surface at a time.
  * A paused Bot and a lost machine refuse new sends, so nothing may cover
- * Resume or Recover: a message a blocker kept joins that card instead. */
-export type DockKind = "restore" | "blocker" | "recovery" | "wake" | "queue" | "paused" | null;
+ * Resume or Recover: a message a blocker kept joins that card instead. Only an
+ * unconfirmed Stop comes before them: until then nobody knows what still runs. */
+export type DockKind = "restore" | "stop" | "blocker" | "recovery" | "wake" | "queue" | "paused" | null;
 
 export function dockKind(state: {
   lifecycle: BotLifecycle;
@@ -133,9 +137,12 @@ export function dockKind(state: {
   recovery: BotRecovery | null;
   /** The machine didn't come up for the newest message. */
   wakeFailed?: boolean;
+  /** The owner's Stop took too long. Until it is confirmed nothing may be sent. */
+  stopUnconfirmed?: boolean;
   queueLength: number;
 }): DockKind {
   if (state.lifecycle === "archived") return "restore";
+  if (state.stopUnconfirmed) return "stop";
   if (state.lifecycle === "paused") return state.queueLength > 0 || state.blocked ? "queue" : "paused";
   if (state.wakeFailed && state.recovery !== "replace") return "wake";
   if (state.recovery) return "recovery";
@@ -153,7 +160,7 @@ export function retryableTurn(
 ): { messageId: string; text: string } | null {
   if (state.lifecycle !== "active" || botIsBusy(state.activity) || state.queueLength > 0 || state.recovery || state.pending) return null;
   const last = messages[messages.length - 1];
-  if (!last || wakeFailed(last) || (last.status !== "failed" && last.status !== "interrupted")) return null;
+  if (!last || wakeFailed(last) || last.failureReason === "start_failed" || (last.status !== "failed" && last.status !== "interrupted")) return null;
   // A failed or interrupted request is the newest entry, with no reply.
   if (last.role === "user") return last.text.trim() ? { messageId: last.id, text: last.text } : null;
   for (let index = messages.length - 2; index >= 0; index--) {
@@ -319,7 +326,7 @@ export function sendBlocker(error: unknown): SendBlocker {
     if (error.code === "agent_login_required") return { kind: "reconnect", agent: error.agent ?? null };
     if (error.code === "project_changed") return { kind: "project" };
     if (error.code === "bot_delivery_unavailable") return { kind: "unavailable", message: "Delivery isn’t available" };
-    if (error.status >= 500 || error.status === 0 || error.status === 408) return { kind: "unconfirmed" };
+    if (outcomeUnknown(error)) return { kind: "unconfirmed" };
     return { kind: "failed", message: error.message || "Couldn’t send" };
   }
   if (typeof navigator !== "undefined" && navigator.onLine === false) return { kind: "offline" };
@@ -358,6 +365,16 @@ export function isRevisionConflict(error: unknown): boolean {
     (error.code === "bot_revision_conflict" || error.code === "revision_conflict" || error.code === "conflict");
 }
 
+/** The Bot is already past this action, for example paused elsewhere. */
+export function isLifecycleConflict(error: unknown): boolean {
+  return error instanceof ControlPlaneError && error.status === 409 && error.code === "bot_lifecycle_conflict";
+}
+
+/** A lost answer, a timeout or a server fault: the write may have happened. */
+export function outcomeUnknown(error: unknown): boolean {
+  return !(error instanceof ControlPlaneError) || error.status >= 500 || error.status === 0 || error.status === 408;
+}
+
 export function errorText(error: unknown, fallback: string): string {
   if (error instanceof ControlPlaneError && error.message) return error.message;
   return fallback;
@@ -387,8 +404,17 @@ export function threadEntries(messages: readonly BotMessage[], now = Date.now())
   return out;
 }
 
+const timeOf = (at: Date) => at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+
+/** When the conversation on screen was read: the time, with its day only when that isn't today. */
+export function offlineLabel(readAt: number, now = Date.now()): string {
+  const at = new Date(readAt);
+  const when = at.toDateString() === new Date(now).toDateString() ? timeOf(at) : dayStamp(at, now).replace("Yesterday", "yesterday");
+  return `Offline · history from ${when}`;
+}
+
 function dayStamp(at: Date, now: number): string {
-  const time = at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  const time = timeOf(at);
   const today = new Date(now);
   const yesterday = new Date(now - 86_400_000);
   if (at.toDateString() === today.toDateString()) return `Today at ${time}`;

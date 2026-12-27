@@ -6,8 +6,10 @@ import build.zeros.core.chat.ChatAddress
 import build.zeros.core.chat.ChatList
 import build.zeros.core.chat.HistoryReply
 import build.zeros.core.chat.HistoryRequest
+import build.zeros.core.chat.MembersReply
 import build.zeros.core.chat.MessageChanges
 import build.zeros.core.chat.MessagePage
+import build.zeros.core.chat.SendersReply
 import build.zeros.core.composer.AgentOptions
 import build.zeros.core.link.LinkTicket
 import build.zeros.core.send.Posted
@@ -50,6 +52,11 @@ public class CloudFailure internal constructor(
         /** The sign-in ended or is closed. The app shows that by itself. */
         SignIn,
     }
+
+    internal companion object {
+        /** The [code] of an answer that was given up. Less of the same may fit. */
+        const val TOO_LONG = "reply_too_long"
+    }
 }
 
 /** What the app asks the server as one signed-in account, which [send] stands for. Every call throws [CloudFailure]. */
@@ -59,7 +66,7 @@ public class CloudClient(
 ) {
     private val workspaces = "$api/v1/cloud-v2/workspaces"
     private val organizations = "$api/v1/cloud-v2/organizations"
-    private val extensions = "$api/v1/organizations"
+    private val accounts = "$api/v1/organizations"
     private val chatTitles = "$api/v1/chat-titles"
 
     public suspend fun workspaces(query: WorkspaceListQuery): WorkspaceListResponse {
@@ -86,6 +93,11 @@ public class CloudClient(
      * Lets the machine of a workspace run. After some failures the server first has to stop what may be left of it, and
      * says so with "recoverable".
      */
+    internal suspend fun start(workspace: Workspace): Workspace {
+        val isFailed = workspace.state.known == WorkspaceState.Failed
+        return start(workspace.id, isRecovery = isFailed && workspace.recoverable == true)
+    }
+
     internal suspend fun start(
         workspaceId: String,
         isRecovery: Boolean,
@@ -94,6 +106,9 @@ public class CloudClient(
         // A start does nothing to a machine that is just being stopped. Only a restart waits for that and goes on.
         return if (started.state.known == WorkspaceState.Stopping) change(workspaceId, "restart") else started
     }
+
+    /** Stops its machine, and with it an agent at work, and puts it into the archive. */
+    internal suspend fun archive(workspaceId: String): Workspace = change(workspaceId, "archive")
 
     private suspend fun change(
         workspaceId: String,
@@ -107,7 +122,7 @@ public class CloudClient(
 
     /** What the organization set for everyone, by `owner/name` in lowercase. */
     internal suspend fun repositoryIcons(organizationId: String): Map<String, SharedIcon> =
-        get("$organizations/${encoded(organizationId)}/repository-icons", RepositoryIconsResponse.serializer())
+        get(organizationId, "repository-icons", RepositoryIconsResponse.serializer())
             .icons
             .associate { it.repository.lowercase() to it.icon }
 
@@ -124,6 +139,17 @@ public class CloudClient(
         revision: Long,
     ): MessageChanges =
         history(chat.workspace, HistoryRequest.changes(chat.chatId, revision), MessageChanges.serializer())
+
+    /** The accounts that wrote [messageIds], in a shared workspace. */
+    internal suspend fun senders(
+        chat: ChatAddress,
+        messageIds: List<String>,
+    ): Map<String, SendersReply.Sender?> =
+        history(chat.workspace, HistoryRequest.senders(chat.chatId, messageIds), SendersReply.serializer()).senders
+
+    /** Everyone in the organization. */
+    internal suspend fun members(organizationId: String): List<MembersReply.Member> =
+        get("$accounts/${encoded(organizationId)}/members", MembersReply.serializer()).members
 
     /** What a message to this workspace may name: agents, models, efforts and modes. It never starts the workspace. */
     public suspend fun agentOptions(workspaceId: String): AgentOptions =
@@ -197,7 +223,7 @@ public class CloudClient(
         organizationId: String,
         toolId: String,
     ): String {
-        val tools = "$extensions/${encoded(organizationId)}/extensions"
+        val tools = "$accounts/${encoded(organizationId)}/extensions"
         val tool =
             get("$tools?kind=mcp", ToolList.serializer()).extensions.find { it.id.equals(toolId, ignoreCase = true) }
                 ?: throw CloudFailure(CloudFailure.Reason.Refused, NOT_FOUND, "not_found")
@@ -225,14 +251,18 @@ public class CloudClient(
         return reply.result
     }
 
-    /** Sends [body] to the route [path] of a workspace. A part of the path that isn't plain has to be [encoded]. */
+    /**
+     * Sends [body] to the route [path] of a workspace. A part of the path that isn't plain has to be [encoded]. With a
+     * [feature], the server may answer in a way that not every version of the app understands.
+     */
     internal suspend fun <T> post(
         workspace: WorkspaceAddress,
         path: String,
         body: String,
         reply: DeserializationStrategy<T>,
         patience: Duration? = null,
-    ): T = post("$workspaces/${encoded(workspace.workspaceId)}/$path", body, reply, patience)
+        feature: String? = null,
+    ): T = post("$workspaces/${encoded(workspace.workspaceId)}/$path", body, reply, patience, feature)
 
     /** Asks for a name for a session, from what the person wrote first. */
     internal suspend fun <T> chatTitle(
@@ -245,10 +275,18 @@ public class CloudClient(
         body: String,
         reply: DeserializationStrategy<T>,
         patience: Duration?,
+        feature: String? = null,
     ): T {
-        val headers = HEADERS + ("Content-Type" to "application/json")
+        val headers = if (feature == null) JSON else JSON + (FEATURES to "${HEADERS[FEATURES]}, $feature")
         return ask(HttpRequest("POST", url, headers, body.encodeToByteArray(), patience), reply)
     }
+
+    /** Reads the route [path] of an organization. A part of it that isn't plain has to be [encoded]. */
+    internal suspend fun <T> get(
+        organizationId: String,
+        path: String,
+        reply: DeserializationStrategy<T>,
+    ): T = get("$organizations/${encoded(organizationId)}/$path", reply)
 
     internal fun encoded(value: String): String = URLEncoder.encode(value, "UTF-8")
 
@@ -274,6 +312,8 @@ public class CloudClient(
                     else -> CloudFailure.Reason.Refused
                 }
             throw CloudFailure(reason, answer.status, answer.code)
+        } catch (_: ReplyTooLong) {
+            throw CloudFailure(CloudFailure.Reason.Unreadable, code = CloudFailure.TOO_LONG)
         } catch (_: IOException) {
             throw CloudFailure(CloudFailure.Reason.Unreachable)
         } catch (_: IllegalArgumentException) {
@@ -282,12 +322,13 @@ public class CloudClient(
 
     private companion object {
         const val NOT_FOUND = 404
+        const val FEATURES = "X-Zeros-Client-Features"
 
         /** Without the first, the server leaves out what others share. The second allows titles in every script. */
         val HEADERS =
             mapOf(
                 "X-Zeros-Team-Sharing" to "1",
-                "X-Zeros-Client-Features" to "workspace-title-code-points",
+                FEATURES to "workspace-title-code-points",
             )
 
         val JSON = HEADERS + ("Content-Type" to "application/json")
@@ -295,12 +336,12 @@ public class CloudClient(
         /** Without them, the server doesn't say why a message ended. */
         val PROMPT_ENDS =
             mapOf(
-                "X-Zeros-Client-Features" to
+                FEATURES to
                     "workspace-title-code-points, prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1",
             )
 
         /** Without it, a workspace of several repositories refuses the connection. */
         val SEVERAL_REPOSITORIES =
-            mapOf("X-Zeros-Client-Features" to "workspace-title-code-points, workspace-repositories-v1")
+            mapOf(FEATURES to "workspace-title-code-points, workspace-repositories-v1")
     }
 }

@@ -1,0 +1,99 @@
+import SwiftUI
+import ZerosCore
+
+/// Your message, or a teammate's with the name above it: a bubble at the right.
+struct SessionMessageView: View {
+    let message: SessionMessage
+    /// The agent doesn't have it yet. It says so only by being lighter.
+    let isOnItsWay: Bool
+    let model: SessionModel
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var sender: String? { model.chat.senders[message.id] }
+
+    var body: some View {
+        let isLarge = typeSize.isAccessibilitySize
+        VStack(alignment: .trailing, spacing: 5) {
+            if let sender { name(sender) }
+            if !message.attachments.isEmpty { SessionAttachments(attachments: message.attachments, model: model) }
+            if !message.text.isEmpty {
+                bubble(isLarge: isLarge)
+                    .frame(maxWidth: isLarge ? .infinity : SessionChatMetrics.bubbleWidth, alignment: .trailing)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .opacity(isOnItsWay ? 0.8 : 1)
+        .animation(.easeOut(duration: 0.2), value: isOnItsWay)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(isOnItsWay ? "outgoing-message" : "message")
+    }
+
+    private func bubble(isLarge: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: isLarge ? SessionChatMetrics.bubbleRadiusLarge : SessionChatMetrics.bubbleRadius)
+        return SessionFoldedText(text: message.text, sender: sender)
+            // The board's lines are higher than the font's own: half of that stands above the first and under the last.
+            .padding(.vertical, isLarge ? 14 : 11.35).padding(.horizontal, isLarge ? 18 : 14)
+            .background {
+                // Drawn over the chat's own ground, because the menu lifts the bubble off it.
+                shape.fill(ZerosColor.canvas).overlay { shape.fill(ZerosColor.ink.opacity(0.06)) }
+            }
+            .contentShape(.contextMenuPreview, shape)
+            .contextMenu { SessionMessageMenu(message: message, model: model) }
+    }
+
+    private func name(_ name: String) -> some View {
+        HStack(spacing: 6) {
+            Text(verbatim: name.prefix(1).uppercased())
+                .boardFont(10, weight: .semibold, relativeTo: .footnote).foregroundStyle(ZerosColor.secondary)
+                .padding(3).frame(minWidth: 18, minHeight: 18)
+                .background(Color("bg4"), in: .circle)
+                .accessibilityHidden(true)
+            Text(verbatim: name).boardFont(13, relativeTo: .footnote).foregroundStyle(ZerosColor.secondary)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("message-sender")
+    }
+}
+
+/// What holding a message offers.
+struct SessionMessageMenu: View {
+    let message: SessionMessage
+    let model: SessionModel
+
+    var body: some View {
+        Section {
+            Button { SessionPasteboard.copy(message.text) } label: { Label("Copy", image: "lucide-copy") }
+            Button { selectText() } label: { Label("Select text", image: "lucide-text-cursor") }
+            ShareLink(item: message.text) { Label("Share…", image: "lucide-share") }
+        } header: {
+            if let sentAt = message.sentAt {
+                Text(verbatim: SessionWhen().sent(Date(timeIntervalSince1970: Double(sentAt) / 1000)))
+            }
+        }
+        // A teammate's words are theirs.
+        if message.canEdit, model.canWrite, model.chat.senders[message.id] == nil {
+            Section {
+                Button { model.change(message) } label: {
+                    Label("Edit and send again", image: "lucide-pencil")
+                }
+            }
+        }
+    }
+
+    private func selectText() {
+        let text = SessionPlainText(text: message.text)
+        model.present("select-text") {
+            SessionSelectText(text: text, add: model.canWrite ? { words in
+                model.sheet = nil
+                model.composer.addQuote(words)
+            } : nil)
+        }
+    }
+}
+
+enum SessionPasteboard {
+    /// What an agent wrote stays on this iPhone: it can hold keys and names, and other devices nearby share a pasteboard.
+    static func copy(_ text: String) {
+        UIPasteboard.general.setItems([["public.utf8-plain-text": text]], options: [.localOnly: true])
+    }
+}

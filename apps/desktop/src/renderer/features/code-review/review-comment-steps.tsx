@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowUp } from "lucide-react";
 import { Button, ButtonShortcut, Toolbar } from "@/renderer/shared/ui/primitives";
-import { handleShortcutLetter } from "@/renderer/shared/lib/shortcut-letter";
+import { useShortcut, useShortcutAriaKeys, useShortcutText } from "@/renderer/state/shortcuts";
 import {
   splitReviewStepTargets,
   type ReviewStepFile,
@@ -10,8 +10,6 @@ import {
   type ReviewStepTarget,
 } from "./review-comment-stepper";
 
-export const PREVIOUS_COMMENT_SHORTCUT = "⌥⌘K";
-export const NEXT_COMMENT_SHORTCUT = "⌥⌘J";
 const EMPTY: ReviewStepSplit = { above: [], below: [] };
 
 /** Measures what the scroller draws now: laid-out discussions, file headers
@@ -106,20 +104,8 @@ export function useReviewCommentSteps({
     const target = direction < 0 ? now.above.at(-1) : now.below[0];
     if (target) latest.current.onStep(target);
   }, [measure]);
-  useEffect(() => {
-    if (!active) return;
-    const controller = new AbortController();
-    const handler = (event: KeyboardEvent) => {
-      if (!event.metaKey || !event.altKey || event.ctrlKey || event.shiftKey || event.repeat) return;
-      handleShortcutLetter(event, "k", () => step(-1), controller.signal);
-      handleShortcutLetter(event, "j", () => step(1), controller.signal);
-    };
-    window.addEventListener("keydown", handler);
-    return () => {
-      controller.abort();
-      window.removeEventListener("keydown", handler);
-    };
-  }, [active, step]);
+  useShortcut("previous-review-comment", () => step(-1), { enabled: active, once: true });
+  useShortcut("next-review-comment", () => step(1), { enabled: active, once: true });
   return {
     above: split.above.length,
     below: split.below.length,
@@ -172,7 +158,9 @@ function StepPill({
 }) {
   const previous = direction === "previous";
   const label = previous ? "Previous comment" : "Next comment";
-  const shortcut = previous ? PREVIOUS_COMMENT_SHORTCUT : NEXT_COMMENT_SHORTCUT;
+  const command = previous ? "previous-review-comment" : "next-review-comment";
+  const shortcut = useShortcutText(command);
+  const ariaKeys = useShortcutAriaKeys(command);
   return (
     <Toolbar size="inline" aria-label={label} className="pointer-events-auto">
       <Button
@@ -180,13 +168,13 @@ function StepPill({
         size="inline"
         data-review-comment-step={direction}
         aria-label={`${label}, ${count} ${previous ? "above" : "below"}`}
-        aria-keyshortcuts={previous ? "Meta+Alt+K" : "Meta+Alt+J"}
+        aria-keyshortcuts={ariaKeys}
         onClick={onClick}
       >
         {previous ? <ArrowUp /> : <ArrowDown />}
         {label}
         <span className="text-fg3 tabular-nums">{count}</span>
-        <ButtonShortcut keys={shortcut} />
+        {shortcut && <ButtonShortcut keys={shortcut} />}
       </Button>
     </Toolbar>
   );

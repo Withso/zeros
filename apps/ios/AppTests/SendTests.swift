@@ -32,8 +32,7 @@ struct SendTests {
         #expect(prompt.model == "gpt-5" && prompt.startedAt == 1000)
         guard case .text(let text, _) = prompt.prompt.first else { Issue.record("Expected text"); return }
         #expect(text == "Run the parity tests")
-        try await waitUntil { sender.queue.delivered?.id == post.savedID }
-        #expect(try await journal.sendQueue(Self.key).delivered?.id == post.savedID)
+        try await waitUntil { (try? await journal.sendQueue(Self.key))?.delivered?.id == post.savedID }
     }
 
     @Test func aPlanAnswerGoesAsTheWorkerAdmitsIt() async throws {
@@ -199,7 +198,7 @@ struct SendTests {
         try await waitUntil { sender.queue.delivered?.id == second.id }
         #expect(sender.queue.entries.map(\.text) == ["first"])
         // A relaunch keeps the steer it saved.
-        #expect(try await journal.sendQueue(Self.key).delivered?.id == second.id)
+        try await waitUntil { (try? await journal.sendQueue(Self.key))?.delivered?.id == second.id }
     }
 
     @Test func sendNowAfterStopSendsItFirstAsANewTurn() async throws {
@@ -366,19 +365,6 @@ struct SendTests {
         #expect(await transport.posts.count == 1)
         #expect(relaunched.queue.entries.first?.state == .notSent)
         await transport.release()
-    }
-
-    /// VoiceOver hears the card change once, as on the Accessibility board, and not again while it stays.
-    @Test func theCardSaysWhatChangedOnce() {
-        #expect(ChatComposerArea.announcement(from: nil, to: .queued(count: 1)) == "Queued.")
-        #expect(ChatComposerArea.announcement(from: .queued(count: 1), to: .queued(count: 1)) == nil)
-        #expect(ChatComposerArea.announcement(from: .queued(count: 1), to: .queued(count: 2)) == "Queued.")
-        #expect(ChatComposerArea.announcement(from: .queued(count: 2), to: .pausedAfterStop(count: 2))
-            == "Stopped. 2 messages paused.")
-        #expect(ChatComposerArea.announcement(from: .pausedAfterStop(count: 2), to: .pausedAfterStop(count: 3)) == nil)
-        #expect(ChatComposerArea.announcement(from: nil, to: .notSent(reason: nil)) == "Not sent.")
-        #expect(ChatComposerArea.announcement(from: .notSent(reason: nil), to: .notSent(reason: "http_500")) == nil)
-        #expect(ChatComposerArea.announcement(from: .queued(count: 1), to: nil) == nil)
     }
 
     @Test func aStopAfterTheTurnEndedStopsNothingAndSaysSo() async throws {

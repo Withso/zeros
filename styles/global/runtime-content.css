@@ -410,6 +410,82 @@
   color: var(--fg1);
   word-break: break-word;
 }
+/* Formulas: MathML from formula-drawing.ts, or a code chip with the source
+   while there is no drawing. A long one scrolls inside the answer: an inline
+   grid keeps the line's baseline, which other scroll boxes lose. The padding
+   is room for glyphs that reach outside their math box, which would be cut. */
+[data-Zeros-root] .zeros-agent-md span.zeros-md-formula {
+  display: inline-grid;
+  max-width: 100%;
+  margin: -6px -2px;
+  padding: 6px 2px;
+  overflow: auto hidden;
+}
+/* The system's own math font, on macOS, Windows, then Linux: Electron's generic
+   "math" names one that macOS doesn't have, and in any other font brackets and
+   roots don't grow with what they hold. */
+[data-Zeros-root] .zeros-agent-md math {
+  font-family: "STIX Two Math", "Cambria Math", "Latin Modern Math", "Noto Sans Math", math;
+}
+[data-Zeros-root] .zeros-agent-md code.zeros-md-formula {
+  white-space: pre-wrap;
+}
+[data-Zeros-root] .zeros-agent-md span.zeros-md-formula-display {
+  display: block;
+  margin-block: 0;
+}
+[data-Zeros-root] .zeros-agent-md .zeros-md-formula-display > math {
+  width: max-content;
+  min-width: 100%;
+}
+/* The line break beside a formula that already has its own line. */
+[data-Zeros-root] .zeros-agent-md span.zeros-md-formula-display + br {
+  display: none;
+}
+/* What browsers leave out of KaTeX's MathML, as marked by formula-drawing.ts:
+   where a table's cells align, and the lines of tables and boxes. A cell
+   holds a block, which only the prefixed alignments move. */
+[data-Zeros-root] .zeros-agent-md mtd {
+  padding: 0.5ex 0.4em;
+}
+[data-Zeros-root] .zeros-agent-md mtd[data-align="left"] {
+  text-align: -webkit-left;
+}
+[data-Zeros-root] .zeros-agent-md mtd[data-align="right"] {
+  text-align: -webkit-right;
+}
+[data-Zeros-root] .zeros-agent-md mtd[data-tight~="start"] {
+  padding-left: 0;
+}
+[data-Zeros-root] .zeros-agent-md mtd[data-tight~="end"] {
+  padding-right: 0;
+}
+[data-Zeros-root] .zeros-agent-md :is(mtd, menclose)[data-line~="left"] {
+  border-left: 1px solid;
+}
+[data-Zeros-root] .zeros-agent-md :is(mtd, menclose)[data-line~="right"] {
+  border-right: 1px solid;
+}
+[data-Zeros-root] .zeros-agent-md :is(mtd, menclose)[data-line~="top"] {
+  border-top: 1px solid;
+}
+[data-Zeros-root] .zeros-agent-md :is(mtd, menclose)[data-line~="bottom"] {
+  border-bottom: 1px solid;
+}
+[data-Zeros-root] .zeros-agent-md menclose[notation="box"] {
+  padding: 4px;
+}
+/* A numbered formula: its number at the end of the line. */
+[data-Zeros-root] .zeros-agent-md mtable[width="100%"] {
+  width: 100%;
+  math-style: normal;
+}
+[data-Zeros-root] .zeros-agent-md mtable[width="100%"] > mtr > mtd {
+  padding-inline: 0;
+}
+[data-Zeros-root] .zeros-agent-md mtable[width="100%"] > mtr > mtd[width="50%"] {
+  width: 50%;
+}
 /* Internal file references share prose's reading-size sans face, without a
    background. Keep paths whole; long labels ellipsize and expose the full path
    in their title. Plain inline code above retains its monospace presentation. */

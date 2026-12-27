@@ -121,6 +121,16 @@ const IDLE_STOP_UNBLOCKED = sql`
   AND ${NO_ACTIVE_BOOTSTRAP}`;
 /** Names an automatic stop's cause to the prompt fence (0317) for the rest of this transaction. */
 const PROMPT_CANCEL_CAUSE = "SELECT set_config('app.prompt_cancel_cause',$1,true)";
+/** A person stops or archives a workspace that is asleep, already on its way there, or failed. The fence runs only on a
+ * move to stopping, so what was sent since, and would wake it afterwards, ends here. */
+async function cancelWakingPrompts(tx: Tx, id: string): Promise<void> {
+  const waiting = "workspace_id=$1 AND state IN ('queued','inboxed') AND NOT cancel_requested";
+  await tx.query(`UPDATE cloud_v2_prompt_chats SET epoch=epoch+1 WHERE workspace_id=$1
+    AND chat_id IN (SELECT chat_id FROM cloud_v2_prompt_outbox WHERE ${waiting})`, [id]);
+  const ended = await tx.query(`UPDATE cloud_v2_prompt_outbox SET state='cancelled',cancel_requested=true,wake_after_stop=false,cancel_cause='user',
+    terminal_at=clock_timestamp(),updated_at=clock_timestamp() WHERE ${waiting}`, [id]);
+  if (ended.rowCount) await tx.query("SELECT pg_notify('zeros_cloud_v2_prompts',$1)", [id]);
+}
 /** Running workspaces due for either stop deadline: the machine-person cap, or idle since `before`. */
 const idleRunning = (before: SqlFragment) => sql`state='running' AND (${MACHINE_PERSON_CAP_REACHED_SQL} OR
   coalesce(active_at, updated_at) < ${before} AND ${IDLE_STOP_UNBLOCKED})`;
@@ -165,6 +175,8 @@ export type CloudV2Workspace = {
   errorCode: string | null;
   activeAt: string | null;
   archivedAt: string | null;
+  /** When a person last stopped or archived it, from any device. Not an idle stop. */
+  personStoppedAt: string | null;
   createdAt: string;
   updatedAt: string;
   setup?: CloudV2SetupStatus;
@@ -312,7 +324,7 @@ export type CloudV2WorkspaceRow = {
   id: string; org_id: string; creator_user_id: string | null; name: string; number: number | null; title: string | null;
   repository: string; branch: string; base_branch: string;
   state: CloudV2WorkspaceState; boat_sandbox_id: string | null; computer_build_id: string | null;
-  error_code: string | null; active_at: Date | null; archived_at: Date | null; created_at: Date; updated_at: Date;
+  error_code: string | null; active_at: Date | null; archived_at: Date | null; person_stopped_at: Date | null; created_at: Date; updated_at: Date;
   source_pending: boolean;
   /** 0283. */
   source_existing?: boolean;
@@ -344,7 +356,7 @@ const WORKSPACE_COLUMNS_SQL = sql`id, org_id, creator_user_id, name, number, tit
   lost_work_restored, lost_work_since, keep_set_at, archive_reason, stopped_at, machine_stopped_at, machine_data_expired_at,
   archive_wake_done_at, checkpoint_object, retention_started_at, backup_probe, backup_probe_generation, stop_generation,
   checkpoint_stop_generation, changed_since_stop_generation, machine_gone_at, waiting_for_base_at, stop_archive_failed_generation, checkpoint_partial,
-  submodules_unrestored, checkpoint_saved_at, checkpoint_confirmed_at, running_at, source_existing, bot_parent`;
+  submodules_unrestored, checkpoint_saved_at, checkpoint_confirmed_at, running_at, source_existing, bot_parent, person_stopped_at`;
 const COLUMNS = WORKSPACE_COLUMNS_SQL.text;
 export const CLOUD_V2_WORKSPACE_COLUMNS = COLUMNS.split(",").map(value => value.trim());
 
@@ -466,6 +478,7 @@ function workspace(row: Row): CloudV2Workspace {
     errorCode: row.error_code,
     activeAt: row.active_at?.toISOString() ?? null,
     archivedAt: row.archived_at?.toISOString() ?? null,
+    personStoppedAt: row.person_stopped_at?.toISOString() ?? null,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
     ...(row.setup_status ? { setup: row.setup_status } : {}),
@@ -1327,7 +1340,16 @@ export class CloudV2Store {
       const restart = interruptedStop ? intent.stop_generation
         : state === "stopping" && action === "restart" ? (BigInt(intent.stop_generation) + (moved ? 1n : 0n)).toString()
         : state === "stopping" && action === "start" && priorRestart === intent.stop_generation ? priorRestart : null;
-      if (!moved && archived === (current.archived_at !== null) && restart === priorRestart) return { workspace: workspace(current), moved };
+      // Kept to the millisecond, as documents and the apps carry it.
+      const personStop = options.cause === "user" && (action === "stop" || action === "archive");
+      if (personStop && !moved && ["stopping", "stopped", "failed"].includes(state)) await cancelWakingPrompts(tx, id);
+      if (!moved && archived === (current.archived_at !== null) && restart === priorRestart) {
+        if (!personStop) return { workspace: workspace(current), moved };
+        // It was asleep or already on its way there. The person's Stop still counts.
+        const { rows } = await tx.query<Row>(`UPDATE cloud_v2_workspaces SET person_stopped_at=date_trunc('milliseconds',clock_timestamp())
+          WHERE id=$1 RETURNING ${COLUMNS}`, [id]);
+        return { workspace: workspace(rows[0]!), moved };
+      }
       // A person's Stop, Restart or Archive (or an admin's, through manage): the sends the stopping fence cancels name it,
       // as a conversation Stop does. A system archive (archiveForSystem) names none. Recovery finishing an interrupted
       // stop cancels nothing (the fence skips a failed row).
@@ -1347,10 +1369,11 @@ export class CloudV2Store {
            worker_token_hash = CASE WHEN state <> $2 AND $2 = 'starting' THEN NULL ELSE worker_token_hash END,
            worker_boot_id = CASE WHEN state <> $2 AND $2 = 'starting' THEN NULL ELSE worker_boot_id END,
            stop_generation = stop_generation + CASE WHEN state <> $2 AND $2 = 'stopping' AND NOT $8::boolean THEN 1 ELSE 0 END,
+           person_stopped_at = CASE WHEN $9::boolean THEN date_trunc('milliseconds', clock_timestamp()) ELSE person_stopped_at END,
            updated_at = clock_timestamp(),
            state = $2
          WHERE id = $1 RETURNING ${COLUMNS}`,
-        [id, state, archived, restart, initiator ?? null, action === "start" || action === "restart", executionAuthority ?? null, interruptedStop],
+        [id, state, archived, restart, initiator ?? null, action === "start" || action === "restart", executionAuthority ?? null, interruptedStop, personStop],
       );
       return { workspace: workspace(rows[0]!), moved };
   }

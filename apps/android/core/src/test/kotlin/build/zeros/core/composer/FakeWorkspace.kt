@@ -56,6 +56,9 @@ internal class FakeWorkspace(
 
     enum class Trouble { None, LostRequest, LostAnswer, Refused }
 
+    /** Whether it names the place of a file that arrived. */
+    var saysWhere = true
+
     val partCount: Int get() = parts.size
 
     /** Its machine started again. */
@@ -130,8 +133,8 @@ internal class FakeWorkspace(
         path: String,
         bytes: ByteArray,
     ) = buildJsonObject {
-        put("absolutePath", "$TOP/$path")
-        put("relativePath", path)
+        put("absolutePath", if (saysWhere) "$TOP/$path" else "")
+        put("relativePath", if (saysWhere) path else "")
         put("mimeType", "ignored")
         put("bytes", bytes.size)
     }

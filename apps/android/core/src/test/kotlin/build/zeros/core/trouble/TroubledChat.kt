@@ -39,12 +39,15 @@ internal class TroubledChat {
         agent: String = "claude",
         steers: String? = null,
         endedAt: Long? = (now + 60_000).takeIf { status != "running" },
+        isFromOtherChat: Boolean = false,
     ): TroubledChat {
         val summary =
             ""","turnSummary":{"ord":7,"agentId":"$agent","summary":null,"startedAt":$now,"endedAt":$endedAt,""" +
                 """"stopReason":${stopReason?.let { "\"$it\"" }},"status":"$status","files":[],"usage":null,""" +
                 """"run":{"model":"claude-opus-5-6"}}"""
-        val steered = steers?.let { ""","steeredTurnId":"$it"""" }.orEmpty()
+        val other = ""","localFrom":{"chatId":"other","title":"Other","link":"zeros://chat/other"}"""
+        val steered =
+            steers?.let { ""","steeredTurnId":"$it"""" }.orEmpty() + other.takeIf { isFromOtherChat }.orEmpty()
         val text = """{"id":"$id","kind":"text","role":"user","text":"Fix the tests","createdAt":$now"""
         return row(id, "text", text + steered + summary.takeIf { status != null }.orEmpty() + "}")
     }

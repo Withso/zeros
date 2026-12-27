@@ -1,6 +1,7 @@
 // Reading, formatting and placing a text selection made in the chat
 // transcript, for the selection popup's Add to chat and Reply actions.
 
+import type { ClipboardEvent } from "react";
 import { chatSelectionMarkdown } from "./chat-selection-markdown";
 
 /** Source-key prefixes of the text attachments these actions stage. The pill
@@ -21,6 +22,8 @@ const PREVIEW_CHARACTERS = 400;
 export interface ChatSelection {
   /** The selected text as the user sees it, normalized. */
   text: string;
+  /** The same with its formulas as the agent wrote them, for a quote. */
+  quote?: string;
   markdown?: string;
   /** A live copy, so the anchor follows the text while the page scrolls or the
    *  native selection moves into the reply field. */
@@ -106,11 +109,60 @@ export function readChatSelection(root: HTMLElement): ChatSelection | null {
   const captured = range.cloneRange();
   const text = normalizeSelectionText(selection.toString());
   if (!text) return null;
+  let quote: string | undefined;
   return {
     text,
+    get quote() { return quote ??= normalizeSelectionText(formulaSourceCopy(captured)?.text ?? text) || text; },
     get markdown() { return chatSelectionMarkdown(captured) || text; },
     range: captured,
   };
+}
+
+/** What a selection copies when it holds drawn formulas: the same text, with
+ * each formula as the agent wrote it. The browser would copy the drawing's
+ * loose letters and signs. Null without a formula: its own copy is right. */
+export function formulaSourceCopy(range: Range): { text: string; html: string } | null {
+  const context = elementOf(range.commonAncestorContainer);
+  const inside = context?.closest<HTMLElement>("[data-formula]")?.dataset.formula;
+  if (inside !== undefined) return { text: inside, html: "" };
+  const contents = range.cloneContents();
+  const formulas = contents.querySelectorAll<HTMLElement>("[data-formula]");
+  if (!context || !formulas.length) return null;
+  for (const formula of formulas) {
+    formula.textContent = formula.dataset.formula ?? "";
+    formula.style.whiteSpace = "pre";
+  }
+  // A table's copy button is a tool over the text, not part of it.
+  for (const extra of contents.querySelectorAll("iframe, [role='toolbar']")) extra.remove();
+  // Laid out for a moment, out of sight and of the flow, where the text was:
+  // only layout says where lines break and what can be selected. Turns skip
+  // theirs while they are out of sight.
+  for (const turn of contents.querySelectorAll<HTMLElement>(".zeros-agent-turn")) turn.style.contentVisibility = "visible";
+  const copy = context.ownerDocument.createElement("div");
+  copy.style.cssText = "position:fixed;inset:0 auto auto -200vw;width:100vw";
+  copy.append(contents);
+  context.append(copy);
+  try {
+    const texts = context.ownerDocument.createTreeWalker(copy, NodeFilter.SHOW_TEXT);
+    const unselectable: Node[] = [];
+    for (let node = texts.nextNode(); node; node = texts.nextNode())
+      if (node.parentElement && getComputedStyle(node.parentElement).userSelect === "none") unselectable.push(node);
+    for (const node of unselectable) node.parentNode?.removeChild(node);
+    return { text: copy.innerText ?? copy.textContent ?? "", html: copy.innerHTML };
+  } finally {
+    copy.remove();
+  }
+}
+
+/** The transcript's own Copy, for a selection that holds formulas. */
+export function copyFormulaSources(event: ClipboardEvent<HTMLElement>): void {
+  const selection = event.currentTarget.ownerDocument.getSelection();
+  if (!selection || selection.isCollapsed || selection.rangeCount !== 1) return;
+  const copy = formulaSourceCopy(selection.getRangeAt(0));
+  if (!copy) return;
+  event.preventDefault();
+  event.clipboardData.setData("text/plain", copy.text);
+  if (copy.html) event.clipboardData.setData("text/html", copy.html);
 }
 
 /** True while the range still covers text: a re-render that removes the

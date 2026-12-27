@@ -1,5 +1,6 @@
 package build.zeros.core.turns
 
+import build.zeros.core.asks.Answered
 import build.zeros.core.turns.Entry.Call.Status
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -19,8 +20,10 @@ internal class Story(
         private set
 
     private val reader = PageReader()
+    private val answered = mutableMapOf<String, Answered>()
 
-    fun page(): ChatPage = reader.read(entries.map(::Row), opening?.let(::Row), isComplete, state)
+    fun page(): ChatPage =
+        reader.read(entries.map { Row(it, answered[it.id]) }, opening?.let { Row(it) }, isComplete, state)
 
     fun sketch(): List<String> = page().items.map { it.sketch() }
 
@@ -153,6 +156,30 @@ internal class Story(
         output = output,
     )
 
+    /** The person says yes or no to a plan. */
+    fun decides(
+        title: String,
+        isApproved: Boolean = true,
+        parent: String? = null,
+    ): String {
+        val outcome = if (isApproved) Answered.Outcome.Yes else Answered.Outcome.No
+        val status = if (isApproved) Status.Completed else Status.Failed
+        return calls(PLAN, "plan-$title", fields("plan" to "# $title"), status, parent = parent, title = "ExitPlanMode")
+            .also { answered[it] = Answered.PlanReview(outcome, title, "# $title") }
+    }
+
+    fun answers(
+        question: String,
+        answer: String,
+    ): String =
+        calls("question", "question-$question").also {
+            answered[it] =
+                Answered.Questions(
+                    Answered.Outcome.Yes,
+                    listOf(Answered.Questions.Item(question, answer, isSecret = false)),
+                )
+        }
+
     fun compacts(
         status: Status,
         trigger: String = "auto",
@@ -230,8 +257,17 @@ internal fun ChatItem.sketch(): String =
         is TurnEnd -> "end"
         is Helpers -> "helpers: " + helpers.joinToString { "${it.name} ${it.state}" }
         is Turning -> "-- $what"
+        is Decided -> answered.sketch()
+        is StoppedTurn -> "-- stopped $stopped"
         is Unreadable -> "unreadable"
         is Working -> now.sketch() + "…" + opens?.let { " opens $it" }.orEmpty()
+    }
+
+private fun Answered.sketch(): String =
+    when (this) {
+        is Answered.PlanReview -> "plan $title: $outcome"
+        is Answered.Questions -> items.joinToString { "${it.question} ${it.answer}" }
+        is Answered.Permission -> "$outcome"
     }
 
 private fun Group.sketch(): String =

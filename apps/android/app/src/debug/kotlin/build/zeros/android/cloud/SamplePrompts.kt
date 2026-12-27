@@ -1,0 +1,225 @@
+package build.zeros.android.cloud
+
+import build.zeros.core.WorkspaceState
+import build.zeros.core.live.LiveState
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
+import java.time.Instant
+import java.util.concurrent.CopyOnWriteArrayList
+
+/**
+ * The messages that phones sent. One goes to its agent when that is free, and the same request twice is one message, as
+ * with the real server.
+ */
+internal class SamplePrompts(
+    private val cloud: SampleCloud,
+) {
+    /** One message. [body] is the request that it came with. */
+    class Prompt(
+        val chat: SampleChat,
+        val body: JsonObject,
+        val sequence: Int,
+        val epoch: Int,
+        /** Before the message woke it. */
+        val workspaceState: WorkspaceState,
+    ) {
+        /** `queued`, `accepted`, `completed` or `cancelled`. */
+        var state = "queued"
+
+        /** Cancelled because the workspace didn't start. */
+        var hasNotStarted = false
+
+        val id: String = checkNotNull(body.text("userMessageId"))
+        val text: String
+            get() =
+                body
+                    .getValue("prompt")
+                    .jsonArray
+                    .firstNotNullOfOrNull { it.jsonObject.text("text") }
+                    .orEmpty()
+
+        /** What stands in the chat, which can be less than what the agent reads. */
+        val shown: String get() = (body["bubble"] as? JsonObject)?.text("displayText") ?: text
+
+        val attachments: JsonElement? get() = (body["bubble"] as? JsonObject)?.get("attachments")
+
+        /** It joins what the agent does. */
+        val isSteer: Boolean get() = body.text("mode") == "steer"
+    }
+
+    /** All of them, the oldest first. */
+    val sent: MutableList<Prompt> = CopyOnWriteArrayList()
+
+    /** How often each session was stopped. */
+    private val epochs = mutableMapOf<SampleChat, Int>()
+    private val SampleChat.epoch get() = epochs[this] ?: 0
+
+    /** `POST …/prompts` */
+    fun take(
+        workspace: SampleWorkspace,
+        body: JsonObject,
+    ): JsonObject {
+        val chatId = checkNotNull(body.text("chatId"))
+        // The first message begins its session.
+        val chat =
+            workspace.chats.find { it.id == chatId }
+                ?: SampleChat(chatId, NEW, Instant.now(), emptyList()).also { workspace.chats += it }
+        val id = body.text("userMessageId")
+        val prompt =
+            sent.find { it.id == id }?.also { if (it.body != body) throw SampleRefusal(CONFLICT, "prompt_conflict") }
+                ?: Prompt(chat, body, sent.count { it.chat === chat } + 1, chat.epoch, workspace.state).also {
+                    sent += it
+                    cloud.start(workspace)
+                    goOn(chat)
+                }
+        return buildJsonObject { put("receipt", receipt(workspace, prompt)) }
+    }
+
+    /** `GET …/prompts` */
+    fun list(
+        workspace: SampleWorkspace,
+        query: Map<String, String>,
+    ): JsonObject {
+        val chat = workspace.chat(query["chatId"])
+        val rest = sent.filter { it.chat === chat && it.sequence > query.getValue("after").toInt() }
+        val page = rest.take(query.getValue("limit").toInt())
+        return buildJsonObject {
+            put("epoch", "${chat.epoch}")
+            put("queueRevision", 1)
+            if (page.size < rest.size) put("nextAfter", "${page.last().sequence}")
+            put(
+                "items",
+                JsonArray(
+                    page.map { prompt ->
+                        buildJsonObject {
+                            put("receipt", receipt(workspace, prompt))
+                            put("state", prompt.state)
+                            put("cancelRequested", prompt.state == "cancelled")
+                            if (prompt.hasNotStarted) put("startFailed", true)
+                            if (prompt.state == "cancelled" && !prompt.hasNotStarted) put("cancelCause", "user")
+                        }
+                    },
+                ),
+            )
+        }
+    }
+
+    /** `POST …/prompts/stop`, which ends everything that was sent before the person tapped. */
+    fun stop(
+        workspace: SampleWorkspace,
+        body: JsonObject,
+    ): JsonObject {
+        val chat = workspace.chat(body.text("chatId"))
+        if (body.text("throughEpoch") == "${chat.epoch}") stop(chat)
+        return buildJsonObject {
+            put("chatId", chat.id)
+            put("epoch", "${chat.epoch}")
+        }
+    }
+
+    /** Somebody stops [chat]. */
+    fun stop(chat: SampleChat) {
+        epochs[chat] = chat.epoch + 1
+        end(chat, "cancelled")
+        sent.filter { it.chat === chat && it.state == "queued" }.forEach { it.state = "cancelled" }
+        cloud.status(chat, LiveState.Idle)
+    }
+
+    /** The workspace of [chat] didn't start for what waits. */
+    fun drop(chat: SampleChat) {
+        for (prompt in sent.filter { it.chat === chat && it.state == "queued" }) {
+            prompt.state = "cancelled"
+            prompt.hasNotStarted = true
+        }
+    }
+
+    /** The session goes on from before a message, and nothing that was sent until now counts any more. */
+    fun takeOut(
+        workspace: SampleWorkspace,
+        body: JsonObject,
+    ): JsonObject {
+        val chat = workspace.chat(body.text("chatId"))
+        stop(chat)
+        chat.takeOut(checkNotNull(body.text("fromMsgId")))
+        cloud.say(chat)
+        return buildJsonObject { put("removed", 1) }
+    }
+
+    /** The agent of [chat] is free, so what it worked on is over and the next message begins. */
+    fun finished(chat: SampleChat) {
+        end(chat, "completed")
+        goOn(chat)
+    }
+
+    private fun end(
+        chat: SampleChat,
+        state: String,
+    ) {
+        for (prompt in sent.filter { it.chat === chat && it.state == "accepted" }) {
+            prompt.state = state
+            if (!prompt.isSteer) cloud.say(chat, prompt.message(turn = state))
+        }
+    }
+
+    /** What waits goes to the agent of [chat] if it can take it. */
+    fun goOn(chat: SampleChat) {
+        if (cloud.workspaces.first { chat in it.chats }.state != WorkspaceState.Running) return
+        val waiting = sent.filter { it.chat === chat && it.state == "queued" }
+        val turn = sent.lastOrNull { it.chat === chat && it.state == "accepted" && !it.isSteer }
+        val next = if (chat.state == LiveState.Idle) waiting.firstOrNull() else waiting.firstOrNull { it.isSteer }
+        if (next == null) return
+        next.state = "accepted"
+        if (chat.state == LiveState.Idle) {
+            cloud.say(chat, next.message(turn = "running"))
+            cloud.status(chat, LiveState.Working)
+        } else {
+            cloud.say(
+                chat,
+                SampleMessages.person(next.shown, next.id, joins = turn?.id ?: "turn", attachments = next.attachments),
+            )
+        }
+        cloud.onTurn(chat)
+    }
+
+    private fun Prompt.message(turn: String) = SampleMessages.person(shown, id, turn = turn, attachments = attachments)
+
+    private fun SampleWorkspace.chat(id: String?) =
+        chats.find { it.id == id } ?: throw SampleRefusal(NOT_FOUND, "chat_not_found")
+
+    private fun receipt(
+        workspace: SampleWorkspace,
+        prompt: Prompt,
+    ) = buildJsonObject {
+        put("workspaceId", workspace.id)
+        put("chatId", prompt.chat.id)
+        put("userMessageId", prompt.id)
+        put("sequence", "${prompt.sequence}")
+        put("epoch", "${prompt.epoch}")
+        put("workspaceState", prompt.workspaceState.name.lowercase())
+    }
+
+    private companion object {
+        const val NOT_FOUND = 404
+        const val CONFLICT = 409
+
+        /** Until somebody names it. */
+        const val NEW = "New session"
+    }
+}
+
+/** How the turn that a message began is getting on, as the server writes it into that message. */
+internal fun JsonObjectBuilder.putTurn(
+    status: String,
+    endedAt: Long,
+) = putJsonObject("turnSummary") {
+    put("status", status)
+    put("agentId", "claude")
+    if (status != "running") put("endedAt", endedAt)
+}

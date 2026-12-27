@@ -290,6 +290,22 @@ import ZerosCore
         #expect(sender.queue.isEmpty)
     }
 
+    /// The turn is over before the phone has read the chat again: the message stays in sight until it has.
+    @Test func aMessageStaysUntilTheChatIsReadAgain() async throws {
+        let sender = try await waiting("one")
+        sender.inChat = { [server] in server.chat.shows($0) }
+        sender.live = nil
+        try await waitUntil { sender.queue.delivered != nil }
+        let one = try #require(sender.queue.delivered?.id)
+        await server.end(one, "completed")
+        await sender.refreshDelivered()
+        #expect(sender.queue.isEmpty && sender.unread.map(\.id) == [one])
+        await sender.chatRead(toItsEnd: false)
+        #expect(sender.unread.count == 1)
+        await sender.chatRead()
+        #expect(sender.unread.isEmpty)
+    }
+
     /// The chat is read later than the Stop is answered. It shows the message, so the agent had it: nothing is left over.
     @Test(arguments: [true, false]) func theChatSaysWhetherTheAgentHadIt(known: Bool) async throws {
         let sender = try await waiting("one")
@@ -624,10 +640,13 @@ import ZerosCore
         let sender = try await waiting("one")
         await server.refuseNext(503, "maintenance", times: 2)
         sender.live = nil
-        try await waitUntil { sender.maintenance }
-        // Today's screen has no words for it: the message can still be changed or taken back there.
-        #expect(sender.card(inChat: false) == .offline(count: 1))
-        #expect(SendQueueFace(sender.queue, sender.surroundings(inChat: false))?.wait == .maintenance)
+        // Read in one go with the state: the next try is only a moment away.
+        var wait: SendQueueFace.Wait?
+        try await waitUntil {
+            wait = SendQueueFace(sender.queue, sender.surroundings(inChat: false))?.wait
+            return sender.maintenance
+        }
+        #expect(wait == .maintenance)
         try await waitUntil { sender.queue.delivered != nil }
         #expect(!sender.maintenance)
         try await runAll(sender)

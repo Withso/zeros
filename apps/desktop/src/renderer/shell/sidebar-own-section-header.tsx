@@ -1,25 +1,31 @@
 // ============================================
 // COMPONENTS: SidebarSectionNameInput, SidebarOwnSectionHeader
 // PURPOSE: The header of a section the person made: its name field, its menu
-//          (⋯ on hover and focus, and right-click), its filter mark, and folding.
+//          (⋯ on hover and focus, and right-click), +, its filter mark, and folding.
 // USED IN: AppSidebar
 // ============================================
 
-import { useRef, useState, type ReactNode } from "react";
-import { Ellipsis, ListFilter, Pencil, Trash2 } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { ArrowDown, ArrowUp, Ellipsis, Eye, EyeOff, ListFilter, ListPlus, Pencil, Plus, Trash2 } from "lucide-react";
 
+import { useShownSections } from "../state/sidebar-section-actions";
 import { renameOwnSection, SECTION_NAME_LIMIT, setOwnSectionCollapsed, type OwnSection } from "../state/sidebar-sections";
 import { OWN_SECTION_VIEW_DEFAULTS, ownSectionFilterCount } from "../state/sidebar-section-view";
 import { useInlineNameField } from "../shared/lib/use-inline-name-field";
 import { cn } from "../shared/ui/cn";
 import { getLastInputModality } from "../shared/ui/overlay-focus";
-import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "../shared/ui/primitives/context-menu";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "../shared/ui/primitives/dropdown-menu";
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuShortcut, ContextMenuTrigger } from "../shared/ui/primitives/context-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuTrigger } from "../shared/ui/primitives/dropdown-menu";
 import { toast } from "../shared/ui/primitives/elements";
 import { IconButton } from "../shared/ui/primitives/icon-button";
 import { Input } from "../shared/ui/primitives/input";
 import { Tooltip } from "../shared/ui/primitives/tooltip";
+import { SidebarAddWorkspaces } from "./sidebar-add-workspaces";
+import type { AddWorkspaceRow } from "./sidebar-add-workspaces-model";
+import { setSidebarCollapsed } from "./sidebar-collapsed";
 import { SidebarGroupHeader } from "./sidebar-group-header";
+import { dockSidebarPeek, holdSidebarPeek } from "./sidebar-peek";
+import type { SidebarMovable } from "./sidebar-reorder-list";
 import { SIDEBAR_ROW_ACTION_CLS } from "./sidebar-repository-header";
 import { SidebarSectionFilterItems, SidebarSectionViewItems } from "./sidebar-section-view-items";
 import { ContextMenuRows } from "./sidebar-view-menu-rows";
@@ -28,6 +34,7 @@ import type { SidebarFilterCounts } from "./sidebar-view-model";
 const NAME_TOAST = "sidebar-section-name";
 /** A right-click menu can leave a trailing click on the header it covered. */
 const PHANTOM_CLICK_WINDOW_MS = 250;
+const ACTION_CLS = cn(SIDEBAR_ROW_ACTION_CLS, "opacity-0 group-hover/header:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 group-has-focus-visible/header:opacity-100 group-data-dragging/header:hidden");
 
 /** Enter or clicking away saves; Escape, or no name, changes nothing. A message
  * says why a name is refused: Enter then keeps the field open with its text,
@@ -80,7 +87,10 @@ export function SidebarSectionNameInput({ name, failure, onSave, onDone }: {
   );
 }
 
-export function SidebarOwnSectionHeader({ owner, section, count, total, filterCounts, controls, actions, className, onDelete }: {
+const DROPDOWN = { Item: DropdownMenuItem, Separator: DropdownMenuSeparator, Shortcut: DropdownMenuShortcut };
+const CONTEXT = { Item: ContextMenuItem, Separator: ContextMenuSeparator, Shortcut: ContextMenuShortcut };
+
+export function SidebarOwnSectionHeader({ owner, section, count, total, filterCounts, controls, actions, movable, concealed, onMoveUp, onMoveDown, onHide, addable, onCreate, onDelete }: {
   owner: string;
   section: OwnSection;
   count: number;
@@ -92,12 +102,31 @@ export function SidebarOwnSectionHeader({ owner, section, count, total, filterCo
   controls: string;
   /** The filter menu, while this is the first header in the list. */
   actions?: ReactNode;
-  className?: string;
+  movable?: SidebarMovable;
+  /** Hidden, and drawn only for the open workspace. Clicking it shows it again. */
+  concealed?: boolean;
+  /** Null where it can't go further. */
+  onMoveUp: (() => void) | null;
+  onMoveDown: (() => void) | null;
+  onHide: (hidden: boolean) => void;
+  /** The workspaces "Add workspaces…" offers, read when it opens. */
+  addable: () => readonly AddWorkspaceRow[];
+  /** Open Create for this section. */
+  onCreate: () => void;
   onDelete: () => void;
 }) {
   const [renaming, setRenaming] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const header = useRef<HTMLDivElement>(null);
+  const { onPage, onScreen } = useShownSections();
+  // Settings and the pages without a list leave nothing for it to stand beside.
+  useEffect(() => { if (!onScreen) setAdding(false); }, [onScreen]);
   const [menuOpen, setMenuOpen] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
+  const [contextOpen, setContextOpen] = useState(false);
+  // A sidebar that only peeks out would slide away from under them.
+  const covered = menuOpen || contextOpen || filterOpen || renaming || adding;
+  useEffect(() => covered ? holdSidebarPeek() : undefined, [covered]);
   const menuRef = useRef<HTMLButtonElement | null>(null);
   const markRef = useRef<HTMLButtonElement | null>(null);
   const openedOnMark = useRef(false);
@@ -107,13 +136,35 @@ export function SidebarOwnSectionHeader({ owner, section, count, total, filterCo
   const marked = menuOpen ? markedAtOpen : filtered || filterOpen;
   const viewItems = <SidebarSectionViewItems owner={owner} section={section} counts={filterCounts} />;
   const menuClosedAt = useRef(0);
-  // Rename waits for the menu to close and give up focus; Delete leaves nothing to return it to.
+  // Rename and Add workspaces… wait for the menu to close and give up focus; Delete leaves nothing to return it to.
   const afterClose = useRef<(() => void) | null>(null);
   const rename = () => { afterClose.current = () => setRenaming(true); };
+  const addWorkspaces = () => {
+    afterClose.current = () => {
+      // The list stands beside the sidebar for longer than a peek; Home and Customize have only that.
+      if (onPage && !dockSidebarPeek()) setSidebarCollapsed(false, { instant: true });
+      setAdding(true);
+    };
+  };
   const remove = () => {
     afterClose.current = () => {};
     onDelete();
   };
+  /** The same rows under ⋯ and on right-click. */
+  const rows = ({ Item, Separator, Shortcut }: typeof DROPDOWN | typeof CONTEXT, view: ReactNode) => (
+    <>
+      <Item onSelect={rename}><Pencil /><span>Rename…</span></Item>
+      <Item onSelect={addWorkspaces}><ListPlus /><span>Add workspaces…</span></Item>
+      <Separator />
+      {view}
+      <Separator />
+      <Item disabled={!onMoveUp} onSelect={() => onMoveUp?.()}><ArrowUp /><span>Move up</span><Shortcut>⌥↑</Shortcut></Item>
+      <Item disabled={!onMoveDown} onSelect={() => onMoveDown?.()}><ArrowDown /><span>Move down</span><Shortcut>⌥↓</Shortcut></Item>
+      <Separator />
+      <Item onSelect={() => onHide(!concealed)}>{concealed ? <Eye /> : <EyeOff />}<span>{concealed ? "Show" : "Hide"}</span></Item>
+      <Item variant="destructive" onSelect={remove}><Trash2 /><span>Delete section</span></Item>
+    </>
+  );
   const closeFocus = (event: Event) => {
     const action = afterClose.current;
     if (!action) return;
@@ -129,23 +180,27 @@ export function SidebarOwnSectionHeader({ owner, section, count, total, filterCo
   };
   return (
     <ContextMenu onOpenChange={open => {
+      setContextOpen(open);
       if (open) openedOnMark.current = document.activeElement === markRef.current;
       else if (getLastInputModality() === "pointer") menuClosedAt.current = Date.now();
     }}>
       <ContextMenuTrigger asChild disabled={renaming}>
-        <div className={cn("min-w-0", className)}>
+        <div ref={header} className="min-w-0">
           <SidebarGroupHeader
             level="section"
             label={section.name}
             titled
             count={count}
             total={total}
-            expanded={!section.collapsed}
+            expanded={!section.collapsed && !concealed}
             controls={controls}
+            movable={movable}
             onToggle={() => {
               const closedAt = menuClosedAt.current;
               menuClosedAt.current = 0;
-              if (Date.now() - closedAt >= PHANTOM_CLICK_WINDOW_MS) setOwnSectionCollapsed(owner, section.id, !section.collapsed);
+              if (Date.now() - closedAt < PHANTOM_CLICK_WINDOW_MS) return;
+              if (concealed) onHide(false);
+              setOwnSectionCollapsed(owner, section.id, !concealed && !section.collapsed);
             }}
             editor={renaming ? (
               <SidebarSectionNameInput
@@ -161,26 +216,21 @@ export function SidebarOwnSectionHeader({ owner, section, count, total, filterCo
             actions={(
               <>
                 {!renaming && (
-                  <DropdownMenu open={menuOpen} onOpenChange={open => { setMarkedAtOpen(marked); setMenuOpen(open); }}>
-                    <DropdownMenuTrigger asChild>
-                      <IconButton
-                        ref={menuRef}
-                        type="button"
-                        size="compact"
-                        className={cn(SIDEBAR_ROW_ACTION_CLS, "opacity-0 group-hover/header:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 group-has-focus-visible/header:opacity-100")}
-                        label={`More actions for ${section.name}`}
-                      >
-                        <Ellipsis strokeWidth={1.5} />
-                      </IconButton>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="start" className="w-56" onContextMenu={event => event.stopPropagation()} onCloseAutoFocus={closeFocus}>
-                      <DropdownMenuItem onSelect={rename}><Pencil /><span>Rename…</span></DropdownMenuItem>
-                      <DropdownMenuSeparator />
-                      {viewItems}
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem variant="destructive" onSelect={remove}><Trash2 /><span>Delete section</span></DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
+                  <>
+                    <DropdownMenu open={menuOpen} onOpenChange={open => { setMarkedAtOpen(marked); setMenuOpen(open); }}>
+                      <DropdownMenuTrigger asChild>
+                        <IconButton ref={menuRef} type="button" size="compact" className={ACTION_CLS} label={`More actions for ${section.name}`}>
+                          <Ellipsis strokeWidth={1.5} />
+                        </IconButton>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="start" className="w-56" onContextMenu={event => event.stopPropagation()} onCloseAutoFocus={closeFocus}>
+                        {rows(DROPDOWN, viewItems)}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                    <IconButton type="button" size="compact" className={ACTION_CLS} label={`Create workspace in ${section.name}`} onClick={onCreate}>
+                      <Plus strokeWidth={1.5} />
+                    </IconButton>
+                  </>
                 )}
                 {!renaming && marked && (
                   <DropdownMenu open={filterOpen} onOpenChange={setFilterOpen}>
@@ -219,12 +269,9 @@ export function SidebarOwnSectionHeader({ owner, section, count, total, filterCo
         closeFocus(event);
         if (openedOnMark.current) focusMark(event);
       }}>
-        <ContextMenuItem onSelect={rename}><Pencil /><span>Rename…</span></ContextMenuItem>
-        <ContextMenuSeparator />
-        <ContextMenuRows>{viewItems}</ContextMenuRows>
-        <ContextMenuSeparator />
-        <ContextMenuItem variant="destructive" onSelect={remove}><Trash2 /><span>Delete section</span></ContextMenuItem>
+        {rows(CONTEXT, <ContextMenuRows>{viewItems}</ContextMenuRows>)}
       </ContextMenuContent>
+      <SidebarAddWorkspaces owner={owner} section={section} rows={addable} anchor={header} open={adding} onOpenChange={setAdding} />
     </ContextMenu>
   );
 }

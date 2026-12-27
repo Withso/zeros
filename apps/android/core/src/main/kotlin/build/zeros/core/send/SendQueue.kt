@@ -191,6 +191,16 @@ public data class SendQueue internal constructor(
     internal fun without(id: String): SendQueue =
         copy(messages = messages.filter { it.id != id }, editing = editing.takeIf { it != id })
 
+    /** Only what the server has, or may have. */
+    internal fun cleared(): SendQueue =
+        copy(messages = messages.filterNot { it.isHere }, isPaused = false, editing = null)
+
+    /** Without those of [ids] that wait here. */
+    internal fun without(ids: Set<String>): SendQueue {
+        val rest = messages.filterNot { it.isHere && it.id in ids }
+        return if (rest.size == messages.size) this else copy(messages = rest, isPaused = isPaused && rest.any())
+    }
+
     /** Back after what stood [before] it. A Stop since then was for it as well. */
     internal fun with(
         message: QueuedMessage,
@@ -247,6 +257,9 @@ public data class SendQueue internal constructor(
             goesOn = false,
             messages = messages.map { if (it.isHere) it.plain else it },
         )
+
+    /** The person closed the session. That isn't a Stop, but "go on" doesn't count any more. */
+    internal fun shut(): SendQueue = held().copy(goesOn = goesOn?.let { false })
 
     /** The same for what came back to wait since then, unless the person said "go on". */
     internal fun paused(): SendQueue {

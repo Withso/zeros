@@ -408,6 +408,7 @@ export class WorkspaceService {
   async dispose(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
+    this.files.dispose();
     const closed = await Promise.allSettled([this.watcher?.dispose(), this.attachments.dispose(), this.git.flush(), this.metadataQueue, this.checkoutFlight, this.githubCheckout?.dispose()]);
     for (const result of closed) if (result.status === "rejected") throw result.reason;
   }

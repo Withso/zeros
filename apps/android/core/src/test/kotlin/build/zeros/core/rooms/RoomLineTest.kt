@@ -114,6 +114,7 @@ class RoomLineTest {
         assertEquals("See the notes and a_b * c", oneLine("> See [the notes](https://example.com/a) and a_b * c"))
         val long = oneLine("word ".repeat(100))
         assertTrue(long.length <= 200 && long.endsWith("…"))
+        assertEquals(200, oneLine("a,b;".repeat(50_000)).length)
         assertFalse(oneLine("😀".repeat(150)).dropLast(1).last().isHighSurrogate())
     }
 }

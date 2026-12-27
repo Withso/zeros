@@ -6,6 +6,7 @@ import build.zeros.core.send.CancelCause
 import build.zeros.core.send.PromptState
 import build.zeros.core.send.PromptStatus
 import build.zeros.core.trouble.TurnEnd
+import build.zeros.core.trouble.instant
 
 /** What the server said about the last messages, and when that was. */
 internal data class TurnEnds(
@@ -43,6 +44,7 @@ internal data class TurnEnds(
                     startFailed = startFailed == true,
                     cancelCause = cancelCause?.map { it.end },
                     begun = begun == true,
+                    acceptedAt = instant(receipt.acceptedAt),
                 )
 
         val PromptState.end: TurnEnd.State

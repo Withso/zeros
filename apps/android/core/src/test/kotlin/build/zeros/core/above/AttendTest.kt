@@ -20,11 +20,13 @@ import build.zeros.core.send.MessageContent
 import build.zeros.core.send.SendOptions
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNotSame
 import kotlin.test.assertNull
 import kotlin.test.assertSame
+import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
@@ -157,6 +159,25 @@ class AttendTest {
         }
 
     @Test
+    fun `an answer to something that is over gives its words back`() =
+        desk { phone ->
+            phone.works("codex")
+            val screen = phone.opens()
+            phone.connects()
+            phone.says(Frames.aside())
+            phone.says(
+                json(
+                    """{"type":"AGENT_QUESTION_SETTLED","chatId":"$CHAT","questionId":"a51d",
+                    "outcome":{"outcome":"cancelled"}}""",
+                ),
+            )
+            // The person tapped just before the card went.
+            screen.desk.answer("question:a51d", Answer.Picks(mapOf("q0" to Pick(words = "Like this"))))
+            phone.pass()
+            assertEquals(listOf<DeskEvent>(DeskEvent.Returned("Like this", hadFiles = false)), screen.events)
+        }
+
+    @Test
     fun `a notice goes when it was read`() =
         desk { phone ->
             phone.works()
@@ -274,6 +295,123 @@ class AttendTest {
             phone.pass(10.seconds)
             assertEquals(emptyList(), later.states.flatMap { it.asks.waiting })
         }
+
+    @Test
+    fun `after a while away nothing says that an ask is over before the workspace does`() =
+        desk { phone ->
+            phone.works()
+            val screen = phone.opens()
+            phone.connects()
+            phone.says(PLAN)
+            phone.pass(10.seconds)
+            assertTrue(screen.state.asks.isComplete)
+            screen.leaves()
+            phone.pass(5.minutes)
+            assertFalse(screen.state.asks.isComplete)
+            val later = phone.opens()
+            assertFalse(later.states.any { it.asks.isComplete })
+            phone.connects()
+            phone.says(PLAN)
+            phone.pass(10.seconds)
+            assertTrue(later.states.filter { it.asks.isComplete }.all { it.asks.waiting.size == 1 })
+            assertTrue(later.state.asks.isComplete)
+        }
+
+    @Test
+    fun `words that didn't arrive are in the field once the person is away for a while`() =
+        desk { phone ->
+            for ((answer, words) in listOf(
+                Answer.Approve("Keep the tests") to "Keep the tests",
+                Answer.Reject("Two steps") to "Two steps",
+                Answer.Approve() to null,
+            )) {
+                phone.start()
+                phone.works()
+                val screen = phone.opens()
+                phone.connects()
+                phone.says(PLAN)
+                screen.desk.answer("permission:2b7e", answer)
+                phone.pass(20.seconds)
+                assertEquals(Delivery.NotDelivered(answer), screen.asks.single().delivery)
+                assertEquals(listOfNotNull(words), screen.desk.unconfirmed)
+                screen.leaves()
+                phone.pass(50.seconds)
+                val soon = phone.opens()
+                assertEquals(Delivery.NotDelivered(answer), soon.asks.single().delivery)
+                soon.leaves()
+                phone.pass(5.minutes)
+
+                val later = phone.opens()
+                val returned = listOfNotNull(words?.let { DeskEvent.Returned(it, hadFiles = false) })
+                assertEquals<List<DeskEvent>>(returned, later.events)
+                phone.connects()
+                phone.says(PLAN)
+                assertEquals(Delivery.Waiting, later.asks.single().delivery)
+                later.leaves()
+                phone.pass(5.minutes)
+                assertEquals(emptyList(), phone.opens().events)
+            }
+        }
+
+    @Test
+    fun `an answer to a question that still waits can go once more after a while away`() =
+        desk { phone ->
+            val answer = phone.answersInVain()
+            // Without a link nobody knows yet, however often the person looks.
+            repeat(2) {
+                val screen = phone.opens()
+                assertEquals(emptyList(), screen.events)
+                screen.leaves()
+                phone.pass(5.minutes)
+            }
+            val later = phone.opens()
+            phone.connects()
+            phone.says(Frames.aside())
+            assertEquals(Delivery.NotDelivered(answer), later.asks.single().delivery)
+            phone.pass(10.seconds)
+            later.desk.retry("question:a51d")
+            phone.pass()
+            phone.hears("AGENT_QUESTION_RESPONSE", """"accepted":true""")
+            phone.pass()
+            assertEquals(emptyList(), later.asks)
+            assertEquals(emptyList(), later.events)
+            assertTrue(
+                phone.chat.prompts.texts
+                    .single()
+                    .endsWith("Like this"),
+            )
+        }
+
+    @Test
+    fun `the words come back when the question is over by then`() =
+        desk { phone ->
+            phone.answersInVain()
+            val later = phone.opens()
+            phone.connects()
+            assertEquals(emptyList(), later.events)
+            phone.pass(10.seconds)
+            assertEquals(listOf<DeskEvent>(DeskEvent.Returned("Like this", hadFiles = false)), later.events)
+            // It may have arrived after all, so nothing says that it came too late.
+            assertNull(later.state.asks.notice)
+            later.leaves()
+            phone.pass(5.minutes)
+            assertEquals(emptyList(), phone.opens().events)
+        }
+
+    /** The answer to a question of Codex doesn't arrive, and the person is away for a while. */
+    private fun DeskPhone.answersInVain(): Answer {
+        works("codex")
+        val screen = opens()
+        connects()
+        says(Frames.aside())
+        val answer = Answer.Picks(mapOf("q0" to Pick(words = "Like this")))
+        screen.desk.answer("question:a51d", answer)
+        pass(20.seconds)
+        assertEquals(Delivery.NotDelivered(answer), screen.asks.single().delivery)
+        screen.leaves()
+        pass(5.minutes)
+        return answer
+    }
 
     @Test
     fun `what waits goes on without a screen`() =

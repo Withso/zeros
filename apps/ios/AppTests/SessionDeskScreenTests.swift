@@ -44,8 +44,26 @@ import ZerosCore
         try await sessionWait { screen.cards == [.ask] }
         #expect(SessionAnswering.placeholder(model) == "Your answer")
         #expect(SessionAnswering.take(model.store.draft, files: SendContent(text: "", attachments: [SessionAsksRoom.picture]), in: model))
+        #expect(SessionAnswering.placeholder(model) == nil, "The empty field doesn't ask again while the answer is on its way")
         try await sessionWait { screen.cards.contains(.ask) == false && !model.desk.outgoing.isEmpty }
         #expect(model.desk.outgoing.count == 1)
+        await screen.close()
+    }
+
+    /// A message that waits for its picture answers nothing that the agent asked after you sent it.
+    @Test(.timeLimit(.minutes(1))) func aLaterQuestionTakesNoMessageThatWaitedForItsPicture() async throws {
+        let screen = try await SessionTestPhone("composer-83"), model = screen.model
+        var picture = ComposerItem(id: "one", kind: .photo, name: "one.png", detail: "1 KB", mimeType: "image/png", size: 4,
+                                   file: "one", state: .uploading(sent: 2))
+        model.composer.show(ComposerText("this one too"), [picture])
+        try #require(model.desk.answering == nil, "It asks later")
+        model.send()
+        #expect(model.composer.isLeaving)
+        try await sessionWait { model.desk.answering != nil }
+        picture.state = .uploaded(path: "a/one.png", absolutePath: "/w/a/one.png")
+        model.composer.place(picture)
+        try await sessionWait { !model.composer.isLeaving }
+        #expect(model.composer.isEmpty && model.desk.answering != nil && model.desk.state == nil, "The question still waits")
         await screen.close()
     }
 
@@ -86,21 +104,78 @@ import ZerosCore
     @Test(.timeLimit(.minutes(1))) func aMessageIsChangedInTheFieldAndWhatStoodThereComesBack() async throws {
         let screen = try await SessionTestPhone("91"), model = screen.model
         try await sessionWait { model.desk.messages.count == 3 }
-        let file = DraftAttachment(id: "picture", name: "Loader.png", state: .ready(SessionAsksRoom.picture))
-        model.store.draft = "half a thought"
-        model.store.attachments = [file]
+        await model.composer.load()
+        model.composer.text = ComposerText("half a thought")
+        model.composer.restore("", [SessionAsksRoom.picture])
+        try await sessionWait { model.composer.items.count == 1 }
+        let picture = model.composer.items.map(\.id)
         let second = model.desk.messages[1].id
         model.desk.act(.edit(second))
         #expect(model.editing?.message == .queued(id: second) && model.fieldFocused)
-        #expect(model.store.draft == "then open a pull request" && model.store.attachments.isEmpty)
+        #expect(screen.cards.isEmpty, "Only the field shows the message you change")
+        try await sessionWait { model.composer.text.copied == "then open a pull request" }
+        #expect(model.composer.items.isEmpty)
 
         // The screen is made again while you change it, as when you go back and come again.
         #expect(SessionModel(store: model.store, scope: model.scope).editing?.message == .queued(id: second))
 
         await model.desk.sender.stopEditing()
         model.endEditing()
-        #expect(model.editing == nil && model.store.draft == "half a thought" && model.store.attachments == [file])
+        #expect(screen.cards == [.queue])
+        #expect(model.editing == nil && model.composer.text.copied == "half a thought")
+        #expect(model.composer.items.map(\.id) == picture)
         await screen.close()
+    }
+
+    /// Session 98: twenty wait, so no other goes until there is room. A change to one of them still does.
+    @Test(.timeLimit(.minutes(1))) func aFullQueueTakesNoOtherMessage() async throws {
+        let screen = try await SessionTestPhone("98"), model = screen.model
+        try await sessionWait { model.desk.messages.count == ChatSendQueue.limit }
+        await model.composer.load()
+        model.composer.text = ComposerText("one more")
+        #expect(model.composer.canSend && !model.canSendMessage)
+        model.desk.act(.edit(model.desk.messages[1].id))
+        try await sessionWait { model.canSendMessage }
+        await model.desk.sender.stopEditing()
+        model.endEditing()
+        try await sessionWait { model.composer.text == ComposerText("one more") }
+        #expect(!model.canSendMessage)
+        model.desk.act(.delete(model.desk.messages[1].id))
+        try await sessionWait { model.canSendMessage }
+        await screen.close()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func sendingClosesThePhotosAndTakesTheUndoAway() async throws {
+        let screen = try await SessionTestPhone("91"), model = screen.model
+        try await sessionWait { model.desk.messages.count == 3 }
+        await model.composer.load()
+        model.composer.text = ComposerText("and this")
+        model.field.showsPhotos = true
+        model.say(SessionNotice(id: "removed-picture", words: "Removed"))
+        model.send()
+        #expect(!model.field.showsPhotos && model.said == nil)
+        try await sessionWait { model.desk.messages.count == 4 }
+        await screen.close()
+    }
+
+    @Test func aFieldAsHighAsTheChatStaysBetweenTheTitleAndTheKeyboard() {
+        let field = SessionField()
+        for (bottom, safeBottom) in [(CGFloat(840), CGFloat(34)), (538, 336)] {
+            field.room = .init(top: 116, bottom: bottom, safeBottom: safeBottom)
+            #expect(field.room.top + SessionField.edge + field.tall + field.gap(safeBottom) == bottom)
+        }
+    }
+
+    /// Without a height for its first moment it had the whole chat at once, and its words came back from below.
+    @Test func aFieldGrowsFromTheHeightItHas() {
+        let field = SessionField()
+        field.room = .init(top: 116, bottom: 538, safeBottom: 336)
+        field.small = 240
+        #expect(field.height(grown: 0) == nil)
+        field.isFull = true
+        #expect([0, 1, 1.1].map { field.height(grown: $0) } == [240, field.tall, field.tall])
+        field.isFull = false
+        #expect([1, 0, -0.1].map { field.height(grown: $0) } == [field.tall, nil, nil])
     }
 
     // MARK: What the buttons do
@@ -179,7 +254,7 @@ import ZerosCore
         await scope.workspaces.openWorkspace(workspace)
         scope.apply(.live([workspace.workspaceID: [chat.chatID: sample.live]]), visibleChat: nil)
         let store = try #require(scope.chats.store(for: chat))
-        store.draft = sample.draft
+        store.composer.adopt(sample.draft)
         var select: (ChatCacheKey) -> Void = { _ in }
         model = SessionModel(store: store, scope: scope, select: { select($0) })
         select = { [weak self] in self?.opened.append($0) }

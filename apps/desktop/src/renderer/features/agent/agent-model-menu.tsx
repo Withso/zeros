@@ -98,7 +98,8 @@ import {
   type ModelConfiguration,
 } from "./model-preferences";
 import { claimShortcutPriority } from "./shortcut-priority";
-import { resolveModelPickerShortcut } from "../../shared/lib/navigation-shortcuts";
+import { favoriteModelIndex } from "../../shared/lib/navigation-shortcuts";
+import { useShortcut, useShortcutText } from "../../state/shortcuts";
 import { useSelectedOpenCodeModels } from "./opencode-model-selection";
 import { AgentIcon } from "./agent-icon";
 import { hasConfirmedAgents, useAgentsSnapshot } from "./agents-cache";
@@ -705,52 +706,44 @@ export function AgentModelMenu({
   // ⌘/ opens the picker, ⇧⌘/ cycles effort, ⇧⌘E toggles Fast, ⌃⌘1–7 switch
   // to a favorite.
   const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const shortcutRef = useRef<(event: KeyboardEvent) => boolean>(() => false);
-  shortcutRef.current = (event) => {
-    const shortcut = resolveModelPickerShortcut(event);
-    if (!shortcut) return false;
-    if (shortcut.kind === "model-favorite") {
-      if (shortcut.index >= FAVORITES_SIZE) return false;
-      // One that a computer doesn't offer keeps its number, so that a key is the same model everywhere.
-      const favorite = favoriteRows.find(({ index }) => index === shortcut.index);
-      if (!favorite) return false;
-      chooseFavorite(favorite, true);
-      return true;
-    }
-    if (shortcut.kind === "model-picker") {
-      if (open) returnFocusOnCloseRef.current = true;
-      onOpenChange(!open);
-      return true;
-    }
-    if (!canConfigureActive || !activeRow || !activeConfiguration) return false;
-    if (shortcut.kind === "model-effort") {
-      const levels = effortLevelsForRow(activeRow);
-      if (levels.length === 0) return false;
-      const index = value?.effort === null ? -1 : levels.indexOf(activeConfiguration.effort as (typeof levels)[number]);
-      configureActive({ effort: levels[(index + 1) % levels.length] });
-      return true;
-    }
-    if (!rowSupportsFast(activeRow)) return false;
+  const hasKeyboard = useCallback(() => {
+    const focus = document.activeElement;
+    return !!focus && (!!triggerRef.current?.closest("[data-composer-ask]")?.contains(focus) || !!contentRef.current?.contains(focus));
+  }, []);
+  const composerKeys = { enabled: dockShortcuts, capture: true, once: true, when: hasKeyboard };
+  useShortcut("open-model-picker", () => {
+    if (open) returnFocusOnCloseRef.current = true;
+    onOpenChange(!open);
+  }, composerKeys);
+  useShortcut("cycle-model-effort", () => {
+    const levels = canConfigureActive && activeRow && activeConfiguration ? effortLevelsForRow(activeRow) : [];
+    if (levels.length === 0) return false;
+    const index = value?.effort === null ? -1 : levels.indexOf(activeConfiguration!.effort as (typeof levels)[number]);
+    configureActive({ effort: levels[(index + 1) % levels.length] });
+  }, composerKeys);
+  useShortcut("toggle-model-fast", () => {
+    if (!canConfigureActive || !activeRow || !activeConfiguration || !rowSupportsFast(activeRow)) return false;
     configureActive({ speed: activeSpeed === "off" ? "fast" : "off" });
+  }, composerKeys);
+  const favoriteKeyRef = useRef<(index: number) => boolean>(() => false);
+  favoriteKeyRef.current = (wanted) => {
+    // One that a computer doesn't offer keeps its number, so that a key is the same model everywhere.
+    const favorite = wanted < FAVORITES_SIZE && favoriteRows.find(({ index }) => index === wanted);
+    if (!favorite) return false;
+    chooseFavorite(favorite, true);
     return true;
   };
   useEffect(() => {
     if (!dockShortcuts) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.repeat || !event.metaKey) return;
-      const composer = triggerRef.current?.closest("[data-composer-ask]");
-      const focus = document.activeElement;
-      const inComposer = !!composer && !!focus && composer.contains(focus);
-      const inPicker = !!focus && !!contentRef.current?.contains(focus);
-      if (!inComposer && !inPicker) return;
-      if (shortcutRef.current(event)) {
-        event.preventDefault();
-        event.stopPropagation();
-      }
+      const index = favoriteModelIndex(event);
+      if (event.repeat || index === null || !hasKeyboard() || !favoriteKeyRef.current(index)) return;
+      event.preventDefault();
+      event.stopPropagation();
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [dockShortcuts]);
+  }, [dockShortcuts, hasKeyboard]);
 
   const configurationFor = (row: Row, isActive: boolean) =>
     isActive && activeConfiguration
@@ -1283,6 +1276,7 @@ function ModelOptions({
   onChange: (next: Partial<ModelConfiguration>) => void;
   submenuProps: SubmenuProps;
 }) {
+  const effortKeys = useShortcutText("cycle-model-effort"), fastKeys = useShortcutText("toggle-model-fast");
   const levels = effortLevelsForRow(row);
   const agentId = row.agent.id;
   const model = row.model.value;
@@ -1301,7 +1295,7 @@ function ModelOptions({
             className={cn(OPTION_ROW, MENU_ITEM_RADIUS, MODEL_ROW_HEIGHT)}
           >
             <span className="min-w-0 flex-1">Effort</span>
-            <Kbd aria-hidden="true" className="gap-0 border-transparent bg-transparent">⇧⌘/</Kbd>
+            {effortKeys && <Kbd aria-hidden="true" className="gap-0 border-transparent bg-transparent">{effortKeys}</Kbd>}
             <span className="text-fg3">{effortUnset ? "Default" : effortLabel(agentId, configuration.effort)}</span>
             <ChevronRight className="text-fg3 size-3.5 shrink-0" aria-hidden="true" />
           </DropdownMenuTrigger>
@@ -1323,7 +1317,7 @@ function ModelOptions({
             className={cn(OPTION_ROW, MENU_ITEM_RADIUS, MODEL_ROW_HEIGHT)}
           >
             <span className="min-w-0 flex-1">Fast</span>
-            <Kbd aria-hidden="true" className="gap-0 border-transparent bg-transparent">⇧⌘E</Kbd>
+            {fastKeys && <Kbd aria-hidden="true" className="gap-0 border-transparent bg-transparent">{fastKeys}</Kbd>}
             <span className="text-fg3">{speed === "ultrafast" ? "Ultrafast" : speed === "fast" ? "On" : "Off"}</span>
             <ChevronRight className="text-fg3 size-3.5 shrink-0" aria-hidden="true" />
           </DropdownMenuTrigger>
@@ -1339,7 +1333,7 @@ function ModelOptions({
       ) : fast && (
         <label className={cn("text-fg1 flex cursor-pointer items-center gap-2 px-2 text-xs", MENU_ITEM_RADIUS, MODEL_ROW_HEIGHT)}>
           <span className="min-w-0 flex-1">Fast</span>
-          <Kbd aria-hidden="true" className="gap-0 border-transparent bg-transparent">⇧⌘E</Kbd>
+          {fastKeys && <Kbd aria-hidden="true" className="gap-0 border-transparent bg-transparent">{fastKeys}</Kbd>}
           <Switch
             aria-label={`Fast mode for ${model}`}
             data-model-fast-switch

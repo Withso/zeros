@@ -2,8 +2,8 @@
 // replies with their files, sessions and Git references, and one live line
 // while a turn runs. Past portraits stay still; only the live line moves.
 
-import { memo, useLayoutEffect, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
-import { FileText, GitBranch, RotateCw, SquareTerminal } from "lucide-react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
+import { FileText, GitBranch, Lock, RotateCw, SquareTerminal } from "lucide-react";
 
 import type { BotMessage, BotResult } from "../../platform/cloud-bots";
 import { cn } from "../../shared/ui/cn";
@@ -28,6 +28,8 @@ export interface BotThreadProps {
   onOpenResult: (result: BotResult) => void;
   /** Results whose open is in flight. */
   opening: ReadonlySet<string>;
+  /** Files the service refused to open for lack of access. */
+  denied: ReadonlySet<string>;
   /** The newest turn ended without an answer: its note offers Retry. */
   retry?: { messageId: string; onRetry: () => void } | null;
 }
@@ -39,11 +41,19 @@ export function BotThread(props: BotThreadProps) {
   const entries = useMemo(() => threadEntries(messages), [messages]);
   const showPending = pending && pending.state !== "blocked";
 
-  // Stay at the newest message unless the owner scrolled up to read.
-  useLayoutEffect(() => {
+  // Stay at the newest message unless the owner scrolled up to read, also
+  // when a card, a line or a longer draft below takes some of the height.
+  const stay = useCallback(() => {
     const el = scrollRef.current;
     if (el && pinned.current) el.scrollTop = el.scrollHeight;
-  }, [entries, showPending, live?.label]);
+  }, []);
+  useLayoutEffect(stay, [stay, entries, showPending, live?.label]);
+  useEffect(() => {
+    if (!scrollRef.current || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(stay);
+    observer.observe(scrollRef.current);
+    return () => observer.disconnect();
+  }, [stay]);
 
   const empty = entries.length === 0 && !showPending && !live;
   // The owner's messages take the Bot's colour (styles/semantic-tokens.css).
@@ -87,6 +97,7 @@ export function BotThread(props: BotThreadProps) {
                   onOpenFile={props.onOpenFile}
                   onOpenResult={props.onOpenResult}
                   opening={props.opening}
+                  denied={props.denied}
                   onRetry={props.retry?.messageId === entry.message.id ? props.retry.onRetry : undefined}
                 />
               ),
@@ -141,6 +152,7 @@ const BotReply = memo(function BotReply({
   onOpenFile,
   onOpenResult,
   opening,
+  denied,
   onRetry,
 }: {
   message: BotMessage;
@@ -150,6 +162,7 @@ const BotReply = memo(function BotReply({
   onOpenFile: (message: BotMessage) => void;
   onOpenResult: (result: BotResult) => void;
   opening: ReadonlySet<string>;
+  denied: ReadonlySet<string>;
   onRetry?: () => void;
 }) {
   const html = useMemo(
@@ -173,7 +186,14 @@ const BotReply = memo(function BotReply({
         {message.results?.map((result) => (
           <ResultCard key={`${result.kind}:${result.id}`} result={result} busy={opening.has(result.id)} onOpen={onOpenResult} />
         ))}
-        {message.file && (
+        {message.file && (denied.has(message.file.id) ? (
+          <ReferenceCard
+            icon={<Lock strokeWidth={1.5} />}
+            title="File unavailable"
+            detail="You don’t have access to where it’s stored."
+            data={{ "data-bot-file-denied": "" }}
+          />
+        ) : (
           <ReferenceCard
             icon={<FileText strokeWidth={1.5} />}
             title={message.file.name}
@@ -182,7 +202,7 @@ const BotReply = memo(function BotReply({
             onOpen={() => onOpenFile(message)}
             data={{ "data-bot-file": message.file.id }}
           />
-        )}
+        ))}
         {outcome && <TurnOutcome outcome={outcome} onRetry={onRetry} />}
       </div>
     </div>
@@ -202,12 +222,13 @@ function ResultCard({ result, busy, onOpen }: { result: BotResult; busy: boolean
   );
 }
 
-function ReferenceCard({ icon, title, detail, busy, onOpen, data }: {
+function ReferenceCard({ icon, title, detail, busy = false, onOpen, data }: {
   icon: ReactNode;
   title: string;
   detail: string;
-  busy: boolean;
-  onOpen: () => void;
+  busy?: boolean;
+  /** Absent when it can't be opened. */
+  onOpen?: () => void;
   data: Record<string, string>;
 }) {
   return (
@@ -222,9 +243,11 @@ function ReferenceCard({ icon, title, detail, busy, onOpen, data }: {
         <span className="text-fg1 truncate text-xs leading-4.5 font-medium">{title}</span>
         {detail && <span className="text-fg3 truncate text-3xxs leading-4">{detail}</span>}
       </span>
-      <Button type="button" variant="ghost" loading={busy} onClick={onOpen} aria-label={`Open ${title}`}>
-        Open
-      </Button>
+      {onOpen && (
+        <Button type="button" variant="ghost" loading={busy} onClick={onOpen} aria-label={`Open ${title}`}>
+          Open
+        </Button>
+      )}
     </div>
   );
 }

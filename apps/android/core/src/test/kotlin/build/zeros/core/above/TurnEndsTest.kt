@@ -10,6 +10,7 @@ import build.zeros.core.send.PromptState
 import build.zeros.core.send.PromptStatus
 import build.zeros.core.trouble.TroubledChat.Companion.chat
 import build.zeros.core.trouble.TurnEnd
+import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -71,6 +72,16 @@ class TurnEndsTest {
         assertEquals(listOf("a"), ids(listOf(status("a", 1)), transcript = null, turnId = null, asked = null))
         val opening = chat { prompt("u1").answer() }.withoutOpening
         assertEquals(listOf("u1"), ids(listOf(status("u1", 1)), opening, asked = null))
+    }
+
+    @Test
+    fun `it says when the server took the message`() {
+        fun end(time: String?): Instant? {
+            val status = status("u1", 1).let { it.copy(receipt = it.receipt.copy(acceptedAt = time)) }
+            return TurnEnds(listOf(status)).of(transcript, "u1", emptySet()).single().acceptedAt
+        }
+        assertEquals(Instant.parse("2026-12-26T14:00:00Z"), end("2026-12-26T14:00:00.000Z"))
+        assertEquals(listOf(null, null), listOf(end(null), end("soon")))
     }
 
     @Test

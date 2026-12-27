@@ -73,6 +73,21 @@ class SavedSendsTest {
         }
 
     @Test
+    fun everyMessageOfTheAccountIsFoundWhereverItGoes() =
+        runBlocking {
+            val store = store()
+            val long = "a" + "😀".repeat(1_500_000)
+            val other = ChatAddress(chat.workspace.copy(workspaceId = "ws-2"), "chat-2")
+            store.save(dana, chat, change("1", "a" to "first", "b" to long))
+            store.save(dana, other, change("1", "a" to "second"))
+            assertEquals(setOf("first", long, "second"), store.messages(dana).toSet())
+
+            database { execSQL("DELETE FROM send_message WHERE message = 'b' AND part = 0") }
+            assertThrows(IOException::class.java) { runBlocking { store.messages(dana) } }
+            Unit
+        }
+
+    @Test
     fun nothingStaysWhenAllIsSent() =
         runBlocking {
             val store = store()

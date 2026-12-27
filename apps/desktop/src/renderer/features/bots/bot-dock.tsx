@@ -11,7 +11,9 @@ import { Button } from "../../shared/ui/primitives/button";
 import { IconButton } from "../../shared/ui/primitives/icon-button";
 import { Kbd } from "../../shared/ui/primitives/kbd";
 import { DOCK_CARD_CLS } from "../agent/composer-shell";
+import { BotRetryLine } from "./bot-retry-line";
 import type { SendBlocker } from "./bots-model";
+import { useSendKeyNames } from "../settings/send-key";
 
 export interface PendingRow {
   id: string;
@@ -50,12 +52,13 @@ export function blockerLead(blocker: SendBlocker): ReactNode {
   }
 }
 
-function CardAction({ label, icon, onClick, busy, disabledReason, primary }: PendingAction) {
+function CardAction({ label, icon, onClick, busy, disabledReason, primary, quiet = false }: PendingAction & { quiet?: boolean }) {
   return (
     <Button
       type="button"
       variant={primary ? "primary" : "ghost"}
       size="compact"
+      className={quiet ? "text-fg2" : undefined}
       loading={busy}
       aria-disabled={disabledReason ? true : undefined}
       aria-description={disabledReason}
@@ -99,12 +102,13 @@ export function PendingCard({
   onSaveEdit: () => void;
   onCancelEdit: () => void;
   onDelete: (id: string) => void;
-  kind: "queue" | "blocker" | "recovery" | "wake";
+  kind: "queue" | "blocker" | "recovery" | "wake" | "stop";
 }) {
   const listId = useId();
   const [collapsed, setCollapsed] = useState(false);
   const several = rows.length > 1;
   const showRows = !collapsed || rows.length === 0;
+  const sendKey = useSendKeyNames();
   return (
     <div className={cn(DOCK_CARD_CLS, "overflow-hidden")} data-bot-pending={kind} aria-label={title} role="group">
       <div className="flex min-h-9 items-center gap-2 pr-1.5 pl-3">
@@ -122,7 +126,7 @@ export function PendingCard({
             {collapsed ? <ChevronUp strokeWidth={1.5} /> : <ChevronDown strokeWidth={1.5} />}
           </IconButton>
         )}
-        {secondary && <CardAction {...secondary} />}
+        {secondary && <CardAction {...secondary} quiet />}
         {action && <CardAction {...action} />}
       </div>
       {detail && <p className="text-fg2 m-0 px-3 pb-2.5 text-3xxs leading-4" data-bot-pending-detail="">{detail}</p>}
@@ -167,7 +171,7 @@ export function PendingCard({
       )}
       {showRows && editingId && (
         <div className="border-border1 text-fg3 flex h-7 items-center gap-3 border-t px-3 text-3xxs leading-4">
-          <span className="flex items-center gap-1"><Kbd>↵</Kbd> save</span>
+          <span className="flex items-center gap-1"><Kbd>{sendKey.glyph}</Kbd> save</span>
           <span className="flex items-center gap-1"><Kbd>Esc</Kbd> cancel</span>
           <Button type="button" variant="ghost" size="inline" className="ml-auto" onClick={onCancelEdit}>Cancel</Button>
         </div>
@@ -183,12 +187,22 @@ export function PendingCard({
   );
 }
 
+/** The conversation is an earlier copy while this computer is offline. */
+export function OfflineLine({ label }: { label: string }) {
+  return (
+    <div role="status" className="flex min-h-8 items-center gap-2 px-3" data-bot-offline="">
+      <WifiOff className="text-fg3 size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+      <span className="text-fg2 min-w-0 truncate text-xs leading-4.5">{label}</span>
+    </div>
+  );
+}
+
 /** Paused with nothing pending: one line with Resume. */
-export function PausedLine({ onResume, busy }: { onResume: () => void; busy: boolean }) {
+export function PausedLine({ label, onResume, busy }: { label: string; onResume: () => void; busy: boolean }) {
   return (
     <div className={cn(DOCK_CARD_CLS, "flex min-h-9 items-center gap-2 pr-1.5 pl-3")} data-bot-paused="">
       <Pause className="text-fg3 size-3.5" strokeWidth={1.5} aria-hidden="true" />
-      <span className="text-fg2 min-w-0 flex-1 text-xs leading-4.5">Paused</span>
+      <span className="text-fg2 min-w-0 flex-1 text-xs leading-4.5">{label}</span>
       <Button type="button" variant="ghost" size="compact" loading={busy} onClick={onResume}>
         <Play strokeWidth={1.5} />
         Resume
@@ -198,13 +212,17 @@ export function PausedLine({ onResume, busy }: { onResume: () => void; busy: boo
 }
 
 /** An archived Bot reads its history; Restore replaces the composer. */
-export function RestoreBar({ name, onRestore, busy }: { name: string; onRestore: () => void; busy: boolean }) {
+export function RestoreBar({ name, onRestore, busy, failed = false }: { name: string; onRestore: () => void; busy: boolean; failed?: boolean }) {
   return (
     <div className={cn(DOCK_CARD_CLS, "flex min-h-12 items-center gap-3 pr-2 pl-4")} data-bot-restore="">
-      <span className="text-fg2 min-w-0 flex-1 truncate text-xs leading-4.5">{name} is archived</span>
-      <Button type="button" variant="secondary" loading={busy} onClick={onRestore} data-bot-restore-action="">
-        Restore
-      </Button>
+      {failed ? <BotRetryLine cause={`Couldn’t restore ${name}`} busy={busy} onRetry={onRestore} /> : (
+        <>
+          <span className="text-fg2 min-w-0 flex-1 truncate text-xs leading-4.5">{name} is archived</span>
+          <Button type="button" variant="secondary" loading={busy} onClick={onRestore} data-bot-restore-action="">
+            Restore
+          </Button>
+        </>
+      )}
     </div>
   );
 }

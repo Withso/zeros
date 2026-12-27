@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- What stands at the right of a step, and how a screen reader says it. -->
+    <string name="chat_failed" tools:ignore="DuplicateStrings">Failed</string>
+    <string name="chat_step_answered">Answered</string>
+    <string name="chat_step_allowed">Allowed</string>
+    <string name="chat_step_denied">Denied</string>
+    <plurals name="chat_step_added">
+        <item quantity="one">%1$d line added</item>
+        <item quantity="other">%1$d lines added</item>
+    </plurals>
+    <plurals name="chat_step_removed">
+        <item quantity="one">%1$d line removed</item>
+        <item quantity="other">%1$d lines removed</item>
+    </plurals>
+
+    <!-- What a step unfolds. -->
+    <string name="chat_box_command">Command</string>
+    <string name="chat_box_output">Output</string>
+    <string name="chat_box_change">Change</string>
+    <string name="chat_box_error">Error</string>
+    <string name="chat_box_input">Input</string>
+    <string name="chat_box_thought" tools:ignore="DuplicateStrings">Thought</string>
+    <string name="chat_box_tasks">Tasks</string>
+    <string name="chat_box_answers">Answers</string>
+    <string name="chat_box_copy">Copy, %1$s</string>
+    <string name="chat_box_task_running">In progress</string>
+
+    <!-- The small print of an answer. -->
+    <string name="chat_details_finished">Finished</string>
+    <string name="chat_details_worked_for">Worked for</string>
+    <string name="chat_details_model">Model</string>
+    <string name="chat_details_effort">Effort</string>
+    <string name="chat_details_read">Read</string>
+    <string name="chat_details_read_from_memory">Read from memory</string>
+    <string name="chat_details_written">Written</string>
+    <string name="chat_details_cost">Cost</string>
+    <string name="chat_details_about">about %1$s</string>
+    <string name="chat_details_today">Today, %1$s</string>
+    <string name="chat_details_yesterday">Yesterday, %1$s</string>
+    <string name="chat_details_day" tools:ignore="DuplicateStrings">%1$s, %2$s</string>
+    <plurals name="chat_details_tokens">
+        <item quantity="one">%1$s token</item>
+        <item quantity="other">%1$s tokens</item>
+    </plurals>
+
+    <!-- Helper agents. -->
+    <plurals name="chat_helpers">
+        <item quantity="one">%1$d helper agent</item>
+        <item quantity="other">%1$d helper agents</item>
+    </plurals>
+    <plurals name="chat_helpers_done">
+        <item quantity="one">%1$d done</item>
+        <item quantity="other">%1$d done</item>
+    </plurals>
+    <plurals name="chat_helpers_working">
+        <item quantity="one">%1$d works</item>
+        <item quantity="other">%1$d work</item>
+    </plurals>
+    <plurals name="chat_helpers_failed">
+        <item quantity="one">%1$d failed</item>
+        <item quantity="other">%1$d failed</item>
+    </plurals>
+    <plurals name="chat_helpers_stopped">
+        <item quantity="one">%1$d stopped</item>
+        <item quantity="other">%1$d stopped</item>
+    </plurals>
+    <string name="chat_helper_working" tools:ignore="DuplicateStrings">Working</string>
+    <string name="chat_helper_writing">Writing its answer</string>
+    <string name="chat_helper_of">Helper of %1$s</string>
+
+    <!-- What goes on after the answer. -->
+    <plurals name="chat_background_agents">
+        <item quantity="one">%1$d background agent</item>
+        <item quantity="other">%1$d background agents</item>
+    </plurals>
+    <plurals name="chat_background_tasks">
+        <item quantity="one">%1$d background task</item>
+        <item quantity="other">%1$d background tasks</item>
+    </plurals>
+    <plurals name="chat_background_and_tasks">
+        <item quantity="one">%1$s, %2$d task</item>
+        <item quantity="other">%1$s, %2$d tasks</item>
+    </plurals>
+    <string name="chat_task_stop">Stop %1$s</string>
+    <string name="chat_task_stopping">Stopping %1$s</string>
+    <string name="chat_task_stop_this">Stop this task</string>
+    <string name="chat_task_ended">Ended</string>
+    <string name="chat_task_gone">The output is no longer available</string>
+</resources>

@@ -3,7 +3,9 @@ package build.zeros.cloud
 import build.zeros.core.HttpRequest
 import build.zeros.core.SocketClosed
 import build.zeros.core.StreamRefused
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
@@ -21,6 +23,7 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.CoroutineContext
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -149,6 +152,52 @@ class OkHttpStreamsTest {
             }
             assertNull(closed.tryReceive().getOrNull())
         }
+
+    @Test
+    fun `whoever leaves a stream hears nothing of its end`() =
+        run {
+            val opened = Channel<Unit>(1)
+            server.enqueue(events("first\n" + "x".repeat(1_000)).throttleBody(6, 1, TimeUnit.HOURS).build())
+            withContext(Dispatchers.IO) {
+                val slow = SlowToLeave()
+                val listening = launch(slow) { transport.lines(request()).collect { opened.send(Unit) } }
+                opened.receive()
+                slow.isLeaving = true
+                listening.cancelAndJoin()
+            }
+        }
+
+    @Test
+    fun `whoever leaves a socket hears nothing of its end`() =
+        run {
+            val opened = Channel<WebSocket>(1)
+            server.enqueue(socket(onOpen = { opened.trySend(this) }))
+            withContext(Dispatchers.IO) {
+                val slow = SlowToLeave()
+                val listening = launch(slow) { messages().toList() }
+                val socket = opened.receive()
+                slow.meanwhile = { socket.close(1000, null) }
+                slow.isLeaving = true
+                listening.cancelAndJoin()
+            }
+        }
+
+    /** The connection ends while the one who leaves is still on the way out, as on a busy computer. */
+    private class SlowToLeave : CoroutineDispatcher() {
+        @Volatile
+        var isLeaving = false
+        var meanwhile: () -> Unit = {}
+
+        override fun dispatch(
+            context: CoroutineContext,
+            block: Runnable,
+        ) {
+            if (!isLeaving) return Dispatchers.IO.dispatch(context, block)
+            block.run()
+            meanwhile()
+            Thread.sleep(200)
+        }
+    }
 
     private fun socket(
         onOpen: WebSocket.() -> Unit = {},

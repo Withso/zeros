@@ -6,7 +6,7 @@ import type { AuthedUser } from "../auth.js";
 import { HttpError } from "../authz.js";
 import { withSystemTx } from "../db.js";
 import { rateLimit } from "../ratelimit.js";
-import { authorizeCloudBotOwner, botActivitySql } from "./bots.js";
+import { authorizeCloudBotOwner, botActivitySql, botStopPendingSql } from "./bots.js";
 import { waitingForProviderSwitch } from "./bot-parent-state.js";
 import { checkUser } from "./bot-queue.js";
 import { CloudV2PromptSignals } from "./prompt-signals.js";
@@ -43,6 +43,8 @@ export class CloudBotEvents {
       // recovery inputs so an open conversation can switch actions immediately.
       const row = (await tx.query<{ workspace: string | null; machine: string | null; switching: boolean | null }>(`SELECT b.revision,b.lifecycle,${botActivitySql},
           coalesce(b.parent_workspace_id,t.workspace_id) AS workspace,t.id,t.replied_at,p.state,p.cancel_requested,
+          EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox p WHERE p.workspace_id=w.id
+            AND p.chat_id=w.bot_parent->>'chatId' AND ${botStopPendingSql}) AS stop_pending,
           w.state AS machine,w.bot_parent ? 'nextAgent' AS switching,w.error_code,w.running_at IS NOT NULL AS ran,w.stopped_at IS NOT NULL AS stopped,
           w.boat_sandbox_id IS NOT NULL AS provisioned,w.checkpoint_object IS NOT NULL AS backed_up,
           (SELECT jsonb_agg(jsonb_build_array(q.id,q.revision,q.editing) ORDER BY q.position)

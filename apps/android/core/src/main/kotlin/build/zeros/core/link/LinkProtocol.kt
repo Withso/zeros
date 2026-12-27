@@ -26,11 +26,18 @@ internal object LinkProtocol {
     val asks = setOf("AGENT_QUESTION_REQUEST", "AGENT_PERMISSION_REQUEST")
     val settled = setOf("AGENT_QUESTION_SETTLED", "AGENT_PERMISSION_SETTLED")
 
+    const val UPDATE = "AGENT_SESSION_UPDATE"
+
     /** The workspace's machine is stopped, or was put away. */
     const val NOT_RUNNING = "cloud_workspace_not_running"
+
+    /** Its machine failed, or is being removed. */
+    const val UNAVAILABLE = "workspace_unavailable"
 
     /** In bytes. The server closes a connection that sends more at once. */
     const val LARGEST_FRAME = 4 * 1024 * 1024
 }
+
+internal fun JsonObject.child(name: String): JsonObject? = get(name) as? JsonObject
 
 internal fun JsonObject.text(name: String): String? = (get(name) as? JsonPrimitive)?.contentOrNull

@@ -52,7 +52,7 @@ vi.mock("../../../state/cloud-workspace-link-actions", () => ({
 }));
 
 import { useWorkspaceStore } from "../../../state/store";
-import { SHORTCUT_CATEGORIES } from "../../shortcuts-catalog";
+import { SHORTCUT_CATEGORIES } from "../../../../../shared/shortcut-table";
 import { SessionContextMenu } from "../session-context-menu";
 
 beforeAll(() => {
