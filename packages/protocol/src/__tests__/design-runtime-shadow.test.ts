@@ -141,6 +141,19 @@ describe("declarative shadow roots in the design runtime", () => {
     expect(topLevel.oid).toBe("sheet");
   });
 
+  it("stays where it is when a link in a shadow root is pressed", async () => {
+    const page = await fixture(browser, SHADOW_DOCUMENT);
+    const stayed = await page.evaluate(() => {
+      const code = document.querySelector("diffs-container")!.shadowRoot!.querySelector("code")!, link = document.createElement("a");
+      link.href = "#pre";
+      code.replaceWith(link);
+      link.append(code);
+      return ["click", "auxclick"].map((type) => !code.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, composed: true })));
+    });
+    expect(stayed).toEqual([true, true]);
+    await page.close();
+  });
+
   it("reads a shadow element's authored styles and tokens from its own tree", async () => {
     const { result: pre, message } = await request<DesignRuntimeNodeDetails>(page, "getNodeDetails", { nodeId: "pre" });
     expect(isDesignRuntimeFrameMessage(message)).toBe(true);

@@ -7624,8 +7624,8 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
   // Native controls and same-document anchors work in Play. The sandbox's
   // navigation/network policy remains intact even for an iframe's own URL.
   function containNavigation(clickEvent) {
-    var target = clickEvent.target;
-    var link = target && typeof target.closest === "function" ? target.closest("a, area") : null;
+    // Seen from here, what lies in a shadow root is its host.
+    var link = clickEvent.composedPath().find(function (part) { return part.matches && part.matches("a, area"); });
     if (!link) return;
     clickEvent.preventDefault();
     if (playbackSessionId === null || clickEvent.type !== "click") return;
