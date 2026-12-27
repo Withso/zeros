@@ -113,6 +113,9 @@ struct SessionComposer: View {
             }
             .glassEffect(.regular, in: .rect(cornerRadius: model.fieldIsOpen ? ComposerSize.openCorner : ComposerSize.closedHeight / 2,
                                              style: .continuous))
+            // Without this iOS 27 takes the last round button's place for the whole field's, and a finger on the words
+            // finds nothing with VoiceOver.
+            .contentShape(.accessibility, .rect)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("composer")
         }
@@ -230,6 +233,9 @@ struct SessionComposer: View {
             if SessionStopButton.isShown(model) { SessionStopButton(model: model, side: ComposerSize.button) }
             sendButton(ComposerSize.button)
         }
+        // A button that fades after your tap would take its new place just as slowly, and leave the field for that long
+        // when a sent message makes it lower.
+        .geometryGroup()
     }
 
     private func addMenu(_ side: CGFloat) -> some View {

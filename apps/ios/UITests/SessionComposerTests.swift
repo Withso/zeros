@@ -55,8 +55,12 @@ final class SessionComposerTests: SessionCase {
     @MainActor func testTheFieldOpensAndClosesAgain() {
         let app = open(1)
         XCTAssertTrue(closed(app).waitForExistence(timeout: 5))
-        // XCTest counts what stands in the field, not its glass: the + is 10 from the edge, which is 14 from the screen's.
         XCTAssertEqual(closed(app).frame.height, 60, accuracy: 1)
+        // VoiceOver looks for the words only where the whole field says it is.
+        XCTAssertEqual(composer(app).frame.minX, 14, accuracy: 1)
+        XCTAssertEqual(composer(app).frame.width, app.frame.width - 28, accuracy: 1)
+        XCTAssertEqual(composer(app).frame.height, 60, accuracy: 1)
+        XCTAssertTrue(closed(app).isHittable)
         XCTAssertEqual(app.buttons["composer-add"].frame.midX, 14 + 10 + 20, accuracy: 1)
         XCTAssertFalse(send(app).exists)
         shoot(app, "composer-01-at-rest")
