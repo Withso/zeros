@@ -1,0 +1,9 @@
+{
+  "id": "design-undo-idle-deletion",
+  "kind": "replay",
+  "area": "desktop-design",
+  "fixedBy": "pr:3575",
+  "symptom": "Undo brought back a deleted layer without selecting it when the pointer had left the frame.",
+  "rule": "When deletion emptied the selection, restore the selection recorded for the source version that undo confirmed. A briefly active document can still show the deletion and go idle without sending a new tree.",
+  "check": "pnpm exec vitest run apps/desktop/src/renderer/features/design-workspace/__tests__/design-selection.test.ts -t 'selects a deleted layer on undo'"
+}
