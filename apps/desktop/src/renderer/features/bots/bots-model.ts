@@ -153,7 +153,7 @@ export function retryableTurn(
 ): { messageId: string; text: string } | null {
   if (state.lifecycle !== "active" || botIsBusy(state.activity) || state.queueLength > 0 || state.recovery || state.pending) return null;
   const last = messages[messages.length - 1];
-  if (!last || (last.status !== "failed" && last.status !== "interrupted")) return null;
+  if (!last || wakeFailed(last) || (last.status !== "failed" && last.status !== "interrupted")) return null;
   // A failed or interrupted request is the newest entry, with no reply.
   if (last.role === "user") return last.text.trim() ? { messageId: last.id, text: last.text } : null;
   for (let index = messages.length - 2; index >= 0; index--) {

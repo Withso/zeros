@@ -478,6 +478,19 @@ describe("BotView", () => {
     expect(client.retryBotWake).not.toHaveBeenCalled();
   });
 
+  it("keeps an earlier provider’s failed wake readable without offering its text as a new send", async () => {
+    client.getBotMessages.mockResolvedValue({ ...failedWake(null), failureReason: null });
+    const input = await renderView();
+    expect(wakeCard()).toBeNull();
+    expect(host.querySelector("[data-bot-user-message]")?.textContent).toContain(wakeRequest.text);
+    expect(host.querySelector("[data-bot-turn-retry]")).toBeNull();
+    typeInto(input, "New question");
+    pressEnter(input);
+    await settle();
+    expect(client.sendBotMessage).toHaveBeenCalledWith(ORG, BOT, "New question", expect.any(String));
+    expect(client.retryBotWake).not.toHaveBeenCalled();
+  });
+
   it("says that the Bot didn't wake and keeps the message in the card, where it can't be changed", async () => {
     wakeService([{ id: "66666666-6666-4666-8666-666666666666", text: "Then taxes", revision: 5, editing: false }]);
     const input = await renderView();
