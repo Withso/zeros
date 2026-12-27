@@ -317,6 +317,19 @@ it("resumes an inbox saved before its ACK was received, using the same message i
   } finally { ack.resolve({ state: "cancelled" }); }
 });
 
+it("never carries a running-only delivery across reboot before its dispatch", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "zeros-outbox-bound-")); directories.push(directory);
+  const store = await SessionStore.open(directory, WORKSPACE_KEY);
+  await store.selectAgent({ id: "chat", folder: directory, agentId: "codex", agentName: "Codex", executionId: "run" }, () => {});
+  const item = { ...delivery(), runningOnly: true as const };
+  const entry = await store.receiveOutbox(item);
+  expect((await SessionStore.open(directory, WORKSPACE_KEY)).outboxEntries("chat")).toEqual([]);
+  await store.acknowledgeOutbox("chat", entry.requestId, "inboxed");
+  expect((await SessionStore.open(directory, WORKSPACE_KEY)).outboxEntries("chat")).toEqual([]);
+  await store.prepareOutboxDispatch("chat", entry.requestId);
+  expect((await SessionStore.open(directory, WORKSPACE_KEY)).outboxEntries("chat")[0]?.entry.state).toBe("interrupted");
+});
+
 it("requires a fresh delivery ACK after restart before any acknowledged queued input may dispatch", async () => {
   const ready = defer(), driver = new FakeDriver(); driver.opening = ready.promise;
   const first = await setup({ driver }), item = delivery();

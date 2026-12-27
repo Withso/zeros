@@ -52,6 +52,19 @@ database("Boat archived a running VM on its own", () => {
     expect((await workspace()).state).toBe("starting");
   });
 
+  it.each([false, true])("only ordinary messages can request a second start after provider shutdown (ordinary %s)", async ordinary => {
+    const path = `/v1/cloud-v2/workspaces/${f.workspace.id}/prompts`;
+    const headers = { "X-Zeros-Team-Sharing": "1", "X-Zeros-Client-Features": "prompt-running-v1" };
+    const { runningInstance } = await (await f.call(path+"?chatId=chat", "GET", undefined, f.creator, headers)).json();
+    const first = f.prompt();
+    expect((await f.call(path, "POST", { ...first, expectedRunningInstance: runningInstance }, f.creator, headers)).status).toBe(201);
+    if (ordinary) expect((await f.send()).status).toBe(201);
+    expect(await check().check(await binding(), "dial")).toBe(ordinary ? "rewake" : "stopped");
+    expect((await prompts())[first.userMessageId]).toEqual({ state: "failed", wake: false });
+    await f.cp.store.prompts.wakePending();
+    expect((await workspace()).state).toBe(ordinary ? "starting" : "stopped");
+  });
+
   it("keeps a stopped workspace with nothing waiting stopped", async () => {
     expect(await check().check(await binding(), "wake_check")).toBe("stopped");
     expect((await workspace()).state).toBe("stopped");
