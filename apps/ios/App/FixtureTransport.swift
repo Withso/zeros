@@ -325,7 +325,7 @@ actor FixtureTransport: ShellTransport {
         let prompt = "Which runner should the parity tests use?"
         let question: [String: Any] = [
             "id": "runner", "prompt": prompt, "question": prompt, "allowOther": true, "defaultOptionIds": ["vitest"],
-            "options": [["id": "vitest", "label": "Vitest", "description": "Matches the rest of the repo."],
+            "options": [["id": "vitest", "label": "Vitest (Recommended)", "description": "Matches the rest of the repo."],
                         ["id": "jest", "label": "Jest", "description": "Keeps the old config."]],
         ]
         var fields: [String: Any] = [
@@ -345,8 +345,8 @@ actor FixtureTransport: ShellTransport {
             if answered {
                 fields["settledAt"] = 1700000230000
                 fields["updatedAt"] = 1700000230000
-                fields["rawOutput"] = ["zerosQuestion": ["outcome": "answered", "summary": "Vitest",
-                                                       "answers": [["prompt": prompt, "value": "Vitest"]]]]
+                fields["rawOutput"] = ["zerosQuestion": ["outcome": "answered", "summary": "Vitest (Recommended)",
+                                                       "answers": [["prompt": prompt, "value": "Vitest (Recommended)"]]]]
             }
         }
         let data = try JSONSerialization.data(withJSONObject: fields)

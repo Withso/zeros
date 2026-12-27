@@ -71,10 +71,14 @@ import ZerosCore
         let ask = SessionSample.Message.user("Check the tests")
         let ended = SessionSample.Message.user("Check the tests", ago: 60, ["turnSummary": ["endedAt": .integer(Int64(SessionSample.time()))]])
         let command = ["command": CloudJSONValue.string("pnpm test")]
+        let bash = SessionSample.Message.tool("Bash", kind: "other", input: command, status: "pending", ["nativeToolCallId": "shell"])
         let approval = SessionSample.Message.tool("Run: pnpm test", kind: "execute",
             input: ["command": "pnpm test", "approvalKind": "command"], status: "pending")
         for (rows, shown) in [
-            ([ask, approval], true), ([ask, question], true), ([ended, question], false),
+            ([ask, approval], true), ([ask, bash], true), ([ask, question], true), ([ended, question], false),
+            ([ask, .raw("question", ["blocking": true, "questions": [["prompt": "Which runner?"]]])], true),
+            ([ask, .raw("question", ["blocking": false, "questions": [["prompt": "Which runner?"]]])], false),
+            ([ask, .tool("Run: pnpm test", kind: "execute", input: ["approvalKind": "command"], status: "in_progress")], false),
             ([ask, question, .user("Next turn")], false), ([ask, .tool("Bash", kind: "execute", input: command, status: "pending")], false),
             ([ask, .tool("Bash", kind: "execute", input: command, status: "in_progress")], false),
         ] {

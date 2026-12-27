@@ -128,11 +128,12 @@ final class SessionFlowTests: SessionAsksCase {
         let card = element(app, "ask-question")
         XCTAssertTrue(card.waitForExistence(timeout: 10), "The agent’s question is missing")
         XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == %@", prompt)).count, 1)
-        XCTAssertTrue(app.staticTexts["Vitest"].exists && app.staticTexts["Jest"].exists)
+        XCTAssertTrue(app.staticTexts["Vitest Recommended"].exists && app.staticTexts["Jest"].exists)
+        XCTAssertTrue(app.staticTexts["Matches the rest of the repo."].exists)
         XCTAssertTrue(card.buttons.count == 0 && !element(app, "composer").exists)
-        XCTAssertTrue((title(app).value as? String ?? "").contains("Needs you"))
+        XCTAssertTrue((title(app).value as? String ?? "").hasSuffix("Needs you, Needs you"))
         XCTAssertGreaterThan(card.frame.midY, app.frame.midY)
-        shoot(app, "session-132-question", settled: card)
+        shoot(app, "session-158-question", settled: card)
         try audit(app, from: card)
 
         choose("Planning session", app)
@@ -142,7 +143,8 @@ final class SessionFlowTests: SessionAsksCase {
         XCTAssertTrue(element(app, "answered-questions").waitForExistence(timeout: 10))
         goes(app, "ask-question")
         XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS 'Vitest'", prompt)).count, 1)
-        shoot(app, "session-132-answered")
+        XCTAssertFalse((title(app).value as? String ?? "").hasSuffix("Needs you, Needs you"))
+        shoot(app, "session-158-answered")
     }
 
     @MainActor func testViewerReadsTheApprovalWithoutActions() throws {
@@ -152,18 +154,18 @@ final class SessionFlowTests: SessionAsksCase {
         XCTAssertTrue(app.staticTexts["pnpm test:parity"].exists)
         XCTAssertTrue(card.buttons.count == 0 && !element(app, "composer").exists)
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'work-'")).firstMatch.exists)
-        shoot(app, "session-132-approval", settled: card)
+        shoot(app, "session-158-approval", settled: card)
     }
 
     @MainActor func testViewerOpensTheWholePlan() throws {
         let app = try open("Plan review", in: Self.readOnly)
         XCTAssertTrue(element(app, "ask-plan").waitForExistence(timeout: 10), "The plan is missing")
         XCTAssertFalse(element(app, "composer").exists || app.buttons["plan-approve"].exists || app.buttons["plan-reject"].exists)
-        shoot(app, "session-132-plan")
+        shoot(app, "session-158-plan")
         press(app.buttons["plan-open"])
         XCTAssertTrue(app.navigationBars["Plan"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["plan-approve"].exists || app.buttons["plan-reject"].exists || app.buttons["plan-more"].exists)
-        shoot(app, "session-132-plan-sheet")
+        shoot(app, "session-158-plan-sheet")
     }
 
     @MainActor func testWhatYouMayOnlyRead() throws {
