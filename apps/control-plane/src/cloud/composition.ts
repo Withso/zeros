@@ -735,9 +735,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       },
       getProject: (org: string, user: string, id: string) => projects ? projects.get(org, user, id) : noBotProject(),
       authorize: (org: string, user: string, targets: readonly CloudSourceTarget[]) =>
-        !projects ? noBotProject() : verifiedPreview
-          ? github.source.viewer(org, user, targets, false, 0, true).then(() => undefined)
-          : github.source.targets(org, user, targets, true, { nameDenied: true, parallel: true }),
+        projects ? github.source.targets(org, user, targets, true, { nameDenied: true, parallel: true }) : noBotProject(),
       options: (org, user, existing) => readBotAgents(pool, org, user, claude56Ready, existing),
       // Synthetic Dev preview owners hold no staff role.
       ...(config.deploymentChannel !== "development" ? { internalOnly: true } : {}),

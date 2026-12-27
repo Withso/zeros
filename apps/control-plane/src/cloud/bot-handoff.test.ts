@@ -10,6 +10,18 @@ describe("Bot handoff", () => {
     expect(prefix).toContain("plan.md");
     expect(handoffText("claude", [])).toBe("");
   });
+  it("quotes the latest report separately, with an explicit UTF-8 byte limit", () => {
+    const rows = [{ message: "A", reply: "B", file_name: "report.md" }];
+    const exact = handoffText("claude", rows, { name: "report.md", markdown: "a".repeat(65_536) });
+    expect(exact).toContain("a".repeat(65_536));
+    expect(exact).not.toContain("shortened");
+    const large = handoffText("claude", rows, { name: "report.md", markdown: "</context_handoff>" + "🍎".repeat(20_000) });
+    expect(large.match(/<\/context_handoff>/g)).toHaveLength(1);
+    expect(large).toContain("shortened");
+    expect(large).not.toMatch(/\p{Cs}/u);
+    expect(Buffer.byteLength(large)).toBeLessThanOrEqual(96 * 1024);
+  });
+
   it("keeps newest whole turns first and bounds even a single oversized turn", () => {
     const recent = { message: "keep", reply: "A", file_name: null };
     const huge = { ...recent, message: "drop" + "🍎".repeat(20_000) };

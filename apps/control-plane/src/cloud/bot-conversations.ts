@@ -8,7 +8,7 @@ import { withSystemTx, type Tx } from "../db.js";
 import { append, checkQueueSize, checkUser, conflict, pending, queuedOwner, receipt, replay, requestHash, retire, type Pending, type BotEdit, type Receipt } from "./bot-queue.js";
 import { binding, busy, inactive, missingParent, parentMachine, parentState, revisionConflict, type Binding, type Parent, type BotState } from "./bot-parent-state.js";
 import { botActivitySql, botStartFailedSql, botStopPendingSql, botStoppedSql, botWakeFailedSql, approvedScope, authorizeCloudBotOwner, saveBotModel, botChoice, BotChoiceSchema, type BotChoice, type CloudBot } from "./bots.js";
-import { handoffChanged, pin, previousTurns } from "./bot-handoff.js";
+import { earlierAgent, handoffChanged, pin, previousTurns } from "./bot-handoff.js";
 import type { CloudV2PromptPullReply } from "./prompt-contract.js";
 import { requireBotModel } from "./bot-options.js";
 import { BotResultsSchema, resolveResult, resultProjects, resultSummary, savedResult, verifyResults, type DeliveredResult } from "./bot-results.js";
@@ -209,6 +209,7 @@ export class CloudBotConversations {
   }
 
   private async dispatch(tx: Tx, bot: CloudBot, user: AuthedUser, parent: Binding, item: { id: string; request_id: string; text: string; hash?: string }, automatic = false, from?: string) {
+    if (this.profiles.trialHandoff) from ??= await earlierAgent(tx, bot.id, parent.chat, 2_147_483_647);
     const prefix = from && await previousTurns(tx, bot.id, 2_147_483_647, from);
     await this.enqueueTurn(tx, bot, user, parent, item, automatic);
     const result = await tx.query<Receipt>(`INSERT INTO cloud_v2_bot_turns
@@ -390,7 +391,8 @@ export class CloudBotConversations {
         AND p.creator_user_id=$5 AND (${initial ? botStartFailedSql : botWakeFailedSql})
       RETURNING t.message,t.ordinal,t.handoff`, [bot.id, messageId, parent.workspace, parent.chat, user.id])).rows[0];
     if (!turn) throw stale();
-    const from = turn.handoff?.split(":")[0] ?? selected.from;
+    const from = turn.handoff?.split(":")[0] ?? selected.from ??
+      (this.profiles.trialHandoff ? await earlierAgent(tx, bot.id, parent.chat, turn.ordinal) : undefined);
     const prefix = from && await previousTurns(tx, bot.id, turn.ordinal, from);
     const handoff = from && prefix ? pin(from, prefix, turn.message) : null;
     if (turn.handoff && handoff !== turn.handoff) throw handoffChanged();

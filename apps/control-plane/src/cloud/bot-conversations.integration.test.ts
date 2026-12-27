@@ -372,13 +372,18 @@ database("private Bot conversations", () => {
       const prompt = JSON.parse(prompts[0].payload.prompt[0].text);
       expect(prompt.message).toContain(`<context_handoff from="${prior}">`);
       expect(prompt.message).toContain('{"user":"Check the timeout","bot":"Verified","file":"plan.md"}');
-      expect(prompt.message).not.toContain("Private body");
+      if (item === first) expect(prompt.message).toContain('{"file":"plan.md","markdown":"Private body"}');
+      else {
+        expect(prompt.message).not.toContain("Private body");
+        expect(prompt.message).toContain('{"file":"next.md","markdown":"Latest report"}');
+      }
       expect(prompt.message.endsWith("User message:\n" + item.text)).toBe(true);
-      if (item === back) expect(prompt.message).toContain('{"user":"Second","bot":"Reply"}');
+      if (item === back) expect(prompt.message).toContain('{"user":"Second","bot":"Reply","file":"next.md"}');
       const info = { deliveryId: prompts[0].deliveryId, userMessageId: item.id }, dispatchId = randomUUID();
       await fresh.worker("prompts/ack", info);
       expect((await fresh.worker("prompts/begin", { ...info, dispatchId })).status).toBe(200);
-      expect((await fresh.worker("bot-reply", { ...info, chatId, text: "Reply" })).status).toBe(200);
+      expect((await fresh.worker("bot-reply", { ...info, chatId, text: "Reply",
+        ...(item === first ? { file: { name: "next.md", markdown: "Latest report" } } : {}) })).status).toBe(200);
       expect((await fresh.worker("prompts/outcome", { userMessageId: item.id, dispatchId, state: "completed" })).status).toBe(200);
       if (item === first) await completeStop(id);
     }
@@ -418,6 +423,37 @@ database("private Bot conversations", () => {
     expect(JSON.parse(prompts[0].payload.prompt[0].text).message).toContain('{"user":"Check the timeout","bot":"Verified"}');
   });
 
+  it.each(["Stop", "Recover", "refusal"])("keeps handing over until the new chat answers after %s", async action => {
+    await allowTrial();
+    const { id, answer, finish } = await running();
+    await answer();
+    await finish();
+    expect((await chosen("No answer", haiku)).status).toBe(202);
+    await completeStop(id);
+    let next;
+    if (action === "Recover") {
+      const { queued } = await (await chosen("Continue", haiku)).json();
+      await failWake(id);
+      expect((await control("recover")).status).toBe(200);
+      expect((await queue(queued, "send")).status).toBe(200);
+    } else {
+      if (action === "Stop") expect((await control("stop")).status).toBe(200);
+      else {
+        next = await bootParent(id);
+        vi.spyOn(f.cp.routes.bots!, "authorize").mockRejectedValueOnce(new HttpError(403, "access_denied", "Access denied"));
+        expect((await (await next.worker("prompts/pull", { waitMs: 0 })).json()).prompts).toEqual([]);
+      }
+      expect((await chosen("Continue", haiku)).status).toBe(202);
+    }
+    const { worker } = next ?? await bootParent(id);
+    const { prompts } = await (await worker("prompts/pull", { waitMs: 0 })).json();
+    expect(prompts).toHaveLength(1);
+    const message = JSON.parse(prompts[0].payload.prompt[0].text).message;
+    expect(message).toContain('{"user":"Check the timeout","bot":"Verified"}');
+    expect(message.endsWith("User message:\nContinue")).toBe(true);
+    expect((await history()).messages.map((m: { text: string }) => m.text)).toEqual([text, "Verified", "No answer", "Continue"]);
+  });
+
   it("builds a held handoff only after the preceding answer arrives", async () => {
     await allowTrial();
     const { id, answer, finish } = await running();
@@ -450,10 +486,10 @@ database("private Bot conversations", () => {
     await completeStop(id);
     await failWake(id);
     const revision = (await profile()).revision;
-    await pool.query("UPDATE cloud_v2_bot_turns SET reply='Different' WHERE workspace_id=$1 AND ordinal=1", [id]);
+    await pool.query("UPDATE cloud_v2_bot_turns SET file_name='notes.md',file_markdown='Different' WHERE workspace_id=$1 AND ordinal=1", [id]);
     expect((await retryWake(receipt.id, revision)).status).toBe(409);
     expect(await history()).toMatchObject({ failureReason: "wake_failed" });
-    await pool.query("UPDATE cloud_v2_bot_turns SET reply='Verified' WHERE workspace_id=$1 AND ordinal=1", [id]);
+    await pool.query("UPDATE cloud_v2_bot_turns SET file_name=NULL,file_markdown=NULL WHERE workspace_id=$1 AND ordinal=1", [id]);
     expect((await retryWake(receipt.id, revision)).status).toBe(200);
   });
 
