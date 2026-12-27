@@ -108,8 +108,13 @@ struct SessionComposer: View {
             ComposerDictationBar(phase: voice.phase, levels: voice.levels, startedAt: voice.startedAt,
                                  cancel: { voice.cancel() }, finish: finishSpeaking)
         } else {
-            Group {
-                if model.fieldIsOpen { open } else { closed }
+            // One glass that grows and shrinks with the keyboard; only what stands in it changes. With one for each, the old
+            // one faded where it was while the new one moved through it.
+            ZStack(alignment: .bottom) {
+                Group {
+                    if model.fieldIsOpen { open } else { closed }
+                }
+                .transition(.asymmetric(insertion: .opacity, removal: .opacity.animation(.easeOut(duration: 0.1))))
             }
             .glassEffect(.board, in: .rect(cornerRadius: model.fieldIsOpen ? ComposerSize.openCorner : ComposerSize.closedHeight / 2,
                                              style: .continuous))

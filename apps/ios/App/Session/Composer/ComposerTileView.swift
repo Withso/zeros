@@ -29,7 +29,7 @@ struct ComposerTileSize {
         words = .monospacedDigitSystemFont(ofSize: points(.footnote), weight: weight)
         // The biggest letters need more than the drawn 64.
         height = max(ComposerSize.tile, (name.lineHeight + words.lineHeight).rounded(.up) + 16)
-        widest = textSize.isAccessibilityCategory ? 330 : 290
+        widest = textSize.isAccessibilityCategory ? 330 : 312
     }
 
     func callAsFunction(_ face: ComposerTileFace) -> CGSize {

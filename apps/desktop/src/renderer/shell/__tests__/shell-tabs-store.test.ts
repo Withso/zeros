@@ -16,11 +16,14 @@ const stubStore = new Map<string, string>();
   localStorage: globalThis.localStorage,
 };
 
+const openCreateSection = vi.hoisted(() => vi.fn());
+vi.mock("../dispatcher/create-section", () => ({ openCreateSection }));
+
 import { setActiveOrganizationSelection } from "../../features/team/active-team";
 import { useWorkspaceStore } from "../../state/workspace-store";
 import type { Workspace } from "../../platform/git";
 import { closeShellTabsForWorkspace, leaveSettingsInShellTab } from "../shell-tabs-actions";
-import { connectShellTabs, getShellTabs, openNewShellTab, resetShellTabsForTests, showShellTab } from "../shell-tabs-store";
+import { closeActiveShellTab, connectShellTabs, getShellTabs, openNewShellTab, resetShellTabsForTests, showShellTab } from "../shell-tabs-store";
 import { SHELL_TABS_STORAGE_PREFIX } from "../shell-tabs-storage";
 import type { SidebarHistoryScope } from "../sidebar-navigation-history";
 
@@ -60,6 +63,20 @@ it("ends an organization switch's sync even when its restore changes nothing", (
   dispatch({ type: "SET_ACTIVE_PAGE", page: "customize" });
   // Customize lands in the Home tab on screen, not in the other Customize tab.
   expect(strip()).toEqual({ kinds: ["customize", "customize"], active: 1 });
+});
+
+it("opens Create without a section where a new tab or the last one closed asks for none", () => {
+  connectShellTabs({ scope, workspaces: [], loading: false, navigator });
+  openCreateSection.mockClear();
+  openNewShellTab();
+  expect(openCreateSection).toHaveBeenCalledExactlyOnceWith();
+  // Home is still there to go back to.
+  openCreateSection.mockClear();
+  closeActiveShellTab();
+  expect([strip(), openCreateSection.mock.calls]).toEqual([{ kinds: ["dashboard"], active: 0 }, []]);
+  closeActiveShellTab();
+  expect(useWorkspaceStore.getState().activePage).toBe("create");
+  expect(openCreateSection).toHaveBeenCalledExactlyOnceWith();
 });
 
 it("Back on a Settings tab returns that tab to its own page", () => {

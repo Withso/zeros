@@ -213,10 +213,12 @@ struct SessionQuestionSmall: View {
 
     private var lines: some View {
         let page = SessionQuestionWords.page(draft, of: question)
+        // The field is empty again while your answer is on its way.
+        let written = words.isEmpty ? draft.words[question.items[page].id] ?? "" : words
         return VStack(alignment: .leading, spacing: 3) {
             // Longer words would leave no room for yours.
             SessionCardTitle(Text(verbatim: SessionQuestionWords.title(of: question, on: page))).lineLimit(typeSize.sessionLines(3))
-            if let line = SessionQuestionWords.small(question, on: page, written: words) {
+            if let line = SessionQuestionWords.small(question, on: page, written: written) {
                 Text(verbatim: line).boardFont(14).foregroundStyle(ZerosColor.secondary)
                     .lineLimit(typeSize.sessionLines(1)).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 2)
             }

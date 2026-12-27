@@ -10,7 +10,7 @@ import { dockSidebarPeek } from "../shell/sidebar-peek";
 import { workspaceLabel } from "../shell/workspace-tabs";
 import { workspacePinned } from "./cloud-workspace-creators";
 import {
-  createOwnSection, deleteOwnSection, ownSections, placeInOwnSection, restoreOwnSection, sectionWorkspaceId, SECTION_LIMIT, SECTION_LIMIT_REASON, setOwnSectionView, type OwnSection,
+  createOwnSection, deleteOwnSection, ownSections, placeInOwnSection, restoreOwnSection, sectionWorkspaceId, SECTION_LIMIT, SECTION_LIMIT_REASON, setOwnSectionView, type OwnSection, type SectionPlace,
 } from "./sidebar-sections";
 import type { OwnSectionView } from "./sidebar-section-view";
 import { setWorkspacePinned } from "./team-sharing-actions";
@@ -104,6 +104,37 @@ export function moveToSection(owner: string, workspace: Workspace, section: OwnS
   }
   announce(`${workspaceLabel(workspace)} moved to ${section.name}`);
   unpin(workspace);
+}
+
+/** Several at once, saved together. `hidden` is how many of them the sidebar's
+ * filters keep out of view: those would seem lost, so a toast says where they are. */
+export function addToSection(owner: string, workspaces: readonly Workspace[], section: OwnSection, hidden = 0): boolean {
+  const moving = workspaces.flatMap(workspace => {
+    const id = sectionWorkspaceId(workspace);
+    return id === null ? [] : [{ id, workspace }];
+  });
+  if (moving.length === 0) return false;
+  if (!placeInOwnSection(owner, moving.map(({ id }) => id), section.id)) {
+    toast.error(moving.length === 1 ? "Couldn't move workspace" : "Couldn't move workspaces", { description: "Try again." });
+    return false;
+  }
+  const only = moving.length === 1 ? moving[0]!.workspace : null;
+  const message = `${only ? workspaceLabel(only) : `${moving.length} workspaces`} moved to ${section.name}`;
+  if (hidden > 0) toast(message, { description: only ? "The sidebar's filters hide it." : `The sidebar's filters hide ${hidden} of them.` });
+  else announce(message);
+  const pinned = moving.filter(({ workspace }) => workspacePinned(workspace));
+  void Promise.allSettled(pinned.map(({ workspace }) => setWorkspacePinned(workspace, false))).then(results => {
+    const failed = results.filter(result => result.status === "rejected").length;
+    if (failed) toast.error(failed === 1 ? "Couldn't unpin workspace" : `Couldn't unpin ${failed} workspaces`, { description: "Try again." });
+  });
+  return true;
+}
+
+/** A new workspace goes to the section chosen in Create. If that section was
+ * deleted since, it goes where the section's other workspaces went. */
+export function placeNewWorkspace({ owner, sectionId }: SectionPlace, workspaceId: string): void {
+  if (!ownSections(owner).some(section => section.id === sectionId) || placeInOwnSection(owner, workspaceId, sectionId)) return;
+  toast.error("Couldn't put the workspace in its section", { description: "Use Move to section in its menu to try again." });
 }
 
 export function removeFromSection(owner: string, workspace: Workspace, section: OwnSection): void {
