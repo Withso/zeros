@@ -73,8 +73,7 @@ private fun JsonObject.toPage(): List<Block>? {
 private fun isPage(path: String): Boolean =
     path.length <= LONGEST_PATH &&
         PAGE_NAME.containsMatchIn(path) &&
-        path.none { it == '\\' || it == ':' || it.isISOControl() } &&
-        !path.startsWith("~") &&
+        !FOREIGN.containsMatchIn(path) &&
         path.split('/').none { it.isEmpty() || it == "." || it == ".." }
 
 internal fun heading(
@@ -131,5 +130,8 @@ private const val PAGE = "zeros-html-artifact-v1\n"
 private const val LONGEST = 48_000
 private const val DEEPEST = 32
 private const val LONGEST_PATH = 512
-private val PAGE_NAME = Regex("[^/]\\.html?$", RegexOption.IGNORE_CASE)
+private val PAGE_NAME = Regex("\\.html?\\z", RegexOption.IGNORE_CASE)
+
+/** Such a path doesn't begin in the folder of the workspace. */
+private val FOREIGN = Regex("^[/~]|^[A-Za-z]:|[\\\\\u0000]")
 private val BREAKS = Regex("[\\t\\r\\n]+")

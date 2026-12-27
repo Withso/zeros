@@ -140,8 +140,9 @@ private fun Block.Chart.inWords(): String {
         return stringResource(R.string.chat_chart_first_last, title, from.first, from.second, to.first, to.second)
     }
     val numbers = series.flatMap { it.numbers }.filterNotNull()
-    val low = said(numbers.minOrNull() ?: 0.0)
-    val high = said(numbers.maxOrNull() ?: 0.0)
+    if (numbers.isEmpty()) return title
+    val low = said(numbers.min())
+    val high = said(numbers.max())
     return if (only == null) {
         stringResource(R.string.chat_chart_series_low_high, title, series.joinToString { it.name }, low, high)
     } else {

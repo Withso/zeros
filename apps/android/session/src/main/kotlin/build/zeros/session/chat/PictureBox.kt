@@ -39,7 +39,7 @@ import build.zeros.design.ZerosType
 import build.zeros.design.withShortWords
 import build.zeros.session.R
 
-/** A picture in an answer. It is never drawn larger than it is. */
+/** A picture in an answer. As on the Mac, one with 200 pixels is never wider than 200 dp. */
 @Composable
 internal fun PictureBox(
     picture: Block.Picture,

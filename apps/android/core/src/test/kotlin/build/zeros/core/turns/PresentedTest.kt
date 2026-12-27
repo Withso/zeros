@@ -301,6 +301,29 @@ class PresentedTest {
     }
 
     @Test
+    fun `no two ranges of a histogram have the same name`() {
+        fun labels(vararg numbers: String): List<String> {
+            val rows = numbers.joinToString { "[$it]" }
+            return chart(""""chart":"histogram","x":"n","y":["n"]""", """"columns":["n"],"rows":[$rows]""").labels
+        }
+        assertEquals(listOf("2019 – 2022", "2022 – 2025"), labels("2019", "2025"))
+        assertEquals(
+            listOf("1,767,000,000,000 – 1,767,000,000,500", "1,767,000,000,500 – 1,767,000,001,000"),
+            labels("1767000000000", "1767000001000"),
+        )
+        assertEquals(listOf("0.0 – 5.0E-14", "5.0E-14 – 1.0E-13"), labels("0", "1e-13"))
+    }
+
+    @Test
+    fun `a kind for one column without numbers in it is a table`() {
+        val data = """"columns":["x","a","b"],"rows":[["r",null,1]]"""
+        for (kind in listOf("histogram", "waterfall")) {
+            val shown = part("""{"kind":"chart","title":"Odd","chart":"$kind","x":"x","y":["a","b"]}""", data)
+            assertIs<Block.Table>(shown.last(), kind)
+        }
+    }
+
+    @Test
     fun `a waterfall shows each step`() {
         val data = """"columns":["Step","USD"],"rows":[["Start",100],["Costs",-30],["Costs",-5]]"""
         val chart = chart(""""chart":"waterfall","x":"Step","y":["USD"]""", data)
@@ -617,11 +640,11 @@ class PresentedTest {
                 "C:/a.html",
                 "a.exe",
                 "a//b.html",
-                ".html",
                 "a\\b.html",
                 "",
             )
         for (path in foreign) assertNull(page(""","path":${JsonPrimitive(path)}"""), path)
+        for (path in listOf(".html", "runs/12:30.HTM")) assertNotNull(page(""","path":"$path""""), path)
         assertNull(page(""))
         assertNull(shown("""{"title":"Map","html":"<p>"}""", CHART, "artifact_present"))
     }

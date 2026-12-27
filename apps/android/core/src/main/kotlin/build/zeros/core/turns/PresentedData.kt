@@ -115,24 +115,32 @@ internal class PresentedData(
         title: String,
     ): Block.Chart? {
         val x = column(part["x"].string) ?: return null
-        val y = part.columns("y").mapNotNull(::column).distinct()
+        val kind = part["chart"].string
+        // These two have one column.
+        val most = if (kind == "histogram" || kind == "waterfall") 1 else MOST_COLUMNS
+        val y =
+            part
+                .columns("y")
+                .mapNotNull(::column)
+                .distinct()
+                .take(most)
         val numbers = y.flatMap(::numbers).filterNotNull()
         if (numbers.isEmpty() || numbers.any { abs(it) > LARGEST }) return null
         val unit = part["unit"].label
         val axis = columns[x].orEmpty()
 
-        fun chart(kind: Block.Chart.Kind): Block.Chart? {
+        fun chart(shape: Block.Chart.Kind): Block.Chart? {
             val group = column(part["group"].string)
             val labels = rows.map { it[x].name }.distinct()
-            return series(labels, x, y, group)?.let { Block.Chart(title, unit, kind, axis, labels, it) }
+            return series(labels, x, y, group)?.let { Block.Chart(title, unit, shape, axis, labels, it) }
         }
-        return when (part["chart"].string) {
+        return when (kind) {
             "line" -> chart(Block.Chart.Kind.Line)
             "area" -> chart(Block.Chart.Kind.Area)
             "bar" -> chart(Block.Chart.Kind.Bar)
             "stacked" -> chart(Block.Chart.Kind.Stacked)
-            "histogram" -> histogram(title, unit, y.first())
-            "waterfall" -> steps(title, unit, x, y.first())
+            "histogram" -> histogram(title, unit, y.single())
+            "waterfall" -> steps(title, unit, x, y.single())
             else -> null
         }
     }
@@ -183,26 +191,33 @@ internal class PresentedData(
         val width = (range / count).takeIf { it > 0 } ?: 1.0
         val times = DoubleArray(count)
         for (number in numbers) times[floor((number - low) / width).toInt().coerceIn(0, count - 1)]++
-        // Enough digits that no two ends look the same.
-        val digits = (1 - floor(log10(width)).toInt()).coerceIn(0, MOST_DIGITS)
-
-        fun end(place: Int): String {
-            val number = low + place * width
-            if (digits <= USUAL_DIGITS) return numberWords(number)
-            return BigDecimal
-                .valueOf(number)
-                .setScale(digits, RoundingMode.HALF_UP)
-                .stripTrailingZeros()
-                .grouped()
-        }
+        val ends = endWords(List(count + 1) { low + it * width }, width)
         return Block.Chart(
             title = title,
             unit = null,
             kind = Block.Chart.Kind.Bar,
             axis = columns[y].orEmpty(),
-            labels = List(count) { listOfNotNull("${end(it)} – ${end(it + 1)}", unit).joinToString(" ") },
+            labels = List(count) { listOfNotNull("${ends[it]} – ${ends[it + 1]}", unit).joinToString(" ") },
             series = listOf(Series("Frequency", times.asList())),
         )
+    }
+
+    /** With enough digits that no two ends look the same. */
+    private fun endWords(
+        ends: List<Double>,
+        width: Double,
+    ): List<String> {
+        val digits = (1 - floor(log10(width)).toInt()).coerceAtLeast(0)
+        if (digits > MOST_DIGITS) return ends.map { "$it" }
+        val short = ends.map(::numberWords)
+        if (digits <= USUAL_DIGITS && short.distinct().size == ends.size) return short
+        return ends.map {
+            BigDecimal
+                .valueOf(it)
+                .setScale(digits, RoundingMode.HALF_UP)
+                .stripTrailingZeros()
+                .grouped()
+        }
     }
 
     /** By how much each step goes up or down. */

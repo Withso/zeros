@@ -70,14 +70,12 @@ private fun Block.Chart.range(): Pair<Double, Double> {
     val high = all.max()
     val largest = maxOf(abs(low), abs(high))
     return when {
+        largest < SMALLEST -> (if (kind == Block.Chart.Kind.Line) -1.0 else 0.0) to 1.0
+
         high - low > largest * SAME -> low to high
 
         // A straight line stands in the middle.
-        largest > 0 -> low - largest / 2 to high + largest / 2
-
-        kind == Block.Chart.Kind.Line -> -1.0 to 1.0
-
-        else -> 0.0 to 1.0
+        else -> low - largest / 2 to high + largest / 2
     }
 }
 
@@ -169,6 +167,9 @@ private const val UNGROUPED = 4
 
 /** Numbers that are closer together than this are one, and only the computer sees a difference. */
 private const val SAME = 1e-9
+
+/** Half of the smallest numbers would be zero. */
+private const val SMALLEST = 1e-100
 private val ROUND = listOf("1", "2", "2.5", "5")
 private val HUGE = BigDecimal("1e15")
 private val TINY = BigDecimal("1e-6")

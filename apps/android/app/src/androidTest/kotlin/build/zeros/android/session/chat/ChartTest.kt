@@ -144,6 +144,8 @@ class ChartTest {
             *Kind.entries.map { chart("Many $it", it, *Array(8) { many }) }.toTypedArray(),
         )
         save("chart-odd")
+        // It has no number that could be said.
+        compose.onNodeWithContentDescription("Nothing").assertExists()
         box("Many Stacked").assertExists()
     }
 

@@ -46,11 +46,12 @@ class ChartNumbersTest {
         assertEquals(listOf("1,000,000", "1,000,001", "1,000,002"), lines(1_000_000.0, 1_000_002.0))
         assertEquals(listOf("0", "5e-8", "1e-7"), lines(0.0, 1e-7))
         assertEquals(listOf("0", "5e19", "1e20"), lines(0.0, 1e20))
+        assertEquals(lines(0.0, kind = Kind.Bar), lines(Double.MIN_VALUE, kind = Kind.Bar))
     }
 
     @Test
     fun `equal numbers stand in the middle`() {
-        for (number in listOf(5.0, -5.0, 0.0, 1e-9, 123_456_789.0)) {
+        for (number in listOf(5.0, -5.0, 0.0, 1e-9, 123_456_789.0, Double.MIN_VALUE)) {
             assertTrue(chart(listOf(number, number)).toAxis().heightOf(number) in .3f..0.7f, "$number")
         }
         // The same for a person.
