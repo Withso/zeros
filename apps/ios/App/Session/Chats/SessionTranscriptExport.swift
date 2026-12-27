@@ -33,7 +33,7 @@ extension SessionModel {
             guard let copy = await transcript(.concise, notice: String(localized: "Preparing…")) else { return }
             dismissSaid()
             do {
-                let file = try SessionTranscriptFile.write(copy.text, title: chat.name)
+                let file = try SessionTranscriptFile.write(copy.text, title: listedChat.name)
                 present("share") { SessionShareSheet(file: file) }
             } catch {
                 work.problem = String(localized: "The chat couldn’t be shared. Try again.")

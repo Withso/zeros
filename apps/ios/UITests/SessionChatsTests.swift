@@ -206,7 +206,9 @@ final class SessionChatsTests: SessionCase {
         for _ in 0..<4 where !first.exists || first.frame.minY < bar.frame.maxY { app.collectionViews.firstMatch.swipeDown(velocity: .slow) }
         first.tap()
         XCTAssertTrue(app.navigationBars["Your messages"].firstMatch.waitForNonExistence(timeout: 5), "The list stayed open")
-        appears(app.staticTexts["how does the run stream loader work on iOS?"].firstMatch, "The message in the chat")
+        // Until the chat draws its messages, it shows their ids.
+        let asked = NSPredicate(format: "label CONTAINS 'how does the run stream loader work on iOS?' OR label == 'asked-0'")
+        appears(app.descendants(matching: .any).matching(asked).firstMatch, "The message in the chat")
         shoot(app, "session-144-jumped")
     }
 

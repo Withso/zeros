@@ -23,8 +23,18 @@ internal sealed interface Entry {
         val isReadable: Boolean = true,
         /** Zeros wrote it, to tell the agent what happened in another chat. */
         val isNote: Boolean = false,
+        /** What Zeros sent it for, as `create-pr`. Null for words of a person or of an agent. */
+        val action: String? = null,
+        /** The title of the chat whose agent wrote it, which may be blank. Null if no agent did. */
+        val from: String? = null,
     ) : Entry {
         override val parent: String? get() = null
+
+        /** Work that the agent had handed to another chat is over. */
+        val isChatFinished: Boolean get() = action == "handover-result"
+
+        /** Only a person's own words can be said in another way, and the chat can go on only from where a turn began. */
+        val canChange: Boolean get() = joins == null && action == null && from == null && !isNote
     }
 
     data class Words(
@@ -41,6 +51,8 @@ internal sealed interface Entry {
         /** Bookkeeping that no chat shows. */
         val isQuiet: Boolean,
         val updatedAt: Long?,
+        /** Codex asks the person about a plan with a message. */
+        val isPlan: Boolean = false,
     ) : Entry
 
     data class Thought(

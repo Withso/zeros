@@ -82,7 +82,8 @@ final class SessionChangesTests: SessionCase {
         XCTAssertEqual(create.label, "Create PR")
         shoot(app, "session-111-no-pull-request", settled: pill)
         create.tap()
-        XCTAssertFalse(create.exists && create.isEnabled, "A second tap would send the task twice")
+        let again = app.buttons.matching(NSPredicate(format: "identifier == 'session-pull-request-step' AND enabled == true")).firstMatch
+        XCTAssertTrue(again.waitForNonExistence(timeout: 5), "A second tap would send the task twice")
     }
 
     /// 112: the pull request with its checks.

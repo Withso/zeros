@@ -27,6 +27,9 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
   const missingOnce = new Set();
   const sendKeys = [];
   let uncertain = false;
+  let failSave = false;
+  let loseCreate = false;
+  const createKeys = [];
   const options = { agents: [{ id: "claude", defaultModel: "opus", models: [
     { id: "opus", label: "Claude Opus 5.5", effortLevels: ["low", "medium", "high"], defaultEffort: "high", supportsFast: false },
   ] }] };
@@ -65,8 +68,22 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
       return request.abort();
     }
     writes.push({ path, body: req.postDataJSON() });
+    if (path === base && req.method() === "PATCH") {
+      const { expectedRevision, ...edit } = req.postDataJSON();
+      if (failSave) return request.fulfill({ status: 503, json: { error: { code: "unavailable", message: "Unavailable" } } });
+      if (expectedRevision !== bot.revision) {
+        return request.fulfill({ status: 409, json: { error: { code: "bot_revision_conflict", message: "This Bot changed." } } });
+      }
+      Object.assign(bot, edit, { revision: bot.revision + 1 });
+      return request.fulfill({ json: { bot } });
+    }
     if (path === root + "/bots" && req.method() === "POST") {
       const body = req.postDataJSON();
+      createKeys.push(req.headers()["idempotency-key"]);
+      if (loseCreate) {
+        loseCreate = false;
+        return request.abort();
+      }
       return request.fulfill({ json: { bot: {
         ...bot, ...body, id: randomUUID(), revision: 1, activity: "sleeping", lifecycle: "active", projectId: null,
       } } });
@@ -344,6 +361,52 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     sleepResponse.resolve();
     await expect(details).toContainText("Cloud · Asleep");
     check("On return the Bot details update without a message, a click or reopening the details", writes.length === writesBeforeSwitch);
+    await page.keyboard.press("Escape");
+
+    // General keeps what is typed: closing saves it first, and stays while it can't.
+    await select(bot.id);
+    const general = page.locator("[data-bot-general]");
+    const instructions = general.locator("[data-bot-instructions]");
+    const type = async text => {
+      await page.locator("[data-bot-gear]").click();
+      await instructions.fill(text);
+    };
+    await type("Cite paths.");
+    await page.keyboard.press("Escape");
+    await expect(general).toHaveCount(0);
+    check("Esc while typing instructions saves them", bot.instructions === "Cite paths.");
+    failSave = true;
+    await type("Ask first.");
+    await general.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(general).toContainText("Couldn’t save your changes");
+    await expect(instructions).toHaveValue("Ask first.");
+    failSave = false;
+    await general.getByRole("button", { name: "Retry", exact: true }).click();
+    await expect(general).toHaveCount(0);
+    check("A save that fails on closing keeps General open with the text until Retry saves it", bot.instructions === "Ask first.");
+    await type("Never push to main.");
+    Object.assign(bot, { instructions: "Ask twice.", revision: bot.revision + 1 });
+    await page.keyboard.press("Escape");
+    const conflict = general.locator("[data-bot-conflict]");
+    await expect(conflict.locator("[data-bot-mine]")).toContainText("Never push to main.");
+    await expect(conflict.locator("[data-bot-latest]")).toContainText("Ask twice.");
+    if (shots) await page.screenshot({ path: `${shots}/bots-conflict.png` });
+    const untouched = bot.instructions === "Ask twice.";
+    await conflict.locator("[data-bot-save-mine]").click();
+    await expect(general).toHaveCount(0);
+    check("Instructions another device changed are written over only when the owner says so",
+      untouched && bot.instructions === "Never push to main.");
+
+    // The answer to Create is lost: the same request is asked again, and one Bot opens.
+    const createdBefore = createKeys.length;
+    loseCreate = true;
+    await page.locator("[data-bots-new]").first().click();
+    await creator.locator("[data-bots-creator-name]").fill("Beacon");
+    await creator.locator("[data-bots-create]").click();
+    await expect(creator.locator("[data-bots-creator-hint]")).toHaveText("Checking whether Beacon was saved");
+    await expect(creator).toHaveCount(0, { timeout: 10_000 });
+    const asked = createKeys.slice(createdBefore);
+    check("A lost answer to Create repeats the same request, never a second Bot", asked.length === 2 && !!asked[0] && asked[0] === asked[1]);
   } finally {
     sleepResponse.resolve();
     endPoll();

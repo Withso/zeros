@@ -50,6 +50,57 @@ struct ChatSendQueueTests {
         #expect(queue.next(busy: false)?.id == "b")
     }
 
+    private func changed(_ id: String, _ reset: String = "reset-1", at date: Date? = nil) throws -> QueuedSend {
+        let request = CloudPromptRequest(chatId: "chat", userMessageId: id, agentId: .claude,
+                                         prompt: [.text(text: "again", annotations: nil)], startedAt: 1_790_000_000_000)
+        return QueuedSend(try CloudPendingSend(request), id: id, text: "again", createdAt: date ?? now,
+                          replaced: .init(message: "old", reset: reset))
+    }
+
+    @Test func aChangedMessageKeepsWhatItReplacedUntilTheChatGoesOn() throws {
+        let replaced = QueuedSend.Replaced(message: "old", reset: "reset-1")
+        var queue = ChatSendQueue()
+        queue.enqueue(try changed("a"), first: true)
+        #expect(queue.replaced == replaced && !queue.replacementFailed)
+        queue.begin("a")
+        queue.settle("a", .refused("http_422"), at: now)
+        let saved = try JSONDecoder().decode(ChatSendQueue.self, from: JSONEncoder().encode(queue))
+        #expect(saved == queue && saved.replaced == replaced && saved.replacementFailed)
+
+        // The server takes it at the second try, and it never runs: it is back with what it replaced.
+        queue.retry("a")
+        #expect(!queue.replacementFailed)
+        queue.begin("a")
+        queue.settle("a", .accepted(try receipt("a")), at: now)
+        #expect(queue.entries.isEmpty && queue.replaced == replaced && !queue.replacementFailed)
+        queue.observe(try status("a", "failed"))
+        #expect(queue.entries.first?.reason == ChatSendQueue.notDelivered && queue.replaced == replaced && queue.replacementFailed)
+
+        // Another message ran meanwhile.
+        queue.enqueue(try send("b"))
+        #expect(queue.replaced == replaced)
+        let later = now.addingTimeInterval(5)
+        _ = queue.remove("a").map { queue.putBack($0, at: 1) }
+        queue.begin("b")
+        queue.settle("b", .accepted(try receipt("b")), at: later)
+        queue.observe(try status("b", "completed"), at: later)
+        #expect(queue.replaced == nil && queue.entries.map(\.id) == ["a"])
+    }
+
+    @Test func theTurnStoppedForAChangeDoesntCountAsGoingOn() throws {
+        var queue = ChatSendQueue()
+        queue.enqueue(try send("before"))
+        queue.begin("before")
+        queue.settle("before", .accepted(try receipt("before")), at: now)
+        queue.agentBegan()
+        queue.enqueue(try changed("a", at: now.addingTimeInterval(5)), first: true)
+        queue.observe(try status("before", "cancelled"), at: now.addingTimeInterval(6))
+        #expect(queue.replaced?.reset == "reset-1")
+        // A second cut puts an end to what the first one could bring back.
+        queue.enqueue(try changed("b", "reset-2"), first: true)
+        #expect(queue.entries.compactMap(\.replaced?.reset) == ["reset-2"])
+    }
+
     @Test func aRetryPostsTheSameBytesUnderTheSameID() throws {
         var queue = ChatSendQueue()
         let original = try send("a")

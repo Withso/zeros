@@ -1,0 +1,115 @@
+package build.zeros.session.chat
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import build.zeros.core.turns.Attachment
+import build.zeros.design.ZerosColors
+import build.zeros.design.ZerosType
+import build.zeros.design.withShortWords
+import build.zeros.session.R
+
+/** What was sent with a message, above its words: pictures side by side, then files below each other. */
+@Composable
+internal fun AskedAttachments(
+    attachments: List<Attachment>,
+    pictures: Pictures,
+    onOpen: (Attachment) -> Unit,
+) {
+    val (sent, files) = attachments.take(MOST).partition { it.kind == Attachment.Kind.Image }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.End) {
+        if (sent.isNotEmpty()) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) { for (picture in sent) SentPicture(picture, pictures) { onOpen(picture) } }
+        }
+        for (file in files) SentFile(file) { onOpen(file) }
+    }
+}
+
+@Composable
+private fun SentPicture(
+    picture: Attachment,
+    pictures: Pictures,
+    onOpen: () -> Unit,
+) {
+    // The picture is cut to its place, so its shorter side has to fill it.
+    val side = with(LocalDensity.current) { 296.dp.roundToPx() }
+    val drawn by rememberDrawn(picture.asPicture().address, side, pictures)
+    Box(
+        Modifier
+            .size(118.dp, 148.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(ZerosColors.bg2)
+            .clickable(role = Role.Image, onClick = onOpen)
+            .semantics { contentDescription = picture.name },
+        contentAlignment = Alignment.Center,
+    ) {
+        val shown = (drawn as? Drawn.Ready)?.image
+        if (shown == null) {
+            Icon(painterResource(R.drawable.ic_chat_picture), null, Modifier.size(20.dp), ZerosColors.fg3)
+        } else {
+            Image(shown, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        }
+    }
+}
+
+@Composable
+private fun SentFile(
+    file: Attachment,
+    onOpen: () -> Unit,
+) {
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(ZerosColors.bg2)
+            .then(if (file.path == null) Modifier else Modifier.clickable(role = Role.Button, onClick = onOpen))
+            .heightIn(min = 52.dp)
+            .padding(start = 12.dp, top = 4.dp, end = 16.dp, bottom = 4.dp),
+        Arrangement.spacedBy(10.dp),
+        Alignment.CenterVertically,
+    ) {
+        Icon(painterResource(R.drawable.ic_chat_file), null, Modifier.size(20.dp), ZerosColors.fg2)
+        Column(Modifier.weight(1f, fill = false)) {
+            Text(
+                file.name.withShortWords(),
+                color = ZerosColors.fg1,
+                overflow = TextOverflow.MiddleEllipsis,
+                maxLines = 1,
+                style = ZerosType.text,
+            )
+            file.size?.let { Text(fileSize(it), color = ZerosColors.fg3, style = SizeStyle) }
+        }
+    }
+}
+
+private val SizeStyle = ZerosType.small.copy(fontSize = 13.sp, lineHeight = 17.sp)
+
+private const val MOST = 50

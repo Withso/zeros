@@ -3,6 +3,7 @@ import type { Workspace } from "../../platform/git";
 import type { PendingWorkspaceCreate } from "../../state/pending-workspaces";
 import { SIDEBAR_VIEW_DEFAULTS } from "../../state/sidebar-list-preferences";
 import type { Project } from "../../state/projects-store";
+import type { MovableSectionId } from "../../state/sidebar-section-layout";
 import { OWN_SECTION_VIEW_DEFAULTS, type OwnSectionView } from "../../state/sidebar-section-view";
 import type { OwnSectionId } from "../../state/sidebar-sections";
 import { deletedRowsLine } from "../../state/sidebar-section-actions";
@@ -10,7 +11,7 @@ import { sectionPaletteEntries } from "../command-palette-model";
 import { addWorkspaceMatches, addWorkspaceRows } from "../sidebar-add-workspaces-model";
 import { sidebarProjectionArgs } from "../sidebar-projection";
 import { filterSidebarWorkspaces, NO_SIGNAL, sidebarFilterCounts, type SidebarWorkspaceSignal } from "../sidebar-view-model";
-import { buildSidebarSections, buildSidebarWorkspaceEntries, sidebarDrawnItems, sidebarNeighborAfterRemoval, sidebarWorkspaceItems, type SidebarSectionId } from "../sidebar-workspace-model";
+import { buildSidebarSections, buildSidebarWorkspaceEntries, sidebarDrawnItems, sidebarNeighborAfterRemoval, sidebarWorkspaceItems, sectionHolding, sectionRowCount, withoutHiddenSections, type SidebarSectionId } from "../sidebar-workspace-model";
 
 const project = (slug: string): Project => ({ id: `project-${slug}`, name: slug, repoRoot: `/repos/${slug}`, repoSlug: slug, originUrl: null, isGitRepository: true, addedAt: 1 });
 const workspace = (slug: string, id: string, createdAt: number, extra: Partial<Workspace> = {}): Workspace => ({ id, repoSlug: slug, repoRoot: `/repos/${slug}`,
@@ -23,12 +24,12 @@ const projects = [project("alpha"), project("beta"), project("empty")];
 const rows = [workspace("alpha", "a1", 40), workspace("alpha", "a2", 30), workspace("beta", "b1", 20), workspace("beta", "b2", 10)];
 const GROUPINGS = [null, "repository", "status", "placement", "owner", "recency", "pr"] as const;
 
-function build(places: Record<string, SidebarSectionId | null>, options: { grouping?: (typeof GROUPINGS)[number]; workspaces?: Workspace[]; sharing?: boolean; hiddenGroups?: string[]; expanded?: Set<string>; hideEmptyGroups?: boolean; pending?: PendingWorkspaceCreate[] } = {}) {
+function build(places: Record<string, SidebarSectionId | null>, options: { grouping?: (typeof GROUPINGS)[number]; workspaces?: Workspace[]; sharing?: boolean; sectionOrder?: MovableSectionId[]; hiddenGroups?: string[]; expanded?: Set<string>; hideEmptyGroups?: boolean; pending?: PendingWorkspaceCreate[] } = {}) {
   const { grouping = "repository", workspaces = rows, sharing = false, hiddenGroups, expanded } = options;
   const view = { ...SIDEBAR_VIEW_DEFAULTS, hideEmptyGroups: !!options.hideEmptyGroups, hiddenGroups: grouping && hiddenGroups ? { [grouping]: hiddenGroups } : {} };
   return buildSidebarSections({
     filter: grouping === "repository" ? "grouped" : grouping === "status" ? "status" : "ungrouped",
-    projects, workspaces, pending: options.pending ?? [], sharing, ownSections: own, expandedWorkspaceIds: expanded,
+    projects, workspaces, pending: options.pending ?? [], sharing, ownSections: own, sectionOrder: options.sectionOrder, expandedWorkspaceIds: expanded,
     sectionOf: row => row.id in places ? places[row.id]! : "mine",
     ...sidebarProjectionArgs({ view, sort: "created", groupingId: grouping, projects, unifiedPlacements: false,
       signalOf: () => ({}) as never, activeAt: () => undefined, ownerOf: () => "mine", islandOf: () => null, keepWorkspaceId: null }),
@@ -43,6 +44,21 @@ describe("own sections in the sidebar", () => {
     expect(listed(sections)).toEqual([["Pinned", ["a1"]], ["This week", ["b1"]], ["Waiting", []], ["Following", ["b2"]], ["My workspaces", ["a2"]]]);
     const keys = sections.flatMap(section => section.entries.map(entry => entry.key));
     expect(new Set(keys).size).toBe(keys.length);
+  });
+
+  it.each(GROUPINGS)("take the order the person gave them, with My workspaces last in any, grouped by %s", grouping => {
+    const order = (sectionOrder: MovableSectionId[]) => build({ b1: WEEK, a1: "pinned", b2: "following" }, { grouping, sharing: true, sectionOrder }).map(section => section.label);
+    expect(order(["following", WAITING, "pinned", WEEK])).toEqual(["Following", "Waiting", "Pinned", "This week", "My workspaces"]);
+    expect(order([WAITING, "own-gone"])).toEqual(["Pinned", "Waiting", "This week", "Following", "My workspaces"]);
+  });
+
+  it("leave the list with their rows when hidden, except the open workspace", () => {
+    const sections = build({ b1: WEEK, b2: WEEK, a1: "pinned" });
+    const shown = (keep: string | null) => withoutHiddenSections(sections, [WEEK, "pinned", "following"], keep);
+    expect(listed(shown(null))).toEqual([["Waiting", []], ["My workspaces", ["a2"]]]);
+    expect(listed(shown("b2"))).toEqual([["This week", ["b2"]], ["Waiting", []], ["My workspaces", ["a2"]]]);
+    expect(shown("b2")[0]!.concealed).toBe(true);
+    expect(sidebarDrawnItems(shown("b2"), { collapsedSections: [WEEK], collapsedGroups: [], collapsedRepositories: new Set(), activeSelectionKey: "b2" })).toHaveLength(2);
   });
 
   it("group inside, without the repositories that have nothing there, and My workspaces keeps them all", () => {
@@ -288,6 +304,19 @@ describe("a section's own Group, Sort and Filter", () => {
     expect(sidebarFilterCounts(cloudWeek({})[0]!.workspaces!, () => NO_SIGNAL, row => row === theirs ? "merge-conflicts" : null).prStates).toMatchObject({ open: 1, conflicts: 1, none: 1 });
   });
 
+  it("still holds the rows that its filter hides, for a drag and for the count in View", () => {
+    const sections = week({ unreadOnly: true }, { view: { statuses: ["needs-you", "working"] } });
+    expect([shown(sections), sectionHolding(sections, "a2")?.id]).toEqual([["b1", "b2"], WEEK]);
+    // Three, not four: View's own filter hides a1.
+    expect(sections.map(sectionRowCount)).toEqual([3, 0, 0]);
+    expect(sectionHolding(sections, "gone")).toBeUndefined();
+  });
+
+  it("counts all of a hidden section's rows, though only the open workspace is drawn", () => {
+    const [concealed] = withoutHiddenSections(week({ statuses: ["needs-you"] }, { places: { a1: WEEK, b1: WEEK, b2: WEEK } }), [WEEK], "b2");
+    expect([ids(concealed!.entries), hidden(concealed)]).toEqual([["b2"], ["b1", "a1"]]);
+  });
+
   it("shows a workspace that is still being made, whatever its Group and Filter", () => {
     const create: PendingWorkspaceCreate = { token: "new", repoRoot: "/repos/alpha", repoSlug: "alpha", organizationId: null, placement: "local", startedAt: 1, sectionId: WEEK };
     const section = week({ group: "none", statuses: ["working"] }, { pending: [create] })[0]!;
@@ -314,16 +343,16 @@ describe("what a deleted section says", () => {
 describe("sections in ⌘K", () => {
   const sections = own.map(section => ({ ...section, workspaceIds: [], collapsed: false }));
   const calls: string[] = [];
-  const entries = (options: Partial<Parameters<typeof sectionPaletteEntries>[0]> = {}) => sectionPaletteEntries({ sections, current: null, movable: true, nameable: true,
+  const entries = (options: Partial<Parameters<typeof sectionPaletteEntries>[0]> = {}) => sectionPaletteEntries({ sections, current: null, off: false, movable: true, nameable: true, setOff: off => calls.push(off ? "hide" : "show"),
     create: () => calls.push("new"), move: section => calls.push(section.name), remove: section => calls.push(`remove ${section.name}`), ...options });
   const labels = (options?: Parameters<typeof entries>[0]) => entries(options).map(entry => [entry.label, !!entry.searchOnly]);
 
-  it("offers a new section, and the open workspace's moves once something is typed", () => {
-    expect(labels()).toEqual([["New section", false], ["Move workspace to This week", true], ["Move workspace to Waiting", true]]);
-    expect(labels({ current: sections[0] })).toEqual([["New section", false], ["Move workspace to Waiting", true], ["Remove workspace from This week", true]]);
-    expect(labels({ movable: false, current: sections[0] })).toEqual([["New section", false]]);
+  it("offers a new section, and Show sections and the open workspace's moves once something is typed", () => {
+    expect(labels()).toEqual([["New section", false], ["Hide sections", true], ["Move workspace to This week", true], ["Move workspace to Waiting", true]]);
+    expect(labels({ current: sections[0] })).toEqual([["New section", false], ["Hide sections", true], ["Move workspace to Waiting", true], ["Remove workspace from This week", true]]);
+    expect(labels({ movable: false, current: sections[0], off: true })).toEqual([["New section", false], ["Show sections", true]]);
     expect(labels({ nameable: false, sections: [] })).toEqual([]);
     for (const entry of entries({ current: sections[0] })) if (entry.target.type === "section") entry.target.run();
-    expect(calls).toEqual(["new", "Waiting", "remove This week"]);
+    expect(calls).toEqual(["new", "hide", "Waiting", "remove This week"]);
   });
 });

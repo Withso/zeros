@@ -116,7 +116,7 @@ struct SessionComposer: View {
                 }
                 .transition(.asymmetric(insertion: .opacity, removal: .opacity.animation(.easeOut(duration: 0.1))))
             }
-            .glassEffect(.regular, in: .rect(cornerRadius: model.fieldIsOpen ? ComposerSize.openCorner : ComposerSize.closedHeight / 2,
+            .glassEffect(.board, in: .rect(cornerRadius: model.fieldIsOpen ? ComposerSize.openCorner : ComposerSize.closedHeight / 2,
                                              style: .continuous))
             // Without this iOS 27 takes the last round button's place for the whole field's, and a finger on the words
             // finds nothing with VoiceOver.
@@ -174,6 +174,7 @@ struct SessionComposer: View {
                     field.words = CGRect(x: place.minX, y: place.minY, width: field.frame.width, height: place.height)
                 }
                 .padding(.top, composer.items.isEmpty ? 14 : 0)
+            if model.changesSent { SessionFilesSwitch(model: model).padding(.top, SessionField.barGap).padding(.horizontal, 16) }
             buttons.padding(.top, SessionField.barGap).padding([.horizontal, .bottom], SessionField.barEdge)
         }
         .overlay(alignment: .topTrailing) {
@@ -205,7 +206,7 @@ struct SessionComposer: View {
     private var head: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                Text("Editing queued message").boardFont(14).foregroundStyle(ZerosColor.secondary)
+                Text(model.changesSent ? "Editing your message" : "Editing queued message").boardFont(14).foregroundStyle(ZerosColor.secondary)
                 Spacer(minLength: 0)
                 ComposerRoundButton(image: "lucide-x", label: "Stop editing", side: 28) { model.stopEditing() }
                     .accessibilityIdentifier("composer-stop-editing")
@@ -233,8 +234,8 @@ struct SessionComposer: View {
                 if menu.isPlan { ComposerPlanChip { model.choose(ComposerAgentMenu.planOff) } }
             }
             Spacer(minLength: 0)
-            // While you change a waiting message its place is taken.
-            if model.editing == nil { microphone(ComposerSize.button, filled: false) }
+            // While you change a waiting message its place is taken. A sent one leaves again like a new one.
+            if !savesTheChange { microphone(ComposerSize.button, filled: false) }
             if SessionStopButton.isShown(model) { SessionStopButton(model: model, side: ComposerSize.button) }
             sendButton(ComposerSize.button)
         }
@@ -242,6 +243,8 @@ struct SessionComposer: View {
         // when a sent message makes it lower.
         .geometryGroup()
     }
+
+    private var savesTheChange: Bool { model.editing != nil && !model.changesSent }
 
     private func addMenu(_ side: CGFloat) -> some View {
         ComposerAddMenu(side: side, photos: { field.showsPhotos = true }, camera: camera,
@@ -257,7 +260,7 @@ struct SessionComposer: View {
     }
 
     private func sendButton(_ side: CGFloat) -> some View {
-        ComposerSendButton(face: composer.isLeaving ? .leaving : model.editing != nil ? .change : .send,
+        ComposerSendButton(face: composer.isLeaving ? .leaving : savesTheChange ? .change : .send,
                            isOn: composer.isLeaving || model.canSendMessage, side: side) { model.send() }
     }
 
@@ -366,7 +369,7 @@ struct SessionComposer: View {
     }
 }
 
-/// Send. White when there is something to send, the loader while it waits for its files, a tick for a changed message.
+/// Send. White when there is something to send, the loader while it waits for its files, a tick for a changed waiting message.
 struct ComposerSendButton: View {
     enum Face { case send, change, leaving }
 

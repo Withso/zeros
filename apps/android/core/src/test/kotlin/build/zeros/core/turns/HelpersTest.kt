@@ -216,7 +216,7 @@ class HelpersTest {
                 runs("ls", status = Status.Running, parent = "call-help-Speed")
                 turn("ask-go", "cancelled")
             }
-        assertEquals(listOf("> go", "helpers: Speed Stopped"), story.sketch())
+        assertEquals(listOf("> go", "helpers: Speed Stopped", "-- stopped Unknown"), story.sketch())
         assertEquals(listOf("[Ran 1]"), story.helper("Speed").sketch)
         assertTrue(story.page().background.isEmpty)
     }

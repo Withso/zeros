@@ -88,27 +88,45 @@ public data class ChatTurn(
     val answers: List<String> = emptyList(),
 )
 
-/** Another chat as the Mac attaches it: every request with its last answer, without the work between them. */
+/**
+ * Another chat as the Mac attaches it: every request with its last answer, without the work between them. In [room]
+ * bytes, and when it is longer, the newest part is the one that counts.
+ */
 public fun conciseTranscript(
     title: String,
     turns: List<ChatTurn>,
     at: Instant,
+    room: Int,
 ): String {
     val stamp = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm'Z'").format(at.atOffset(ZoneOffset.UTC))
     val head = "# ${title.trim().ifEmpty { "Untitled chat" }}\n\n$stamp · concise transcript\n\n---"
     val sections = turns.map { it.section }.filter { it.isNotEmpty() }
-    // When it is too long, the newest part is the one that counts.
-    var room = LONGEST_TRANSCRIPT - head.length
+    val free = room - "$head\n\n$OMITTED\n\n\n".bytes
+    var left = free
     val kept =
         sections.takeLastWhile {
-            room -= it.length + 2
-            room >= 0
+            left -= "\n\n$it".bytes
+            left >= 0
         }
-    val cut =
-        "_… earlier messages omitted (transcript too large to copy in full)._".takeIf {
-            kept.size < sections.size
-        }
-    return (listOfNotNull(head, cut) + kept).joinToString("\n\n", postfix = "\n")
+    val newest = kept.ifEmpty { listOfNotNull(sections.lastOrNull()?.end(free)?.ifEmpty { null }) }
+    val cut = OMITTED.takeIf { newest != sections }
+    return (listOfNotNull(head, cut) + newest).joinToString("\n\n", postfix = "\n")
+}
+
+private val String.bytes: Int get() = encodeToByteArray().size
+
+/** As much of its end as fits into [room] bytes. */
+private fun String.end(room: Int): String {
+    var start = length
+    var left = room
+    while (start > 0) {
+        val letter = codePointBefore(start)
+        val width = Character.charCount(letter)
+        left -= substring(start - width, start).bytes
+        if (left < 0) break
+        start -= width
+    }
+    return substring(start)
 }
 
 private val ChatTurn.section: String
@@ -128,4 +146,4 @@ private val String.shortened: String
     }
 
 private const val LONGEST_MESSAGE = 20_000
-private const val LONGEST_TRANSCRIPT = 2_000_000
+private const val OMITTED = "_… earlier messages omitted (transcript too large to copy in full)._"

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Lets Android's share window show the chats of ShareTargets. The first screen of the app names this file as
+    android.app.shortcuts. Until it does, nothing uses it.
+-->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    tools:ignore="UnusedResources">
+
+    <share-target android:targetClass="build.zeros.composer.intake.ShareActivity">
+        <data android:mimeType="*/*" />
+        <category android:name="build.zeros.composer.CHAT" />
+    </share-target>
+</shortcuts>

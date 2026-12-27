@@ -32,14 +32,19 @@ struct SessionTitleMenu: View {
                 Button { model.showChats() } label: { Label { Text("All chats") } icon: { Image("lucide-list-todo") } }
             }
         } label: {
-            SessionTitleLabel(title: Self.title(model), repository: model.row?.repository.repositoryName ?? "",
-                              detail: detail, status: model.status(of: model.key.chatID))
+            let words = Self.words(model)
+            SessionTitleLabel(title: words.title, repository: words.place, detail: words.detail, status: model.status(of: model.key.chatID))
         }
         .menuOrder(.fixed)
         .accessibilityIdentifier("session-title")
     }
 
-    private var detail: String { model.isAsleep && !model.isArchived ? String(localized: "Asleep") : model.chat.name }
+    /// A chat without a message is new: its own name leads, and the workspace stands below.
+    static func words(_ model: SessionModel) -> (title: String, place: String, detail: String) {
+        let repository = model.row?.repository.repositoryName ?? "", chat = model.listedChat.name
+        if SessionTimelineState.current(model) == .empty { return (chat, title(model), repository) }
+        return (title(model), repository, model.isAsleep && !model.isArchived ? String(localized: "Asleep") : chat)
+    }
 }
 
 private struct SessionTitleChats: View {
@@ -62,9 +67,16 @@ private struct SessionTitleChats: View {
 /// Two lines in the bar. Bar items don't grow with the text size, so a long press shows them large.
 struct SessionTitleLabel: View {
     let title: String
+    /// What leads the second line: the repository, or for a new chat its workspace.
     let repository: String
     let detail: String
     let status: WorkspaceChatStatus
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    /// At iOS' largest text sizes the name stands alone. Asked of the app: a bar keeps those sizes from its own parts.
+    private var isAlone: Bool {
+        typeSize.isAccessibilitySize || UIApplication.shared.preferredContentSizeCategory.isAccessibilityCategory
+    }
 
     var body: some View {
         VStack(spacing: 1) {
@@ -73,15 +85,15 @@ struct SessionTitleLabel: View {
                 Text(verbatim: title).font(.headline).foregroundStyle(ZerosColor.ink)
                 Image("lucide-chevron-down").font(.caption2).foregroundStyle(ZerosColor.secondary)
             }
-            HStack(spacing: 5) {
-                if !repository.isEmpty {
-                    Text(verbatim: repository)
+            if !isAlone {
+                HStack(spacing: 5) {
+                    if !repository.isEmpty { Text(verbatim: repository) }
                     // Drawn, not written: the contrast audit judges a written dot.
-                    Circle().frame(width: 2.5, height: 2.5)
+                    if !repository.isEmpty, !detail.isEmpty { Circle().frame(width: 2.5, height: 2.5) }
+                    if !detail.isEmpty { Text(verbatim: detail) }
                 }
-                Text(verbatim: detail)
+                .font(.footnote).foregroundStyle(ZerosColor.secondary)
             }
-            .font(.footnote).foregroundStyle(ZerosColor.secondary)
         }
         .lineLimit(1).truncationMode(.tail)
         // A principal item isn't narrowed by the bar, so a long name would run under back and ⋯.

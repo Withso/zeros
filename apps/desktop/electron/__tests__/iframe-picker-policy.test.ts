@@ -250,6 +250,35 @@ describe("injected picker script", () => {
     else expect(postMessage).not.toHaveBeenCalled();
   });
 
+  it("listens for the person's own Design Mode keys, or for none", () => {
+    const postMessage = vi.fn();
+    const parent = { postMessage };
+    const window = Object.assign(new EventTarget(), { parent });
+    const document = new EventTarget();
+    runInNewContext(PICKER_SCRIPT, { window, document });
+    const tell = (keys: unknown) =>
+      window.dispatchEvent(Object.assign(new Event("message"), { source: parent, data: { type: "zeros:picker:toggle-keys", keys } }));
+    const toggles = (key: string, code: string, held: Partial<Record<"shiftKey" | "metaKey" | "ctrlKey" | "altKey", boolean>>) => {
+      postMessage.mockClear();
+      document.dispatchEvent(Object.assign(new Event("keydown", { cancelable: true }), { key, code, shiftKey: false, metaKey: false, ctrlKey: false, altKey: false, ...held }));
+      return postMessage.mock.calls.length > 0;
+    };
+    const standard = ["D", "KeyD", { shiftKey: true, metaKey: true }] as const;
+
+    tell({ key: "G", code: "KeyG", meta: true, control: true, alt: false, shift: false });
+    expect(toggles("g", "KeyG", { metaKey: true, ctrlKey: true })).toBe(true);
+    expect(toggles("п", "KeyG", { metaKey: true, ctrlKey: true })).toBe(true);
+    expect(toggles("g", "KeyG", { metaKey: true })).toBe(false);
+    expect(toggles(...standard)).toBe(false);
+    tell({ key: "F6", code: "F6", meta: false, control: false, alt: false, shift: false });
+    expect(toggles("F6", "F6", {})).toBe(true);
+    tell(null);
+    expect(toggles("F6", "F6", {})).toBe(false);
+    expect(toggles(...standard)).toBe(false);
+    tell(undefined);
+    expect(toggles(...standard)).toBe(true);
+  });
+
   it("paints overlays through CSSOM so strict style-src CSP pages still work", () => {
     // Fork snapshots serialize style attributes on detached clones; only the
     // rendered overlay and freeze layer must avoid CSP-governed attributes.

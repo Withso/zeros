@@ -26,7 +26,7 @@ extension View {
     /// Apple's glass behind the field and the cards above it.
     func composerCard(corner: CGFloat = ComposerSize.cardCorner) -> some View {
         clipShape(.rect(cornerRadius: corner, style: .continuous))
-            .glassEffect(.regular, in: .rect(cornerRadius: corner, style: .continuous))
+            .glassEffect(.board, in: .rect(cornerRadius: corner, style: .continuous))
     }
 }
 

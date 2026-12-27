@@ -2,7 +2,7 @@
 // renders this in order, and the window and the main process ask it which keys a
 // command answers to. A key of General or View written elsewhere would go stale.
 //
-// Keys are written the macOS way, modifiers first: ⌃⌥⇧⌘, then the key (↵ Return,
+// Keys are written the macOS way, modifiers first, then the key (↵ Return,
 // ← → ↑ ↓ arrows).
 
 export interface ShortcutDef {
@@ -18,6 +18,13 @@ export interface ShortcutDef {
   control?: "everywhere" | "off-mac";
   /** Further keys that work and are never shown. */
   also?: readonly string[];
+  /** The menu bar runs its standard keys, and goes by what a key types. */
+  menu?: true;
+  /** Where it works, when that is only a part of the window. There it wins over a
+   *  shortcut with the same keys that works everywhere. */
+  place?: "terminal" | "composer";
+  /** Why its keys stay as they are. */
+  fixed?: string;
   /** Extra never-shown search terms that widen fuzzy matching. */
   keywords?: readonly string[];
 }
@@ -29,6 +36,9 @@ export interface ShortcutCategory {
   label: string;
   shortcuts: readonly ShortcutDef[];
 }
+
+const NOT_YET = "Can't be changed yet";
+const TEXT_CURSOR = "Shares its keys with the text cursor";
 
 const CATEGORIES = [
   {
@@ -60,12 +70,14 @@ const CATEGORIES = [
         id: "open-settings",
         label: "Open Settings",
         keys: ["⌘,"],
+        menu: true,
         keywords: ["preferences", "options", "configuration"],
       },
       {
         id: "open-folder",
         label: "Open folder…",
         keys: ["⇧⌘O"],
+        menu: true,
         keywords: ["project", "repository", "directory"],
       },
       {
@@ -79,11 +91,14 @@ const CATEGORIES = [
         id: "close-window",
         label: "Close window",
         keys: ["⇧⌘W"],
+        menu: true,
       },
       {
         id: "quit",
         label: "Quit Zeros",
         keys: ["⌘Q"],
+        menu: true,
+        fixed: "Mac apps always quit with ⌘Q",
         keywords: ["exit"],
       },
     ],
@@ -113,9 +128,10 @@ const CATEGORIES = [
       },
       {
         id: "move-sidebar-group",
-        label: "Move sidebar group (on its header)",
+        label: "Move sidebar section or group (on its header)",
         keys: ["⌥↑", "⌥↓"],
-        keywords: ["repository", "status", "reorder", "order", "up", "down"],
+        fixed: TEXT_CURSOR,
+        keywords: ["repository", "status", "pinned", "reorder", "order", "up", "down"],
       },
       {
         id: "toggle-right-panel",
@@ -161,6 +177,7 @@ const CATEGORIES = [
         id: "terminal-tab-by-number",
         label: "Go to terminal panel tab 1–9",
         keys: ["⇧⌘1–9"],
+        fixed: NOT_YET,
         keywords: ["terminal", "shell", "setup", "run", "switch", "tab", "number"],
       },
       {
@@ -174,23 +191,31 @@ const CATEGORIES = [
         id: "toggle-fullscreen",
         label: "Toggle full screen",
         keys: ["⌃⌘F"],
+        menu: true,
+        fixed: "macOS sets these keys",
       },
       {
         id: "zoom-in",
         label: "Zoom in",
         keys: ["⌘="],
+        menu: true,
+        fixed: NOT_YET,
         keywords: ["bigger", "larger"],
       },
       {
         id: "zoom-out",
         label: "Zoom out",
         keys: ["⌘-"],
+        menu: true,
+        fixed: NOT_YET,
         keywords: ["smaller"],
       },
       {
         id: "reset-zoom",
         label: "Reset zoom",
         keys: ["⌘0"],
+        menu: true,
+        fixed: NOT_YET,
         keywords: ["actual size", "100%"],
       },
     ],
@@ -233,12 +258,14 @@ const CATEGORIES = [
         id: "previous-chat",
         label: "Previous chat tab (outside composer)",
         keys: ["⌘←"],
+        fixed: TEXT_CURSOR,
         keywords: ["agent", "conversation", "left", "composer"],
       },
       {
         id: "next-chat",
         label: "Next chat tab (outside composer)",
         keys: ["⌘→"],
+        fixed: TEXT_CURSOR,
         keywords: ["agent", "conversation", "right", "composer"],
       },
       {
@@ -275,12 +302,14 @@ const CATEGORIES = [
         id: "previous-message",
         label: "Previous user message (when the message box is empty)",
         keys: ["⌘↑"],
+        fixed: TEXT_CURSOR,
         keywords: ["jump", "scroll", "up"],
       },
       {
         id: "next-message",
         label: "Next user message (when the message box is empty)",
         keys: ["⌘↓"],
+        fixed: TEXT_CURSOR,
         keywords: ["jump", "scroll", "down"],
       },
       {
@@ -293,36 +322,44 @@ const CATEGORIES = [
         id: "open-model-picker",
         label: "Open the model picker (in composer)",
         keys: ["⌘/"],
+        place: "composer",
         keywords: ["model", "picker", "favorites", "switch"],
       },
       {
         id: "switch-favorite-model",
         label: "Switch to a favorite model (in composer)",
         keys: ["⌃⌘1–7"],
+        place: "composer",
+        fixed: NOT_YET,
         keywords: ["model", "favorites", "picker", "switch", "number"],
       },
       {
         id: "cycle-model-effort",
         label: "Cycle the model's effort (in composer)",
         keys: ["⇧⌘/"],
+        place: "composer",
         keywords: ["model", "effort", "reasoning", "thinking"],
       },
       {
         id: "toggle-model-fast",
         label: "Toggle Fast mode (in composer)",
         keys: ["⇧⌘E"],
+        place: "composer",
         keywords: ["model", "fast", "speed"],
       },
       {
         id: "attach-files",
         label: "Attach files (in composer)",
         keys: ["⌘U"],
+        place: "composer",
         keywords: ["attachment", "file", "upload", "image", "picker", "add"],
       },
       {
         id: "cycle-permission-mode",
         label: "Cycle the agent's mode (in composer)",
         keys: ["⇧Tab"],
+        place: "composer",
+        fixed: NOT_YET,
         keywords: ["permission", "plan", "mode", "approval", "bypass"],
       },
       {
@@ -335,12 +372,16 @@ const CATEGORIES = [
         id: "composer-line-boundary",
         label: "Move caret to start or end of line",
         keys: ["⌘←", "⌘→"],
+        place: "composer",
+        fixed: "macOS sets these keys",
         keywords: ["composer", "cursor"],
       },
       {
         id: "composer-document-boundary",
         label: "Move caret to start or end of composer",
         keys: ["⌘↑", "⌘↓"],
+        place: "composer",
+        fixed: "macOS sets these keys",
         keywords: ["cursor"],
       },
       {
@@ -371,18 +412,24 @@ const CATEGORIES = [
         id: "send-message",
         label: "Send message",
         keys: ["↵"],
+        place: "composer",
+        fixed: NOT_YET,
         keywords: ["submit", "enter", "return"],
       },
       {
         id: "send-now",
         label: "Send now",
         keys: ["⌘↵"],
+        place: "composer",
+        fixed: NOT_YET,
         keywords: ["submit", "queue", "flush"],
       },
       {
         id: "move-queued-message",
         label: "Move queued message",
         keys: ["⌥↑", "⌥↓"],
+        place: "composer",
+        fixed: NOT_YET,
         keywords: ["queue", "reorder", "order", "up", "down"],
       },
       {
@@ -395,6 +442,8 @@ const CATEGORIES = [
         id: "insert-line-break",
         label: "Insert line break",
         keys: ["⇧↵"],
+        place: "composer",
+        fixed: NOT_YET,
         keywords: ["newline", "soft return"],
       },
     ],
@@ -425,6 +474,8 @@ const CATEGORIES = [
         id: "create-workspace-without-sending",
         label: "Create a workspace without sending the prompt",
         keys: ["⌥↵"],
+        place: "composer",
+        fixed: NOT_YET,
         keywords: ["new", "draft", "unsent", "hold", "prompt"],
       },
       {
@@ -437,24 +488,28 @@ const CATEGORIES = [
         id: "close-terminal",
         label: "Close terminal (in a terminal)",
         keys: ["⌘W"],
+        place: "terminal",
         keywords: ["terminal", "shell", "tab"],
       },
       {
         id: "new-terminal",
         label: "New terminal (in a terminal)",
         keys: ["⌘T"],
+        place: "terminal",
         keywords: ["terminal", "shell", "tab"],
       },
       {
         id: "clear-terminal",
         label: "Clear terminal (in a terminal)",
         keys: ["⌘K"],
+        place: "terminal",
         keywords: ["terminal", "shell", "screen", "scrollback", "output", "history"],
       },
       {
         id: "workspace-by-number",
         label: "Go to tab 1–8, ⌘9 for the last",
         keys: ["⌘1–9"],
+        fixed: NOT_YET,
         keywords: ["switch", "tab", "workspace"],
       },
       {
@@ -489,7 +544,7 @@ const CATEGORIES = [
       },
       {
         id: "open-worktree",
-        label: "Open the shown file, or the workspace, in default app",
+        label: "Open file or workspace in default app",
         keys: ["⌘O"],
         keywords: ["editor", "external", "worktree", "reveal", "file"],
       },
@@ -497,6 +552,7 @@ const CATEGORIES = [
         id: "copy-workspace-path",
         label: "Copy workspace path",
         keys: ["⌘C"],
+        fixed: "⌘C always copies",
         keywords: ["worktree", "clipboard", "directory"],
       },
       {
@@ -533,6 +589,7 @@ const CATEGORIES = [
         id: "save-file",
         label: "Save file (in the file editor)",
         keys: ["⌘S"],
+        fixed: NOT_YET,
         keywords: ["write", "editor", "source"],
       },
       {
@@ -585,11 +642,32 @@ export type ShortcutId = (typeof CATEGORIES)[number]["shortcuts"][number]["id"];
 
 export const SHORTCUT_CATEGORIES: readonly ShortcutCategory[] = CATEGORIES;
 
-const BY_ID = new Map(SHORTCUT_CATEGORIES.flatMap(({ shortcuts }) => shortcuts.map((shortcut) => [shortcut.id, shortcut] as const)));
+/** The groups whose keys can be changed. */
+const CHANGEABLE: readonly ShortcutCategory[] = SHORTCUT_CATEGORIES.filter(({ id }) => id === "general" || id === "view");
 
-export function shortcutById(id: ShortcutId): ShortcutDef {
-  return BY_ID.get(id)!;
+/** Why a row's keys can't be changed, or null when they can. */
+export function shortcutFixedReason(shortcut: ShortcutDef): string | null {
+  return shortcut.fixed ?? (CHANGEABLE.some(({ shortcuts }) => shortcuts.includes(shortcut)) ? null : NOT_YET);
 }
+
+/** The commands of the Design tab that have keys with ⌘ or a function key. While it
+ *  has the keyboard they win. Design's own list is features/design-workspace/design-palette.ts.
+ *  `newTab`: only the new Design tab has it. */
+export const DESIGN_SHORTCUTS: readonly { id: string; label: string; keys: string; newTab?: true }[] = [
+  { id: "duplicate", label: "Duplicate", keys: "⌘D" },
+  { id: "copy", label: "Copy", keys: "⌘C" },
+  { id: "rename", label: "Rename", keys: "F2", newTab: true },
+  { id: "cut", label: "Cut", keys: "⌘X" },
+  { id: "agent", label: "Ask agent", keys: "⌘L" },
+  { id: "group", label: "Group", keys: "⌘G" },
+  { id: "frame-selection", label: "Put in a frame", keys: "⌥⌘G" },
+  { id: "ungroup", label: "Ungroup", keys: "⇧⌘G" },
+  { id: "bold", label: "Bold", keys: "⌘B" },
+  { id: "only-canvas", label: "Show only the canvas", keys: "⌘.", newTab: true },
+  { id: "undo", label: "Undo", keys: "⌘Z" },
+  { id: "redo", label: "Redo", keys: "⇧⌘Z" },
+  { id: "properties", label: "Show or hide the properties", keys: "⌘\\" },
+];
 
 /** The cmdk `value` a row filters on: label + chords + keywords + category
  *  + id, joined into one blob (cmdk lowercases and subsequence-matches).
@@ -598,11 +676,12 @@ export function shortcutById(id: ShortcutId): ShortcutDef {
 export function shortcutSearchValue(
   shortcut: ShortcutDef,
   category: ShortcutCategory,
+  keys: readonly string[] = shortcut.keys,
 ): string {
   return [
     category.label,
     shortcut.label,
-    shortcut.keys.join(" "),
+    keys.join(" "),
     ...(shortcut.keywords ?? []),
     shortcut.id,
   ].join(" ");

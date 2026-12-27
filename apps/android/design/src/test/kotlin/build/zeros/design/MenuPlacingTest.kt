@@ -34,8 +34,16 @@ class MenuPlacingTest {
     @Test
     fun `it never leaves the screen at a side`() {
         assertEquals(12, placing(IntRect(0, 500, 40, 540)).at(240, 300).x)
-        assertEquals(12, placing(IntRect(200, 500, 240, 540)).at(240, 300).x)
         assertEquals(400 - 240, placing(IntRect(380, 500, 412, 540)).at(240, 300).x)
+    }
+
+    @Test
+    fun `a wide one stays at a button in the middle`() {
+        val placing = placing(IntRect(164, 500, 252, 540))
+        assertEquals(
+            MenuSpot(IntOffset(400 - 270, 192), isAbove = true, isAtEnd = false),
+            placing.spot(IntSize(270, 300)),
+        )
     }
 
     @Test

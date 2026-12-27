@@ -19,7 +19,7 @@ nonisolated enum Route: Hashable, Codable {
     case chat(ChatCacheKey)
 }
 
-protocol ShellTransport: RepositoryIconReads, SessionTroubleRequests, WorkspaceActions, ComposerRequests {
+protocol ShellTransport: RepositoryIconReads, SessionTroubleRequests, WorkspaceActions, ComposerRequests, SessionSenderReads {
     func range(_ key: ChatCacheKey, request: CloudHistoryRequest) async throws -> CloudHistoryReply<TranscriptRange>
     func since(_ key: ChatCacheKey, revision: Int) async throws -> CloudHistoryReply<CloudMessageDeltaResult>
     func detail(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse
@@ -384,7 +384,8 @@ final class OrganizationStores {
     let recovery: any SessionTroubleRequests
     /// The new workspace being written on Home, for this organization only.
     let newWorkspace: WorkspaceDraft
-    private let cache: any AppCache
+    /// The account's own store: what lies in it goes at sign-out, and with an organization or workspace you lose.
+    let cache: any AppCache
     /// Purges and reactivations of saved workspace data, one at a time in the order access changed.
     private var accessChanges: Task<Void, Never>?
     private var valid = true

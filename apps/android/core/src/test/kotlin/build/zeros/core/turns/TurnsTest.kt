@@ -127,7 +127,7 @@ class TurnsTest {
                 runs("test")
                 turn(ask, "cancelled")
             }
-        assertEquals(listOf("> go", "I run the tests.", "[Ran 1]"), story.sketch())
+        assertEquals(listOf("> go", "I run the tests.", "[Ran 1]", "-- stopped Unknown"), story.sketch())
     }
 
     @Test
@@ -327,6 +327,39 @@ class TurnsTest {
                 .filterIsInstance<Asked>()
                 .associate { it.id to it.author?.name }
         assertEquals(mapOf(mine to null, theirs to "Maya"), authors)
+    }
+
+    @Test
+    fun `a message from another chat carries the title of that`() {
+        val story = Story()
+
+        fun told(
+            by: String,
+            text: String,
+        ) = story.asks(text).also { id -> story.change<Entry.Person>(id) { it.copy(from = by) } }
+        val named = told(by = "Tests", "one")
+        val nameless = told(by = " ", "two")
+        // Whoever that chat belongs to.
+        story.state = LiveState(authors = mapOf(named to Author("Maya")))
+        val asked = story.page().items.filterIsInstance<Asked>()
+        assertEquals(mapOf(named to "Tests", nameless to null), asked.associate { it.id to it.author?.name })
+        assertEquals(listOf(false, false), asked.map { it.canChange })
+    }
+
+    @Test
+    fun `what Zeros sent and what joined a turn can't be changed`() {
+        val story =
+            Story().apply {
+                val first = asks("go")
+                asks("and that", joins = first)
+                asks("Create a PR")
+                change<Entry.Person>("ask-Create a PR") { it.copy(action = "create-pr") }
+            }
+        val asked = story.page().items.filterIsInstance<Asked>()
+        assertEquals(
+            mapOf("go" to true, "and that" to false, "Create a PR" to false),
+            asked.associate { it.text to it.canChange },
+        )
     }
 
     @Test

@@ -839,10 +839,11 @@ final class WorkspaceStore {
 
     /// A new session in this workspace, under a new id. The server creates it with its first message, as on the Mac. One
     /// started earlier whose words were never sent opens again instead, as no list names it, but not from itself.
-    func startSession(in key: ChatCacheKey.Workspace, from current: String? = nil) -> ChatCacheKey? {
+    /// `fresh`: never that one, because the new one takes something along.
+    func startSession(in key: ChatCacheKey.Workspace, from current: String? = nil, fresh: Bool = false) -> ChatCacheKey? {
         guard canStartSession(in: key) else { return nil }
         var chat = ChatCacheKey(workspace: key, chatID: uuid().uuidString.lowercased())
-        if let list = sessions(in: key)?.value,
+        if !fresh, let list = sessions(in: key)?.value,
            let left = drafts.unlisted(in: key.workspaceID, listed: Set(list.chats.map(\.id) + [current].compactMap(\.self))) {
             let earlier = ChatCacheKey(workspace: key, chatID: left)
             // A deleted session takes no more messages: what you wrote there goes on in the new one.

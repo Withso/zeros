@@ -18,7 +18,7 @@ import { CustomizeIcon } from "../shared/ui/customize-icon";
 
 import { cn } from "../shared/ui/cn";
 import { IconButton } from "../shared/ui/primitives/icon-button";
-import { shortcutAriaKeys, shortcutText } from "../state/shortcuts";
+import { useShortcutAriaKeys, useShortcutText } from "../state/shortcuts";
 import { Tooltip } from "../shared/ui/primitives/tooltip";
 
 /** The rail's width; the island's left edge when the sidebar is not docked. */
@@ -182,6 +182,9 @@ export function ShellRail({
 }) {
   const tooltip = useRailTooltipDelay();
   const item = { delay: tooltip.delay, onTooltipOpen: tooltip.onTooltipOpen };
+  const sidebarKeys = useShortcutText("toggle-sidebar");
+  const search = { shortcut: useShortcutText("command-palette"), keyshortcuts: useShortcutAriaKeys("command-palette") };
+  const settings = { shortcut: useShortcutText("open-settings"), keyshortcuts: useShortcutAriaKeys("open-settings") };
   return (
     <nav
       aria-label="App"
@@ -212,7 +215,7 @@ export function ShellRail({
           {...item}
           ref={workspacesRef}
           label="Workspaces"
-          shortcut={shortcutText("toggle-sidebar")}
+          shortcut={sidebarKeys}
           selected={page === "workspaces"}
           badge={workspacesAttention ? "attention" : null}
           tooltipDisabled={!workspacesTooltip}
@@ -229,12 +232,12 @@ export function ShellRail({
             <Bot strokeWidth={1.5} />
           </RailItem>
         )}
-        <RailItem {...item} label="Search" shortcut={shortcutText("command-palette")} keyshortcuts={shortcutAriaKeys("command-palette")} onClick={onSearch} data-sidebar-search="">
+        <RailItem {...item} {...search} label="Search" onClick={onSearch} data-sidebar-search="">
           <Search strokeWidth={1.5} />
         </RailItem>
       </div>
       <div className="mt-auto flex flex-col items-center gap-1">
-        <RailItem {...item} label="Settings" shortcut={shortcutText("open-settings")} keyshortcuts={shortcutAriaKeys("open-settings")} selected={page === "settings"} onClick={onSettings}>
+        <RailItem {...item} {...settings} label="Settings" selected={page === "settings"} onClick={onSettings}>
           <Settings strokeWidth={1.5} />
         </RailItem>
         {profile}
