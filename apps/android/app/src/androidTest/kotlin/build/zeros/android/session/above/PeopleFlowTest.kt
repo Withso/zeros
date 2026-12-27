@@ -6,20 +6,29 @@ import android.graphics.Paint
 import android.util.Base64
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
+import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
 import build.zeros.android.cloud.SampleAccount
 import build.zeros.android.cloud.SampleMessage
 import build.zeros.android.cloud.SampleMessages.agent
 import build.zeros.android.cloud.SampleMessages.person
+import build.zeros.android.cloud.SampleMessages.reading
 import build.zeros.android.cloud.SampleRefusal
 import build.zeros.android.cloud.text
+import build.zeros.android.pressBack
 import build.zeros.android.session.workspace.pictureWithDialogs
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -129,20 +138,22 @@ class PeopleFlowTest : AboveFlow() {
         save("023")
     }
 
+    private fun prompt(
+        words: String,
+        model: String,
+        status: String = "completed",
+    ): SampleMessage {
+        val message = person(words, turn = status)
+        return SampleMessage(message.id, message.kind) { time ->
+            val row = message.payload(time)
+            val summary = row.getValue("turnSummary").jsonObject
+            val run = buildJsonObject { put("model", model) }
+            JsonObject(row + ("turnSummary" to JsonObject(summary + ("run" to run))))
+        }
+    }
+
     @Test
     fun anAnswerByAnotherModelHasOneLine() {
-        fun prompt(
-            words: String,
-            model: String,
-        ): SampleMessage {
-            val message = person(words, turn = "completed")
-            return SampleMessage(message.id, message.kind) { time ->
-                val row = message.payload(time)
-                val summary = row.getValue("turnSummary").jsonObject
-                val run = buildJsonObject { put("model", model) }
-                JsonObject(row + ("turnSummary" to JsonObject(summary + ("run" to run))))
-            }
-        }
         app.cloud.say(
             chat,
             prompt("Check both", "claude-opus-5-6"),
@@ -196,13 +207,17 @@ class PeopleFlowTest : AboveFlow() {
         compose.onNodeWithText("Maya").assertDoesNotExist()
     }
 
-    private fun savedPlan(owner: String) {
+    private fun savedPlan(
+        owner: String,
+        length: Int = 0,
+    ) {
         val prompt = person("Plan the change", turn = "completed")
         val plan = agent("Check both screens first.")
         app.cloud.senders[prompt.id] = owner
         app.cloud.say(
             chat,
             prompt,
+            *Array(length) { if (it % 2 == 0) reading("file$it") else agent("Answer number $it") },
             SampleMessage(plan.id, plan.kind) { time ->
                 JsonObject(plan.payload(time) + ("codexPlanReady" to JsonPrimitive(true)))
             },
@@ -241,5 +256,176 @@ class PeopleFlowTest : AboveFlow() {
         play("approval")
         compose.waitForIdle()
         compose.onNodeWithText("Allow once").assertDoesNotExist()
+    }
+
+    @Test
+    fun myLongSavedPlanCanBeAnswered() {
+        savedPlan(SampleAccount.ID, 998)
+        waitFor(hasText("Answer number 997", substring = true) or hasText("Plan ready for review"))
+        compose.onNodeWithText("Approve").assertIsDisplayed()
+    }
+
+    @Test
+    fun aFailedAttemptWithoutWordsDoesNotChangeTheModel() {
+        app.cloud.say(
+            chat,
+            prompt("First", "claude-opus-5-6"),
+            agent("First answer"),
+            prompt("Try Sonnet", "claude-sonnet-5-6", "failed"),
+            prompt("Try again", "claude-opus-5-6"),
+            agent("Last answer"),
+        )
+        open()
+        waitFor(hasText("Last answer"))
+        compose.onAllNodesWithText("Switched to", substring = true).assertCountEquals(0)
+    }
+
+    @Test
+    fun editingRemovesTheOldModelLineWithThePrompt() {
+        app.cloud.say(
+            chat,
+            prompt("First", "claude-opus-5-6"),
+            agent("First answer"),
+            prompt("Try Sonnet", "claude-sonnet-5-6"),
+            agent("Last answer"),
+        )
+        open()
+        waitFor(hasText("Switched to Sonnet 5.6"))
+        compose.onNodeWithText("Try Sonnet").performTouchInput { longClick() }
+        press("Edit and send again")
+        waitFor(hasText("Editing your message"))
+        val hold = CompletableDeferred<Unit>()
+        val history = "POST /v1/cloud-v2/workspaces/{id}/history"
+        val prompts = "POST /v1/cloud-v2/workspaces/{id}/prompts"
+        for (route in listOf(history, prompts)) {
+            val original = app.cloud.routes.getValue(route)
+            app.cloud.routes[route] = {
+                hold.await()
+                original(it)
+            }
+        }
+        try {
+            field.performTextReplacement("Keep Opus")
+            press("Send")
+            waitFor(hasText("Keep Opus") and !hasSetTextAction())
+            waitUntilGone(hasText("Try Sonnet"))
+            compose.onAllNodesWithText("Switched to", substring = true).assertCountEquals(0)
+        } finally {
+            hold.complete(Unit)
+        }
+    }
+
+    @Test
+    fun aMissingDirectoryDoesNotLetMeEditSomeoneElsesWords() {
+        val other = person("A teammate wrote this")
+        app.cloud.senders[other.id] = SampleAccount.COLLEAGUE
+        app.cloud.routes["GET /v1/organizations/{id}/members"] = { throw SampleRefusal(503, "offline") }
+        app.cloud.say(chat, other, agent("Done"))
+        open()
+        waitFor(hasText("A teammate wrote this"))
+        compose.onNodeWithText("A teammate wrote this").performTouchInput { longClick() }
+        compose.onNodeWithText("Edit and send again").assertDoesNotExist()
+    }
+
+    @Test
+    fun aMissingReceiptNeverPermitsEditing() {
+        val other = person("Another device")
+        app.cloud.senders[other.id] = null
+        app.cloud.say(chat, other, agent("Done"))
+        open()
+        waitFor(hasText("Another device"))
+        compose.onNodeWithText("Another device").performTouchInput { longClick() }
+        compose.onNodeWithText("Edit and send again").assertDoesNotExist()
+    }
+
+    @Test
+    fun yourMessagesOpensWhenReceiptsAreUnavailable() {
+        val history = "POST /v1/cloud-v2/workspaces/{id}/history"
+        val original = app.cloud.routes.getValue(history)
+        app.cloud.routes[history] = {
+            if (it.body.text("op") == "messages.senders") throw SampleRefusal(503, "offline")
+            original(it)
+        }
+        app.cloud.say(chat, person("Unknown author"))
+        open()
+        waitFor(hasText("Unknown author"))
+        menu("Your messages")
+        compose.onNodeWithText("Your messages").assertIsDisplayed()
+        compose.onNodeWithText("Unknown author").assertDoesNotExist()
+        compose.onNodeWithText("Couldn’t load your messages").assertIsDisplayed()
+        app.cloud.routes[history] = original
+        press("Try again")
+        waitFor(hasText("Unknown author"))
+    }
+
+    @Test
+    fun aReceiptFailureKeepsKnownMessagesOnly() {
+        shared()
+        val history = "POST /v1/cloud-v2/workspaces/{id}/history"
+        val original = app.cloud.routes.getValue(history)
+        app.cloud.routes[history] = {
+            if (it.body.text("op") == "messages.senders") throw SampleRefusal(503, "offline")
+            original(it)
+        }
+        compose.runOnIdle { app.cloud.say(chat, person("Who wrote this?")) }
+        waitFor(hasText("Who wrote this?"))
+        menu("Your messages")
+        compose.onNodeWithText("Just the rows").assertIsDisplayed()
+        compose.onNodeWithText("Who wrote this?").assertDoesNotExist()
+        compose.onNodeWithText("Couldn’t load earlier ones").assertIsDisplayed()
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun aDepartedMakerLosesTheNameWhenDetailsOpen() {
+        shared()
+        val members = SampleAccount.members.getValue("members").jsonArray
+        val release = CompletableDeferred<Unit>()
+        app.cloud.routes["GET /v1/organizations/{id}/members"] = {
+            release.await()
+            buildJsonObject { put("members", JsonArray(listOf(members.first()))) }
+        }
+        compose.mainClock.scheduler.advanceTimeBy(181_000)
+        menu("Workspace details")
+        waitFor(hasText("Made on", substring = true))
+        try {
+            compose.onNodeWithText("Maya").assertIsDisplayed()
+        } finally {
+            release.complete(Unit)
+        }
+        waitUntilGone(hasText("Maya"))
+        compose.pressBack()
+        waitFor(hasText("Former member"))
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun returningToTheAppKeepsTheOldNameUntilTheNewOneArrives() {
+        shared()
+        val members = SampleAccount.members.getValue("members").jsonArray
+        val release = CompletableDeferred<Unit>()
+        var reads = 0
+        app.cloud.routes["GET /v1/organizations/{id}/members"] = {
+            reads++
+            release.await()
+            val renamed = JsonObject(members.last().jsonObject + ("display_name" to JsonPrimitive("May")))
+            buildJsonObject { put("members", JsonArray(listOf(members.first(), renamed))) }
+        }
+        val scenario = compose.activityRule.scenario
+        scenario.moveToState(Lifecycle.State.CREATED)
+        compose.mainClock.scheduler.advanceTimeBy(181_000)
+        scenario.moveToState(Lifecycle.State.RESUMED)
+        compose.waitForIdle()
+        try {
+            assertEquals(1, reads)
+            compose.onNodeWithText("Maya").assertIsDisplayed()
+        } finally {
+            release.complete(Unit)
+        }
+        waitFor(hasText("May"))
+        menu("Workspace details")
+        waitFor(hasText("Made on", substring = true))
+        compose.onNodeWithText("May").assertIsDisplayed()
+        assertEquals(1, reads)
     }
 }

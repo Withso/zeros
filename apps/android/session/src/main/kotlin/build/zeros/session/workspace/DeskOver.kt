@@ -7,6 +7,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -281,6 +282,9 @@ private fun WorkspaceDesk.Sheets() {
     val around = around
     val workspace = workspace
     val sheet = opened.sheet
+    if (sheet == DeskSheet.Details || sheet == DeskSheet.Messages) {
+        LaunchedEffect(home, sheet) { home.refreshMembers() }
+    }
     val close = { opened.sheet = null }
 
     val details = remember(workspace) { workspace?.let { Details.of(it, home.viewerId) } }
@@ -329,15 +333,19 @@ private fun WorkspaceDesk.Messages(
     onClose: () -> Unit,
 ) {
     val chat = chat
-    var written by remember(home, chat, isOpen) { mutableStateOf<WrittenMessages?>(null) }
-    if (isOpen && chat != null) LaunchedEffect(home, chat) { home.yourMessages(chat).collect { written = it } }
+    var written by remember(home, chat, isOpen) { mutableStateOf(WrittenMessages()) }
+    var attempt by remember(home, chat, isOpen) { mutableIntStateOf(0) }
+    if (isOpen && chat != null) LaunchedEffect(home, chat, attempt) { home.yourMessages(chat).collect { written = it } }
     YourMessagesSheet(
         written = written.takeIf { isOpen && chat != null },
         onMessage = { message ->
             onClose()
             if (chat != null) requests.goTo?.invoke(chat.address.chatId, message.id)
         },
-        onLoadOlder = { chat?.loadOlder() },
+        onLoadOlder = {
+            if (written.failure != null) attempt++
+            chat?.loadOlder()
+        },
         onClose = onClose,
     )
 }

@@ -122,6 +122,7 @@ class WritersTest {
         shared { shared ->
             shared.person(ANN)
             shared.open()
+            advanceTimeBy(181.seconds)
             shared.members += BO to "Bo"
             val his = shared.person(BO)
             val gone = shared.person("gone")
@@ -154,6 +155,20 @@ class WritersTest {
             shared.isOnline = true
             advanceTimeBy(31.seconds)
             assertEquals(setOf(hers), shared.shown?.keys)
+        }
+
+    @Test
+    fun `a recent member list also covers absent writers on later pages`() =
+        shared { shared ->
+            shared.person(ANN)
+            shared.open()
+            val first = shared.person("gone")
+            shared.refresh()
+            val second = shared.person("left")
+            shared.refresh()
+            assertEquals(1, shared.memberReads)
+            assertEquals(Writer(null), shared.shown?.get(first))
+            assertEquals(Writer(null), shared.shown?.get(second))
         }
 
     @Test

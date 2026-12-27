@@ -280,13 +280,13 @@ public class OrganizationHome internal constructor(
     /** One workspace as it was read last, also once it is archived. Null while no list has it. */
     public fun workspace(id: String): Flow<Workspace?> = lists.state.map { it.find(id) }.distinctUntilChanged()
 
-    /** The other people who wrote in [chat], by the id of the message. Nobody else does where nothing is shared. */
+    /** The known writers in [chat], by the id of the message. Nobody else does where nothing is shared. */
     @OptIn(ExperimentalCoroutinesApi::class)
     public fun writers(chat: Chat): Flow<Map<String, Writer>> =
         workspace(chat.address.workspace.workspaceId)
             .map { it?.following != null }
             .distinctUntilChanged()
-            .flatMapLatest { isShared -> if (isShared) writers.of(chat) else flowOf(emptyMap()) }
+            .flatMapLatest { isShared -> if (isShared) writers.of(chat, includeViewer = true) else flowOf(emptyMap()) }
 
     /** Only messages with a receipt for this account can be its own in a shared chat. */
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -306,11 +306,17 @@ public class OrganizationHome internal constructor(
 
                     true -> {
                         combine(chat.written(), writers.mine(chat)) { written, mine ->
-                            written.copy(messages = written.messages?.filter { it.id in mine })
+                            written.copy(
+                                messages = written.messages?.filter { it.id in mine.ids },
+                                isComplete = written.isComplete && mine.failure == null,
+                                failure = mine.failure ?: written.failure,
+                            )
                         }
                     }
                 }
             }
+
+    public fun refreshMembers(): Unit = writers.refresh()
 
     /** The name of another member, when they still belong to this organization. */
     public fun memberName(id: String): Flow<String?> = writers.name(id)
@@ -410,6 +416,7 @@ public class OrganizationHome internal constructor(
     /** The workspace is on screen until [leave]. */
     public fun show(workspaceId: String) {
         scope.launch {
+            writers.refresh()
             open.value = workspaceId.lowercase()
             read(workspaceId)
         }

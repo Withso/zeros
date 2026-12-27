@@ -5,25 +5,34 @@ import build.zeros.core.CloudFailure
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.transformLatest
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
-/** Someone else who wrote a message. */
+/** A confirmed message writer. */
 public data class Writer(
-    /** Null for a person who isn't in the organization any more. */
+    /** Null for the viewer or a person who isn't in the organization any more. */
     val name: String?,
     val picture: String? = null,
+    val isViewer: Boolean = false,
 )
 
 /**
@@ -48,15 +57,26 @@ internal class Writers(
 
     private val known = mutableMapOf<ChatAddress, Known>()
 
-    /** By account. Null for one that isn't in the organization. */
-    private val people = mutableMapOf<String, Writer?>()
+    /** The complete directory, or null until the first successful read. */
+    private val people = MutableStateFlow<Map<String, Writer>?>(null)
+    private var recent: Job? = null
 
     private val readingMembers = Mutex()
 
+    internal data class Mine(
+        val ids: Set<String>,
+        val failure: CloudFailure?,
+    )
+
+    private data class Receipts(
+        val writers: Map<String, String?>,
+        val failure: CloudFailure? = null,
+    )
+
     /** A missing receipt never means that the viewer wrote the message. */
-    fun mine(chat: Chat): Flow<Set<String>> =
-        byPerson(chat) { known ->
-            known.writers.filterValues { it == viewerId }.keys
+    fun mine(chat: Chat): Flow<Mine> =
+        byPerson(chat).map { result ->
+            Mine(result.writers.filterValues { it == viewerId }.keys, result.failure)
         }
 
     /** A parked plan no longer has a live turn to tell us who asked. */
@@ -70,35 +90,69 @@ internal class Writers(
             known.writers[turn] == viewerId
         }
 
-    fun of(chat: Chat): Flow<Map<String, Writer>> =
-        byPerson(chat) { known ->
-            readMembers(known.writers.values.filterNotNull())
-            others(known)
-        }
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun of(
+        chat: Chat,
+        includeViewer: Boolean = false,
+    ): Flow<Map<String, Writer>> =
+        byPerson(chat)
+            .mapNotNull { result -> result.writers.takeUnless { it.isEmpty() && result.failure != null } }
+            .transformLatest { receipts ->
+                // The receipt alone settles ownership, even while a name is unavailable.
+                emit(receipts)
+                retry { readMembers(receipts.values.filterNotNull()) }
+            }.combine(people) { receipts, members ->
+                buildMap {
+                    for ((message, id) in receipts) {
+                        if (id == viewerId) {
+                            if (includeViewer) put(message, Writer(null, isViewer = true))
+                        } else if (id != null && members != null) {
+                            put(message, members[id] ?: Writer(null))
+                        }
+                    }
+                }
+            }.distinctUntilChanged()
+            .flowOn(scope.coroutineContext.minusKey(Job))
 
     fun name(id: String): Flow<String?> =
         flow {
+            emit(people.value?.get(id)?.name)
             retry { readMembers(listOf(id)) }
-            emit(people[id]?.name)
-        }.flowOn(scope.coroutineContext.minusKey(Job))
+            emitAll(people.map { it?.get(id)?.name })
+        }.distinctUntilChanged().flowOn(scope.coroutineContext.minusKey(Job))
+
+    /** The last list remains on screen while the app checks for departures or new names. */
+    fun refresh() {
+        scope.launch {
+            readingMembers.withLock {
+                if (people.value == null || recent?.isActive == true) return@withLock
+                try {
+                    updateMembers()
+                } catch (_: CloudFailure) {
+                    // Another visit can try again.
+                }
+            }
+        }
+    }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    private fun <T> byPerson(
-        chat: Chat,
-        select: suspend (Known) -> T,
-    ): Flow<T> =
+    private fun byPerson(chat: Chat): Flow<Receipts> =
         chat.state
             .mapNotNull { it.transcript }
+            .map { known.getOrPut(chat.address, ::Known).asked(it) }
             .distinctUntilChanged()
-            .transformLatest { transcript ->
-                val known = known.getOrPut(chat.address, ::Known)
-                val ids = known.asked(transcript)
-                val result =
-                    retry {
+            .transformLatest { ids ->
+                val known = known.getValue(chat.address)
+                while (true) {
+                    try {
                         known.reading.withLock { read(chat.address, known, ids) }
-                        select(known)
+                        break
+                    } catch (failure: CloudFailure) {
+                        emit(Receipts(known.writers.toMap(), failure))
+                        delay(RETRY)
                     }
-                emit(result)
+                }
+                emit(Receipts(known.writers.toMap()))
             }.distinctUntilChanged()
             .flowOn(scope.coroutineContext.minusKey(Job))
 
@@ -130,20 +184,21 @@ internal class Writers(
 
     private suspend fun readMembers(ids: List<String>) =
         readingMembers.withLock {
-            val missing = ids.filter { it != viewerId && it !in people }
-            if (missing.isEmpty()) return@withLock
-            val members = client.members(organizationId)
-            people.clear()
-            missing.forEach { people[it] = null }
-            members.forEach { people[it.id] = it.writer }
+            val members = people.value
+            if (ids.none { it != viewerId && (members == null || it !in members) }) return@withLock
+            if (members != null && recent?.isActive == true) return@withLock
+            if (members == null) recent?.join()
+            updateMembers()
         }
 
-    private fun others(known: Known): Map<String, Writer> =
-        buildMap {
-            for ((message, writer) in known.writers) {
-                if (writer != null && writer != viewerId) put(message, people[writer] ?: Writer(null))
-            }
+    private suspend fun updateMembers() {
+        try {
+            people.value = client.members(organizationId).associate { it.id to it.writer }
+        } finally {
+            currentCoroutineContext().ensureActive()
+            recent = scope.launch { delay(3.minutes) }
         }
+    }
 
     private companion object {
         /** The most messages that the server takes in one question. */

@@ -25,6 +25,7 @@ import build.zeros.core.turns.ChatReader
 import build.zeros.core.turns.LiveAgent
 import build.zeros.core.turns.LiveState
 import build.zeros.core.turns.Merge
+import build.zeros.core.turns.Turning
 import build.zeros.core.turns.Working
 import build.zeros.core.turns.WorkspaceFiles
 import kotlinx.coroutines.Dispatchers
@@ -52,8 +53,9 @@ public data class ChatFacts(
     val isAskingPerson: Boolean = false,
     /** The setting "In-between messages". */
     val showsInBetween: Boolean = true,
-    /** Who wrote a message, by its id. Only other people than the one who reads. */
-    val authors: Map<String, Author> = emptyMap(),
+    /** Who wrote a message, by its id. A present key with no author is the viewer. */
+    val authors: Map<String, Author?> = emptyMap(),
+    val unknownWriter: Author? = null,
     /** Messages of this phone that the chat doesn't have yet. */
     val outgoing: List<Asked> = emptyList(),
     /** The message that the first of them is said instead of. That one and all after it are gone. */
@@ -146,6 +148,7 @@ private class Pages {
                 isAskingPerson = facts.isAskingPerson,
                 showsInBetween = facts.showsInBetween,
                 authors = facts.authors,
+                unknownWriter = facts.unknownWriter,
                 background = now.background,
                 merges = facts.merges,
                 stopped = facts.stopped,
@@ -212,7 +215,8 @@ private class Pages {
 
 /** Without the message [id] and all after it. */
 private fun ChatPage.before(id: String?): ChatPage {
-    val place = items.indexOfFirst { it.id == id }
+    if (id == null) return this
+    val place = items.indexOfFirst { it.id == id || (it is Turning && it.promptId == id) }
     return if (place < 0) this else copy(items = items.take(place))
 }
 
