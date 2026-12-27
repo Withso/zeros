@@ -646,6 +646,21 @@ import ZerosCore
         try await screen(codexPlan + rows, agent: "codex", mode: "plan", writes: writes)
     }
 
+    @Test func aCodexApprovalSurvivesAReopenOnlyAfterTheServerTakesIt() async throws {
+        let screen = try await codex()
+        await server.refuseNext(503, "agent_credentials_unavailable")
+        screen.desk.answer(try plan(screen), .approve)
+        try await sessionWait { screen.sender.queue.entries.first?.state == .notSent }
+        let fresh = try await codex()
+        #expect(fresh.desk.front != nil)
+        fresh.desk.answer(try plan(fresh), .approve, note: "Keep the old API")
+        try await sessionWait { fresh.sender.newest != nil }
+        let again = try await codex()
+        #expect(again.desk.front == nil)
+        let next = try await codex(more: .codexPlan("p2", "# Another plan"))
+        #expect(try plan(next).source == .written("p2"))
+    }
+
     @Test(.timeLimit(.minutes(1))) func approvingCodexPlanTellsItToGoAheadOnceAndLeavesPlanMode() async throws {
         let screen = try await codex()
         let shown = try plan(screen)
