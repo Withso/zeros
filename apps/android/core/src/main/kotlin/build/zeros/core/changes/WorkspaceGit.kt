@@ -175,6 +175,28 @@ internal class WorkspaceGit(
         }
     }
 
+    /** A squash can leave the entire old diff. Only a child of the merged head proves a later commit. */
+    suspend fun hasWorkAfter(head: String?): Boolean {
+        if (counts().uncommitted > 0) return true
+        if (head.isNullOrBlank()) return false
+        val log =
+            ask("git.log", Log.serializer()) {
+                put("base", head)
+                put("limit", 100)
+            }
+        return log.commits.any { head in it.parents }
+    }
+
+    @Serializable
+    private class Log(
+        val commits: List<Commit>,
+    )
+
+    @Serializable
+    private class Commit(
+        val parents: List<String>,
+    )
+
     suspend fun hasChanges(): Boolean = ask("git.hasChanges", GitHasChanges.serializer()) {}.hasChanges
 
     suspend fun status(forFirstPush: Boolean = false): GitStatus =

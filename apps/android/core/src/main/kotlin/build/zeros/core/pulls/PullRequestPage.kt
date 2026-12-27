@@ -64,6 +64,7 @@ public class PullRequestPage internal constructor(
     private val clock: Clock = Clock.systemUTC(),
     /** Null where only GitHub is asked. */
     private val local: LocalBranch? = null,
+    private val history: MergeHistory? = null,
 ) {
     /** What came of one question. */
     private class Answer<out T>(
@@ -303,6 +304,7 @@ public class PullRequestPage internal constructor(
     private fun accept(next: GithubReply<GithubPull>) {
         val last = pull?.result
         val new = next.result
+        if (new.isMerged) history?.observed(place.repository, new)
         if (last?.headSha != new.headSha) checks = null
         if (last?.number != new.number) reviews = null
         // GitHub can be a moment behind its own merge, and nothing takes a merge back.

@@ -269,6 +269,47 @@ class PullsAppTest {
         }
     }
 
+    @Test
+    fun chatReviewOffersAnotherRequestAfterNewWork() {
+        allowPullRequest()
+        mergeOnTheMac()
+        open()
+        waitFor(LINE)
+        save("session-115")
+        button("More").performClick()
+        waitFor("Changes, 5")
+        tap("Changes, 5")
+        waitFor("ActivityLead.swift")
+        letTimePass()
+        text("Create PR").assertIsEnabled()
+        app.cloud.git.commit(running)
+        letTimePass()
+        waitWithout("Create PR")
+    }
+
+    @Test
+    fun chatReviewRemembersAnOlderMergeOnAnotherBranch() {
+        pull.merge()
+        app.cloud.routes["GET /v1/cloud-v2/workspaces/{id}/github/merged-pulls"] = { request ->
+            assertTrue("merged-pulls-v1" in request.headers["X-Zeros-Client-Features"].orEmpty())
+            buildJsonObject {
+                putJsonArray("items") {
+                    addJsonObject {
+                        put("repository", running.repository)
+                        put("number", 411)
+                        put("mergedAt", checkNotNull(pull.mergedAt).toEpochMilli())
+                        put("headSha", pull.head)
+                    }
+                }
+                put("nextBefore", JsonNull)
+            }
+        }
+        open()
+        waitFor(BOX)
+        letTimePass()
+        text("Pull request #411 merged").assertIsDisplayed()
+    }
+
     // Looking.
 
     @Test
@@ -629,6 +670,7 @@ class PullsAppTest {
         waitFor("thanks, archive it tomorrow")
         assertTrue(top(BOX) < top(LINE) && top(LINE) < top("thanks, archive it tomorrow"))
         save("line")
+        save("session-115-line")
     }
 
     /** The last turn of the drawing, with one above it. */

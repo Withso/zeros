@@ -5,6 +5,7 @@ import build.zeros.core.WorkspacePullRequest
 import build.zeros.core.WorkspaceRepository
 import build.zeros.core.pulls.AgentJob
 import build.zeros.core.pulls.JobOutcome
+import build.zeros.core.pulls.MergeRecord
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -257,6 +258,26 @@ class ChangesPullRequestTest {
                 phone.workspace.value.mainPullRequest
                     ?.number,
             )
+        }
+
+    @Test
+    fun `an old diff and unrelated commit do not count as new work after a squash`() =
+        runTest {
+            val phone = phone()
+            phone.change { copy(github = pullRequest(412).copy(state = "merged", headSha = "checkout")) }
+            phone.answer("git.changeCounts", """{"uncommitted":0}""")
+            phone.answer("git.log", """{"commits":[{"parents":["another"]}]}""")
+            val changes = phone.opened()
+            assertFalse(changes.state.value.offersPullRequest)
+            changes.merged(listOf(MergeRecord(phone.workspace.value.repository, 412, 1, "original")))
+            runCurrent()
+            assertFalse(changes.state.value.offersPullRequest)
+            phone.answer("git.log", """{"commits":[{"parents":["original"]}]}""")
+            changes.refresh()
+            assertTrue(changes.state.value.offersPullRequest)
+            assertEquals("original", phone.fields.last().text("base"))
+            phone.change { copy(github = pullRequest(413)) }
+            assertFalse(changes.state.value.offersPullRequest)
         }
 
     private fun TestScope.phone() =

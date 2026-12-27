@@ -60,6 +60,7 @@ internal class SampleGithub(
 
     init {
         open(cloud.running, SamplePull.redesign(cloud.running))
+        cloud.routes["GET /v1/cloud-v2/workspaces/{id}/github/merged-pulls"] = { throw SampleRefusal(404, "not_found") }
         cloud.routes["POST /v1/cloud-v2/workspaces/{id}/github"] = { answer(cloud.workspace(it), it) }
         cloud.routes["GET /v1/cloud-v2/organizations/{id}/repository-behavior"] = { behavior() }
     }

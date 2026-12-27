@@ -50,7 +50,6 @@ import build.zeros.core.send.StopState
 import build.zeros.core.send.asked
 import build.zeros.core.turns.Asked
 import build.zeros.core.turns.Author
-import build.zeros.core.turns.Merge
 import build.zeros.core.turns.Said
 import build.zeros.core.turns.TurnEnd
 import build.zeros.session.chat.ChatBackground
@@ -163,7 +162,7 @@ public fun SessionScreen(
                         isStopping = sending.stop == StopState.Stopping,
                         reconnectingSince = known.reconnecting?.since?.toEpochMilli(),
                         inCards = remember(known.asks) { known.asks.messageIds },
-                        merges = around.merged()?.let { listOf(Merge(it.number, it.at.toEpochMilli())) }.orEmpty(),
+                        merges = around.merges(),
                     ),
                 requests = requests,
             )
