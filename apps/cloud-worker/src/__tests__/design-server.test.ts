@@ -163,9 +163,10 @@ describe("the desktop Design engine on a VM checkout", () => {
         { operationId: "color", type: "node.set-styles", nodeId: "second", styles: { color: "red" } },
       ] } });
     const saved = await readFile(at, "utf8");
-    expect(saved).toContain(':is([data-oid=title],[data-oid="second"]), .note {color:teal}');
+    expect(saved).toContain('[data-oid=title], .note {color:teal}');
+    expect(saved).toContain('[data-oid="second"] {color:red}');
     expect(saved).toContain('<h1 data-oid="title">Hello</h1>');
-    expect(saved).toMatch(/<h1 data-oid="second" style="color:\s*red/);
+    expect(saved).toContain('<h1 data-oid="second">Hello</h1>');
     await call("design.history.undo");
     expect(await readFile(at, "utf8")).toBe(source);
   });

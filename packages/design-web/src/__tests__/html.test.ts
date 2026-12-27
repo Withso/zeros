@@ -13,6 +13,8 @@ import {
   mutateDesignNodeTextSource,
   parseDesignWebProjection,
 } from "../html";
+import { mutateDesignNodeStyles } from "../css";
+import { createDesignWebDocumentState } from "../revision";
 import { FRAME_HTML, webState } from "./fixtures";
 
 describe("HTML source adapter", () => {
@@ -219,6 +221,40 @@ describe("HTML source adapter", () => {
     );
   });
 
+  it.each(["", " !important"])("keeps both layers editable with their own declarations%s", priority => {
+    const rule = `[data-oid=card]{padding:8px${priority}}`;
+    const original = `<style>${rule}</style><div data-oid="card">Card</div>`;
+    const copy = mutateDesignNodeDuplicateSource(original, "card", "copy");
+    const otherRule = `[data-oid="copy"]{padding:8px${priority}}`;
+    for (const [id, untouched] of [["card", otherRule], ["copy", rule]] as const) {
+      for (const padding of ["20px", null]) {
+        const state = createDesignWebDocumentState({ documentId: "page", entryFile: "index.html", files: { "index.html": copy } });
+        const edited = mutateDesignNodeStyles(state, { nodeId: id, styles: { padding } }).files["index.html"]!;
+        expect(edited).toContain(untouched);
+        expect(edited.match(/padding:8px/g)).toHaveLength(1);
+        if (padding) expect(edited).toContain(`padding:20px${priority}`);
+        else expect(edited).not.toContain("style=");
+      }
+    }
+  });
+
+  it("keeps a negated selector flat and copies only the matching branch of a group", () => {
+    const rules = '[data-oid=card], .other{padding:8px}b:not([data-oid=card]){color:red}';
+    const source = `<style>${rules}</style><b data-oid="card">A</b>`;
+    const copied = mutateDesignNodeDuplicateSource(source, "card", "second");
+    const again = mutateDesignNodeDuplicateSource(copied, "second", "third");
+    expect(again).toContain('[data-oid=card], .other{padding:8px}');
+    expect(again.match(/\.other/g)).toHaveLength(1);
+    expect(again).toContain('b:not([data-oid=card],[data-oid="second"],[data-oid="third"]){color:red}');
+  });
+
+  it("makes 300 copies without nesting the original selector", () => {
+    let page = '<style>[data-oid=card]{color:teal}</style><div data-oid="card">A</div>';
+    for (let i = 0; i < 300; i++) page = mutateDesignNodeDuplicateSource(page, "card", "copy-" + i);
+    expect(page.match(/color:teal/g)).toHaveLength(301);
+    expect(page).not.toContain(":is(");
+  }, 30_000);
+
   it("carries nested selectors to a copy and a copy of that copy", () => {
     const styles = String.raw`@media screen { [data-oid=page] > [data-oid='card'] {
   & [data-oid="l\61 bel"]:not([data-oid=card]) { color: teal }
@@ -226,8 +262,8 @@ describe("HTML source adapter", () => {
 .other { content: '[data-oid=card]' }`;
     const html = `<style>${styles}</style><main data-oid="page"><div data-oid="card"><b data-oid="label">A</b></div></main>`;
     const copy = mutateDesignNodeDuplicateSource(html, "card", "copy");
-    expect(copy).toContain(`[data-oid=page] > :is([data-oid='card'],[data-oid="copy"])`);
-    expect(copy).toContain(String.raw`& :is([data-oid="l\61 bel"],[data-oid="copy-label"]):not(:is([data-oid=card],[data-oid="copy"]))`);
+    expect(copy).toContain(`[data-oid=page] > [data-oid="copy"]`);
+    expect(copy).toContain(String.raw`& [data-oid="copy-label"]:not([data-oid="copy"])`);
     expect(copy).toContain(".other { content: '[data-oid=card]' }");
     expect(mutateDesignNodeDuplicateSource(copy, "copy", "next")).toContain('[data-oid="next-copy-label"]');
   });

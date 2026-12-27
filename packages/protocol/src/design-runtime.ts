@@ -6180,47 +6180,80 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
     return candidate;
   }
 
-  // CSSOM serializes attribute values as quoted strings. Match the source
-  // adapter's :is() expansion without changing declaration or rule identity.
-  function prepareCopySelectors(plan, ids) {
+  // Work on the frame's own sheets only. Linked and generated sheets have
+  // no corresponding edit in the saved frame.
+  function prepareCopySelectors(plan, ids, commit) {
     if (!ids.size) return;
+    function mapped(text) {
+      return text.replace(/\[(data-oid|data-zd-part)="((?:\\.|[^"\\])*)"\]|"(?:\\.|[^"\\])*"/gi, function (attribute, name, value) {
+        if (!name) return attribute;
+        var copy = ids.get(value.replace(/\\(["\\])/g, "$1"));
+        return copy ? '[' + name + '="' + copy.replace(/["\\]/g, "\\$&") + '"]' : attribute;
+      });
+    }
     function visit(rules) {
       for (var rule of rules) {
-        if (rule.type === CSSRule.STYLE_RULE && rule.selectorText) {
+        if (rule.type === CSSRule.STYLE_RULE && rule.selectorText && /data-(oid|zd-part)/i.test(rule.selectorText)) {
           var before = rule.selectorText;
-          var after = before.replace(/\[data-oid="((?:\\.|[^"\\])*)"\]|"(?:\\.|[^"\\])*"/gi, function (attribute, value) {
-            if (value === undefined) return attribute;
-            var copy = ids.get(value.replace(/\\(["\\])/g, "$1"));
-            return copy ? ':is(' + attribute + ',[data-oid="' + copy.replace(/["\\]/g, "\\$&") + '"])' : attribute;
+          var copies = [];
+          var kept = splitTopLevel(before, ",").map(function (branch) {
+            var copy = mapped(branch);
+            if (copy === branch) return branch;
+            var positive = branch.replace(/:not\([^()]*\)/gi, "");
+            if (mapped(positive) !== positive) {
+              copies.push(copy);
+              return branch;
+            }
+            return branch.replace(/:not\(([^()]*)\)/gi, function (whole, inside) {
+              var terms = splitTopLevel(inside, ",");
+              var more = terms.map(mapped).filter(function (value, index) {
+                return value !== terms[index];
+              });
+              return more.length ? ":not(" + inside + ", " + more.join(", ") + ")" : whole;
+            });
           });
+          var after = kept.concat(copies).join(", ");
           if (before !== after) {
-            var bytes = (before.length + after.length) * 2;
+            // The editor updates an exact top-level rule directly. Give the
+            // copy a separate declaration object for those later writes.
+            var own = commit && !rule.parentRule && copies.length === 1 && OWN_RULE.test(copies[0]);
+            var bytes = (before.length + after.length + (own ? rule.cssText.length : 0)) * 2;
             plan.bytes += bytes;
             if (plan.bytes > 4 * 1024 * 1024) throw new Error("Structural edits exceed the memory budget.");
             plan.inserts[0].bytes += bytes;
-            plan.selectors.push({ rule: rule, before: before, after: after });
+            plan.selectors.push({ rule: rule, before: own ? ":not(*)" : before, after: own ? copies[0] : after, insert: own });
           }
         }
         if (rule.cssRules) visit(rule.cssRules);
       }
     }
     for (var sheet of document.styleSheets) {
-      var rules;
-      try { rules = sheet.cssRules; } catch (_error) { continue; }
-      visit(rules);
+      var owner = sheet.ownerNode;
+      if (!owner || !owner.matches("style:not([data-zeros-source],[data-zeros-style-source],[data-zeros-component])")) continue;
+      visit(sheet.cssRules);
     }
   }
 
   function paintCopySelectors(plan, forward) {
     if (!plan.selectors || !plan.selectors.length) return;
-    plan.selectors.forEach(function (edit) { edit.rule.selectorText = forward ? edit.after : edit.before; });
+    plan.selectors.forEach(function (edit) {
+      if (edit.insert) {
+        var sheet = edit.rule.parentStyleSheet;
+        var index = Array.prototype.indexOf.call(sheet.cssRules, edit.rule) + 1;
+        sheet.insertRule(edit.after + "{" + edit.rule.style.cssText + "}", index);
+        // History retains the declaration object. Disable the rule on undo so
+        // subsequent redo edits still refer to the very same declaration.
+        edit.rule = sheet.cssRules[index];
+        edit.insert = false;
+      } else edit.rule.selectorText = forward ? edit.after : edit.before;
+    });
     oidStyleRuleIndex = null;
     resetStyleCaches();
   }
 
   /** Clone only the existing sanitized DOM, never host-supplied HTML. Prepare
    * every operation and bound its retained subtree before the first write. */
-  function prepareStructure(operations) {
+  function prepareStructure(operations, commit) {
     var result = { inserts: [], deletes: [], elements: new Map(), selectors: [], bytes: 0 };
     var copiedIds = new Map();
     if (operations === undefined) return result;
@@ -6274,7 +6307,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
       });
       result.inserts.push({ oid: operation.duplicateNodeId, element: clone, parent: element.parentElement, before: element.nextSibling, bytes: bytes });
     });
-    prepareCopySelectors(result, copiedIds);
+    prepareCopySelectors(result, copiedIds, commit);
     return result;
   }
 
@@ -6566,7 +6599,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
       throw new Error("nextSourceVersion must be a valid source generation.");
     }
     var inserts = prepareInserts(patch ? patch.inserts : undefined);
-    var structure = prepareStructure(patch ? patch.structure : undefined);
+    var structure = prepareStructure(patch ? patch.structure : undefined, true);
     var moves = prepareMoves(patch && patch.moves, structure.elements);
     if (patch && patch.structure && (inserts.length || patch.tokens || patch.keyframes ||
         moves.some(function (move) { return !structure.inserts.some(function (insert) { return insert.element === move.element; }) || structure.elements.has(targetOidOf(move.parent)); }))) throw new Error("Structural commits can only place their copied roots.");

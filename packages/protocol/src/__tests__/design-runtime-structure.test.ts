@@ -184,6 +184,47 @@ describe("in-place structural generation adoption", () => {
     expect(result).toEqual({ refused: true, empty: true, admitted: true });
   });
 
+  it("edits a copy and its original independently, including important values", async () => {
+    await page.addStyleTag({ content: "[data-oid=a]{padding:8px !important}" });
+    const result = await page.evaluate(async () => {
+      const ask = (window as unknown as StructureWindow).structureRequest;
+      const padding = () => ["a", "copy"].map(id => getComputedStyle(document.querySelector(`[data-oid="${id}"]`)!).padding);
+      await ask("commitStructure", { updates: [], nextSourceVersion: "b".repeat(24),
+        patch: { structure: [{ type: "duplicate", nodeId: "a", duplicateNodeId: "copy" }] } });
+      await ask("commitStyles", { updates: [{ nodeId: "copy", styles: { padding: "20px" } }], nextSourceVersion: "c".repeat(24) });
+      const edited = padding();
+      await ask("commitStyles", { updates: [{ nodeId: "a", styles: { padding: null } }], nextSourceVersion: "d".repeat(24) });
+      const removed = padding();
+      await ask("restoreGeneration", { targetSourceVersion: "a".repeat(24), commit: true });
+      await ask("restoreGeneration", { targetSourceVersion: "d".repeat(24), commit: true });
+      return { edited, removed, redo: padding() };
+    });
+    expect(result).toEqual({ edited: ["8px", "20px"], removed: ["0px", "20px"], redo: ["0px", "20px"] });
+  });
+
+  it("leaves linked, imported and component sheets unchanged just like the saved frame", async () => {
+    const result = await page.evaluate(async () => {
+      const ask = (window as unknown as StructureWindow).structureRequest;
+      const sheets = ["data-zeros-source", "data-zeros-style-source", "data-zeros-component"].map(attr => {
+        const sheet = document.createElement("style");
+        sheet.setAttribute(attr, "shared");
+        sheet.textContent = "[data-oid=a]{background:teal}";
+        document.head.append(sheet);
+        return sheet;
+      });
+      const rules = () => sheets.map(sheet => Array.from(sheet.sheet!.cssRules, rule => rule.cssText));
+      const before = rules();
+      await ask("commitStructure", { updates: [], nextSourceVersion: "b".repeat(24),
+        patch: { structure: [{ type: "duplicate", nodeId: "a", duplicateNodeId: "copy" }] } });
+      const copy = document.querySelector('[data-oid="copy"]')!;
+      return { before, after: rules(), background: getComputedStyle(copy).backgroundColor };
+    });
+    expect(result.after).toEqual(result.before);
+    expect(result.background).toBe("rgba(0, 0, 0, 0)");
+    const link = '<link rel="stylesheet" href="page.css">';
+    expect(mutateDesignNodeDuplicateSource(link + markup, "a", "copy")).toBe(link + mutateDesignNodeDuplicateSource(markup, "a", "copy"));
+  });
+
   it("keeps the saved selector matches through preview, cancellation, commit and history", async () => {
     const css = '@media screen { [data-oid=a] > [data-oid=child] { color: teal } b:not([data-oid=child]) { color: red } }';
     await page.addStyleTag({ content: css });

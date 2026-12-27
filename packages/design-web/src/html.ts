@@ -491,34 +491,80 @@ function duplicateIdentity(
   return designNodeIdSchema.parse(candidate);
 }
 
-/** Keep the original attribute in the same selector position when the two
- * layers coexist. :is() keeps specificity and works inside negations too. */
+/** Give each copy its own editable rule. Reusing a selector list makes the
+ * editor treat an individual declaration as shared and prevents removals. */
 export function remapDesignSelectors(css: string, ids: ReadonlyMap<string, string>, keepOriginal: boolean): string {
-  if (!ids.size || !/data-oid/i.test(css)) return css;
+  if (!ids.size || !/data-(?:oid|zd-part)/i.test(css)) return css;
   let sheet: postcss.Root;
   try { sheet = postcss.parse(css); } catch { return css; }
-  sheet.walkRules(rule => {
-    if (!/data-oid/i.test(rule.selector)) return;
+
+  function replace(target: selectorParser.Selector) {
+    let changed = false;
+    let positive = false;
+    target.walkAttributes(attribute => {
+      if (!/^(data-oid|data-zd-part)$/i.test(attribute.attribute) || attribute.operator !== "=" || !attribute.value) return;
+      const next = ids.get(attribute.value);
+      if (!next) return;
+      let parent = attribute.parent;
+      while (parent && !(parent.type === "pseudo" && parent.value === ":not")) parent = parent.parent;
+      if (!parent) positive = true;
+      const escaped = next.replace(/["\\<]/g, character => character === "<" ? "\\3c " : "\\" + character);
+      attribute.setValue(next, { quoteMark: '"' });
+      attribute.setPropertyAndEscape("value", next, '"' + escaped + '"');
+      changed = true;
+    });
+    return { changed, positive };
+  }
+
+  function rewrite(rule: postcss.Rule, duplicate: boolean) {
+    if (!/data-(?:oid|zd-part)/i.test(rule.selector)) return;
+    const exact = /^\[data-oid="([a-zA-Z0-9_.:-]+)"\]$/.exec(rule.selector);
+    if (exact && !ids.has(exact[1]!)) return;
     let selectors: selectorParser.Root;
     try { selectors = selectorParser().astSync(rule.selector); } catch { return; }
-    const replacements: Array<() => void> = [];
-    selectors.walkAttributes(attribute => {
-      if (attribute.attribute.toLowerCase() !== "data-oid" || attribute.operator !== "=" || !attribute.value) return;
-      const next = ids.get(attribute.value);
-      if (!next || next === attribute.value) return;
-      // Authored ids can contain quotes or the end of an HTML style element.
-      const escaped = next.replace(/["\\<]/g, character => character === "<" ? "\\3c " : "\\" + character);
-      const copy = `[data-oid="${escaped}"]`;
-      const replacement = keepOriginal ? `:is(${attribute.toString().trim()},${copy})` : copy;
-      const node = selectorParser().astSync(replacement).first.first;
-      node.spaces = attribute.spaces;
-      replacements.push(() => attribute.replaceWith(node));
-    });
-    if (replacements.length) {
-      for (const replace of replacements) replace();
-      rule.selector = selectors.toString();
+    const copies: string[] = [];
+    let changed = false;
+    for (const selector of selectors.nodes) {
+      if (!duplicate) {
+        if (replace(selector).changed) changed = true;
+        continue;
+      }
+      const copy = selector.clone();
+      // An exclusion such as b:not([data-oid=label]) must exclude both
+      // labels. A second rule would make the first label match again.
+      const result = replace(copy);
+      if (!result.changed) continue;
+      if (result.positive) {
+        copies.push(copy.toString().trim());
+      } else {
+        selector.walkPseudos(pseudo => {
+          if (pseudo.value !== ":not") return;
+          for (const branch of [...pseudo.nodes]) {
+            const extra = branch.clone();
+            if (replace(extra).changed) {
+              pseudo.append(extra);
+              changed = true;
+            }
+          }
+        });
+      }
     }
-  });
+    if (changed) rule.selector = selectors.toString();
+    if (copies.length) {
+      const copy = rule.cloneAfter({ selector: copies.join(", ") });
+      copy.walkRules(child => { rewrite(child, false); });
+      return false;
+    }
+  }
+  // Walk only the input rules. A cloned subtree has already been remapped.
+  const rules: postcss.Rule[] = [];
+  sheet.walkRules(rule => { rules.push(rule); });
+  const copied = new Set<postcss.Container>();
+  for (const rule of rules) {
+    let parent: postcss.Container | postcss.Document | undefined = rule.parent;
+    while (parent && !(parent.type === "rule" && copied.has(parent))) parent = parent.parent;
+    if (!parent && rewrite(rule, keepOriginal) === false) copied.add(rule);
+  }
   return sheet.toString();
 }
 
