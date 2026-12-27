@@ -28,6 +28,7 @@ struct SessionPageRow: View {
         .accessibilityAddTraits(.isButton)
         .accessibilityAction(.default, open)
         .accessibilityIdentifier("session-page")
+        .task { _ = await SessionWebRules.ready() }
     }
 }
 
@@ -53,7 +54,7 @@ struct SessionShownPageSheet: View {
 
     @ViewBuilder private var shown: some View {
         if isBroken {
-            SessionQuietWords("This page can’t be shown")
+            QuietScreen(line: "This page can’t be shown")
         } else if let failure {
             SessionFileTrouble(failure: failure, words: failure.words, model: model) { tries += 1 }
         } else {
@@ -97,7 +98,7 @@ struct SessionShownPageSheet: View {
             return failure = SessionFileFailure(error)
         }
         // Without its guards a page isn't shown at all.
-        guards = await SessionWebGuards.rules()
+        guards = await SessionWebRules.ready()
         isBroken = guards == nil
     }
 }
@@ -110,9 +111,17 @@ extension SessionModel {
     }
 }
 
-extension SessionWebGuards {
-    static func rules() async -> WKContentRuleList? {
-        try? await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "session-page", encodedContentRuleList: blocked)
+/// WebKit's own form of the guards. Making it takes a while, so a page in the chat asks for it before you open it, and it is
+/// kept as long as the app runs.
+@MainActor private enum SessionWebRules {
+    private static var made: WKContentRuleList?
+
+    static func ready() async -> WKContentRuleList? {
+        if let made { return made }
+        let rules = try? await WKContentRuleListStore.default().compileContentRuleList(
+            forIdentifier: "session-page", encodedContentRuleList: SessionWebGuards.blocked)
+        made = made ?? rules
+        return made
     }
 }
 

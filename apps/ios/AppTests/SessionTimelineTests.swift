@@ -178,6 +178,16 @@ struct SessionTimelineTests {
                       end(442, content: 840, room: 209, below: 545), end(511, content: 840, room: 209, below: 545)]) == "EFFE")
     }
 
+    /// A tap on the status bar only scrolls. The bar that takes its room later and rows that grow move the chat too, and it
+    /// goes back to where it opened then.
+    @Test func onlyAScrollLetsGoOfThePlaceItOpenedAt() {
+        let opened = SessionScrollPlace(y: 900, bar: 4, content: 2_000)
+        #expect(SessionScrollPlace(y: 860, bar: 4, content: 2_000).isOnlyScrolled(from: opened))
+        #expect(!SessionScrollPlace(y: 900.5, bar: 4, content: 2_000).isOnlyScrolled(from: opened))
+        #expect(!SessionScrollPlace(y: 900, bar: 120, content: 2_000).isOnlyScrolled(from: opened))
+        #expect(!SessionScrollPlace(y: 940, bar: 4, content: 2_040).isOnlyScrolled(from: opened))
+    }
+
     @Test func onlyAChatLongerThanItsRoomSaysWhenItBegan() {
         func above(_ rows: CGFloat, _ isLong: Bool? = nil, start: CGFloat = 50) -> CGFloat {
             SessionStartLayout.above(start: start, rows: rows, room: 600, gap: 16, isLong: isLong)

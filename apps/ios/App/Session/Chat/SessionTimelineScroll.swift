@@ -134,10 +134,7 @@ struct SessionTimelineScroll: View {
                 track.nearTop = near
                 loadEarlier()
             }
-            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { old, offset in
-                track.offset = offset
-                if offset < 1, old >= 1 { reachedTop() }
-            }
+            .onScrollGeometryChange(for: SessionScrollPlace.self) { SessionScrollPlace($0) } action: { stands(at: $1, from: $0) }
             .onScrollPhaseChange { _, phase in scrolled(phase) }
             .onChange(of: typeSize) { resized() }
             .onChange(of: editing) { _, id in if let id { go(to: id) } }
@@ -244,6 +241,7 @@ struct SessionTimelineScroll: View {
                 try? await Task.sleep(for: .milliseconds(pause))
                 guard !Task.isCancelled, !track.byHand else { return }
                 if track.isOpening, track.opened != nil { lift() } else { bring(to: place) }
+                showInPlace()
             }
             try? await Task.sleep(for: .milliseconds(150))
             guard !Task.isCancelled else { return }
@@ -260,25 +258,40 @@ struct SessionTimelineScroll: View {
     /// they do is measured, not worked out, so a second step takes away what the first one missed.
     ///
     /// A chat that is held at a number takes that number once more with every new layout, without the bar over it, and stands
-    /// too low by the bar's height for a moment or for good. So a step lets go of its number once it is laid out, and what
-    /// the chat reports until then leads to no other step.
+    /// too low by the bar's height for a moment or for good. So a step lets go of its number as soon as the chat stands there,
+    /// and what the chat reports until the step is over leads to no other one.
     private func lift() {
-        guard track.isOpening, !track.byHand, !track.isStepping, track.steps < SessionScrollTrack.mostSteps, let missed,
+        guard track.isOpening, !track.byHand, !track.isStepping, track.steps < SessionScrollTrack.mostSteps, hasBar, let missed,
               let from = track.offset else { return }
         track.steps += 1
         track.isStepping = true
         let isInSight = isOpenedInSight
-        if isInSight { position.scrollTo(y: from + missed) } else { bring(to: openedAt) }
+        if isInSight {
+            track.aim = from + missed
+            position.scrollTo(y: from + missed)
+        } else {
+            bring(to: openedAt)
+        }
         track.stepping = Task {
             try? await Task.sleep(for: .milliseconds(40))
             guard !Task.isCancelled else { return }
-            if isInSight { position = ScrollPosition(idType: String.self) }
+            if track.aim != nil { release() }
             try? await Task.sleep(for: .milliseconds(40))
             guard !Task.isCancelled else { return }
             track.isStepping = false
             lift()
         }
     }
+
+    private func release() {
+        track.aim = nil
+        position = ScrollPosition(idType: String.self)
+        showInPlace()
+    }
+
+    /// On the way in the bar over the chat takes no room at first, and then moves the chat by as much. A step before that
+    /// is lost, and a row that stands right doesn't stay there.
+    private var hasBar: Bool { isShown || track.bar > SessionChatMetrics.top + 40 }
 
     /// How far the row it opens at stands from where it was, if that is more than a point.
     private var missed: CGFloat? {
@@ -297,14 +310,20 @@ struct SessionTimelineScroll: View {
     /// The row it opens at was laid out somewhere else. It is held where you left it until something else moves the chat:
     /// the bar over the chat can take its room more than a second after it came in, and the chat went up by as much.
     private func liftAgain() {
-        if !isShown, missed == nil { isShown = true }
+        showInPlace()
         guard track.isOpening, !track.byHand, !track.isStepping, missed != nil else { return }
-        if track.isSettling {
-            lift()
-        } else if track.late < 5 {
+        guard !track.isSettling else { return lift() }
+        Task {
+            // A tap on the status bar moves it too, and lets go of it in the same moment.
+            try? await Task.sleep(for: .milliseconds(20))
+            guard track.isOpening, !track.byHand, !track.isSettling, missed != nil, track.late < 5 else { return }
             track.late += 1
             settle(at: openedAt, asLeft: true)
         }
+    }
+
+    private func showInPlace() {
+        if !isShown, hasBar, track.opened != nil, missed == nil, track.aim == nil { isShown = true }
     }
 
     /// Leaving keeps the place you last stopped at for the next time. A chat you only looked at keeps the one it opened at.
@@ -353,9 +372,18 @@ struct SessionTimelineScroll: View {
         }
     }
 
+    private func stands(at new: SessionScrollPlace, from old: SessionScrollPlace) {
+        track.offset = new.offset
+        track.bar = new.bar
+        if let aim = track.aim, abs(new.offset - aim) < 1 { release() }
+        if track.isOpening, !track.isSettling, !track.isStepping, new.isOnlyScrolled(from: old) { track.letGo() }
+        if new.offset < 1, old.offset >= 1 { reachedTop() }
+    }
+
     /// A tap on the status bar takes the chat to its top and reports no scroll, so nothing else keeps that place.
     private func reachedTop() {
-        guard placed, !track.isScrolling, !track.isHeld else { return }
+        guard placed, !track.isScrolling, !track.isSettling, !track.isStepping else { return }
+        track.letGo()
         Task {
             // The rows say where they are a moment later.
             try? await Task.sleep(for: .milliseconds(150))
