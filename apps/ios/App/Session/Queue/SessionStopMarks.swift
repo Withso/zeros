@@ -52,9 +52,13 @@ nonisolated enum SessionStopMarks {
 
     private static func milliseconds(_ date: Date) -> Int { Int((date.timeIntervalSince1970 * 1000).rounded(.down)) }
 
-    /// The newest turn with a row stored by then. Nil for one before everything the chat has loaded.
+    /// The newest turn with a row stored by then. Nil for one before everything the chat has loaded. You can tap Stop
+    /// while your message is still on its way: then it ended the turn that began a moment later.
     private static func holder(of time: Int, in turns: [Turn]) -> Int? {
-        turns.lastIndex { $0.entries.contains { ($0.at ?? .max) <= time } }
+        let last = turns.lastIndex { $0.entries.contains { ($0.at ?? .max) <= time } }, next = last.map { $0 + 1 } ?? 0
+        guard last.map({ !turns[$0].cancelled }) ?? true, next < turns.count, turns[next].cancelled,
+              let began = turns[next].entries.first?.at, began - time < 10_000 else { return last }
+        return next
     }
 
     /// The newest entry stored before the Stop. An agent writes on for a second or two until it has really stopped, so
