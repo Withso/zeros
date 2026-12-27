@@ -1,5 +1,5 @@
 import {describe,expect,it} from "vitest";
-import {composerCommandsFor,mergeCommands} from "@zeros/protocol/agent-events";
+import {composerCommandsFor,mergeCommands,type AvailableCommand} from "@zeros/protocol/agent-events";
 import {cloudWorkspaceKey} from "../../../platform/bridge/cloud-workspace-key";
 import {filterCloudNativeCommands} from "../cloud-native-ui";
 const cwd=cloudWorkspaceKey({organizationId:"11111111-1111-4111-8111-111111111111",workspaceId:"22222222-2222-4222-8222-222222222222"});
@@ -27,6 +27,12 @@ describe("cloud native commands",()=>{
     expect(cloud.map(row=>row.name)).toEqual(expect.arrayContaining(["foo","plugin:lint","review","compact"]));
     for(const name of ["agents","mcp","permissions"])expect(cloud.some(row=>row.name===name)).toBe(false);
     expect(cloud).toContainEqual({name:"memory",description:"Memory skill",kind:"skill"});
+  });
+  it("hides Zeros' own restart in cloud, and keeps one the person added",()=>{
+    const names=(commands:AvailableCommand[],folder:string)=>filterCloudNativeCommands(composerCommandsFor("claude",commands),folder,"claude").map(row=>row.name);
+    expect(names([],"/local")).toContain("restart");
+    expect(names([],cwd)).not.toContain("restart");
+    expect(names([{name:"restart",description:"Restart the dev server",kind:"command"}],cwd)).toContain("restart");
   });
   it.each([["Personal Local","/local"],["organization Local","/org/local"],["Cloud",cwd]])(
     "keeps discovered Codex skills and prompts in %s",

@@ -165,6 +165,18 @@ describe("remote host transport: admission", () => {
   });
 });
 
+it("refuses an oversized read result without losing the remote session", async () => {
+  const h = await host();
+  const a = h.controllers.issue({ repositories: { web: FULL } });
+  const { client, principal } = await admit(h, a.controllerId, a.secret);
+  const { workspaceId } = await startTurn(client, principal, "web");
+  // A real checkout truncates much earlier. Force the frame boundary here.
+  h.port.diff = async () => ({ files: [], patch: "x".repeat(MAX_BRIDGE_FRAME_BYTES), truncated: false });
+  const request = { principal, operation: "git.diff", destination: workspaceDestination(workspaceId), params: {} };
+  expect(await client.call("read", { request }, 10_000)).toEqual({ ok: false, reason: "failed" });
+  expect((await client.call("read", { request: { principal, operation: "workspace.list" } })).ok).toBe(true);
+});
+
 describe("remote host transport: operation status", () => {
   it("answers a status frame from the receipt without claiming, creating or starting anything", async () => {
     const h = await host();
