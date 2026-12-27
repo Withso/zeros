@@ -335,24 +335,6 @@ final class SessionTimelineTests: SessionCase {
         for round in 1...3 { _ = comesBack(app, words, place, "Only looked at, round \(round)") }
     }
 
-    /// The status bar takes a chat to its top without a word to the app. One that had just opened where you left it was held
-    /// there, and the top wasn't kept as your place.
-    @MainActor func testTheStatusBarTakesAChatToItsTopWhereItOpensAgain() {
-        for (sample, last) in [("reading-11", "start with the row on Home"), ("long-9", "Row 250 now")] {
-            let app = launch(sample)
-            wait(text(app, last), "\(sample): the chat didn’t open at its end")
-            guard leaveAndReturn(app, .slow, sample) != nil else { return }
-            touch(app, 70, 25).tap()
-            let start = element(app, "chat-start")
-            RunLoop.current.run(until: Date().addingTimeInterval(2.5))
-            XCTAssertTrue(start.exists && start.isHittable, "\(sample): the status bar didn’t take the chat to its top, or it went back")
-            app.navigationBars.buttons.firstMatch.tap()
-            openFromHome(app)
-            RunLoop.current.run(until: Date().addingTimeInterval(1.5))
-            XCTAssertTrue(start.exists && start.isHittable, "\(sample): the chat didn’t open again at its top")
-        }
-    }
-
     /// A long chat once showed none of its rows after a short pull had closed the message field, and again when the field
     /// opened. Asking for its rows brings them back, so only the picture is looked at, and touches go by place.
     @MainActor func testALongChatShowsItsRowsAfterAPullClosedTheField() {

@@ -20,14 +20,10 @@ import SwiftUI
     var isToRow = false
     /// How far the chat is scrolled.
     var offset: CGFloat?
-    /// The room that the bar over the chat takes. On the way in it is nothing at first.
-    var bar: CGFloat = 0
     /// The step to the exact place that is being laid out, and how many it took so far.
     var stepping: Task<Void, Never>?
     var isStepping = false
     var steps = 0
-    /// The number the chat is held at by that step, until it stands there.
-    var aim: CGFloat?
     static let mostSteps = 20
     /// Where the last scroll stopped: what was first on screen then, or nil at the end.
     var place: String?
@@ -67,7 +63,6 @@ import SwiftUI
     func stopStepping() {
         stepping?.cancel()
         isStepping = false
-        aim = nil
     }
 
     func stopFollowing() {
@@ -129,29 +124,6 @@ struct SessionRowPlace: ViewModifier {
                 opened()
             }
         }
-    }
-}
-
-/// How far the chat is scrolled, with what else moves its rows.
-nonisolated struct SessionScrollPlace: Equatable {
-    let y: CGFloat
-    let bar: CGFloat
-    let content: CGFloat
-    var offset: CGFloat { y + bar }
-
-    init(y: CGFloat, bar: CGFloat, content: CGFloat) {
-        self.y = y
-        self.bar = bar
-        self.content = content
-    }
-
-    init(_ geometry: ScrollGeometry) {
-        self.init(y: geometry.contentOffset.y, bar: geometry.contentInsets.top, content: geometry.contentSize.height)
-    }
-
-    /// Neither its rows nor the bar over it changed, so something scrolled it: a tap on the status bar tells nothing else.
-    func isOnlyScrolled(from old: SessionScrollPlace) -> Bool {
-        abs(y - old.y) > 1 && bar == old.bar && content == old.content
     }
 }
 
