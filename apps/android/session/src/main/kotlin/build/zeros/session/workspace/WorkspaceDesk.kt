@@ -232,6 +232,18 @@ public class WorkspaceDesk internal constructor(
         around?.let { WorkspaceAsleepPage(it.sleep) }
     }
 
+    internal fun openReview(url: String): Boolean {
+        val place = workspace?.pullRequestPlace() ?: return false
+        val page = around?.pullRequest?.value ?: return false
+        val pull = page.state.value.pull
+        val number = place.known?.number ?: pull?.number ?: return false
+        if (pull != null && (pull.number != number || pull.repository != place.repository)) return false
+        val address = url.substringBefore('#').substringBefore('?').removeSuffix("/")
+        if (!address.equals("https://github.com/${place.repository}/pull/$number", ignoreCase = true)) return false
+        openPullRequest()
+        return true
+    }
+
     public fun openPullRequest(): Unit = open(DeskPage.PullRequest)
 
     /** All changes of the branch, or first the ones of one [turn]. */

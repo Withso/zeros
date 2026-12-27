@@ -67,6 +67,8 @@ public interface ChatRequests {
     public fun updateApp()
 
     public fun goHome()
+
+    public fun openReview(url: String): Boolean = false
 }
 
 /** A chat on the screen: what the person opened in it, and what everything in it can do. */
@@ -145,6 +147,12 @@ public class OpenedChat internal constructor(
     override fun branch(said: Said): Unit = requests.branch(said)
 
     override fun updateApp(): Unit = requests.updateApp()
+
+    override fun openReview(url: String): Boolean = requests.openReview(url)
+
+    override fun openWeb(url: String) {
+        if (!openReview(url)) phone.open(url)
+    }
 
     override fun goHome(): Unit = requests.goHome()
 
@@ -232,7 +240,7 @@ public class OpenedChat internal constructor(
     /** Follows a link in the words of an agent. */
     internal fun follow(target: Target) {
         when (target) {
-            is Target.Web -> phone.open(target.address)
+            is Target.Web -> openWeb(target.address)
             is Target.File -> openFile(target.path, target.line ?: 0)
         }
     }

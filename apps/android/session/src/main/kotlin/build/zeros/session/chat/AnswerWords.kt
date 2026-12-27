@@ -187,7 +187,7 @@ private fun List<Span>.withShortWords(): List<Span> {
     }
 }
 
-private fun link(
+internal fun link(
     target: Target,
     onOpen: (Target) -> Unit,
 ): LinkAnnotation {

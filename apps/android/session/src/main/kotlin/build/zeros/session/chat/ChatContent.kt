@@ -335,6 +335,7 @@ private fun Line(
                 },
                 pictures = parts.pictures,
                 onOpen = { actions.open(item, it) },
+                onWeb = actions::openWeb,
                 onShare = actions::share,
                 onMenu =
                     { finger: Offset, bubble: LayoutCoordinates ->

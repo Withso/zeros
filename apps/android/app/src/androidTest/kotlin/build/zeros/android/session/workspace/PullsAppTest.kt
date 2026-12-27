@@ -1,5 +1,8 @@
 package build.zeros.android.session.workspace
 
+import android.app.Activity
+import android.app.Instrumentation.ActivityResult
+import android.content.Intent
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.SemanticsMatcher
@@ -18,8 +21,10 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performFirstLinkClick
 import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.runner.intent.IntentStubberRegistry
 import build.zeros.android.Screenshots
 import build.zeros.android.cloud.SampleApp
 import build.zeros.android.cloud.SampleChange
@@ -177,6 +182,51 @@ class PullsAppTest {
         compose.waitForIdle()
         val picture = compose.onAllNodes(isRoot())[0].captureToImage().asAndroidBitmap()
         Screenshots.save(picture, "app-pulls-$name")
+    }
+
+    @Test
+    fun chatReviewOpensFromEitherSpeaker() {
+        val url = "https://github.com/${running.repository}/pull/412"
+        app.cloud.say(
+            running.chats.first(),
+            SampleMessages.person("Review $url"),
+            SampleMessages.agent("See [the change]($url)."),
+        )
+        open()
+        waitFor("See the change.")
+        save("session-015")
+        for (line in listOf("Review $url", "See the change.")) {
+            text(line).performFirstLinkClick()
+            waitFor(BRANCHES)
+            compose.pressBack()
+            waitForSession()
+        }
+    }
+
+    @Test
+    fun chatReviewLeavesOtherLinksInTheBrowser() {
+        val url = "https://github.com/another/project/pull/412"
+        val elsewhere = "https://github.com/${running.repository}/pull/413"
+        val pages = mutableListOf<String?>()
+        IntentStubberRegistry.load {
+            if (it.action != Intent.ACTION_VIEW) return@load null
+            pages += it.dataString
+            ActivityResult(Activity.RESULT_CANCELED, null)
+        }
+        try {
+            app.cloud.say(
+                running.chats.first(),
+                SampleMessages.person(url),
+                SampleMessages.agent("[Elsewhere]($elsewhere)"),
+            )
+            open()
+            waitFor("Elsewhere")
+            text(url).performFirstLinkClick()
+            text("Elsewhere").performFirstLinkClick()
+            assertEquals(listOf(url, elsewhere), pages)
+        } finally {
+            IntentStubberRegistry.reset()
+        }
     }
 
     // Looking.

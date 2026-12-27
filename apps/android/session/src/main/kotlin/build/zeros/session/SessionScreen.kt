@@ -176,6 +176,7 @@ public fun SessionScreen(
         SideEffect {
             requests.field = field
             requests.openPage = live.phone::open
+            requests.review = around::openReview
         }
         if (field != null) ShowOpened(field.session, live, rooms)
         front.Follow(live, field?.composer)
@@ -364,6 +365,10 @@ private class Requests(
     private val onBack: () -> Unit,
 ) : ChatRequests {
     var field: SessionField? = null
+    var review: (String) -> Boolean = { false }
+
+    override fun openReview(url: String): Boolean = review(url)
+
     var openPage: (String) -> Unit = {}
 
     override fun change(asked: Asked) {

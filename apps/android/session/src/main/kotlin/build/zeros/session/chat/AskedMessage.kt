@@ -37,14 +37,18 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import build.zeros.core.markdown.Target
 import build.zeros.core.turns.Asked
 import build.zeros.core.turns.Attachment
 import build.zeros.core.turns.Author
@@ -65,6 +69,7 @@ internal fun AskedMessage(
     onFold: (isFolded: Boolean) -> Unit,
     pictures: Pictures,
     onOpen: (Attachment) -> Unit,
+    onWeb: (String) -> Unit,
     onShare: (String) -> Unit,
     /** Of the words, or of each thing that was sent without any. */
     onMenu: OnMenu?,
@@ -107,7 +112,7 @@ internal fun AskedMessage(
                 } else {
                     Modifier.sharesSelection(selection, onShare)
                 }
-            Bubble(asked.text, isHeld, selection, onFold, ground.then(state))
+            Bubble(asked.text, isHeld, selection, onFold, onWeb, ground.then(state))
         }
     }
 }
@@ -118,6 +123,7 @@ private fun Bubble(
     isHeld: Boolean,
     selection: SelectionState?,
     onFold: (isFolded: Boolean) -> Unit,
+    onWeb: (String) -> Unit,
     modifier: Modifier,
 ) {
     val isLarge = isLargeText()
@@ -135,7 +141,7 @@ private fun Bubble(
             .padding(horizontal = if (isLarge) 16.dp else 14.dp, vertical = if (isLarge) 10.dp else 9.dp),
     ) {
         if (text.length < SHORT && text.count { it == '\n' } < FOLD) {
-            Words(text, style, selection)
+            Words(text, style, selection, onWeb)
             return@Box
         }
         BoxWithConstraints {
@@ -148,9 +154,15 @@ private fun Bubble(
                 }
             Column {
                 if (isLong && isFolded) {
-                    Text(text.take(SEEN), Modifier.fadesOut(), ZerosColors.fg1, maxLines = FOLD, style = style)
+                    Text(
+                        linked(text.take(SEEN), onWeb),
+                        Modifier.fadesOut(),
+                        ZerosColors.fg1,
+                        maxLines = FOLD,
+                        style = style,
+                    )
                 } else {
-                    Words(text, style, selection)
+                    Words(text, style, selection, onWeb)
                 }
                 if (isLong) {
                     FoldButton(isFolded) {
@@ -168,12 +180,13 @@ private fun Words(
     text: String,
     style: TextStyle,
     selection: SelectionState?,
+    onWeb: (String) -> Unit,
 ) {
     val words = @Composable {
         // Far more than anybody types. The phone would need seconds for all of it, and Copy takes all.
         val shown = if (text.length > LONGEST) text.take(LONGEST) + "…" else text
         Text(
-            shown.withShortWords(),
+            if (selection == null) linked(shown, onWeb) else AnnotatedString(shown.withShortWords()),
             color = ZerosColors.fg1,
             overflow = TextOverflow.Ellipsis,
             maxLines = MOST_LINES,
@@ -184,6 +197,25 @@ private fun Words(
         words()
     } else {
         Selectable(selection, words)
+    }
+}
+
+private val WEB = Regex("""(?i)\bhttps?://[^\s<>"']+""")
+
+@Composable
+private fun linked(
+    text: String,
+    onWeb: (String) -> Unit,
+) = remember(text, onWeb) {
+    buildAnnotatedString {
+        var start = 0
+        for (match in WEB.findAll(text)) {
+            val url = match.value.trimEnd('.', ',', ';', '!', '?', ')', ']', '}')
+            append(text.substring(start, match.range.first).withShortWords())
+            withLink(link(Target.Web(url)) { onWeb(url) }) { append(url.withShortWords()) }
+            start = match.range.first + url.length
+        }
+        append(text.substring(start).withShortWords())
     }
 }
 
