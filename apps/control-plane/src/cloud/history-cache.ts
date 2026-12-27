@@ -1,15 +1,15 @@
 import { HttpError } from "../authz.js";
 import type { Tx } from "../db.js";
 import { CloudV2HistoryStateSchema, type CloudV2HistoryState, type CloudV2MessageRow } from "./contract.js";
-import { isUserMessage, mirrorMessageSenders, mirrorTurnOpening, type MessageSenders } from "./history.js";
+import { persisted, isUserMessage, mirrorMessageSenders, mirrorTurnOpening, type MessageSenders } from "./history.js";
 
 export type IndexedMessage = CloudV2MessageRow & { index: number };
 export type HistoryRange = { revision: number; messageCount: number; fromIndex: number; toIndex: number;
   rows: IndexedMessage[]; historyState?: CloudV2HistoryState; turnOpening?: CloudV2MessageRow; senders?: MessageSenders };
 export type HistoryDelta = { resync: true; revision: number; messageCount: number }
   | { resync: false; fromRevision: number; revision: number; messageCount: number; rows: IndexedMessage[]; historyState?: CloudV2HistoryState; senders?: MessageSenders };
-type Message = { ord: string; msg_id: string; kind: string; payload: string; created_at_ms: string };
-const indexed = (row: Message, index: number): IndexedMessage => ({ index, msgId: row.msg_id, kind: row.kind, payload: row.payload, createdAt: Number(row.created_at_ms) });
+type Message = { interaction_result?: Pick<CloudV2MessageRow, "result" | "permission"> | null; ord: string; msg_id: string; kind: string; payload: string; created_at_ms: string };
+const indexed = (row: Message, index: number, includeResults: boolean): IndexedMessage => ({ index, ...persisted(row, includeResults) });
 
 export function cacheCounter(value: string): number {
   const number = Number(value);
@@ -70,17 +70,17 @@ async function snapshot(tx: Tx, workspaceId: string, chatId: string) {
     messageCount: cacheCounter(row.message_count), ...(state.success ? { historyState: state.data } : {}) };
 }
 
-export function mirrorMessageRange(tx: Tx, workspaceId: string, chatId: string, from: number, to: number, includeSenders = false): Promise<HistoryRange> {
-  return mirrorMessagePage(tx, workspaceId, chatId, count => [Math.min(from, count), Math.min(to, count)], includeSenders);
+export function mirrorMessageRange(tx: Tx, workspaceId: string, chatId: string, from: number, to: number, includeSenders = false, includeResults = false): Promise<HistoryRange> {
+  return mirrorMessagePage(tx, workspaceId, chatId, count => [Math.min(from, count), Math.min(to, count)], includeSenders, includeResults);
 }
 
 /** The latest `tail` rows, bounded by the same snapshot's count: what a probe range(0,0) and then a page read return. */
-export function mirrorMessageTail(tx: Tx, workspaceId: string, chatId: string, tail: number, includeSenders = false): Promise<HistoryRange> {
-  return mirrorMessagePage(tx, workspaceId, chatId, count => [Math.max(0, count - tail), count], includeSenders);
+export function mirrorMessageTail(tx: Tx, workspaceId: string, chatId: string, tail: number, includeSenders = false, includeResults = false): Promise<HistoryRange> {
+  return mirrorMessagePage(tx, workspaceId, chatId, count => [Math.max(0, count - tail), count], includeSenders, includeResults);
 }
 
 async function mirrorMessagePage(tx: Tx, workspaceId: string, chatId: string, bounds: (messageCount: number) => [number, number],
-  includeSenders: boolean): Promise<HistoryRange> {
+  includeSenders: boolean, includeResults: boolean): Promise<HistoryRange> {
   const { revision, messageCount, historyState } = await snapshot(tx, workspaceId, chatId);
   const [fromIndex, toIndex] = bounds(messageCount);
   // Positions are dense in (ord,msg_id) order, the key of cloud_v2_messages_position. The page's keys are an index-only
@@ -90,13 +90,13 @@ async function mirrorMessagePage(tx: Tx, workspaceId: string, chatId: string, bo
   const backward = messageCount - toIndex < fromIndex;
   const rows = toIndex === fromIndex ? [] : (await tx.query<Message>(`WITH k AS (SELECT ord,msg_id FROM cloud_v2_messages
       WHERE workspace_id=$1 AND chat_id=$2 ORDER BY ${backward ? "ord DESC,msg_id DESC" : "ord,msg_id"} OFFSET $3 LIMIT $4)
-    SELECT ord,msg_id,kind,payload,created_at_ms FROM cloud_v2_messages WHERE workspace_id=$1 AND chat_id=$2
+    SELECT ord,msg_id,kind,payload,created_at_ms,interaction_result FROM cloud_v2_messages WHERE workspace_id=$1 AND chat_id=$2
       AND (ord,msg_id)>=(SELECT ord,msg_id FROM k ORDER BY ord,msg_id LIMIT 1)
       AND (ord,msg_id)<=(SELECT ord,msg_id FROM k ORDER BY ord DESC,msg_id DESC LIMIT 1)
     ORDER BY ord,msg_id`, [workspaceId, chatId, backward ? messageCount - toIndex : fromIndex, toIndex - fromIndex])).rows;
   if (rows.length !== toIndex - fromIndex) throw historyCountMismatch();
   const first = rows[0], opening = first && !isUserMessage(first, true) ? await mirrorTurnOpening(tx, workspaceId, chatId, first.ord) : undefined;
-  const messages = rows.map((row, index) => indexed(row, fromIndex + index));
+  const messages = rows.map((row, index) => indexed(row, fromIndex + index, includeResults));
   const ids = [...messages, ...(opening ? [opening] : [])].filter(row => isUserMessage(row)).map(row => row.msgId);
   return { revision, messageCount, fromIndex, toIndex, rows: messages,
     ...(historyState ? { historyState } : {}), ...(opening ? { turnOpening: opening } : {}),
@@ -110,15 +110,15 @@ async function mirrorMessagePage(tx: Tx, workspaceId: string, chatId: string, bo
  * chat is, where numbering every row of the chat did not.
  */
 const DELTA = `WITH ch AS MATERIALIZED (SELECT msg_id FROM cloud_v2_history_changes WHERE workspace_id=$1 AND chat_id=$2 AND revision>$3 LIMIT 501),
-  c AS MATERIALIZED (SELECT m.ord,m.msg_id,m.kind,m.payload,m.created_at_ms FROM cloud_v2_messages m
+  c AS MATERIALIZED (SELECT m.ord,m.msg_id,m.kind,m.payload,m.created_at_ms,m.interaction_result FROM cloud_v2_messages m
     WHERE m.workspace_id=$1 AND m.chat_id=$2 AND m.msg_id IN (SELECT msg_id FROM ch) AND (SELECT count(*) FROM ch)<=500),
   pos AS (SELECT msg_id,idx FROM (SELECT msg_id,$4::bigint-row_number() OVER (ORDER BY ord DESC,msg_id DESC) AS idx FROM cloud_v2_messages
       WHERE workspace_id=$1 AND chat_id=$2 AND (ord,msg_id)>=(SELECT ord,msg_id FROM c ORDER BY ord,msg_id LIMIT 1)) a
     WHERE msg_id IN (SELECT msg_id FROM c))
-  SELECT (SELECT count(*) FROM ch)::text AS changes,r.ord,r.msg_id,r.kind,r.payload,r.created_at_ms,r.idx::text AS index
+  SELECT (SELECT count(*) FROM ch)::text AS changes,r.ord,r.msg_id,r.kind,r.payload,r.created_at_ms,r.interaction_result,r.idx::text AS index
   FROM (SELECT 1) one LEFT JOIN (SELECT c.*,p.idx FROM c JOIN pos p USING (msg_id)) r ON true ORDER BY r.idx`;
 
-export async function mirrorMessageDelta(tx: Tx, workspaceId: string, chatId: string, fromRevision: number, includeSenders = false): Promise<HistoryDelta> {
+export async function mirrorMessageDelta(tx: Tx, workspaceId: string, chatId: string, fromRevision: number, includeSenders = false, includeResults = false): Promise<HistoryDelta> {
   const { revision, messageCount, resyncRevision, historyState } = await snapshot(tx, workspaceId, chatId);
   const resync = { resync: true as const, revision, messageCount };
   if (fromRevision > revision || fromRevision < resyncRevision) return resync;
@@ -128,7 +128,7 @@ export async function mirrorMessageDelta(tx: Tx, workspaceId: string, chatId: st
   if (rows[0] && cacheCounter(rows[0].changes) > 500) return resync;
   // A count below the rows at or after the earliest change puts that change before the chat's first row.
   if (rows.some(row => row.index !== null && Number(row.index) < 0)) throw historyCountMismatch();
-  const messages = rows.flatMap(row => row.index === null ? [] : [indexed(row, cacheCounter(row.index))]);
+  const messages = rows.flatMap(row => row.index === null ? [] : [indexed(row, cacheCounter(row.index), includeResults)]);
   return { resync: false, fromRevision, revision, messageCount, rows: messages,
     ...(historyState ? { historyState } : {}),
     ...(includeSenders ? { senders: await mirrorMessageSenders(tx, workspaceId, chatId, messages.filter(row => isUserMessage(row)).map(row => row.msgId)) } : {}) };

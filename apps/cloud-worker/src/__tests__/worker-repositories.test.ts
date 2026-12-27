@@ -31,7 +31,7 @@ const exec = promisify(execFile);
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
-async function fixture(options: { setup?: boolean; unborn?: boolean; environment?: boolean; acting?: boolean; terminal?: boolean; woken?: boolean; chat?: string; design?: (host: DesignEngineHost) => void } = {}) {
+async function fixture(options: { sizes?: boolean; setup?: boolean; unborn?: boolean; environment?: boolean; acting?: boolean; terminal?: boolean; woken?: boolean; chat?: string; design?: (host: DesignEngineHost) => void } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "worker-repositories-"));
   cleanups.push(() => rm(directory, { recursive: true, force: true }));
   const root = join(directory, "zeros-app"), state = join(directory, "state");
@@ -96,7 +96,7 @@ async function fixture(options: { setup?: boolean; unborn?: boolean; environment
     await relay.request(CLIENT_A, frame);
     return relay.response(frame.id) as Extract<BridgeMessage, { type: "WORKSPACE_RESPONSE" | "WORKSPACE_ERROR" }>;
   };
-  await relay.receive({ t: "open", clientId: CLIENT_A });
+  await relay.receive({ t: "open", clientId: CLIENT_A, ...(options.sizes ? { fileSizes: true as const } : {}) });
   return { root, workspace, relay, prepareCheckout, cloneCheckout, setupRunner, request };
 }
 const changed = (reply: { type: string; result?: unknown }) => JSON.stringify(reply.result);
@@ -411,4 +411,13 @@ it("reads and conditionally replaces only a registered frame in the exact reposi
   await rename(join(path, "page/home.html"), join(root, "web", "private.html"));
   await symlink("../../private.html", join(path, "page/home.html"));
   await expect(design(read, live)).rejects.toThrow();
+});
+
+it.each([false, true])("offers file sizes only on a negotiated listing for the selected repository (sizes=%s)", async sizes => {
+  const f = await fixture({ sizes });
+  await writeFile(join(f.root, "web", "readme.txt"), "web content");
+  for (const [repository, size] of [["withso/api", 4], ["withso/web", 11]] as const) {
+    const response = await f.request("file.tree", { repository, query: "readme.txt", limit: 1, includeSizes: true });
+    expect(response.type === "WORKSPACE_RESPONSE" && response.result).toEqual({ files: ["readme.txt"], ...(sizes ? { sizes: [size] } : {}) });
+  }
 });

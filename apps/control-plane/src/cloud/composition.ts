@@ -45,6 +45,8 @@ import { CloudAgentHandoverReads } from "./agent-handover-reads.js";
 import { CloudAgentHandovers } from "./agent-handovers.js";
 import { CloudBotConversations } from "./bot-conversations.js";
 import { CloudBots } from "./bots.js";
+import { wakeRuntimeFeature } from "./wake-runtime-feature.js";
+import { CLOUD_PROMPT_SPEED_FEATURE } from "./prompt-contract.js";
 import { botClaude56Ready, readBotAgents } from "./bot-options.js";
 import { CloudProjects, prepareProjects } from "./projects.js";
 import { organizationCloneToken, organizationSubmoduleRepository } from "./organization-github.js";
@@ -693,10 +695,12 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const authorityRevisions = startAuthorityRevisionCache(v2.authorityRevisionCache, listenerPool, pool,
     v2.workerSessionHeartbeatMs ? { heartbeatMs: v2.workerSessionHeartbeatMs } : {});
   const botEvents = (projects && v2.botsEnabled) || previewBotHomes ? new CloudBotEvents(pool) : undefined;
-  const claude56Ready = botClaude56Ready(v2.runtime, async pin =>
-    (await readRuntimeCapabilities(pin, v2.runtime.store, undefined, AbortSignal.timeout(3000), verifiedPreview))?.features);
+  const runtimeFeatures = async (pin: string) =>
+    (await readRuntimeCapabilities(pin, v2.runtime.store, undefined, AbortSignal.timeout(3000), verifiedPreview))?.features;
+  const claude56Ready = botClaude56Ready(v2.runtime, runtimeFeatures);
   const noBotProject = (): never => { throw new HttpError(404, "project_not_found", "Project not found."); };
   const routes: CloudV2RouteDeps = {
+    promptSpeedReady: wakeRuntimeFeature(v2.runtime, runtimeFeatures, CLOUD_PROMPT_SPEED_FEATURE),
     ...(botEvents ? { botEvents } : {}),
     ...(v2.authorityRevisionCache === "on" || v2.authorityRevisionCache === "shadow" ? { promptGate: v2.authorityRevisionCache,
       promptGateMismatch: (id: string, reason: string) => authorityRevisions?.cache.mismatch(id, reason) } : {}),

@@ -143,7 +143,23 @@ interface WorkerOptions {
   onSync?: (line: string) => void;
 }
 /** passive (Order 3): a syncing Mac; never activity, never in the census, sync reads only. */
-interface Client extends AppClient { rejected: boolean; passive?: boolean; device?: string; served?: number;
+function releasedInteractionFrame(frame: BridgeMessage): BridgeMessage {
+  if (frame.type === "AGENT_SESSION_LOADED" || frame.type === "AGENT_PERMISSION_REQUEST" || frame.type === "AGENT_QUESTION_REQUEST") {
+    const { actingUserId: _actor, ...released } = frame;
+    return released;
+  }
+  if (frame.type === "AGENT_PERMISSION_SETTLED") {
+    const { permission: _permission, result: _result, ...released } = frame;
+    return released;
+  }
+  if (frame.type === "AGENT_QUESTION_SETTLED") {
+    const { result: _result, ...released } = frame;
+    return released;
+  }
+  return frame;
+}
+
+interface Client extends AppClient { interactionResults?: boolean; fileSizes?: boolean; attachmentResume?: boolean; rejected: boolean; passive?: boolean; device?: string; served?: number;
   /** sync-repositories-v1: the one repository a syncing client's grant names (inbound bridge). */
   repository?: SyncRepositoryClaim;
   /** direct-terminals-v1: a Mac's direct terminal socket; `PTY_*` frames only. */
@@ -262,6 +278,7 @@ export class CloudWorker {
   /** The control plane must opt in before digest fields enter history frames. */
   private historyDigestEnabled = false;
   private historyBatchEnabled = false;
+  private interactionResults = false;
   private historyCadence: HistoryCadence = DEFAULT_HISTORY_CADENCE;
   /** Read when a native execution's tools are admitted. */
   private promptDeliveryEnabled = false;
@@ -766,14 +783,15 @@ export class CloudWorker {
           this.clients.delete(message.clientId);
         });
       }
-      const client: Client = { id: message.clientId, rejected: false, ...(message.passive ? { passive: true } : {}), ...(message.terminal ? { terminal: true } : {}), ...(message.reader ? { reader: true } : {}),
+      const client: Client = { id: message.clientId, interactionResults: message.interactionResults === true, fileSizes: message.fileSizes === true, attachmentResume: message.attachmentResume === true, contextCompact: message.contextCompact === true, rejected: false, ...(message.passive ? { passive: true } : {}), ...(message.terminal ? { terminal: true } : {}), ...(message.reader ? { reader: true } : {}),
         ...(message.passive && message.device ? { device: message.device } : {}),
         ...(message.passive && message.repository ? { repository: message.repository } : {}),
         ...(message.link ? { link: { id: message.link.id, role: message.link.role, paths: new Set(message.link.paths), folders: new Set(message.link.folders), each: message.link.v === 2, reads: 0, writes: 0,
           ...(message.link.repository ? { repository: message.link.repository } : {}) } } : {}),
         ...(message.userId && message.contextId ? { userId: message.userId, contextId: message.contextId } : {}),
         ...(message.authorityClientId ? { authorityId: message.authorityClientId } : {}), send: async (frame) => {
-        if (this.clients.get(client.id) === client && !client.rejected) await this.send({ t: "frame", clientId: client.id, frame });
+        if (this.clients.get(client.id) === client && !client.rejected) await this.send({ t: "frame", clientId: client.id,
+          frame: client.interactionResults ? frame : releasedInteractionFrame(frame) });
       } };
       this.clients.set(client.id, client);
       await this.configuring;
@@ -851,12 +869,17 @@ export class CloudWorker {
         ["codeReview.create", "codeReview.reply", "codeReview.setResolved", "codeReview.deleteComment", "codeReview.editComment", "turns.reset", "turns.undoReset", "messages.truncateFrom"].includes(frame.op) || isGitMutation(frame.op, frame.params ?? {});
       let activeMutation = false;
       try {
+        if (frame.op === "attachment.write" && frame.params?.resume !== undefined && !client.attachmentResume)
+          throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "Reconnect to resume this upload.");
         if (mutation || frame.op === "attachment.write") await this.touchCheckout();
         if (mutation) {
           this.activeMutations++;
           activeMutation = true;
         }
-        const service = /^(chats|messages|turns)\./.test(frame.op) ? this.chats! : this.workspaceFor(frame.params ?? {});
+        const params = frame.op === "file.tree"
+          ? { ...frame.params, includeSizes: client.fileSizes === true && frame.params?.includeSizes === true }
+          : frame.params ?? {};
+        const service = /^(chats|messages|turns)\./.test(frame.op) ? this.chats! : this.workspaceFor(params);
         const result = await this.asClient(client, frame.id, frame.op, frame.params ?? {}, async () => {
           if (frame.op === REPOSITORY_SESSION_INVENTORY_OP || frame.op === LABELED_SESSION_INVENTORY_OP || frame.op === COUNTED_SESSION_INVENTORY_OP || frame.op === SCOPED_SESSION_INVENTORY_OP || frame.op === "tools.session.inventory") {
             // U6: the servers this workspace's Used in leaves out, by name, as "Off for this repository".
@@ -881,7 +904,7 @@ export class CloudWorker {
             }) : undefined;
             return { log: output?.lines.join("\n") ?? "", truncated: output?.truncated ?? false };
           }
-          return service.handle(frame.op, frame.params ?? {});
+          return service.handle(frame.op, params);
         });
         await client.send(createMessage({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: frame.id, op: frame.op, result }));
       } catch (error) {
@@ -1025,6 +1048,7 @@ export class CloudWorker {
     this.historyReplacementEnabled = config.historyReplacement === 1;
     this.historyDigestEnabled = config.historyDigest === 1;
     this.historyBatchEnabled = config.historyBatch === 1;
+    this.interactionResults = config.interactionResults === 1;
     this.options.transport.setTurnEvents?.(config.historyBatch === 1 && config.turnEvents === 1);
     this.promptDeliveryEnabled = config.promptOutbox === 1;
     this.localCommandsEnabled = config.localCommands === 1;
@@ -1353,7 +1377,7 @@ export class CloudWorker {
         { enabled: () => this.historyDigestEnabled, restored: () => restored,
           delivered: () => { restoredHistoryDelivered = true; void settleRestoreMarker(); } },
         () => this.historyBatchEnabled && !this.options.transport.historyBatchRefused,
-        new HistoryMirrorMetrics(line => this.options.log?.(line)), () => this.historyCadence);
+        new HistoryMirrorMetrics(line => this.options.log?.(line)), () => this.historyCadence, () => this.interactionResults);
       const chatEpoch = store.chatFeed().epoch;
       const messageNotices = new MessageChangeNotices(chatId => void this.broadcast(createMessage({ type: "DB_CHANGED", source: "engine",
         kinds: ["messages"], chatIds: [chatId] })));
@@ -1890,7 +1914,15 @@ export class CloudWorker {
     }
   }
 
-  private broadcast(frame: BridgeMessage): Promise<void> { return this.send({ t: "frame", clientId: "*", frame }).then(() => {}); }
+  private async broadcast(frame: BridgeMessage): Promise<void> {
+    const released = releasedInteractionFrame(frame);
+    if (released !== frame && [...this.clients.values()].some(client => client.interactionResults)) {
+      // Only relay clients receive broadcasts. Direct readers and links are not chat subscribers.
+      await Promise.all([...this.clients.values()].filter(client => !client.passive && !client.link && !client.reader && !client.terminal).map(client => client.send(frame)));
+      return;
+    }
+    await this.send({ t: "frame", clientId: "*", frame: released });
+  }
   private readyFrame(): BridgeMessage {
     const ready = this.baseReadyFrame();
     return { ...ready, capabilities: [...(ready.capabilities ?? []), CLOUD_ANSWER_RECEIPTS_FEATURE,

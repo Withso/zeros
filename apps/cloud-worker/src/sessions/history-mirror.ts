@@ -56,7 +56,8 @@ export class HistoryMirror {
     private readonly batching: () => boolean = () => false,
     private readonly metrics?: HistoryMirrorMetrics,
     /** history-cadence-v1: the control plane's negotiated cadence, read per change (absent: today's timings). */
-    private readonly cadence: () => HistoryCadence = () => DEFAULT_HISTORY_CADENCE) {
+    private readonly cadence: () => HistoryCadence = () => DEFAULT_HISTORY_CADENCE,
+    private readonly interactionResults = () => false) {
     for (const chat of store.list().chats) this.knownChats.add(chat.id);
     this.unsubscribe = store.onChange((change) => this.change(change));
   }
@@ -111,11 +112,17 @@ export class HistoryMirror {
       revision: this.store.historyRevision(chat.id), rows: new Map(this.store.history(chat.id).map((row) => [row.msgId, row])), due: 0 };
   }
   /** What the control plane stores for a chat after its final replacement frame: chat row, history state and rows. */
+  private result(chatId: string, row: CloudV2MessageRow) {
+    return this.interactionResults() && row.kind === "tool" ? this.store.interactionResult(chatId, row.msgId) : undefined;
+  }
+
   private digestOf(chat: ChatRow, historyState: CloudV2HistoryState | undefined, rows: Iterable<CloudV2MessageRow>): string {
     const hash = createHash("sha256");
     hash.update(`chat\0${JSON.stringify(this.sanitize(chat))}\n`).update(`state\0${JSON.stringify(historyState ?? null)}\n`);
     for (const source of rows) {
       const row = boundToolRow(this.sanitize(source));
+      const result = this.result(chat.id, source);
+      if (result) hash.update(JSON.stringify(result));
       hash.update(`${row.msgId}\0${row.kind}\0${row.createdAt}\0${createHash("sha256").update(row.payload).digest("hex")}\n`);
     }
     return hash.digest("hex");
@@ -335,7 +342,9 @@ export class HistoryMirror {
           const digest = pending.replace && pending.chat && pending.ack === undefined && this.stamping()
             ? this.digestOf(pending.chat, pending.historyState, pending.rows.values()) : undefined;
           for (const source of pending.rows.values()) {
-            const row = boundToolRow(this.sanitize(source));
+            const bounded = boundToolRow(this.sanitize(source));
+            const result = this.result(chatId, source);
+            const row = result ? { ...bounded, ...result } : bounded;
             const bytes = Buffer.byteLength(JSON.stringify(row)) + 1;
             if (rows.length && (rows.length === CLOUD_V2_MAX_HISTORY_ROWS || size + bytes > CLOUD_V2_MAX_FRAME_BYTES)) {
               batch(); rows = []; size = 1024;
