@@ -162,7 +162,9 @@ struct SessionTaskWatchTests {
     @Test func aChatWithoutARunHasNoTasks() async throws {
         let line = Line([expired, .success(loaded("a"))], stored: ["old"])
         line.news.yield(.connected)
+        #expect(!line.chat.background.heard)
         try await line.until { line.chat.background.run == .over }
+        #expect(line.chat.background.heard)
         #expect(line.chat.background.leftovers == ["old"] && line.chat.tasks.isEmpty)
         // A run begins on the same connection: its id comes with another load.
         line.say(listed("a"))

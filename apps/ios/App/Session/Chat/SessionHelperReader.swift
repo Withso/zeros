@@ -50,9 +50,9 @@ nonisolated struct SessionHelperStanding: Equatable, Sendable {
     /// What went wrong, in place of what it brought back.
     var trouble: String?
 
-    /// `record`: the row the workspace keeps of it as a background task. `isWorking`: the turn it belongs to runs now.
+    /// `record`: the row the workspace keeps of it as a background task. `awaitsTasks`: `tasks` hasn't come yet. `isWorking`: the turn it belongs to runs now.
     /// `turnEnded`: that turn is over.
-    init(_ row: SessionRow, record: SessionRow?, tasks: [SessionTask], isWorking: Bool, turnEnded: Bool) {
+    init(_ row: SessionRow, record: SessionRow?, tasks: [SessionTask], awaitsTasks: Bool = false, isWorking: Bool, turnEnded: Bool) {
         let task = SessionHelperReader.taskID(row)
         let isListed = task.map { id in tasks.contains { $0.id == id } } ?? false
         let sentAhead = SessionHelperReader.wasSentAhead(row)
@@ -76,7 +76,7 @@ nonisolated struct SessionHelperStanding: Equatable, Sendable {
             }
         } else if record != nil {
             // It is in the background and the list doesn't name it: over, or the list hasn't come yet.
-            state = isWorking && tasks.isEmpty ? .running : .done
+            state = awaitsTasks || (isWorking && tasks.isEmpty) ? .running : .done
         } else if row.isOpen {
             // The rows of a turn that was stopped stay open for good.
             state = isWorking ? .running : .failed

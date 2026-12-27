@@ -226,7 +226,7 @@ nonisolated struct SessionPageBuilder {
     private mutating func helper(_ row: SessionRow, _ place: Place) -> SessionHelper? {
         guard opened.insert(row.callID).inserted else { return nil }
         defer { opened.remove(row.callID) }
-        let standing = SessionHelperStanding(row, record: rows.record(of: row), tasks: inputs.tasks, isWorking: place.isWorking,
+        let standing = SessionHelperStanding(row, record: rows.record(of: row), tasks: inputs.tasks, awaitsTasks: inputs.awaitsTasks, isWorking: place.isWorking,
                                              turnEnded: place.stretch.endedAt != nil)
         let own = rows.children[row.callID] ?? [], task = SessionHelperReader.task(row)
         let startedAt = row.fields["createdAt"]?.milliseconds ?? row.createdAt, isRunning = standing.state == .running

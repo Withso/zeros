@@ -28,6 +28,8 @@ nonisolated struct SessionBackground: Equatable, Sendable {
     /// Stored rows that say a task runs although the workspace knows of none: an earlier run left them behind, so they
     /// are no reason to ask again.
     var leftovers: Set<String> = []
+    /// The workspace has said once what goes on, or can't be asked.
+    var heard = false
     /// You folded the card. It stays so while the chat is open.
     var folded = false
 }
@@ -60,6 +62,13 @@ extension SessionModel {
         if case .known(let known)? = row?.state { state = known }
         return .of(state: state, agent: canWrite ? store.savedAgent : nil, turnRuns: live == .working || live == .waiting,
                    tasksGoOn: !chat.tasks.isEmpty, stored: storedTasks, chat.background)
+    }
+
+    /// The workspace is asked for the first time what goes on. Until it answers its stored rows are taken at their word, or
+    /// a helper at work stood in the chat as done for a moment.
+    var awaitsTasks: Bool {
+        guard !chat.background.heard, case .listen = taskWatch else { return false }
+        return true
     }
 
     /// The stored rows of background tasks that haven't settled.
@@ -148,6 +157,7 @@ extension SessionChat {
         if waitsForTasks != list.waiting { waitsForTasks = list.waiting }
         var next = background
         next.run = run
+        next.heard = true
         next.owed = false
         if list.tasks.isEmpty { next.leftovers.formUnion(stored()) }
         if background != next { background = next }
@@ -156,6 +166,7 @@ extension SessionChat {
     private func loseTasks(_ run: SessionBackground.Run) {
         var next = background
         next.run = run
+        next.heard = true
         next.owed = run == .unknown && (background.owed || !tasks.isEmpty)
         if background != next { background = next }
         if !tasks.isEmpty { tasks = [] }

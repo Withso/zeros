@@ -58,6 +58,16 @@ struct SessionHelpersTests {
         #expect(rows([helper("late", started: 9), helper("early", started: 3)], []).agents.map(\.id) == ["early", "late"])
     }
 
+    /// The card stands there from the first picture, and its rows stay the same ones as the workspace answers.
+    @Test func untilTheWorkspaceAnswersAHelperIsTakenAtItsWord() {
+        let mac = helper("mac", line: "Reading run-stream.tsx", task: "a1"), over = helper("over", .done, task: "a2")
+        let all = ["mac": mac, "over": over]
+        let before = SessionBackgroundRows(helpers: all, tasks: [], run: .unknown, awaits: true)
+        #expect(before.agents == [.init(id: "a1", name: "Mac", line: "Reading run-stream.tsx", since: 1_000, opens: .helper("mac"))])
+        #expect(before.ids == rows([mac, over], [task("a1", .agent, name: "Agent")]).ids)
+        #expect(rows([mac, over], []).isEmpty, "It says that nothing goes on")
+    }
+
     @Test func aPlannedWakeUpOpensNothing() {
         let row = rows([], [task("w1", .wakeup, name: "Look again", due: 1_700_000_000_000)]).tasks[0]
         #expect(row.opens == .nothing && row.since == nil && row.line.hasPrefix("Starts at "))

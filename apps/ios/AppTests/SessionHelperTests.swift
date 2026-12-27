@@ -83,6 +83,9 @@ struct SessionHelperTests {
         // Nothing says that it goes on: the chat rests, and it doesn't look as if it failed.
         #expect(helper(after)?.state == .done)
         #expect(helper([start], working: true)?.state == .running)
+        // The workspace hasn't answered yet: its stored row says that it goes on. A row of an older run has none.
+        #expect(helper(after) { $0.awaitsTasks = true }?.state == .running)
+        #expect(helper([start]) { $0.awaitsTasks = true }?.state == .done)
 
         var settled = record
         settled.fields["status"] = "completed"

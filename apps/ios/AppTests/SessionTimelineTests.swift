@@ -130,6 +130,10 @@ struct SessionTimelineTests {
         // Still in sight, or shorter now: nothing to follow.
         #expect(!end(1_400, content: 2_010).wasPushedAway(from: before))
         #expect(!end(1_000, content: 1_900).wasPushedAway(from: before))
+        // A card that takes a little room from a chat that just fitted: its last line would be half behind the card.
+        #expect(end(0, content: 590, field: 110).wasPushedAway(from: end(0, content: 590)) == false)
+        #expect(end(0, content: 590, field: 120).wasPushedAway(from: end(0, content: 590)))
+        #expect(!end(10, content: 590, field: 120).wasPushedAway(from: end(0, content: 590)))
     }
 
     /// Goes through places of the end as the chat does. `F`: it follows its end, which the next place shows. `E`: at its

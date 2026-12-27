@@ -288,7 +288,7 @@ struct SessionTimelineScroll: View {
         track.following = Task {
             for again in [true, false] {
                 try? await Task.sleep(for: .milliseconds(300))
-                guard !Task.isCancelled, !track.isScrolling, let end = track.end, !end.isNear else { return }
+                guard !Task.isCancelled, !track.isScrolling, let end = track.end, !end.isWhole else { return }
                 if again, model.atEnd, editing == nil { position.scrollTo(edge: .bottom) } else { judge() }
             }
         }

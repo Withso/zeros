@@ -49,24 +49,30 @@ struct SessionBackgroundCardBody: View {
 
     var body: some View {
         SessionCard(radius: radius, spacing: 0, padding: EdgeInsets()) {
-            head
-            if open {
-                // Four rows stand there whole. Of a fifth you see the beginning, so that it is clear that the card scrolls.
-                ScrollView {
-                    VStack(spacing: 0) {
-                        lines(rows.agents, agents: true)
-                        if !rows.agents.isEmpty, !rows.tasks.isEmpty { second }
-                        lines(rows.tasks, agents: false)
-                    }
-                    .padding(.bottom, 6)
-                }
-                .scrollBounceBehavior(.basedOnSize)
-                .frame(maxHeight: min(row * 4.5 + (rows.agents.isEmpty || rows.tasks.isEmpty ? 0 : 36), 340)).fixedSize(horizontal: false, vertical: true)
-                .padding(.top, -2)
-                .transition(.opacity)
+            // One piece while the card folds: its rows go along with the head, and end where the card does.
+            VStack(spacing: 0) {
+                head
+                if open { list.transition(.asymmetric(insertion: .opacity, removal: .opacity.animation(.easeOut(duration: 0.12)))) }
             }
+            .clipShape(.rect(cornerRadius: radius))
+            .geometryGroup()
         }
         .accessibilityIdentifier("background-card")
+    }
+
+    /// Four rows stand there whole. Of a fifth you see the beginning, so that it is clear that the card scrolls.
+    private var list: some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                lines(rows.agents, agents: true)
+                if !rows.agents.isEmpty, !rows.tasks.isEmpty { second }
+                lines(rows.tasks, agents: false)
+            }
+            .padding(.bottom, 6)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(maxHeight: min(row * 4.5 + (rows.agents.isEmpty || rows.tasks.isEmpty ? 0 : 36), 340)).fixedSize(horizontal: false, vertical: true)
+        .padding(.top, -2)
     }
 
     private var radius: CGFloat {

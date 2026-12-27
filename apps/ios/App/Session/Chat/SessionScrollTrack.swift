@@ -37,6 +37,8 @@ import SwiftUI
 /// How far the end of the chat is, with what changes it besides scrolling.
 nonisolated struct SessionTimelineEnd: Equatable {
     let isNear: Bool
+    /// Nothing of it is under the message field or a card.
+    let isWhole: Bool
     let content: CGFloat
     /// The height between the bars, above the message field and the keyboard. Apple's container is that already: what the
     /// insets take is not in it.
@@ -52,13 +54,17 @@ nonisolated struct SessionTimelineEnd: Equatable {
     init(seen: CGFloat, content: CGFloat, room: CGFloat) {
         // A chat shorter than its room has nothing below it, wherever you pull it.
         isNear = seen >= content - 16 || content <= room
+        isWhole = seen >= content - 1 || content <= room
         self.content = content
         self.room = room
     }
 
     /// Words were added at the end, or the message field took more room. Whether it was near before says nothing: an
-    /// agent can write faster than the chat follows.
-    func wasPushedAway(from old: SessionTimelineEnd) -> Bool { !isNear && (content > old.content || room < old.room) }
+    /// agent can write faster than the chat follows. Under a card not even a part of the last line may stay, while a few
+    /// points more of content come with every row whose height was only guessed.
+    func wasPushedAway(from old: SessionTimelineEnd) -> Bool {
+        room < old.room ? !isWhole : !isNear && content > old.content
+    }
 
     var needsScroll: Bool { content > room }
 

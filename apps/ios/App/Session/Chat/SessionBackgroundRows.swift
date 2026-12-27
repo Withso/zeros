@@ -31,16 +31,17 @@ nonisolated struct SessionBackgroundRows: Equatable, Sendable {
     init() {}
 
     /// The workspace's list decides what goes on: a stored helper can say so long after its run has gone. Only one that
-    /// isn't among the tasks by an id, as with Codex, is taken at its own word, while the chat has a run.
-    init(helpers: [String: SessionHelper], tasks list: [SessionTask], run: SessionBackground.Run) {
+    /// isn't among the tasks by an id, as with Codex, is taken at its own word, while the chat has a run. `awaits`: the list
+    /// hasn't come yet, so every one is.
+    init(helpers: [String: SessionHelper], tasks list: [SessionTask], run: SessionBackground.Run, awaits: Bool = false) {
         let known = Dictionary(helpers.values.compactMap { helper in helper.taskID.map { ($0, helper) } }) { first, _ in first }
         for task in list {
             if task.kind == .agent { agents.append(Self.agent(task, known[task.id])) } else { tasks.append(Self.task(task)) }
         }
-        guard run == .live else { return }
-        let others = helpers.values.filter { $0.inBackground && $0.state == .running && $0.taskID == nil }
+        guard run == .live || awaits else { return }
+        let others = helpers.values.filter { $0.inBackground && $0.state == .running && ($0.taskID == nil || awaits) }
         agents += others.sorted { ($0.startedAt ?? .max, $0.id) < ($1.startedAt ?? .max, $1.id) }.map { helper in
-            Row(id: helper.id, name: helper.name, line: helper.line ?? SessionHelperWords.state(.running),
+            Row(id: helper.taskID ?? helper.id, name: helper.name, line: helper.line ?? SessionHelperWords.state(.running),
                 since: helper.startedAt, opens: .helper(helper.id))
         }
     }
@@ -67,6 +68,6 @@ nonisolated struct SessionBackgroundRows: Equatable, Sendable {
 
 extension SessionModel {
     var backgroundRows: SessionBackgroundRows {
-        SessionBackgroundRows(helpers: chat.page?.helpers ?? [:], tasks: chat.tasks, run: chat.background.run)
+        SessionBackgroundRows(helpers: chat.page?.helpers ?? [:], tasks: chat.tasks, run: chat.background.run, awaits: awaitsTasks)
     }
 }

@@ -212,6 +212,8 @@ nonisolated struct SessionPageInputs: Equatable, Sendable {
     var showsNotes = true
     /// The workspace's background tasks.
     var tasks: [SessionTask] = []
+    /// The workspace hasn't said yet what goes on in the background.
+    var awaitsTasks = false
     /// The agent has answered and only waits for them, as the workspace says it.
     var waitsForTasks = false
     /// The agent waits for your answer or your permission, which is asked for above the field.
