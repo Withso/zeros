@@ -80,7 +80,7 @@ enum SessionOutgoing {
         let inChat = delivered.map { id in items.contains { $0.id == id } } ?? false
         let outgoing = SendQueueFace.outgoing(sender.queue, sender.surroundings(inChat: inChat, running: !model.isAsleep))
         // The workspace can have one before the server said that it took it.
-        return outgoing.filter { message in !items.contains { $0.id == message.id } }
+        return (sender.unread + outgoing).filter { message in !items.contains { $0.id == message.id } }
     }
 
     /// What was sent along with the messages on their way, by their id. It is read out of the saved requests, away from
@@ -88,7 +88,7 @@ enum SessionOutgoing {
     static func bodies(_ queue: ChatSendQueue, of ids: [String]) -> [String: Data] {
         var bodies: [String: Data] = [:]
         for entry in queue.entries where ids.contains(entry.id) && !entry.attachments.isEmpty { bodies[entry.id] = entry.body }
-        if let sent = queue.delivered, ids.contains(sent.id), sent.attachments?.isEmpty == false { bodies[sent.id] = sent.body }
+        for sent in queue.unsettled where ids.contains(sent.id) && sent.attachments?.isEmpty == false { bodies[sent.id] = sent.body }
         return bodies
     }
 

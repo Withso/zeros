@@ -193,6 +193,9 @@ final class ChatSender {
     /// The stream showed a turn start after the last Stop.
     private var turnSinceStop = false
     private var refreshing = false
+    /// Messages whose turn is over, though the chat was last read before it had them. They stand in it until it is read
+    /// again.
+    private(set) var unread: [OutgoingMessage] = []
     /// The next try for a message that never left, while nothing else brings one.
     private var again: Task<Void, Never>?
     /// The moment the first message waits for.
@@ -503,14 +506,17 @@ final class ChatSender {
         }
         guard valid, let epoch else { return }
         queue.observe(epoch: epoch)
+        let kept = Set(queue.unsettled.map(\.id) + queue.entries.map(\.id))
+        unread += asked.filter { !kept.contains($0.id) && inChat($0.id) == false }.map { OutgoingMessage(id: $0.id, text: $0.text) }
         if queue.delivered == nil { lastLive = live }
         try? await persist()
         await drain()
     }
 
     /// The chat was read again. It may show a message that came back after a Stop, or be the first to say that one never
-    /// reached the agent.
-    func chatRead() async {
+    /// reached the agent. `toItsEnd`: the read brought the newest messages.
+    func chatRead(toItsEnd: Bool = true) async {
+        if toItsEnd { unread = [] }
         guard loaded, valid else { return }
         if queue.dropStopped(shown: { inChat($0) == true }) { try? await persist() }
         if queue.stopping != nil { await refreshDelivered() }

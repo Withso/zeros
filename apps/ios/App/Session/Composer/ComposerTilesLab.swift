@@ -15,6 +15,8 @@ struct ComposerTilesLab: View {
             if let sample { ComposerTilesLabField(sample: sample, adds: name == "tiles-add") }
         }
         .task {
+            // It runs again when Apple's viewer closes.
+            guard sample == nil else { return }
             let sample = ComposerTilesSample()
             await sample.fill(Int(name.drop { $0 != "-" }.dropFirst()) ?? 0)
             self.sample = sample

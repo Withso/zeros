@@ -72,6 +72,10 @@ private struct SessionBlockView: View {
             SessionTable(rows: rows, title: title)
         case .picture(let picture):
             SessionPictureView(picture: picture, model: model)
+        case .chart(let chart):
+            SessionChartCard(chart: chart)
+        case .page(let page):
+            SessionPageRow(page: page) { model.open(page: page) }
         case .divider:
             SessionHairline().padding(.vertical, 4)
         }
