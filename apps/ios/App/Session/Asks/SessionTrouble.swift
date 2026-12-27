@@ -60,8 +60,10 @@ nonisolated struct SessionTrouble: Identifiable, Equatable, Sendable {
 
     /// What "Try again" sends once more: the words of the newest turn's message, and whether the agent had begun to work
     /// on it. Then it is told to go on instead of starting over.
-    static func again(in snapshot: TranscriptSnapshot?) -> (words: String?, continuing: Bool) {
-        guard let turn = snapshot.flatMap(SessionTroubleTurn.init) else { return (nil, false) }
+    func again(in snapshot: TranscriptSnapshot?) -> (words: String?, continuing: Bool) {
+        // The failure can arrive before its message. The previous turn's work belongs to that turn alone.
+        guard let turn = snapshot.flatMap(SessionTroubleTurn.init), let turnID = turn.id,
+              id == "turn-\(turnID)" else { return (nil, false) }
         return (turn.words, turn.worked)
     }
 

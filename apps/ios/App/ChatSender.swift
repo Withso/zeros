@@ -67,6 +67,14 @@ nonisolated struct SendContent: Sendable {
 
     var isEmpty: Bool { prompt.isEmpty || (names.isEmpty && prompt.count == 1 && text.isEmpty) }
 
+    /// The agent gets the same parts. Keep the words for later retries, but leave the segments that draw them
+    /// on the original bubble.
+    func retried(shown: String) -> SendContent {
+        let label = CloudPromptBubble(retryText: bubble?.retryText ?? text, displayText: shown,
+                                      autoAction: bubble?.autoAction, attachments: bubble?.attachments)
+        return SendContent(text: shown, prompt: prompt, bubble: label, names: names)
+    }
+
     /// The same message with `preamble` before its words, and only `shown` in the chat.
     func continued(_ preamble: String, shown: String) -> SendContent {
         var parts = prompt, words = preamble + text
@@ -748,11 +756,10 @@ final class ChatSender {
         } else {
             content = SendContent(text: original ?? end?.text ?? "")
         }
-        // A message that was a continuation itself stays one, also when only the chat still has its words.
-        let goesOn = continuing || content.text.hasPrefix(Self.continuation)
+        let shown = String(localized: "Continue")
+        let retry = continuing ? content.continued(Self.continuation, shown: shown) : content.retried(shown: shown)
         do {
-            try await send(goesOn ? content.continued(Self.continuation, shown: String(localized: "Continue")) : content,
-                           options: options, at: time, first: true)
+            try await send(retry, options: options, at: time, first: true)
         } catch {
             if let end { queue.bringBack(end) }
             throw error

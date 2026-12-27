@@ -568,7 +568,7 @@ final class SessionDesk {
     private func goOn(from trouble: SessionTrouble, always: Bool = false, at time: Date? = nil) async throws {
         // The end this phone read can be of an older turn than the one the card is about.
         if let end = sender.queue.lastEnd, trouble.id != "turn-\(end.id)" { await sender.forgetEnd() }
-        let (words, worked) = SessionTrouble.again(in: snapshot)
+        let (words, worked) = trouble.again(in: snapshot)
         try await sender.tryAgain(continuing: always || worked, original: words,
                                   options: options ?? SendOptions(continuing: store.metadata), at: time)
     }
