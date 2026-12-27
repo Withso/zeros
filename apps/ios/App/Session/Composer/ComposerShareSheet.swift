@@ -37,6 +37,7 @@ struct ComposerShareSheet: View {
             } else {
                 content.scrollContentBackground(.hidden)
                     .background { Color(uiColor: .systemGroupedBackground).ignoresSafeArea() }
+                    .presentationBackground(Color(uiColor: .systemGroupedBackground))
             }
         }
     }
