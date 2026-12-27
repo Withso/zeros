@@ -18,7 +18,7 @@ export interface ShortcutWait {
   asked?: { keys: ShortcutKeys; text: string; owner?: ShortcutState };
 }
 
-/** What happened last, under the list. */
+/** What happened last, under the list. With an Undo it stays until the next change is saved. */
 export interface ShortcutNote {
   tone: "neutral" | "error";
   text: string;
@@ -31,6 +31,7 @@ const BUTTON_KEYS = new Set(["Tab", "Enter", " "]);
 
 /** The change that gives a row these keys: none when they are its standard ones. */
 const changeTo = (state: ShortcutState, keys: ShortcutKeys): ShortcutChange | null => (sameShortcutKeys(keys, state) ? null : keys);
+const keepUndo = (note: ShortcutNote | null) => (note?.undo ? note : null);
 const turnedOff = ({ change }: ShortcutState): ShortcutChange => ({ ...change, off: true });
 
 export function useShortcutEditor({ onStop }: { onStop: () => void }) {
@@ -56,10 +57,11 @@ export function useShortcutEditor({ onStop }: { onStop: () => void }) {
     try {
       await saveShortcuts(patch);
       setNote(next);
-      setSaid(spoken);
+      setSaid([spoken, next?.text].filter(Boolean).join(" "));
     } catch {
-      setSaid("");
-      setNote({ tone: "error", text: "Couldn't save the shortcut." });
+      const text = `Couldn't save the ${Object.keys(patch).length > 1 ? "shortcuts" : "shortcut"}.`;
+      setNote((note) => ({ tone: "error", text, undo: note?.undo === patch ? patch : undefined }));
+      setSaid(text);
     }
     if (!stop()) latest.current.onStop();
   }, [stop]);
@@ -68,7 +70,7 @@ export function useShortcutEditor({ onStop }: { onStop: () => void }) {
     const next = { id, held: "" };
     latest.current.wait = next;
     setWait(next);
-    setNote(null);
+    setNote(keepUndo);
     setSaid("");
   }, []);
 
@@ -86,7 +88,7 @@ export function useShortcutEditor({ onStop }: { onStop: () => void }) {
       const next = { id, held: "", asked: { keys, text: takenText(owner), owner } };
       latest.current.wait = next;
       setWait(next);
-      setNote(null);
+      setNote(keepUndo);
       return;
     }
     void save({ [id]: changeTo(state, keys) }, `${shortcutName(state.row)} is now ${shortcutWords(keys.keys)}.`);
@@ -108,6 +110,16 @@ export function useShortcutEditor({ onStop }: { onStop: () => void }) {
       `${shortcutName(state.row)} is now ${shortcutWords(keys.keys)}.`,
       { tone: "neutral", text: lostText(owner), undo: { [state.id]: state.change, [owner.id]: owner.change } },
     );
+  }, [save]);
+
+  /** `count` rows go back to their standard keys. Nothing to ask: together those never clash. */
+  const resetAll = useCallback((count: number) => {
+    const changes = [...latest.current.states.values()].filter(({ change }) => change);
+    void save(Object.fromEntries(changes.map(({ id }) => [id, null])), "", {
+      tone: "neutral",
+      text: `${count} ${count === 1 ? "shortcut" : "shortcuts"} reset`,
+      undo: Object.fromEntries(changes.map(({ id, change }) => [id, change])),
+    });
   }, [save]);
 
   const undo = useCallback((patch: ShortcutPatch) => void save(patch, "Undone."), [save]);
@@ -174,5 +186,5 @@ export function useShortcutEditor({ onStop }: { onStop: () => void }) {
     };
   }, [waitingId, give, stop, turnOff]);
 
-  return { states, wait, note, said, start, stop, turnOff, turnOn, reset, replace, undo };
+  return { states, wait, note, said, start, stop, turnOff, turnOn, reset, resetAll, replace, undo };
 }

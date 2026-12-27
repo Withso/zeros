@@ -9,7 +9,8 @@
 // Two modes:
 //   • Browse (no query) — horizontal category pills (no border, bg fill + fg1
 //     when active); the active tab's shortcuts are listed below (the tab is the
-//     category label, so rows carry no tag).
+//     category label, so rows carry no tag). In the Mac app a last tab lists
+//     what the person changed, and Reset all takes it back.
 //   • Search (query typed) — tabs hide; every matching shortcut is listed flat,
 //     each row tagged with its category.
 //     Pressing a ⌘ or ⌃ chord in the box records it as the query (see
@@ -42,7 +43,9 @@ import { cn } from "@/renderer/shared/ui/cn";
 import { sameShortcutKeys, type ShortcutState, type ShortcutStates } from "../../../shared/shortcut-changes";
 import type { ShortcutKeys } from "../../../shared/shortcut-keys";
 import { SHORTCUT_CATEGORIES, shortcutSearchValue, type ShortcutCategory, type ShortcutDef } from "../../../shared/shortcut-table";
+import { useInternalFeatureActive } from "../features/settings/internal-features";
 import { shortcutsCanChange } from "../state/shortcuts";
+import { elsewhereTexts, isShortcutChanged } from "./shortcut-check";
 import {
   isShortcutChordQuery,
   matchesShortcutChord,
@@ -85,12 +88,17 @@ interface Row {
   shortcut: ShortcutDef;
   category: ShortcutCategory;
   slots: ShortcutState[];
+  elsewhere: string[];
 }
 
-function allRows(states: ShortcutStates): Row[] {
-  const slots = [...states.values()];
-  return SHORTCUT_CATEGORIES.flatMap((category) =>
-    category.shortcuts.map((shortcut) => ({ shortcut, category, slots: slots.filter(({ row }) => row === shortcut) })));
+const CHANGED = "changed";
+
+function allRows(states: ShortcutStates, newDesignTab: boolean): Row[] {
+  const all = [...states.values()];
+  return SHORTCUT_CATEGORIES.flatMap((category) => category.shortcuts.map((shortcut) => {
+    const slots = all.filter(({ row }) => row === shortcut);
+    return { shortcut, category, slots, elsewhere: [...new Set(slots.flatMap((slot) => elsewhereTexts(slot, states, newDesignTab)))] };
+  }));
 }
 
 /** Every shortcut that matches, flat: keys exactly, words loosely and the best first. `pressed` are keys the query stands for. */
@@ -113,7 +121,7 @@ function ShortcutsList({ stopChange }: { stopChange: React.MutableRefObject<() =
   const listRef = React.useRef<HTMLDivElement>(null);
   const [query, setQuery] = React.useState("");
   const [pressed, setPressed] = React.useState<ShortcutKeys | null>(null);
-  const [activeCategoryId, setActiveCategoryId] = React.useState(SHORTCUT_CATEGORIES[0].id);
+  const [tab, setTab] = React.useState(SHORTCUT_CATEGORIES[0].id);
   const editor = useShortcutEditor({ onStop: () => searchRef.current?.focus({ preventScroll: true }) });
   const { states, wait, note, undo } = editor;
   const canChange = shortcutsCanChange();
@@ -140,18 +148,32 @@ function ShortcutsList({ stopChange }: { stopChange: React.MutableRefObject<() =
     setLit(null);
   };
 
-  const all = useSendKeyRows(React.useMemo(() => allRows(states), [states]));
+  const newDesignTab = useInternalFeatureActive("newDesignTab");
+  const all = useSendKeyRows(React.useMemo(() => allRows(states, newDesignTab), [states, newDesignTab]));
+  const changed = all.filter(({ slots }) => slots.some(isShortcutChanged));
+  const tabs = [...SHORTCUT_CATEGORIES, ...(canChange ? [{ id: CHANGED, label: changed.length ? `Changed ${changed.length}` : "Changed" }] : [])];
   // A search keeps its rows until it is changed: a row that was found by its keys stays when it gets others.
   const found = React.useMemo(() => findRows(all, query, pressed).map(({ shortcut }) => shortcut.id), [query, pressed]); // eslint-disable-line react-hooks/exhaustive-deps
   const rows = searching
     ? found.map((id) => all.find(({ shortcut }) => shortcut.id === id)!)
-    : all.filter(({ category }) => category.id === activeCategoryId);
+    : tab === CHANGED ? changed : all.filter(({ category }) => category.id === tab);
+
+  // Under Changed a row leaves once it is standard again, and the next one takes its place: cmdk would light the first.
+  const place = React.useRef(0);
+  React.useLayoutEffect(() => {
+    const index = rows.findIndex(({ shortcut }) => shortcut.id === lit);
+    if (index >= 0) place.current = index;
+    else if (lit && !searching) {
+      moved.current = false;
+      setLit(rows[Math.min(place.current, rows.length - 1)]?.shortcut.id ?? null);
+    }
+  }, [rows, lit, searching]);
 
   // New results are in a new order, and cmdk scrolls to where the lit row was in the old one.
   const onFirst = !lit || lit === rows[0]?.shortcut.id;
   React.useLayoutEffect(() => {
     if (onFirst && listRef.current) listRef.current.scrollTop = 0;
-  }, [query, activeCategoryId, onFirst]);
+  }, [query, tab, onFirst]);
 
   return (
     <PaletteCommand
@@ -165,6 +187,8 @@ function ShortcutsList({ stopChange }: { stopChange: React.MutableRefObject<() =
       onPointerMoveCapture={markMoved}
       onKeyDownCapture={(event) => {
         markMoved();
+        // From a tab or Reset all the arrow keys go back to the rows, and ↵ with them.
+        if (!wait && (event.key === "ArrowUp" || event.key === "ArrowDown")) searchRef.current?.focus({ preventScroll: true });
         // ↵ that chose Replace, still held, would start a change on the row.
         if (event.repeat && event.key === "Enter") event.preventDefault();
       }}
@@ -193,17 +217,17 @@ function ShortcutsList({ stopChange }: { stopChange: React.MutableRefObject<() =
                 category and carry their own tag instead). */}
       {!searching && (
         <div className="flex shrink-0 flex-wrap items-center gap-1 px-2 py-2">
-          {SHORTCUT_CATEGORIES.map((category) => {
-            const active = category.id === activeCategoryId;
+          {tabs.map(({ id, label }) => {
+            const active = id === tab;
             return (
               <PaletteCategoryButton
-                key={category.id}
+                key={id}
                 searchRef={searchRef}
                 type="button"
                 variant="ghost"
                 aria-pressed={active}
                 onClick={() => {
-                  setActiveCategoryId(category.id);
+                  setTab(id);
                   rest();
                 }}
                 // Rounded category pills: h-7, no border, fill + fg1 when
@@ -217,22 +241,33 @@ function ShortcutsList({ stopChange }: { stopChange: React.MutableRefObject<() =
                     : "text-fg2 hover:text-fg1 hover:bg-[var(--selected-glass)]",
                 )}
               >
-                {category.label}
+                {label}
               </PaletteCategoryButton>
             );
           })}
+          {canChange && (
+            <ShortcutAction
+              variant="secondary"
+              className="ml-auto"
+              disabled={!changed.length}
+              onClick={() => editor.resetAll(changed.length)}
+            >
+              Reset all
+            </ShortcutAction>
+          )}
         </div>
       )}
 
       <CommandList ref={listRef} className="max-h-none min-h-0 flex-1 p-1">
-        <CommandEmpty className="text-fg2">
-          {isShortcutChordQuery(query) ? `Nothing uses ${query.trim()}.` : "No shortcuts found."}
+        <CommandEmpty>
+          {!searching ? "Nothing changed yet." : isShortcutChordQuery(query) ? `Nothing uses ${query.trim()}.` : "No shortcuts found."}
         </CommandEmpty>
-        {rows.map(({ shortcut, category, slots }) => (
+        {rows.map(({ shortcut, category, slots, elsewhere }) => (
           <ShortcutRow
             key={shortcut.id}
             slots={slots}
-            tag={searching ? category.label : undefined}
+            elsewhere={elsewhere}
+            tag={searching || tab === CHANGED ? category.label : undefined}
             lit={lit === shortcut.id}
             canChange={canChange}
             editor={editor}
@@ -244,7 +279,7 @@ function ShortcutsList({ stopChange }: { stopChange: React.MutableRefObject<() =
           {note.undo && <ShortcutAction onClick={() => undo(note.undo!)}>Undo</ShortcutAction>}
         </ShortcutMessage>
       )}
-      <span role="status" className="sr-only">{editor.said}{note && ` ${note.text}`}</span>
+      <span role="status" className="sr-only">{editor.said}</span>
     </PaletteCommand>
   );
 }

@@ -483,6 +483,9 @@ describe("command search", () => {
       ),
     ).toContain("settings:appearance");
     expect(selectPaletteEntries(entries, "actions", "font")).toEqual([]);
+    for (const word of ["change", "remap", "keys"]) {
+      expect(selectPaletteEntries(entries, "all", word).map(({ label }) => label)).toContain("Keyboard shortcuts");
+    }
     expect(selectPaletteEntries(entries, "all", "zzzz-absent")).toEqual([]);
     expect(new Set(entries.map((entry) => entry.id)).size).toBe(entries.length);
   });
