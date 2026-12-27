@@ -3,8 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
   SHORTCUT_CATEGORIES,
   shortcutSearchValue,
-} from "../shortcuts-catalog";
-import { PALETTE_ACTION_SHORTCUTS } from "../command-palette-model";
+} from "../../../../shared/shortcut-table";
+import { PALETTE_ACTION_SHORTCUTS } from "../../shell/command-palette-model";
 
 /** Every chord a catalog entry stands for: ⌘1–9 is nine of them, and the order
  *  the modifiers are written in makes no difference. */

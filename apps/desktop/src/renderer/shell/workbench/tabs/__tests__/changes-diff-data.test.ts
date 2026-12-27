@@ -595,7 +595,17 @@ describe("Changes complete diff data", () => {
       "GIT_OUTPUT_TOO_LARGE",
       "This result is too large. Select a file to view its changes.",
     ],
-  ])("shows the %s output-limit explanation in diff data", async (placement, code, message) => {
+    [
+      "Local transport",
+      "GIT_OUTPUT_TOO_LARGE",
+      "This result is too large. Select a file to view its changes.",
+    ],
+    [
+      "Local history",
+      "GIT_COMMAND_FAILED",
+      "Selected history is too large to display. Select a smaller range or an individual file.",
+    ],
+  ])("says that the selected file's change is too large, without asking to select one (%s)", async (placement, code, message) => {
     const file: ChangedFile = {
       path: "long.txt",
       status: "modified",
@@ -618,7 +628,7 @@ describe("Changes complete diff data", () => {
       "/repo",
     );
 
-    expect(value.message).toBe(message);
+    expect(value).toEqual({ message: "This change is too large to show." });
   });
 
   it("keeps unrelated lazy diff failures rejectable for retry", async () => {

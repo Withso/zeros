@@ -105,7 +105,7 @@ nonisolated extension SessionTrouble {
         case "conversation_deleted": String(localized: "This chat was deleted")
         case "workspace_read_only", "http_403", "http_404", "mismatched_owner":
             String(localized: "You can’t write here any more")
-        case "payload_too_large": String(localized: "Too large to send")
+        case "payload_too_large", "http_413": String(localized: "Too large to send")
         case "prompt_outbox_full", "rate_limited": String(localized: "Too many messages at once")
         default: String(localized: "Couldn’t be sent")
         }

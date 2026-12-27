@@ -8618,7 +8618,7 @@ export class ZerosEngine {
       const lifecycleMutationWorkspaceId =
         this.workspace.lifecycleMutationWorkspaceId(op, params);
       const isTranscriptWindow =
-        op === "messages.window" || op === "messages.windowOlder";
+        op === "messages.window" || op === "messages.windowOlder" || op === "messages.rowPart";
       const metadata = params.localTranscript === true &&
         (op === "chats.list" || op === "chats.bulkUpsert" || op === "chats.upsert");
       const pinned = isTranscriptWindow && typeof params.localTranscript === "string";
