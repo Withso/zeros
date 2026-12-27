@@ -1,13 +1,17 @@
 package build.zeros.session
 
 import android.text.format.DateUtils
+import androidx.activity.compose.LocalActivity
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.res.stringResource
@@ -20,11 +24,13 @@ import build.zeros.composer.over.AddableChats
 import build.zeros.composer.over.ComposerOver
 import build.zeros.composer.rememberComposer
 import build.zeros.core.Workspace
+import build.zeros.core.WorkspaceState
 import build.zeros.core.above.DeskState
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.composer.SuggestionPlace
 import build.zeros.core.composer.TileContent
 import build.zeros.core.home.OrganizationHome
+import build.zeros.core.known
 import build.zeros.core.rooms.Room
 import build.zeros.core.rooms.RoomsState
 import build.zeros.core.turns.Asked
@@ -70,8 +76,30 @@ internal class SessionField(
     }
 
     @Composable
-    fun Field(): Unit =
+    fun Field() {
+        if (room.isNew) OpenOnce()
         ComposerField(look, composer.state, composer, composer.dictation, home = workspace?.namesHome.orEmpty())
+    }
+
+    @Composable
+    private fun OpenOnce() {
+        // Turning the phone keeps the decision, leaving the chat gives the next visit its own.
+        var decided by rememberSaveable { mutableStateOf(false) }
+        val activity = LocalActivity.current
+        DisposableEffect(composer) {
+            onDispose { if (activity?.isChangingConfigurations != true) decided = false }
+        }
+        if (decided) return
+        val send by session.desk.sender.state
+            .collectAsState()
+        val state = composer.state
+        val busy = LocalFieldCovered.current || state.isFocused || state.hasPhotos
+        if (!busy && (!send.isReady || workspace?.state?.known == WorkspaceState.Creating)) return
+        SideEffect {
+            decided = true
+            if (!busy && send.rows.isEmpty() && send.outgoing.isEmpty()) state.write()
+        }
+    }
 
     @Composable
     fun Over() {

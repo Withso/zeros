@@ -7,10 +7,12 @@ import android.view.KeyEvent
 import android.view.KeyboardShortcutGroup
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -100,6 +102,25 @@ class SampleActivityTest {
         compose.activityRule.scenario.recreate()
         waitFor(hasText(WORKSPACE))
         compose.onNodeWithText("Add to a chat").assertDoesNotExist()
+    }
+
+    @Test
+    fun aNewChatOnlyResumesWritingIfTheFieldWasOpen() {
+        waitFor(hasText(WORKSPACE))
+        compose.onNodeWithText(WORKSPACE).performClick()
+        waitFor(hasSetTextAction())
+        compose.onNodeWithContentDescription("More").performClick()
+        compose.onNodeWithText("New chat").performClick()
+        val writing = hasSetTextAction() and isFocused()
+        waitFor(writing)
+        compose.onNode(writing).performTextInput("Match this layout")
+        compose.activityRule.scenario.recreate()
+        waitFor(writing and hasText("Match this layout"))
+        compose.pressBack()
+        compose.onNode(hasSetTextAction()).assertIsNotFocused()
+        compose.activityRule.scenario.recreate()
+        waitFor(hasSetTextAction() and hasText("Match this layout"))
+        compose.onNode(hasSetTextAction()).assertIsNotFocused()
     }
 
     @Test

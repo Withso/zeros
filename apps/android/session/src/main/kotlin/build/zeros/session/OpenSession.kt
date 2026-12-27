@@ -418,12 +418,11 @@ internal class OpenSession(
 
         fun moved() {
             onMoved(next)
-            composers.pick(next)
+            if (message == null) composers.drafts.move(chat, next)
             start(next, choice)
         }
         when {
             message == null -> {
-                composers.drafts.move(chat, next)
                 moved()
             }
 
@@ -452,6 +451,7 @@ internal class OpenSession(
         choice: AgentChoice?,
     ) {
         if (choice != null) composers.begin(next.chatId, choice)
+        composers.pick(next)
         rooms.start(next.chatId)
     }
 

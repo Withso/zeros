@@ -173,6 +173,7 @@ public class Composers(
         val desk = desk(chat.workspace, link, place)
         val draft = rebuilt.remove(chat) ?: OpenDraft(chat, drafts)
         val composer = Composer(draft, attaching(draft), desk, session, bigUploads.running, scope, ears)
+        if (chat == picked) composer.state.write()
         bigUploads.name(chat, session.news)
         return composer
     }
@@ -188,9 +189,7 @@ public class Composers(
     internal fun start(composer: Composer) {
         shown += composer
         composer.start()
-        if (composer.chat != picked) return
-        picked = null
-        composer.state.write()
+        if (composer.chat == picked) picked = null
     }
 
     internal fun leave(

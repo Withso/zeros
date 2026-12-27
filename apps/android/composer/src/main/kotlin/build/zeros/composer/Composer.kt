@@ -415,6 +415,8 @@ public class Composer internal constructor(
             val changing = draft.changing.value
             val queued = changing?.asked?.takeUnless { it.isInSession }
             session.switchAgent(choice, changing?.draft, queued?.id) { next ->
+                // Keep the outgoing field drawn as it was until the new one takes its place.
+                screen.cancel()
                 if (changing != null) {
                     val current = draft.changing.value?.takeIf { it.asked === changing.asked }
                     // A copy or keystroke can arrive during the queue transaction.
@@ -432,7 +434,6 @@ public class Composer internal constructor(
                     }
                 }
                 attaching.moved(next)
-                takeWords(draft.now.words)
             }
         }
     }
