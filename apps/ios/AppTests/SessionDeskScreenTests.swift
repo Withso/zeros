@@ -50,6 +50,23 @@ import ZerosCore
         await screen.close()
     }
 
+    /// A message that waits for its picture answers nothing that the agent asked after you sent it.
+    @Test(.timeLimit(.minutes(1))) func aLaterQuestionTakesNoMessageThatWaitedForItsPicture() async throws {
+        let screen = try await SessionTestPhone("composer-83"), model = screen.model
+        var picture = ComposerItem(id: "one", kind: .photo, name: "one.png", detail: "1 KB", mimeType: "image/png", size: 4,
+                                   file: "one", state: .uploading(sent: 2))
+        model.composer.show(ComposerText("this one too"), [picture])
+        try #require(model.desk.answering == nil, "It asks later")
+        model.send()
+        #expect(model.composer.isLeaving)
+        try await sessionWait { model.desk.answering != nil }
+        picture.state = .uploaded(path: "a/one.png", absolutePath: "/w/a/one.png")
+        model.composer.place(picture)
+        try await sessionWait { !model.composer.isLeaving }
+        #expect(model.composer.isEmpty && model.desk.answering != nil && model.desk.state == nil, "The question still waits")
+        await screen.close()
+    }
+
     @Test(.timeLimit(.minutes(1))) func anApprovalTakesNoWords() async throws {
         let screen = try await SessionTestPhone("composer-84"), model = screen.model
         try await sessionWait { screen.cards == [.ask] }
@@ -237,7 +254,7 @@ import ZerosCore
         await scope.workspaces.openWorkspace(workspace)
         scope.apply(.live([workspace.workspaceID: [chat.chatID: sample.live]]), visibleChat: nil)
         let store = try #require(scope.chats.store(for: chat))
-        store.draft = sample.draft
+        store.composer.adopt(sample.draft)
         var select: (ChatCacheKey) -> Void = { _ in }
         model = SessionModel(store: store, scope: scope, select: { select($0) })
         select = { [weak self] in self?.opened.append($0) }

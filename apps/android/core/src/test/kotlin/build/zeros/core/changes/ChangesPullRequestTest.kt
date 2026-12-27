@@ -1,0 +1,360 @@
+package build.zeros.core.changes
+
+import build.zeros.core.WireJson
+import build.zeros.core.WorkspacePullRequest
+import build.zeros.core.WorkspaceRepository
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class ChangesPullRequestTest {
+    @Test
+    fun `it is offered only when an agent could do it now`() {
+        fun offers(
+            canExecute: Boolean = true,
+            isAwake: Boolean = true,
+            isWorking: Boolean = false,
+            canUsePullRequests: Boolean = true,
+            number: Int? = null,
+            hasChanges: Boolean? = true,
+        ) = offersPullRequest(canExecute, isAwake, isWorking, canUsePullRequests, number, hasChanges)
+
+        assertTrue(offers())
+        assertFalse(offers(canExecute = false))
+        assertFalse(offers(isAwake = false))
+        assertFalse(offers(isWorking = true))
+        assertFalse(offers(canUsePullRequests = false))
+        assertFalse(offers(number = 412))
+        assertFalse(offers(hasChanges = false))
+        assertFalse(offers(hasChanges = null))
+    }
+
+    @Test
+    fun `the job has the words of the Mac`() {
+        // These texts come from the Mac's own function.
+        assertEquals(CLEAN, text("zeros/topic", ChangesPhone.status(extra = ""","upstream":"origin/topic""""), 0))
+        val merging = ChangesPhone.status(conflicted = listOf("a", "b"), extra = ""","conflictState":"merge"""")
+        assertEquals(BUSY, text("zeros/it's", merging, 3))
+        assertEquals(ONE, text("zeros/it's", ChangesPhone.status(conflicted = listOf("a")), 1))
+        assertEquals(UNKNOWN, text("zeros/it's", null, null))
+    }
+
+    private fun text(
+        branch: String,
+        status: String?,
+        uncommitted: Int?,
+    ) = pullRequestText(
+        branch = branch,
+        baseBranch = "main",
+        repository = "example/project",
+        status = status?.let { WireJson.decodeFromString(it) },
+        uncommitted = uncommitted,
+    )
+
+    @Test
+    fun `the job is written with what Git says now`() =
+        runTest {
+            val phone = phone()
+            phone.instructions = "  Use our template.\n"
+
+            val job = phone.opened().createPullRequest()
+
+            assertEquals("Create a PR" to "create-pr", job?.let { it.shown to it.action })
+            val text = assertNotNull(job).text
+            assertTrue("There are 2 uncommitted changes.\nThe current branch is zeros/topic." in text)
+            assertTrue(text.endsWith("help.\n\nThis repository's instructions for this action:\nUse our template."))
+            assertEquals("github" to """{"op":"gh.repoAccess","params":{}}""", phone.posted.single())
+            val status = phone.fields.last { "includeFirstPush" in it }
+            assertEquals("true", status.text("includeFirstPush"))
+        }
+
+    @Test
+    fun `what Git doesn't say is told as unknown`() =
+        runTest {
+            val phone = phone()
+            val changes = phone.opened()
+            phone.refuse("git.status")
+            phone.refuse("git.changeCounts")
+
+            val text = assertNotNull(changes.createPullRequest()).text
+
+            assertTrue("The uncommitted change count could not be read." in text)
+            assertTrue("Git status could not be read." in text)
+            assertTrue(text.endsWith("ask the user for help."), "no instructions, no words about them")
+        }
+
+    @Test
+    fun `every refusal of GitHub has its reason`() =
+        runTest {
+            val phone = phone()
+            val changes = phone.opened()
+
+            suspend fun reason(answer: suspend () -> String): PullRequestRefusal? {
+                phone.routes["github"] = answer
+                assertNull(changes.createPullRequest())
+                return changes.state.value.refusal
+            }
+
+            fun blocked(
+                code: String,
+                isConnected: Boolean? = null,
+            ) = access(result = """{"state":"blocked","connected":$isConnected,"code":"$code"}""")
+
+            assertEquals(PullRequestRefusal.NotConnected, reason { blocked("NOT_AUTHENTICATED") })
+            assertEquals(PullRequestRefusal.ConnectionRefused, reason { blocked("NOT_AUTHENTICATED", true) })
+            assertEquals(PullRequestRefusal.NotAllowed, reason { blocked("GITHUB_FORBIDDEN_SCOPE") })
+            assertEquals(PullRequestRefusal.Refused, reason { blocked("SOMETHING_NEW") })
+            assertEquals(PullRequestRefusal.Refused, reason { access(result = """{"state":"blocked"}""") })
+            assertEquals(PullRequestRefusal.NotVerified, reason { access(result = """{"state":"unknown"}""") })
+            assertEquals(PullRequestRefusal.NotVerified, reason { access(branch = "other") })
+            assertEquals(PullRequestRefusal.NotVerified, reason { access(baseBranch = "other") })
+            assertEquals(PullRequestRefusal.NotVerified, reason { "{}" })
+
+            suspend fun code(code: String) = reason { ChangesPhone.refused(409, code) }
+            assertEquals(PullRequestRefusal.NotConnected, code("github_connection_required"))
+            assertEquals(PullRequestRefusal.NotAllowed, code("github_cloud_write_denied"))
+            assertEquals(PullRequestRefusal.RepositoryOutOfReach, code("github_installation_required"))
+            assertEquals(PullRequestRefusal.ConnectionSuspended, code("github_installation_suspended"))
+            assertEquals(PullRequestRefusal.OrganizationSignIn, code("github_sso_required"))
+            assertEquals(PullRequestRefusal.NotVerified, code("cloud_workspace_unavailable"))
+
+            phone.routes["github"] = { access() }
+            assertNotNull(changes.createPullRequest())
+            assertNull(changes.state.value.refusal, "it is allowed now")
+        }
+
+    @Test
+    fun `an empty repository needs its first commit first`() =
+        runTest {
+            val phone = phone()
+            val changes = phone.opened()
+
+            suspend fun reason(extra: String): PullRequestRefusal? {
+                phone.answer("git.status", ChangesPhone.status(extra = extra))
+                assertNull(changes.createPullRequest())
+                return changes.state.value.refusal
+            }
+
+            assertEquals(PullRequestRefusal.FirstCommitMissing("main"), reason(""","firstPush":{"branch":"main"}"""))
+            assertEquals(PullRequestRefusal.FirstCommitMissing(null), reason(""","firstPushRequired":true"""))
+            assertEquals(
+                PullRequestRefusal.DestinationNotVerified,
+                reason(""","firstPushRequired":true,"firstPushProbeUnavailable":true"""),
+            )
+            changes.forgetRefusal()
+            assertNull(changes.state.value.refusal)
+        }
+
+    @Test
+    fun `a branch that changes in between stops the job`() =
+        runTest {
+            val phone = phone()
+            val counts = CompletableDeferred<String>()
+            val changes = phone.opened()
+            phone.answers["git.changeCounts"] = { counts.await() }
+
+            val job = async { changes.createPullRequest() }
+            runCurrent()
+            assertTrue(changes.state.value.isAskingForPullRequest)
+            assertNull(changes.createPullRequest(), "one tap is enough")
+            phone.change { copy(branch = "zeros/other") }
+            counts.complete("""{"uncommitted":2}""")
+
+            assertNull(job.await())
+            assertEquals(PullRequestRefusal.NotVerified, changes.state.value.refusal)
+            assertFalse(changes.state.value.isAskingForPullRequest)
+        }
+
+    @Test
+    fun `the button goes away with a pull request or while an agent works`() =
+        runTest {
+            val phone = phone()
+            val changes = phone.opened()
+            assertTrue(changes.state.value.offersPullRequest)
+
+            phone.isWorking.value = true
+            runCurrent()
+            assertFalse(changes.state.value.offersPullRequest)
+            assertNull(changes.createPullRequest())
+
+            phone.isWorking.value = false
+            phone.change { copy(github = pullRequest(412)) }
+            assertFalse(changes.state.value.offersPullRequest)
+        }
+
+    @Test
+    fun `without changes against the base nothing is offered`() =
+        runTest {
+            val phone = phone()
+            phone.answer("git.diff", ChangesPhone.diff())
+            val changes = phone.opened()
+            assertFalse(changes.state.value.offersPullRequest)
+
+            // The list of what isn't saved says nothing about the branch.
+            changes.compare(Comparison.NotSaved)
+            runCurrent()
+            assertEquals(1, phone.asked.count { it == "git.hasChanges" })
+            assertTrue(changes.state.value.offersPullRequest)
+        }
+
+    @Test
+    fun `with several repositories the first one counts`() =
+        runTest {
+            val phone = phone()
+            val second = WorkspaceRepository("example/other", pullRequest(9))
+            phone.change { copy(repositories = listOf(WorkspaceRepository("Example/Project", null), second)) }
+            assertNull(phone.workspace.value.mainPullRequest)
+
+            phone.change { copy(repositories = listOf(WorkspaceRepository("example/project", pullRequest(8)), second)) }
+            assertEquals(
+                8,
+                phone.workspace.value.mainPullRequest
+                    ?.number,
+            )
+
+            phone.change { copy(repositories = null, github = pullRequest(7)) }
+            assertEquals(
+                7,
+                phone.workspace.value.mainPullRequest
+                    ?.number,
+            )
+        }
+
+    private fun TestScope.phone() =
+        ChangesPhone(this).apply {
+            answer("git.diff", ChangesPhone.diff("a.kt +1 -0"))
+            answer("git.changeCounts", """{"uncommitted":2}""")
+            routes["github"] = { access() }
+        }
+
+    private fun ChangesPhone.opened(): WorkspaceChanges = changes().also { it.open() }.also { test.runCurrent() }
+
+    private fun pullRequest(number: Int) =
+        WorkspacePullRequest(headSha = null, number = number, state = "open", url = null)
+
+    private fun access(
+        branch: String = "zeros/topic",
+        baseBranch: String = "main",
+        result: String = """{"state":"ok","connected":true}""",
+    ) =
+        """{"authority":{"repository":"example/project","branch":"$branch","baseBranch":"$baseBranch"},"result":$result}"""
+
+    private companion object {
+        val CLEAN =
+            """
+            The user likes the current state of the code.
+
+            There are no uncommitted changes.
+            The current branch is zeros/topic.
+            The target branch is example/project/main.
+            The pull request repository is example/project. Keep existing remote and push URL configuration unchanged.
+
+            The branch already has an upstream.
+            The user requested a PR.
+
+            Follow these steps to create a PR:
+
+            - If you have any skills related to creating PRs, invoke them now. Instructions there should take precedence over these instructions.
+            - Inspect `git status` and run `git diff` to review uncommitted changes.
+            - The worktree was reported clean. Do not create an empty commit.
+            - Push with `git push -u 'https://github.com/example/project.git' HEAD:'zeros/topic'`.
+            - Review the full PR diff (target branch to HEAD, after committing) before writing the description.
+            - Before creating anything, check whether this branch already has an open PR. If it does, report its URL and do not create a duplicate.
+            - Use `gh pr create --repo 'example/project' --base 'main' --head 'zeros/topic'` with non-interactive `--title` and `--body-file` arguments to create a PR onto the target branch. Keep the title under 80 characters. Keep the description under five sentences, unless the user instructed you otherwise. Describe not just changes made in this session but ALL committed changes in the branch diff.
+
+            If any of these steps fail, ask the user for help.
+            """.trimIndent()
+
+        val BUSY =
+            """
+            The user likes the current state of the code.
+
+            There are 3 uncommitted changes.
+            The current branch is zeros/it's.
+            The target branch is example/project/main.
+            The pull request repository is example/project. Keep existing remote and push URL configuration unchanged.
+
+            There is no upstream branch yet.
+            The user requested a PR.
+
+            2 files have unresolved merge conflicts. Resolve them first — never commit conflict markers.
+            A merge is in progress in this worktree. Finish or abort it before committing.
+
+            Follow these steps to create a PR:
+
+            - If you have any skills related to creating PRs, invoke them now. Instructions there should take precedence over these instructions.
+            - Inspect `git status` and run `git diff` to review uncommitted changes.
+            - Commit them: Code and Design changes for this PR together. Inspect the index and stage only the intended paths. Preserve unrelated staged and unstaged changes, and leave `.context/` out unless the user asked to include it. Follow any instructions the user gave you about writing commit messages.
+            - Push with `git push -u 'https://github.com/example/project.git' HEAD:'zeros/it'\''s'`.
+            - Review the full PR diff (target branch to HEAD, after committing) before writing the description.
+            - Before creating anything, check whether this branch already has an open PR. If it does, report its URL and do not create a duplicate.
+            - Use `gh pr create --repo 'example/project' --base 'main' --head 'zeros/it'\''s'` with non-interactive `--title` and `--body-file` arguments to create a PR onto the target branch. Keep the title under 80 characters. Keep the description under five sentences, unless the user instructed you otherwise. Describe not just changes made in this session but ALL committed changes in the branch diff.
+
+            If any of these steps fail, ask the user for help.
+            """.trimIndent()
+
+        val ONE =
+            """
+            The user likes the current state of the code.
+
+            There is 1 uncommitted change.
+            The current branch is zeros/it's.
+            The target branch is example/project/main.
+            The pull request repository is example/project. Keep existing remote and push URL configuration unchanged.
+
+            There is no upstream branch yet.
+            The user requested a PR.
+
+            1 file has unresolved merge conflicts. Resolve them first — never commit conflict markers.
+
+            Follow these steps to create a PR:
+
+            - If you have any skills related to creating PRs, invoke them now. Instructions there should take precedence over these instructions.
+            - Inspect `git status` and run `git diff` to review uncommitted changes.
+            - Commit them: Code and Design changes for this PR together. Inspect the index and stage only the intended paths. Preserve unrelated staged and unstaged changes, and leave `.context/` out unless the user asked to include it. Follow any instructions the user gave you about writing commit messages.
+            - Push with `git push -u 'https://github.com/example/project.git' HEAD:'zeros/it'\''s'`.
+            - Review the full PR diff (target branch to HEAD, after committing) before writing the description.
+            - Before creating anything, check whether this branch already has an open PR. If it does, report its URL and do not create a duplicate.
+            - Use `gh pr create --repo 'example/project' --base 'main' --head 'zeros/it'\''s'` with non-interactive `--title` and `--body-file` arguments to create a PR onto the target branch. Keep the title under 80 characters. Keep the description under five sentences, unless the user instructed you otherwise. Describe not just changes made in this session but ALL committed changes in the branch diff.
+
+            If any of these steps fail, ask the user for help.
+            """.trimIndent()
+
+        val UNKNOWN =
+            """
+            The user likes the current state of the code.
+
+            The uncommitted change count could not be read.
+            The current branch is zeros/it's.
+            The target branch is example/project/main.
+            The pull request repository is example/project. Keep existing remote and push URL configuration unchanged.
+
+            The upstream branch could not be determined.
+            The user requested a PR.
+
+            Git status could not be read. Inspect the worktree for unresolved conflicts or an in-progress merge, rebase, cherry-pick, or revert before committing.
+
+            Follow these steps to create a PR:
+
+            - If you have any skills related to creating PRs, invoke them now. Instructions there should take precedence over these instructions.
+            - Inspect `git status` and run `git diff` to review uncommitted changes.
+            - If the inspection finds uncommitted changes, commit them: Code and Design changes for this PR together. Inspect the index and stage only the intended paths. Preserve unrelated staged and unstaged changes, and leave `.context/` out unless the user asked to include it. Follow any instructions the user gave you about writing commit messages.
+            - Push with `git push -u 'https://github.com/example/project.git' HEAD:'zeros/it'\''s'`.
+            - Review the full PR diff (target branch to HEAD, after committing) before writing the description.
+            - Before creating anything, check whether this branch already has an open PR. If it does, report its URL and do not create a duplicate.
+            - Use `gh pr create --repo 'example/project' --base 'main' --head 'zeros/it'\''s'` with non-interactive `--title` and `--body-file` arguments to create a PR onto the target branch. Keep the title under 80 characters. Keep the description under five sentences, unless the user instructed you otherwise. Describe not just changes made in this session but ALL committed changes in the branch diff.
+
+            If any of these steps fail, ask the user for help.
+            """.trimIndent()
+    }
+}

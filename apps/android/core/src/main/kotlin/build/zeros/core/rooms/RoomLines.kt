@@ -127,7 +127,7 @@ internal class RoomLines(
 
     /**
      * Reads the lines of [ids] too, one after the other, although nobody sees them now: only its last message says when
-     * a session was active, and the order of the list depends on that.
+     * a session was active, and the order of the list depends on that. With none it stops after the one it reads now.
      */
     fun fill(ids: List<String>) {
         wanted = ids

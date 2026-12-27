@@ -1,5 +1,6 @@
 package build.zeros.core.above
 
+import build.zeros.core.AgentId
 import build.zeros.core.ServerValue
 import build.zeros.core.WorkspaceState
 import build.zeros.core.asks.AskSession
@@ -82,6 +83,10 @@ internal class Visit(
     private var settling = Duration.ZERO
     private val question = MutableStateFlow<Question?>(null)
     private var facts: TroubleFacts? = null
+
+    /** The agents that have a login again. The server is asked for them only while one lacks it. */
+    private var logins = emptySet<AgentId>()
+    private val lacksLogin = MutableStateFlow(false)
     private var judged = Judgement()
     private var shown = Judgement()
 
@@ -185,6 +190,19 @@ internal class Visit(
         }
     }
 
+    /** The person signs in on another device, and can then try again here. */
+    suspend fun askForLogins(read: suspend () -> Set<AgentId>?) {
+        lacksLogin.collectLatest { lacksLogin ->
+            while (lacksLogin) {
+                read()?.let {
+                    logins = it
+                    onNews()
+                }
+                delay(LOGINS)
+            }
+        }
+    }
+
     /** What the sender heard from the server. */
     fun note(sending: SendState) {
         for (row in sending.rows) own += row.message.earlierIds + row.message.id
@@ -208,6 +226,7 @@ internal class Visit(
                 isRecoverable = workspace?.recoverable == true,
                 lostWork = workspace?.lostWork,
                 ends = ends.of(transcript, turn?.id, own),
+                availableAgents = logins,
                 stoppedHere = sending.stoppedTurns,
                 dismissed = dismissed(turn?.id),
             )
@@ -216,6 +235,8 @@ internal class Visit(
         if (facts != null) settling = SETTLING
         facts = next
         question.value = next.question.takeIf { signs.isOnline.value }
+        val signedOut = judged.trouble as? Trouble.SignedOut
+        lacksLogin.value = signs.isOnline.value && signedOut?.agent?.known != null && signedOut.actions.isEmpty()
         shown = judged.copy(trouble = judged.trouble?.takeIf { it.canBeHelped && !it.isOvertaken(sending) })
         return shown
     }
@@ -281,6 +302,7 @@ internal class Visit(
         private val RECENT: Duration = 10.seconds
         private val LISTENING: Duration = 5.seconds
         private val SETTLING: Duration = 2.seconds
+        private val LOGINS: Duration = 30.seconds
         private val WAITS: List<Duration> = listOf(5.seconds, 20.seconds, 60.seconds)
     }
 }

@@ -38,6 +38,7 @@ export interface ShortcutCategory {
 }
 
 const NOT_YET = "Can't be changed yet";
+const SEND_KEY = "Chosen in Settings, General";
 const TEXT_CURSOR = "Shares its keys with the text cursor";
 
 const CATEGORIES = [
@@ -419,7 +420,7 @@ const CATEGORIES = [
         label: "Send message",
         keys: ["↵"],
         place: "composer",
-        fixed: NOT_YET,
+        fixed: SEND_KEY,
         keywords: ["submit", "enter", "return"],
       },
       {
@@ -450,7 +451,7 @@ const CATEGORIES = [
         label: "Insert line break",
         keys: ["⇧↵"],
         place: "composer",
-        fixed: NOT_YET,
+        fixed: SEND_KEY,
         keywords: ["newline", "soft return"],
       },
     ],

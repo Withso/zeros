@@ -61,7 +61,7 @@ final class SessionTimelineTests: SessionCase {
 
     @MainActor func testADeletedChatLeadsHome() {
         let app = XCUIApplication()
-        app.launchArguments = ["-fixture-account", "-new-session", "-session-sample", "gone-6"]
+        app.launchArguments = ["-fixture-account", "-session-sample", "gone-6"]
         app.launch()
         wait(app.staticTexts["This chat is no longer available"], "A deleted chat has no words")
         shoot(app, "session-06-gone")
@@ -303,29 +303,56 @@ final class SessionTimelineTests: SessionCase {
         let app = launch("long-9")
         wait(text(app, "Row 250 now"), "The chat didn’t open at its end")
         for round in 1...6 {
-            app.swipeDown(velocity: round.isMultiple(of: 2) ? .fast : .slow)
-            let jump = app.buttons["jump-latest"]
-            wait(jump, "The chat didn’t leave its end")
-            // Long enough for a fast scroll to stop.
-            RunLoop.current.run(until: Date().addingTimeInterval(1.5))
-            let read = app.staticTexts.allElementsBoundByIndex.first {
-                $0.label.count > 25 && $0.frame.minY > 250 && $0.isHittable
-            }
-            guard let read else { return XCTFail("No words are in sight") }
-            let words = String(read.label.prefix(25)), place = read.frame.minY
-            app.navigationBars.buttons.firstMatch.tap()
-            let start = Date()
-            openFromHome(app)
-            let again = text(app, words)
-            XCTAssertTrue(again.waitForExistence(timeout: 5), "Round \(round): \(words) isn’t there")
-            XCTAssertLessThan(Date().timeIntervalSince(start), 15, "Round \(round): opening it took too long")
-            let deadline = Date().addingTimeInterval(3)
-            while Date() < deadline, abs(again.frame.minY - place) > 2 { RunLoop.current.run(until: Date().addingTimeInterval(0.2)) }
-            XCTAssertEqual(again.frame.minY, place, accuracy: 2, "Round \(round), \(words): it stands somewhere else than you left it")
-            // The bar over the chat can take its room later, and the chat once went up by as much.
-            RunLoop.current.run(until: Date().addingTimeInterval(1.5))
-            XCTAssertEqual(again.frame.minY, place, accuracy: 2, "Round \(round), \(words): it didn’t stay where you left it")
+            guard let (words, place) = leaveAndReturn(app, round.isMultiple(of: 2) ? .fast : .slow, "Round \(round)") else { return }
+            guard round == 6 else { continue }
+            // Nor does it move when the message field opens before you scrolled.
+            app.buttons["composer-field"].tap()
+            wait(app.keyboards.firstMatch, "The field has no keyboard")
+            RunLoop.current.run(until: Date().addingTimeInterval(1))
+            XCTAssertEqual(words.frame.minY, place, accuracy: 2, "The keyboard moved it")
         }
+    }
+
+    /// The first times after the app started its rows are laid out most slowly, and the chat once opened at its end.
+    @MainActor func testALongChatOpensAgainWhereYouLeftItRightAfterTheAppStarted() {
+        for start in 1...3 {
+            let app = launch("long-9")
+            wait(text(app, "Row 250 now"), "The chat didn’t open at its end")
+            for round in 1...2 {
+                guard leaveAndReturn(app, XCUIGestureVelocity(2400), "Start \(start), round \(round)") != nil else { return }
+            }
+        }
+    }
+
+    /// Scrolls up, leaves the chat, opens it again, and looks whether its words stand where they were. Returns the words it
+    /// looked at, and where they stood.
+    @MainActor private func leaveAndReturn(_ app: XCUIApplication, _ velocity: XCUIGestureVelocity,
+                                           _ round: String) -> (XCUIElement, CGFloat)? {
+        app.swipeDown(velocity: velocity)
+        wait(app.buttons["jump-latest"], "\(round): the chat didn’t leave its end")
+        // Long enough for a fast scroll to stop.
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+        let read = app.staticTexts.allElementsBoundByIndex.first {
+            $0.label.count > 25 && $0.frame.minY > 250 && $0.isHittable
+        }
+        guard let read else {
+            XCTFail("\(round): no words are in sight")
+            return nil
+        }
+        let words = String(read.label.prefix(25)), place = read.frame.minY
+        app.navigationBars.buttons.firstMatch.tap()
+        let start = Date()
+        openFromHome(app)
+        let again = text(app, words)
+        XCTAssertTrue(again.waitForExistence(timeout: 5), "\(round): \(words) isn’t there")
+        XCTAssertLessThan(Date().timeIntervalSince(start), 15, "\(round): opening it took too long")
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline, abs(again.frame.minY - place) > 2 { RunLoop.current.run(until: Date().addingTimeInterval(0.2)) }
+        XCTAssertEqual(again.frame.minY, place, accuracy: 2, "\(round), \(words): it stands somewhere else than you left it")
+        // The bar over the chat can take its room later, and the chat once went up by as much.
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+        XCTAssertEqual(again.frame.minY, place, accuracy: 2, "\(round), \(words): it didn’t stay where you left it")
+        return (again, place)
     }
 
     @MainActor func testTheLargestText() {

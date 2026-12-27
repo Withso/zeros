@@ -45,12 +45,13 @@ import type { ShortcutKeys } from "../../../shared/shortcut-keys";
 import { SHORTCUT_CATEGORIES, shortcutSearchValue, type ShortcutCategory, type ShortcutDef } from "../../../shared/shortcut-table";
 import { useInternalFeatureActive } from "../features/settings/internal-features";
 import { shortcutsCanChange } from "../state/shortcuts";
-import { elsewhereTexts, isShortcutChanged } from "./shortcut-check";
+import { isShortcutChanged, keysTexts } from "./shortcut-check";
 import {
   isShortcutChordQuery,
   matchesShortcutChord,
   registerShortcutChordRecorder,
 } from "./shortcut-chord";
+import { useSendKeyRows } from "./send-key-rows";
 import { ShortcutAction, ShortcutMessage, ShortcutRow } from "./shortcut-row";
 import { useShortcutEditor } from "./use-shortcut-editor";
 
@@ -87,7 +88,7 @@ interface Row {
   shortcut: ShortcutDef;
   category: ShortcutCategory;
   slots: ShortcutState[];
-  elsewhere: string[];
+  words: string[];
 }
 
 const CHANGED = "changed";
@@ -96,7 +97,7 @@ function allRows(states: ShortcutStates, newDesignTab: boolean): Row[] {
   const all = [...states.values()];
   return SHORTCUT_CATEGORIES.flatMap((category) => category.shortcuts.map((shortcut) => {
     const slots = all.filter(({ row }) => row === shortcut);
-    return { shortcut, category, slots, elsewhere: [...new Set(slots.flatMap((slot) => elsewhereTexts(slot, states, newDesignTab)))] };
+    return { shortcut, category, slots, words: keysTexts(slots, states, newDesignTab) };
   }));
 }
 
@@ -122,7 +123,7 @@ function ShortcutsList({ stopChange }: { stopChange: React.MutableRefObject<() =
   const [pressed, setPressed] = React.useState<ShortcutKeys | null>(null);
   const [tab, setTab] = React.useState(SHORTCUT_CATEGORIES[0].id);
   const editor = useShortcutEditor({ onStop: () => searchRef.current?.focus({ preventScroll: true }) });
-  const { states, wait, note, undo } = editor;
+  const { states, damaged, wait, note, undo } = editor;
   const canChange = shortcutsCanChange();
   const searching = query.trim().length > 0;
 
@@ -148,7 +149,7 @@ function ShortcutsList({ stopChange }: { stopChange: React.MutableRefObject<() =
   };
 
   const newDesignTab = useInternalFeatureActive("newDesignTab");
-  const all = React.useMemo(() => allRows(states, newDesignTab), [states, newDesignTab]);
+  const all = useSendKeyRows(React.useMemo(() => allRows(states, newDesignTab), [states, newDesignTab]));
   const changed = all.filter(({ slots }) => slots.some(isShortcutChanged));
   const tabs = [...SHORTCUT_CATEGORIES, ...(canChange ? [{ id: CHANGED, label: changed.length ? `Changed ${changed.length}` : "Changed" }] : [])];
   // A search keeps its rows until it is changed: a row that was found by its keys stays when it gets others.
@@ -193,6 +194,8 @@ function ShortcutsList({ stopChange }: { stopChange: React.MutableRefObject<() =
       }}
       onClickCapture={(event) => {
         markMoved();
+        // The second half of a double-click can hit a row or a button that has only just moved there.
+        if (event.detail > 1) return event.stopPropagation();
         if (event.target instanceof Element && !event.target.closest("[data-shortcut-waiting]")) editor.stop();
       }}
     >
@@ -257,15 +260,22 @@ function ShortcutsList({ stopChange }: { stopChange: React.MutableRefObject<() =
         </div>
       )}
 
+      {damaged && !searching && (
+        <ShortcutMessage role="alert" tone="warning" text="Your shortcuts couldn't be read. The standard ones are on." className="shrink-0 px-3 pb-1">
+          <ShortcutAction onClick={() => void editor.tryAgain()}>Try again</ShortcutAction>
+          <ShortcutAction onClick={() => void editor.startOver()}>Start over</ShortcutAction>
+        </ShortcutMessage>
+      )}
+
       <CommandList ref={listRef} className="max-h-none min-h-0 flex-1 p-1">
         <CommandEmpty>
           {!searching ? "Nothing changed yet." : isShortcutChordQuery(query) ? `Nothing uses ${query.trim()}.` : "No shortcuts found."}
         </CommandEmpty>
-        {rows.map(({ shortcut, category, slots, elsewhere }) => (
+        {rows.map(({ shortcut, category, slots, words }) => (
           <ShortcutRow
             key={shortcut.id}
             slots={slots}
-            elsewhere={elsewhere}
+            words={words}
             tag={searching || tab === CHANGED ? category.label : undefined}
             lit={lit === shortcut.id}
             canChange={canChange}
@@ -276,6 +286,7 @@ function ShortcutsList({ stopChange }: { stopChange: React.MutableRefObject<() =
       {note && (
         <ShortcutMessage tone={note.tone} text={note.text} className="border-fg1/15 shrink-0 border-t px-3 py-0.5">
           {note.undo && <ShortcutAction onClick={() => undo(note.undo!)}>Undo</ShortcutAction>}
+          {note.settings && <ShortcutAction onClick={() => void editor.openSettings()}>Open System Settings</ShortcutAction>}
         </ShortcutMessage>
       )}
       <span role="status" className="sr-only">{editor.said}</span>

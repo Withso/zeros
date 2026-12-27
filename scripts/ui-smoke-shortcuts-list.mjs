@@ -136,4 +136,24 @@ export async function runShortcutsListSmoke({ page, check, harnessBase }) {
   await page.keyboard.press("Escape");
   await expect(list).toHaveCount(0);
   check("a fixed row says why, a search starts at its best result, and a failed save changes nothing", true);
+
+  await page.goto(`${harnessBase}/harness-command-palette.html?damaged-shortcuts`);
+  await expect(page.getByRole("button", { name: "Open commands", exact: true })).toBeVisible({ timeout: 30_000 });
+  await page.keyboard.press("Alt+Meta+Slash");
+  await expect(list.getByRole("alert")).toHaveText("Your shortcuts couldn't be read. The standard ones are on.");
+  await button("Try again").click();
+  await expect(list.getByText("They still couldn't be read.", { exact: true }).first()).toBeVisible();
+  await button("Try again").click();
+  await expect(list.getByRole("alert")).toHaveCount(0);
+  await expect(search).toBeFocused();
+  await row("search-files").click();
+  await page.keyboard.down("Shift");
+  await page.keyboard.down("Meta");
+  await page.keyboard.up("Shift");
+  await page.keyboard.up("Meta");
+  await expect(list.getByRole("alert")).toHaveText("Zeros got only ⇧⌘. macOS or another app may use the rest.");
+  await expect(button("Open System Settings")).toBeVisible();
+  await page.keyboard.press("Control+Meta+KeyY");
+  await expect(row("search-files")).toContainText("Was ⌘P");
+  check("a damaged file is said and read again, and keys that never arrive are explained", true);
 }

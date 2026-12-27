@@ -21,9 +21,8 @@ function Pane() {
 }
 beforeEach(() => {
   vi.clearAllMocks();
-  let changes = {};
   Object.assign(window, { __ZEROS_NATIVE__: { isElectron: true, on: () => () => {},
-    invoke: async (command: string, args?: { patch: ShortcutPatch }) => (command === "shortcuts_save" ? (changes = { ...args!.patch }) : changes) } });
+    invoke: async (command: string, args?: { patch: ShortcutPatch }) => ({ changes: command === "shortcuts_save" ? { ...args!.patch } : {}, damaged: false }) } });
   useWorkspaceStore.setState({ activePage: "workspace" });
   document.body.innerHTML = '<div></div><textarea id="elsewhere"></textarea>';
   root = createRoot(document.querySelector("div")!);
@@ -31,7 +30,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   act(() => root.unmount());
-  Object.assign(window, { __ZEROS_NATIVE__: { isElectron: true, on: () => () => {}, invoke: async () => ({}) } });
+  Object.assign(window, { __ZEROS_NATIVE__: { isElectron: true, on: () => () => {}, invoke: async () => ({ changes: {}, damaged: false }) } });
   await loadShortcuts();
 });
 

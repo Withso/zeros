@@ -214,6 +214,11 @@ public class Composer internal constructor(
                 desk.stopWaiting(message)
             }
 
+            // Also with a key. The card above the field says why.
+            isFull -> {
+                return
+            }
+
             now.sendState == SendState.Waiting -> {
                 val changed = message.changed
                 desk.waitFor(message, draft, session::startWorkspace) { go(changed, asked) }
@@ -233,8 +238,10 @@ public class Composer internal constructor(
         val ready = draft.of(changed)?.takeIf { it.sendState == SendState.Ready } ?: return
         val sent = ready.send()
         if (changed == null) {
-            session.send(sent.message, choice(), asked)
+            val choice = choice()
+            // First out of the field, because what can't be sent comes back into it.
             draft.changeOwn { sent.rest }
+            session.send(sent.message, choice, asked)
         } else {
             val message = draft.changing.value?.asked
             draft.begin(null)
@@ -483,7 +490,7 @@ public class Composer internal constructor(
             photos = draft.tiles.mapNotNull { attaching.photos.value[it.id] },
             waitsFor = desk.uploads.waitsFor.value,
             hint = news.hint,
-            send = draft.copy(words = state.words.words).sendLook,
+            send = if (isFull) SendLook.Off else draft.copy(words = state.words.words).sendLook,
             stop = news.stop,
             isChanging = this.draft.changing.value != null,
             isSentAgain =
@@ -513,6 +520,13 @@ public class Composer internal constructor(
                 compact == CompactLook.Ready && stop != null -> CompactLook.Waits
                 else -> compact
             }
+
+    private val isFull: Boolean
+        get() =
+            session.news.value.isFull &&
+                draft.changing.value
+                    ?.asked
+                    ?.isInSession != false
 
     private val Draft.sendLook: SendLook
         get() =

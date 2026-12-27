@@ -6,7 +6,7 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import {
   resolveShortcuts,
   sameShortcutKeys,
-  type ShortcutChanges,
+  type SavedShortcuts,
   type ShortcutPatch,
   type ShortcutState,
   type ShortcutStates,
@@ -21,10 +21,12 @@ import { isEditableHotkeyTarget } from "../shell/editable-target";
 type ShortcutEvent = Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">;
 
 let states: ShortcutStates = resolveShortcuts({});
+let damaged = false;
 const watchers = new Set<() => void>();
 
-function setChanges(changes: ShortcutChanges): void {
-  states = resolveShortcuts(changes);
+function setSaved(saved: SavedShortcuts): void {
+  states = resolveShortcuts(saved.changes);
+  damaged = saved.damaged;
   for (const watcher of watchers) watcher();
 }
 
@@ -44,16 +46,27 @@ export async function loadShortcuts(): Promise<void> {
       key, code, ctrlKey: control, altKey: alt, shiftKey: shift, metaKey: meta, bubbles: true, cancelable: true,
     }));
   });
-  if (shortcutsCanChange()) setChanges(await nativeInvoke<ShortcutChanges>("shortcuts_get"));
+  if (shortcutsCanChange()) setSaved(await nativeInvoke<SavedShortcuts>("shortcuts_get"));
+}
+
+/** Reads the file of the changes once more; true when that worked. */
+export async function readShortcutsAgain(): Promise<boolean> {
+  setSaved(await nativeInvoke<SavedShortcuts>("shortcuts_get", { again: true }));
+  return !damaged;
 }
 
 /** Resolves once the changes are saved and on. When it rejects, nothing has changed. */
 export async function saveShortcuts(patch: ShortcutPatch): Promise<void> {
-  setChanges(await nativeInvoke<ShortcutChanges>("shortcuts_save", { patch }));
+  setSaved(await nativeInvoke<SavedShortcuts>("shortcuts_save", { patch }));
 }
 
 export function useShortcutStates(): ShortcutStates {
   return useSyncExternalStore(subscribe, () => states, () => states);
+}
+
+/** Whether the changes couldn't be read, and the standard keys are on for now. */
+export function useShortcutsDamaged(): boolean {
+  return useSyncExternalStore(subscribe, () => damaged, () => damaged);
 }
 
 const stateOf = (id: ShortcutSlotId): ShortcutState => states.get(id)!;

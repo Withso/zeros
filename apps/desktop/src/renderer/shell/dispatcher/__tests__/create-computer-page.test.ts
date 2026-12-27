@@ -39,6 +39,7 @@ import { forgetTyped, retainCreates } from "../../../features/remote-hosts/remot
 import { setModelPreference } from "../../../features/agent/model-preferences";
 import { RemoteRefusedError } from "../../../platform/bridge/remote-unavailable";
 import { setDefaultAgentId } from "../../../features/settings/default-agent";
+import { setSendKey } from "../../../features/settings/send-key";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 import { CreateComputerPage } from "../create-computer-page";
 import { createSourceTabStorageKey } from "../create-source-tab";
@@ -755,6 +756,20 @@ it("has the caret behind what is there when Create opens, and hands over what wa
   document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "!", bubbles: true, cancelable: true }));
   await render(true);
   expect([document.activeElement, prompt().value, createDrafts.get({ account: "me", hostId: HOST, repositoryId: "tools" })?.text]).toEqual([box(), "Fix the menu!", "Fix the menu!"]);
+});
+
+it("creates on ⌘Enter with either send key, and adds a line on Enter where that doesn't send", async () => {
+  setSendKey("mod-enter");
+  onTestFinished(() => setSendKey("enter"));
+  await show();
+  const create = () => document.querySelector<HTMLElement>("[data-create-submit]")!;
+  await write("One");
+  await press("Enter");
+  expect([prompt().value, c.sent(), create().textContent]).toEqual(["One\n", [], "CreateCtrl ↵"]);
+  await act(async () => setSendKey("enter"));
+  expect(create().textContent).toBe("Create");
+  await press("Enter", { ctrlKey: true });
+  expect(c.sent()).toContain("workspace.create");
 });
 
 it("keeps several lines, and nothing of what is only spaces", async () => {

@@ -37,6 +37,7 @@ import {
 } from "./annotate-model";
 import { annotatePillClasses } from "./annotate-pill-classes";
 import { AnnotateRegionThumb } from "./annotate-region-layer";
+import { enterSends } from "../settings/send-key";
 
 const PILL_NODE = "annotateItem";
 
@@ -195,7 +196,7 @@ export interface AnnotateNoteEditorProps {
   litItemId: string | null;
   autoFocus?: boolean;
   onChange: (segments: AnnotateSegment[]) => void;
-  /** ↵, ⌘↵ or the keys that add to the chat (⌘L). */
+  /** ⌘↵ or the keys that add to the chat (⌘L), and ↵ unless "Send messages with" is ⌘↵. */
   onSubmit: () => void;
   onEscape: () => void;
   /** ↑/↓ with no words yet move the pick, like on the page. */
@@ -286,7 +287,7 @@ export const AnnotateNoteEditor = React.forwardRef<
           !event.shiftKey &&
           !event.altKey &&
           event.key === "Enter";
-        if (submitChord || isShortcut(event, "add-selection-to-chat") || (event.key === "Enter" && !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey)) {
+        if (submitChord || isShortcut(event, "add-selection-to-chat") || (event.key === "Enter" && !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey && enterSends(event))) {
           event.preventDefault();
           current.onSubmit();
           return true;

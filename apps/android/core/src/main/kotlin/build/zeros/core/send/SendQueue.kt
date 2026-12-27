@@ -191,6 +191,16 @@ public data class SendQueue internal constructor(
     internal fun without(id: String): SendQueue =
         copy(messages = messages.filter { it.id != id }, editing = editing.takeIf { it != id })
 
+    /** Only what the server has, or may have. */
+    internal fun cleared(): SendQueue =
+        copy(messages = messages.filterNot { it.isHere }, isPaused = false, editing = null)
+
+    /** Without those of [ids] that wait here. */
+    internal fun without(ids: Set<String>): SendQueue {
+        val rest = messages.filterNot { it.isHere && it.id in ids }
+        return if (rest.size == messages.size) this else copy(messages = rest, isPaused = isPaused && rest.any())
+    }
+
     /** Back after what stood [before] it. A Stop since then was for it as well. */
     internal fun with(
         message: QueuedMessage,

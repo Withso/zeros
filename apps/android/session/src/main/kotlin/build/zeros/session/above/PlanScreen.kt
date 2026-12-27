@@ -29,10 +29,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,23 +72,19 @@ public fun PlanScreen(
             body = { body(plan.text, it) },
         ) {
             HorizontalDivider(color = ZerosColors.border1)
-            val isOnItsWay = delivery is Delivery.Answering
-            Column(
-                Modifier
-                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
-                    .widthIn(max = READABLE)
-                    .fillMaxWidth()
-                    .then(
-                        if (isOnItsWay) {
-                            Modifier.alpha(ON_ITS_WAY).ignoresTaps().semantics { disabled() }
-                        } else {
-                            Modifier
-                        },
-                    ).padding(start = 12.dp, top = 8.dp, end = 12.dp, bottom = 4.dp),
-                Arrangement.spacedBy(10.dp),
-            ) {
-                if (delivery is Delivery.NotDelivered) DidNotArrive()
-                PlanButtons(plan, delivery, words, onAnswer, onRetry, menu)
+            OnItsWay(delivery is Delivery.Answering) { look ->
+                Column(
+                    Modifier
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
+                        .widthIn(max = READABLE)
+                        .fillMaxWidth()
+                        .then(look)
+                        .padding(start = 12.dp, top = 8.dp, end = 12.dp, bottom = 4.dp),
+                    Arrangement.spacedBy(10.dp),
+                ) {
+                    if (delivery is Delivery.NotDelivered) DidNotArrive()
+                    PlanButtons(plan, delivery, words, onAnswer, onRetry, menu)
+                }
             }
         }
         AboveMenuLayer(menu)

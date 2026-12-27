@@ -46,6 +46,10 @@ public class ChatSenders internal constructor(
     private val clock: Clock,
     /** The server has a message now. */
     private val onArrived: (ChatAddress, QueuedMessage) -> Unit = { _, _ -> },
+    /** It is in its session for good, or nobody will send it any more. */
+    private val onGone: (QueuedMessage) -> Unit = {},
+    /** Opens a session if it is closed, and says whether it had to. Throws [CloudFailure] if it stays closed. */
+    private val open: suspend (ChatAddress) -> Boolean = { false },
 ) {
     private val opened = HashMap<ChatAddress, ChatSender>()
     private val lane = Mutex()
@@ -63,9 +67,22 @@ public class ChatSenders internal constructor(
             ): SavedSendQueue? = lane.withLock { saved.sendQueue(account, chat) }
         }
 
-    init {
-        scope.launch { waiting().forEach { open(it.workspace.workspaceId, it.chatId) } }
-    }
+    private val restoring =
+        scope.launch {
+            val senders = waiting().associateWith { open(it.workspace.workspaceId, it.chatId) }
+            for ((chat, sender) in senders) {
+                sender.restored()
+                note(chat, sender.state.value.isUnsent)
+            }
+        }
+
+    /** From here on [unsent] has what earlier starts of the app left. */
+    public suspend fun restored(): Unit = restoring.join()
+
+    private fun note(
+        chat: ChatAddress,
+        isUnsent: Boolean,
+    ): Unit = mutableUnsent.update { if (isUnsent) it + chat else it - chat }
 
     /** Where something waits, as soon as the phone can say it. */
     internal suspend fun waiting(): List<ChatAddress> {
@@ -100,6 +117,7 @@ public class ChatSenders internal constructor(
                 workspace = workspace(workspaceId).stateIn(scope, SharingStarted.Eagerly, null),
                 isOnline = isOnline,
                 isInChat = { message -> isInChat(address, message) },
+                open = { open(address) },
             )
         val arrived = { message: QueuedMessage -> onArrived(address, message) }
         val sender =
@@ -115,11 +133,11 @@ public class ChatSenders internal constructor(
                 scope = scope,
                 clock = clock,
                 onArrived = arrived,
+                onGone = onGone,
             )
         scope.launch {
-            sender.state.map { it.isUnsent }.distinctUntilChanged().collect { isUnsent ->
-                mutableUnsent.update { if (isUnsent) it + address else it - address }
-            }
+            val isUnsent = sender.state.map { it.isUnsent }.distinctUntilChanged()
+            isUnsent.collect { note(address, it) }
         }
         return sender
     }

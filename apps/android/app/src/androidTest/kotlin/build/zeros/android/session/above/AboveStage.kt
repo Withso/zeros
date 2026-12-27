@@ -3,8 +3,6 @@ package build.zeros.android.session.above
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -21,6 +19,7 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
@@ -41,11 +40,14 @@ import build.zeros.session.above.AboveMenuLayer
 /** The phone of the drawings with an open session, and room for cards on its message field. */
 internal class AboveStage(
     private val compose: AndroidComposeTestRule<*, out ComponentActivity>,
+    /** What the session is doing. */
+    var behind: SessionSamples.Scene = SessionSamples.running,
 ) {
     private class Scene(
         val menu: AboveMenu,
         val notice: (@Composable () -> Unit)?,
-        val field: @Composable () -> Unit,
+        val behind: SessionSamples.Scene,
+        val field: () -> (@Composable () -> Unit)?,
         val cards: @Composable ColumnScope.() -> Unit,
     )
 
@@ -71,7 +73,7 @@ internal class AboveStage(
     @Composable
     private fun Frame(scene: Scene) {
         SessionFrame(
-            title = SessionSamples.title,
+            title = SessionSamples.title.copy(mark = scene.behind.mark),
             onBack = {},
             onSessions = {},
             onMore = {},
@@ -79,25 +81,45 @@ internal class AboveStage(
             notice = scene.notice,
             // Nothing of the card before stays, such as the light of its last tap.
             above = { key(scene) { Column(Modifier.testTag(CARDS)) { scene.cards(this) } } },
-            field = scene.field,
+            field = scene.field(),
             over = { AboveMenuLayer(scene.menu) },
-        ) { SessionSamples.Messages(Modifier.fillMaxSize().padding(it)) }
+        ) { SessionSamples.Chat(it, scene.behind) }
     }
 
     /** Puts [cards] there that have stood long enough to be pressed, unless they are [isNew]. */
     fun show(
         isNew: Boolean = false,
         menu: AboveMenu = AboveMenu(),
-        keyboard: Dp = 0.dp,
+        /** The person writes this in the message field. */
+        words: String? = null,
+        isChanging: Boolean = false,
+        isFull: Boolean = false,
         notice: (@Composable () -> Unit)? = null,
-        field: @Composable () -> Unit = { SessionSamples.Field() },
         cards: @Composable ColumnScope.() -> Unit,
     ) {
+        val behind = behind
+        show(isNew, menu, if (words == null) 0.dp else KEYBOARD, notice, cards) {
+            { SessionSamples.Field(behind.stop, words, isChanging, isPlan = behind.isPlan, isFull = isFull) }
+        }
+    }
+
+    /** With another [field], or without one. */
+    fun show(
+        isNew: Boolean,
+        menu: AboveMenu,
+        keyboard: Dp,
+        notice: (@Composable () -> Unit)? = null,
+        cards: @Composable ColumnScope.() -> Unit,
+        field: () -> (@Composable () -> Unit)?,
+    ) {
         this.keyboard = keyboard
-        scene = Scene(menu, notice, field, cards)
+        scene = Scene(menu, notice, behind, field, cards)
         compose.waitForIdle()
         if (!isNew) letStand()
     }
+
+    /** What can be written in, in the cards. */
+    fun input(): SemanticsNodeInteraction = compose.onNode(hasSetTextAction() and isInCards)
 
     fun letStand() = compose.mainClock.advanceTimeBy(STILL)
 
@@ -106,13 +128,13 @@ internal class AboveStage(
         compose.waitForIdle()
     }
 
+    val isInCards = hasAnyAncestor(hasTestTag(CARDS))
+
     /** Everything in the cards that can be pressed. */
-    fun buttons(): SemanticsNodeInteractionCollection =
-        compose.onAllNodes(hasClickAction() and hasAnyAncestor(hasTestTag(CARDS)))
+    fun buttons(): SemanticsNodeInteractionCollection = compose.onAllNodes(hasClickAction() and isInCards)
 
     /** The icon called [name] in the cards. */
-    fun icon(name: String): SemanticsNodeInteraction =
-        compose.onNode(hasContentDescription(name) and hasAnyAncestor(hasTestTag(CARDS)))
+    fun icon(name: String): SemanticsNodeInteraction = compose.onNode(hasContentDescription(name) and isInCards)
 
     /** `session-045` or `composer-082`, with or without more behind it, is laid beside that drawing. */
     fun screenshot(name: String) {

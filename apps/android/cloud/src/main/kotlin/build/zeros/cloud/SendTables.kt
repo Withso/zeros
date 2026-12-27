@@ -70,6 +70,9 @@ internal interface SendDao {
     @Query("SELECT * FROM send_message WHERE queueRow = :queueRow ORDER BY message, part")
     suspend fun messages(queueRow: Long): List<SendMessageRow>
 
+    @Query("SELECT * FROM send_message ORDER BY queueRow, message, part")
+    suspend fun allMessages(): List<SendMessageRow>
+
     @Query("SELECT COUNT(DISTINCT message) FROM send_message WHERE queueRow = :queueRow")
     suspend fun count(queueRow: Long): Int
 
@@ -109,6 +112,13 @@ internal interface SendDao {
         if (!isWhole) throw IOException("A message is not whole")
         return SavedSendQueue(queue.head, messages.mapValues { (_, parts) -> parts.joinToString("") { it.text } })
     }
+
+    /** Every message of every session. Throws [IOException] if one isn't whole. */
+    suspend fun everything(): List<String> =
+        allMessages().groupBy { it.queueRow to it.message }.values.map { parts ->
+            if (parts.size != parts.first().partCount) throw IOException("A message is not whole")
+            parts.joinToString("") { it.text }
+        }
 
     @Transaction
     suspend fun save(

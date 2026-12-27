@@ -128,7 +128,8 @@ public fun SessionFrame(
             val isTyping = isWriting || keyboard > NAVIGATION
             val typing = animateFloatAsState(if (isTyping) 1f else 0f, ZerosMotion.room)
             Column(Modifier.readable().aroundField(typing::value, field != null)) {
-                above()
+                // The field gets its room first, so it stays on the screen whatever the cards need.
+                Column(Modifier.weight(1f, fill = false), content = above)
                 field?.invoke()
             }
         }

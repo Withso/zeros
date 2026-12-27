@@ -6,18 +6,21 @@ import build.zeros.core.CloudFailure
 import build.zeros.core.ServerValue
 import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceAccess
+import build.zeros.core.WorkspaceState
 import build.zeros.core.asks.Answer
 import build.zeros.core.asks.AskNotice
 import build.zeros.core.asks.AskSession
 import build.zeros.core.asks.AsksState
 import build.zeros.core.asks.Delivery
 import build.zeros.core.asks.FollowUp
+import build.zeros.core.asks.wordsIn
 import build.zeros.core.chat.Chat
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.composer.AttachmentPolicy
 import build.zeros.core.home.isAtRest
 import build.zeros.core.home.machineFailed
 import build.zeros.core.known
+import build.zeros.core.link.LinkState
 import build.zeros.core.link.WorkspaceConnection
 import build.zeros.core.live.LiveState
 import build.zeros.core.send.ChatSender
@@ -103,6 +106,9 @@ public class ChatDesk internal constructor(
     )
 
     private var current: Current? = null
+
+    /** Answers to questions that didn't arrive before the last visit was over. */
+    private var undelivered = emptyList<AskSession.Entry>()
     private var leaving: Job? = null
     private val visit: Visit? get() = current?.visit
 
@@ -186,6 +192,7 @@ public class ChatDesk internal constructor(
                     launch { visit.follow(chat) }
                     launch { visit.listen() }
                     launch { visit.askForEnds(chat) }
+                    launch { visit.askForLogins(::logins) }
                     launch { keepLink() }
                     awaitCancellation()
                 }
@@ -206,8 +213,10 @@ public class ChatDesk internal constructor(
                 .toSet()
         // Another screen can have been faster.
         visit?.let { return it }
-        val scope = scope + SupervisorJob(scope.coroutineContext.job)
-        val asks = AskSession(chat.chatId, link, scope, clock, hidden, newId)
+        val visitScope = scope + SupervisorJob(scope.coroutineContext.job)
+        val asks = AskSession(chat.chatId, link, visitScope, clock, hidden, newId)
+        asks.takeOver(undelivered)
+        undelivered = emptyList()
         val visit =
             Visit(
                 asks = asks,
@@ -223,16 +232,20 @@ public class ChatDesk internal constructor(
                 onShown = ::shows,
                 onNews = ::look,
             )
-        current = Current(visit, scope)
-        scope.launch {
+        current = Current(visit, visitScope)
+        visitScope.launch {
             asks.state.collect { state ->
                 putAway.change { if (state.hiddenPlans.isEmpty()) it else it.withPlans(chat.chatId, state.hiddenPlans) }
                 look()
             }
         }
+        // These two end when the visit does, but only after the last one of them.
         scope.launch {
             sender.state.first { it.isReady }
-            asks.followUps.collect { this@ChatDesk.scope.launch { send(it) } }
+            asks.followUps.collect {
+                if (this@ChatDesk.visit === visit) followUps.hasCard(it)
+                scope.launch { send(it) }
+            }
         }
         scope.launch {
             asks.returned.collect {
@@ -243,16 +256,50 @@ public class ChatDesk internal constructor(
         return visit
     }
 
-    /** What nobody saw for a while would only flash when the session is opened again. */
+    /** What nobody saw for a while would only flash when the session is opened again. No words go with it. */
     private fun leave() {
         leaving =
             scope.launch {
                 delay(Visit.AWAY)
-                current?.scope?.cancel()
+                val ended = current ?: return@launch
                 current = null
+                val queued = sender.state.value.decisions
+                undelivered = ended.visit.asks.leave(queued.mapTo(HashSet()) { it.decision.askId })
+                followUps.leave()
+                ended.scope.cancel()
                 look()
             }
     }
+
+    /**
+     * The words of answers that nobody confirmed yet. Without the ones that the queue has. Whoever leaves this for good
+     * takes them along, because they stand nowhere else.
+     */
+    public val unconfirmed: List<String>
+        get() {
+            val queued =
+                sender.state.value.decisions
+                    .mapTo(HashSet()) { it.decision.askId }
+            return state.value.asks.waiting.filterNot { it.ask.id in queued }.mapNotNull {
+                when (val delivery = it.delivery) {
+                    is Delivery.Answering -> it.ask.wordsIn(delivery.answer)
+                    is Delivery.NotDelivered -> it.ask.wordsIn(delivery.answer)
+                    Delivery.Waiting -> null
+                }?.let(AttachmentPolicy::withNames)
+            }
+        }
+
+    /** Null when nobody knows. */
+    private suspend fun logins(): Set<AgentId>? =
+        try {
+            client
+                .agentOptions(chat.workspace.workspaceId)
+                .agents
+                .filter { it.available }
+                .mapNotNullTo(HashSet()) { agent -> AgentId.entries.find { it.wireName == agent.id } }
+        } catch (_: CloudFailure) {
+            null
+        }
 
     private fun shows(messageIds: Set<String>) {
         shown = messageIds
@@ -281,10 +328,12 @@ public class ChatDesk internal constructor(
     ) {
         scope.launch {
             val asks = visit?.asks ?: return@launch
-            // Also one from an earlier start of the app.
-            val waiting = shownAsks().waiting.find { it.ask.id == askId } ?: return@launch
-            if (waiting.delivery is Delivery.Answering) return@launch
-            waiting.ask.agent
+            // Also one from an earlier start of the app. Without one, the words of the answer come back.
+            val waiting = shownAsks().waiting.find { it.ask.id == askId }
+            if (waiting?.delivery is Delivery.Answering) return@launch
+            waiting
+                ?.ask
+                ?.agent
                 ?.known
                 ?.let { askers[askId] = it }
             asks.answer(askId, answer)
@@ -417,6 +466,18 @@ public class ChatDesk internal constructor(
         } != null
     }
 
+    /** True once the workspace runs and its link may open. */
+    private suspend fun wake(): Boolean {
+        if (!start(isRecovery = false)) return false
+        val isAwake =
+            withTimeoutOrNull(PATIENCE) {
+                signs.workspace.first { it?.state?.known == WorkspaceState.Running }
+                link.retry()
+                link.state.first { it != LinkState.Asleep }
+            }
+        return isAwake != null
+    }
+
     private suspend fun openSignIn(toolId: String): Boolean {
         val page =
             try {
@@ -441,6 +502,7 @@ public class ChatDesk internal constructor(
         val agent = visit?.turn?.agent ?: return false
         val message = visit?.message(messageId)?.let(::SentBefore)
         val chat = openChat()
+        if (signs.workspace.value?.isAtRest == true && !wake()) return false
         if (!compact(chat, link, agent.wireName, newId())) return false
         val latest =
             chat.state.value.transcript

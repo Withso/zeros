@@ -16,9 +16,13 @@ import SwiftUI
     /// It is being brought there step by step, and how often that began anew after it already stood there.
     var isSettling = false
     var late = 0
-    /// How far the chat is scrolled, and where the last step to the exact place went.
+    /// How far the chat is scrolled.
     var offset: CGFloat?
-    var aim: CGFloat?
+    /// The step to the exact place that is being laid out, and how many it took so far.
+    var stepping: Task<Void, Never>?
+    var isStepping = false
+    var steps = 0
+    static let mostSteps = 20
     /// Where the last scroll stopped: what was first on screen then, or nil at the end.
     var place: String?
     var placeTop: CGFloat?
@@ -49,8 +53,14 @@ import SwiftUI
     func letGo() {
         guard isOpening else { return }
         settling?.cancel()
+        stopStepping()
         isOpening = false
         isSettling = false
+    }
+
+    func stopStepping() {
+        stepping?.cancel()
+        isStepping = false
     }
 
     func stopFollowing() {

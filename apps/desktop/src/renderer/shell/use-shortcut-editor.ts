@@ -7,22 +7,30 @@ import { shortcutProblem } from "../../../shared/shortcut-rules";
 import { pressedShortcut, shortcutWords, writeShortcut, type ShortcutKeys, type ShortcutPress } from "../../../shared/shortcut-keys";
 import { nativeInvoke } from "../platform/runtime";
 import { readLayoutKey } from "../shared/lib/shortcut-letter";
-import { pressOf, readKeysFirst, saveShortcuts, useShortcutStates } from "../state/shortcuts";
+import { pressOf, readKeysFirst, readShortcutsAgain, saveShortcuts, useShortcutsDamaged, useShortcutStates } from "../state/shortcuts";
 import { lostText, shortcutName, shortcutOwner, takenText } from "./shortcut-check";
+
+/** Pressed, but not saved: `text` says why. Without `keys` only modifiers came through. */
+interface ShortcutQuestion {
+  text: string;
+  keys?: ShortcutKeys;
+  owner?: ShortcutState;
+}
 
 export interface ShortcutWait {
   id: string;
   /** The modifiers that are down now. */
   held: string;
-  /** Pressed, but not saved: `text` says why. */
-  asked?: { keys: ShortcutKeys; text: string; owner?: ShortcutState };
+  asked?: ShortcutQuestion;
 }
 
-/** What happened last, under the list. With an Undo it stays until the next change is saved. */
+/** What happened last, under the list. With an Undo it stays until the next change is saved, or can't be. */
 export interface ShortcutNote {
   tone: "neutral" | "error";
   text: string;
   undo?: ShortcutPatch;
+  /** Offers the settings of the Mac. */
+  settings?: true;
 }
 
 const MODIFIERS = new Set(["Meta", "Control", "Alt", "Shift", "AltGraph", "CapsLock", "Fn", "FnLock", "OS"]);
@@ -35,7 +43,7 @@ const keepUndo = (note: ShortcutNote | null) => (note?.undo ? note : null);
 const turnedOff = ({ change }: ShortcutState): ShortcutChange => ({ ...change, off: true });
 
 export function useShortcutEditor({ onStop }: { onStop: () => void }) {
-  const states = useShortcutStates();
+  const states = useShortcutStates(), damaged = useShortcutsDamaged();
   const [wait, setWait] = useState<ShortcutWait | null>(null);
   const [note, setNote] = useState<ShortcutNote | null>(null);
   const [said, setSaid] = useState("");
@@ -53,13 +61,18 @@ export function useShortcutEditor({ onStop }: { onStop: () => void }) {
     return true;
   }, []);
 
+  const say = useCallback((text: string, next: ShortcutNote | null) => {
+    setNote((note) => (next && keepUndo(note)) || next);
+    setSaid(text);
+  }, []);
+
   const save = useCallback(async (patch: ShortcutPatch, spoken: string, next: ShortcutNote | null = null) => {
     try {
       await saveShortcuts(patch);
       setNote(next);
       setSaid([spoken, next?.text].filter(Boolean).join(" "));
     } catch {
-      const text = `Couldn't save the ${Object.keys(patch).length > 1 ? "shortcuts" : "shortcut"}.`;
+      const text = `Couldn't save the ${Object.keys(patch).length === 1 ? "shortcut" : "shortcuts"}.`;
       setNote((note) => ({ tone: "error", text, undo: note?.undo === patch ? patch : undefined }));
       setSaid(text);
     }
@@ -80,19 +93,21 @@ export function useShortcutEditor({ onStop }: { onStop: () => void }) {
     void save({ [id]: turnedOff(state) }, `${shortcutName(state.row)}${keys}, off`);
   }, [save]);
 
+  /** The row that waits says why the pressed keys aren't saved, and goes on waiting. */
+  const ask = useCallback((id: string, asked: ShortcutQuestion) => {
+    const next = { id, held: "", asked };
+    latest.current.wait = next;
+    setWait(next);
+    setNote(keepUndo);
+  }, []);
+
   /** Gives a row these keys, or asks first when another one has them. */
   const give = useCallback((id: string, keys: ShortcutKeys) => {
     const { states } = latest.current;
     const state = states.get(id)!, owner = shortcutOwner(id, keys, states);
-    if (owner) {
-      const next = { id, held: "", asked: { keys, text: takenText(owner), owner } };
-      latest.current.wait = next;
-      setWait(next);
-      setNote(keepUndo);
-      return;
-    }
-    void save({ [id]: changeTo(state, keys) }, `${shortcutName(state.row)} is now ${shortcutWords(keys.keys)}.`);
-  }, [save]);
+    if (owner) ask(id, { keys, text: takenText(owner), owner });
+    else void save({ [id]: changeTo(state, keys) }, `${shortcutName(state.row)} is now ${shortcutWords(keys.keys)}.`);
+  }, [ask, save]);
 
   const reset = useCallback((id: string) => give(id, { keys: latest.current.states.get(id)!.standard }), [give]);
 
@@ -103,8 +118,9 @@ export function useShortcutEditor({ onStop }: { onStop: () => void }) {
 
   const replace = useCallback(() => {
     const { states, wait } = latest.current;
-    if (!wait?.asked?.owner) return;
-    const { keys, owner } = wait.asked, state = states.get(wait.id)!;
+    const { keys, owner } = wait?.asked ?? {};
+    if (!wait || !keys || !owner) return;
+    const state = states.get(wait.id)!;
     void save(
       { [state.id]: changeTo(state, keys), [owner.id]: turnedOff(owner) },
       `${shortcutName(state.row)} is now ${shortcutWords(keys.keys)}.`,
@@ -124,11 +140,34 @@ export function useShortcutEditor({ onStop }: { onStop: () => void }) {
 
   const undo = useCallback((patch: ShortcutPatch) => void save(patch, "Undone."), [save]);
 
+  /** Reads the damaged file again; true when that worked. */
+  const tryAgain = useCallback(async (): Promise<boolean> => {
+    say("", null);
+    const read = await readShortcutsAgain().catch(() => false);
+    const text = read ? "Your shortcuts can be read again." : "They still couldn't be read.";
+    say(text, read ? null : { tone: "error", text });
+    latest.current.onStop();
+    return read;
+  }, [say]);
+
+  /** Saves that nothing is changed, which keeps the damaged file beside the new one. One that was repaired stays. */
+  const startOver = useCallback(async () => {
+    if (!await tryAgain()) await save({}, "", { tone: "neutral", text: "Started over. The old file was kept." });
+  }, [save, tryAgain]);
+
+  const openSettings = useCallback(async () => {
+    const text = "Couldn't open System Settings.";
+    await nativeInvoke("shortcuts_open_settings").catch(() => say(text, { tone: "error", text }));
+  }, [say]);
+
   const waitingId = wait?.id;
   useEffect(() => {
     if (!waitingId) return;
     let open = true;
     let last = 0;
+    // The modifiers that went down last, without another key; null once one came.
+    let alone: string | null = "";
+    const onlyText = (only: string) => `Zeros got only ${only}. macOS or another app may use the rest.`;
     const press = async (pressed: ShortcutPress) => {
       const turn = ++last;
       const layoutKey = await readLayoutKey(pressed.code);
@@ -139,14 +178,20 @@ export function useShortcutEditor({ onStop }: { onStop: () => void }) {
       if (keys.keys === "⌫") return turnOff(waitingId);
       if (state.now && sameShortcutKeys(keys, state, state.now)) return void stop();
       const text = shortcutProblem(keys, pressed, state.row.place);
-      if (text) {
-        const next = { id: waitingId, held: "", asked: { keys, text } };
-        latest.current.wait = next;
-        setWait(next);
-      } else give(waitingId, keys);
+      if (text) ask(waitingId, { keys, text });
+      else give(waitingId, keys);
     };
     const hold = (event: KeyboardEvent) => {
       const down = writeShortcut({ ...pressOf(event), key: "" });
+      if (alone !== null && event.type === "keydown") alone = down;
+      if (!down) {
+        const only = alone;
+        alone = "";
+        // Not over an open question: its keys can still replace the others.
+        if (only && !latest.current.wait?.asked?.owner) {
+          return ask(waitingId, { text: onlyText(only) });
+        }
+      }
       setWait((current) => {
         if (!current) return current;
         // Letting go of keys that were just asked about shows nothing new.
@@ -160,6 +205,7 @@ export function useShortcutEditor({ onStop }: { onStop: () => void }) {
         return MODIFIERS.has(event.key);
       }
       if (event.isComposing || event.keyCode === 229) return false;
+      if (!MODIFIERS.has(event.key)) alone = null;
       const plain = !event.metaKey && !event.ctrlKey && !event.altKey;
       if (plain && latest.current.wait?.asked && BUTTON_KEYS.has(event.key) &&
         (event.key === "Tab" || (event.target instanceof Element && event.target.closest("button")))) return false;
@@ -170,7 +216,11 @@ export function useShortcutEditor({ onStop }: { onStop: () => void }) {
     });
     // The menu bar lets go of its keys, and main passes on the ones it swallows.
     void nativeInvoke("shortcuts_record", { on: true }).catch(() => {});
-    const onBlur = () => stop();
+    const onBlur = () => {
+      stop();
+      // Keys that open something else, such as Spotlight, take the window with them.
+      if (alone) say(onlyText(alone), { tone: "neutral", text: onlyText(alone), settings: true });
+    };
     window.addEventListener("blur", onBlur);
     // A dialog that opened over the list has the keyboard now.
     const onFocus = ({ target }: FocusEvent) => {
@@ -184,7 +234,7 @@ export function useShortcutEditor({ onStop }: { onStop: () => void }) {
       document.removeEventListener("focusin", onFocus);
       void nativeInvoke("shortcuts_record", { on: false }).catch(() => {});
     };
-  }, [waitingId, give, stop, turnOff]);
+  }, [waitingId, ask, give, say, stop, turnOff]);
 
-  return { states, wait, note, said, start, stop, turnOff, turnOn, reset, resetAll, replace, undo };
+  return { states, damaged, wait, note, said, start, stop, turnOff, turnOn, reset, resetAll, replace, undo, tryAgain, startOver, openSettings };
 }

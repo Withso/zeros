@@ -170,6 +170,7 @@ public class AccountHome(
             OrganizationHome(
                 account = account,
                 organizationId = organization.id,
+                slug = organization.slug,
                 client = client,
                 streams = streams,
                 accountPictures = accountPictures,
