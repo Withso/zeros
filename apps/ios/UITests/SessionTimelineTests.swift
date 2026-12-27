@@ -308,8 +308,10 @@ final class SessionTimelineTests: SessionCase {
             // Nor does it move when the message field opens before you scrolled.
             app.buttons["composer-field"].tap()
             wait(app.keyboards.firstMatch, "The field has no keyboard")
-            RunLoop.current.run(until: Date().addingTimeInterval(1))
-            XCTAssertEqual(words.frame.minY, place, accuracy: 2, "The keyboard moved it")
+            for _ in 1...5 {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+                XCTAssertEqual(words.frame.minY, place, accuracy: 2, "The keyboard moved it")
+            }
         }
     }
 
