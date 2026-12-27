@@ -139,6 +139,12 @@ public class WorkspaceConnection internal constructor(
         timeout: Duration,
     ): JsonElement = needing { here { opened().ask(type, fields, timeout) } }
 
+    override suspend fun reply(
+        type: String,
+        fields: JsonObject,
+        sent: (String) -> Unit,
+    ): JsonElement = needing { here { opened().ask(type, fields, PATIENCE, sent) } }
+
     override suspend fun send(
         type: String,
         fields: JsonObject,

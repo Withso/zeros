@@ -44,6 +44,7 @@ public data class AskNotice(
 ) {
     public enum class Kind {
         AnsweredElsewhere,
+        Rule,
         TooLate,
     }
 }

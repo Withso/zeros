@@ -66,7 +66,23 @@ public object AnsweredQuestions {
         val row = message.fields
         return when (message.kind) {
             "tool" -> {
-                questions(row) ?: plan(row) ?: permission(row)
+                val outcome =
+                    when (message.permission?.text("state")) {
+                        "allowed" -> Answered.Outcome.Yes
+                        "denied" -> Answered.Outcome.No
+                        "waiting" -> return null
+                        else -> null
+                    }
+                val reason = message.result?.text("reason")
+                if (reason == "parked") return null
+                val decision = stopped(Ending.fromResult(reason)) ?: outcome
+                val text = row.planText
+                if (decision != null && text != null) {
+                    return Answered.PlanReview(decision, headline(text), text)
+                }
+                val questions = questions(row)
+                if (questions != null) return decision?.let { questions.copy(outcome = it) } ?: questions
+                decision?.let { Answered.Permission(it) } ?: plan(row) ?: permission(row)
             }
 
             "text" -> {

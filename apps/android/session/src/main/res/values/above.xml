@@ -69,4 +69,5 @@
     <string name="above_stopped_elsewhere">Stopped on another device</string>
     <string name="above_stopped_here">Stopped by you</string>
     <string name="above_stopping">Stopping…</string>
+    <string name="above_notice_rule">Answered by a rule</string>
 </resources>

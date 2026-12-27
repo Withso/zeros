@@ -61,6 +61,10 @@ public class AskSession(
         val isBusy: Boolean get() = delivery is Delivery.Answering
         var isInFlight = false
         var automatic = false
+        var actor: String? = null
+        var reason: String? = null
+        var won: Boolean? = null
+        val replies = mutableSetOf<String>()
 
         /** It ended before a word about the answer came. */
         var isSettled = false
@@ -96,7 +100,8 @@ public class AskSession(
     private var frontSince: Instant = Instant.EPOCH
 
     private var otherExecution: String? = null
-    private val Entry.mayAnswer: Boolean get() = otherExecution == null || otherExecution != ask.executionId
+    private val Entry.mayAnswer: Boolean
+        get() = (actor == null || actor == viewerId) && (otherExecution == null || otherExecution != ask.executionId)
 
     /** The files of a patch come with its step, and the question for it only names them. */
     private val changes = LinkedHashMap<String, List<FileChange>>()
@@ -140,10 +145,7 @@ public class AskSession(
         scope.launch {
             val entry =
                 entries[askId]?.takeUnless {
-                    !it.mayAnswer || it.isBusy || it.isSettled ||
-                        !it.ask.takes(
-                            answer,
-                        )
+                    !it.mayAnswer || it.isBusy || it.isSettled || !it.ask.takes(answer)
                 }
             if (entry == null) {
                 val known = entries[askId] ?: justOver?.takeIf { it.ask.id == askId }
@@ -253,11 +255,19 @@ public class AskSession(
         val said = AskFrame.of(frame, chatId, clock.instant()) { changes[it].orEmpty() } ?: return
         when (said) {
             is AskFrame.Asked -> {
-                hear(said)
+                hear(said, frame.fields.words("actingUserId"))
             }
 
             is AskFrame.Settled -> {
-                entries[said.askId]?.let { settle(it, said.ending) }
+                entries[said.askId]?.let { entry ->
+                    val result = frame.fields.child("result")
+                    val reason = result?.text("reason")
+                    entry.reason = reason
+                    if (reason == "answered") {
+                        entry.won = result.words("replyId")?.let { it in entry.replies }
+                    }
+                    settle(entry, Ending.fromResult(reason) ?: said.ending)
+                }
             }
 
             is AskFrame.Step -> {
@@ -277,6 +287,10 @@ public class AskSession(
             }
 
             AskFrame.Loaded -> {
+                val actor = frame.fields.words("actingUserId")
+                if (actor != null) {
+                    otherExecution = frame.fields.words("executionId")?.takeIf { actor != viewerId }
+                }
                 isLoaded = true
                 if (listing != null) waitForMore()
             }
@@ -285,7 +299,10 @@ public class AskSession(
         news.value++
     }
 
-    private fun hear(asked: AskFrame.Asked) {
+    private fun hear(
+        asked: AskFrame.Asked,
+        actor: String?,
+    ) {
         val id = asked.ask.id
         heard += id
         if (listing != null) waitForMore()
@@ -294,6 +311,7 @@ public class AskSession(
         val known = entries[id]
         if (known != null && known.ask.isSame(asked.ask)) {
             // It still waits, so nothing that went out before has reached it.
+            if (actor != null) known.actor = actor
             if (!known.isInFlight) known.unsure = null
             return
         }
@@ -302,6 +320,7 @@ public class AskSession(
         val isSameKind = { entry: Entry -> entry.route?.type == asked.route?.type }
         entries.values.removeAll { native != null && it.nativeRequestId == native && it.ask.id != id && isSameKind(it) }
         val entry = Entry(asked.ask, asked.route, native, asked.toolCallId)
+        entry.actor = actor
         entries[id] = entry
         resume(entry)
         val approval = entry.ask as? Approval ?: return
@@ -317,6 +336,7 @@ public class AskSession(
     private fun resume(entry: Entry) {
         val before = left[entry.ask.id]?.takeIf { it.ask.isSame(entry.ask) } ?: return
         left -= entry.ask.id
+        entry.replies.addAll(before.replies)
         entry.answer = before.answer
         entry.response = before.response
         keepUndelivered(entry)
@@ -468,7 +488,7 @@ public class AskSession(
         entry.isInFlight = true
         val failure =
             try {
-                val receipt = link.ask(route.type, route.fields(response)) as? JsonObject
+                val receipt = link.reply(route.type, route.fields(response)) { entry.replies += it } as? JsonObject
                 CloudFailure(CloudFailure.Reason.Refused).takeIf { receipt?.flag("accepted") == false }
             } catch (failure: CloudFailure) {
                 failure
@@ -482,6 +502,7 @@ public class AskSession(
         entry: Entry,
         failure: CloudFailure?,
     ) {
+        if (entry.won == false || entry.reason in CLOSED) return end(entry)
         if (failure?.reason == CloudFailure.Reason.Refused) entry.unsure = null
         // The answer was for an ask from before the link opened, and that is over.
         val isOver = failure?.code == EXPIRED && entry.ask.id !in heard
@@ -522,6 +543,8 @@ public class AskSession(
 
     /** It ended. That was the answer from here if that one may have arrived and nothing speaks against it. */
     private fun endOrTake(entry: Entry) {
+        if (entry.won == true) return take(entry)
+        if (entry.won == false || entry.reason in CLOSED) return end(entry)
         val isAnswered = entry.ending == null || entry.ending == Ending.Answered
         if (isAnswered && entry.unsure != null && entry.unsure == entry.response) take(entry) else end(entry)
     }
@@ -546,20 +569,29 @@ public class AskSession(
         val ending = entry.ending ?: transcript.endings[entry.toolCallId] ?: Ending.Unknown
         val isAnswered = ending == Ending.Answered
         // An answer that someone gave can be the one from here, whose receipt was lost.
-        val mayHaveCounted = isAnswered && entry.unsure != null && entry.unsure == entry.response
+        val mayHaveCounted = entry.won != false && isAnswered && entry.unsure != null && entry.unsure == entry.response
         if (!mayHaveCounted) entry.answer?.let { giveBack(entry.ask, it) }
         val isSilent =
             when {
                 !entry.wasInFront || entry.ask is OnlyOnMac -> true
 
                 // One that nobody decided waits on in the transcript, or a message of the person took its place.
+                entry.reason == "parked" -> true
+
+                entry.won == false || entry.reason in CLOSED -> false
+
                 entry.ask is Plan -> !isAnswered
 
                 // Nobody knows whether that was the answer from here.
                 else -> entry.unsure != null && entry.unsure == entry.response && ending in UNCLEAR
             }
         if (isSilent) return
-        val kind = if (isAnswered) AskNotice.Kind.AnsweredElsewhere else AskNotice.Kind.TooLate
+        val kind =
+            when {
+                entry.reason == "rule" -> AskNotice.Kind.Rule
+                isAnswered -> AskNotice.Kind.AnsweredElsewhere
+                else -> AskNotice.Kind.TooLate
+            }
         mutableState.update { it.copy(notice = AskNotice(++notices, entry.ask.id, kind, ending)) }
     }
 
@@ -609,6 +641,7 @@ public class AskSession(
     }
 
     private companion object {
+        val CLOSED = setOf("expired", "stopped", "turn-ended", "rule")
         const val EXPIRED = "session-expired"
         const val MOST_CHANGES = 64
         const val MOST_HIDDEN = 128

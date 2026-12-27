@@ -58,11 +58,17 @@ internal class TranscriptAsks(
         init {
             val payload = message.fields
             val isTool = message.kind == "tool"
-            isFromPerson = message.kind == "text" && payload.isFromPerson
-            plan = if (isTool) parked(payload) else codexPlan(message, payload)
+            isFromPerson = message.kind == "text" && payload.isFromPerson && payload.words("steeredTurnId") == null
+            val reason = message.result?.text("reason")
+            plan =
+                when {
+                    reason != null && reason != "parked" -> null
+                    isTool -> parked(payload)
+                    else -> codexPlan(message, payload)
+                }
             command = if (isTool) command(message, payload) else null
             toolCallId = payload.text("toolCallId").orEmpty()
-            ending = if (isTool) Ending.of(payload) else null
+            ending = Ending.fromResult(reason) ?: if (isTool) Ending.of(payload) else null
             changes = if (isTool) AskFrame.codexChanges(payload) else emptyList()
         }
     }

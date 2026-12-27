@@ -39,6 +39,55 @@ class InteractionFlowTest : AboveFlow() {
     )
 
     @Test
+    fun aRequestNamesItsWriterEvenWithoutAnEarlierTurnFrame() {
+        open()
+        frame(
+            """
+            {"type":"AGENT_PERMISSION_REQUEST","agentId":"claude","actingUserId":"other","permissionId":"other",
+            "request":{"sessionId":"session","executionId":"session","nativeRequestId":"other",
+            "toolCall":{"toolCallId":"other","title":"Bash","kind":"other","status":"pending",
+            "rawInput":{"command":"pnpm test"}},
+            "options":[{"optionId":"allow_once","kind":"allow_once","name":"Allow once"},
+            {"optionId":"reject_once","kind":"reject_once","name":"Deny"}]}}
+            """,
+        )
+        waitFor(hasText("pnpm test", substring = true))
+        compose.onNodeWithText("Allow once").assertDoesNotExist()
+        compose.onNodeWithText("Deny").assertDoesNotExist()
+        frame(
+            """
+            {"type":"AGENT_PERMISSION_SETTLED","permissionId":"other","sessionId":"session",
+            "executionId":"session","result":{"reason":"answered","replyId":"elsewhere"}}
+            """,
+        )
+        waitFor(hasText("Answered on another device"))
+    }
+
+    @Test
+    fun aPermissionDecisionOutlivesTheToolsOutcome() {
+        val plan =
+            SampleMessage(
+                "tool-review",
+                "tool",
+                permission = WireJson.parseToJsonElement("""{"state":"allowed"}""").jsonObject,
+                result = WireJson.parseToJsonElement("""{"reason":"answered","replyId":"another"}""").jsonObject,
+            ) { at ->
+                WireJson
+                    .parseToJsonElement(
+                        """
+                    {"kind":"tool","id":"tool-review","toolKind":"switch_mode","toolCallId":"review",
+                    "status":"failed","title":"ExitPlanMode","createdAt":$at,"rawInput":{"plan":"# Keep rows"},
+                    "rawOutput":{"error":"Later tool failure"}}
+                    """,
+                    ).jsonObject
+            }
+        app.cloud.say(chat, SampleMessages.person("Plan it"), plan)
+        open()
+        waitFor(hasText("Plan it"))
+        compose.onNodeWithText("Plan approved").assertIsDisplayed()
+    }
+
+    @Test
     fun aDecisionFromAnotherDeviceFoldsOnePlan() {
         val plan =
             SampleMessage("tool-review", "tool") { at ->

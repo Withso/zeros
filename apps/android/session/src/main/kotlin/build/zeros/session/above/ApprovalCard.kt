@@ -107,7 +107,7 @@ public fun ApprovalCard(
             }
         },
     ) {
-        Subject(approval, root, openChanges.takeUnless { hasSeveral })
+        Subject(approval.action, approval.title, approval.extras, root, openChanges.takeUnless { hasSeveral })
         when {
             asked != null -> SmallText(asked.meaning(action))
 
@@ -285,11 +285,13 @@ private fun Approval.tool(action: Action.Tool): Face {
 /** All that is allowed with a yes. None of it is ever left out or cut. */
 @Composable
 private fun Subject(
-    approval: Approval,
+    action: Action,
+    title: String?,
+    extras: List<String>,
     root: String?,
     onOpenChanges: (() -> Unit)?,
 ) {
-    when (val action = approval.action) {
+    when (action) {
         is Action.Command -> {
             CodeBox(action.command.asCommand)
         }
@@ -317,7 +319,7 @@ private fun Subject(
         is Action.Network -> {
             val address = listOfNotNull(action.protocol, action.host).joinToString("://")
             // The title names the host only where it is ours.
-            if (approval.title != null || action.protocol !in listOf(null, "https")) CodeBox(address)
+            if (title != null || action.protocol !in listOf(null, "https")) CodeBox(address)
             action.command?.let { CodeBox(it.asCommand) }
         }
 
@@ -326,7 +328,7 @@ private fun Subject(
             Values(action.values)
         }
     }
-    for (extra in approval.extras) SmallText(extra, ALSO)
+    for (extra in extras) SmallText(extra, ALSO)
 }
 
 @Composable
@@ -570,7 +572,7 @@ internal fun OtherTurn(
             is Approval -> {
                 val face = ask.face()
                 CardTitle(face.title, icon = face.icon, note = face.note)
-                Subject(ask, root, null)
+                Subject(ask.action, ask.title, ask.extras, root, null)
                 face.explanation?.let { SmallText(it) }
             }
 

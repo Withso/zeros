@@ -68,6 +68,13 @@ public interface WorkspaceLink {
         timeout: Duration = 10.seconds,
     ): JsonElement
 
+    /** An interaction can settle before its receipt. Keep the envelope ID of every attempt. */
+    public suspend fun reply(
+        type: String,
+        fields: JsonObject,
+        sent: (String) -> Unit,
+    ): JsonElement = ask(type, fields)
+
     /**
      * Sends something that has no answer of its own. An error comes in [frames], with the "id" in [fields] as its
      * "requestId". Throws [CloudFailure] if it certainly did not leave.
