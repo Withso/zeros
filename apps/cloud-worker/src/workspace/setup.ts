@@ -46,6 +46,8 @@ type SetupStatus = {
   deferred?: true;
   rerunOf?: number;
 };
+const setupBusy = () => new WorkspaceError("SETUP_BUSY", "Setup is still running. Wait for it to finish.");
+
 interface RerunGuard {
   check(): void;
   onRevoke(cancel: () => void): () => void;
@@ -157,12 +159,16 @@ export class WorkspaceSetup {
   private controller = new AbortController();
   private admission?: { expected: number; reply: Promise<{ startedAt: number }> };
   private currentRerun?: { expected: number; startedAt: number };
-  private operation?: Promise<void>;
+  private startupOperation?: Promise<void>;
+  private manualOperation?: Promise<void>;
+  private unborn: boolean;
+  private activeStartedAt?: string;
   private running = false;
   get busy(): boolean { return this.running || !!this.admission; }
 
   private readonly cancel = () => { this.controller.abort(); };
   constructor(private readonly options: SetupOptions) {
+    this.unborn = !!options.unborn;
     options.signal?.addEventListener("abort", this.cancel, { once: true });
     if (options.signal?.aborted) this.cancel();
   }
@@ -177,23 +183,23 @@ export class WorkspaceSetup {
   /** Whether this workspace has a setup to run (a selected script or command, or Git LFS). A workspace without one has
    * no setup admission, so its restore marker is cleared by the restored history delivery instead. */
   selected(): boolean {
-    return !this.options.unborn && (
+    return !this.unborn && (
       !!selectRepositorySetup({ setupScript: this.options.workspace.setupScript, inlineCommand: this.options.workspace.setup }) ||
       usesGitLfs(this.options.workspace.checkoutPath));
   }
 
   start(createdBranch: boolean): void {
-    if (this.operation || this.controller.signal.aborted) return;
+    if (this.startupOperation || this.manualOperation || this.controller.signal.aborted) return;
     // The control plane can clone a checkout and restore its branch before this worker boots.
     const cloneMarker = join(this.options.workspace.checkoutPath, ".git", "zeros-setup-required");
     if (!createdBranch && !existsSync(cloneMarker)) return;
     this.bootstrap = operationEnvironment.getStore();
-    if (!this.options.unborn) {
+    if (!this.unborn) {
       this.selection = selectRepositorySetup({ setupScript: this.options.workspace.setupScript, inlineCommand: this.options.workspace.setup });
       this.lfs = usesGitLfs(this.options.workspace.checkoutPath);
     }
     this.noop = !this.selection && !this.lfs;
-    if (this.noop && !this.options.recordNoop && !this.options.unborn) {
+    if (this.noop && !this.options.recordNoop && !this.unborn) {
       // A later configuration should not turn this completed no-op into setup on wake.
       try { rmSync(cloneMarker, { force: true }); }
       catch { this.options.onStorageError?.(); }
@@ -201,7 +207,7 @@ export class WorkspaceSetup {
       return;
     }
     this.running = true; this.options.activity();
-    this.operation = (this.noop ? this.recordNoop().then(() => this.startRunOnCreate()) : this.execute())
+    this.startupOperation = (this.noop ? this.recordNoop().then(() => this.startRunOnCreate()) : this.execute())
       .finally(() => { this.running = false; this.options.activity(); });
   }
 
@@ -212,7 +218,7 @@ export class WorkspaceSetup {
       throw new WorkspaceError("VALIDATION_FAILED", "Choose a previous setup run.");
     if (this.admission?.expected === expected) return this.admission.reply;
     if (this.currentRerun?.expected === expected) return { startedAt: this.currentRerun.startedAt };
-    if (this.busy || this.deferredStart) throw new WorkspaceError("SETUP_BUSY", "Setup is still running. Wait for it to finish.");
+    if (this.busy) throw setupBusy();
     const reply = this.admitRerun(expected, guard);
     this.admission = { expected, reply };
     try { return await reply; }
@@ -223,6 +229,9 @@ export class WorkspaceSetup {
     const previous = await this.readStatus();
     const prior = previous && wireStatus(previous, false);
     if (previous?.rerunOf === expected && prior) return { startedAt: prior.startedAt };
+    // The startup sequence can reach this repository during the disk read.
+    // A deferred check can only start a run for a saved deferred record.
+    if (this.running || (previous?.deferred && this.deferredStart)) throw setupBusy();
     if (!prior || previous?.deferred || prior.startedAt !== expected)
       throw new WorkspaceError("SETUP_CHANGED", "Setup changed. Refresh it before running again.");
     if (this.reportsClosed || this.options.signal?.aborted || !this.selected())
@@ -238,7 +247,7 @@ export class WorkspaceSetup {
     this.running = true;
     this.options.activity();
     const ready = new Promise<boolean>(resolve => {
-      this.operation = this.execute(undefined, { expected, startedAt, ready: () => {
+      this.manualOperation = this.execute(undefined, { expected, startedAt, ready: () => {
         this.currentRerun = { expected, startedAt };
         resolve(true);
       } }).finally(() => {
@@ -270,8 +279,8 @@ export class WorkspaceSetup {
   }
 
   private async resumeDeferred(operation: OperationEnvironment | undefined): Promise<void> {
-    await this.done();
-    if (this.controller.signal.aborted || !(await this.readStatus())?.deferred) return;
+    await this.startupDone();
+    if (this.manualOperation || this.controller.signal.aborted || !(await this.readStatus())?.deferred) return;
     const run = commandRunner(this.options.workspace.checkoutPath, this.options.gitEnvironment);
     const head = await run("git", ["rev-parse", "--verify", "HEAD^{commit}"], { readOnly: true })
       .then(result => result.stdout.trim(), () => null);
@@ -284,15 +293,18 @@ export class WorkspaceSetup {
     }
     this.lfs = usesGitLfs(this.options.workspace.checkoutPath);
     if (!this.selection && !this.lfs) return;
+    this.unborn = false;
     this.noop = false;
     this.bootstrap = operation;
     this.running = true; this.options.activity();
     // Read the script from the commit we checked even if HEAD moves during admission.
-    this.operation = this.execute(head).finally(() => { this.running = false; this.options.activity(); });
+    this.startupOperation = this.execute(head).finally(() => { this.running = false; this.options.activity(); });
   }
 
-  /** Settles when the started run (if any) has ended. */
-  done(): Promise<void> { return (this.operation ?? Promise.resolve()).then(() => {}, () => {}); }
+  /** Startup and its bootstrap lease never wait for a later writer's manual attempt. */
+  startupDone(): Promise<void> { return this.startupOperation?.catch(() => {}) ?? Promise.resolve(); }
+
+  done(): Promise<void> { return this.manualOperation?.catch(() => {}) ?? this.startupDone(); }
 
   /** After start(): how this workspace's setup ended. `noop` is a confirmed no-op (nothing selected, no LFS); a file a
    * hard stop left running reads as interrupted; no readable status is `unknown`. */
@@ -306,7 +318,7 @@ export class WorkspaceSetup {
 
   /** What the Setup tab shows. A run a hard stop interrupted reads as stopped; it has no result. */
   async info(options: { statusOnly?: boolean; omitLog?: boolean } = {}): Promise<SetupInfo> {
-    const selection = this.options.unborn ? null
+    const selection = this.unborn ? null
       : selectRepositorySetup({ setupScript: this.options.workspace.setupScript, inlineCommand: this.options.workspace.setup });
     const status = await this.readStatus();
     const state = this.running ? "running" : !status ? null
@@ -336,7 +348,7 @@ export class WorkspaceSetup {
     if (!this.options.report) return Promise.resolve();
     this.reports = this.reports.then(async () => {
       const status = await read();
-      const wire = status && wireStatus(status, this.running);
+      const wire = status && wireStatus(status, this.running && status.startedAt === this.activeStartedAt);
       if (wire) await this.sendReport(wire);
     }).catch(() => {});
     return this.reports;
@@ -374,7 +386,7 @@ export class WorkspaceSetup {
     this.cancel(); this.options.signal?.removeEventListener("abort", this.cancel);
     await this.admission?.reply.catch(() => {});
     await this.deferredStart;
-    await this.operation;
+    await Promise.all([this.startupOperation, this.manualOperation]);
   }
 
   private async startRunOnCreate(): Promise<void> {
@@ -394,7 +406,7 @@ export class WorkspaceSetup {
       if (file) {
         const now = new Date().toISOString();
         await this.persist(file, { workspaceId: this.options.workspace.id, state: "succeeded", startedAt: now, finishedAt: now, exitCode: 0,
-          ...(this.options.unborn ? { deferred: true } : {}) });
+          ...(this.unborn ? { deferred: true } : {}) });
       }
       const status = await this.readStatus();
       if (!status || wireStatus(status, false)?.state !== "succeeded") return;
@@ -440,6 +452,7 @@ export class WorkspaceSetup {
       }
       const status: SetupStatus = { workspaceId: workspace.id, state: "running", startedAt: new Date(manual?.startedAt ?? Date.now()).toISOString(),
         ...(manual && { rerunOf: manual.expected }) };
+      this.activeStartedAt = status.startedAt;
       await this.persist(statusFile, status);
       if (staging) {
         // Replace the old admission without an absent-file window in which startup could claim it.

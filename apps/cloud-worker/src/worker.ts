@@ -1420,6 +1420,7 @@ export class CloudWorker {
       const refreshing = refresh?.start();
       // Before start: a file a hard stop left running reads as interrupted, never as this run.
       void setup?.reportCurrent();
+      for (const entry of repositories.values()) void entry.setup?.reportCurrent();
       if (!config.botParent && !this.options.runtimeResume) {
         asStarter(() => setup!.start(this.initialSetupNeeded || restored));
       }
@@ -1427,11 +1428,11 @@ export class CloudWorker {
       for (const entry of repositories.values()) entry.refresh?.start().catch(() => {});
       const startupSetup = config.botParent || this.options.runtimeResume ? undefined : asStarter(async () => {
         await this.resumeRepositorySetup(setup);
-        await setup!.done();
+        await setup!.startupDone();
         for (const entry of repositories.values()) {
           entry.setup?.start(entry.createdBranch || restored);
           await this.resumeRepositorySetup(entry.setup);
-          await entry.setup?.done();
+          await entry.setup?.startupDone();
         }
       });
       if (holdTurns && config.botParent) await releaseRecoveryTurnHold(this.options.directory);
@@ -1636,7 +1637,7 @@ export class CloudWorker {
     const operation = operationEnvironment.getStore();
     const contextId = operation?.zeros.ZEROS_EXECUTION_CONTEXT;
     if (this.parentBinding || !setup || (this.acting && (!contextId || !this.contexts?.live(contextId)))) return;
-    const finished = setup.startDeferred().then(() => setup.done()).catch(() => this.options.onError?.("storage"));
+    const finished = setup.startDeferred().then(() => setup.startupDone()).catch(() => this.options.onError?.("storage"));
     operation?.holdLeaseUntil?.(finished);
     return finished;
   }
@@ -1971,8 +1972,13 @@ export class CloudWorker {
     try { return await this.options.transport.send(frame, timeoutMs === undefined ? undefined : { timeoutMs }); }
     catch { this.options.onError?.("transport"); return false; }
   }
+  private get setupBusy(): boolean | null {
+    if (this.scope?.repositories.length === 0) return false;
+    for (const entry of this.repositories.values()) if (entry.setup?.busy) return true;
+    return this.setup?.busy ?? null;
+  }
   private get busy(): boolean {
-    return Boolean(this.agents?.busy || this.setup?.busy || this.workspaceCommands?.busy || [...this.repositories.values()].some(entry => entry.setup?.busy));
+    return Boolean(this.agents?.busy || this.setupBusy || this.workspaceCommands?.busy);
   }
   get runtimeCensus(): RuntimeCensus {
     return {
@@ -1980,7 +1986,7 @@ export class CloudWorker {
       requests: this.activeMutations > 0,
       agents: this.agents?.runtimeBusy ?? null,
       terminals: this.terminals?.runtimeBusy ?? null,
-      setup: this.scope?.repositories.length === 0 ? false : this.setup?.busy ?? null,
+      setup: this.setupBusy,
       checkout: this.checkoutRefresh ? this.checkoutRefresh.runtimeBusy ?? null : false,
       configuration: !this.scope || !this.online || this.configurations > 0 || this.disposed || !!this.stopping ||
         this.acceptedConfigurationRevision !== this.configurationRevision,
