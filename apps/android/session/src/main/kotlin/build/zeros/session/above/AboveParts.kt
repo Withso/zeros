@@ -2,12 +2,14 @@ package build.zeros.session.above
 
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -17,9 +19,11 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,12 +35,11 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.ZeroCornerSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
@@ -467,7 +470,10 @@ internal fun ButtonAndSplit(
     }
 }
 
-/** Google's split button: the usual answer, and behind the arrow the [choices] that last, in the [menu]. */
+/**
+ * Google's split button, drawn as one button that is cut: the usual answer, and behind the arrow the [choices] that
+ * last, in the [menu].
+ */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun SplitButton(
@@ -482,9 +488,9 @@ internal fun SplitButton(
     label: String = stringResource(R.string.above_more_choices),
 ) {
     val page = rememberMenuPage(menu, label, choices)
-    val inner = CornerSize(6.dp)
-    val start = RoundedCornerShape(CornerSize(50), inner, inner, CornerSize(50))
-    val end = RoundedCornerShape(inner, CornerSize(50), CornerSize(50), inner)
+    val round = CornerSize(50)
+    val start = RoundedCornerShape(round, ZeroCornerSize, ZeroCornerSize, round)
+    val end = RoundedCornerShape(ZeroCornerSize, round, round, ZeroCornerSize)
     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
         SplitButtonLayout(
             leadingButton = {
@@ -500,7 +506,11 @@ internal fun SplitButton(
             trailingButton = {
                 SplitButtonDefaults.TrailingButton(
                     onClick = { menu.page = page },
-                    modifier = Modifier.size(42.dp, 40.dp).opens(menu, page).semantics { contentDescription = label },
+                    modifier =
+                        Modifier
+                            .size(42.dp, 40.dp)
+                            .opens(menu, page, shift = 5.dp)
+                            .semantics { contentDescription = label },
                     enabled = hasChoices,
                     shapes = SplitButtonShapes(end, end, end),
                     colors = mainColors(),
@@ -641,7 +651,7 @@ internal fun MoreButton(
     label: String = stringResource(R.string.session_more),
 ) {
     val page = rememberMenuPage(menu, label, choices)
-    val place = Modifier.opens(menu, page)
+    val place = Modifier.opens(menu, page, UnderDots)
     PlainIconButton(R.drawable.ic_above_more, label, { menu.page = page }, place, size = 18.dp)
 }
 
@@ -659,11 +669,15 @@ internal fun rememberMenuPage(
     return page
 }
 
-/** Several buttons of a card share its anchor, so only the one whose menu is open says where it is. */
+/**
+ * Several buttons of a card share its anchor, so only the one whose menu is open says where it is. The menu stands
+ * [shift] further right than the button.
+ */
 internal fun Modifier.opens(
     menu: AboveMenu,
     page: MenuPage,
-): Modifier = if (menu.page === page) zerosMenuButton(page.anchor) else this
+    shift: Dp = 0.dp,
+): Modifier = if (menu.page === page) offset(shift).zerosMenuButton(page.anchor).offset(-shift) else this
 
 /** Keeps the whole card free of its menu. */
 private val LocalCardAnchor = staticCompositionLocalOf<ZerosMenuAnchor?> { null }
@@ -683,7 +697,7 @@ internal fun ChoiceList(
     )
 }
 
-/** One answer, with Google's round button or, where [several] can be chosen, its square box. */
+/** One answer, with Google's round button or, where [several] can be chosen, a [TickBox]. */
 @Composable
 internal fun ChoiceRow(
     text: String,
@@ -708,8 +722,7 @@ internal fun ChoiceRow(
         touch = touch,
         lead = {
             if (several) {
-                val colors = CheckboxDefaults.colors(ZerosColors.fg1, ZerosColors.fg3, ZerosColors.primaryButtonFg)
-                Checkbox(isChosen, null, colors = colors)
+                TickBox(isChosen)
             } else {
                 RadioButton(isChosen, null, colors = RadioButtonDefaults.colors(ZerosColors.fg1, ZerosColors.fg3))
             }
@@ -724,6 +737,21 @@ internal fun ChoiceRow(
             style = AboveType.choice,
         )
         if (note != null) Text(note, color = quiet, style = AboveType.choiceNote)
+    }
+}
+
+/** Google's box is larger, with sharper corners. The row says whether it [isTicked]. */
+@Composable
+private fun TickBox(isTicked: Boolean) {
+    val shape = RoundedCornerShape(3.dp)
+    Crossfade(isTicked, Modifier.size(18.dp), tween(IN)) { ticked ->
+        if (ticked) {
+            Box(Modifier.fillMaxSize().background(ZerosColors.fg1, shape), Alignment.Center) {
+                Icon(painterResource(R.drawable.ic_above_tick), null, Modifier.size(14.dp), ZerosColors.primaryButtonFg)
+            }
+        } else {
+            Box(Modifier.fillMaxSize().border(2.dp, ZerosColors.fg3, shape))
+        }
     }
 }
 
@@ -862,6 +890,9 @@ internal object AboveType {
 internal fun isLargeType(): Boolean = LocalDensity.current.fontScale >= 1.5f
 
 private val BoxShape = RoundedCornerShape(10.dp)
+
+/** The menu of three dots ends closer to them than their button does. */
+internal val UnderDots = (-4).dp
 private val ButtonSpace = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
 private const val VALUES = 4
 private const val STILL = 500L

@@ -72,7 +72,6 @@ import build.zeros.core.send.WaitReason
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosMenuAnchor
 import build.zeros.design.ZerosType
-import build.zeros.design.zerosMenuButton
 import build.zeros.session.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -240,7 +239,7 @@ private fun MessageRow(
                             R.drawable.ic_above_more,
                             page.name,
                             { menu.page = page },
-                            if (menu.page === page) Modifier.zerosMenuButton(page.anchor) else Modifier,
+                            Modifier.opens(menu, page, UnderDots),
                             size = 18.dp,
                         )
                     }

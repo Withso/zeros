@@ -35,9 +35,10 @@ class SendingTest {
             assertEquals(listOf("post hello"), phone.server.asked)
             assertEquals(listOf("hello"), phone.bubbles)
             assertEquals(emptyList(), phone.card)
-            assertTrue(phone.state.canStop)
+            assertFalse(phone.state.canStop)
 
             phone.begin("hello")
+            assertTrue(phone.state.canStop)
             assertEquals(emptyList(), phone.bubbles)
             phone.end("hello")
             assertEquals(emptyList(), phone.card)

@@ -50,7 +50,9 @@ import build.zeros.core.send.SendProblem
 import build.zeros.core.send.SendState
 import build.zeros.core.send.WaitReason
 import build.zeros.design.ZerosCard
+import build.zeros.design.ZerosPill
 import build.zeros.session.above.AboveMenu
+import build.zeros.session.above.AboveNotice
 import build.zeros.session.above.DeletedMessage
 import build.zeros.session.above.QueueActions
 import build.zeros.session.above.QueueCard
@@ -135,6 +137,7 @@ class QueueCardTest {
         isTyping: Boolean = false,
         field: Dp = 89.dp,
         isNew: Boolean = false,
+        notice: AboveNotice? = null,
         change: SendState.() -> SendState = { this },
     ) {
         done.clear()
@@ -149,7 +152,7 @@ class QueueCardTest {
         if (isTyping) {
             stage.show(isNew, menu, AboveStage.KEYBOARD, field = { ZerosCard(Modifier.height(field)) {} }) { card() }
         } else {
-            stage.show(isNew, menu) { card() }
+            stage.show(isNew, menu, notice = notice?.let { { ZerosPill(it.words) } }) { card() }
         }
     }
 
@@ -357,8 +360,8 @@ class QueueCardTest {
 
     @Test
     fun zerosIsBeingUpdated() {
-        show(waits("1", TASK, WaitReason.Update))
-        seen(TASK, "Waiting for Zeros")
+        show(waits("1", TASK, WaitReason.Update), notice = AboveNotice.IsUpdating)
+        seen("Zeros is being updated", TASK, "Waiting for Zeros")
         stage.screenshot("session-099")
     }
 

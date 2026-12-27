@@ -139,7 +139,7 @@ class TroubleCardTest {
     @Test
     fun theChatIsTooLong() {
         val trouble = Trouble.TooLong("u7", true, listOf(Action.Compact))
-        frame("121-too-long", trouble, "This chat is too long", button = "Compact" to Action.Compact)
+        frame("121", trouble, "This chat is too long", button = "Compact" to Action.Compact)
         val refused = Trouble.TooLong("u7", false, listOf(Action.NewChat))
         frame("121-too-long-shared", refused, "This chat is too long", button = "New chat" to Action.NewChat)
     }
