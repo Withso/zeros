@@ -315,17 +315,7 @@ final class ChatSender {
         let id = known ?? uuid().uuidString.lowercased()
         guard !queue.entries.contains(where: { $0.id == id }) else { return id }
         let created = now(), carried = preamble
-        let content = carried.map { content.continued($0, shown: content.text) } ?? content
-        // A plan answer is a prompt the worker only admits in prompt mode; ordinary sends leave the mode to the server.
-        let request = CloudPromptRequest(chatId: key.chatID, userMessageId: id, agentId: options.agent, model: options.model,
-                                         effort: options.effort, mode: options.planReview == nil ? nil : .prompt,
-                                         permissionMode: options.permissionMode,
-                                         planReview: options.planReview,
-                                         prompt: content.prompt,
-                                         startedAt: Self.milliseconds(created),
-                                         bubble: content.bubble)
-        let pending: CloudPendingSend
-        do { pending = try CloudPendingSend(request) } catch CloudPromptValidationError.tooLarge { throw SendError.tooLarge }
+        let pending = try self.pending(content, id: id, options: options, at: created)
         let wasPaused = queue.pausedAfterStop, afterError = queue.pause == .error
         stopNote = nil
         queue.enqueue(QueuedSend(pending, id: id, text: content.text, attachments: content.names, createdAt: created, notBefore: time),
@@ -348,6 +338,30 @@ final class ChatSender {
             if joins, canSteer { await sendNow(id) } else { await drain() }
         }
         return id
+    }
+
+    /// Throws what `send` would before it saves the message, for something that is done first and can't stay without it.
+    func check(_ content: SendContent, options: SendOptions) async throws {
+        guard !content.isEmpty else { throw SendError.empty }
+        guard !submitting else { throw SendError.inProgress }
+        if !loaded { await load() }
+        guard loaded, valid else { throw SendError.notSaved }
+        _ = try pending(content, id: uuid().uuidString.lowercased(), options: options, at: now())
+        do { try await persist() } catch { throw SendError.notSaved }
+    }
+
+    /// The message as it is posted, behind what the chat before it hands on.
+    private func pending(_ content: SendContent, id: String, options: SendOptions, at created: Date) throws -> CloudPendingSend {
+        let content = preamble.map { content.continued($0, shown: content.text) } ?? content
+        // A plan answer is a prompt the worker only admits in prompt mode; ordinary sends leave the mode to the server.
+        let request = CloudPromptRequest(chatId: key.chatID, userMessageId: id, agentId: options.agent, model: options.model,
+                                         effort: options.effort, mode: options.planReview == nil ? nil : .prompt,
+                                         permissionMode: options.permissionMode,
+                                         planReview: options.planReview,
+                                         prompt: content.prompt,
+                                         startedAt: Self.milliseconds(created),
+                                         bubble: content.bubble)
+        do { return try CloudPendingSend(request) } catch CloudPromptValidationError.tooLarge { throw SendError.tooLarge }
     }
 
     /// Sends what can go now, one message at a time.

@@ -45,5 +45,6 @@ struct SessionTimelineReads: ViewModifier {
         content
             .task(id: outgoing) { await extras.readFiles(model, of: outgoing) }
             .task(id: SessionTimelineExtras.reason(model)) { await extras.readStops(model) }
+            .onChange(of: model.changeFate) { _, fate in model.changeTurned(fate) }
     }
 }

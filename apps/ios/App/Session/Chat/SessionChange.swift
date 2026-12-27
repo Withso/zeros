@@ -12,6 +12,13 @@ struct SessionChange: Equatable {
     var begun: String?
     /// The workspace gave no answer, so it may have taken it away.
     var unsure: String?
+    /// The number the workspace gave to what it took away. It puts all of it back for as long as the chat hasn't gone on.
+    var taken: String?
+    /// The changed message, from when this iPhone has it until the workspace does.
+    var sent: String?
+
+    /// What became of the changed message.
+    enum Fate: Equatable { case none, waits, refused, arrived }
 }
 
 extension SessionModel {
@@ -22,6 +29,16 @@ extension SessionModel {
         chat.change.putsFilesBack = true
         edit(.sent(id: message.id), text: message.text)
         composer.restore("", message.attachments.compactMap(PromptAttachment.init))
+    }
+
+    /// Sends the changed message in place of the one it was. What can fail beforehand is checked by whoever calls this,
+    /// and when `send` still fails, the chat and the files come back. `send` returns the new message's id.
+    func replace(_ id: String, by send: () async throws -> String) async throws {
+        try await startAgain(from: id)
+        do { chat.change.sent = try await send() } catch {
+            await bringBack()
+            throw error
+        }
     }
 
     /// Takes the message and what followed it out of the chat, right before the changed one is sent.
@@ -39,6 +56,7 @@ extension SessionModel {
             let answer = try await requests.request("turns.reset", [
                 "chatId": .string(key.chatID), "turnId": .string(id), "mode": filesToo ? "filesAndTranscript" : "transcriptOnly",
             ], timeout: .seconds(120))
+            chat.change.taken = answer.objectValue?["resetId"]?.text
             tellOfFilesLeft(answer)
         } catch WorkspaceRequestFailure.refused where chat.change.unsure == id {
             // It isn't there any more: the workspace had done it when its answer got lost.
@@ -51,10 +69,58 @@ extension SessionModel {
         chat.change.cut = id
     }
 
+    /// Puts back what the workspace took away for a changed message that didn't go.
+    func bringBack() async {
+        guard let taken = chat.change.taken else { return }
+        do {
+            let answer = try await requests.request("turns.undoReset", ["resetId": .string(taken)], timeout: .seconds(120))
+            // Without a word that it is back, the chat went on, or an earlier try did it and its answer got lost. The next
+            // change then takes either for right.
+            let isBack = answer.objectValue?["transcriptRestored"] == .bool(true)
+            if !isBack { chat.change.unsure = chat.change.begun }
+            chat.change.taken = nil
+            chat.change.begun = nil
+            chat.change.cut = nil
+            tellOfFilesLeft(answer)
+        } catch {
+            say(SessionNotice(id: "bring-back", words: String(localized: "Couldn’t bring the chat back"),
+                              action: .init(title: String(localized: "Try again")) { [weak self] in
+                                  self?.dismissSaid()
+                                  Task { await self?.bringBack() }
+                              }), for: .seconds(60))
+        }
+    }
+
+    var changeFate: SessionChange.Fate {
+        guard let sent = chat.change.sent else { return .none }
+        guard let entry = store.sender.queue.entries.first(where: { $0.id == sent }) else { return .arrived }
+        return entry.state == .notSent ? .refused : .waits
+    }
+
+    /// The workspace has said something about the changed message.
+    func changeTurned(_ fate: SessionChange.Fate) {
+        switch fate {
+        case .refused where chat.change.taken != nil:
+            // It stands over the field with what is wrong. What it replaced can come back as long as nothing went on.
+            say(SessionNotice(id: "undo-change", words: String(localized: "Your changed message wasn’t sent"),
+                              action: .init(title: String(localized: "Undo")) { [weak self] in
+                                  self?.dismissSaid()
+                                  Task { await self?.bringBack() }
+                              }), for: .seconds(3_600))
+        case .arrived:
+            chat.change.taken = nil
+            chat.change.sent = nil
+            fallthrough
+        default:
+            if said?.id == "undo-change" { dismissSaid() }
+        }
+    }
+
     /// A file that was changed by hand meanwhile stays as it is.
     private func tellOfFilesLeft(_ answer: CloudJSONValue) {
         let fields = answer.objectValue ?? [:]
-        let left = (fields["conflicts"]?.arrayValue?.count ?? 0) + (fields["skipped"]?.arrayValue?.count ?? 0)
+        let back = fields["restored"]?.arrayValue?.filter { ["conflict", "skipped"].contains($0.objectValue?["result"]?.text) }
+        let left = (fields["conflicts"]?.arrayValue?.count ?? 0) + (fields["skipped"]?.arrayValue?.count ?? 0) + (back?.count ?? 0)
         guard left > 0 else { return }
         say(SessionNotice(id: "files-left", words: left == 1 ? String(localized: "1 file stayed as it is")
                               : String(localized: "\(left) files stayed as they are")))
