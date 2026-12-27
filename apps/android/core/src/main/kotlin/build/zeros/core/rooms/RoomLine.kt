@@ -20,6 +20,8 @@ internal data class RoomLine(
     val settled: String? = null,
     /** When the message came, in milliseconds. */
     val at: Long? = null,
+    /** Newest completed turn already accounted for. Null before the first observation, zero for none. */
+    val completedAt: Long? = null,
 ) {
     companion object {
         /** From the newest [messages], the oldest first. */

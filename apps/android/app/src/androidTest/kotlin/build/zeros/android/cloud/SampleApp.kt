@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.rules.ExternalResource
 import org.junit.runners.model.MultipleFailureException
@@ -34,12 +35,22 @@ internal class SampleApp(
     private val scope by lazy {
         CoroutineScope(SupervisorJob() + dispatcher + CoroutineExceptionHandler { _, crash -> crashes += crash })
     }
-    private val phone by lazy { SamplePhone(cloud, scope, dispatcher, compose.activity, canSend) }
+    private val store = SampleStore()
+    val sends = SampleSends()
+    private var opened: SamplePhone? = null
+    private val phone: SamplePhone
+        get() =
+            opened
+                ?: SamplePhone(cloud, scope, dispatcher, compose.activity, canSend, store, sends).also { opened = it }
+
+    fun close() {
+        scope.coroutineContext.cancelChildren()
+        opened = null
+    }
 
     /** What the screens show, for a test of something that no screen shows yet. */
     val home get() = phone.home
     val drafts get() = phone.drafts
-    val sends get() = phone.sends
     val fields get() = phone.fields
 
     private lateinit var focus: FocusManager

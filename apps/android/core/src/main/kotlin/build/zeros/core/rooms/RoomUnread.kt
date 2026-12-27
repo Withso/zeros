@@ -87,6 +87,17 @@ public class RoomUnread(
         }
     }
 
+    /** The saved history advanced while this phone could not follow the live turn. */
+    internal fun finished(
+        workspaceId: String,
+        chatId: String,
+    ) {
+        scope.launch {
+            val place = RoomPlace(workspaceId.lowercase(), chatId)
+            if (place != shown && place !in unread) take(unread.add(place))
+        }
+    }
+
     /** It stays unread on screen too, until it is shown again. */
     internal fun mark(
         workspaceId: String,
