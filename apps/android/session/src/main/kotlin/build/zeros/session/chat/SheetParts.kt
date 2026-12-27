@@ -32,6 +32,7 @@ import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosIconButton
 import build.zeros.design.ZerosLoader
 import build.zeros.design.ZerosType
+import build.zeros.design.withShortWords
 import build.zeros.session.R
 import build.zeros.design.R as DesignR
 
@@ -81,7 +82,7 @@ internal fun PageBar(
         ZerosIconButton(icon, label, onLeave)
         Column(Modifier.weight(1f).padding(start = 2.dp)) {
             Text(
-                title,
+                title.withShortWords(),
                 Modifier.semantics { heading() },
                 ZerosColors.fg1,
                 overflow = TextOverflow.Ellipsis,
@@ -115,7 +116,7 @@ private const val MOST_LINES = 4
 @Composable
 internal fun PageDetails(text: String) {
     Text(
-        text,
+        text.withShortWords(),
         color = ZerosColors.fg3,
         overflow = TextOverflow.Ellipsis,
         maxLines = nameLines(),

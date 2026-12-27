@@ -296,12 +296,12 @@ private fun Tick(isDone: Boolean) {
 
 /** Android's own selection with its handles and its bar, in the app's colors. */
 @Composable
-private fun Selectable(
+internal fun Selectable(
     selection: SelectionState,
     content: @Composable () -> Unit,
 ) {
     val clipboard = LocalClipboard.current
-    val forSelection = remember(clipboard) { ClipboardWithoutGaps(clipboard) }
+    val forSelection = remember(clipboard) { PlainClipboard(clipboard) }
     CompositionLocalProvider(
         LocalTextSelectionColors provides ChatSelection,
         LocalClipboard provides forSelection,
@@ -310,14 +310,14 @@ private fun Selectable(
     }
 }
 
-/** Takes the letters out that only hold a place beside code. */
-private class ClipboardWithoutGaps(
+/** Gets the words as they were written. */
+private class PlainClipboard(
     private val clipboard: Clipboard,
 ) : Clipboard by clipboard {
     override suspend fun setClipEntry(clipEntry: ClipEntry?) {
         val words = clipEntry?.clipData?.getItemAt(0)?.text
         clipboard.setClipEntry(
-            words?.let { ClipEntry(ClipData.newPlainText("", it.toString().replace(GAP, ""))) } ?: clipEntry,
+            words?.let { ClipEntry(ClipData.newPlainText("", it.toString().asWritten())) } ?: clipEntry,
         )
     }
 }

@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import build.zeros.core.markdown.Block
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosType
+import build.zeros.design.withShortWords
 import build.zeros.session.R
 
 /** A picture in an answer. It is never drawn larger than it is. */
@@ -106,7 +107,7 @@ private fun MissingPicture(
     ) {
         Icon(painterResource(R.drawable.ic_chat_picture), null, Modifier.size(16.dp), ZerosColors.fg3)
         Text(
-            picture.description.ifBlank { missing },
+            picture.description.ifBlank { missing }.withShortWords(),
             color = ZerosColors.fg3,
             style = ZerosType.small,
         )

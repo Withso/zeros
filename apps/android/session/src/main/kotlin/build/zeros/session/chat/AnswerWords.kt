@@ -57,6 +57,8 @@ import build.zeros.core.markdown.Span
 import build.zeros.core.markdown.Target
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosType
+import build.zeros.design.withShortWords
+import build.zeros.design.withoutHairSpaces
 import build.zeros.session.R
 
 /** Words of an answer, with their links, code on its ground, and files as small signs. */
@@ -141,7 +143,7 @@ internal fun words(
             fun gap() = place(GAP, GAP) { InlineTextContent(gap(density)) {} }
 
             var target: Target? = null
-            for (span in spans) {
+            for (span in spans.withShortWords()) {
                 if (span.text.isEmpty()) continue
                 // Words with different looks can be one link.
                 if (span.target != target) {
@@ -170,6 +172,19 @@ internal fun words(
             if (target != null) pop()
         }
     return Words(text, places, placeholders, code)
+}
+
+/** The same as one text would get, because a word can go through many spans. */
+private fun List<Span>.withShortWords(): List<Span> {
+    val whole = joinToString("") { it.text }
+    val short = whole.withShortWords()
+    if (short.length == whole.length) return this
+    var end = 0
+    return map { span ->
+        val start = end
+        for (letter in span.text) end = short.indexOf(letter, end) + 1
+        span.copy(text = short.substring(start, end))
+    }
 }
 
 private fun link(
@@ -260,6 +275,9 @@ private fun DrawScope.drawGrounds(
 
 /** Holds the place beside code. It joins the letters around it, so a line never ends between code and its ground. */
 internal const val GAP = "\u2060"
+
+/** Words that a person selected, without what is only there to draw them. */
+internal fun String.asWritten(): String = replace(GAP, "").withoutHairSpaces()
 
 private const val CODE_SIZE = .9f
 private val CODE =

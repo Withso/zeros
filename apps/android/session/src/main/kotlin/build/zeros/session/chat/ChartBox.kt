@@ -40,6 +40,7 @@ import build.zeros.core.markdown.numberWords
 import build.zeros.core.markdown.withUnit
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosType
+import build.zeros.design.withShortWords
 import build.zeros.session.R
 
 /** A chart in a box. A tap anywhere shows its numbers. */
@@ -77,10 +78,10 @@ internal fun ChartBox(
 private fun Title(chart: Block.Chart) {
     val title =
         buildAnnotatedString {
-            append(chart.title)
+            append(chart.title.withShortWords())
             chart.unit?.let { unit ->
                 if (length > 0) append("  ")
-                withStyle(SpanStyle(ZerosColors.fg3, fontWeight = FontWeight.Normal)) { append(unit) }
+                withStyle(SpanStyle(ZerosColors.fg3, fontWeight = FontWeight.Normal)) { append(unit.withShortWords()) }
             }
         }
     Text(title, color = ZerosColors.fg1, style = ZerosType.smallLabel)
@@ -112,7 +113,7 @@ private fun Legend(chart: Block.Chart) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(8.dp).background(chart.color(index), CircleShape))
                 Text(
-                    series.name,
+                    series.name.withShortWords(),
                     color = ZerosColors.fg2,
                     overflow = TextOverflow.Ellipsis,
                     maxLines = 1,

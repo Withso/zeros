@@ -56,6 +56,7 @@ import build.zeros.core.markdown.CodePart
 import build.zeros.core.markdown.codeParts
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosType
+import build.zeros.design.withShortWords
 import build.zeros.session.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -142,7 +143,7 @@ internal fun PartBox(
         ) {
             DisableSelection {
                 Text(
-                    title,
+                    title.withShortWords(),
                     Modifier.weight(1f),
                     ZerosColors.fg2,
                     overflow = TextOverflow.Ellipsis,

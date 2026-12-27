@@ -59,11 +59,14 @@ public fun FileScreen(
     modifier: Modifier = Modifier,
     /** The one to begin with, from 1. With 0 it begins at the top. */
     line: Int = 0,
+    /** What stands below the name while the workspace sleeps, as "zeros · Asleep". */
+    asleep: String = folder,
     /** What [FileState.Asleep] shows below the bar. */
     content: @Composable () -> Unit,
 ) {
     val size = (state as? FileState.Words)?.let { fileSize(it.size) }
-    val details = listOfNotNull(folder.ifEmpty { null }, size).joinToString(" · ")
+    val isAsleep = state == FileState.Asleep
+    val details = if (isAsleep) asleep else listOfNotNull(folder.ifEmpty { null }, size).joinToString(" · ")
     Column(modifier.fillMaxSize().background(ZerosColors.bg1)) {
         PageBar(name, onBack, details = { if (details.isNotEmpty()) PageDetails(details) }) {
             if (state is FileState.Words) {
@@ -78,7 +81,7 @@ public fun FileScreen(
                 )
             }
         }
-        HorizontalDivider(thickness = 1.dp, color = ZerosColors.border1)
+        if (!isAsleep) HorizontalDivider(thickness = 1.dp, color = ZerosColors.border1)
         when (state) {
             FileState.Loading, FileState.Foreign -> {
                 PageLoader(stringResource(R.string.chat_text_file_loading))

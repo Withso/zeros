@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.FontScale
@@ -65,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import build.zeros.android.session.above.HUGE_WORD
 import build.zeros.android.useAppWindow
 import build.zeros.core.markdown.Block
 import build.zeros.core.markdown.Item
@@ -366,11 +368,12 @@ class ChatTextTest {
                 FileState.Asleep to "It is asleep",
             )
         var state by mutableStateOf<FileState>(FileState.Loading)
-        show { FileScreen("a.md", "", state, {}, {}) { Text("It is asleep") } }
+        show { FileScreen("a.md", "docs", state, {}, {}, asleep = "zeros · Asleep") { Text("It is asleep") } }
         button("Loading the file").assertIsDisplayed()
         for ((next, text) in words) {
             compose.runOnIdle { state = next }
             words(text).assertIsDisplayed()
+            words(if (next == FileState.Asleep) "zeros · Asleep" else "docs").assertIsDisplayed()
             button("Copy").assertDoesNotExist()
             button("Share").assertDoesNotExist()
         }
@@ -465,6 +468,43 @@ class ChatTextTest {
             assertFalse(text, layout(node).hasVisualOverflow)
             assertTrue(text, node.place().right <= root.right)
         }
+    }
+
+    @Test
+    fun aVeryLongWordIsBroken() {
+        answer(
+            says(HUGE_WORD),
+            Block.Paragraph(listOf(Span(HUGE_WORD, isCode = true))),
+            Block.Paragraph(HUGE_WORD.take(20_000).map { Span("$it", isStrong = it == 'a') }),
+            Block.Paragraph(listOf(Span(HUGE_WORD, target = Target.File("a.md")))),
+            Block.Code(HUGE_WORD, HUGE_WORD),
+            Block.Picture("missing.png", HUGE_WORD),
+            table("Check|State", "$HUGE_WORD|Passed"),
+            says("The end"),
+        )
+        val texts =
+            compose
+                .onAllNodesWithText("a,b;", substring = true, useUnmergedTree = true)
+                .fetchSemanticsNodes()
+                .flatMap { it.config[SemanticsProperties.Text] }
+        // Each of the seven, and the file once more in its sign.
+        assertEquals(8, texts.count { it.length >= 20_000 })
+        // Beside such a part can stand the place around code, or the sign that a line goes on.
+        val longest = texts.flatMap { it.split('\u200A') }.maxOf { it.length }
+        assertTrue("$longest", longest <= 1_002)
+    }
+
+    @Test
+    fun aVeryLongWordIsCopiedAsItIs() {
+        val selection = SelectionState()
+        val parts = listOf("a", "b", "c", "d").map { it.repeat(700) }
+        val spans =
+            parts.mapIndexed { index, part -> Span(part, isStrong = index == 1, isCode = index == 2) }
+        answer(Block.Paragraph(spans), says("Then rest."), selection = selection)
+        words("Then rest.").performMouseInput { doubleClick() }
+        compose.runOnIdle { selection.selectAll() }
+        words("Then rest.").performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.C) } }
+        assertEquals(parts.joinToString("") + "\nThen rest.", clipboard.text)
     }
 
     @Test
