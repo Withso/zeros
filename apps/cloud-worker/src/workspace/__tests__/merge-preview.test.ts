@@ -1,6 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
+import { mergePreview } from "../merge-preview";
 import { GitService } from "../git";
 import { repositoryFixture } from "./repository-fixture";
 
@@ -48,4 +49,12 @@ it("reports a bounded list of conflict names", async () => {
   const result = await preview() as { files: string[] };
   expect(result).toMatchObject({ state: "conflicts", truncated: true });
   expect(result.files).toHaveLength(100);
+});
+
+it("answers unknown on deadline or while the same repository is already comparing", async () => {
+  const { root, preview, baseSha, headSha } = await divergence();
+  expect(await mergePreview(root, { baseSha, headSha }, 0)).toEqual({ state: "unknown" });
+  const running = preview();
+  expect(await preview()).toEqual({ state: "unknown" });
+  expect(await running).toMatchObject({ state: "conflicts" });
 });

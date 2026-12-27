@@ -412,3 +412,12 @@ it("reads and conditionally replaces only a registered frame in the exact reposi
   await symlink("../../private.html", join(path, "page/home.html"));
   await expect(design(read, live)).rejects.toThrow();
 });
+
+it("checks both preview commits in the named repository only", async () => {
+  const { request, root } = await fixture();
+  const sha = (await exec("git", ["rev-parse", "HEAD"], { cwd: join(root, "web"), env: workerChildEnvironment() })).stdout.trim();
+  const preview = (repository: string) => request("git.mergePreview", { repository, baseSha: sha, headSha: sha });
+  expect(await preview("withso/web")).toMatchObject({ result: { state: "clean", files: [] } });
+  expect(await preview("withso/api")).toMatchObject({ result: { state: "unknown" } });
+  expect(await preview("elsewhere/web")).toMatchObject({ type: "WORKSPACE_ERROR" });
+});
