@@ -101,6 +101,12 @@ nonisolated enum SessionConnector {
         return (SessionStepWords.server(server), SessionStepWords.tool(tool))
     }
 
+    /// The tools that Zeros gives every agent, by the tool's own name. Nil for another server's.
+    static func own(_ row: SessionRow) -> String? {
+        guard let known = names(row), ["zeros_workspace", "design-draft"].contains(known.server) else { return nil }
+        return known.tool
+    }
+
     /// Codex names both; Cursor in other fields; Claude writes them as `mcp__linear__get_issue`.
     private static func names(_ row: SessionRow) -> (server: String, tool: String)? {
         let input = row.input

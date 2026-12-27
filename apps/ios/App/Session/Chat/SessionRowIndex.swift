@@ -81,10 +81,11 @@ nonisolated struct SessionAnswers {
     private(set) var last: Int?
 
     /// `isOver`: the agent has come to the end of this stretch. Until then nobody can tell for words without a mark.
-    init(_ rows: [SessionRow], in stretch: Range<Int>, isOver: Bool) {
+    /// `shown`: the places of the charts and pages it shows, which are part of what it says.
+    init(_ rows: [SessionRow], in stretch: Range<Int>, isOver: Bool, shown: Set<Int> = []) {
         // Before it wakes up again, the agent had come to an end too.
         var isAtEnd = isOver, isLast = isOver
-        for index in stretch.reversed() {
+        for index in stretch.reversed() where !shown.contains(index) {
             let row = rows[index]
             if row.isAgentText, !row.isNotice {
                 let phase = row.fields["phase"]?.text, isMarked = phase == "final_answer" || phase == "partial_answer"

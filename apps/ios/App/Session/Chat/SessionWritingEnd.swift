@@ -24,7 +24,7 @@ nonisolated enum SessionWritingEnd {
             guard let row = rows.last, let column = row.lastIndex(where: { !$0.characters.isEmpty }) else { break }
             rows[rows.count - 1][column] = tidied(row[column])
             blocks[blocks.count - 1] = .table(rows)
-        case .code, .picture, .divider: break
+        case .code, .picture, .chart, .page, .divider: break
         }
         return blocks
     }

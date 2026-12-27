@@ -21,6 +21,14 @@ nonisolated struct SessionFeed {
         items.append(item)
     }
 
+    /// What the agent shows belongs to its words right before it, so that an answer ends below its last chart.
+    mutating func add(shown words: SessionWords) {
+        guard pending.isEmpty, case .words(let before)? = items.last, !before.isWriting else { return add(.words(words)) }
+        items[items.count - 1] = .words(SessionWords(
+            id: before.id, text: [before.text, words.text].filter { !$0.isEmpty }.joined(separator: "\n\n"),
+            blocks: before.blocks + words.blocks, turn: before.turn, isAnswer: before.isAnswer, isWriting: false))
+    }
+
     mutating func close() {
         guard let work = work() else { return }
         items.append(.work(work))
@@ -73,7 +81,13 @@ nonisolated struct SessionFeed {
 
 /// What the page remembers between two of its versions, so that only what changed is worked out again.
 nonisolated struct SessionPageMemory {
+    private struct Shown {
+        let row: SessionRow
+        let blocks: [SessionBlock]?
+    }
+
     private var steps: [String: SessionStep?] = [:]
+    private var shown: [String: Shown] = [:]
     /// The ids that groups and cards of helpers go by.
     private(set) var groups: Set<String> = []
 
@@ -84,11 +98,21 @@ nonisolated struct SessionPageMemory {
         return step
     }
 
+    /// The chart or page that a call shows.
+    mutating func shown(_ row: SessionRow) -> [SessionBlock]? {
+        guard SessionShown.mayShow(row) else { return nil }
+        if let known = shown[row.id], known.row == row { return known.blocks }
+        let blocks = SessionShown.blocks(row)
+        shown[row.id] = Shown(row: row, blocks: blocks)
+        return blocks
+    }
+
     /// Takes over the ids of the page that was just made, and lets go of rows that are no longer in the chat.
     mutating func keep(groups: Set<String>, rows: [SessionRow]) {
         self.groups = groups
-        guard steps.count > rows.count else { return }
+        guard steps.count + shown.count > rows.count else { return }
         let ids = Set(rows.map(\.id))
         steps = steps.filter { ids.contains($0.key) }
+        shown = shown.filter { ids.contains($0.key) }
     }
 }
