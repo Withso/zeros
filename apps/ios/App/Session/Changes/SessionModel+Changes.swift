@@ -20,7 +20,7 @@ extension SessionModel {
         let pull = work.pull
         if let pull, let stage = pull.stage {
             return .of(stage, number: pull.number, base: base(of: pull, row), checks: pull.checks,
-                       newWork: pull.newWork && allows(.create)).offering(allows)
+                       mergeableState: pull.pull?.mergeableState, newWork: pull.newWork && allows(.create)).offering(allows)
         }
         guard let count = changedFiles, count > 0 else { return nil }
         return .changes(count).offering(allows)
@@ -103,11 +103,14 @@ extension SessionModel {
         let folder = own?.checkoutPath.split(separator: "/").last.map(String.init)
         let base = current?.base ?? base(of: pull, row), number = pull.number, failed = pull.checks?.checks.filter { $0.outcome == .failed } ?? []
         async let read = workspaces.prompts(for: name)
-        let checkout = step != .fix && row.state == .known(.running) ? await work.changes.checkout(pull.repository) : AgentTask.Checkout()
+        var checkout = current == nil && step != .fix && row.state == .known(.running) ? await work.changes.checkout(pull.repository) : AgentTask.Checkout()
         let prompts = await read
         switch step {
         case .create:
-            if let current, !pull.newWork || pull.recorded.branch != current { return nil }
+            if let current {
+                guard let fresh = await pull.confirmNewWork(), pull.recorded.branch == current else { return nil }
+                checkout = fresh
+            } else if pull.stage != nil { return nil }
             return .createPullRequest(branch: branch, base: base, repository: name, checkout: checkout, folder: folder,
                                       instructions: prompts.createPullRequest)
         case .resolve: return .resolveConflicts(base: base, checkout: checkout, folder: folder, instructions: prompts.resolveConflicts)

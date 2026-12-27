@@ -22,15 +22,16 @@ nonisolated struct SessionPullRequestFace: Equatable {
              step: .create)
     }
 
-    static func of(_ stage: PullRequestStage, number: Int?, base: String, checks: CloudPullRequestChecks? = nil, newWork: Bool = false) -> Self {
+    static func of(_ stage: PullRequestStage, number: Int?, base: String, checks: CloudPullRequestChecks? = nil,
+                   mergeableState: String? = nil, newWork: Bool = false) -> Self {
         let open = "lucide-git-pull-request"
-        let words = words(for: stage, base: base, checks: checks)
+        let words = words(for: stage, base: base, checks: checks, mergeableState: mergeableState)
         return switch stage {
         case .merged: Self(icon: "lucide-git-merge", tone: .merged, words: words, number: number, step: newWork ? .create : .archive)
         case .closed: Self(icon: "lucide-git-pull-request-closed", words: words, number: number, step: .archive)
         case .draft: Self(icon: "lucide-git-pull-request-draft", words: words, number: number)
         case .ready(let allowed): Self(icon: open, tone: .good, words: words, number: number, step: allowed ? .merge : nil,
-                                       shortWords: failedChecks(checks?.checks.count { $0.outcome == .failed } ?? 0))
+                                       shortWords: shortWarning(checks, mergeableState))
         // The number makes room for the button.
         case .failed: Self(icon: open, tone: .bad, words: words, step: .fix)
         case .conflicts: Self(icon: open, tone: .bad, words: words, step: .resolve)
@@ -39,7 +40,7 @@ nonisolated struct SessionPullRequestFace: Equatable {
         }
     }
 
-    private static func words(for stage: PullRequestStage, base: String, checks: CloudPullRequestChecks?) -> String {
+    private static func words(for stage: PullRequestStage, base: String, checks: CloudPullRequestChecks?, mergeableState: String?) -> String {
         switch stage {
         case .merged: String(localized: "Merged")
         case .closed: String(localized: "Closed")
@@ -47,7 +48,7 @@ nonisolated struct SessionPullRequestFace: Equatable {
         case .open, .checking: String(localized: "Pull request open")
         case .queued: String(localized: "In merge queue")
         case .autoMerge: String(localized: "Auto-merge on")
-        case .ready: ready(checks)
+        case .ready: ready(checks, mergeableState)
         case .failed(let count): failure(count)
         case .notMergeable: String(localized: "Can’t be merged yet")
         case .waitingForApproval(let count):
@@ -56,7 +57,7 @@ nonisolated struct SessionPullRequestFace: Equatable {
         case .conflicts: String(localized: "Merge conflicts")
         case .behind: String(localized: "Behind \(base)")
         case .waitingForReview: String(localized: "Waiting for review")
-        case .blocked: String(localized: "Blocked from merging")
+        case .blocked: blocked(checks)
         }
     }
 
@@ -64,10 +65,28 @@ nonisolated struct SessionPullRequestFace: Equatable {
         count == 1 ? String(localized: "1 check failed") : String(localized: "\(count) checks failed")
     }
 
-    private static func failedChecks(_ count: Int) -> String? { count > 0 ? failure(count) : nil }
+    private static func shortWarning(_ checks: CloudPullRequestChecks?, _ mergeableState: String?) -> String? {
+        let failed = checks?.checks.count { $0.outcome == .failed } ?? 0
+        return failed > 0 ? failure(failed) : partialWarning(checks, mergeableState)
+    }
+
+    private static func partialWarning(_ checks: CloudPullRequestChecks?, _ mergeableState: String?) -> String? {
+        guard let checks, checks.partial != nil, mergeableState?.lowercased() == "unstable" else { return nil }
+        let visible = checks.total == nil || checks.total == checks.checks.count
+            ? checks.checks.contains { $0.outcome != .passed }
+            : (checks.failed ?? 0) + (checks.pending ?? 0) > 0
+        return visible ? String(localized: "Some checks may be missing") : String(localized: "A check hasn't passed")
+    }
+
+    private static func blocked(_ checks: CloudPullRequestChecks?) -> String {
+        let label = String(localized: "Blocked from merging")
+        guard let unseen = checks?.partial?.unseen, !unseen.isEmpty else { return label }
+        let names = unseen.prefix(2).joined(separator: ", ") + (unseen.count > 2 ? " +\(unseen.count - 2)" : "")
+        return String(localized: "\(label) · \(names) not shown")
+    }
 
     /// The Mac names confirmed optional checks first. A missing requirement never earns that label.
-    private static func ready(_ checks: CloudPullRequestChecks?) -> String {
+    private static func ready(_ checks: CloudPullRequestChecks?, _ mergeableState: String?) -> String {
         var parts = [String(localized: "Ready to merge")]
         let failed = checks?.checks.filter { $0.outcome == .failed } ?? []
         for optional in [true, false] {
@@ -89,18 +108,19 @@ nonisolated struct SessionPullRequestFace: Equatable {
                 }
             }
         }
+        if let warning = partialWarning(checks, mergeableState) { parts.append(lowered(warning)) }
         return parts.joined(separator: " · ")
     }
 
     /// The same in the pull request's own sheet, after the word that says whether it is open.
-    static func line(_ stage: PullRequestStage, base: String, checks: CloudPullRequestChecks? = nil) -> String {
+    static func line(_ stage: PullRequestStage, base: String, checks: CloudPullRequestChecks? = nil, mergeableState: String? = nil) -> String {
         switch stage {
-        case .merged, .closed: words(for: stage, base: base, checks: checks)
+        case .merged, .closed: words(for: stage, base: base, checks: checks, mergeableState: mergeableState)
         case .draft: String(localized: "Draft")
         case .open, .checking: String(localized: "Open")
         case .queued(let position?): String(localized: "Open, number \(position) in the merge queue")
         case .autoMerge: String(localized: "Open, merges by itself")
-        default: String(localized: "Open, \(lowered(words(for: stage, base: base, checks: checks)))")
+        default: String(localized: "Open, \(lowered(words(for: stage, base: base, checks: checks, mergeableState: mergeableState)))")
         }
     }
 

@@ -115,19 +115,40 @@ final class ChangesWork {
                       base: row.github?.baseBranch ?? row.baseBranch, head: row.github?.headSha)
     }
 
-    /// After a squash the whole diff can still be present. Only a dirty worktree or a descendant of
-    /// the merged head proves there's more. A different tip, even one on the same branch, doesn't.
-    func hasWork(after head: String?, in repository: String?) async -> Bool {
-        var params: [String: CloudJSONValue] = ["workspaceId": .string(workspaceID)]
-        if let repository { params["repository"] = .string(repository) }
-        let counts = try? await ask("git.changeCounts", params)
-        if let count = counts?.objectValue?["uncommitted"]?.integer, count > 0 { return true }
-        guard let head, !head.isEmpty, document()?.state == .known(.running) else { return false }
-        params["base"] = .string(head)
-        params["limit"] = 100
-        let log = try? await ask("git.log", params)
-        guard case .array(let commits) = log?.objectValue?["commits"] else { return false }
-        return commits.contains { $0.objectValue?["parents"]?.arrayValue?.contains(.string(head)) == true }
+    /// A squash can leave the old diff behind. Conversely, updating from the target can add descendants
+    /// of the merged head with no new files to submit. Require both kinds of evidence in this checkout.
+    func submission(after head: String?, in repository: String?, base: String) async -> AgentTask.Checkout? {
+        var common: [String: CloudJSONValue] = ["workspaceId": .string(workspaceID)]
+        if let repository { common["repository"] = .string(repository) }
+        guard let counts = try? await ask("git.changeCounts", common),
+              let uncommitted = counts.objectValue?["uncommitted"]?.integer else { return nil }
+        var diff = common
+        diff["base"] = .string(base)
+        diff["summaryLimit"] = 0
+        if uncommitted == 0 {
+            guard let head, !head.isEmpty, document()?.state == .known(.running) else { return nil }
+            let log = try? await ask("git.log", common.merging(["limit": 100]) { $1 })
+            guard case .array(let commits) = log?.objectValue?["commits"],
+                  case .string(let tip) = commits.first?.objectValue?["sha"],
+                  commits.contains(where: { $0.objectValue?["parents"]?.arrayValue?.contains(.string(head)) == true }),
+                  document()?.state == .known(.running) else { return nil }
+            // An explicit ref excludes commits already on the target, even when Changes falls back to
+            // the branch's creation point. Compare the remaining commits from their merge base.
+            let target: CloudJSONValue = .string("origin/" + base)
+            let ahead = try? await ask("git.log", common.merging(["base": target, "ref": .string(tip), "limit": 1]) { $1 })
+            guard ahead?.objectValue?["commits"]?.arrayValue?.isEmpty == false else { return nil }
+            diff["mode"] = "refs"
+            diff["base"] = target
+            diff["head"] = .string(tip)
+        } else {
+            diff["mode"] = "worktree-vs-base"
+        }
+        guard document()?.state == .known(.running), let status = try? await ask("git.status", common) else { return nil }
+        let checkout = AgentTask.Checkout(status: status, counts: counts)
+        if uncommitted > 0, status.objectValue?["untracked"]?.arrayValue?.isEmpty == false { return checkout }
+        guard document()?.state == .known(.running), let answer = try? await ask("git.diff", diff),
+              answer.objectValue?["files"]?.arrayValue?.isEmpty == false else { return nil }
+        return checkout
     }
 
     /// What git says of the open checkout now, for the agent's task. While the workspace sleeps nothing is known.

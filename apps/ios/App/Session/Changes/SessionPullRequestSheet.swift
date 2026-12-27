@@ -30,13 +30,13 @@ struct SessionPullRequestSheet: View {
             .listSectionSpacing(14)
             .contentMargins(.top, 0, for: .scrollContent)
             .environment(\.defaultMinListRowHeight, 46)
-            .refreshable { await read(pulls) }
+            .refreshable { await read(pulls, again: true) }
         }
     }
 
-    private func read(_ pulls: [PullRequestWork]) async {
+    private func read(_ pulls: [PullRequestWork], again: Bool = false) async {
         await withTaskGroup(of: Void.self) { group in
-            for pull in pulls { group.addTask { await pull.read() } }
+            for pull in pulls { group.addTask { await pull.read(again: again) } }
         }
     }
 
@@ -148,7 +148,8 @@ private struct SessionPullRequestHead: View {
             layout {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(face.icon).font(.subheadline).foregroundStyle(face.tone.color).accessibilityHidden(true)
-                    Text(verbatim: SessionPullRequestFace.line(stage, base: base, checks: pull.checks)).font(.subheadline).foregroundStyle(ZerosColor.secondary)
+                    Text(verbatim: SessionPullRequestFace.line(stage, base: base, checks: pull.checks, mergeableState: pull.pull?.mergeableState))
+                        .font(.subheadline).foregroundStyle(ZerosColor.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

@@ -37,8 +37,7 @@ private final class CloudProtocol: URLProtocol, @unchecked Sendable {
             if url.path.hasPrefix("/v1/") {
                 #expect(url.host == "api-alpha.zeros.build")
                 #expect(request.value(forHTTPHeaderField: "X-Zeros-Team-Sharing") == "1")
-                // Connecting to a workspace also names multi-repository support, and reading the messages' states what
-                // the app knows of how one can end; every other request names one feature.
+                // Some requests also name the features specific to their route.
                 let extra = switch (request.httpMethod, url.lastPathComponent) {
                 case (_, "connect"): ", workspace-repositories-v1"
                 case ("POST", "github"): ", partial-checks-v1"
@@ -294,7 +293,8 @@ struct LiveTransportTests {
         let (_, _, transport, stores) = try await login()
         let reply = #"{"authority":{"repositoryId":"1"},"result":{"checks":[],"partial":{"refused":["statuses"],"unseen":[]}}}"#
         CloudProtocol.expect(list + "/" + ws + "/github", Data(reply.utf8))
-        let _: CloudGithubReply<CloudPullRequestChecks> = try await transport.github(stores.key.workspace(ws), .checks(12))
+        let got: CloudGithubReply<CloudPullRequestChecks> = try await transport.github(stores.key.workspace(ws), .checks(12))
+        #expect(got.result.partial?.unseen == [])
     }
 
     @Test func bridgeTicketNeverWakesTheWorkspaceAndOnlyOpensASecureSocket() async throws {

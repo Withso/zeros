@@ -15,7 +15,14 @@ final class PullRequestWork {
     @ObservationIgnored private let documented: () -> CloudGithubRepositoryState?
 
     @ObservationIgnored var changes: ChangesWork?
-    private var workAfterMerge: ChangesWork.Branch?
+    private struct Evidence {
+        let branch: ChangesWork.Branch
+        let at: Date
+        let checkout: AgentTask.Checkout?
+    }
+    private var workAfterMerge: Evidence?
+    /// A push interrupted a read. Keep the number, never the old verdict or checks.
+    private var changing: Int?
 
     private(set) var pull: CloudPullRequest? {
         didSet {
@@ -57,11 +64,12 @@ final class PullRequestWork {
 
     /// Nil where there is no pull request, or none is known of.
     var stage: PullRequestStage? {
+        if changing != nil { return .checking }
         if let pull { return .of(pull, checks: checks) }
         return known.flatMap { .of(state: $0.prState) ?? .open }
     }
 
-    var number: Int? { pull?.number ?? known?.prNumber }
+    var number: Int? { changing ?? pull?.number ?? known?.prNumber }
     var url: URL? { (pull?.url ?? known?.prUrl).flatMap(Self.web) }
 
     struct Record: Equatable {
@@ -77,28 +85,39 @@ final class PullRequestWork {
 
     var newWork: Bool {
         guard stage == .merged, !missed, let workAfterMerge else { return false }
-        return workAfterMerge == recorded.branch
+        return workAfterMerge.branch == recorded.branch && workAfterMerge.checkout != nil
     }
 
-    private func checkForNewWork() async {
-        guard let pull, pull.isMerged, let branch = recorded.branch,
-              await changes?.hasWork(after: pull.headSha, in: repository) == true, self.pull == pull, recorded.branch == branch
-        else { workAfterMerge = nil; return }
-        workAfterMerge = branch
+    /// A sheet opened from the pill can reuse its Git read. A new turn, explicit refresh or send always asks again.
+    private func checkForNewWork(again: Bool) async -> AgentTask.Checkout? {
+        guard let pull, pull.isMerged, let branch = recorded.branch else { workAfterMerge = nil; return nil }
+        if !again, let previous = workAfterMerge, previous.branch == branch, now().timeIntervalSince(previous.at) < 10 {
+            return previous.checkout
+        }
+        let checkout = await changes?.submission(after: pull.headSha, in: repository, base: branch.base)
+        guard self.pull == pull, recorded.branch == branch else { return nil }
+        workAfterMerge = Evidence(branch: branch, at: now(), checkout: checkout)
+        return checkout
+    }
+
+    func confirmNewWork() async -> AgentTask.Checkout? {
+        if let flight { await flight.value }
+        guard newWork else { return nil }
+        return await checkForNewWork(again: true)
     }
 
     /// Only a page on the web is opened.
     nonisolated static func web(_ address: String) -> URL? { URL(string: address).flatMap { $0.scheme?.lowercased() == "https" ? $0 : nil } }
 
     /// Reads it again. A read on its way is waited for instead.
-    func read() async {
+    func read(again: Bool = false) async {
         if let flight { return await flight.value }
         let task = Task { [self] in
             loading = true
             defer { (loading, flight) = (false, nil) }
             do {
                 try await ask()
-                await checkForNewWork()
+                _ = await checkForNewWork(again: again)
                 missed = false
             } catch is CancellationError {
             } catch { missed = true }
@@ -123,14 +142,40 @@ final class PullRequestWork {
             if another || found.isMerged || pull?.isMerged != true && (found.isClosed || pull?.isClosed == true) { pull = found }
         }
         guard let number, stage?.isFinal != true else { return }
-        let before = pull
-        let full: CloudGithubReply<CloudPullRequest> = try await transport.github(workspace, .get(number, repository: repository))
-        // Checks have no head of their own in the reply. Start them after the head read, so an earlier
-        // answer can't be paired with a later push. The server verifies the revision again before replying.
-        let runs: CloudGithubReply<CloudPullRequestChecks>? = try? await transport.github(workspace, .checks(number, repository: repository))
-        guard pull == before else { return }
-        pull = full.result
-        if let runs { checks = runs.result }
+        // Checks have no revision in their reply. The two reads around them must name the same commits.
+        for attempt in 0...1 {
+            var before = pull
+            do {
+                let first: CloudGithubReply<CloudPullRequest> = try await transport.github(workspace, .get(number, repository: repository))
+                guard pull == before else { return }
+                if let old = before, old.headSha != first.result.headSha || old.baseSha != first.result.baseSha {
+                    changing = number
+                    pull = nil
+                    before = nil
+                }
+                let runs: CloudGithubReply<CloudPullRequestChecks>?
+                do {
+                    runs = try await transport.github(workspace, .checks(number, repository: repository))
+                } catch let refusal as CloudRefusal where refusal.code == "github_pr_changed" {
+                    throw refusal
+                } catch {
+                    runs = nil
+                }
+                let last: CloudGithubReply<CloudPullRequest> = try await transport.github(workspace, .get(number, repository: repository))
+                guard pull == before else { return }
+                guard first.result.headSha != nil, first.result.headSha == last.result.headSha,
+                      first.result.baseSha == last.result.baseSha else { throw CloudRefusal(status: 409, code: "github_pr_changed") }
+                changing = nil
+                pull = last.result
+                if let runs { checks = runs.result }
+                return
+            } catch let refusal as CloudRefusal where refusal.code == "github_pr_changed" {
+                guard pull == before else { return }
+                changing = number
+                pull = nil
+                if attempt == 1 { throw refusal }
+            }
+        }
     }
 
     /// How long to wait before the next read, while someone looks; nil once nothing changes any more.
@@ -148,7 +193,7 @@ final class PullRequestWork {
     func follow() async {
         var round = 0
         while !Task.isCancelled {
-            await read()
+            await read(again: true)
             guard let pause = pause(after: round) else { return }
             round = stage == .checking ? round + 1 : 0
             do { try await Task.sleep(for: pause) } catch { return }
@@ -157,7 +202,7 @@ final class PullRequestWork {
 
     /// Merges it as it stands on GitHub now, never as it stood when the button was drawn.
     func merge() async -> Bool {
-        guard !merging, let number else { return false }
+        guard !merging, changing == nil, let number else { return false }
         merging = true
         refusal = nil
         defer { merging = false }
