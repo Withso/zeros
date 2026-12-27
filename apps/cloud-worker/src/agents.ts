@@ -73,6 +73,8 @@ interface Runtime {
   /** The native session was not on disk and a fresh one opened: the client replays the
    * conversation to it (resumedFresh), once, on the load reply or the next binding update. */
   resumedFresh?: boolean;
+  /** Survives delivery of the one-shot notice until this provider session has accepted a turn. */
+  needsCompactHistory?: boolean;
   cancelling?: Promise<"succeeded" | "failed" | "cancelled">;
   active?: InboxEntry; nativeRunning?: boolean; background?: BackgroundTasksUpdate;
   workflowRunning?: boolean;
@@ -1273,7 +1275,7 @@ export class Agents {
           ...("oauthToken" in login ? { oauthToken: login.oauthToken } : "apiKey" in login
             ? { apiKey: login.apiKey } : { proxy: { baseUrl: login.baseUrl, token: login.token } }) });
         if (route.closed) { await driver.dispose(); throw new WorkspaceError("session-expired", "This execution has ended."); }
-        if (native.resumedFresh) route.resumedFresh = true;
+        if (native.resumedFresh) { route.resumedFresh = true; route.needsCompactHistory = true; }
         route.idleClosed = false;
         this.markUsed(route);
         // Codex and Cursor can reserve a native session during open. Until a
@@ -1328,6 +1330,7 @@ export class Agents {
   }
 
   private hasCompactSession(route: Runtime): boolean {
+    if (route.needsCompactHistory) return false;
     const metadata = this.store.metadata(route.chatId);
     return !!(metadata?.nativeSessionId || metadata?.chat?.providerBinding?.resumeId);
   }
@@ -1348,6 +1351,7 @@ export class Agents {
     await this.ensureDriver(route);
     this.assertCurrent(route);
     if (route.compacting) return;
+    if (!this.hasCompactSession(route)) throw new WorkspaceError("VALIDATION_FAILED", "There is nothing to compact yet.");
     if (this.compactBusy(route)) throw new WorkspaceError("VALIDATION_FAILED", "Wait for this conversation to finish before compacting.");
     const driver = route.driver;
     if (!driver?.compact) throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "This agent cannot compact its context in cloud workspaces.");
@@ -1743,7 +1747,10 @@ export class Agents {
                   // Release mode admission immediately; a live turn still accepts mode controls.
                   return { completion };
                 });
+                const prompted = route.driver;
                 response = await admission.completion;
+                if (route.driver === prompted && (response.stopReason === "end_turn" || response.stopReason === "max_tokens" ||
+                    response.stopReason === "max_turn_requests")) route.needsCompactHistory = false;
               }
             }
           }

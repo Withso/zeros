@@ -35,6 +35,13 @@ suite("a full context", () => {
     }, shared, features)).result;
     expect((await range("")).turnOpening).toEqual(prompt);
     expect((await range(feature)).turnOpening).toEqual({ ...prompt, contextFull: true });
+    // Beyond the 1,000-row window the opening is returned separately here too.
+    for (const page of [1, 2]) await f.store.writeHistory(f.workspace.id, { messages: { chatId: "chat",
+      rows: Array.from({ length: 500 }, (_, i) => ({ ...tool, msgId: `tool-${page}-${i}` })) } });
+    const window = async (features: string) =>
+      (await post("history", { op: "messages.window", params: { chatId: "chat" } }, shared, features)).result;
+    expect((await window(feature)).turnOpening).toEqual({ ...prompt, contextFull: true });
+    expect((await window("")).turnOpening).toEqual(prompt);
   });
 
   it.each([false, true])("signals only native context endings in the matching turn (shared=%s)", async shared => {

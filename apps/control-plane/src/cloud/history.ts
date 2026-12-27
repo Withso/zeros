@@ -206,8 +206,9 @@ export async function readCloudV2History(store: HistoryStore,
   const page = async (read: Promise<MessageWindow | import("./history-cache.js").HistoryRange | import("./history-cache.js").HistoryDelta>) => {
     const value = await read;
     if (!contextCompact) return value;
-    if ("messages" in value) return { ...value, messages: value.messages.map(contextRow) };
-    return "rows" in value ? { ...value, rows: value.rows.map(contextRow) } : value;
+    const opening = "turnOpening" in value && value.turnOpening ? { turnOpening: contextRow(value.turnOpening) } : {};
+    if ("messages" in value) return { ...value, ...opening, messages: value.messages.map(contextRow) };
+    return "rows" in value ? { ...value, ...opening, rows: value.rows.map(contextRow) } : value;
   };
   const parsed = HistorySchema.safeParse(request);
   if (!parsed.success) throw new HttpError(400, "invalid_request", "Unsupported history read");
