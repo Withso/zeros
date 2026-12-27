@@ -3,6 +3,7 @@ import "../../../../../styles/zeros-tokens.css";
 import "../../../../../styles/semantic-tokens.css";
 import "../../../../../styles/globals.css";
 import "./isolated-editor-drafts";
+import { issueFixture, issueList } from "./github-issue-fixture";
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { RuntimeClient } from "../platform/bridge/ws-client";
@@ -341,6 +342,8 @@ const fixtureBridge = {
         url: "https://github.com/example/project/pull/42",
       }];
     }
+    if (message.op === "gh.issueList") result = issueList(String(message.params?.search ?? ""));
+    if (message.op === "gh.issueGet") result = issueFixture(Number(message.params?.number));
     if (message.op === "settings.resolve")
       result = { effective: {}, sources: {}, warnings: [] };
     if (message.op === "settings.read")

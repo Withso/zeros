@@ -5,7 +5,7 @@
 import type { Workspace } from "../platform/git";
 import type { Project } from "../state/projects-store";
 import { isOwnSectionId, sectionWorkspaceId, type OwnSectionId } from "../state/sidebar-sections";
-import { sidebarWorkspaceItems, type SidebarSection } from "./sidebar-workspace-model";
+import { buildSidebarSections, sidebarWorkspaceItems, type SidebarSection } from "./sidebar-workspace-model";
 import { workspaceLabel } from "./workspace-tabs";
 
 export interface AddWorkspaceRow {
@@ -14,23 +14,32 @@ export interface AddWorkspaceRow {
   repository: string;
   /** The section it is in now, as the sidebar calls it. */
   place: string;
-  /** The sidebar's filters keep it out of view, also after the move. */
+  /** A filter, the list's or the section's own, keeps it out of view after the move. */
   filtered: boolean;
 }
 
 /** Those nobody sorted yet come first; a pin is given up last. */
 const rank = ({ id }: SidebarSection) => id === null || id === "mine" ? 0 : id === "following" ? 1 : isOwnSectionId(id) ? 2 : 3;
 
-export function addWorkspaceRows({ target, sections, listed, repositoryName }: {
+type SectionsArgs = Parameters<typeof buildSidebarSections>[0];
+
+export function addWorkspaceRows({ target, workspaces, ownSections, build, repositoryName }: {
   target: OwnSectionId;
-  /** Every section, built without filters and with each child workspace listed. */
-  sections: readonly SidebarSection[];
-  /** The same with the sidebar's filters on. */
-  listed: readonly SidebarSection[];
+  /** Every workspace, before the filters. */
+  workspaces: readonly Workspace[];
+  ownSections: NonNullable<SectionsArgs["ownSections"]>;
+  /** The sidebar's sections as they are now, but for `instead`. */
+  build: (instead: Partial<SectionsArgs>) => readonly SidebarSection[];
   repositoryName: (project: Project) => string;
 }): AddWorkspaceRow[] {
+  // Children under a folded parent and rows of a hidden group are listed too.
+  const everyRow = { pending: [], machines: [], hiddenGroups: [], expandedWorkspaceIds: new Set(workspaces.map(workspace => workspace.id)) };
+  const sections = build({ ...everyRow, workspaces, repositoryIds: [],
+    ownSections: ownSections.map(section => ({ ...section, view: section.view && { ...section.view, statuses: [], prStates: [], unreadOnly: false } })) });
+  // With the filters on and all of them there already, its own filter counts as well.
+  const moved = build({ ...everyRow, sectionOf: () => target });
   const rowsOf = (section: SidebarSection) => sidebarWorkspaceItems(section.entries).flatMap(item => item.kind === "workspace" ? [item] : []);
-  const seen = new Set(listed.flatMap(rowsOf).map(item => item.workspace.id));
+  const seen = new Set(moved.flatMap(rowsOf).map(item => item.workspace.id));
   return sections
     .filter(section => section.id !== target)
     .sort((a, b) => rank(a) - rank(b))

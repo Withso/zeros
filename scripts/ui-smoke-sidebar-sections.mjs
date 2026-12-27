@@ -4,6 +4,7 @@ import { closeSidebarMenu, openSidebarSubmenu, selectSidebarGrouping } from "./u
 // Own sidebar sections: a workspace's menu names a new one in the list, the
 // header renames, folds and deletes it, Undo brings it back, a pin wins while
 // it lasts, and ⌘K makes, fills and empties one, also from a folded sidebar.
+// A section's own Group, Sort and Filter change that section alone.
 export async function runSidebarSectionsSmoke({ page, check, harnessBase }) {
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -157,11 +158,115 @@ export async function runSidebarSectionsSmoke({ page, check, harnessBase }) {
   await page.keyboard.type("Someday");
   // Folding the list leaves the field, which saves. A folded list has no roles to find it by.
   await page.keyboard.press("Meta+b");
-  await expect(page.locator('[aria-label="Section name"]')).toHaveCount(0);
+  await expect(section("Someday")).toHaveCount(1);
   await page.keyboard.press("Meta+b");
-  await expect(section("Someday")).toContainText("Someday");
+  await expect(section("Someday")).toBeVisible();
   expect(await under("Someday")).toEqual([]);
   check("⌘K makes, fills and empties a section, and brings a folded sidebar back to name one", true);
+
+  await section("Waiting").getByRole("button", { name: "Waiting, 2", exact: true }).click();
+  await moveMenu("ws-boston");
+  await item("Today").click();
+  const today = section("Today");
+  const actions = page.getByRole("button", { name: "More actions for Today" });
+  const mark = page.getByRole("button", { name: "Filter Today" });
+  // By label: an open menu hides the list behind it from getByRole.
+  const labelled = (name) => today.locator(`[aria-label="${name}"]`);
+  const repositoriesIn = (name) => page.locator(`[role="group"][aria-label="${name}"] [data-sidebar-repository]`);
+  await expect(repositoriesIn("Today")).toHaveCount(2);
+  await today.hover();
+  await actions.click();
+  await openSidebarSubmenu(page, "Group");
+  await page.getByRole("menuitemradio", { name: "None", exact: true }).click();
+  await expect(repositoriesIn("Today")).toHaveCount(0);
+  await expect(repositoriesIn("My workspaces")).not.toHaveCount(0);
+  // Choosing keeps the menu open, as in View.
+  await openSidebarSubmenu(page, "Sort");
+  await expect(page.getByRole("menuitemradio", { name: "A to Z" })).toHaveCount(0);
+  await page.getByRole("menuitemradio", { name: "Name", exact: true }).click();
+  await expect.poll(() => under("Today")).toEqual(["ws-boston", "ws-seville"]);
+  await page.getByRole("menuitemradio", { name: "Z to A" }).click();
+  await expect.poll(() => under("Today")).toEqual(["ws-seville", "ws-boston"]);
+  await closeSidebarMenu(page);
+  await expect(actions).toBeFocused();
+  await expect(mark).toHaveCount(0);
+  // The mark waits for the menu to close, so the menu stays where it is.
+  await actions.click();
+  await openSidebarSubmenu(page, "Filter");
+  const unread = page.getByRole("menuitemcheckbox", { name: "Unread only" });
+  const place = await labelled("More actions for Today").boundingBox();
+  await unread.click();
+  await expect(unread).toBeChecked();
+  expect(await labelled("More actions for Today").boundingBox()).toEqual(place);
+  await closeSidebarMenu(page);
+  await expect(mark).toBeVisible();
+  // By keyboard, focus stays in the menu that Reset leaves, and never on Delete section.
+  const reset = page.getByRole("menuitem", { name: "Reset" });
+  await actions.focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole("menuitem", { name: /^Filter/ }).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(reset).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(reset).toHaveCount(0);
+  await expect(page.getByRole("menuitem", { name: "Status" })).toBeFocused();
+  await page.keyboard.press("End");
+  await expect(unread).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(unread).toBeChecked();
+  await closeSidebarMenu(page);
+  // The mark goes with its filter, and focus moves from it to ⋯.
+  await mark.focus();
+  await page.keyboard.press("Shift+F10");
+  await openSidebarSubmenu(page, "Filter");
+  await unread.click();
+  await unread.click();
+  await closeSidebarMenu(page);
+  await expect(mark).toBeFocused();
+  await page.keyboard.press("Shift+F10");
+  await openSidebarSubmenu(page, "Filter");
+  await unread.click();
+  await closeSidebarMenu(page);
+  await expect(mark).toHaveCount(0);
+  await expect(actions).toBeFocused();
+
+  const failBostonSetup = () => page.evaluate(() => window.appSidebarUpdateWorkspace("ws-boston", { setupState: "failed" }));
+  await failBostonSetup();
+  await today.click({ button: "right", position: { x: 40, y: 10 } });
+  await openSidebarSubmenu(page, "Filter");
+  await openSidebarSubmenu(page, "Status");
+  await page.getByRole("menuitemcheckbox", { name: "Needs you 1" }).click();
+  await expect.poll(() => under("Today")).toEqual(["ws-boston"]);
+  expect(await under("My workspaces")).not.toContain("ws-seville");
+  await closeSidebarMenu(page);
+  await expect(labelled("Today, 1 of 2")).toBeVisible();
+  await expect(mark).toBeVisible();
+  await openSidebarSubmenu(page, "Sort");
+  await page.getByRole("menuitemradio", { name: "Name", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Reset" }).last().click();
+  await closeSidebarMenu(page);
+  await page.reload({ waitUntil: "networkidle" });
+  await expect(labelled("Today, 0 of 2")).toBeVisible();
+  await failBostonSetup();
+  await expect(labelled("Today, 1 of 2")).toBeVisible();
+
+  await mark.focus();
+  await page.keyboard.press("Enter");
+  await openSidebarSubmenu(page, "Status");
+  await page.getByRole("menuitemcheckbox", { name: "Needs you 1" }).click();
+  await expect.poll(() => under("Today")).toEqual(["ws-seville", "ws-boston"]);
+  await page.getByRole("menuitemcheckbox", { name: "Working 0" }).click();
+  await expect.poll(() => under("Today")).toEqual([]);
+  await expect(page.getByText("Right-click a workspace to add")).toHaveCount(1);
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.getByRole("menu", { name: /^Status/ })).toHaveCount(0);
+  await page.getByRole("menuitem", { name: "Reset" }).click();
+  await expect(labelled("Today, 2")).toHaveCount(1);
+  await expect(page.getByRole("menu", { name: "Filter Today" })).toBeVisible();
+  await closeSidebarMenu(page);
+  await expect(mark).toHaveCount(0);
+  await expect(actions).toBeFocused();
+  check("a section's own Group, Sort and Filter change it alone, and its mark opens the filter", true);
 
   expect(errors).toEqual([]);
 }

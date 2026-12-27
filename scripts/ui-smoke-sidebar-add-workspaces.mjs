@@ -128,6 +128,25 @@ export async function runSidebarAddWorkspacesSmoke({ page, check, harnessBase })
   await page.getByRole("menuitemcheckbox", { name: /okit|0kit/ }).click();
   await closeSidebarMenu(page);
   await expect.poll(() => under("Waiting")).toEqual(["ws-atlanta", "ws-paris-mumbai-city-docs"]);
+  // The section's own filter counts as well.
+  await more("This week");
+  await openSidebarSubmenu(page, "Filter");
+  await page.getByRole("menuitemcheckbox", { name: "Unread only" }).click();
+  await closeSidebarMenu(page);
+  const mark = page.getByRole("button", { name: "Filter This week" });
+  await expect(mark).toBeVisible();
+  await more("This week");
+  await item("Add workspaces…").click();
+  await option("atlanta").click();
+  await add.click();
+  await expect(page.getByText("The sidebar's filters hide it.")).toBeVisible();
+  expect(await saved("own-week")).toContain("ws-atlanta");
+  expect(await under("This week")).not.toContain("ws-atlanta");
+  await mark.click();
+  await page.getByRole("menuitem", { name: "Reset" }).click();
+  await closeSidebarMenu(page);
+  await expect(mark).toHaveCount(0);
+  await expect(row("ws-atlanta")).toBeVisible();
   check("Add workspaces works by mouse, says when a filter hides one, and changes nothing when it is left", true);
 
   // With the sidebar only peeking out the list docks it, also after a long look
@@ -219,6 +238,15 @@ export async function runSidebarAddWorkspacesSmoke({ page, check, harnessBase })
   await headerPlus("mine", "0kit").getByRole("button", { name: /Create workspace/ }).click();
   await expect(prompt).not.toHaveText("Fix the menu");
   await expect(picker).toHaveAccessibleName("Section: None");
+  // A section's + goes back to that prompt, as the sidebar's own + does, and asks for its section.
+  const plus = async (name) => {
+    await section(name).hover();
+    await section(name).getByRole("button", { name: `Create workspace in ${name}` }).click();
+    await expect(prompt).toHaveText("Fix the menu");
+    await expect(picker).toHaveAccessibleName(`Section: ${name}`);
+  };
+  await plus("Waiting");
+  await plus("This week");
   await row("ws-seville").click();
   await expect(picker).toHaveCount(0);
   await page.evaluate(() => window.appSidebarNavigate("create"));

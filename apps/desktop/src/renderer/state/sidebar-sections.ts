@@ -16,6 +16,7 @@ import { cloudWorkspaceKey, parseCloudWorkspaceKey } from "../platform/bridge/cl
 import type { Workspace } from "../platform/git";
 import { hasUnsupportedWorkspaceNameCharacters, UNSUPPORTED_WORKSPACE_NAME } from "@zeros/protocol/workspace-display-name";
 import { isLocalMainWorkspace } from "./local-main-workspace";
+import { OWN_SECTION_VIEW_DEFAULTS, readOwnSectionView, type OwnSectionView } from "./sidebar-section-view";
 
 export type OwnSectionId = `own-${string}`;
 export interface OwnSection {
@@ -23,6 +24,8 @@ export interface OwnSection {
   name: string;
   workspaceIds: readonly string[];
   collapsed: boolean;
+  /** Its own Group, Sort and Filter; absent while all three follow the list. */
+  view?: OwnSectionView;
 }
 /** One section, named apart from the list on screen: a workspace that is still being made keeps it. */
 export interface SectionPlace { owner: string; sectionId: OwnSectionId }
@@ -54,11 +57,12 @@ function readSections(value: unknown): readonly OwnSection[] {
   if (!Array.isArray(value)) return NONE;
   const seen = new Set<string>(), placed = new Set<string>();
   return value.flatMap((entry): OwnSection[] => {
-    const { id, name, workspaceIds, collapsed } = (entry && typeof entry === "object" ? entry : {}) as Record<string, unknown>;
+    const { id, name, workspaceIds, collapsed, view: storedView } = (entry && typeof entry === "object" ? entry : {}) as Record<string, unknown>;
     if (!isOwnSectionId(id) || seen.has(id) || typeof name !== "string" || !tidyName(name)) return [];
     seen.add(id);
     const rows = (Array.isArray(workspaceIds) ? workspaceIds : []).filter((row): row is string => validId(row) && !placed.has(row) && !!placed.add(row));
-    return [{ id, name: [...tidyName(name)].slice(0, SECTION_NAME_LIMIT).join(""), workspaceIds: rows.slice(-MAX_ROWS), collapsed: collapsed === true }];
+    const view = readOwnSectionView(storedView);
+    return [{ id, name: [...tidyName(name)].slice(0, SECTION_NAME_LIMIT).join(""), workspaceIds: rows.slice(-MAX_ROWS), collapsed: collapsed === true, ...(view && { view }) }];
   }).slice(0, SECTION_LIMIT);
 }
 
@@ -181,6 +185,16 @@ export function setOwnSectionCollapsed(owner: string, id: string, collapsed: boo
   const sections = ownSections(owner);
   if (sections.some(section => section.id === id && section.collapsed !== collapsed))
     writeOwner(owner, sections.map(section => section.id === id ? { ...section, collapsed } : section));
+}
+
+/** Change a section's own Group, Sort or Filter. False when it could not be saved. */
+export function setOwnSectionView(owner: string, id: string, patch: Partial<OwnSectionView>): boolean {
+  const sections = ownSections(owner), section = sections.find(entry => entry.id === id);
+  if (!section) return false;
+  const { view: previous, ...rest } = section;
+  const view = readOwnSectionView({ ...(previous ?? OWN_SECTION_VIEW_DEFAULTS), ...patch });
+  if (JSON.stringify(view) === JSON.stringify(previous)) return true;
+  return writeOwner(owner, sections.map(entry => entry === section ? { ...rest, ...(view && { view }) } : entry));
 }
 
 /** Deleted workspaces, in every owner's sections. Archiving keeps the place for a later restore. */

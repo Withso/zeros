@@ -10,8 +10,9 @@ import { dockSidebarPeek } from "../shell/sidebar-peek";
 import { workspaceLabel } from "../shell/workspace-tabs";
 import { workspacePinned } from "./cloud-workspace-creators";
 import {
-  createOwnSection, deleteOwnSection, ownSections, placeInOwnSection, restoreOwnSection, sectionWorkspaceId, SECTION_LIMIT, SECTION_LIMIT_REASON, type OwnSection, type SectionPlace,
+  createOwnSection, deleteOwnSection, ownSections, placeInOwnSection, restoreOwnSection, sectionWorkspaceId, SECTION_LIMIT, SECTION_LIMIT_REASON, setOwnSectionView, type OwnSection, type SectionPlace,
 } from "./sidebar-sections";
+import type { OwnSectionView } from "./sidebar-section-view";
 import { setWorkspacePinned } from "./team-sharing-actions";
 
 /** A section being named in the sidebar; saving it moves `workspace` there. */
@@ -152,6 +153,10 @@ export function saveNewSection({ owner, workspace }: Omit<NewSectionDraft, "id">
     unpin(workspace);
   }
   return null;
+}
+
+export function changeSectionView(owner: string, section: OwnSection, patch: Partial<OwnSectionView>): void {
+  if (!setOwnSectionView(owner, section.id, patch)) toast.error("Couldn't change section", { description: "Try again." });
 }
 
 /** Where a deleted section's rows show afterwards, as the toast says it. */

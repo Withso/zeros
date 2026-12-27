@@ -5,7 +5,7 @@ import { localMainWorkspaceId } from "../local-main-workspace";
 import { adoptLocalSidebarOwnerPreferences, pruneSidebarOwnerPreferences, resetSidebarListPreferencesForTests, sidebarRepositoryFilterOwner } from "../sidebar-list-preferences";
 import {
   createOwnSection, deleteOwnSection, forgetSectionWorkspaces, ownSectionLookup, ownSections, placeInOwnSection, renameOwnSection, resetOwnSectionsForTests,
-  restoreOwnSection, SECTION_LIMIT, SECTION_NAME_LIMIT, sectionWorkspaceId, setOwnSectionCollapsed, subscribeOwnSections, type OwnSection,
+  restoreOwnSection, SECTION_LIMIT, SECTION_NAME_LIMIT, sectionWorkspaceId, setOwnSectionCollapsed, setOwnSectionView, subscribeOwnSections, type OwnSection,
 } from "../sidebar-sections";
 
 const KEY = "zeros-sidebar-own-sections-v1";
@@ -192,5 +192,70 @@ describe("whose sections they are", () => {
     expect([sectionOf(cloud), sectionOf(local), sectionOf({ ...local, id: "ws_b" })]).toEqual([week.id, week.id, null]);
     expect(sectionWorkspaceId({ ...local, id: localMainWorkspaceId("repo") })).toBeNull();
     expect(sectionWorkspaceId({ ...local, placement: "remote" } as unknown as Workspace)).toBeNull();
+  });
+
+  describe("own Group, Sort and Filter", () => {
+    const view = () => ownSections("local")[0]!.view;
+    const stored = () => (JSON.parse(values.get(KEY)!) as { local: OwnSection[] }).local[0];
+
+    it("start as the list's, change one at a time, survive a relaunch and leave nothing behind once undone", () => {
+      const week = make("This week", "ws_a");
+      expect(view()).toBeUndefined();
+      expect(setOwnSectionView("local", week.id, { group: "none" })).toBe(true);
+      expect(setOwnSectionView("local", week.id, { statuses: ["idle", "needs-you"], unreadOnly: true })).toBe(true);
+      reopen();
+      const changed = { group: "none", sort: null, direction: "desc", statuses: ["needs-you", "idle"], prStates: [], unreadOnly: true };
+      expect(view()).toEqual(changed);
+      renameOwnSection("local", week.id, "Now");
+      setOwnSectionCollapsed("local", week.id, true);
+      placeInOwnSection("local", "ws_b", week.id);
+      expect(view()).toEqual(changed);
+      setOwnSectionView("local", week.id, { group: null, statuses: [], unreadOnly: false });
+      expect(view()).toBeUndefined();
+      expect(stored()).not.toHaveProperty("view");
+    });
+
+    it("keep a direction only with a sort of its own", () => {
+      const week = make("This week");
+      setOwnSectionView("local", week.id, { direction: "asc" });
+      expect(view()).toBeUndefined();
+      setOwnSectionView("local", week.id, { sort: "created", direction: "asc" });
+      expect(view()).toMatchObject({ sort: "created", direction: "asc" });
+      setOwnSectionView("local", week.id, { group: "none", sort: null });
+      expect(view()).toMatchObject({ group: "none", sort: null, direction: "desc" });
+    });
+
+    it("tell the sidebar only about a change, and stay as they were when it can't be saved", () => {
+      const week = make("This week");
+      const seen = vi.fn();
+      subscribeOwnSections(seen);
+      setOwnSectionView("local", week.id, { sort: null });
+      expect(seen).not.toHaveBeenCalled();
+      full = true;
+      expect(setOwnSectionView("local", week.id, { sort: "name" })).toBe(false);
+      expect(view()).toBeUndefined();
+      expect(setOwnSectionView("local", "own-gone", { sort: "name" })).toBe(false);
+    });
+
+    it("come back with Undo, and go along when the Local sections are copied at sign-in", () => {
+      const week = make("This week", "ws_a");
+      setOwnSectionView("local", week.id, { prStates: ["open"] });
+      restoreOwnSection("local", deleteOwnSection("local", week.id)!);
+      expect(view()).toMatchObject({ prStates: ["open"] });
+      const owner = sidebarRepositoryFilterOwner("user", "org");
+      adoptLocalSidebarOwnerPreferences(owner);
+      setOwnSectionView("local", week.id, { prStates: [] });
+      expect(ownSections(owner)[0]!.view).toMatchObject({ prStates: ["open"] });
+    });
+
+    it("drop choices they don't know", () => {
+      const damaged = (value: unknown) => {
+        reopen({ local: [{ id: "own-a", name: "This week", workspaceIds: [], collapsed: false, view: value }] });
+        return view();
+      };
+      for (const value of [null, "none", [], { group: "repository", sort: "size", statuses: "idle", prStates: ["later"], unreadOnly: 1 }]) expect(damaged(value)).toBeUndefined();
+      expect(damaged({ sort: "name", direction: "up", statuses: ["idle", "gone", "idle"], extra: true }))
+        .toEqual({ group: null, sort: "name", direction: "desc", statuses: ["idle"], prStates: [], unreadOnly: false });
+    });
   });
 });

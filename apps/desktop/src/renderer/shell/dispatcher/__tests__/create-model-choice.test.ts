@@ -418,6 +418,28 @@ it("takes words along that came from This Mac to a project that is removed later
 });
 
 const site = { id: "88888888-8888-4888-8888-888888888883", name: "Site", repositories: [{ repository: "acme/site" }, { repository: "acme/docs" }] };
+it("recovers a removed Cloud project's other text only after a current read", async () => {
+  s.settings.set("create:placement:v1", "cloud");
+  Object.assign(s, { projects: [shop, site], chosen: shop.id, repositories: [web] });
+  await show(null);
+  await write("For Shop");
+  leave();
+  s.chosen = site.id;
+  await show("cloud-project:x:project:" + site.id);
+  await write("For Site");
+  await restart();
+  Object.assign(s, { projects: [site], stale: true });
+  await show(null);
+  expect(text()).toBe("For Site");
+  s.stale = false;
+  await show(null);
+  expect(text()).toBe("For Site");
+  expect(texts()).toHaveLength(2);
+  await act(async () => { box().editor.commands.clearContent(true); });
+  expect(texts()).toEqual(["For Shop"]);
+  expect(text()).toBe("For Shop");
+});
+
 const api: Row = { ...web, id: "acme/api", name: "api" };
 const pages = { ...site, id: "88888888-8888-4888-8888-888888888884", name: "Pages" };
 const link = async (repository: string) => { const { requestCreateLink } = await import("../create-link-request"); await act(async () => requestCreateLink({ repository, branch: null })); };
@@ -629,4 +651,30 @@ it("puts a new Local workspace in its section, and gives the section back with t
   leave();
   await show();
   expect(label()).toBe("This week");
+});
+
+it("comes back to the last unsent prompt with its section, or with the one whose + was pressed", async () => {
+  const { openCreateSection, week, later, shown } = await withSections();
+  const { reopenCreateDraft } = await import("../../../state/create-draft-target");
+  // What the sidebar's + and a section's + do.
+  const reopen = (id?: typeof week) => act(async () => { reopenCreateDraft(); openCreateSection(id); await show(null); });
+  openCreateSection(week);
+  await show("one");
+  await write("For one");
+  openCreateSection();
+  await show("two");
+  expect(shown()).toEqual(["None", ""]);
+  await reopen();
+  expect(shown()).toEqual(["This week", "For one"]);
+  await reopen(later);
+  expect(shown()).toEqual(["Later", "For one"]);
+  leave();
+  await reopen();
+  expect(shown()).toEqual(["Later", "For one"]);
+  // Its repository is removed while another one is on screen: the words come along, and so does their section.
+  openCreateSection();
+  await show("two");
+  await act(async () => app.createComposerDrafts.removeLocalProject(root => root === "/code/one"));
+  await reopen();
+  expect([...shown(), app.createComposerDrafts.keysFor("local", "local").map(key => app.parseCreateComposerDraftKey(key)?.project)]).toEqual(["Later", "For one", ["/code/two"]]);
 });

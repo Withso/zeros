@@ -1,3 +1,5 @@
+import { onWorkspaceCreated } from "../state/create-draft-target";
+import { createComposerDraftKey } from "../state/create-composer-drafts";
 // ──────────────────────────────────────────────────────────
 // createWorkspaceForProject — the optimistic create flow, shared
 // ──────────────────────────────────────────────────────────
@@ -87,6 +89,7 @@ export async function createWorkspaceForProject(args: {
     dispatch({ type: "OPEN_CREATE_PAGE", projectId: project.id });
     return true;
   }
+  const createdHere = onWorkspaceCreated(createComposerDraftKey({ owner: "local", placement: "local", project: project.repoRoot }));
   // Capture semantic ownership at intent time. The user can switch
   // organizations while prepare crosses the bridge; that must not silently
   // move the already-requested workspace to the newly selected owner.
@@ -199,6 +202,7 @@ export async function createWorkspaceForProject(args: {
       preparedBranch: prepared.branch,
       ...(chat ? { optimisticChatId: chat.id } : {}),
     });
+    createdHere();
     trackWorkspaceOpened({ isWorktree: true, status: created.status });
     notifyWorkspacesChanged(project.repoSlug);
     // Await an authoritative refresh so the real row is committed to the
@@ -244,6 +248,7 @@ export async function createWorkspaceForProject(args: {
         repoSlug: project.repoSlug,
         workspaceId: prepared.workspaceId,
         onReady: (workspace) => {
+          createdHere();
           trackWorkspaceOpened({ isWorktree: true, status: workspace.status });
           finishPendingCreate(pendingToken);
         },
