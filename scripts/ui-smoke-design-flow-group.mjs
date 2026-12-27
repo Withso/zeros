@@ -18,12 +18,13 @@ export async function runDesignFlowGroupSmoke({ page, check }) {
     const { x, y, width, height } = node.getBoundingClientRect();
     return [x, y, width, height].map((side) => Math.round(side * 2) / 2);
   })), ROW));
-  /** What the layers look like, and the words in them. */
+  /** Every computed style of the layers and of the words in them. How a layer
+   * fills its line is the group's to set. */
   const looks = read(() => layer("home-hero").evaluate((hero, ids) => JSON.stringify(ids.flatMap((id) => {
     const node = hero.querySelector(`[data-oid="${id}"]`);
     return [node, node.firstElementChild].map((each) => {
-      const { color, backgroundColor, padding, margin, borderLeft, borderTopLeftRadius } = getComputedStyle(each);
-      return [color, backgroundColor, padding, margin, borderLeft, borderTopLeftRadius];
+      const style = getComputedStyle(each);
+      return Object.fromEntries([...style].filter((name) => !/^(?:flex-|align-self)/.test(name)).map((name) => [name, style.getPropertyValue(name)]));
     });
   })), ROW));
   /** What is in the row, a wrapper as brackets. */
@@ -83,20 +84,21 @@ export async function runDesignFlowGroupSmoke({ page, check }) {
     await settled("heading,copy,action");
 
     await page.evaluate(() => window.__zerosHarnessWriteHome((source) => source
-      .replace("</style>", `.row > *{padding:12px;background:teal}.row > .item{width:100px;height:80px;flex-shrink:0;color:white}
+      .replace("</style>", `.row > *{padding:12px;background:teal}.row > .item{display:flex;gap:6px;border:2px dashed white;font:600 13px/1.4 Arial;width:100px;height:80px;flex-shrink:0;color:white}
+        [data-oid="home-copy"].item.item{border-top-color:gold}
         .row > .item:first-child{border-left:4px solid orange}.row > * + *{margin-left:8px}.row > .item > b{color:gold}.item:last-child{border-radius:9px}</style>`)
       .replace('data-oid="home-hero"', 'data-oid="home-hero" class="row"')
-      .replace(/data-oid="home-(heading|copy|action)" style="[^"]*"><\/div>/g, 'data-oid="home-$1" class="item"><b data-oid="home-$1-word">$1</b></div>')));
+      .replace(/data-oid="home-(heading|copy|action)" style="[^"]*"><\/div>/g, 'data-oid="home-$1" class="item"><b data-oid="home-$1-word">$1</b><i>!</i></div>')));
     await expect(layer("home-copy-word")).toHaveCount(1);
     await quiet();
     const [dressed, look] = [await places(), await looks()];
-    expect(look).toContain("rgb(255, 215, 0)");
+    expect(look).toContain('"row-gap":"6px"');
     for (const [ids, grouped] of [[["home-heading", "home-copy"], "(heading,copy),action"], [["home-copy", "home-action"], "heading,(copy,action)"]]) {
       await select(...ids);
       await page.keyboard.press("ControlOrMeta+g");
       await settled(grouped);
       await expect.poll(places).toBe(dressed);
-      expect(await looks()).toBe(look);
+      expect(JSON.parse(await looks())).toEqual(JSON.parse(look));
       await page.keyboard.press("ControlOrMeta+z");
       await settled("heading,copy,action");
     }

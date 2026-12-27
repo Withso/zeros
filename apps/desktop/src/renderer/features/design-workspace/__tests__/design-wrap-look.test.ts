@@ -5,8 +5,8 @@ import { beforeAll, expect, it, vi } from "vitest";
 import { designKeepLookOperations } from "../design-wrap-look";
 
 type Authored = NonNullable<DesignRuntimeNodeDetails["authoredStyles"]>;
-const node = (oid: string, authoredStyles: Record<string, string | { value: string; selector?: string }> = {}, styles: Record<string, string> = {}) => ({
-  oid, styles, authoredStyles: Object.fromEntries(Object.entries(authoredStyles).map(([name, value]) => [name, typeof value === "string" ? { value } : value])) as Authored,
+const node = (oid: string, authoredStyles: Record<string, string | { value: string; selector?: string }> = {}, styles: Record<string, string> = {}, authoredStyleProperties = Object.keys(authoredStyles)) => ({
+  oid, styles, authoredStyleProperties, authoredStyles: Object.fromEntries(Object.entries(authoredStyles).map(([name, value]) => [name, typeof value === "string" ? { value } : value])) as Authored,
 }) as DesignRuntimeNodeDetails;
 
 const at = { operationId: "operation" };
@@ -21,8 +21,17 @@ const kept = async (css: string, ids: readonly string[], known: DesignRuntimeNod
   Object.fromEntries((await designKeepLookOperations(page(css, items), wrap("row", ids), "wrapper", known, async (id) => read(id)))
     .flatMap((operation) => operation.type === "node.set-styles" ? [[operation.nodeId, operation.styles]] : []));
 
+/** jsdom keeps these whole, a browser doesn't. */
+const SHORTHANDS: Record<string, string[]> = {
+  gap: ["row-gap", "column-gap"], inset: ["top", "right", "bottom", "left"], font: ["font-style", "font-weight", "font-size", "line-height", "font-family"],
+};
+
 // jsdom has neither.
 beforeAll(() => {
+  const setProperty = CSSStyleDeclaration.prototype.setProperty;
+  vi.spyOn(CSSStyleDeclaration.prototype, "setProperty").mockImplementation(function (this: CSSStyleDeclaration, name, value, priority) {
+    for (const part of SHORTHANDS[name] ?? [name]) setProperty.call(this, part, name === "font" && value !== "inherit" ? "inherit" : value, priority);
+  });
   vi.stubGlobal("CSS", { escape: (value: string) => value });
   vi.stubGlobal("CSSStyleSheet", class {
     cssRules!: CSSRuleList;
@@ -44,6 +53,17 @@ it("writes values the way they were written, and of two that overlap the one tha
     "background-color": { value: "var(--sea)", selector: child }, padding: { value: "4px", selector: ".item" }, "padding-left": { value: "20px", selector: child },
   }, { paddingLeft: "20px" });
   expect(await kept(`${child}{background-color:var(--sea);padding-left:20px}.item{padding:4px}`, ["a"], [layer])).toEqual({ a: { "background-color": "var(--sea)", "padding-left": "20px" } });
+});
+
+it.each([["gap", "10px"], ["inset", "4px"], ["font", "600 13px/1.4 Arial"]])("keeps %s, whose parts have names of their own", async (name, value) => {
+  const css = SHORTHANDS[name]!.map((part) => `${part}:${value}`).join(";");
+  expect(await kept(`.row > .item{${css}}`, ["a"], [node("a", { [name]: { value, selector: ".row > .item" } })])).toEqual({ a: { [name]: value } });
+});
+
+it("keeps the rest of a shorthand when another rule wins one part of it", async () => {
+  const layer = node("a", { "column-gap": { value: "9px", selector: ".item" } }, { rowGap: "4px", columnGap: "9px" }, ["gap", "column-gap"]);
+  expect(await kept(".row > .item{row-gap:4px;column-gap:4px}", ["a"], [layer])).toEqual({ a: { "row-gap": "4px" } });
+  expect(await kept(".row > .item{color:red}", ["a"], [layer])).toEqual({});
 });
 
 it("reads a word inside a layer only when its rule stops matching", async () => {

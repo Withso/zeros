@@ -9,10 +9,10 @@ interface Rule { selector: string; styles: Map<string, string> }
 
 /** Only these can match otherwise once a wrapper stands in between. */
 const MAY_CHANGE = /[>+~*]|\bdiv\b|:(?:first|last|nth|only|empty|has)/;
-const camel = (name: string) => name.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase());
+const cssName = (key: string) => key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
 const matches = (element: Element, selector: string) => { try { return element.matches(selector); } catch { return false; } };
 
-/** `padding: 4px` as its four sides. */
+/** `padding: 4px` as its four sides, `gap: 4px` as rows and columns. */
 const parts = (style: CSSStyleDeclaration) => new Map(Array.from(style, (name) => [name, style.getPropertyValue(name)]));
 function partsOf(name: string, value: string): Map<string, string> {
   const { style } = document.createElement("i");
@@ -44,12 +44,22 @@ function rulesOf(css: string): Rule[] {
   return rules;
 }
 
-interface Declaration { property: string; value: string; part: string; selector?: string }
-/** What gives a layer one side or part: `padding` as well as `padding-left`. */
-const declarationsOf = (node: Node | null, name: string) => Object.entries(node?.authoredStyles ?? {}).flatMap(([property, { value, selector }]): Declaration[] => {
-  const part = property === name ? value : name.startsWith(property.split("-")[0]!) ? partsOf(property, value).get(name) : undefined;
-  return part === undefined ? [] : [{ property, value, part, selector }];
-});
+interface Declaration { property: string; value: string; parts: Map<string, string>; selector?: string }
+const partOf = ({ property, value, parts }: Declaration, name: string) => property === name ? value : parts.get(name);
+
+/** What a frame says about a layer, each side and part by its own name. */
+function readingOf(node: Node | null) {
+  const declarations = Object.entries(node?.authoredStyles ?? {}).map(([property, { value, selector }]): Declaration => ({ property, value, parts: partsOf(property, value), selector }));
+  // The frame leaves a shorthand out of these once another rule wins one of
+  // its parts, and reports `inset-block` as top and bottom. The names and the
+  // computed values are still there.
+  const named = new Set((node?.authoredStyleProperties ?? []).flatMap((property) =>
+    [property, .../^(?:top|right|bottom|left)$/.test(property) ? ["inset-block", "inset-inline"] : []].flatMap((name) => [...partsOf(name, "inherit").keys()])));
+  const shown = new Map<string, string>();
+  for (const [key, value] of Object.entries(node?.styles ?? {})) for (const [name, part] of partsOf(cssName(key), value))
+    if (name === cssName(key) || !shown.has(name)) shown.set(name, part);
+  return { declarations, named, shown };
+}
 
 /** What keeps the look of every layer when `wrap` puts a wrapper between a
  * parent and its layers. A rule such as `.row > .item` or `:first-child` then
@@ -84,20 +94,21 @@ export async function designKeepLookOperations(
     const lost = new Map(loose.flatMap(({ styles }, at) => before[index]![at] && !after[at] ? [...styles] : []));
     const gained = new Set(loose.flatMap(({ styles }, at) => !before[index]![at] && after[at] ? [...styles.keys()] : []));
     if (!nodeId || (!lost.size && !gained.size)) return null;
-    const node = details.get(nodeId) ?? await read(nodeId), own = new Set([...Array.from(layer.style), ...Object.keys(set.get(nodeId) ?? {})]);
+    const { declarations, named, shown } = readingOf(details.get(nodeId) ?? await read(nodeId)), own = new Set([...Array.from(layer.style), ...Object.keys(set.get(nodeId) ?? {})]);
     const due = new Map<string, Declaration[]>();
     for (const name of new Set([...lost.keys(), ...gained])) {
-      const declared = declarationsOf(node, name);
+      const declared = declarations.filter((declaration) => partOf(declaration, name) !== undefined);
       const held = !gained.has(name) && declared.length > 0 && declared.every(({ selector }) => selector && matches(layer, selector));
       if (!own.has(name) && !held) due.set(name, declared);
     }
     const whole: Styles = {}, single: Styles = {};
     for (const [name, declared] of due) {
-      const [first] = declared, shown = node?.styles[camel(name)];
-      if (declared.length === 1 && [...partsOf(first!.property, first!.value).keys()].every((part) => due.get(part)?.length === 1)) whole[first!.property] = first!.value;
+      const [first] = declared;
+      if (declared.length === 1 && [...first!.parts.keys()].every((part) => due.get(part)?.length === 1)) whole[first!.property] = first!.value;
       else {
         // Of `padding` and `padding-left` the one that won shows in the result.
-        const value = first ? declared.find(({ part }) => /auto|%/.test(part))?.part ?? shown
+        const texts = first ? declared.map((declaration) => partOf(declaration, name)) : [lost.get(name)];
+        const value = first || named.has(name) ? texts.find((text) => text && /auto|%/.test(text)) ?? shown.get(name) ?? texts[0]
           : gained.has(name) ? "revert" : name.startsWith("--") ? lost.get(name) : undefined;
         if (value) single[name] = value;
       }
