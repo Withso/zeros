@@ -257,7 +257,9 @@ import { canEditDesignNodeText } from "./design-node-capabilities";
 import { designCreateComponentBrief } from "./design-agent-brief";
 import { designComponentCandidate } from "./design-component-candidate";
 import { DesignCanvasMenu, designMenuTarget, type DesignCanvasMenuLayer } from "./design-canvas-menu";
-import { designSelectionStandsFree, useDesignPalette } from "./design-palette";
+import { designLayersStand } from "./design-flow-wrap";
+import { designKeepLookOperations } from "./design-wrap-look";
+import { designSelectionStands, useDesignPalette } from "./design-palette";
 import { designMainComponentOf, openDesignMainComponent } from "./state/design-main-component";
 import { designCanvasStyleToolsBlocked, DesignComponentPartWriteError, designComponentIdentityLabel, designComponentInstanceIdentity, designComponentSelectionIdentity, designComponentPartHost, designComponentTextLock, designFrameComponentPresentation, designLayerDisplayName, isDesignComponentPartNodeId } from "./state/design-component-parts";
 import { designDeclaredVariants, useDesignComponentVariantStore } from "./state/design-component-variants";
@@ -7587,7 +7589,14 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             const orderedNodes = [...(nodes as DesignRuntimeNodeDetails[])].sort(
               (first, second) => (siblingOrder.get(first.oid) ?? 0) - (siblingOrder.get(second.oid) ?? 0),
             );
-            operations = designWrapSelectionOperations(parent, orderedNodes, wrapperId!, kind);
+            const flows = designLayersStand(orderedNodes) === "flow";
+            const siblings = flows ? (await Promise.all([...siblingOrder.keys()].map(id => runtime.getNodeDetails(id)))).flatMap(node => node ?? []) : [];
+            operations = designWrapSelectionOperations(parent, orderedNodes, wrapperId!, kind, siblings);
+            if (flows) {
+              const { source, sourceVersion } = await designFrame(workspaceId, measuredFrame.file, 0);
+              if (sourceVersion !== measuredFrame.sourceVersion) throw new Error("The frame changed. Try again.");
+              operations.push(...await designKeepLookOperations(source, operations, wrapperId!, siblings, id => runtime.getNodeDetails(id)));
+            }
             selectIds = [wrapperId!];
           }
           if (!current()) return;
@@ -10996,7 +11005,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           <DesignCanvasMenu open={active && hitStackMenu.workspaceId === workspaceId} anchor={hitStackMenu.anchor}
             frame={hitStackMenu.frame} layers={hitStackMenu.layers} canvas={viewportRef}
             selected={view.selectedTargets.flatMap(({ frame, nodeId }) => nodeId && frame === hitStackMenu.frame.file ? [nodeId] : [])}
-            free={designSelectionStandsFree(hitStackMenu.workspaceId)} hiding={designSelectionHiding(hitStackMenu.workspaceId)}
+            stands={designSelectionStands(hitStackMenu.workspaceId)} hiding={designSelectionHiding(hitStackMenu.workspaceId)}
             main={mainAction ? { label: mainAction, open: openSelectedMain } : null}
             onClose={() => setHitStackMenu(null)}
             onSelectLayer={(nodeId) => void selectMenuLayer(hitStackMenu.frame, nodeId)}
