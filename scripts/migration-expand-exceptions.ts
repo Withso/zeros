@@ -8,6 +8,7 @@ LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, pg_temp 
 DECLARE
   editable constant text[] := ARRAY['agent','model','effort','fast','revision','updated_at'];
   machine uuid;
+  retry_id text;
 BEGIN
   IF NOT app_is_system() OR OLD.owner_user_id IS DISTINCT FROM app_current_user()
      OR OLD.org_id::text IS DISTINCT FROM current_setting('app.bot_org_id',true)
@@ -15,7 +16,6 @@ BEGIN
      OR NEW.revision <> OLD.revision + 1 OR OLD.lifecycle <> 'active'
      OR (to_jsonb(NEW) - editable) IS DISTINCT FROM (to_jsonb(OLD) - editable)
      OR NEW.agent NOT IN ('claude','cursor')
-     OR EXISTS (SELECT 1 FROM cloud_v2_bot_queue WHERE bot_id=OLD.id AND message IS NOT NULL)
   THEN
     RAISE EXCEPTION 'Bot identity is immutable' USING ERRCODE = '42501';
   END IF;
@@ -23,6 +23,29 @@ BEGIN
   -- Profiles predating the explicit binding still use their first turn.
   machine := coalesce(OLD.parent_workspace_id,
     (SELECT workspace_id FROM cloud_v2_bot_turns WHERE bot_id=OLD.id AND ordinal=1));
+  IF nullif(current_setting('app.bot_retry_turn',true),'') IS NOT NULL THEN
+    SELECT t.id::text INTO retry_id FROM cloud_v2_bot_turns t JOIN cloud_v2_workspaces w ON w.id=t.workspace_id
+      JOIN cloud_v2_prompt_outbox p ON p.workspace_id=w.id AND p.chat_id=t.chat_id::text AND p.user_message_id=t.id::text
+      WHERE t.bot_id=OLD.id AND t.id::text=current_setting('app.bot_retry_turn',true)
+        AND t.ordinal=(SELECT max(ordinal) FROM cloud_v2_bot_turns WHERE bot_id=OLD.id)
+        AND w.id=machine AND w.bot_parent->>'chatId'=t.chat_id::text AND w.state='failed'
+        AND t.reply IS NULL AND p.begun_at IS NULL AND p.cancel_cause IS NULL
+        AND (p.start_failed OR (p.state IN ('queued','inboxed') AND NOT p.cancel_requested));
+    IF retry_id IS NULL THEN RAISE EXCEPTION 'Bot retry changed' USING ERRCODE = '42501'; END IF;
+  END IF;
+  IF retry_id IS NULL AND EXISTS (SELECT 1 FROM cloud_v2_bot_queue WHERE bot_id=OLD.id AND message IS NOT NULL)
+     AND (
+       EXISTS (SELECT 1 FROM cloud_v2_bot_queue WHERE bot_id=OLD.id AND message IS NOT NULL AND editing)
+       OR NOT EXISTS (
+         SELECT 1 FROM (SELECT id,choice FROM cloud_v2_bot_queue WHERE bot_id=OLD.id
+           AND message IS NOT NULL ORDER BY position LIMIT 1) q
+         WHERE q.id::text=current_setting('app.bot_queue_head',true)
+           AND q.choice=jsonb_build_object('agent',NEW.agent,'model',NEW.model,'effort',NEW.effort,'fast',NEW.fast)
+       )
+     ) THEN
+    RAISE EXCEPTION 'Bot queue changed' USING ERRCODE = '42501';
+  END IF;
+
   IF EXISTS (
     SELECT 1 FROM cloud_v2_workspaces w
     WHERE w.id=machine AND (
@@ -36,6 +59,7 @@ BEGIN
   ) OR EXISTS (
     SELECT 1 FROM cloud_v2_prompt_outbox p WHERE p.workspace_id=machine
       AND p.state IN ('queued','inboxed','dispatching','accepted')
+      AND p.user_message_id IS DISTINCT FROM retry_id
   ) THEN
     RAISE EXCEPTION 'Bot is not idle' USING ERRCODE = '42501';
   END IF;

@@ -4,7 +4,7 @@ import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { HttpError } from "../authz.js";
 import { rateLimit } from "../ratelimit.js";
-import { BotModelChangeSchema, CloudBotCreateSchema, cloudBotRequestKey, CloudBotUpdateSchema, type CloudBot, type CloudBots } from "./bots.js";
+import { BotChoiceSchema, CloudBotCreateSchema, cloudBotRequestKey, CloudBotUpdateSchema, type CloudBot, type CloudBots } from "./bots.js";
 import { BotMessageSchema, type CloudBotConversations } from "./bot-conversations.js";
 import { requireBotModel, type BotAgent } from "./bot-options.js";
 import type { SourceQuery, SourceRepository, readBotSource } from "./bot-source.js";
@@ -28,7 +28,8 @@ const revision = z.strictObject({ expectedRevision: z.number().int().positive().
 const edit = revision.extend({ text: BotMessageSchema.shape.text.optional(), editing: z.boolean().optional() })
   .refine(value => value.text !== undefined || value.editing !== undefined);
 const uuid = z.uuid().toLowerCase();
-const recover = revision.extend({ retryMessageId: uuid.optional() });
+const sendQueued = revision.extend({ choice: BotChoiceSchema.optional() });
+const recover = sendQueued.extend({ retryMessageId: uuid.optional() }).refine(input => !input.choice || !!input.retryMessageId);
 const createSchema = CloudBotCreateSchema.extend({ projectRevision: z.string().regex(/^[a-f0-9]{64}$/).optional() })
   .refine(value => (value.projectId === undefined) === (value.projectRevision === undefined));
 function parse<T>(schema: z.ZodType<T>, value: unknown): T {
@@ -107,23 +108,18 @@ export function createBotRoutes(deps: BotRouteDeps): Hono {
     return c.json({ bot: profile(bot) });
   });
   if (conversations) {
-    app.patch(`${root}/:id/model`, write, limit, async c => {
-      const change = parse(BotModelChangeSchema, await c.req.json().catch(() => null));
-      const bot = await conversations.changeModel(parse(uuid, c.req.param("org")), c.get("user"), parse(uuid, c.req.param("id")), change);
-      return c.json({ bot: profile(bot) });
-    });
     const messages = `${root}/:id/messages`;
     app.post(messages, write, limit, async c => {
       const key = parse(cloudBotRequestKey, c.req.header("Idempotency-Key"));
-      const { text } = parse(BotMessageSchema, await c.req.json().catch(() => null));
-      const accepted = await conversations.send(parse(uuid, c.req.param("org")), c.get("user"), parse(uuid, c.req.param("id")), key, text);
+      const { text, choice } = parse(BotMessageSchema, await c.req.json().catch(() => null));
+      const accepted = await conversations.send(parse(uuid, c.req.param("org")), c.get("user"), parse(uuid, c.req.param("id")), key, text, choice);
       return c.json(accepted, 202);
     });
     const queue = `${root}/:id/queue/:itemId`;
     for (const action of ["edit", "remove", "send"] as const) {
       app.on(action === "send" ? "POST" : action === "edit" ? "PATCH" : "DELETE", action === "send" ? queue + "/send" : queue,
         write, limit, async c => {
-          const input = parse(action === "edit" ? edit : revision, await c.req.json().catch(() => null));
+          const input = parse(action === "edit" ? edit : action === "send" ? sendQueued : revision, await c.req.json().catch(() => null));
           await conversations.queue(parse(uuid, c.req.param("org")), c.get("user"), parse(uuid, c.req.param("id")),
             parse(uuid, c.req.param("itemId")), action, input);
           return c.json({ ok: true });
@@ -134,7 +130,7 @@ export function createBotRoutes(deps: BotRouteDeps): Hono {
         write, limit, async c => {
           const input: z.infer<typeof recover> = parse(action === "recover" ? recover : revision, await c.req.json().catch(() => null));
           await conversations.lifecycle(parse(uuid, c.req.param("org")), c.get("user"), parse(uuid, c.req.param("id")),
-            action, input.expectedRevision, input.retryMessageId);
+            action, input.expectedRevision, input.retryMessageId, input.choice);
           return c.json({ ok: true });
         });
     }

@@ -46,14 +46,17 @@ export const CloudBotCreateSchema = z.strictObject({
   effort: z.string().min(1).max(64).regex(/^[a-zA-Z0-9_-]+$/).nullable().default(null),
   fast: z.boolean().default(false),
 });
-export const BotModelChangeSchema = z.strictObject({
-  expectedRevision: z.number().int().positive().max(2_147_483_647),
+export const BotChoiceSchema = z.strictObject({
   agent: z.enum(["claude", "cursor"]),
   model: CloudBotCreateSchema.shape.model,
   effort: CloudBotCreateSchema.shape.effort.removeDefault(),
   fast: z.boolean(),
 });
-export type BotModelChange = z.infer<typeof BotModelChangeSchema>;
+export type BotChoice = z.infer<typeof BotChoiceSchema>;
+
+export function botChoice({ agent, model, effort, fast }: CloudBot): BotChoice {
+  return BotChoiceSchema.parse({ agent, model, effort, fast });
+}
 
 export const CloudBotUpdateSchema = z.strictObject({
   expectedRevision: z.number().int().positive().max(2_147_483_647),
@@ -175,12 +178,12 @@ export async function approvedScope(tx: Tx, org: string, user: string, projectId
   return rows.map(({ repository, repositoryId, defaultBranch, fetchSubmodules }) => ({ repository, repositoryId, defaultBranch, fetchSubmodules }));
 }
 
-export async function saveBotModel(tx: Tx, current: CloudBot, change: BotModelChange) {
-  await tx.query("SELECT set_config('app.bot_model_change',$1,true)", [current.id + ":" + change.expectedRevision]);
+export async function saveBotModel(tx: Tx, current: CloudBot, change: BotChoice) {
+  await tx.query("SELECT set_config('app.bot_model_change',$1,true)", [current.id + ":" + current.revision]);
   const row = (await tx.query<Row>(`UPDATE cloud_v2_bots AS b SET agent=$5,model=$6,effort=$7,fast=$8,
     revision=revision+1,updated_at=clock_timestamp()
     WHERE org_id=$1 AND owner_user_id=$2 AND id=$3 AND revision=$4 AND lifecycle='active' RETURNING ${columns}`,
-  [current.organizationId, current.ownerUserId, current.id, change.expectedRevision,
+  [current.organizationId, current.ownerUserId, current.id, current.revision,
     change.agent, change.model, change.effort, change.fast])).rows[0];
   if (!row) throw notFound();
   return bot(row);
