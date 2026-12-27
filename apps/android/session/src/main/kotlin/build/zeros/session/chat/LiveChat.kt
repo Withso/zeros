@@ -101,14 +101,26 @@ public fun rememberLiveChat(
     val current by rememberUpdatedState(facts)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val pages = remember(chat) { Pages() }
-    LaunchedEffect(opened, pages, chat, agent, lifecycle) {
+    LaunchedEffect(opened, pages, chat, agent, link, lifecycle, facts.isNew) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            combine(chat.state, agent?.now ?: flowOf(AgentNow()), snapshotFlow { current }, ::Triple)
+            val shown = if (current.isNew) chat.state else chat.showing(link)
+            combine(shown, agent?.now ?: flowOf(AgentNow()), snapshotFlow { current }, ::Triple)
                 .conflate()
-                .collect { (state, now, known) -> opened.state = pages.contentOf(state, now, known) }
+                .collect { (state, now, known) -> opened.show(pages.contentOf(state, now, known)) }
         }
     }
     return opened
+}
+
+/** A selection belongs to the laid out words of one row. Its offsets can become invalid when Markdown closes. */
+private fun OpenedChat.show(next: ChatContentState) {
+    val key = held.selecting
+    if (key != null) {
+        fun ChatContentState.selected() =
+            (this as? ChatContentState.Messages)?.chat?.let { it.lines.getOrNull(it.place(key)) }
+        if (state.selected() != next.selected()) held.stopSelecting()
+    }
+    state = next
 }
 
 /** Makes the pages of one chat, each from the one before. Another agent may come while one is being made. */
@@ -158,7 +170,7 @@ private class Pages {
             last?.takeIf { it.transcript === transcript && it.live == live && it.isOf(facts) }
                 ?: withContext(Dispatchers.Default) {
                     val read = reader.read(transcript, live).before(facts.replaced).with(facts.outgoing)
-                    Page(transcript, live, facts.outgoing, facts.replaced, ShownChat(read))
+                    Page(transcript, live, facts.outgoing, facts.replaced, ShownChat(read, last?.shown))
                 }.also { last = it }
         return ChatContentState.Messages(
             chat = page.shown,
