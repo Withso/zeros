@@ -31,7 +31,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -65,6 +64,7 @@ import build.zeros.composer.voice.VoiceBar
 import build.zeros.composer.voice.rememberMicrophone
 import build.zeros.core.composer.SuggestionList
 import build.zeros.core.composer.label
+import build.zeros.design.ZerosBackBeforeKeyboard
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosIconButton
 import build.zeros.design.ZerosMotion
@@ -119,7 +119,7 @@ private fun Field(
     }
     val isOpen = state.isFocused || state.isWanted || state.hasPhotos || look.tiles.isNotEmpty() || look.isChanging
     CloseWithTheKeyboard(state)
-    CloseBeforeTheChat(state)
+    CloseBeforeTheChat(state, look.list != null, actions)
     LaunchedEffect(state.isWanted) {
         if (state.isWanted) {
             state.focus.requestFocus()
@@ -209,16 +209,11 @@ private fun CloseWithTheKeyboard(state: ComposerState) {
     val density = LocalDensity.current
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
-    // Beside a real keyboard it has no height, and Android still gives it the first swipe.
-    val isShown by rememberUpdatedState(WindowInsets.isImeVisible)
     LaunchedEffect(insets, density) {
         snapshotFlow { insets.getBottom(density) > 0 }.drop(1).collect { isThere ->
             if (isThere && state.hasPhotos) state.over = null
             if (!isThere && state.isFocused && !state.hasPhotos) focus.clearFocus()
         }
-    }
-    LaunchedEffect(state) {
-        snapshotFlow { isShown }.drop(1).collect { if (!it && state.isFocused && !state.hasPhotos) focus.clearFocus() }
     }
     LaunchedEffect(state) {
         snapshotFlow { state.hasPhotos }.dropWhile { !it }.collect { hasPhotos ->
@@ -233,12 +228,24 @@ private fun CloseWithTheKeyboard(state: ComposerState) {
 
 /**
  * The keyboard closes itself when a person goes back. While it is still on its way, or stands on a desk, the swipe would
- * leave the chat.
+ * leave the chat. Beside one on a desk, Android 17 opens its own without any height, and that would take the first swipe.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CloseBeforeTheChat(state: ComposerState) {
+private fun CloseBeforeTheChat(
+    state: ComposerState,
+    hasList: Boolean,
+    actions: ComposerActions,
+) {
     val focus = LocalFocusManager.current
-    BackHandler(state.isFocused && state.over == null) { focus.clearFocus() }
+    val insets = WindowInsets.imeAnimationTarget
+    val density = LocalDensity.current
+    val isFlat by remember(insets, density) { derivedStateOf { insets.getBottom(density) == 0 } }
+    val isWriting = state.isFocused && state.over == null
+    BackHandler(isWriting) { focus.clearFocus() }
+    ZerosBackBeforeKeyboard(isWriting && isFlat && WindowInsets.isImeVisible) {
+        if (hasList) actions.closeList() else focus.clearFocus()
+    }
 }
 
 @Composable

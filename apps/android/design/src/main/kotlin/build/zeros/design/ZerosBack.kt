@@ -24,6 +24,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -157,7 +158,6 @@ private fun <T : Any> BackBeforeTheKeyboard(
     isEnabled: Boolean,
     onBack: () -> Unit,
 ) {
-    val dispatcher = LocalNavigationEventDispatcherOwner.current?.navigationEventDispatcher ?: return
     val scope = rememberCoroutineScope()
     val handler = remember(swipe, scope) { FirstBack(swipe, scope) }
     var hasStayed by remember(isEnabled) { mutableStateOf(true) }
@@ -165,8 +165,33 @@ private fun <T : Any> BackBeforeTheKeyboard(
     SideEffect {
         handler.current = current
         handler.onBack = onBack
-        handler.isBackEnabled = isEnabled && hasStayed
     }
+    BeforeTheKeyboard(handler, isEnabled && hasStayed)
+}
+
+/** Back before a keyboard that takes it although nobody can see it. */
+@Composable
+public fun ZerosBackBeforeKeyboard(
+    isEnabled: Boolean,
+    onBack: () -> Unit,
+) {
+    val now by rememberUpdatedState(onBack)
+    val handler =
+        remember {
+            object : NavigationEventHandler<NavigationEventInfo>(NavigationEventInfo.None, isBackEnabled = false) {
+                override fun onBackCompleted() = now()
+            }
+        }
+    BeforeTheKeyboard(handler, isEnabled)
+}
+
+@Composable
+private fun BeforeTheKeyboard(
+    handler: NavigationEventHandler<*>,
+    isEnabled: Boolean,
+) {
+    val dispatcher = LocalNavigationEventDispatcherOwner.current?.navigationEventDispatcher ?: return
+    SideEffect { handler.isBackEnabled = isEnabled }
     DisposableEffect(dispatcher, handler) {
         dispatcher.addHandler(handler, NavigationEventDispatcher.PRIORITY_OVERLAY)
         onDispose { handler.remove() }

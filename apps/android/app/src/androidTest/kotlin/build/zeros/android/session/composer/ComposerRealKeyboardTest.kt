@@ -15,15 +15,20 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import build.zeros.android.pressBack
 import build.zeros.android.tellKeyboard
 import build.zeros.android.useWholeScreen
 import build.zeros.composer.Composer
@@ -32,6 +37,8 @@ import build.zeros.composer.rememberComposer
 import build.zeros.design.ZerosTheme
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -51,6 +58,10 @@ class ComposerRealKeyboardTest {
     /** How often the person went back out of the chat. */
     private var left = 0
 
+    /** Takes Back where Android's keyboard would: before all that the app says without a priority. */
+    private var hasKeyboard by mutableStateOf(false)
+    private var taken = 0
+
     @Before
     fun open() {
         rule.runOnUiThread {
@@ -66,6 +77,7 @@ class ComposerRealKeyboardTest {
                     Box(Modifier.fillMaxSize(), Alignment.BottomCenter) {
                         ComposerField(look, composer.state, composer, composer.dictation)
                     }
+                    if (hasKeyboard) BackHandler { taken++ }
                 }
             }
         }
@@ -107,14 +119,29 @@ class ComposerRealKeyboardTest {
 
     /** For a phone without any keyboard, such as the one of Robolectric. */
     @Test
-    fun aKeyboardWithoutHeightTakesTheFieldAlong() {
+    fun aKeyboardWithoutHeightNeverTakesBack() {
         assumeTrue(keyboards.isEmpty())
         rule.onNodeWithText("Send follow up").performClick()
         rule.tellKeyboard(isShown = true)
+        hasKeyboard = true
         waitFor { composer.state.isFocused }
-        rule.tellKeyboard(isShown = false)
-        waitFor { !composer.state.isFocused }
+        rule.onNode(hasSetTextAction()).performTextInput("@")
+        rule.pressBack()
+        assertNull(composer.look.value.list)
+        assertTrue(composer.state.isFocused)
+        rule.pressBack()
+        assertFalse(composer.state.isFocused)
+        assertEquals(0, taken)
         assertEquals(0, left)
+    }
+
+    /** Android opens a keyboard in steps, and in between it can say that there is none. */
+    @Test
+    fun aKeyboardThatIsStillComingLeavesTheCursor() {
+        assumeTrue(keyboards.isEmpty())
+        rule.onNodeWithText("Send follow up").performClick()
+        listOf(true, false, true).forEach(rule::tellKeyboard)
+        assertTrue(composer.state.isFocused)
     }
 
     /** Through Android, which asks the keyboard first. */
