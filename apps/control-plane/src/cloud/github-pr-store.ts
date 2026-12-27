@@ -179,8 +179,10 @@ export class CloudGithubPrStore {
         throw new HttpError(409, "github_repository_changed", "The saved GitHub repository identity changed.");
       if (current.other) {
         // A repository after the first: its identity was verified at create; only its current name is kept.
-        await tx.query(`INSERT INTO cloud_v2_github_workspace_repositories(workspace_id,repository_id,canonical_repository) VALUES($1,$2,$3)
+        await tx.query(`INSERT INTO cloud_v2_github_workspace_repositories(workspace_id,repository_id,canonical_repository,repository_observed_at)
+          VALUES($1,$2,$3,clock_timestamp())
           ON CONFLICT(workspace_id,repository_id) DO UPDATE SET canonical_repository=EXCLUDED.canonical_repository,
+            repository_observed_at=EXCLUDED.repository_observed_at,
             updated_at=CASE WHEN cloud_v2_github_workspace_repositories.canonical_repository IS DISTINCT FROM EXCLUDED.canonical_repository
               THEN clock_timestamp() ELSE cloud_v2_github_workspace_repositories.updated_at END`,
           [context.workspaceId, identity.repositoryId, identity.repository]);
@@ -343,13 +345,24 @@ export class CloudGithubPrStore {
         input.headSha, keep, keepPr, input.upstreamSha ?? null, input.upstreamSha !== undefined]);
   }
 
-  async mergedPulls(tx: Tx, context: CloudGithubPrContext, before?: number) {
-    const { rows } = await tx.query<{ number: number; merged_at: Date; head_sha: string }>(
-      `SELECT pr_number AS number, merged_at, head_sha FROM cloud_v2_merged_pulls
-       WHERE workspace_id=$1 AND repository_id=$2 AND pr_number < $3::bigint
-       ORDER BY pr_number DESC LIMIT 101`, [context.workspaceId, context.repositoryId, before ?? 2_147_483_648]);
+  async mergedPulls(tx: Tx, context: CloudGithubPrContext, generation: string, before?: number) {
+    // A stopped workspace can verify a transfer without refreshing checkout metadata.
+    // Compare observations for this ID only, under the reader's admitted connection.
+    const bindings = context.other ? "cloud_v2_github_workspace_repositories" : "cloud_v2_github_workspaces";
+    const { rows } = await tx.query<{ repository: string | null; number: number; merged_at: Date; head_sha: string }>(
+      `SELECT p.pr_number AS number, p.merged_at, p.head_sha,
+         CASE WHEN g.repository_observed_at > v.verified_at THEN g.canonical_repository
+              ELSE coalesce(v.canonical_repository, g.canonical_repository) END AS repository
+       FROM cloud_v2_merged_pulls p
+       LEFT JOIN ${bindings} g ON g.workspace_id=p.workspace_id AND g.repository_id=p.repository_id
+       LEFT JOIN cloud_github_source_verifications v ON v.repository_id=p.repository_id
+         AND v.org_id=$4 AND v.owner_user_id=$5 AND v.fingerprint=$6 AND v.failure_code IS NULL AND v.verified_at IS NOT NULL
+       WHERE p.workspace_id=$1 AND p.repository_id=$2 AND p.pr_number < $3::bigint
+       ORDER BY p.pr_number DESC LIMIT 101`,
+      [context.workspaceId, context.repositoryId, before ?? 2_147_483_648,
+        context.organizationId, context.actorUserId ?? context.creatorUserId, generation]);
     const items = rows.slice(0, 100).map(row => ({
-      repository: context.repository, number: row.number, mergedAt: row.merged_at.getTime(), headSha: row.head_sha,
+      repository: row.repository ?? context.repository, number: row.number, mergedAt: row.merged_at.getTime(), headSha: row.head_sha,
     }));
     return { items, nextBefore: rows.length > 100 ? items[99]!.number : null };
   }

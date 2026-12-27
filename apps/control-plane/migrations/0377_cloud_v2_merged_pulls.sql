@@ -1,6 +1,10 @@
 -- zeros-migration: expand
 SET LOCAL lock_timeout = '5s';
 
+-- Match the first repository's name observation time. A checkout update
+-- alone cannot establish which verified name is newer after a transfer.
+ALTER TABLE cloud_v2_github_workspace_repositories ADD COLUMN repository_observed_at timestamptz;
+
 CREATE TABLE cloud_v2_merged_pulls (
   workspace_id uuid NOT NULL REFERENCES cloud_v2_workspaces(id) ON DELETE CASCADE,
   repository_id bigint NOT NULL CHECK (repository_id > 0),
