@@ -52,6 +52,19 @@ class WorkspaceRoomsTest {
         }
 
     @Test
+    fun `a side chat with messages is a conversation, even when it began in another client`() =
+        phone({
+            add("side", "Timing", kind = "side")
+            say("side", "How long?", role = "user")
+            add("empty", "New", kind = "side")
+            add("terminal", "Shell", kind = "terminal")
+            say("terminal", "Output")
+        }) { phone ->
+            phone.start()
+            assertEquals(listOf("side"), phone.open)
+        }
+
+    @Test
     fun `a name suggested from the raw first prompt never shows the handoff`() =
         phone({
             add("whole", title = "<context_handoff from=\"One\">\nOld\n</context_handoff>\n\nUser message:\nVisible")

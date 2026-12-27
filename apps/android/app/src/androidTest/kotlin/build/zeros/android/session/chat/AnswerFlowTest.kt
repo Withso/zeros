@@ -28,6 +28,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
+import build.zeros.android.cloud.SampleChat
 import build.zeros.android.cloud.SampleMessages
 import build.zeros.android.cloud.SampleScenes
 import build.zeros.android.cloud.text
@@ -42,10 +43,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.time.Instant
 import java.util.Base64
+import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class AnswerFlowTest : AboveFlow() {
+    private val prefix =
+        "<context_handoff from=\"Work\" kind=\"side_chat\">\nEarlier words\n</context_handoff>\n\nUser message:\n"
     private var bar: ActionMode? = null
 
     @Before
@@ -364,9 +369,33 @@ class AnswerFlowTest : AboveFlow() {
     }
 
     @Test
+    fun aSideChatOnTheMacCanBeOpenedAndBranchedOnThePhone() {
+        val side =
+            SampleChat(
+                UUID.randomUUID().toString(),
+                "Timing",
+                Instant.now(),
+                listOf(
+                    SampleMessages.person("Try again", turn = "completed", retryText = prefix + "Try again"),
+                    SampleMessages.agent("I will"),
+                ),
+                sideOf = chat.id,
+            )
+        workspace.chats = listOf(side) + workspace.chats
+        open()
+        compose.onNodeWithText("zeros · Timing").assertIsDisplayed()
+        hold("I will")
+        press("Side chat from here")
+        waitFor(hasText("Plan, ask, build…"))
+        send("When?")
+        app.waitUntil { prompts.isNotEmpty() }
+        val first = prompts.single()
+        assertTrue("Try again" in first.text && "I will" in first.text)
+        assertFalse("Earlier words" in first.text)
+    }
+
+    @Test
     fun editingTheFirstMessageFromAnotherDeviceKeepsItsContextHidden() {
-        val prefix =
-            "<context_handoff from=\"Work\" kind=\"side_chat\">\nEarlier words\n</context_handoff>\n\nUser message:\n"
         app.cloud.say(
             chat,
             SampleMessages.person("Try again", retryText = prefix + "Try again"),

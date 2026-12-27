@@ -856,10 +856,19 @@ public class WorkspaceRooms internal constructor(
         lines.fill(if (isShown) toFill(rooms.orEmpty()) else emptyList())
     }
 
+    /** The Mac also saves empty side tabs, before there is a conversation to open. */
+    private val ChatSummary.isConversation: Boolean
+        get() =
+            when (kind) {
+                "terminal" -> false
+                "side" -> (size?.messageCount ?: 0) > 0
+                else -> true
+            }
+
     private fun rooms(): List<Room>? {
         val listed = chats ?: return null
         val written =
-            (listed + sent).values.filter { it.kind !in OTHER_KINDS && it.id != hidden?.room?.id }.map(::room)
+            (listed + sent).values.filter { it.isConversation && it.id != hidden?.room?.id }.map(::room)
         val new = drafts.filter { (id, draft) -> id !in listed && id !in sent && (draft.hasWords || id == currentId) }
         return (written + new.map { (id, draft) -> room(id, draft) }).sortedWith(ORDER)
     }
@@ -1006,7 +1015,6 @@ public class WorkspaceRooms internal constructor(
         private const val NOT_FOUND = 404
         private const val MAX_SAVED = 200
         private const val MOST_FILLED = 40
-        private val OTHER_KINDS = setOf("terminal", "side")
         private val UNNAMED = setOf("", "Untitled", "New chat")
         private val AGENT = ServerValue.serializer(AgentId.serializer())
 
