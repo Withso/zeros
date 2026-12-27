@@ -133,6 +133,49 @@ struct SessionPageTests {
         #expect(Script.page([ask, done], working: true).live?.text == "Thinking")
     }
 
+    private func turn(_ text: String, _ model: String, agent: String = "claude", status: String = "completed") -> Script.Stored {
+        .you(text, ["turnSummary": ["agentId": .string(agent), "status": .string(status), "run": ["model": .string(model)]]])
+    }
+
+    @Test func theLineComesBeforeTheTurnThatUsedAnotherModelOrAgent() {
+        let first = turn("Plan", "claude-opus-5-5"), next = turn("Build", "claude-sonnet-5-6")
+        let last = turn("Check", "gpt-5.6", agent: "codex")
+        let page = Script.page([first, .agent("Ready"), next, .agent("Done"), last, .agent("Checked")])
+        #expect(Script.lines(page) == ["you: Plan", "answer: Ready", "line: Now with Sonnet 5.6",
+                                       "you: Build", "answer: Done", "line: Now with Codex, gpt-5.6", "you: Check", "answer: Checked"])
+        #expect(Set(page.items.map(\.id)).count == page.items.count)
+    }
+
+    @Test func onlyAdjacentAnsweredTurnsWithKnownModelsCount() {
+        let first = turn("Plan", "claude-opus-5-5"), next = turn("Build", "claude-sonnet-5-6")
+        let reply = Script.Stored.agent("Done")
+        for rows in [[next, reply], [first, reply, next], [first, next, reply],
+                     [first, reply, .you("Unknown"), reply, next, reply],
+                     [first, reply, turn("Same", "claude-opus-5-5[1m]"), reply],
+                     [first, reply, turn("Changed", "claude-sonnet-5-6", status: "cancelled"), reply],
+                     [first, reply, turn("Changed", "claude-sonnet-5-6", status: "running"), reply]] {
+            #expect(!Script.lines(Script.page(rows)).contains { $0.hasPrefix("line:") })
+        }
+    }
+
+    @Test func aMacSwitchIsNotRepeatedAndAPreviousSwitchDoesNotHideTheNextOne() {
+        let first = turn("Plan", "claude-opus-5-5"), next = turn("Build", "claude-sonnet-5-6")
+        for kind in ["model_switch", "harness_switch"] {
+            let mac = Script.Stored.tool("Switched to Sonnet 5.6", kind, ["toModel": "claude-sonnet-5-6"])
+            let page = Script.page([first, .agent("Ready"), mac, next, .agent("Done"), turn("More", "claude-opus-5-5"), .agent("OK")])
+            #expect(Script.lines(page).filter { $0.hasPrefix("line:") } == ["line: Now with Sonnet 5.6", "line: Now with Opus 5.5"])
+        }
+    }
+
+    @Test func aProviderFallbackIsNotAPickInEitherDirection() {
+        let fallback = Script.Stored.agent("Using a different model.", ["phase": "commentary",
+            "modelFallback": ["provider": "claude", "fromModel": "claude-opus-5-5", "toModel": "claude-sonnet-5-6"]])
+        let page = Script.page([turn("Plan", "claude-opus-5-5"), .agent("Ready"),
+                                turn("Build", "claude-sonnet-5-6"), fallback, .agent("Done"),
+                                turn("Check", "claude-opus-5-5"), .agent("Checked")])
+        #expect(Script.lines(page) == ["you: Plan", "answer: Ready", "you: Build", "answer: Done", "you: Check", "answer: Checked"])
+    }
+
     @Test("44: another mode, model or agent") func switches() {
         func line(_ row: Script.Stored) -> String { Script.lines(Script.page([row])).first ?? "" }
         func mode(_ to: String) -> String { line(.init(kind: "mode_switch", fields: ["from": "default", "to": .string(to), "reason": ""])) }
@@ -148,7 +191,6 @@ struct SessionPageTests {
             == "line: Now with Codex, GPT 5.6")
         #expect(harness("Switched to Codex", ["fromAgentId": "claude", "toAgentId": "codex", "toModel": .null, "harnessChanged": true])
             == "line: Now with Codex")
-        #expect(line(.agent("Zeros now uses another model.", ["phase": "commentary", "modelFallback": ["toModel": "claude-haiku-5"]])) == "line: Now with Haiku 5")
         #expect(line(.tool("EnterPlanMode", "other")) == "line: Switched to Plan")
     }
 

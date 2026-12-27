@@ -330,6 +330,18 @@ actor FixtureTransport: ShellTransport {
                 return ["index": index, "msgId": own[place].id, "kind": "text", "createdAt": 1_767_225_600_000 + place,
                         "payload": String(decoding: payload, as: UTF8.self)]
             }
+            if key.chatID == "chat-1", ProcessInfo.processInfo.arguments.contains("-fixture-model-change") {
+                let words = ["Plan the change", "Ready.", "Build it", "Built.", "Check it", "Checked."]
+                let start = 1_700_000_000_000 + index * 1000
+                var fields: [String: Any] = ["role": index.isMultiple(of: 2) ? "user" : "agent", "text": words[index]]
+                if index.isMultiple(of: 2) {
+                    fields["turnSummary"] = ["agentId": "claude", "status": "completed", "startedAt": start,
+                        "endedAt": start + 1000, "run": ["model": index == 0 ? "claude-opus-5-5" : "claude-sonnet-5-6"]]
+                }
+                let payload = try JSONSerialization.data(withJSONObject: fields)
+                return ["index": index, "msgId": "turn-\(index)", "kind": "text", "createdAt": start,
+                        "payload": String(decoding: payload, as: UTF8.self)]
+            }
             if key.chatID == "chat-4" {
                 let payload = try JSONEncoder().encode(["toolCallId": "sample", "title": "Read output sample",
                     "toolKind": "read", "status": "completed", "rawOutput": String(repeating: "x", count: 2 * 1024 * 1024) + "End of sample"])

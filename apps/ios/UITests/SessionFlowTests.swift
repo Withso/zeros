@@ -50,6 +50,17 @@ final class SessionFlowTests: SessionAsksCase {
         press(app.buttons["composer-send"])
     }
 
+    @MainActor func testAnotherModelAppearsOnceBetweenAnsweredTurns() throws {
+        let app = try open("Planning session", in: Self.own, "-fixture-model-change")
+        let lines = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Now with '"))
+        let line = app.staticTexts["Now with Sonnet 5.6"]
+        XCTAssertTrue(line.waitForExistence(timeout: 10))
+        XCTAssertEqual(lines.count, 1)
+        XCTAssertLessThan(message(app, "Ready.").frame.maxY, line.frame.midY)
+        XCTAssertLessThan(line.frame.midY, message(app, "Build it").frame.minY)
+        shoot(app, "session-44-model", settled: line)
+    }
+
     // MARK: Sending
 
     /// One message is on its way, the next one waits behind it, Stop holds what waits, and Resume lets it go.
