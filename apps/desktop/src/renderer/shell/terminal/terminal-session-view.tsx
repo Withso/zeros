@@ -13,6 +13,7 @@ import { Terminal as XTerm, type IEvent } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 import type { PtyWriteMessage } from "@zeros/protocol/messages";
+import { clearTerminal } from "@zeros/protocol/terminal-clear";
 import { registerTerminalKeyboard } from "@zeros/protocol/terminal-keyboard";
 import { terminalScrollbackLines } from "@zeros/protocol/terminal-scrollback";
 import "@xterm/xterm/css/xterm.css";
@@ -21,6 +22,7 @@ import "@xterm/xterm/css/xterm.css";
 // force-loses the oldest and would freeze panes in multi-agent sessions.
 
 import {
+  ptyClear,
   ptyCreate,
   ptyResize,
   ptyTerminals,
@@ -67,6 +69,7 @@ import {
 } from "./terminal-resize-scheduler";
 import { isContinuousLayoutResizeActive } from "./continuous-layout-resize";
 import { isUsableTerminalDimensions } from "./terminal-dimensions";
+import { matchesClearTerminalHotkey } from "./terminal-hotkeys";
 import {
   getTerminalScrollbackBytes,
   subscribeTerminalScrollbackBytes,
@@ -198,7 +201,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
   const trySpawnRef = useRef<((allowFallback?: boolean) => void) | null>(null);
   const spawnStartedRef = useRef(false);
   /** Keep an early prompt behind any history the create result will restore. */
-  const createOutputRef = useRef<Array<{ data: string; outputOffset?: number }> | null>(null);
+  const createOutputRef = useRef<Array<{ data: string; outputOffset?: number; clear?: true }> | null>(null);
   /** The end of the cloud output this xterm has applied; a reattach on the direct socket resumes from it. */
   const outputPositionRef = useRef<PtyOutputPosition | null>(null);
   const localOutputRef = useRef<ReturnType<typeof startLocalTerminalOutput>>(undefined);
@@ -279,6 +282,12 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
     host.addEventListener("focusin", refuse);
     return () => host.removeEventListener("focusin", refuse);
   }, [visible]);
+
+  const clearable = !ephemeral && !loginProvider;
+  const clearView = () => {
+    const term = xtermRef.current;
+    if (term) clearTerminal(term, () => localOutputRef.current?.clear());
+  };
 
   // Mount xterm once and defer the PTY spawn until the host reports a real size
   // (see the header).
@@ -378,6 +387,14 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       // keyup. Letting keyup through means xterm still gets it (we
       // return true), which is fine — it's a no-op for these chords.
       if (evt.type !== "keydown") return true;
+      if (clearable && matchesClearTerminalHotkey(evt)) {
+        evt.preventDefault();
+        // At once, because an older cloud or remote machine doesn't answer with the clear.
+        if (createOutputRef.current) createOutputRef.current.push({ data: "", clear: true });
+        else clearView();
+        void ptyClear({ sessionId }).catch(() => {});
+        return false;
+      }
       const mod = evt.metaKey || evt.ctrlKey;
       const shiftEnter = keyboard.shiftEnterSequence();
       if (
@@ -749,7 +766,11 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
         const held = createOutputRef.current;
         createOutputRef.current = null;
         if (held?.length && xtermRef.current === term) {
-          for (const { data, outputOffset } of held) {
+          for (const { data, outputOffset, clear } of held) {
+            if (clear) {
+              clearView();
+              continue;
+            }
             localOutput?.noteOutput(data);
             term.write(data);
             noteOutputPosition(data, outputOffset);
@@ -945,12 +966,13 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
   // One nativeListen per event in the store's router, dispatched by sessionId;
   // per-mount listeners cost O(tabs) per PTY byte.
   useEffect(() => {
-    return bindPtyWriter(sessionId, (data, outputOffset) => {
+    return bindPtyWriter(sessionId, (data, outputOffset, clear) => {
       // A parked view waiting for its first attach will receive the engine's
       // replay. Appending live bytes now would duplicate that history. Once
       // attachment starts, continue buffering output through later hides.
       if (!spawnStartedRef.current) return;
-      if (createOutputRef.current) { createOutputRef.current.push({ data, outputOffset }); return; }
+      if (createOutputRef.current) { createOutputRef.current.push({ data, outputOffset, clear }); return; }
+      if (clear) { clearView(); return; }
       localOutputRef.current?.noteOutput(data);
       if (!xtermRef.current) return;
       xtermRef.current.write(data);
@@ -1167,7 +1189,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
 
   return (
     <div className="relative size-full min-h-0 min-w-0" onMouseLeave={() => setLinkDestination(null)}>
-      <div ref={hostRef} className="size-full overflow-hidden" />
+      <div ref={hostRef} data-clearable-terminal={clearable ? "" : undefined} className="size-full overflow-hidden" />
       {find.bar}
       <TerminalAddToChat term={chatTerm} sessionId={sessionId} active={visible && !find.open} />
       {visible && linkDestination && (

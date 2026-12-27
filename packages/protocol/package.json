@@ -115,6 +115,7 @@
     "./browser-tools": "./src/browser-tools.ts",
     "./computer-use-tools": "./src/computer-use-tools.ts",
     "./device-tools": "./src/device-tools.ts",
+    "./terminal-clear": "./src/terminal-clear.ts",
     "./terminal-keyboard": "./src/terminal-keyboard.ts",
     "./terminal-scrollback": "./src/terminal-scrollback.ts",
     "./agent-control": "./src/agent-control.ts",

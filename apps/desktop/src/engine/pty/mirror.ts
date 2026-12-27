@@ -4,6 +4,7 @@ import { Terminal } from "@xterm/headless";
 import type { ITerminalAddon } from "@xterm/headless";
 import { SerializeAddon } from "@xterm/addon-serialize";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
+import { clearTerminal } from "@zeros/protocol/terminal-clear";
 import { registerTerminalKeyboard } from "@zeros/protocol/terminal-keyboard";
 import {
   terminalScrollbackBytes,
@@ -49,6 +50,10 @@ export class TerminalMirror {
   /** Keep xterm's asynchronous parser off the live PTY data path. */
   write(data: string): void {
     this.term.write(data);
+  }
+
+  clear(): void {
+    clearTerminal(this.term);
   }
 
   /** An empty xterm write is queued behind the PTY bytes already received. */
