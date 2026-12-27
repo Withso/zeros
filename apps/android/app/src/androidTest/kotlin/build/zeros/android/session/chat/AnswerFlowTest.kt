@@ -505,4 +505,86 @@ class AnswerFlowTest : AboveFlow() {
             prompts.any { it.body.toString().contains("chat-selection-") },
         )
     }
+
+    @Test fun branchDuringQueuedEdit() {
+        open()
+        compose.runOnIdle { app.cloud.isOnline = false }
+        send("Old queued words")
+        app.closeKeyboard()
+        waitFor(hasText("Waiting for connection"))
+        press("More for this message")
+        press("Edit")
+        waitFor(hasText("Editing queued message"))
+        field.performTextReplacement("New unsaved words")
+        app.closeKeyboard()
+        branch()
+        compose.runOnIdle { app.cloud.isOnline = true }
+        compose.mainClock.advanceTimeBy(3500)
+        compose.waitForIdle()
+        assertFalse(
+            "The edit was cancelled and the previous version left",
+            prompts.any { it.text == "Old queued words" },
+        )
+    }
+
+    @Test fun restartEdit() {
+        open()
+        branch()
+        compose.runOnIdle { app.cloud.isOnline = false }
+        send("Do not send the old wording")
+        app.closeKeyboard()
+        waitFor(hasText("Waiting for connection"))
+        press("More for this message")
+        press("Edit")
+        waitFor(hasText("Editing queued message"))
+        field.performTextReplacement("My new wording")
+        app.closeKeyboard()
+        compose.mainClock.advanceTimeBy(1500)
+        compose.waitForIdle()
+        app.resetPhone()
+        compose.runOnIdle { app.cloud.isOnline = true }
+        waitFor(hasText(workspace.name))
+        open()
+        compose.mainClock.advanceTimeBy(1400)
+        compose.waitForIdle()
+        assertEquals(0, prompts.size)
+        assertTrue(
+            "Replacement missing after restart",
+            compose.onAllNodesWithText("My new wording", substring = true).fetchSemanticsNodes().isNotEmpty(),
+        )
+    }
+
+    @Test fun quoteRestartEdited() {
+        open()
+        branch()
+        send("My initial")
+        app.waitUntil { prompts.firstOrNull()?.chat?.state == LiveState.Working }
+        compose.runOnIdle {
+            app.cloud.say(prompts.first().chat, SampleMessages.agent("Follow on"))
+            app.cloud.status(prompts.first().chat, LiveState.Idle)
+        }
+        app.closeKeyboard()
+        waitFor(hasText("Follow on"))
+        hold("My initial")
+        press("Edit and send again")
+        field.performTextReplacement("Revision of the first turn")
+        app.closeKeyboard()
+        compose.mainClock.advanceTimeBy(1500)
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
+        open()
+        compose.mainClock.advanceTimeBy(1500)
+        compose.waitForIdle()
+        assertTrue(
+            "Pending re-edit disappeared",
+            app.drafts.all.value.values
+                .any { it.words.text.contains("Revision of the first turn") } ||
+                compose
+                    .onAllNodesWithText(
+                        "Revision of the first turn",
+                        substring = true,
+                    ).fetchSemanticsNodes()
+                    .isNotEmpty(),
+        )
+    }
 }

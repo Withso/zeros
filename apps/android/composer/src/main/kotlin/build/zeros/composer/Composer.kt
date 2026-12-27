@@ -20,6 +20,7 @@ import build.zeros.core.composer.CommandTab
 import build.zeros.core.composer.ConnectedTool
 import build.zeros.core.composer.ContextUse
 import build.zeros.core.composer.Draft
+import build.zeros.core.composer.DraftRevision
 import build.zeros.core.composer.EditedWords
 import build.zeros.core.composer.Pill
 import build.zeros.core.composer.SendState
@@ -144,7 +145,16 @@ public class Composer internal constructor(
     internal fun leave(isRebuilt: Boolean) {
         keepWords()
         if (isEarly) work.launch { catchUp() }
-        if (!isRebuilt && !isSaving) stopChanging()
+        if (!isSaving) {
+            if (draft.changing.value
+                    ?.asked
+                    ?.restorable == true
+            ) {
+                draft.detach()
+            } else if (!isRebuilt) {
+                stopChanging()
+            }
+        }
         dictation.leave()
         attaching.closeProblem()
         screen.cancel()
@@ -165,6 +175,12 @@ public class Composer internal constructor(
     }
 
     /** A message comes back into the field to be changed. */
+    public suspend fun savedRevision(): DraftRevision? = draft.savedRevision()
+
+    public fun returnRevision(revision: DraftRevision) {
+        draft.changeOwn { revision.message.followedBy(it.copy(revision = null)) }
+    }
+
     public fun edit(message: MessageToChange) {
         if (isEarly) return later { edit(message) }
         stopChanging()
@@ -254,7 +270,7 @@ public class Composer internal constructor(
     ) {
         if (ready.sendState != SendState.Ready) return
         val current = draft.of(changed) ?: return
-        val sent = ready.send()
+        val sent = ready.copy(revision = null).send()
         val ids = sent.message.tiles.mapTo(mutableSetOf()) { it.id }
         val left = current.words.copy(text = current.words.text.removePrefix(ready.words.text))
         val rest =
@@ -265,7 +281,7 @@ public class Composer internal constructor(
             )
         if (changed == null) {
             // First out of the field, because what can't be sent comes back into it.
-            draft.changeOwn { rest }
+            draft.changeOwn { rest.copy(revision = it.revision) }
             session.send(sent.message, choice, asked, unavailable)
         } else {
             val message = draft.changing.value?.asked

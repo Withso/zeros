@@ -158,6 +158,7 @@ internal class SessionCards(
     ) {
         composer.edit(
             MessageToChange(
+                restorable = true,
                 id = id,
                 message = words,
                 onSave = { changed, choice ->
@@ -209,6 +210,7 @@ internal class SessionCards(
     ) {
         composer.edit(
             MessageToChange(
+                restorable = true,
                 id = id,
                 message = message,
                 isInSession = true,
@@ -234,6 +236,18 @@ internal class SessionCards(
     // What only the screen can do
 
     suspend fun follow(startChat: (AgentChoice?) -> Unit): Nothing {
+        composer.savedRevision()?.let { saved ->
+            if (saved.isInSession) {
+                sayAgain(saved.id, saved.message)
+            } else {
+                val held = session.edit(saved.id).await()
+                if (held != null) {
+                    change(held.id, saved.message, held.options)
+                } else {
+                    composer.returnRevision(saved)
+                }
+            }
+        }
         session.events.collect { event ->
             when (event) {
                 is DeskEvent.Asked -> help(event, startChat)

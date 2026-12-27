@@ -84,6 +84,7 @@ public fun Draft.followedBy(rest: Draft): Draft {
         words = EditedWords(start, start.text.length).insert(rest.words).words,
         tiles = (tiles + rest.tiles).distinctBy { it.id },
         handoff = handoff ?: rest.handoff,
+        revision = revision ?: rest.revision,
     )
 }
 

@@ -10,11 +10,20 @@ public data class Draft(
     val words: Words = Words(),
     val tiles: List<Tile> = emptyList(),
     val handoff: Handoff? = null,
+    val revision: DraftRevision? = null,
 ) {
     /** Spaces and empty lines alone are no message, as on the Mac. */
     public val isEmpty: Boolean
         get() = words.isBlank && tiles.isEmpty()
 }
+
+/** The edit and the ordinary draft coexist until Save or Cancel. */
+@Serializable
+public data class DraftRevision(
+    val id: String,
+    val isInSession: Boolean,
+    val message: Draft,
+)
 
 /**
  * Words as they stand in the field. A pill is one character of [text], so it can only be chosen, copied and deleted as a

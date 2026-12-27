@@ -1,6 +1,10 @@
 package build.zeros.android.cloud
 
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
@@ -31,10 +35,42 @@ internal class SampleApp(
 
     private val crashes = mutableListOf<Throwable>()
     private val dispatcher by lazy { StandardTestDispatcher(compose.mainClock.scheduler) }
-    private val scope by lazy {
+
+    private fun newScope() =
         CoroutineScope(SupervisorJob() + dispatcher + CoroutineExceptionHandler { _, crash -> crashes += crash })
+
+    private val store = SampleStore()
+    private val queue = SampleSends()
+    private var generation by mutableIntStateOf(0)
+    private var account = lazy { newScope() }
+    private val scope get() = account.value
+
+    private fun newPhone() =
+        SamplePhone(
+            cloud,
+            scope,
+            dispatcher,
+            compose.activity,
+            canSend,
+            store,
+            queue,
+            generation == 0,
+        )
+
+    private var active = lazy { newPhone() }
+    private val phone get() = active.value
+
+    /** Only the server and the saved records survive an ended process. */
+    fun resetPhone() {
+        compose.runOnIdle {
+            scope.cancel()
+            account = lazy { newScope() }
+            active = lazy { newPhone() }
+            generation++
+            phone.start()
+        }
+        compose.waitForIdle()
     }
-    private val phone by lazy { SamplePhone(cloud, scope, dispatcher, compose.activity, canSend) }
 
     /** What the screens show, for a test of something that no screen shows yet. */
     val home get() = phone.home
@@ -62,7 +98,7 @@ internal class SampleApp(
         phone.start()
         compose.setContent {
             focus = LocalFocusManager.current
-            ZerosTheme { OnPhone { phone.Screen(onLeave = { left++ }) } }
+            key(generation) { ZerosTheme { OnPhone { phone.Screen(onLeave = { left++ }) } } }
         }
     }
 
