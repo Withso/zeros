@@ -407,7 +407,7 @@ export class CloudV2PromptOutbox {
   /** `by`: an agent's own stop leaves the chat open to agents, and isn't shown as the person's. */
   async stop(id: string, userId: string, chatId: string, throughEpoch: string, authority?: AuthedUser, by: "person" | "agent" = "person",
     /** Runs under the workspace's lock: no message can come between it and the stop. */
-    first?: (tx: Tx) => Promise<void>, target?: { expectedSequence: string; expectedUserMessageId?: string | undefined }
+    first?: (tx: Tx) => Promise<void>, target?: { expectedSequence: string; expectedUserMessageId: string }
   ): Promise<StopReply> {
     let alreadyStopped = false;
     const reply = await withSystemTx<StopReply>(this.pool, async tx => {
@@ -437,8 +437,7 @@ export class CloudV2PromptOutbox {
           WHERE c.workspace_id=$1 AND c.chat_id=$2`, [id, chatId, target.expectedSequence])).rows[0];
         const epoch = current?.epoch ?? "0";
         // A deleted and restored chat can reuse both the epoch and the sequence.
-        const replaced = target.expectedUserMessageId !== undefined && current?.user_message_id != null &&
-          target.expectedUserMessageId !== current.user_message_id;
+        const replaced = current?.user_message_id != null && target.expectedUserMessageId !== current.user_message_id;
         if (replaced || (current?.sequence && BigInt(current.sequence) > BigInt(target.expectedSequence)))
           return { chatId, epoch, result: "newer_turn" };
         // An earlier Stop won. Let stopChat record a person's Stop only on the same receipt,

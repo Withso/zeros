@@ -106,7 +106,7 @@ export const CloudV2PromptStopReplySchema = z.object({ chatId: CloudV2PromptIdSc
 export const CLOUD_PROMPT_STOP_TARGET_FEATURE = "prompt-stop-target-v1";
 export const CloudV2TargetedStopSchema = CloudV2PromptStopSchema.extend({
   expectedSequence: CloudV2PromptCounterSchema.refine(value => value !== "0"),
-  expectedUserMessageId: CloudV2PromptIdSchema.optional(),
+  expectedUserMessageId: CloudV2PromptIdSchema,
 });
 export const CloudV2TargetedStopReplySchema = CloudV2PromptStopReplySchema.extend({
   result: z.enum(["stopped", "already_finished", "newer_turn"]),
