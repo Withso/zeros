@@ -298,6 +298,23 @@ export async function localProfile(name, options) {
   return { dir, file, port, env, args, before: rows(file, KEPT), credential: digest(join(dir, "data/provider-accounts/sealed")), ...world };
 }
 
+/** The backup fixture has 30 MB of prompts. Read them through the desktop's
+ * cursor, keeping each reply below the bridge limit even for that profile. */
+async function checkMessages(request, { names, rows }, chatId) {
+  const [chat, order, id, body] = ["chat_id", "ord", "msg_id", "payload"].map(name => names.indexOf(name));
+  const expected = rows.filter(row => row[chat] === chatId).sort((a, b) => a[order] - b[order]);
+  const params = { chatId, limit: 16 };
+  let { messages } = await request("messages.window", params);
+  while (messages.length) {
+    for (const { msgId, payload } of messages.toReversed()) {
+      const row = expected.pop();
+      check(row && row[id] === msgId && row[body] === payload, chatId + " message changed or out of order");
+    }
+    ({ messages } = await request("messages.windowOlder", { ...params, beforeMsgId: messages[0].msgId }));
+  }
+  check(expected.length === 0, chatId + " messages missing");
+}
+
 /** Serves with `program`, reads the profile through the bridge as a desktop does, and runs `work` before it stops. */
 export async function serveLocal(profile, program, work = () => {}, { crash = false, lost = false, extra = [] } = {}) {
   const owner = start(program, profile.args("start"), profile.env);
@@ -341,7 +358,7 @@ export async function serveLocal(profile, program, work = () => {}, { crash = fa
     const { chats } = await request("chats.list");
     for (const id of ["personal", "organization", ...extra]) check(chats.some(chat => chat.id === id), id + " chat is missing");
     for (const id of ["personal", "organization"])
-      check(JSON.stringify(await request("messages.window", { chatId: id, limit: 200 })).includes("acknowledged " + id), id + " message");
+      await checkMessages(request, profile.before.chat_messages, id);
     for (const [path, text] of [[profile.attachment, "attached note"], ["Product - Design/page-1/home.html", "unsaved design edit"]])
       check(JSON.stringify(await request("file.read", { workspaceId: profile.feature, path })).includes(text), basename(path));
     await work(request);

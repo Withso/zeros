@@ -35,6 +35,7 @@ let settle: number | null = null;
 let frame: number | null = null;
 let overIcon = false;
 let overPanel = false;
+let holds = 0;
 
 function publish(next: SidebarPeekPhase): void {
   if (phase === next) return;
@@ -79,7 +80,7 @@ function scheduleClose(): void {
   if (grace !== null) window.clearTimeout(grace);
   grace = window.setTimeout(() => {
     grace = null;
-    if (!overIcon && !overPanel) closeSidebarPeek();
+    if (!overIcon && !overPanel && holds === 0) closeSidebarPeek();
   }, PEEK_GRACE_MS);
 }
 
@@ -121,6 +122,16 @@ export function enterPeekPanel(): void {
 export function leavePeekPanel(): void {
   overPanel = false;
   if (phase === "open" || phase === "entering") scheduleClose();
+}
+
+/** A menu or a list opened from the panel takes the pointer off it. The panel
+ * stays out under it; the returned function lets it go, with the usual grace. */
+export function holdSidebarPeek(): () => void {
+  holds += 1;
+  return () => {
+    holds -= 1;
+    if (phase === "open" || phase === "entering") scheduleClose();
+  };
 }
 
 /** Slide the list away; `instant` (a row opened, Esc) skips the slide. */
@@ -186,6 +197,7 @@ export function useSidebarPeekPhase(): SidebarPeekPhase {
 export function resetSidebarPeekForTests(): void {
   clearTimers();
   overIcon = overPanel = false;
+  holds = 0;
   phase = "closed";
   onPage = true;
   listeners.clear();

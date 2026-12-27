@@ -1,0 +1,660 @@
+package build.zeros.android.session.workspace
+
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties.Selected
+import androidx.compose.ui.semantics.SemanticsProperties.StateDescription
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertHasNoClickAction
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextInput
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import build.zeros.android.Screenshots
+import build.zeros.android.cloud.SampleApp
+import build.zeros.android.cloud.SampleChat
+import build.zeros.android.cloud.SampleRefusal
+import build.zeros.android.cloud.SampleRequest
+import build.zeros.android.cloud.SampleWorkspace
+import build.zeros.android.pressBack
+import build.zeros.core.home.AccountPlace
+import build.zeros.core.live.LiveState
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.RuleChain
+import org.junit.rules.TestRule
+import org.junit.runner.RunWith
+
+/** What a person does with the chats of a workspace, from Home and back, in the whole app on a server in memory. */
+@RunWith(AndroidJUnit4::class)
+class ChatsAppTest {
+    private val compose = createAndroidComposeRule<ComponentActivity>()
+    private val app = SampleApp(compose)
+
+    @get:Rule
+    val rules: TestRule = RuleChain.outerRule(compose).around(app)
+
+    private val workspace = app.cloud.running
+    private val rows = workspace.chats[0]
+    private val snapshots = workspace.chats[1]
+    private val easing = workspace.chats[2]
+    private val note = workspace.chats[3]
+
+    // The way of a person.
+
+    private fun open(workspace: SampleWorkspace = this.workspace) {
+        // The menu asks how many files changed, which is nothing for these tests.
+        for (operation in listOf("git.status", "git.diff")) {
+            app.cloud.operations.putIfAbsent(operation) { _, _ -> throw SampleRefusal(500, "INTERNAL_ERROR") }
+        }
+        app.start()
+        waitForHome()
+        enter(workspace)
+    }
+
+    private fun waitForHome() = app.waitUntil { app.cloud.workspaces.all { isThere(it.name) } }
+
+    private fun enter(
+        workspace: SampleWorkspace = this.workspace,
+        chat: SampleChat = workspace.chats.first(),
+    ) {
+        tap(workspace.name)
+        waitForChat(chat.title)
+        app.waitUntil { compose.onNodeWithContentDescription("More").isDisplayed() }
+    }
+
+    /** All of the bar's title is one element for a screen reader. */
+    private fun waitForChat(name: String) = app.waitUntil { compose.onNodeWithText("zeros · $name").isDisplayed() }
+
+    private fun text(text: String): SemanticsNodeInteraction = compose.onNodeWithText(text)
+
+    private fun isThere(text: String) = compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty()
+
+    private fun waitFor(text: String) = app.waitUntil { isThere(text) }
+
+    private fun waitWithout(text: String) = app.waitUntil { !isThere(text) }
+
+    private fun tap(text: String) {
+        text(text).performClick()
+    }
+
+    private fun tapMore(row: String) {
+        compose.onNodeWithContentDescription("More").performClick()
+        tap(row)
+    }
+
+    private fun openMenu() {
+        tap(workspace.name)
+        text("All chats").assertIsDisplayed()
+    }
+
+    private fun openAllChats() {
+        openMenu()
+        tap("All chats")
+        waitFor(SEARCH)
+        waitWithout("All chats")
+    }
+
+    private val isRow = SemanticsMatcher.keyIsDefined(Selected)
+
+    /** What stands in the menu under the title, in the order of the workspace. */
+    private fun menu(): List<String> {
+        openMenu()
+        // The row that starts a new one has the same words as a new one, but can't be the one on screen.
+        val names = workspace.chats.map { it.title } + "New chat"
+        val shown = names.filter { compose.onAllNodes(hasText(it) and isRow).fetchSemanticsNodes().isNotEmpty() }
+        compose.pressBack()
+        waitWithout("All chats")
+        return shown
+    }
+
+    /** What a row says about its chat, without a word for one that just rests. */
+    private fun waitForState(
+        chat: SampleChat,
+        words: String?,
+    ) = app.waitUntil {
+        compose
+            .onNode(hasText(chat.title) and isRow)
+            .fetchSemanticsNode()
+            .config
+            .getOrNull(StateDescription) == words
+    }
+
+    private fun send(words: String) {
+        compose.onNode(hasSetTextAction()).performTextInput(words)
+        compose.onNodeWithContentDescription("Send").performClick()
+        app.waitUntil { isSaid(words) }
+    }
+
+    private fun isSaid(words: String) =
+        compose.onAllNodes(hasText(words) and !hasSetTextAction()).fetchSemanticsNodes().isNotEmpty()
+
+    private fun undo() = compose.onNodeWithText("Undo", useUnmergedTree = true)
+
+    /** The changes of chats that reached the server. */
+    private val edits: List<SampleRequest> get() = app.cloud.requests.filter { it.path.endsWith("/edit") }
+
+    private fun isStopAsked() = app.cloud.requests.any { it.path.endsWith("/prompts/stop") }
+
+    private fun save(name: String) = Screenshots.save(compose.pictureWithDialogs(), "app-rooms-$name")
+
+    // Looking.
+
+    @Test
+    fun theTitleLeadsToAnotherChatAndBack() {
+        open()
+        openMenu()
+        app.cloud.status(rows, LiveState.Working)
+        waitForState(rows, "On screen, Working")
+        app.cloud.status(easing, LiveState.Working)
+        waitForState(easing, "Working")
+        app.cloud.status(easing, LiveState.Idle)
+        waitForState(easing, "Done")
+        app.cloud.status(snapshots, LiveState.Waiting)
+        waitForState(snapshots, "Needs input")
+        waitForState(note, null)
+        compose.onNodeWithContentDescription("Back").assertDoesNotExist()
+        save("menu")
+
+        tap(easing.title)
+        waitForChat(easing.title)
+        openMenu()
+        waitForState(easing, "On screen")
+        tap(rows.title)
+        waitForChat(rows.title)
+        compose.pressBack()
+        waitForHome()
+    }
+
+    @Test
+    fun allChatsLeadToEach() {
+        open()
+        openAllChats()
+        waitFor(LAST_OF_NOTE)
+        save("all")
+        compose.onNodeWithContentDescription("More").assertDoesNotExist()
+        text(workspace.name).assertIsDisplayed()
+        tap(note.title)
+        waitForChat(note.title)
+        waitWithout(SEARCH)
+
+        openAllChats()
+        compose.onNode(hasText(note.title) and isRow).assertIsSelected()
+        compose.pressBack()
+        waitWithout(SEARCH)
+        waitForChat(note.title)
+        compose.pressBack()
+        waitForHome()
+        // The one that was looked at last.
+        enter(chat = note)
+    }
+
+    @Test
+    fun aHitOpensItsChat() {
+        easing.isArchived = true
+        open()
+        openAllChats()
+        compose.onNode(hasSetTextAction()).performTextInput("Each TILE")
+        waitFor("Messages")
+        // Every word counts, wherever it stands, and closed chats are searched too.
+        app.waitUntil { isThere(easing.title) && isThere(rows.title) }
+        text(note.title).assertDoesNotExist()
+        save("search")
+        tap(easing.title)
+        waitForChat(easing.title)
+        waitWithout(SEARCH)
+        openAllChats()
+        waitFor(note.title)
+        assertEquals(emptyList<SampleRequest>(), edits)
+    }
+
+    @Test
+    fun theWorkspaceOfAColleagueOffersOnlyWhatItCanDo() {
+        val other = app.cloud.viewOnly
+        open(other)
+        waitFor("View only")
+        text(other.name).assertHasNoClickAction()
+        compose.onNodeWithContentDescription("More").performClick()
+        listOf("Copy or share", "Workspace details").forEach { text(it).assertIsDisplayed() }
+        listOf("New chat", "Changes", "Rename", "Mark as unread", "Close chat").forEach {
+            text(it).assertDoesNotExist()
+        }
+        save("view-only")
+    }
+
+    // Changing.
+
+    @Test
+    fun aNewNameStandsEverywhereAndStays() {
+        open()
+        tapMore("Rename")
+        compose.onNode(hasSetTextAction()).performTextInput("  Rows that move ")
+        save("rename")
+        tap("Save")
+        waitForChat("Rows that move")
+        app.waitUntil { rows.title == "Rows that move" }
+        assertEquals("Rows that move", menu().first())
+        compose.pressBack()
+        waitForHome()
+        // Another device tells nobody of a new name, so the list is read when it is looked at.
+        note.title = "Release notes"
+        enter()
+        openAllChats()
+        waitFor("Release notes")
+        text("Rows that move").assertIsDisplayed()
+        assertEquals(1, edits.size)
+    }
+
+    @Test
+    fun aChatThatIsDeletedElsewhereTakesItsQuestionAlong() {
+        open()
+        tapMore("Rename")
+        compose.onNode(hasSetTextAction()).performTextInput("Rows that move")
+        app.cloud.chats.delete(rows)
+        // The end of a turn is a reason to read the list again.
+        app.cloud.status(easing, LiveState.Working)
+        compose.mainClock.advanceTimeBy(A_MOMENT)
+        app.cloud.status(easing, LiveState.Idle)
+        // But not often.
+        compose.mainClock.advanceTimeBy(A_WHILE)
+        waitWithout("Rename chat")
+        // One that finished comes before the others.
+        waitForChat(easing.title)
+        assertFalse(rows.title in menu())
+        assertEquals(emptyList<SampleRequest>(), edits)
+    }
+
+    @Test
+    fun aClosedChatComesBackWithUndo() {
+        open()
+        tapMore("Close chat")
+        waitForChat(snapshots.title)
+        text("Chat closed").assertIsDisplayed()
+        save("closed")
+        app.waitUntil { rows.isArchived }
+        assertEquals(workspace.chats.map { it.title } - rows.title, menu())
+
+        undo().performClick()
+        waitForChat(rows.title)
+        waitWithout("Chat closed")
+        app.waitUntil { !rows.isArchived }
+        assertEquals(workspace.chats.map { it.title }, menu())
+    }
+
+    @Test
+    fun aClosedChatCanBeReadUntilSomebodyWritesInIt() {
+        open()
+        tapMore("Close chat")
+        app.waitUntil { rows.isArchived }
+        compose.mainClock.advanceTimeBy(A_WHILE)
+        waitWithout("Chat closed")
+
+        openAllChats()
+        text(rows.title).assertDoesNotExist()
+        // Without a finger, so its light doesn't stay on the picture.
+        compose.onNodeWithContentDescription("1 closed chat").performSemanticsAction(SemanticsActions.Expand)
+        waitFor(rows.title)
+        save("all-closed")
+        tap(rows.title)
+        waitForChat(rows.title)
+        compose.onNodeWithContentDescription("More").performClick()
+        text("Rename").assertIsDisplayed()
+        text("Close chat").assertDoesNotExist()
+        compose.pressBack()
+        assertEquals(1, edits.size)
+
+        // The message field does this with the first words that are sent.
+        val home = (app.home.place.value as AccountPlace.Inside).home
+        compose.runOnIdle {
+            CoroutineScope(Dispatchers.Main.immediate).launch { home.rooms.open(workspace.id).reopen(rows.id) }
+        }
+        app.waitUntil { !rows.isArchived }
+        assertEquals(workspace.chats.map { it.title }, menu())
+    }
+
+    @Test
+    fun theLastOneClosedLeavesANewOne() {
+        listOf(snapshots, easing, note).forEach { it.isArchived = true }
+        open()
+        tapMore("Close chat")
+        waitForChat("New chat")
+        app.waitUntil { rows.isArchived }
+        undo().performClick()
+        waitForChat(rows.title)
+        assertEquals(listOf(rows.title), menu())
+    }
+
+    @Test
+    fun anAgentAtWorkIsStoppedOnlyWithAYes() {
+        open()
+        app.cloud.status(rows, LiveState.Working)
+        openMenu()
+        waitForState(rows, "On screen, Working")
+        compose.pressBack()
+        tapMore("Close chat")
+        text(QUESTION).assertIsDisplayed()
+        save("question")
+        tap("Cancel")
+        waitWithout(QUESTION)
+        assertEquals(LiveState.Working, rows.state)
+
+        tapMore("Close chat")
+        tap("Stop and close")
+        waitForChat(snapshots.title)
+        app.waitUntil { rows.isArchived }
+        assertEquals(LiveState.Idle, rows.state)
+        text("Chat closed").assertIsDisplayed()
+        assertEquals(1, edits.size)
+    }
+
+    @Test
+    fun whatWaitsDoesNotStartAnAgentThatIsStoppedToClose() {
+        open()
+        send("First")
+        app.waitUntil { rows.state == LiveState.Working }
+        send("Second")
+        tapMore("Close chat")
+        tap("Stop and close")
+        waitForChat(snapshots.title)
+        app.waitUntil { rows.isArchived }
+        compose.mainClock.advanceTimeBy(A_WHILE)
+        assertEquals(LiveState.Idle, rows.state)
+        assertEquals(1, app.cloud.prompts.sent.size)
+    }
+
+    @Test
+    fun anAgentThatGoesOnKeepsItsChat() {
+        app.cloud.chats.isStopHeard = false
+        open()
+        app.cloud.status(rows, LiveState.Working)
+        openMenu()
+        waitForState(rows, "On screen, Working")
+        compose.pressBack()
+        tapMore("Close chat")
+        tap("Stop and close")
+        waitForChat(snapshots.title)
+        app.waitUntil { isStopAsked() }
+        // The app gives it time to end by itself.
+        compose.mainClock.advanceTimeBy(STOPPING)
+        waitForChat(rows.title)
+        waitFor("Couldn’t close the chat")
+        assertFalse(rows.isArchived)
+    }
+
+    @Test
+    fun aChangeThatTheServerRefusesIsPutBackAndSaysSo() {
+        app.cloud.chats.refusal = SampleRefusal(409, "worker_update_required")
+        open()
+        tapMore("Rename")
+        compose.onNode(hasSetTextAction()).performTextInput("Rows that move")
+        tap("Save")
+        waitFor("Couldn’t rename the chat")
+        waitForChat(rows.title)
+        save("refused")
+        compose.mainClock.advanceTimeBy(A_WHILE)
+        waitWithout("Couldn’t rename the chat")
+
+        tapMore("Close chat")
+        waitFor("Couldn’t close the chat")
+        waitForChat(rows.title)
+        text("Chat closed").assertDoesNotExist()
+        assertEquals(workspace.chats.map { it.title }, menu())
+    }
+
+    @Test
+    fun aLateRefusalIsSaidOverTheListToo() {
+        val answer = CompletableDeferred<Unit>()
+        val edit = app.cloud.routes.getValue(EDIT)
+        app.cloud.routes[EDIT] = {
+            answer.await()
+            edit(it)
+        }
+        app.cloud.chats.refusal = SampleRefusal(409, "worker_update_required")
+        open()
+        tapMore("Rename")
+        compose.onNode(hasSetTextAction()).performTextInput("Rows that move")
+        tap("Save")
+        waitForChat("Rows that move")
+        openAllChats()
+        text("Rows that move").assertIsDisplayed()
+        answer.complete(Unit)
+        waitFor("Couldn’t rename the chat")
+        text(rows.title).assertIsDisplayed()
+        compose.mainClock.advanceTimeBy(A_WHILE)
+        waitWithout("Couldn’t rename the chat")
+    }
+
+    @Test
+    fun unreadHoldsUntilTheChatIsShownAgain() {
+        open()
+        tapMore("Mark as unread")
+        openMenu()
+        waitForState(rows, "On screen, Done")
+        tap(snapshots.title)
+        waitForChat(snapshots.title)
+        openMenu()
+        waitForState(rows, "Done")
+        tap(rows.title)
+        waitForChat(rows.title)
+        openMenu()
+        waitForState(rows, "On screen")
+    }
+
+    @Test
+    fun aNewChatIsGoneWithoutAWord() {
+        open()
+        tapMore("New chat")
+        waitForChat("New chat")
+        assertEquals(workspace.chats.map { it.title } + "New chat", menu())
+        save("new")
+        openAllChats()
+        tap(easing.title)
+        waitForChat(easing.title)
+        assertEquals(workspace.chats.map { it.title }, menu())
+        openAllChats()
+        compose.onNodeWithContentDescription("New chat").performClick()
+        waitForChat("New chat")
+        waitWithout(SEARCH)
+        assertEquals(emptyList<SampleRequest>(), edits)
+    }
+
+    @Test
+    fun aClosedNewChatTakesItsWordsAlong() {
+        open()
+        tapMore("New chat")
+        waitForChat("New chat")
+        compose.onNode(hasSetTextAction()).performTextInput("Look at the loader")
+        val unsent = app.drafts.unsent
+        app.waitUntil { unsent.value.any() }
+        tapMore("Close chat")
+        waitForChat(rows.title)
+        undo().performClick()
+        waitForChat("New chat")
+        waitFor("Look at the loader")
+        tapMore("Close chat")
+        waitForChat(rows.title)
+        app.waitUntil { unsent.value.none() }
+        assertEquals(workspace.chats.map { it.title }, menu())
+        assertEquals(emptyList<SampleRequest>(), edits)
+    }
+
+    private fun closeUnsent() {
+        tapMore("Close chat")
+        waitFor(UNSENT)
+        tap("Delete and close")
+        waitForChat(rows.title)
+    }
+
+    @Test
+    fun whatWaitsInANewChatIsDeletedOnlyWithAYes() {
+        open()
+        tapMore("New chat")
+        waitForChat("New chat")
+        app.cloud.isOnline = false
+        waitFor("Offline")
+        send("Look at the loader")
+        compose.onNode(hasSetTextAction()).performTextInput("And at the rows")
+        compose.onNodeWithContentDescription("Send").performClick()
+        waitFor("2 queued messages")
+        tapMore("Close chat")
+        waitFor("2 messages aren’t sent yet. Delete them and close?")
+        save("unsent")
+        tap("Cancel")
+        waitWithout("Delete and close")
+
+        // Neither another chat nor Home takes them away.
+        openMenu()
+        tap(rows.title)
+        waitForChat(rows.title)
+        compose.pressBack()
+        waitForHome()
+        compose.mainClock.advanceTimeBy(A_WHILE)
+        enter()
+        openMenu()
+        compose.onNode(hasText("New chat") and isRow).performClick()
+        waitForChat("New chat")
+        waitFor("2 queued messages")
+
+        app.cloud.isOnline = true
+        app.waitUntil {
+            app.cloud.prompts.sent
+                .isNotEmpty()
+        }
+        compose.mainClock.advanceTimeBy(A_WHILE)
+        waitFor("And at the rows")
+    }
+
+    @Test
+    fun whatWaitedStaysDeletedAfterHome() {
+        open()
+        tapMore("New chat")
+        waitForChat("New chat")
+        app.cloud.isOnline = false
+        waitFor("Offline")
+        send("Look at the loader")
+        closeUnsent()
+        compose.pressBack()
+        waitForHome()
+        app.cloud.isOnline = true
+        compose.mainClock.advanceTimeBy(A_WHILE)
+        enter()
+        assertEquals(workspace.chats.map { it.title }, menu())
+        assertEquals(0, app.cloud.prompts.sent.size)
+    }
+
+    @Test
+    fun aClosedNewChatNeverSendsWhatWaited() {
+        open()
+        tapMore("New chat")
+        waitForChat("New chat")
+        app.cloud.isOnline = false
+        waitFor("Offline")
+        send("Look at the loader")
+        closeUnsent()
+        undo().performClick()
+        waitForChat("New chat")
+        app.waitUntil { isSaid("Look at the loader") }
+        closeUnsent()
+        compose.mainClock.advanceTimeBy(A_WHILE)
+        waitWithout("Chat closed")
+
+        app.cloud.isOnline = true
+        waitWithout("Offline")
+        compose.mainClock.advanceTimeBy(A_WHILE)
+        assertEquals(workspace.chats.map { it.title }, menu())
+        assertEquals(0, app.cloud.prompts.sent.size)
+    }
+
+    @Test
+    fun aNewChatWhoseWordsArriveLateIsClosedToo() {
+        val isAsked = CompletableDeferred<Unit>()
+        val answer = CompletableDeferred<Unit>()
+        val send = app.cloud.routes.getValue(PROMPTS)
+        app.cloud.routes[PROMPTS] = {
+            isAsked.complete(Unit)
+            answer.await()
+            send(it)
+        }
+        open()
+        val names = workspace.chats.map { it.title }
+        tapMore("New chat")
+        waitForChat("New chat")
+        send("Look at the loader")
+        app.waitUntil { isAsked.isCompleted }
+        closeUnsent()
+        compose.mainClock.advanceTimeBy(A_WHILE)
+        waitWithout("Chat closed")
+
+        answer.complete(Unit)
+        app.waitUntil { workspace.chats.size > names.size && workspace.chats.last().isArchived }
+        assertEquals(1, app.cloud.prompts.sent.size)
+        assertEquals(names, menu())
+    }
+
+    @Test
+    fun aSearchWithTwoSpacesSaysThatNothingWasFound() {
+        open()
+        openAllChats()
+        compose.onNode(hasSetTextAction()).performTextInput("no  such words ")
+        waitFor("No results for “no such words”")
+    }
+
+    @Test
+    fun withoutANetworkTheListStaysAndNothingChanges() {
+        open()
+        openAllChats()
+        waitFor(LAST_OF_NOTE)
+        app.cloud.isOnline = false
+        waitFor("Offline")
+        text(LAST_OF_NOTE).assertIsDisplayed()
+        save("offline")
+        compose.onNode(hasSetTextAction()).performTextInput("tile")
+        waitFor("Messages can’t be searched offline")
+        compose.pressBack()
+        waitWithout(SEARCH)
+        tapMore("Close chat")
+        waitFor("Couldn’t close the chat")
+        waitForChat(rows.title)
+
+        easing.title = "Easing of the loader"
+        app.cloud.isOnline = true
+        openAllChats()
+        waitFor(easing.title)
+        waitWithout("Offline")
+        assertFalse(rows.isArchived)
+    }
+
+    private companion object {
+        const val EDIT = "POST /v1/cloud-v2/workspaces/{id}/chats/{id}/edit"
+        const val PROMPTS = "POST /v1/cloud-v2/workspaces/{id}/prompts"
+        const val SEARCH = "Chats and messages…"
+        const val LAST_OF_NOTE = "Working rows now move with the run stream, as on the Mac."
+        const val QUESTION = "An agent is still working. Stop it and close?"
+        const val UNSENT = "1 message isn’t sent yet. Delete it and close?"
+
+        /** In milliseconds, until the app surely heard what was said. */
+        const val A_MOMENT = 1_000L
+
+        /** In milliseconds, longer than a notice stays and than the list rests. */
+        const val A_WHILE = 20_000L
+
+        /** In milliseconds, nearly all of what an agent has to end its turn. */
+        const val STOPPING = 25_000L
+    }
+}

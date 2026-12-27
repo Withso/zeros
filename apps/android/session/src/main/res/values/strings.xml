@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="session_asleep">Asleep</string>
+    <string name="session_back">Back</string>
+    <string name="session_chat">Chat</string>
+    <string name="session_chats">Show the chats of this workspace</string>
+    <string name="session_creating">Creating the workspace…</string>
+    <!-- Someone who wrote here and isn't in the organization any more. -->
+    <string name="session_former_member">Former member</string>
+    <string name="session_more">More</string>
+    <string name="session_new_chat">New chat</string>
+    <string name="session_needs_you">Needs you</string>
+    <string name="session_this_workspace">This workspace</string>
+    <string name="session_working">Working</string>
+    <string name="session_no_workspace">This workspace is no longer available</string>
+</resources>

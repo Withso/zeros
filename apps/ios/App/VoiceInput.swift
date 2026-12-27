@@ -20,10 +20,14 @@ import SwiftUI
     private(set) var startedAt: Date?
     private var engine: (any VoiceEngine)?
     private let makeEngine: @MainActor () -> any VoiceEngine
+    private let silence: Duration?
     /// Counts sessions, so an event from one that ended is never applied to the next.
     private var session = 0
 
-    init(engine makeEngine: @escaping @MainActor () -> any VoiceEngine = VoiceInput.defaultEngine) {
+    /// `silence`: how long it listens without a word before it stops by itself. Nil listens on.
+    init(givesUpAfter silence: Duration? = nil,
+         engine makeEngine: @escaping @MainActor () -> any VoiceEngine = VoiceInput.defaultEngine) {
+        self.silence = silence
         self.makeEngine = makeEngine
     }
 
@@ -72,11 +76,23 @@ import SwiftUI
             }
             phase = .listening
             startedAt = .now
+            giveUpWhenSilent()
         } catch {
             guard session == current else { return }
             await engine.cancel()
             reset()
             problem = (error as? VoiceProblem)?.problem ?? .failed
+        }
+    }
+
+    private func giveUpWhenSilent() {
+        guard let silence else { return }
+        let current = session
+        Task { [weak self] in
+            try? await Task.sleep(for: silence)
+            guard let self, session == current, phase == .listening, text.isEmpty else { return }
+            cancel()
+            problem = .nothingHeard
         }
     }
 
@@ -96,7 +112,10 @@ import SwiftUI
     }
 
     private func endFinishing(_ engine: any VoiceEngine) async -> String {
+        let current = session
         await engine.finish()
+        // The cross while the last words settled. Someone may be speaking again already.
+        guard session == current else { return "" }
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         reset()
         return words
@@ -170,6 +189,8 @@ nonisolated enum VoiceEvent: Sendable {
 
 nonisolated enum VoiceProblemKind: Sendable, Equatable {
     case microphone, speech, language, failed
+    /// Only where it gives up by itself: not a word for that long.
+    case nothingHeard
 }
 
 nonisolated struct VoiceProblem: Error {
@@ -494,6 +515,7 @@ struct VoiceProblemNotice: View {
         case .speech: "Turn on Speech Recognition for Zeros in Settings to dictate."
         case .language: "Dictation isn’t available for your language on this iPhone."
         case .failed: "Couldn’t start dictation. Try again."
+        case .nothingHeard: "Nothing heard"
         }
     }
 }

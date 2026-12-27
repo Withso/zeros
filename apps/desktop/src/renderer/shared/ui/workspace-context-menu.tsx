@@ -1,30 +1,29 @@
 import React, { useRef, type MouseEvent, type ReactNode } from "react";
 import { isLocalMainWorkspace } from "../../state/local-main-workspace";
-import { BellOff, BellRing, Check, CircleStop, GitBranchPlus, Link, Pencil, Pin, PinOff, RotateCw, Settings, ShieldCheck, SquarePlus, UserRoundCog, Users } from "lucide-react";
+import { BellOff, BellRing, Check, CircleDot, CircleStop, GitBranchPlus, Link, Pencil, Pin, PinOff, RotateCw, Settings, ShieldCheck, SquarePlus, UserRoundCog, Users } from "lucide-react";
 import { ArchiveIcon } from "./archive-icon";
 import { openReassignDialog } from "../../platform/reassign-dialog-signal";
 import { useCloudFolderSharedDocument, useWorkspacePinned } from "../../state/cloud-workspace-creators";
 import { setCloudWorkspaceKept, useCloudKeepDocument } from "../../state/cloud-retention";
-import { setCloudWorkspaceSharingFlag, setWorkspacePinned } from "../../state/team-sharing-actions";
+import { pinWorkspace } from "../../state/sidebar-section-actions";
+import { setCloudWorkspaceSharingFlag } from "../../state/team-sharing-actions";
 import { parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
-import { NOT_CONNECTED, setRemoteWorkspaceStatus, useRemoteChange } from "../../state/use-remote-change";
+import { NOT_CONNECTED, useRemoteChange } from "../../state/use-remote-change";
+import { setWorkspaceStatus, useMaySetWorkspaceStatus } from "../../state/workspace-status-change";
 import { copyLocalLink, useCanCopyLocalLink } from "../../state/local-link-actions";
+import { useMarkWorkspaceUnread } from "../../state/mark-workspace-unread";
 import {
   copyCloudWorkspaceLink,
   useCanCopyCloudWorkspaceLink,
 } from "../../state/cloud-workspace-link-actions";
 
-import {
-  workspaceSetStatus,
-  type Workspace,
-  type WorkspaceStatus,
-} from "@/renderer/platform/git";
-import { notifyWorkspacesChanged } from "@/renderer/state/use-projects";
+import type { Workspace } from "@/renderer/platform/git";
 import { LIFECYCLE_STATUSES } from "@/renderer/shared/lib/workspace-status";
 import { getLastInputModality } from "@/renderer/shared/ui/overlay-focus";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { StatusIcon } from "@/renderer/shared/ui/primitives/status-icon";
 import { Tooltip } from "./primitives/tooltip";
+import { WorkspaceSectionMenu } from "./workspace-section-menu";
 import { useWorkspaceArchiving } from "@/renderer/state/pending-workspaces";
 import {
   ContextMenu,
@@ -110,7 +109,7 @@ export function WorkspaceContextMenu({
   const canCopyCloudLink = useCanCopyCloudWorkspaceLink(workspace);
   const folderWorkspace = isLocalMainWorkspace(workspace);
   const remote = workspace.placement === "remote";
-  const remoteStatus = useRemoteChange(workspace.path, "workspace.setStatus"), remoteArchive = useRemoteChange(workspace.path, "workspace.archive");
+  const statusChange = useMaySetWorkspaceStatus(workspace), remoteArchive = useRemoteChange(workspace.path, "workspace.archive");
   const archiveInert = archiveDisabled || archiving;
   // Team sharing: a reader cannot set status or restart; only managers archive; anyone follows (but its Creator).
   const shared = useCloudFolderSharedDocument(workspace.path);
@@ -123,24 +122,11 @@ export function WorkspaceContextMenu({
   const toggleFollowing = (value: boolean, failure: string) => {
     if (sharedTarget) void setCloudWorkspaceSharingFlag(sharedTarget, "following", value).catch(() => toast.error(failure, { description: "Try again." }));
   };
-  const togglePinned = (value: boolean) =>
-    void setWorkspacePinned(workspace, value)
-      .catch(() => toast.error(value ? "Couldn't pin workspace" : "Couldn't unpin workspace", { description: "Try again." }));
-  const setStatus = (status: WorkspaceStatus) => {
-    if (status === workspace.status) return;
-    void (remote
-      ? setRemoteWorkspaceStatus(workspace.path, status)
-      : workspaceSetStatus({ workspaceId: workspace.id, status }).then(() => notifyWorkspacesChanged(workspace.repoSlug)))
-      .catch((err: unknown) => {
-        toast.error(
-          err instanceof Error ? err.message : "Couldn't update status",
-        );
-      });
-  };
 
   // Timestamp of the most recent menu close, used to eat the phantom click above.
   const menuClosedAtRef = useRef(0);
-  const renameRequested = useRef(false);
+  // An item that opens a field waits for the menu to close and give up focus.
+  const afterClose = useRef<(() => void) | null>(null);
   // Clone the trigger to intercept its click in the CAPTURE phase — this runs
   // before the trigger's own onClick (Dashboard/Repo) and before any inner
   // "open" button's onClick (top-bar tab), so a single stopPropagation cancels
@@ -192,10 +178,11 @@ export function WorkspaceContextMenu({
       </ContextMenuTrigger>
       <ContextMenuContent
         onCloseAutoFocus={(event) => {
-          if (!renameRequested.current) return;
-          renameRequested.current = false;
+          const action = afterClose.current;
+          if (!action) return;
+          afterClose.current = null;
           event.preventDefault();
-          onRename?.();
+          action();
         }}
       >
         {openInTab && (
@@ -208,18 +195,18 @@ export function WorkspaceContextMenu({
           </>
         )}
         {!folderWorkspace && (onRename || renameDisabledReason) && (
-          <ContextMenuItem disabledReason={renameDisabledReason} onSelect={() => { renameRequested.current = true; }}>
+          <ContextMenuItem disabledReason={renameDisabledReason} onSelect={() => { afterClose.current = onRename ?? null; }}>
             <Pencil />
             <span>Rename…</span>
           </ContextMenuItem>
         )}
-        {remoteStatus === "not-connected" && (
+        {statusChange === "not-connected" && (
           <ContextMenuItem disabledReason={NOT_CONNECTED}>
             <StatusIcon status={workspace.status} className="size-3.5" />
             <span>Set status</span>
           </ContextMenuItem>
         )}
-        {!folderWorkspace && (!remote || remoteStatus === "yes") && !reader && <ContextMenuSub>
+        {statusChange === "yes" && <ContextMenuSub>
           <ContextMenuSubTrigger>
             <StatusIcon status={workspace.status} className="size-3.5" />
             <span>Set status</span>
@@ -228,7 +215,7 @@ export function WorkspaceContextMenu({
             {LIFECYCLE_STATUSES.map((s) => (
               <ContextMenuItem
                 key={s.value}
-                onSelect={() => setStatus(s.value)}
+                onSelect={() => setWorkspaceStatus(workspace, s.value)}
               >
                 <StatusIcon status={s.value} className="size-3.5" />
                 <span>{s.label}</span>
@@ -239,6 +226,7 @@ export function WorkspaceContextMenu({
             ))}
           </ContextMenuSubContent>
         </ContextMenuSub>}
+        {!archiving && <MarkUnreadItem workspace={workspace} />}
 
         {!folderWorkspace && !reader && onContinue && (
           <ContextMenuItem onSelect={onContinue} disabled={continueDisabled || archiving}>
@@ -283,11 +271,13 @@ export function WorkspaceContextMenu({
         )}
 
         {pinned !== null && (
-          <ContextMenuItem onSelect={() => togglePinned(!pinned)}>
+          <ContextMenuItem onSelect={() => void pinWorkspace(workspace, !pinned)}>
             {pinned ? <PinOff /> : <Pin />}
             <span>{pinned ? "Unpin" : "Pin"}</span>
           </ContextMenuItem>
         )}
+
+        <WorkspaceSectionMenu workspace={workspace} afterClose={(action) => { afterClose.current = action; }} />
 
         {/* 3B: the Creator or an admin, on an activated workspace with team ownership. */}
         {shared?.sharing?.ownership?.canReassign && sharedTarget && (
@@ -339,5 +329,15 @@ export function WorkspaceContextMenu({
         )}
       </ContextMenuContent>
     </ContextMenu>
+  );
+}
+
+function MarkUnreadItem({ workspace }: { workspace: Workspace }) {
+  const markUnread = useMarkWorkspaceUnread(workspace);
+  return markUnread && (
+    <ContextMenuItem onSelect={markUnread}>
+      <CircleDot />
+      <span>Mark as unread</span>
+    </ContextMenuItem>
   );
 }

@@ -3,7 +3,7 @@
 import { createCloudAgentHandoverRoutes, type CloudAgentHandovers } from "./agent-handovers.js";
 import { createCloudAgentHandoverReadRoutes, type CloudAgentHandoverReads } from "./agent-handover-reads.js";
 import { CLOUD_V2_AGENTS } from "./agent-providers.js";
-import { CLOUD_GITHUB_PR_OPERATIONS } from "./github-pr-contract.js";
+import { CLOUD_GITHUB_PR_OPERATIONS, PARTIAL_CHECKS_FEATURE } from "./github-pr-contract.js";
 import { labelRequestOperation } from "../request-timing.js";
 import type { CloudV2SetupStatus } from "./setup-status-contract.js";
 import type { WorkspaceSubmoduleRepositoryInput, WorkspaceSubmoduleRow } from "./workspace-submodules.js";
@@ -353,7 +353,8 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     // Attribute this request's database cost to its fixed operation (`gh.prSync`, `gh.prChecks`, …).
     labelRequestOperation(body?.op, CLOUD_GITHUB_PR_OPERATIONS);
     const userId = c.get("user").id;
-    const result = await deps.devFixturePr?.(id.data, userId, body) ?? await deps.github.service.execute(id.data, userId, body);
+    const partialChecks = c.req.header("X-Zeros-Client-Features")?.split(",").some(value => value.trim() === PARTIAL_CHECKS_FEATURE) === true;
+    const result = await deps.devFixturePr?.(id.data, userId, body) ?? await deps.github.service.execute(id.data, userId, body, { partialChecks });
     // A person's pull request write is activity, and may happen while the workspace sleeps; reads and syncs are not.
     if (GITHUB_WRITES.has((body as { op?: unknown } | null)?.op as string)) await personActivity(id.data);
     return c.json(result);

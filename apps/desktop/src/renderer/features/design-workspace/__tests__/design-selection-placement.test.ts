@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  designBoundsOf, designRoomForCards, designRoomForLayers, keepDesignSelectionTools, placeDesignLayersCard, placeDesignStyleCard, placeDesignSelectionTools,
+  designAreaBesideCard, designBoundsOf, designCardSpotAt, designRoomForCards, designRoomForLayers, DesignStyleCardStand, keepDesignSelectionTools,
+  moveDesignSelectionTools, placeDesignBesideCard, placeDesignLayersCard, placeDesignStyleCard, placeMovedDesignCard, placeDesignSelectionTools,
 } from "../design-selection-placement";
 import { designSelectionPanelShortcut } from "../design-selection-tools";
 
@@ -124,6 +125,27 @@ describe("placeDesignLayersCard", () => {
   });
 });
 
+describe("a card that a person moved", () => {
+  const card = { width: 240, height: 300 }, wide = { ...area, right: area.right + 400 };
+  const from = { ...card, height: 100 };
+
+  it("stays where it was put, and at the side of the canvas it was nearer to", () => {
+    for (const x of [area.left + 100, area.right - card.width - 100]) {
+      const at = { x, y: area.top + 50 }, spot = designCardSpotAt(at, card, area);
+      expect(placeMovedDesignCard(spot, card, area)).toEqual(at);
+      expect(placeMovedDesignCard(spot, card, wide).x).toBe(spot.side === "left" ? x : x + 400);
+    }
+  });
+
+  it("is never outside of the canvas, and comes back when that has room again", () => {
+    expect(placeMovedDesignCard(designCardSpotAt({ x: -500, y: -500 }, card, area), card, area)).toEqual({ x: area.left, y: area.top });
+    const low = designCardSpotAt({ x: 5_000, y: 5_000 }, from, area);
+    expect(placeMovedDesignCard(low, from, area)).toEqual({ x: area.right - 240, y: area.bottom - 100 });
+    expect(placeMovedDesignCard(low, card, area)).toEqual({ x: area.right - 240, y: area.bottom - 300 });
+    expect(placeMovedDesignCard(low, from, area)).toEqual({ x: area.right - 240, y: area.bottom - 100 });
+  });
+});
+
 describe("designRoomForLayers", () => {
   const room = (frame: { x: number; width: number }, selection = frame) =>
     designRoomForLayers({ y: 0, height: 100, ...frame }, { y: 0, height: 100, ...selection }, 240, area);
@@ -197,5 +219,129 @@ describe("placeDesignStyleCard", () => {
     const layers = { x: 160, y: 100, width: 240, height: 440 };
     const place = placeDesignStyleCard({ ...frame, x: 412, width: 400 }, { x: 420, y: 120, width: 100, height: 40 }, card, area, layers);
     expect(place).toEqual({ x: 752, y: 120 });
+  });
+});
+
+describe("the tools while the canvas is only moved", () => {
+  const selection = { x: 100, y: 100, width: 400, height: 200 }, at = { x: 416, y: 316 };
+  const move = (x: number, y: number, target: "frame" | "layer" = "layer", from = at) =>
+    moveDesignSelectionTools(from, selection, { ...selection, x: selection.x + x, y: selection.y + y }, target, tools, area);
+
+  it("go along with the selection", () => {
+    expect(move(120, 80)).toEqual({ x: 536, y: 396 });
+    expect(move(-60, -90)).toEqual({ x: 356, y: 226 });
+  });
+
+  it("stop at the edge, and leave the view with the selection", () => {
+    expect(move(700, 0)).toEqual({ x: 908, y: 316 });
+    expect(move(0, 380)).toEqual({ x: 416, y: 668 });
+    expect(move(900, 0)).toBeNull();
+    expect(move(0, -300)).toBeNull();
+  });
+
+  it("keep the distance they had from their own place", () => {
+    expect(move(50, 50, "layer", { x: 380, y: 300 })).toEqual({ x: 430, y: 350 });
+  });
+
+  it("stand in the middle of what is in view of a frame", () => {
+    expect(move(-300, 0, "frame", { x: 258, y: 310 })).toEqual({ x: 62, y: 310 });
+  });
+
+  it("rather stand in a large selection than leap over it, but never hide a small one", () => {
+    const tall = { x: 100, y: 200, width: 700, height: 480 }, low = { ...tall, y: 640, height: 40 };
+    expect(placeDesignSelectionTools(tall, "frame", tools, area)).toEqual({ x: 408, y: 140 });
+    expect(placeDesignSelectionTools(tall, "frame", tools, area, [], [], "under")).toEqual({ x: 408, y: 640 });
+    expect(placeDesignSelectionTools({ ...low, width: 160 }, "layer", tools, area, [], [], "under")).toEqual({ x: 176, y: 592 });
+    expect(placeDesignSelectionTools({ ...tall, height: 200 }, "frame", tools, area, [], [], "over")).toEqual({ x: 408, y: 140 });
+  });
+});
+
+describe("the style card while the canvas is only moved", () => {
+  const frame = { x: 300, y: 100, width: 300, height: 500 }, layer = { x: 320, y: 220, width: 260, height: 40 }, card = { width: 240, height: 200 };
+  const by = (rect: typeof frame, x: number, y: number) => ({ ...rect, x: rect.x + x, y: rect.y + y });
+  const stand = (selection = layer) => {
+    const at = new DesignStyleCardStand();
+    at.place(frame, selection, card, area);
+    return { move: (x: number, y: number) => at.move({ x, y }), rest: (x: number, y: number, now = selection) => at.place(by(frame, x, y), by(now, x, y), card, area) };
+  };
+
+  it("has no way to go before it has a place", () => {
+    expect(new DesignStyleCardStand().move({ x: 5, y: 5 })).toBeNull();
+  });
+
+  it("goes along, stops at the edge and comes back", () => {
+    const { move } = stand();
+    expect(move(40, 30)).toEqual({ x: 652, y: 250 });
+    expect(move(400, 0)).toEqual({ x: 752, y: 250 });
+    expect(move(-400, -400)).toEqual({ x: 652, y: 8 });
+    expect(move(-40, 370)).toEqual({ x: 612, y: 220 });
+  });
+
+  it("stays where it came to rest while that hides no more than the edge of a frame", () => {
+    const { move, rest } = stand(frame);
+    expect(move(250, 0)).toEqual({ x: 752, y: 100 });
+    expect(rest(250, 0)).toEqual({ x: 752, y: 100 });
+    // One that opens there goes to the other side.
+    expect(new DesignStyleCardStand().place(by(frame, 250, 0), by(frame, 250, 0), card, area)).toEqual({ x: 298, y: 100 });
+  });
+
+  it("gives way to the selected layer by the shortest way, and is level with it again where there is room", () => {
+    const { move, rest } = stand();
+    move(300, 0);
+    expect(rest(300, 0)).toEqual({ x: 752, y: 272 });
+    move(-300, 0);
+    expect(rest(0, 0)).toEqual({ x: 612, y: 220 });
+  });
+
+  it("is placed anew when more than the canvas moved", () => {
+    const { move, rest } = stand();
+    move(300, 0);
+    rest(300, 0);
+    expect(rest(0, 0, { ...layer, y: 160 })).toEqual({ x: 612, y: 160 });
+  });
+
+  it("keeps to the right of Layers, also where both wait at one edge", () => {
+    const beside = designAreaBesideCard(area, "left", 240), at = new DesignStyleCardStand();
+    at.place(frame, layer, card, beside);
+    expect(at.move({ x: -2000, y: 0 })).toEqual({ x: 256, y: 220 });
+    expect(placeDesignLayersCard(by(frame, 2000, 0), card, designAreaBesideCard(area, "right", 240))).toEqual({ x: 504, y: 100 });
+    // Without room for two, the one that stays has all of it.
+    expect(designAreaBesideCard({ ...area, right: 250 }, "left", 240)).toEqual({ ...area, left: 10, right: 250 });
+  });
+});
+
+describe("the card that a row opens", () => {
+  const style = { x: 612, y: 120, width: 240, height: 230 }, row = { x: 760, y: 200, width: 80, height: 24 };
+  const layer = { x: 320, y: 120, width: 200, height: 40 }, card = { width: 240, height: 200 }, wide = { ...area, right: 1300 };
+  const place = (rest: Partial<Parameters<typeof placeDesignBesideCard>[0]> = {}) =>
+    placeDesignBesideCard({ row, from: style, selection: layer, side: "right", card, area: wide, ...rest });
+
+  it("stands beside its card, the head level with the row", () => {
+    expect(place()).toEqual({ x: 860, y: 192 });
+    expect(place({ side: "left" })).toEqual({ x: 364, y: 192 });
+  });
+
+  it("moves up only as far as it has to at the lower edge", () => {
+    const { bottom } = wide;
+    expect(place({ row: { ...row, y: bottom - 60 } })).toEqual({ x: 860, y: bottom - card.height });
+  });
+
+  it("takes the other side without room, but not over most of the selection", () => {
+    expect(place({ area })).toEqual({ x: 364, y: 192 });
+    const large = { x: 300, y: 100, width: 300, height: 220 };
+    const at = place({ area, selection: large });
+    expect(at.y >= large.y + large.height || at.y + card.height <= large.y || at.x >= large.x + large.width).toBe(true);
+    // A small part of it may be covered, so that the card stays level with its row.
+    expect(place({ area, selection: { ...large, height: 110 } })).toEqual({ x: 364, y: 192 });
+  });
+
+  it("covers none of the cards it came from", () => {
+    const from = { x: 860, y: 192, width: 240, height: 200 };
+    expect(place({ row: { ...from, y: 230, height: 24 }, from, cards: [style], area: { ...wide, right: 1110 } })).toEqual({ x: 860, y: 400 });
+    expect(place({ row: { ...from, y: 230, height: 24 }, from, cards: [style], area: { ...wide, right: 1360 } })).toEqual({ x: 1108, y: 222 });
+  });
+
+  it("keeps clear of what else stands there", () => {
+    expect(place({ others: [{ x: 870, y: 180, width: 240, height: 300 }] })).toEqual({ x: 364, y: 192 });
   });
 });

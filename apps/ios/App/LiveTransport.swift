@@ -6,7 +6,7 @@ nonisolated enum CloudReadFailure: Error, Equatable {
 }
 
 actor LiveTransport: ShellTransport {
-    private let api: URL
+    let api: URL
     private let auth: AuthSession
     private let stopped: @Sendable (AuthFailure) async -> Void
 
@@ -18,12 +18,12 @@ actor LiveTransport: ShellTransport {
 
     private var list: URL { api.appending(path: "v1/cloud-v2/workspaces") }
 
-    private func workspace(_ key: ChatCacheKey.Workspace) throws -> URL {
+    func workspace(_ key: ChatCacheKey.Workspace) throws -> URL {
         guard UUID(uuidString: key.workspaceID) != nil else { throw ShellError.mismatchedOwner }
         return list.appending(component: key.workspaceID)
     }
 
-    private func read<T: Decodable & Sendable>(_ route: CloudReadRoute, _ request: URLRequest,
+    func read<T: Decodable & Sendable>(_ route: CloudReadRoute, _ request: URLRequest,
                                               _ owner: ChatCacheKey.Account) async throws -> T {
         do {
             let data = try await auth.cloudRead(request, owner: owner, route: route)
@@ -164,7 +164,7 @@ actor LiveTransport: ShellTransport {
                   reply.receipt.workspaceId == key.workspace.workspaceID, reply.receipt.chatId == key.chatID else { return .lost }
             return .accepted(reply.receipt)
         } catch let error as AuthHTTPError {
-            return CloudSendOutcome(status: error.status, code: error.code)
+            return CloudSendOutcome(status: error.status, code: error.code, waitsForCreator: error.waitsForCreator)
         } catch let error as URLError {
             return CloudSendOutcome(error.code)
         } catch let error as AuthFailure {
@@ -196,7 +196,7 @@ actor LiveTransport: ShellTransport {
         }
     }
 
-    private func history<T>(_ route: CloudReadRoute, _ op: CloudHistoryRequest,
+    func history<T>(_ route: CloudReadRoute, _ op: CloudHistoryRequest,
                             _ key: ChatCacheKey.Workspace) async throws -> CloudHistoryReply<T> {
         var request = try URLRequest(url: workspace(key).appending(component: "history"))
         request.httpMethod = "POST"

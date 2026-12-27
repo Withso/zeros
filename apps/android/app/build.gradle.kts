@@ -20,13 +20,19 @@ android {
         versionName = "0.1.0"
         // The public application at the sign-in provider, not a secret.
         buildConfigField("String", "AUTH_CLIENT_ID", "\"client_01MAM3GV9C0SVCZDT4TXZ3MGJ8\"")
+        // Sending waits for a change of the server.
+        buildConfigField("boolean", "SENDS", "false")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        testInstrumentationRunnerArguments["listener"] = "build.zeros.android.SystemStalls"
     }
 
     buildFeatures { buildConfig = true }
 
     buildTypes {
+        // An open workspace is not finished, so the builds for testers don't lead there.
+        debug { buildConfigField("boolean", "SESSIONS", "true") }
         release {
+            buildConfigField("boolean", "SESSIONS", "false")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
@@ -76,9 +82,11 @@ kotlin {
 
 dependencies {
     implementation(project(":cloud"))
+    implementation(project(":composer"))
     implementation(project(":core"))
     implementation(project(":design"))
     implementation(project(":home"))
+    implementation(project(":session"))
     implementation(libs.activity.compose)
     implementation(libs.browser)
     implementation(libs.play.update)

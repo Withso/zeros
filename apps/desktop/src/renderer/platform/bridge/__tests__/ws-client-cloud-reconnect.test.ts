@@ -1,3 +1,6 @@
+import { LOCAL_QUEUE_CAPABILITY } from "@zeros/protocol/messages";
+import { safeParseClientBridgeMessage } from "@zeros/protocol/schemas";
+import { publishLocalQueue } from "../../../features/agent/local-queue-presence";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { RuntimeClient, type RuntimeClientEnvironment, type RuntimeTransportSocket } from "../runtime-client";
 import { classifyRpcError } from "../failure";
@@ -176,6 +179,32 @@ it.each([true, false])("rejects stopped-worker admission and queued writes promp
   await waiting; await writing;
   await vi.advanceTimersByTimeAsync(60_000);
   expect(h.sockets).toHaveLength(1);
+});
+
+it.each([true, false])("opens and reconnects to v22 and v23 without carrying a queue capability across sockets (local: %s)", async local => {
+  const h = fixture(local);
+  const ready = (socket: Socket, version: number, capabilities: string[]) =>
+    socket.onmessage?.({ data: JSON.stringify({ id: "ready", timestamp: 1, source: "engine",
+      type: "ENGINE_READY", protocolVersion: version, minProtocolVersion: 2, capabilities }) } as MessageEvent);
+  const publish = () => publishLocalQueue(h.client, "chat", true);
+  h.client.on("ENGINE_READY", publish);
+  for (const version of [22, 23, 22, 23]) {
+    const previous = h.sockets.at(-1);
+    if (previous) await h.client.forceReconnect();
+    else await h.client.connect();
+    const socket = h.sockets.at(-1)!;
+    await h.ready(socket);
+    expect(safeParseClientBridgeMessage(socket.sent[0])).toMatchObject({ type: "CONNECTED", protocolVersion: 22 });
+    if (previous) ready(previous, 23, [LOCAL_QUEUE_CAPABILITY]);
+    publish();
+    ready(socket, version, []);
+    const updates = () => socket.sent.filter(frame => frame.type === "LOCAL_CHAT_QUEUE_STATE");
+    expect(updates()).toEqual([]);
+    if (version === 23) {
+      ready(socket, version, [LOCAL_QUEUE_CAPABILITY]);
+      expect(updates()).toHaveLength(local ? 1 : 0);
+    }
+  }
 });
 
 it.each([true, false])("offers explicit-wake and prompt-receipt negotiation only for cloud (local: %s)", async local => {

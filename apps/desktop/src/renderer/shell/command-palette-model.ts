@@ -14,7 +14,10 @@ import {
   type SettingsSectionAvailability,
 } from "../features/settings/settings-section-availability";
 import type { Project } from "../state/projects-store";
+import type { OwnSection } from "../state/sidebar-sections";
 import { projectDisplayName } from "../state/project-identity";
+import type { ShortcutId } from "../../../shared/shortcut-table";
+import { shortcutText } from "../state/shortcuts";
 import type { ChatThread } from "../state/store";
 import { folderIsWithinRoot } from "../state/workspace-resolution";
 import { workspaceIsReadOnly } from "../state/workspace-history";
@@ -29,6 +32,7 @@ import { workspaceLabel } from "./workspace-tabs";
 import { workspaceNumberName } from "../shared/lib/workspace-name";
 import { branchDisplayName } from "../shared/lib/branch-name";
 import { searchWorkspaceFiles } from "./workbench/quick-open";
+import { textSearchObstacle } from "./file-search/text-search-obstacle";
 import { GIT_SHORTCUTS, type GitShortcut } from "./pr/git-shortcuts";
 import type { DesignPaletteEntry, DesignPaletteIcon } from "../features/design-workspace/state/design-palette-source";
 
@@ -70,6 +74,7 @@ export type PaletteIcon =
   | "keyboard"
   | "feedback"
   | "sidebar"
+  | "section"
   | "workbench"
   | "terminal"
   | "browser"
@@ -86,6 +91,7 @@ export type PaletteIcon =
   | "open"
   | "update"
   | "news"
+  | "search-text"
   | DesignPaletteIcon;
 
 export interface PaletteCapabilities {
@@ -94,6 +100,8 @@ export interface PaletteCapabilities {
   localNative: boolean;
   workspace: boolean;
   codeWorkspace: boolean;
+  /** The text of the workspace's files can be searched. */
+  searchText: boolean;
   chatSteps: boolean;
   sidebar: boolean;
   terminalAgent: boolean;
@@ -175,6 +183,7 @@ export function paletteCapabilities(input: {
     localNative: (input.localOwner || localWorkShowsEverywhere()) && input.native,
     workspace,
     codeWorkspace,
+    searchText: workspace && !textSearchObstacle(input.folder!),
     chatSteps: input.onWorkspacePage && input.chatSteps,
     sidebar: input.sidebar !== false,
     terminalAgent: codeWorkspace && input.terminalAgents,
@@ -219,7 +228,7 @@ const ACTIONS = [
     label: "Go to Dashboard",
     group: "Navigation",
     icon: "home",
-    shortcut: "⇧⌘H",
+    shortcutId: "go-home",
     keywords: ["home"],
   },
   {
@@ -227,7 +236,7 @@ const ACTIONS = [
     label: "Next chat that needs you",
     group: "Navigation",
     icon: "chat",
-    shortcut: "⇧⌘U",
+    shortcutId: "next-chat-needs-you",
     keywords: ["unread", "question", "approval", "attention", "waiting"],
   },
   {
@@ -243,7 +252,7 @@ const ACTIONS = [
     label: "Create workspace from branch…",
     group: "Navigation",
     icon: "plus",
-    shortcut: "⇧⌘N",
+    shortcutId: "create-workspace-from-source",
     when: "createWorkspace",
     keywords: ["new", "pull request", "pr", "existing"],
   },
@@ -252,7 +261,7 @@ const ACTIONS = [
     label: "Open Settings",
     group: "Navigation",
     icon: "settings",
-    shortcut: "⌘,",
+    shortcutId: "open-settings",
   },
   {
     id: "customize",
@@ -267,14 +276,15 @@ const ACTIONS = [
     label: "Keyboard shortcuts",
     group: "Navigation",
     icon: "keyboard",
-    shortcut: "⌥⌘/",
+    shortcutId: "show-shortcuts",
+    keywords: ["change", "remap", "keys", "hotkeys"],
   },
   {
     id: "feedback",
     label: "Send feedback",
     group: "Navigation",
     icon: "feedback",
-    shortcut: "⌥⌘F",
+    shortcutId: "send-feedback",
     when: "feedback",
   },
   {
@@ -297,7 +307,7 @@ const ACTIONS = [
     label: "Open folder…",
     group: "Projects",
     icon: "folder",
-    shortcut: "⇧⌘O",
+    shortcutId: "open-folder",
     when: "localNative",
     keywords: ["add project", "import", "repository"],
   },
@@ -330,7 +340,7 @@ const ACTIONS = [
     label: "New chat",
     group: "Workspace actions",
     icon: "chat",
-    shortcut: "⌘T",
+    shortcutId: "new-chat",
     when: "codeWorkspace",
   },
   {
@@ -338,7 +348,7 @@ const ACTIONS = [
     label: "New terminal agent",
     group: "Workspace actions",
     icon: "terminal",
-    shortcut: "⇧⌘T",
+    shortcutId: "new-terminal-agent",
     when: "terminalAgent",
   },
   {
@@ -346,7 +356,7 @@ const ACTIONS = [
     label: "Copy chat as Markdown",
     group: "Workspace actions",
     icon: "copy",
-    shortcut: "⌥⌘C",
+    shortcutId: "copy-chat",
     when: "activeChat",
     keywords: ["transcript", "clipboard", "export", "share"],
   },
@@ -356,6 +366,15 @@ const ACTIONS = [
     group: "Workspace actions",
     icon: "file",
     when: "workspace",
+  },
+  {
+    id: "search-text",
+    label: "Search text in files",
+    group: "Workspace actions",
+    icon: "search-text",
+    shortcutId: "search-text",
+    when: "searchText",
+    keywords: ["find", "grep", "code", "content", "lines"],
   },
   {
     id: "changes",
@@ -391,7 +410,7 @@ const ACTIONS = [
     label: "Open browser",
     group: "Workspace actions",
     icon: "browser",
-    shortcut: "⇧⌘B",
+    shortcutId: "open-browser",
     when: "browser",
   },
   {
@@ -410,64 +429,64 @@ const ACTIONS = [
   },
   {
     id: "git-show-uncommitted",
-    label: GIT_SHORTCUTS["show-uncommitted"].label,
+    label: GIT_SHORTCUTS["show-uncommitted"],
     group: "Git",
     icon: "changes",
-    shortcut: GIT_SHORTCUTS["show-uncommitted"].keys,
+    shortcutId: "git-show-uncommitted",
     when: "gitShowUncommitted",
     keywords: ["changes", "diff", "working tree", "status"],
   },
   {
     id: "git-create-pr",
-    label: GIT_SHORTCUTS["create-pr"].label,
+    label: GIT_SHORTCUTS["create-pr"],
     group: "Git",
     icon: "review",
-    shortcut: GIT_SHORTCUTS["create-pr"].keys,
+    shortcutId: "git-create-pr",
     when: "gitCreatePr",
     keywords: ["pr", "open", "new"],
   },
   {
     id: "git-commit-and-push",
-    label: GIT_SHORTCUTS["commit-and-push"].label,
+    label: GIT_SHORTCUTS["commit-and-push"],
     group: "Git",
     icon: "changes",
-    shortcut: GIT_SHORTCUTS["commit-and-push"].keys,
+    shortcutId: "git-commit-and-push",
     when: "gitCommitAndPush",
     keywords: ["commit", "push", "publish"],
   },
   {
     id: "git-pull",
-    label: GIT_SHORTCUTS.pull.label,
+    label: GIT_SHORTCUTS.pull,
     group: "Git",
     icon: "changes",
-    shortcut: GIT_SHORTCUTS.pull.keys,
+    shortcutId: "git-pull",
     when: "gitPull",
     keywords: ["fetch", "update", "latest", "rebase"],
   },
   {
     id: "git-merge",
-    label: GIT_SHORTCUTS.merge.label,
+    label: GIT_SHORTCUTS.merge,
     group: "Git",
     icon: "review",
-    shortcut: GIT_SHORTCUTS.merge.keys,
+    shortcutId: "git-merge",
     when: "gitMerge",
     keywords: ["pr", "squash", "land"],
   },
   {
     id: "git-fix-checks",
-    label: GIT_SHORTCUTS["fix-checks"].label,
+    label: GIT_SHORTCUTS["fix-checks"],
     group: "Git",
     icon: "review",
-    shortcut: GIT_SHORTCUTS["fix-checks"].keys,
+    shortcutId: "git-fix-checks",
     when: "gitFixChecks",
     keywords: ["ci", "failing", "errors", "tests"],
   },
   {
     id: "git-open-on-github",
-    label: GIT_SHORTCUTS["open-on-github"].label,
+    label: GIT_SHORTCUTS["open-on-github"],
     group: "Git",
     icon: "browser",
-    shortcut: GIT_SHORTCUTS["open-on-github"].keys,
+    shortcutId: "git-open-on-github",
     when: "gitOpenOnGithub",
     keywords: ["pr", "repository", "browser", "web"],
   },
@@ -476,7 +495,7 @@ const ACTIONS = [
     label: "Run",
     group: "Workspace actions",
     icon: "run",
-    shortcut: "⌘R",
+    shortcutId: "run",
     when: "run",
     keywords: ["build", "start", "dev", "execute"],
   },
@@ -485,7 +504,7 @@ const ACTIONS = [
     label: "Open in default app",
     group: "Workspace actions",
     icon: "open",
-    shortcut: "⌘O",
+    shortcutId: "open-worktree",
     when: "macFolder",
     keywords: ["editor", "external", "worktree"],
   },
@@ -494,7 +513,7 @@ const ACTIONS = [
     label: "Copy workspace path",
     group: "Workspace actions",
     icon: "copy",
-    shortcut: "⌘C",
+    shortcutId: "copy-workspace-path",
     when: "macFolder",
     keywords: ["worktree", "clipboard", "directory", "folder"],
   },
@@ -503,6 +522,7 @@ const ACTIONS = [
     label: "Archive workspace",
     group: "Workspace actions",
     icon: "archive",
+    shortcutId: "archive-workspace",
     when: "archive",
     keywords: ["done", "finish", "close"],
   },
@@ -519,7 +539,7 @@ const ACTIONS = [
     label: "Open or fold all steps",
     group: "View",
     icon: "chat",
-    shortcut: "⌃O",
+    shortcutId: "toggle-all-steps",
     when: "chatSteps",
     keywords: ["expand", "collapse", "work", "tool calls", "thinking"],
   },
@@ -528,7 +548,7 @@ const ACTIONS = [
     label: "Toggle sidebar",
     group: "View",
     icon: "sidebar",
-    shortcut: "⌘B",
+    shortcutId: "toggle-sidebar",
     when: "sidebar",
   },
   {
@@ -536,24 +556,28 @@ const ACTIONS = [
     label: "Toggle workbench",
     group: "View",
     icon: "workbench",
-    shortcut: "⌥⌘B",
+    shortcutId: "toggle-right-panel",
     when: "workspace",
+  },
+  {
+    id: "toggle-both-sides",
+    label: "Toggle sidebar and right panel",
+    group: "View",
+    icon: "workbench",
+    shortcutId: "toggle-both-sides",
+    when: "workspace",
+    keywords: ["both", "sides", "hide", "focus", "zen", "full width"],
   },
 ] as const satisfies readonly {
   id: string;
   label: string;
   group: string;
   icon: PaletteIcon;
-  shortcut?: string;
+  shortcutId?: ShortcutId;
   when?: keyof PaletteCapabilities;
   keywords?: readonly string[];
 }[];
 export type PaletteAction = (typeof ACTIONS)[number]["id"];
-
-/** Every chord a palette row can show, for the shortcuts list's drift check. */
-export const PALETTE_ACTION_SHORTCUTS: readonly string[] = ACTIONS.flatMap(
-  (action) => ("shortcut" in action ? [action.shortcut] : []),
-);
 
 const SETTINGS = [
   {
@@ -569,8 +593,12 @@ const SETTINGS = [
       "accessibility",
       "screen recording",
       "privacy",
+      "resume chats",
+      "usage limits reset",
+      "send messages with",
+      "enter key",
     ],
-    unifiedKeywords: ["startup", "updates", "notifications", "privacy", "usage data", "keep awake"],
+    unifiedKeywords: ["startup", "updates", "notifications", "privacy", "usage data", "keep awake", "resume chats", "usage limits reset", "send messages with", "enter key"],
   },
   {
     id: "appearance",
@@ -657,11 +685,12 @@ export type PaletteTarget =
   | { type: "project"; projectId: string }
   | { type: "project-settings"; projectId: string }
   | { type: "file"; folder: string; path: string }
+  | { type: "search-text"; words: string }
   | { type: "action"; action: PaletteAction }
   | { type: "settings"; section: PaletteSettingsSection }
   | { type: "theme"; mode: "light" | "dark" | "system" }
   | { type: "open-in"; app: DetectedOpenApp }
-  | { type: "design"; run: () => void };
+  | { type: "design" | "section"; run: () => void };
 
 export interface PaletteEntry {
   id: string;
@@ -1092,6 +1121,21 @@ export function filePaletteEntries(
   });
 }
 
+/** Below the files with these words in their name: the way to those with them in their text. */
+export function searchTextPaletteEntries(query: string, named: boolean): PaletteEntry[] {
+  const words = query.trim();
+  if (!words) return [];
+  return [{
+    id: "search-text",
+    category: "files",
+    group: named ? "Files" : "No file has this name",
+    label: `Search text in files for “${words}”`,
+    icon: "search-text",
+    shortcut: shortcutText("search-text"),
+    target: { type: "search-text", words },
+  }];
+}
+
 export function designActionEntries(found: readonly DesignPaletteEntry[]): PaletteEntry[] {
   return found.map(({ first, run, ...entry }) => ({
     ...entry,
@@ -1108,10 +1152,38 @@ export function actionPaletteEntries(
     (action) => !("when" in action) || capabilities[action.when],
   ).map((action) => ({
     ...action,
+    ...("shortcutId" in action ? { shortcut: shortcutText(action.shortcutId) } : {}),
     id: `action:${action.id}`,
     category: "actions",
     target: { type: "action", action: action.id },
   }));
+}
+
+/** The person's own sidebar sections: a new one, where the page has the list to
+ * name it in, and the open workspace into or out of one. */
+export function sectionPaletteEntries({ sections, current, off, movable, nameable, create, move, remove, setOff }: {
+  sections: readonly OwnSection[];
+  /** The section the open workspace is in. */
+  current: OwnSection | null;
+  /** Show sections is off. */
+  off: boolean;
+  /** The open workspace can go in a section. */
+  movable: boolean;
+  nameable: boolean;
+  create: () => void;
+  move: (section: OwnSection) => void;
+  remove: (section: OwnSection) => void;
+  setOff: (off: boolean) => void;
+}): PaletteEntry[] {
+  const entry = (id: string, label: string, run: () => void, extra?: Partial<PaletteEntry>): PaletteEntry =>
+    ({ id: `section:${id}`, category: "actions", group: "Workspace actions", label, icon: "section", keywords: ["sidebar section"], searchOnly: true, target: { type: "section", run }, ...extra });
+  return [
+    ...(nameable ? [entry("new", "New section", create, { group: "View", searchOnly: false, keywords: ["sidebar", "group", "folder", "label"] })] : []),
+    ...(sections.length ? [entry("show", off ? "Show sections" : "Hide sections", () => setOff(!off), { group: "View" })] : []),
+    ...(movable ? sections.filter(section => section !== current).map(section =>
+      entry(`move:${section.id}`, `Move workspace to ${section.name}`, () => move(section))) : []),
+    ...(movable && current ? [entry("remove", `Remove workspace from ${current.name}`, () => remove(current))] : []),
+  ];
 }
 
 export function settingsPaletteEntries(

@@ -5,7 +5,7 @@ import { HttpError } from "../authz.js";
 import { createCloudV2Routes, type CloudV2RouteDeps } from "./routes.js";
 import type { CloudBot } from "./bots.js";
 import type { CloudProject } from "./projects.js";
-import { botAgentChoices } from "./bot-options.js";
+import { botAgentChoices, botClaude56Ready } from "./bot-options.js";
 
 const org = randomUUID(), user = randomUUID(), other = randomUUID(), id = randomUUID();
 const base = `/v1/cloud-v2/organizations/${org}/bots`;
@@ -21,7 +21,7 @@ const input = {
   name: "Scout", projectId: project.id, instructions: "private instructions", agent: "claude", model: "claude-opus-5-5[1m]",
   effort: "high", fast: true, avatar: { version: 1, type: "cog", color: "#59d2c4", shading: "plastic", glowColor: "#9fe8ff" },
 } as const;
-const bot: CloudBot = { ...input, lifecycle: "active", activity: "idle", id, organizationId: org, ownerUserId: user, revision: 1, repositories: project.repositories,
+const bot: CloudBot = { ...input, lifecycle: "active", activity: "idle", hasRun: false, failureReason: null, id, organizationId: org, ownerUserId: user, revision: 1, repositories: project.repositories,
   createdAt: project.createdAt, updatedAt: project.updatedAt };
 const agents = botAgentChoices({ agentLogins: { claude: true, cursor: true },
   agentModels: { claude: [input.model, "claude-sonnet-5-5[1m]"], cursor: ["default", "claude-opus-5-5"] } });
@@ -49,6 +49,24 @@ describe("private Cloud Bot routes", () => {
   it("leaves out models a machine on the previous runtime doesn't know", () => {
     const [claude] = botAgentChoices({ agentLogins: { claude: true }, agentModels: { claude: ["claude-opus-5-6[1m]", "claude-opus-5-5[1m]"] } });
     expect(claude!.models.map(model => model.id)).toEqual(["claude-opus-5-5[1m]"]);
+  });
+
+  it("offers only authorized Claude 5.6 models once every wake pin supports both", async () => {
+    const ids = ["claude-opus-5-6[1m]", "claude-sonnet-5-6[1m]"];
+    const read = vi.fn(async (_pin: string) => ["bot-claude-56-v1"]);
+    const ready = botClaude56Ready({ sha256: "current", previousSha256: "previous" }, read);
+    expect(await ready()).toBe(true);
+    expect(await ready()).toBe(true);
+    expect(read.mock.calls.flat()).toEqual(["current", "previous"]);
+    for (const models of [ids, ids.slice(1)]) {
+      const [claude] = botAgentChoices({ agentLogins: { claude: true }, agentModels: { claude: models } }, await ready());
+      expect(claude?.models.map(model => model.id)).toEqual(models);
+    }
+    const old = botClaude56Ready({ sha256: "current", previousSha256: "previous" },
+      async pin => pin === "current" ? ["bot-claude-56-v1"] : []);
+    expect(await old()).toBe(false);
+    expect(await botClaude56Ready({ sha256: "current" }, async () => undefined)()).toBeUndefined();
+    expect(await botClaude56Ready({ sha256: "current" }, async () => { throw new Error("offline"); })()).toBeUndefined();
   });
 
   it("exposes no routes without the opt-in Cloud project service", async () => {

@@ -1,5 +1,6 @@
 /* global document, window */
 import { expect } from "@playwright/test";
+import { runDesignBesideCardsSmoke } from "./ui-smoke-design-beside-cards.mjs";
 
 // The style card of the new Design tab (a staff switch, off by default): what
 // the selected layer has, at the right side of its frame.
@@ -145,15 +146,15 @@ export async function runDesignStyleCardSmoke({ page, check }) {
   check("a list closed by the pointer gives the keyboard back to the canvas", true);
   const was = await box(card);
   await card.getByRole("button", { name: "Edit color" }).click();
-  const colors = card.locator("[data-design-card-page]");
+  const colors = card.locator('[data-design-card="beside"]');
   await expect(colors).toBeVisible();
-  const has = await box(card);
-  check("a color opens inside the card, in the place of its rows", has.x === was.x && has.width === was.width && near((await box(colors)).y, has.y) &&
-    await card.locator("[data-design-style-panel]").isHidden(), JSON.stringify([was, has]));
+  const has = await box(card), picker = await box(colors);
+  check("a color opens beside the card, which stays", has.x === was.x && near(has.height, was.height) && (picker.x >= has.right || picker.right <= has.x) &&
+    await card.locator("[data-design-style-panel]").isVisible(), JSON.stringify([was, has]));
   await shot("3-color");
   await page.keyboard.press("Escape");
   await expect(colors).toHaveCount(0);
-  check("Escape goes back to the rows, not away", near((await box(card)).height, was.height), JSON.stringify([was, await box(card)]));
+  check("Escape closes only the color", near((await box(card)).height, was.height), JSON.stringify([was, await box(card)]));
 
   const still = await surface(page, "read");
   await page.mouse.move(has.x + 60, has.y + 80);
@@ -166,17 +167,11 @@ export async function runDesignStyleCardSmoke({ page, check }) {
   const free = await frame();
   await page.mouse.move(free.x + 40, free.bottom + 40);
   await page.mouse.wheel(30, 0);
-  await expect(card).toHaveAttribute("data-aside", "");
-  await shown();
-  check("moving the canvas puts it away until it rests", await beside());
+  check("moving the canvas takes it along", await card.getAttribute("data-aside") === null && await beside());
   const inView = await surface(page, "read");
   await surface(page, "view", { ...inView, panX: inView.panX + 3000 });
   await page.waitForTimeout(400);
-  check("it leaves the view with its frame", await card.getAttribute("data-aside") === "");
-  await canvas.focus();
-  await page.keyboard.press("s");
-  await settled();
-  check("and S brings it to the edge, all of it in the window", (await box(card)).right <= 1440 && (await box(card)).x > 1000, JSON.stringify(await box(card)));
+  check("it waits at the edge when its frame leaves the view, all of it in the window", await card.getAttribute("data-aside") === null && (await box(card)).right <= 1440 && (await box(card)).x > 1000, JSON.stringify(await box(card)));
   await surface(page, "view", inView);
   await settled();
 
@@ -374,13 +369,13 @@ export async function runDesignStyleCardSmoke({ page, check }) {
   await page.keyboard.press("Shift+ArrowUp");
   await expect(blur).toHaveAttribute("aria-valuenow", String(Number(soft) + 10));
   await card.getByRole("button", { name: "Edit drop shadow color" }).click();
-  await expect(card.locator("[data-design-card-page]").last()).toHaveAttribute("aria-label", "Drop shadow color");
-  check("a page can open one more, and only that shows", await blur.isHidden());
+  await expect(card.locator('[data-design-card="beside"]').last()).toHaveAttribute("aria-label", "Drop shadow color");
+  check("a card can open one more, and both show", await blur.isVisible());
   await page.keyboard.press("Escape");
-  await expect(blur).toBeVisible();
+  await expect(card.locator('[data-design-card="beside"]')).toHaveCount(1);
   await card.getByRole("button", { name: "Remove drop shadow" }).click();
   await expect(card.getByRole("button", { name: "Edit drop shadow" })).toHaveCount(0);
-  check("removed, the card is back at its rows", await card.locator("[data-design-card-page]").count() === 0 && await radius.isVisible());
+  check("removed, its card goes too", await card.locator('[data-design-card="beside"]').count() === 0 && await radius.isVisible());
 
   // A component's controls are rows of the card like every other value.
   await open("newDesignTab&panelClosed&styleOrigins&componentOptions");
@@ -436,4 +431,6 @@ export async function runDesignStyleCardSmoke({ page, check }) {
   await page.keyboard.press("s");
   await page.waitForTimeout(300);
   check("without the switch there is no card and no key", await card.count() === 0 && !(await surface(page, "read")).propertiesOpen);
+
+  await runDesignBesideCardsSmoke({ page, check });
 }

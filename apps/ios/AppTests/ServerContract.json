@@ -4252,7 +4252,7 @@
     {
       "headers": {
         "X-Zeros-Client": "ios/alpha/0.1.0",
-        "X-Zeros-Client-Features": "workspace-title-code-points",
+        "X-Zeros-Client-Features": "workspace-title-code-points, prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1",
         "X-Zeros-Team-Sharing": "1"
       },
       "id": "prompts.list",
@@ -4266,6 +4266,26 @@
           "items": {
             "items": {
               "properties": {
+                "begun": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "cancelCause": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "cancelRequested": {
                   "type": "boolean"
                 },
@@ -4611,6 +4631,16 @@
                     "workspaceState"
                   ],
                   "type": "object"
+                },
+                "startFailed": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 },
                 "state": {
                   "type": "string"
@@ -5059,6 +5089,1149 @@
         },
         "required": [
           "result"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "body": {
+        "op": "messages.prompts",
+        "params": {
+          "chatId": "{chatId}"
+        }
+      },
+      "headers": {
+        "X-Zeros-Client": "ios/alpha/0.1.0",
+        "X-Zeros-Client-Features": "workspace-title-code-points",
+        "X-Zeros-Team-Sharing": "1"
+      },
+      "id": "history.prompts",
+      "method": "POST",
+      "path": "/v1/cloud-v2/workspaces/{workspaceId}/history",
+      "response": {
+        "properties": {
+          "result": {
+            "properties": {
+              "prompts": {
+                "items": {
+                  "properties": {
+                    "createdAt": {
+                      "type": "number"
+                    },
+                    "msgId": {
+                      "type": "string"
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "createdAt",
+                    "msgId",
+                    "text"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "prompts"
+            ],
+            "type": "object"
+          },
+          "workspace": {
+            "anyOf": [
+              {
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "organizationId": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "organizationId"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "body": {
+        "title": "Example title"
+      },
+      "headers": {
+        "X-Zeros-Client": "ios/alpha/0.1.0",
+        "X-Zeros-Client-Features": "workspace-title-code-points",
+        "X-Zeros-Team-Sharing": "1"
+      },
+      "id": "chats.rename",
+      "method": "POST",
+      "path": "/v1/cloud-v2/workspaces/{workspaceId}/chats/{chatId}/edit",
+      "response": {
+        "properties": {
+          "chat": {
+            "properties": {
+              "archived": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "chat"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "body": {
+        "archived": true
+      },
+      "headers": {
+        "X-Zeros-Client": "ios/alpha/0.1.0",
+        "X-Zeros-Client-Features": "workspace-title-code-points",
+        "X-Zeros-Team-Sharing": "1"
+      },
+      "id": "chats.close",
+      "method": "POST",
+      "path": "/v1/cloud-v2/workspaces/{workspaceId}/chats/{chatId}/edit",
+      "response": {
+        "properties": {
+          "chat": {
+            "properties": {
+              "archived": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "chat"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "body": {
+
+      },
+      "headers": {
+        "Idempotency-Key": "{requestId}",
+        "X-Zeros-Client": "ios/alpha/0.1.0",
+        "X-Zeros-Client-Features": "workspace-title-code-points",
+        "X-Zeros-Team-Sharing": "1"
+      },
+      "id": "workspaces.archive",
+      "method": "POST",
+      "path": "/v1/cloud-v2/workspaces/{workspaceId}/archive",
+      "response": {
+        "properties": {
+          "teamOwnership": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "teamSharing": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "workspace": {
+            "properties": {
+              "activeAt": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "agentCost": {
+                "anyOf": [
+                  {
+                    "properties": {
+                      "estimated": {
+                        "type": "boolean"
+                      },
+                      "totalUsd": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "estimated",
+                      "totalUsd"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "archiveReason": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "archivedAt": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "backupRemovalAt": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "baseBranch": {
+                "type": "string"
+              },
+              "boatSandboxId": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "branch": {
+                "type": "string"
+              },
+              "canExecute": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "canManage": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "capabilities": {
+                "properties": {
+                  "agents": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "browser": {
+                    "type": "boolean"
+                  },
+                  "design": {
+                    "type": "boolean"
+                  },
+                  "files": {
+                    "type": "boolean"
+                  },
+                  "git": {
+                    "type": "boolean"
+                  },
+                  "githubPullRequests": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "mcp": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "promptOutbox": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "simulators": {
+                    "type": "boolean"
+                  },
+                  "terminal": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "agents",
+                  "browser",
+                  "design",
+                  "files",
+                  "git",
+                  "simulators",
+                  "terminal"
+                ],
+                "type": "object"
+              },
+              "chatEdits": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "checkoutFolder": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "checkoutPath": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "computerBuildId": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "createdAt": {
+                "type": "string"
+              },
+              "createdBySessionId": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "creatorUserId": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "errorCode": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "folder": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "following": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "github": {
+                "anyOf": [
+                  {
+                    "properties": {
+                      "baseBranch": {
+                        "type": "string"
+                      },
+                      "branch": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "headSha": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "prNumber": {
+                        "anyOf": [
+                          {
+                            "type": "integer"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "prState": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "prUrl": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "repositoryId": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "baseBranch",
+                      "repositoryId"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "githubUnavailableReason": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "keep": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "lostWork": {
+                "anyOf": [
+                  {
+                    "properties": {
+                      "restored": {
+                        "type": "string"
+                      },
+                      "stoppedAt": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "restored",
+                      "stoppedAt"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "machineExpectedGoneAt": {
+                "anyOf": [
+                  {
+                    "properties": {
+                      "at": {
+                        "type": "string"
+                      },
+                      "estimate": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "at",
+                      "estimate"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "number": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "organizationId": {
+                "type": "string"
+              },
+              "pinned": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "placement": {
+                "type": "string"
+              },
+              "preparing": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "privateOwnerUserId": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "project": {
+                "anyOf": [
+                  {
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "name"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "projectId": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "readOnly": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "recoverable": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "repositories": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "properties": {
+                        "baseBranch": {
+                          "type": "string"
+                        },
+                        "branch": {
+                          "type": "string"
+                        },
+                        "checkoutPath": {
+                          "type": "string"
+                        },
+                        "environment": {
+                          "anyOf": [
+                            {
+                              "properties": {
+                                "errorCode": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "state": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "state"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "github": {
+                          "anyOf": [
+                            {
+                              "properties": {
+                                "baseBranch": {
+                                  "type": "string"
+                                },
+                                "branch": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "headSha": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "prNumber": {
+                                  "anyOf": [
+                                    {
+                                      "type": "integer"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "prState": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "prUrl": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "repositoryId": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "baseBranch",
+                                "repositoryId"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "repository": {
+                          "type": "string"
+                        },
+                        "setup": {
+                          "anyOf": [
+                            {
+                              "properties": {
+                                "exitCode": {
+                                  "anyOf": [
+                                    {
+                                      "type": "integer"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "finishedAt": {
+                                  "anyOf": [
+                                    {
+                                      "type": "integer"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "reason": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "startedAt": {
+                                  "type": "integer"
+                                },
+                                "state": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "startedAt",
+                                "state"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "baseBranch",
+                        "branch",
+                        "checkoutPath",
+                        "repository"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "repository": {
+                "type": "string"
+              },
+              "restores": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "root": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "setup": {
+                "anyOf": [
+                  {
+                    "properties": {
+                      "exitCode": {
+                        "anyOf": [
+                          {
+                            "type": "integer"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "finishedAt": {
+                        "anyOf": [
+                          {
+                            "type": "integer"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "reason": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "startedAt": {
+                        "type": "integer"
+                      },
+                      "state": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "startedAt",
+                      "state"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "sourceExisting": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "sourcePending": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "state": {
+                "type": "string"
+              },
+              "title": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "unrestoredSubmodules": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "properties": {
+                        "path": {
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        },
+                        "since": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "path",
+                        "reason",
+                        "since"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "updatedAt": {
+                "type": "string"
+              },
+              "version": {
+                "type": "integer"
+              },
+              "viewerRole": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "baseBranch",
+              "branch",
+              "capabilities",
+              "createdAt",
+              "id",
+              "name",
+              "organizationId",
+              "placement",
+              "repository",
+              "state",
+              "updatedAt",
+              "version"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "workspace"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "headers": {
+        "X-Zeros-Client": "ios/alpha/0.1.0",
+        "X-Zeros-Client-Features": "workspace-title-code-points",
+        "X-Zeros-Team-Sharing": "1"
+      },
+      "id": "repositories.behavior",
+      "method": "GET",
+      "path": "/v1/cloud-v2/organizations/{organizationId}/repository-behavior?repository={repository}&fields=review-effort,run-actions",
+      "response": {
+
+      }
+    },
+    {
+      "headers": {
+        "X-Zeros-Client": "ios/alpha/0.1.0",
+        "X-Zeros-Client-Features": "workspace-title-code-points",
+        "X-Zeros-Team-Sharing": "1"
+      },
+      "id": "organization.members",
+      "method": "GET",
+      "path": "/v1/organizations/{organizationId}/members",
+      "response": {
+        "properties": {
+          "members": {
+            "items": {
+              "properties": {
+                "display_name": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "email": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "members"
         ],
         "type": "object"
       }

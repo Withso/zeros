@@ -30,6 +30,7 @@ import type {
 import type { ListSessionsResponse } from "../../platform/bridge/agent-events";
 import type { ProviderBinding } from "@zeros/protocol/identities";
 import type { BridgeRegistryAgent } from "../../platform/bridge/messages";
+import type { ResumedMessage } from "./limit-resume";
 import type {
   AgentSessionState,
   StartSessionOptions,
@@ -90,6 +91,10 @@ export type CloudQueuedDraft = import("./composer-editor").ComposerInitialConten
   prepareAdditional?: () => Promise<import("./composer-attachments").ComposerAttachment[]>;
 };
 
+/** "failed" already shows in the chat. "cancelled": the chat was closed or
+ * stopped meanwhile, or its agent isn't Zeros' to restart. */
+export type AgentRestartResult = "restarted" | "busy" | "failed" | "cancelled";
+
 /** Bridge-connected actions. The context value contains ONLY these —
  *  no session data — so the value is stable and downstream consumers
  *  using `useContext(ActionsCtx)` don't re-render on every token. */
@@ -143,8 +148,10 @@ export interface SessionsActions {
   ): Promise<void>;
   cancel(chatId: string): Promise<void>;
   /** Observe the original cloud command before an explicit Retry. False means
-   * its durable terminal receipt already permits a separate user attempt. */
-  recoverCloudPrompt(chatId: string, turnId: string, retry?: boolean): Promise<boolean>;
+   * its durable terminal receipt already permits a separate user attempt.
+   * `resumeAs`: Zeros sends it by itself, only while it is still the chat's
+   * last message, under an id every device would choose. */
+  recoverCloudPrompt(chatId: string, turnId: string, retry?: boolean, resumeAs?: ResumedMessage): Promise<boolean>;
   /** Revoke only the active native Browser lease. If the official Browser
    * plugin is parked on an approval, dismiss that approval so Codex can
    * observe the stopped tool and continue the surrounding chat turn. */
@@ -261,6 +268,10 @@ export interface SessionsActions {
    * active so the caller can retry after the slot settles. */
   /** Null when there is no bridge to refresh through. */
   refreshProviderCapabilities(chatId: string): Promise<boolean | null>;
+  /** End this chat's Local agent process and resume the same conversation in a
+   * new one. Messages queued before or sent meanwhile go out afterwards. Work
+   * that is running makes it "busy" and ends nothing, unless `stop` is set. */
+  restartAgent(chatId: string, options?: { stop?: boolean }): Promise<AgentRestartResult>;
   /** Load an explicitly cold transcript from disk. Idempotent and shared per
    *  exact chat; resident slots only receive a background reconcile, while a
    *  retained cold slot publishes `loading` until its authoritative window is

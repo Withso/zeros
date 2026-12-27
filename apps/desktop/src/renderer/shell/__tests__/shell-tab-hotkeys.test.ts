@@ -92,8 +92,22 @@ describe("Control+Tab workspace tab cycling", () => {
     expect(store.showAdjacentShellTab).not.toHaveBeenCalled();
   });
 
+  it("leaves Command+W in a workbench terminal to Close terminal", () => {
+    press(terminalInput({ "data-terminal-session": "pty-1" }), { key: "w", code: "KeyW", metaKey: true });
+    expect(store.closeActiveShellTab).not.toHaveBeenCalled();
+  });
+
   it("still closes the workspace tab with Command+W from a conversation terminal", () => {
     press(terminalInput(), { key: "w", code: "KeyW", metaKey: true });
     expect(store.closeActiveShellTab).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves Command+W to an open find bar, which closes itself", () => {
+    const bar = document.createElement("div");
+    bar.setAttribute("data-find-bar", "");
+    const input = bar.appendChild(document.createElement("input"));
+    document.body.append(bar);
+    expect(press(input, { key: "w", code: "KeyW", metaKey: true }).defaultPrevented).toBe(false);
+    expect(store.closeActiveShellTab).not.toHaveBeenCalled();
   });
 });

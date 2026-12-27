@@ -9,6 +9,8 @@ import {
   ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuLabel, ContextMenuSeparator, ContextMenuShortcut,
 } from "../../shared/ui/primitives/context-menu";
 import { Braces, BringToFront, Check, Component, Copy, Duplicate, Eye, EyeClosed, Frame, Image, Search, SendToBack, Spline, Type } from "./design-icons";
+import { requestAppPalette } from "../../shell/palette-requests";
+import { useShortcutText } from "../../state/shortcuts";
 import { designCommand, pressDesignKeys } from "./design-palette";
 import { DesignComponentSign } from "./design-component-sign";
 import type { DesignLayerLabel } from "./design-layer-label";
@@ -63,6 +65,7 @@ export function DesignCanvasMenu({ open, anchor, frame, layers, selected, free, 
   onDuplicateIndependent: (() => void) | null;
 }) {
   const chosen = useRef<(() => void) | null>(null);
+  const commandsKeys = useShortcutText("command-palette");
   const command = (id: string, Icon: Row["Icon"], name?: string): Row => {
     const { label, shortcut, press } = designCommand(id);
     return { label: name ?? label, shortcut, Icon, run: () => { if (canvas.current) pressDesignKeys(canvas.current, press); } };
@@ -82,7 +85,7 @@ export function DesignCanvasMenu({ open, anchor, frame, layers, selected, free, 
       ...(free ? [command("frame-selection", Frame)] : []),
       ...(onShowCode ? [{ label: "Show the code", Icon: Braces, run: onShowCode }] : []),
     ],
-    [{ label: "All commands", shortcut: "⌘K", Icon: Search, run: () => { if (canvas.current) pressDesignKeys(canvas.current, { key: "k", meta: true }); } }],
+    [{ label: "All commands", shortcut: commandsKeys, Icon: Search, run: () => requestAppPalette("commands") }],
   ];
   return (
     <ContextMenu open={open} anchor={anchor} modal={false} onOpenChange={(next) => { if (!next) onClose(); }}>

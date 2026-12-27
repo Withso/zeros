@@ -306,7 +306,7 @@ import { designFramePreparationProblem, designFrameViews, designFramesAtPresente
 import { DesignPassiveSelectionPublisher } from "./state/design-passive-selection";
 import { getActiveBridge, onActiveBridgeConnected } from "../../platform/bridge/active-bridge";
 import { designCutPasteSupported } from "../../platform/bridge/design-bridge";
-import { isMacPlatform } from "../../platform/external-links";
+import { isMacPlatform } from "../../platform/mac";
 import { answerWaitingDesignHistory } from "./state/design-history-commands";
 import { useDesignHistoryGeometryPreview, useDesignHistorySelection } from "./state/design-history-presentation";
 import { useDesignFramePreparation } from "./state/use-design-frame-preparation";
@@ -480,6 +480,7 @@ const DESIGN_RADIUS_NESW_CURSOR = designResizeCursor(135);
 const DESIGN_HAND_KEEPS_CLICK = [
   "[data-design-canvas-tools-rail]",
   "[data-design-canvas-ask]",
+  "[data-design-selection-tools]",
   "[data-design-agent-activity]",
   "[data-design-canvas-item-kind=\"live\"] button",
   "[role=\"menu\"]",
@@ -1348,7 +1349,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     designViewportShowsAnyRect(view, viewportSize, [playbackFrame])
       ? playbackSession
       : null;
-  const selectionToolsQuiet = onlyCanvas || activeTool !== "select" || !!inlineTextEdit || !!renamingFrame || !!currentPlayback;
+  const selectionToolsQuiet = onlyCanvas || activeTool !== "select" && activeTool !== "hand" || !!inlineTextEdit || !!renamingFrame || !!currentPlayback;
   const currentPlaybackRef = useRef(currentPlayback);
   currentPlaybackRef.current = currentPlayback;
   const framePlaybackToggleRef = useRef<(file: string) => void>(() => {});
@@ -7609,9 +7610,11 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const stackKey = newDesignTab ? designStackShortcut(event) : null;
       // A row of Layers that has the keyboard hides its own layer.
       const hideKey = newDesignTab && event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey && matchesShortcutLetter(event, "h");
+      // A card opened by pointer has the keyboard itself, none of its controls.
+      const panFromCard = event.code === "Space" && activeElement?.matches('[data-design-card="beside"]') === true;
       const panelShortcutFocus =
         designSurfaceFocused &&
-        (arrowShortcut || toolShortcut || selectionPanel || stackKey || hideKey || escapeShortcut) &&
+        (arrowShortcut || toolShortcut || selectionPanel || stackKey || hideKey || escapeShortcut || panFromCard) &&
         !panelControlKeepsArrows &&
         !(arrowShortcut && (keyboardTreeFocus || (keyboardSegmentFocus && !event.shiftKey)));
       if (!viewport.contains(document.activeElement) && !panelShortcutFocus) return;
@@ -7659,6 +7662,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       if (
         (event.metaKey || event.ctrlKey) &&
         !event.altKey &&
+        !event.shiftKey &&
         event.key.toLowerCase() === "a"
       ) {
         event.preventDefault();
@@ -10955,7 +10959,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           <DesignSelectionTools workspaceId={workspaceId} world={worldRef} frames={frameViews}
             frameElement={frameElementOf}
             targets={selectionToolsQuiet ? NO_SELECTED_TARGETS : paintedSelectedTargets} quiet={selectionToolsQuiet}
-            moving={selectionOverlaySuppressed || changingOrder} measuring={measurePressed} agentWorking={Object.keys(workspaceDrafts).length > 0}
+            panning={spacePanning} moving={selectionOverlaySuppressed || changingOrder} measuring={measurePressed} agentWorking={Object.keys(workspaceDrafts).length > 0}
             askUnavailable={askRequested ? undefined : liveAskAgent.disabledReason ?? undefined} askOpen={askRequested} onAsk={toggleAsk}
             mainAction={mainAction} mainName={selectedMainName} onOpenMain={openSelectedMain} />
         ) : null}

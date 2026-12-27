@@ -105,6 +105,48 @@ struct VoiceInputTests {
         #expect(voice.phase == .listening)
     }
 
+    @Test func theCrossWhileTheLastWordsSettleDropsThemAndLeavesTheNextSessionAlone() async {
+        let engine = ScriptedEngine()
+        let voice = VoiceInput { engine }
+        await voice.start()
+        engine.onEvent?(.words("Yes, switch them", isFinal: true))
+        engine.holdsFinish = true
+        let tick = Task { await voice.finish() }
+        while engine.held == nil { await Task.yield() }
+        voice.cancel()
+        await voice.start()
+        engine.onEvent?(.words("No, keep them", isFinal: true))
+        engine.release()
+        #expect(await tick.value.isEmpty)
+        #expect(voice.phase == .listening)
+        #expect(voice.text == "No, keep them")
+    }
+
+    @Test func itStopsByItselfWhenNothingIsHeard() async {
+        let voice = VoiceInput(givesUpAfter: .milliseconds(1)) { ScriptedEngine() }
+        await voice.start()
+        #expect(voice.phase == .listening)
+        while voice.problem == nil { await Task.yield() }
+        #expect(voice.problem == .nothingHeard)
+        #expect(voice.phase == .idle)
+    }
+
+    @Test func oneWordIsEnoughToListenOn() async throws {
+        let engine = ScriptedEngine()
+        let voice = VoiceInput(givesUpAfter: .milliseconds(1)) { engine }
+        await voice.start()
+        engine.onEvent?(.words("Yes", isFinal: false))
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(voice.phase == .listening)
+        #expect(voice.problem == nil)
+        voice.cancel()
+        // Without a limit, as in a new workspace's message, it listens on.
+        let patient = VoiceInput { engine }
+        await patient.start()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(patient.phase == .listening)
+    }
+
     @Test func loudnessKeepsTheNewestReadings() async {
         let engine = ScriptedEngine()
         let voice = VoiceInput { engine }

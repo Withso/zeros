@@ -359,6 +359,14 @@ public struct CloudPromptBodyValue<Format: CloudPromptFormat>: Codable, Sendable
     }
 }
 
+extension CloudPromptBodyValue {
+    /// The same request under another id, for a message that the server took and never ran.
+    public func renamed(_ id: String, startedAt: Int) -> Self {
+        Self(chatId: chatId, userMessageId: id, agentId: agentId, model: model, effort: effort, mode: mode,
+             permissionMode: permissionMode, planReview: planReview, prompt: prompt, startedAt: startedAt, bubble: bubble)
+    }
+}
+
 extension CloudPromptBodyValue where Format.Mode == CloudPromptMode {
     /// The same request, as a steer of the chat's running turn.
     public var steering: Self {
@@ -392,17 +400,36 @@ public enum CloudPromptState: String, Codable, Sendable {
     case interrupted
 }
 
+/// What asked to cancel a message.
+public enum CloudPromptCancelCause: String, Codable, Sendable {
+    case person = "user"
+    case workspaceSilent = "worker_silent"
+    case workspaceAsleep = "idle_stop"
+}
+
 public struct CloudPromptStatus: Codable, Sendable {
     public let receipt: CloudPromptReceipt
     public let state: CloudResponseValue<CloudPromptState>
     public let payload: CloudStoredPrompt?
     public let cancelRequested: Bool
+    /// The workspace didn't start, so the message never ran.
+    public let startFailed: Bool
+    /// What ended a cancelled message; nil when the server doesn't say, which reads as a Stop.
+    public let cancelCause: CloudPromptCancelCause?
+    /// For a failed message, whether an agent ran it. One that never ran may go again.
+    public let begun: Bool
+
+    /// Asks the server for the last three: it leaves them out for an app that doesn't know them.
+    static let features = "prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1"
 
     private enum CodingKeys: String, CodingKey {
         case receipt
         case state
         case payload
         case cancelRequested
+        case startFailed
+        case cancelCause
+        case begun
     }
 
     public init(from decoder: Decoder) throws {
@@ -411,6 +438,9 @@ public struct CloudPromptStatus: Codable, Sendable {
         state = try container.decode(CloudResponseValue<CloudPromptState>.self, forKey: .state)
         payload = try container.decode(CloudStoredPrompt?.self, forKey: .payload)
         cancelRequested = try container.decode(Bool.self, forKey: .cancelRequested)
+        startFailed = try container.decodeIfPresent(Bool.self, forKey: .startFailed) ?? false
+        cancelCause = try container.decodeIfPresent(String.self, forKey: .cancelCause).flatMap(CloudPromptCancelCause.init(rawValue:))
+        begun = try container.decodeIfPresent(Bool.self, forKey: .begun) ?? false
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -419,6 +449,9 @@ public struct CloudPromptStatus: Codable, Sendable {
         try container.encode(state, forKey: .state)
         try container.encode(payload, forKey: .payload)
         try container.encode(cancelRequested, forKey: .cancelRequested)
+        if startFailed { try container.encode(true, forKey: .startFailed) }
+        try container.encodeIfPresent(cancelCause, forKey: .cancelCause)
+        if begun { try container.encode(true, forKey: .begun) }
     }
 }
 
@@ -453,7 +486,10 @@ public struct CloudPromptListQuery: Codable, Sendable {
     }
 
     public func request(to endpoint: URL) throws -> URLRequest {
-        try CloudWorkspaceAPI.get(endpoint, queryItems: queryItems)
+        var request = try CloudWorkspaceAPI.get(endpoint, queryItems: queryItems)
+        request.setValue(CloudPromptStatus.features, forHTTPHeaderField: "X-Zeros-Client-Features")
+        CloudWorkspaceAPI.setCapabilities(on: &request)
+        return request
     }
 }
 

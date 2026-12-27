@@ -29,6 +29,7 @@ const isExpectedElectron = vi.fn(() => true);
 const discardQueuedContextGraphWrites = vi.fn();
 const selectedOrganization = vi.fn();
 vi.mock("../../features/team/team-store", () => ({
+  getTeamStoreState: () => ({ me: null }),
   getActiveOrganizationSnapshot: () => selectedOrganization(),
   getActiveOrganizationIdSnapshot: () => selectedOrganization()?.id ?? null,
 }));

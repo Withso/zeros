@@ -39,12 +39,14 @@ import { forgetTyped, retainCreates } from "../../../features/remote-hosts/remot
 import { setModelPreference } from "../../../features/agent/model-preferences";
 import { RemoteRefusedError } from "../../../platform/bridge/remote-unavailable";
 import { setDefaultAgentId } from "../../../features/settings/default-agent";
+import { setSendKey } from "../../../features/settings/send-key";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 import { CreateComputerPage } from "../create-computer-page";
 import { createSourceTabStorageKey } from "../create-source-tab";
 import { peekCreateFromSourceRequest, requestCreateFromSource, resetCreateFromSourceRequestForTests } from "../create-source-request";
 import { remoteRepositories } from "../use-computer-create";
 import { resetComputerSourcesForTests } from "../../../features/remote-hosts/computer-sources";
+import { githubIssuesCache } from "../../../state/read-caches";
 import { ControlPlaneError } from "../../../features/team/control-plane";
 
 const EVERYTHING = ["read", "edit", "create-workspace", "commit-local", "run-agent", "terminal"];
@@ -103,7 +105,9 @@ beforeEach(() => {
   h.github.mockReset();
   localStorage.removeItem(createSourceTabStorageKey);
   resetComputerSourcesForTests();
+  githubIssuesCache.clear();
   resetCreateFromSourceRequestForTests();
+  createDrafts.clear();
   retainCreates(new Set());
   c = computer();
 });
@@ -754,6 +758,20 @@ it("has the caret behind what is there when Create opens, and hands over what wa
   expect([document.activeElement, prompt().value, createDrafts.get({ account: "me", hostId: HOST, repositoryId: "tools" })?.text]).toEqual([box(), "Fix the menu!", "Fix the menu!"]);
 });
 
+it("creates on ⌘Enter with either send key, and adds a line on Enter where that doesn't send", async () => {
+  setSendKey("mod-enter");
+  onTestFinished(() => setSendKey("enter"));
+  await show();
+  const create = () => document.querySelector<HTMLElement>("[data-create-submit]")!;
+  await write("One");
+  await press("Enter");
+  expect([prompt().value, c.sent(), create().textContent]).toEqual(["One\n", [], "CreateCtrl ↵"]);
+  await act(async () => setSendKey("enter"));
+  expect(create().textContent).toBe("Create");
+  await press("Enter", { ctrlKey: true });
+  expect(c.sent()).toContain("workspace.create");
+});
+
 it("keeps several lines, and nothing of what is only spaces", async () => {
   const leave = await show();
   await write("Fix the menu");
@@ -819,11 +837,52 @@ it("keeps the words on screen until another project is chosen where several are 
   expect([prompt().value, at("api"), at(null)]).toEqual(["Plan it", "Plan it", undefined]);
 });
 
-it("puts words that were written before a project was known after a text that waits in it", async () => {
+it("keeps an unassigned draft until the destination is empty", async () => {
   createDrafts.set({ account: "me", hostId: HOST, repositoryId: null }, { text: "Plan it" });
   createDrafts.set({ account: "me", hostId: HOST, repositoryId: "tools" }, { text: "Sharpen them" });
   await show();
-  expect([prompt().value, at("tools"), at(null)]).toEqual(["Sharpen them\n\nPlan it", "Sharpen them\n\nPlan it", undefined]);
+  expect([prompt().value, at("tools"), at(null)]).toEqual(["Sharpen them", "Sharpen them", "Plan it"]);
+  await act(async () => { box().editor.commands.clearContent(true); });
+  expect([prompt().value, at("tools"), at(null)]).toEqual(["Plan it", "Plan it", undefined]);
+});
+
+it.each([true, false])("keeps an unassigned text separate from a removed repository (needs a choice: %s)", async choose => {
+  const leave = await onTools("web", ...(choose ? ["api"] : []));
+  leave();
+  createDrafts.set({ account: "me", hostId: HOST, repositoryId: null }, { text: "Waiting" });
+  const marked = () => createDrafts.hasDraft("me", host => host === HOST);
+  await show();
+  expect([prompt().value, at(null), marked()]).toEqual(["Plan it", "Waiting", true]);
+  if (choose) await chooseProject("api");
+  await act(async () => { box().editor.commands.clearContent(true); });
+  expect([prompt().value, at(null), marked()]).toEqual(["Waiting", undefined, true]);
+  await act(async () => { box().editor.commands.clearContent(true); });
+  expect([prompt().value, marked()]).toEqual(["", false]);
+});
+
+it("returns to the last text after a restart even when its repository comes second", async () => {
+  const leave = await onTools("web", "tools", "api");
+  leave();
+  appEnds();
+  await show();
+  expect(prompt().value).toBe("Plan it");
+});
+
+it("recovers a removed repository's other text without touching a second computer", async () => {
+  const other = { account: "me", hostId: "other", repositoryId: "gone" };
+  const leave = await onTools("web", "tools");
+  leave();
+  createDrafts.set(other, { text: "Elsewhere" });
+  createDrafts.set({ ...other, hostId: HOST }, { text: "Still here" });
+  createDrafts.set({ ...other, hostId: HOST, repositoryId: "gone-too" }, { text: "Next" });
+  await show();
+  expect(prompt().value).toBe("Plan it");
+  for (const words of ["Still here", "Next", ""]) {
+    await act(async () => { box().editor.commands.clearContent(true); });
+    expect(prompt().value).toBe(words);
+  }
+  expect(createDrafts.get(other)?.text).toBe("Elsewhere");
+  expect([at("gone"), at("gone-too")]).toEqual([undefined, undefined]);
 });
 
 it("takes the words along when their project was taken away while Create was closed", async () => {
@@ -1126,6 +1185,70 @@ it("goes on with a branch or a pull request of GitHub's on a person's own comput
   expect([from()!.textContent, into()!.textContent]).toEqual(["topic", "Merge intomain"]);
   await click("Create");
   expect(begins()).toEqual({ continues: { branch: "topic", target: "main" } });
+});
+
+/** The same with an open issue of its repository. */
+function withIssues() {
+  onGithub();
+  const lists = h.github.getMockImplementation()!, row = (number: number, title: string) => ({ number, title, createdAt: "2026-12-20T10:00:00Z" });
+  h.github.mockImplementation(async (look: { kind: string; number?: number }) => look.kind === "issues" ? { issues: [row(28, "Login fails"), row(12, "Slow list")] } : look.kind === "issue"
+    ? { ...row(look.number!, "Login fails"), url: `https://github.com/Acme/Web/issues/${look.number}`, state: "open", author: "mira", labels: [], body: "On Safari.", comments: [], omittedComments: 0 } : lists(look));
+}
+const tabs = () => [...document.querySelectorAll<HTMLElement>("[role=tab]")];
+const openIssues = async () => {
+  await open(from());
+  await act(async () => tabs().find(tab => tab.textContent === "Issues")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })));
+  await settle();
+};
+
+it("puts an issue into the first message as a file, and begins where it would without one", async () => {
+  withFiles();
+  withIssues();
+  await show();
+  await openIssues();
+  await choose("#12 · Slow list");
+  expect([pills(), prompt().value.trim(), from()!.textContent, document.querySelector("[role=dialog]")]).toEqual([["issue-12.md"], "Work on issue #12", "main", null]);
+  // Another one takes its place, and the caret stands behind the words without opening the menu of pull requests.
+  await openIssues();
+  await choose("#28 · Login fails");
+  expect([pills(), prompt().value.trim()]).toEqual([["issue-28.md"], "Work on issue #28"]);
+  const { editor } = box(), { selection, doc } = editor.state;
+  expect([document.activeElement, selection.empty, selection.to, document.querySelector("[role=listbox]")]).toEqual([box(), true, doc.content.size - 1, null]);
+  await act(async () => { editor.commands.insertContent("first"); });
+  await openIssues();
+  await choose("#12 · Slow list");
+  expect([pills(), prompt().value]).toEqual([["issue-28.md", "issue-12.md"], expect.stringMatching(/Work on issue #28 first\s*$/)]);
+  expect(h.github.mock.calls.map(([look]) => look).filter(look => look.kind.startsWith("issue"))).toEqual([
+    { hostId: HOST, project: "Acme/Web", kind: "issues" }, ...[12, 28, 12].map(number => ({ hostId: HOST, project: "Acme/Web", kind: "issue", number }))]);
+  await click("Create");
+  await vi.waitFor(() => expect(c.saved).toHaveLength(1));
+  expect(begins()).toEqual({});
+  expect(c.saved).toMatchObject([{ text: "Work on issue #28 first", files: [{ name: "issue-28.md" }, { name: "issue-12.md" }] }]);
+  expect([...c.files.there.values()][0]).toContain("# GitHub issue #28\n\nAcme/Web, open. Opened by mira");
+});
+
+it("swaps an issue after the person was away, and leaves their own file of the same name", async () => {
+  withFiles();
+  withIssues();
+  const leave = await show();
+  await pick(file("issue-12.md", "own", "text/markdown"));
+  await openIssues();
+  await choose("#12 · Slow list");
+  leave();
+  await show();
+  expect([pills(), prompt().value.trim()]).toEqual([["issue-12.md", "issue-12.md"], "Work on issue #12"]);
+  await openIssues();
+  await choose("#28 · Login fails");
+  const from: string[] = [];
+  box().editor.state.doc.descendants(({ type, attrs }) => { if (type.name === "attachment") from.push(attrs.sourceKey); });
+  expect([pills(), prompt().value.trim(), from]).toEqual([["issue-12.md", "issue-28.md"], "Work on issue #28", ["", "github-issue:Acme/Web#28"]]);
+});
+
+it("offers no issues where the computer takes no files", async () => {
+  withIssues();
+  await show();
+  await open(from());
+  expect(tabs().map(tab => tab.textContent)).toEqual(["Branches", "Branches", "Pull requests"]);
 });
 
 it("goes on with a pull request, which merges where it says unless the person picks another branch", async () => {

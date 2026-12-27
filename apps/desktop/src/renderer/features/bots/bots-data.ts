@@ -3,7 +3,7 @@
 // can never paint another account's Bots. Reads keep their last confirmed
 // snapshot while revalidating; writes refresh the keys they affect.
 
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
 import {
   getBot,
@@ -21,10 +21,18 @@ import { getCloudProjects, type CloudProjects } from "../../platform/cloud-githu
 import { CHANNEL, isFeatureEnabled } from "../../config/release-channel";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
 import { useRecoveringRead } from "../../state/use-recovering-read";
+import { cloudOrganizationConnectionsCache, readCloudOrganizationConnections } from "../settings/cloud-provider-connection";
 import { useInternalFeatureActive, useIsInternalUser } from "../settings/internal-features";
+import { settingsOwnerKey } from "../settings/settings-scope";
 import { ControlPlaneError } from "../team/control-plane";
+import { cloudOrganizationFor } from "../team/cloud-owner";
 import { useActiveOrganizationContext, useTeams } from "../team/team-store";
-import { botsOffered } from "./bots-model";
+import { forgetBotEdits } from "./bot-edits";
+import { forgetRefusedFiles } from "./bot-files";
+import { discardPendingSend, forgetPendingSends } from "./bot-send";
+import { forgetStops } from "./bot-stop";
+import { botsOffered, fitChoice, isRefused, missingBotAgent, modelsDiffer } from "./bots-model";
+import { forgetBotsScope } from "./bots-nav";
 
 export interface BotsScope {
   userId: string;
@@ -35,20 +43,28 @@ export function useBotsOffered(): boolean {
   return botsOffered(CHANNEL, useIsInternalUser(), useInternalFeatureActive("bots"));
 }
 
-/** Bots exist only for a signed-in member of a non-personal Cloud organization. */
+/** A Personal Cloud owner keeps their history when Pro ends. */
 export function useBotsScope(): BotsScope | null {
   const { me } = useTeams();
   const { organization } = useActiveOrganizationContext();
   const offered = useBotsOffered();
   const userId = me?.user.id ?? null;
-  const organizationId = offered && organization && !organization.isPersonal && isFeatureEnabled("cloud-workspaces")
-    ? organization.id
+  const organizationId = offered && isFeatureEnabled("cloud-workspaces")
+    ? cloudOrganizationFor(organization)?.id
     : null;
   return useMemo(
     () => (userId && organizationId ? { userId, organizationId } : null),
     [organizationId, userId],
   );
 }
+
+function subscribeOnline(listener: () => void): () => void {
+  window.addEventListener("online", listener);
+  window.addEventListener("offline", listener);
+  return () => { window.removeEventListener("online", listener); window.removeEventListener("offline", listener); };
+}
+export const isOnline = () => typeof navigator === "undefined" || navigator.onLine !== false;
+export const useOnline = (): boolean => useSyncExternalStore(subscribeOnline, isOnline, isOnline);
 
 export const scopeKey = (scope: BotsScope) => JSON.stringify([scope.userId, scope.organizationId]);
 export const botKey = (scope: BotsScope, botId: string) => JSON.stringify([scope.userId, scope.organizationId, botId]);
@@ -57,9 +73,10 @@ const parseKey = (key: string) => JSON.parse(key) as [string, string, string?];
 /** Null: this control plane has no Bots (the routes answer 404). */
 export const botsListCache = new KeyedAsyncCache<BotSummary[] | null>({ maxEntries: 8 });
 export const botProfileCache = new KeyedAsyncCache<BotProfile>({ maxEntries: 32 });
-export const botHistoryCache = new KeyedAsyncCache<BotHistory>({
+/** Null: the service refused it, so nothing read before is kept either. */
+export const botHistoryCache = new KeyedAsyncCache<BotHistory | null>({
   maxEntries: 16,
-  weightOf: (history) => history.messages.reduce((sum, message) => sum + message.text.length, 0),
+  weightOf: (history) => history?.messages.reduce((sum, message) => sum + message.text.length, 0) ?? 0,
   maxWeight: 4_000_000,
 });
 const optionsCache = new KeyedAsyncCache<BotOptions>({ maxEntries: 16 });
@@ -71,19 +88,37 @@ const absent = (error: unknown) => {
 };
 
 export function useBotsList(scope: BotsScope | null) {
-  return useRecoveringRead(
+  const key = scope ? scopeKey(scope) : null;
+  const list = useRecoveringRead(
     botsListCache,
-    scope ? scopeKey(scope) : null,
+    key,
     (key) => { const [, org] = parseKey(key); return listBots(org).catch(absent); },
     { maxAgeMs: 15_000 },
   );
+  // Only a successful list for this owner can confirm deletion in another window.
+  useEffect(() => {
+    if (!key || !scope || !list.data || list.readError || botsListCache.owesRead(key)) return;
+    const known = new Set(list.data.map(bot => botKey(scope, bot.id)));
+    forgetPendingSends(key.slice(0, -1), known);
+    forgetBotEdits(key.slice(0, -1), known);
+    forgetStops(key.slice(0, -1), known);
+    forgetRefusedFiles(key.slice(0, -1), known);
+  }, [key, scope, list.data, list.readError]);
+  return list;
 }
 
 export function useBotProfile(scope: BotsScope | null, botId: string | null) {
   return useRecoveringRead(
     botProfileCache,
     scope && botId ? botKey(scope, botId) : null,
-    (key) => { const [, org, id] = parseKey(key); return getBot(org, id!); },
+    (key) => {
+      const [, org, id] = parseKey(key);
+      return getBot(org, id!).catch((error: unknown) => {
+        // The service checks a project's repositories on every read: what was read of them leaves with the first refusal.
+        if (isRefused(error)) botHistoryCache.setData(key, null);
+        throw error;
+      });
+    },
     { maxAgeMs: 15_000 },
   );
 }
@@ -91,9 +126,16 @@ export function useBotProfile(scope: BotsScope | null, botId: string | null) {
 /** Every page of one Bot's history, oldest first. Passive: reading never wakes it. */
 export async function readWholeHistory(org: string, id: string): Promise<BotHistory> {
   const messages: BotMessage[] = [];
-  let after = 0;
+  let after = 0, expired = false;
   for (let page = 0; page < 200; page++) {
     const result = await getBotMessages(org, id, after);
+    // A renewal or expiry between pages changes which replies are readable.
+    if (after && expired !== !!result.proRequired) {
+      messages.length = 0;
+      after = 0;
+      continue;
+    }
+    expired = !!result.proRequired;
     messages.push(...result.messages);
     if (result.nextAfter === null || result.nextAfter <= after) return { ...result, messages };
     after = result.nextAfter;
@@ -101,11 +143,19 @@ export async function readWholeHistory(org: string, id: string): Promise<BotHist
   throw new Error("Bot history is too long to read");
 }
 
+const readHistory = (org: string, id: string): Promise<BotHistory | null> =>
+  readWholeHistory(org, id).catch((error: unknown) => {
+    if (isRefused(error)) return null;
+    throw error;
+  });
+
+/** Null data: this Bot has read from a repository its owner can't read any
+ * more. Only this Bot is closed; what the owner wrote to it stays. */
 export function useBotHistory(scope: BotsScope | null, botId: string | null) {
   return useRecoveringRead(
     botHistoryCache,
     scope && botId ? botKey(scope, botId) : null,
-    (key) => { const [, org, id] = parseKey(key); return readWholeHistory(org, id!); },
+    (key) => { const [, org, id] = parseKey(key); return readHistory(org, id!); },
     { maxAgeMs: 10_000 },
   );
 }
@@ -117,6 +167,35 @@ export function useBotOptions(scope: BotsScope | null) {
     (key) => { const [, org] = parseKey(key); return getBotOptions(org); },
     { maxAgeMs: 30_000 },
   );
+}
+
+/** What New Bot can run on, and why there is nothing: the models, and the
+ * owner's agent connections through Settings' own keyed read. */
+export function useNewBotModels(scope: BotsScope) {
+  const options = useBotOptions(scope);
+  const connections = useRecoveringRead(
+    cloudOrganizationConnectionsCache,
+    settingsOwnerKey(scope.userId, scope.organizationId),
+    (key) => { const [, org] = parseKey(key); return readCloudOrganizationConnections(org); },
+    { maxAgeMs: 30_000 },
+  );
+  // A connection made or removed in Settings changes the models: read them again, once per answer.
+  const connected = connections.readError ? undefined : connections.data?.connections;
+  const outdated = !!options.data && !!connected && options.updatedAt < connections.updatedAt && modelsDiffer(options.data, connected);
+  const outdatedRef = useRef(outdated);
+  outdatedRef.current = outdated;
+  const { refresh } = options;
+  useEffect(() => { if (outdatedRef.current) refresh(); }, [connections.updatedAt, refresh]);
+
+  const none = !!options.data && !fitChoice(options.data);
+  const ready = none && outdated ? null : options.data ?? null;
+  return {
+    options: ready,
+    error: ready ? null : options.readError,
+    retry: refresh,
+    /** Only for an empty list, once the connections are known. */
+    missing: !!ready && none && !!connected && missingBotAgent(connected),
+  };
 }
 
 export function useBotProjects(scope: BotsScope | null, enabled = true) {
@@ -135,6 +214,20 @@ export function refreshBot(scope: BotsScope, botId: string): void {
   botHistoryCache.invalidate(botKey(scope, botId));
 }
 
+/** Reads a Bot and its conversation now and shows both, after a write whose own
+ * answer doesn't settle what happened. Null when the conversation can't be
+ * read; of a refused one, only what the Bot itself says. */
+export async function rereadBot(scope: BotsScope, botId: string): Promise<BotHistory | null> {
+  const [history, profile] = await Promise.all([
+    readHistory(scope.organizationId, botId).catch(() => undefined),
+    getBot(scope.organizationId, botId).catch(() => null),
+  ]);
+  if (history !== undefined) botHistoryCache.setData(botKey(scope, botId), history);
+  if (profile) publishProfile(scope, profile);
+  if (history !== null) return history ?? null;
+  return profile && { messages: [], nextAfter: null, queue: [], lifecycle: profile.lifecycle, activity: profile.activity, recovery: null, failureReason: profile.failureReason };
+}
+
 export function refreshBotsList(scope: BotsScope): void {
   botsListCache.invalidate(scopeKey(scope));
 }
@@ -148,6 +241,7 @@ export function publishProfile(scope: BotsScope, profile: BotProfile): void {
     const summary: BotSummary = {
       id: profile.id, name: profile.name, avatar: profile.avatar, revision: profile.revision,
       updatedAt: profile.updatedAt, lifecycle: profile.lifecycle, activity: profile.activity,
+      hasRun: profile.hasRun, failureReason: profile.failureReason,
     };
     const known = list.some((bot) => bot.id === profile.id);
     botsListCache.setData(key, known ? list.map((bot) => (bot.id === profile.id ? summary : bot)) : [summary, ...list]);
@@ -160,17 +254,30 @@ export function forgetBot(scope: BotsScope, botId: string): void {
   const key = scopeKey(scope);
   const list = botsListCache.peekSnapshot(key).data;
   if (list) botsListCache.setData(key, list.filter((bot) => bot.id !== botId));
+  discardPendingSend(botKey(scope, botId));
+  forgetBotEdits(botKey(scope, botId));
+  forgetStops(botKey(scope, botId));
+  forgetRefusedFiles(botKey(scope, botId));
   botProfileCache.forget(botKey(scope, botId));
   botHistoryCache.forget(botKey(scope, botId));
   botsListCache.invalidate(key);
 }
 
-/** Access ended (owner change, revocation or removal): nothing may stay on screen. */
+/** The owner is no longer in the organization: nothing of its Bots stays. */
+export function leaveBotsScope(scope: BotsScope): void {
+  clearBotsScope(scope);
+  forgetBotsScope(scopeKey(scope));
+  forgetPendingSends(scopeKey(scope).slice(0, -1));
+}
+
 export function clearBotsScope(scope: BotsScope): void {
   const prefix = JSON.stringify([scope.userId, scope.organizationId]).slice(0, -1);
   for (const cache of [botsListCache, botProfileCache, botHistoryCache, optionsCache, projectsCache] as unknown as KeyedAsyncCache<unknown>[]) {
     for (const key of cache.keys()) if (key === scopeKey(scope) || key.startsWith(prefix + ",")) cache.forget(key);
   }
+  forgetBotEdits(prefix + ",");
+  forgetStops(prefix + ",");
+  forgetRefusedFiles(prefix + ",");
 }
 
 /** Follow the Bot on screen only; changes refetch its row, profile and history. */

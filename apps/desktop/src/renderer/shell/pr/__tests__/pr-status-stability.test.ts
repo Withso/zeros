@@ -107,6 +107,15 @@ describe("stabilizePrIslandState", () => {
     }
   });
 
+  it("doesn't hold an old Ready to merge where only GitHub's verdict says every check passed", () => {
+    const key = "ws-verdict#7";
+    stabilizePrIslandState(key, ready);
+    expect(stabilizePrIslandState(key, checking, { verdictHoldsMerge: true })).toBe(checking);
+    expect(stabilizePrIslandState(key, checking)).toBe(ready);
+    stabilizePrIslandState(key, behind);
+    expect(stabilizePrIslandState(key, checking, { verdictHoldsMerge: true })).toBe(behind);
+  });
+
   it("a NEW definitive state replaces the mask immediately (no staleness)", () => {
     stabilizePrIslandState("k", ready);
     stabilizePrIslandState("k", checking);

@@ -493,7 +493,22 @@ it("includes committed, worktree and untracked changes from the fork point", asy
   const diff = await service.handle("git.diff", { mode: "worktree-vs-base", rawPatch: true }) as { patch: string; hunks: Array<{ filePath: string }> };
   expect(diff.patch).toContain("+working"); expect(diff.patch).toContain("+one");
   expect(diff.hunks.map(hunk => hunk.filePath)).toContain("committed.txt");
+  expect(await service.handle("git.diff", { mode: "worktree-vs-base", rawPatch: true, patchOnly: true }))
+    .toMatchObject({ patch: diff.patch, hunks: [] });
   expect(await service.handle("git.diff", { mode: "worktree-vs-base", summaryLimit: 0 })).toMatchObject({ summary: true, hunks: [], files: expect.arrayContaining([{ path: "committed.txt", status: "added", additions: 1, deletions: 0, binary: false }]) });
+});
+
+it("returns metadata for an oversized comparison and the size error for its file", async () => {
+  const { root, scope } = await repositoryFixture();
+  const service = new GitService(scope);
+  await writeFile(join(root, "readme.txt"), "x".repeat(999).concat("\n").repeat(8_500));
+  const query = { mode: "worktree-vs-head", rawPatch: true, patchOnly: true };
+  expect(await service.handle("git.diff", { ...query, summaryLimit: 100 })).toMatchObject({
+    summary: true, files: [expect.objectContaining({ path: "readme.txt" })],
+  });
+  await expect(service.handle("git.diff", { ...query, filePath: "readme.txt" })).rejects.toMatchObject({
+    code: "GIT_OUTPUT_TOO_LARGE", message: "This result is too large. Select a file to view its changes.",
+  });
 });
 
 it("leaves whitespace-only edits out of a file's patch only when asked", async () => {

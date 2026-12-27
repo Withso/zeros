@@ -378,7 +378,7 @@ it("shares the Local inspector shortcuts and limits Cloud layers to available fr
   }));
   vm.catalog.mockResolvedValue({ directories: [{ ...dir, pages: [{ ...page, frames }] }] });
   const toggle = () => act(() => {
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "\\", metaKey: true }));
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "\\", metaKey: true, bubbles: true }));
   });
   await render();
   const outside = document.createElement("input");
@@ -458,7 +458,7 @@ it("uses the workspace controls and restores canvas focus when hiding a focused 
   expect(container.querySelector("[data-design-workspace-surface]")?.getAttribute("data-design-workspace-id")).toBe(firstWorkspace);
   expect(container.querySelector('[data-design-directory-header][aria-label="Design directory"]')).toBeTruthy();
   const toggle = () => act(() => {
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "\\", ctrlKey: true }));
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "\\", ctrlKey: true, bubbles: true }));
   });
   toggle();
   const tab = container.querySelector<HTMLElement>('[role="tab"]')!;

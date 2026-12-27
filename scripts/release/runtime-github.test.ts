@@ -1,6 +1,7 @@
 import { writeFile, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import * as receiptReader from "./runtime-receipt";
 import { runtimeGithub } from "./runtime-github";
 import type { RuntimeReleaseConfig } from "./runtime-contracts";
 
@@ -51,6 +52,27 @@ function fixture(channel: "alpha" | "production" = "alpha") {
 }
 
 describe("runtime release source and workflow provenance", () => {
+  it("rechecks the bound receipt instead of live Alpha before automatic staging", async () => {
+    const digest = "d".repeat(64), fingerprint = "f".repeat(64);
+    const config = { ...fixture("production").config, workflowFile: "release.yml" as const,
+      alphaRunId: "123", alphaRunAttempt: 2 };
+    const fetch = vi.fn(async () => { throw new Error("live Alpha moved"); });
+    const evidence = { fingerprint, release: { sha256: digest, qualification: { runId: "123", runAttempt: 2 } } };
+    const reader = vi.spyOn(receiptReader, "readAlphaReceipt").mockResolvedValue(evidence as never);
+    try {
+      const check = runtimeGithub(config, { RUNTIME_ALPHA_RECEIPT: fingerprint }, { fetch }).alphaCurrent;
+      await expect(check(digest)).resolves.toBeUndefined();
+      expect(reader).toHaveBeenCalledWith(expect.objectContaining({ sourceSha: config.expectedCpSha }));
+      expect(fetch).not.toHaveBeenCalled();
+      await expect(check("e".repeat(64))).rejects.toThrow(/changed/);
+      evidence.release.qualification.runId = "124";
+      await expect(check(digest)).rejects.toThrow(/attempt/);
+      evidence.release.qualification.runId = "123";
+      evidence.release.qualification.runAttempt++;
+      await expect(check(digest)).rejects.toThrow(/attempt/);
+      await expect(runtimeGithub(config, {}, { fetch }).alphaCurrent(digest)).rejects.toThrow(/receipt/);
+    } finally { reader.mockRestore(); }
+  });
   it.each([
     ["alpha", "release-alpha.yml", "push"], ["production", "release.yml", "workflow_dispatch"],
   ] as const)("authenticates the %s automatic caller and its approval", async (channel, file, event) => {

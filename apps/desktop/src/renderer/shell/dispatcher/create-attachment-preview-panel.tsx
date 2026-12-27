@@ -3,6 +3,7 @@ import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { Download, X } from "lucide-react";
 import DOMPurify from "dompurify";
 import type { ComposerAttachment } from "../../features/agent/composer-attachments";
+import { LocalLinkHtml } from "../../features/agent/local-links/text";
 import { FileTypeIcon } from "../../features/agent/composer-editor/file-type-icon";
 import { PanelHeader, Tabs, TabsContent, TabsList, TabsTrigger, Tooltip } from "../../shared/ui/primitives";
 import { WorkbenchEmptyState, WorkbenchTabBanner } from "../workbench/tab-status";
@@ -93,7 +94,7 @@ export function CreateAttachmentPreviewPanel({ attachment, onClose }: {
         {!loaded && <WorkbenchEmptyState type="files" message={error ? "Attachment preview unavailable." : "Opening attachment…"} />}
         {loaded && !error && preview?.kind === "markdown" && (
           <TabsContent value="preview" className="zeros-agent-md text-fg1 m-0 min-w-0 select-text p-5 text-sm">
-            <div className="zeros-md-prose" dangerouslySetInnerHTML={{ __html: loaded.markdown }} />
+            <LocalLinkHtml className="zeros-md-prose" html={loaded.markdown} />
           </TabsContent>
         )}
         {loaded && !error && preview?.kind === "markdown" && (

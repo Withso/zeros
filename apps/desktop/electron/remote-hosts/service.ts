@@ -832,7 +832,15 @@ export class RemoteHostsService {
   /** Publishes a limit once it passed. Looks at least every minute: a computer that slept has no other clock to go by. */
   private watchExpiry(): void {
     clearTimeout(this.expiry);
-    const hosts = (this.current()?.paired() ?? []).map(host => host.hostId), now = this.now();
+    const controller = this.current(), paired = controller?.paired() ?? [], now = this.now();
+    // An offline computer can't announce expiry. After a restart the expired chats
+    // no longer supply their deadline, so keep the reason until it answers.
+    for (const { hostId, pairingAlias } of paired) {
+      const until = this.history.openUntil(hostId);
+      if (until !== undefined && until <= now && !this.sessions.has(hostId) && !controller?.overdue.has(pairingAlias))
+        this.setOverdue(hostId, true);
+    }
+    const hosts = paired.map(host => host.hostId);
     if (this.expiries(hosts) !== this.toldExpiries) return this.publish();
     const away = hosts.filter(hostId => !this.sessions.has(hostId) && !this.unconfirmed(hostId));
     if (this.zerosAskedAt + ZEROS_ASK_MS <= now && away.some(hostId => (this.names.askFrom(hostId) ?? Infinity) <= now)) void this.askZeros();

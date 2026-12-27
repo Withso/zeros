@@ -193,7 +193,7 @@ private fun Message.rows(chatRow: Long): List<MessageRow> =
     payload.parts().mapIndexed { part, text -> MessageRow(chatRow, index, part, id, kind, text, createdAt) }
 
 /** Never cut inside a character that takes two places, because half of one can't be saved. */
-private fun String.parts(): List<String> =
+internal fun String.parts(): List<String> =
     buildList {
         var start = 0
         do {

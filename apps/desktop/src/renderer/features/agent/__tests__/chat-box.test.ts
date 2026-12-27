@@ -8,8 +8,8 @@ describe("the message box", () => {
     expect(box).not.toMatch(/cloud|remote|machine|isLocal|chatThread|useSessionsStore|useWorkspaceStore/i);
     const from = [...box.matchAll(/from "([^"]+)"/g)].map(([, path]) => path!);
     expect(from.length).toBeGreaterThan(10);
-    // Drawing only: no bridge, no store, no other feature.
-    for (const path of from) expect(path).toMatch(/^(react|lucide-react|@\/renderer\/shared\/ui\/.+|\.\.\/\.\.\/shared\/ui|\.\/[a-z-]+)$/);
+    // Drawing only: no bridge, no store, no other feature. The keys in its tooltips are the person's.
+    for (const path of from) expect(path).toMatch(/^(react|lucide-react|@\/renderer\/shared\/ui\/.+|\.\.\/\.\.\/shared\/ui|\.\.\/\.\.\/state\/shortcuts|\.\/[a-z-]+)$/);
   });
 
   it("draws only what the chat's place answers", () => {

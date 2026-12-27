@@ -1,0 +1,1265 @@
+package build.zeros.core.send
+
+import build.zeros.core.CloudClient
+import build.zeros.core.CloudFailure
+import build.zeros.core.WireJson
+import build.zeros.core.Workspace
+import build.zeros.core.WorkspaceState
+import build.zeros.core.auth.AccountKey
+import build.zeros.core.chat.ChatAddress
+import build.zeros.core.known
+import build.zeros.core.link.LinkProtocol
+import build.zeros.core.live.LiveState
+import build.zeros.core.send.QueuedMessage.State
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
+import java.time.Clock
+import java.util.UUID
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
+
+/** What a [ChatSender] hears about its session from the rest of the app. */
+internal class SendSigns(
+    /** Null while the server doesn't say, which is never the same as idle. */
+    val live: StateFlow<LiveState?>,
+    val workspace: StateFlow<Workspace?>,
+    val isOnline: StateFlow<Boolean>,
+    /** Reads the session and says whether it has the message. Null without an answer. */
+    val isInChat: suspend (message: QueuedMessage) -> Boolean?,
+    /** Opens the session if it is closed, and says whether it had to. Throws [CloudFailure] if it stays closed. */
+    val open: suspend () -> Boolean = { false },
+)
+
+/**
+ * Sends the messages of this phone in one session, one after the other. Each is saved with its exact request before that
+ * leaves, and the server takes a request at most once, so closing the app or losing the signal at any moment neither
+ * loses a message nor sends it twice. A lost answer is settled only by asking, never by sending again.
+ *
+ * Everything here runs on the one thread of [scope].
+ */
+public class ChatSender internal constructor(
+    public val chat: ChatAddress,
+    private val account: AccountKey,
+    private val client: CloudClient,
+    private val saved: SavedSends,
+    private val signs: SendSigns,
+    private val files: MessageFiles,
+    /** Takes a message and all after it out of the session, and ends what runs there. Throws [CloudFailure]. */
+    private val takeOut: suspend (messageId: String) -> Unit,
+    /** Without it nothing ever leaves the phone. */
+    private val sends: Boolean,
+    private val scope: CoroutineScope,
+    private val clock: Clock,
+    /** The server has it now. */
+    private val onArrived: (QueuedMessage) -> Unit = {},
+    /** It is in the session for good, or nobody will send it any more. */
+    private val onGone: (QueuedMessage) -> Unit = {},
+    private val newId: () -> String = { UUID.randomUUID().toString() },
+) {
+    private val mutableState = MutableStateFlow(SendState())
+    public val state: StateFlow<SendState> = mutableState.asStateFlow()
+
+    private var queue = SendQueue()
+
+    /** What is on the disk. */
+    private var kept = SendQueue()
+    private val isRead = MutableStateFlow(false)
+    private val saves = Mutex()
+    private var hasEnded = false
+
+    /** Moves each time there may be something to do. */
+    private val news = MutableStateFlow(0)
+
+    /** Between two tries to send. */
+    private val trying = Rest()
+    private var hold: Hold? = null
+
+    /** Between two questions about what was sent. */
+    private val asking = Rest()
+    private var isChecking = false
+
+    /** One question at a time about a lost answer, so none is settled by what was so before it was sent. */
+    private val settling = Mutex()
+
+    /** A request without an answer can still be on its way. Until this is over, the server not having it proves nothing. */
+    private var underWay: Job? = null
+
+    /** The same for what takes messages out of the session. It would also stop what is sent before it arrives. */
+    private var takingOut: Job? = null
+
+    /** The live connection had its moment to say whether the agent is at work. */
+    private var hasListened = false
+    private var preparing: Preparing? = null
+    private var isStarting = false
+    private var isPhoneFull = false
+    private var deleted: Deleted? = null
+
+    /** The person is closing the session. */
+    private var isHeld = false
+
+    /** What wasn't in the queue, or on its way, when that was cleared. It doesn't wait here again. */
+    private var cleared = emptySet<String>()
+
+    /** How often the person wanted to change something. */
+    private var edits = 0
+
+    /** What is being taken back from the server, so its end there isn't someone's Stop. */
+    private var takenBack: String? = null
+
+    /** The workspace isn't in the lists, and the server says that it is archived. */
+    private var isArchived = false
+    private var stop = StopState.Idle
+
+    /** How often someone stopped or closed the session while the app was open. */
+    private var stops = 0
+    private var stopNotice: StopNotice? = null
+
+    /** The live connection can still show the turn that was stopped here. */
+    private var isStopKnown = false
+    private var inChat = emptySet<String>()
+    private var ends = emptyList<PromptStatus>()
+
+    /** The workspace as it was when something was sent that wakes it, so it says nothing about that yet. */
+    private var workspaceBefore: Workspace? = null
+
+    /** A message whose files are on their way. */
+    private class Preparing(
+        val id: String,
+        val job: Job,
+    )
+
+    private class Deleted(
+        val message: QueuedMessage,
+        /** What stood before it. */
+        val before: Set<String>,
+    )
+
+    /** A while in which nothing is tried again. It gets longer each time. */
+    private inner class Rest {
+        private var job: Job? = null
+        private var next = FIRST_WAIT
+        val isOn: Boolean get() = job != null
+
+        fun begin(least: Duration = Duration.ZERO) {
+            job?.cancel()
+            val wait = minOf(maxOf(least, next), LONGEST_HOLD)
+            next = minOf(next * 2, LONGEST_WAIT)
+            job =
+                scope.launch {
+                    delay(wait)
+                    job = null
+                    look()
+                }
+        }
+
+        fun end() {
+            job?.cancel()
+            job = null
+            next = FIRST_WAIT
+        }
+    }
+
+    init {
+        scope.launch { read() }
+        scope.launch { signs.live.collect(::heard) }
+        scope.launch {
+            signs.isOnline.collect {
+                if (it) release()
+                look()
+            }
+        }
+        scope.launch {
+            signs.workspace.collect {
+                isArchived = false
+                look()
+            }
+        }
+    }
+
+    // What the person does
+
+    /** Saves a message, and returns as soon as that is done. It goes when it is its turn. */
+    public suspend fun send(
+        content: MessageContent,
+        options: SendOptions,
+        place: SendPlace = SendPlace.Last,
+        planReview: PlanReview? = null,
+        id: String = newId(),
+        /** The message of the session that the person said differently. The session goes on from there. */
+        replaces: String? = null,
+    ): SendResult =
+        here {
+            val message =
+                QueuedMessage(
+                    id = id,
+                    content = content,
+                    options = options,
+                    createdAt = clock.millis(),
+                    planReview = planReview,
+                    replaces = replaces,
+                )
+            when {
+                content.isEmpty -> return@here SendResult.Empty
+                message.isTooLarge -> return@here SendResult.TooLarge
+                queue[id] != null -> return@here SendResult.Saved(id)
+                queue.isFull && place == SendPlace.Last -> return@here SendResult.TooMany
+            }
+            stopNotice = null
+            if (stop == StopState.Failed) stop = StopState.Idle
+            if (change { it.with(message, place) }) SendResult.Saved(id) else SendResult.NotSaved
+        } ?: SendResult.NotSaved
+
+    /** Sends one before all others, and into the turn that runs. */
+    public suspend fun sendNow(id: String) {
+        here {
+            change { it.sentNow(id, isTurn = !isStopping && (isBusy || it.delivered.any())) }
+            // It goes before that one.
+            preparing?.job?.cancel()
+        }
+    }
+
+    /**
+     * What the message says, to be changed. Until [saveEdit] or [leaveEdit], neither it nor what comes after it goes.
+     * Null if it can't be changed any more.
+     */
+    public suspend fun edit(id: String): QueuedMessage? =
+        here {
+            val tap = ++edits
+            val own = if (queue[id]?.state == State.Delivered) takeBack(id) else id
+            // Meanwhile the person chose another one.
+            if (tap != edits) return@here null
+            change(mustSave = false) { if (own != null && it[own]?.isHere == true) it.copy(editing = own) else it }
+            if (own == null || queue.editing != own) return@here null
+            stopPreparing(own)
+            queue[own]
+        }
+
+    /** Keeps its place. [ofId] is the message the words are for, so they never replace those of another one. */
+    public suspend fun saveEdit(
+        content: MessageContent,
+        options: SendOptions,
+        ofId: String? = null,
+    ): SendResult =
+        here {
+            val id = queue.editing?.takeIf { ofId == null || it == ofId } ?: return@here SendResult.NotSaved
+            val message = queue[id] ?: return@here SendResult.NotSaved
+            if (content.isEmpty) return@here SendResult.Empty
+            if (message.copy(content = content, options = options).isTooLarge) return@here SendResult.TooLarge
+            val isSaved = change { it.edited(id, content, options) }
+            if (isSaved && queue[id] != null) SendResult.Saved(id) else SendResult.NotSaved
+        } ?: SendResult.NotSaved
+
+    /** With [ofId] only if that is the message being changed: the person can have gone on to another one. */
+    public suspend fun leaveEdit(ofId: String? = null) {
+        here { change(mustSave = false) { if (ofId == null || it.editing == ofId) it.copy(editing = null) else it } }
+    }
+
+    /** False if it can't be deleted any more, or that couldn't be saved. */
+    public suspend fun delete(id: String): Boolean =
+        here {
+            val own = (if (queue[id]?.state == State.Delivered) takeBack(id) else id) ?: return@here false
+            var last: Deleted? = null
+            val isSaved =
+                change(isLast = false) { now ->
+                    // It can have left while something else was being saved.
+                    last =
+                        now[own]?.takeIf { it.isHere }?.let { message ->
+                            Deleted(message, now.messages.takeWhile { it != message }.mapTo(HashSet()) { it.id })
+                        }
+                    if (last == null) now else now.without(own)
+                }
+            if (!isSaved || last == null) return@here false
+            stopPreparing(own)
+            deleted?.let { onGone(it.message) }
+            deleted = last
+            publish()
+            true
+        } ?: false
+
+    /** Brings back what was deleted last. */
+    public suspend fun undoDelete() {
+        here {
+            val last = deleted ?: return@here
+            if (change { it.with(last.message, last.before) } && deleted === last) deleted = null
+            publish()
+        }
+    }
+
+    /** It can't come back any more. */
+    public suspend fun forgetDeleted() {
+        here {
+            deleted?.let { onGone(it.message) }
+            deleted = null
+            publish()
+        }
+    }
+
+    /** Puts a waiting message before [other], or at the end. */
+    public suspend fun move(
+        id: String,
+        other: String?,
+    ) {
+        here { change { it.moved(id, other) } }
+    }
+
+    /** What waited after a Stop, or in a closed session, goes on. */
+    public suspend fun resume() {
+        here { change { it.resumed() } }
+    }
+
+    /**
+     * The person closed the session, so what waits in it needs them, as after a Stop. Unlike [hold] this is saved.
+     * False if [resume] shouldn't follow when they think better of it: it was so already, or nothing would have gone.
+     */
+    public suspend fun pause(): Boolean =
+        here {
+            var isNew = false
+            stops++
+            preparing?.job?.cancel()
+            change(mustSave = false) {
+                // What the server has can come back after a Stop, and would go again.
+                isNew = !it.isPaused && (it.waiting.any() || it.goesOn == true)
+                it.shut()
+            }
+            isNew
+        } ?: false
+
+    /**
+     * While the person can still undo closing the session, nothing leaves. This isn't saved: if the app ends meanwhile,
+     * the session was never closed and goes on.
+     */
+    public suspend fun hold(isHeld: Boolean) {
+        here {
+            this.isHeld = isHeld
+            if (isHeld) preparing?.job?.cancel() else cleared = emptySet()
+            look()
+        }
+    }
+
+    /** Deletes for good what waits here, because its session is closed. What is written after that goes as always. */
+    public suspend fun clear(): Cleared =
+        here {
+            val wasHeld = isHeld
+            isHeld = true
+            preparing?.job?.cancel()
+            // The answer to what is on its way says whether the server has it.
+            withTimeoutOrNull(SETTLING) { news.first { queue.messages.none { it.state == State.Sending } } }
+            val before = cleared
+            val isSaved =
+                change {
+                    val others = it.messages.filterNot(QueuedMessage::isHere) + listOfNotNull(deleted?.message)
+                    cleared = before + others.map(QueuedMessage::id)
+                    it.cleared()
+                }
+            if (!isSaved) cleared = before
+            isHeld = wasHeld && !isSaved
+            if (isSaved) {
+                deleted?.let { onGone(it.message) }
+                deleted = null
+            }
+            look()
+            when {
+                !isSaved -> Cleared.NotSaved
+                queue.messages.any() -> Cleared.NotAll
+                else -> Cleared.All
+            }
+        } ?: Cleared.All
+
+    /** Tries one again that didn't go. A workspace that didn't start is started first. */
+    public suspend fun retry(id: String) {
+        here {
+            val message = queue[id] ?: return@here
+            val stopsBefore = stops
+            release()
+            val needsStart = message.state == State.Delivered || message.problem == SendProblem.WorkspaceDidNotStart
+            if (needsStart && start() != null) return@here
+            // A Stop after the tap counts more.
+            change { it.retried(id, isAlone = it.isPaused && stops == stopsBefore) }
+        }
+    }
+
+    /** Asks whether a message arrived whose answer was lost. */
+    public suspend fun check() {
+        here { settle(isAsked = true) }
+    }
+
+    /** Ends the turn that runs. What waits stays, until the person lets it go on. [turnId] is what the session calls it. */
+    public suspend fun stop(turnId: String? = null) {
+        here {
+            if (!sends) return@here
+            stops++
+            if (stop == StopState.Stopping || queue.stop != null) {
+                change(mustSave = false) { it.held() }
+                if (stop != StopState.Stopping) settleStop(isAsked = true)
+                return@here
+            }
+            stop = StopState.Stopping
+            stopNotice = null
+            preparing?.job?.cancel()
+            publish()
+            // Asked at once, because what begins from now on isn't meant.
+            val asked = scope.async { epoch() }
+            // Whatever comes of the Stop, what waits waits for the person.
+            change(mustSave = false) { it.held() }
+            // What is on its way belongs to what the person stops.
+            withTimeoutOrNull(SETTLING) { news.first { queue.messages.none { it.state == State.Sending } } }
+            if (signs.live.value != null && !isBusy && queue.messages.all { it.isHere }) {
+                change(mustSave = false) { it.paused() }
+                stopNotice = StopNotice.AlreadyFinished
+                return@here stopEnded(StopState.Idle)
+            }
+            val epoch = asked.await()
+            if (epoch == null) {
+                change(mustSave = false) { it.paused() }
+                return@here stopEnded(StopState.Failed)
+            }
+            val pending = PendingStop((queue.delivered.mapNotNull { it.receipt?.epoch } + epoch).max(), turnId)
+            change(mustSave = false) { it.stopping(pending) }
+            sendStop(pending)
+        }
+    }
+
+    /** How often the session was stopped. Null without an answer. */
+    private suspend fun epoch(): Long? =
+        try {
+            client.prompts(chat, after = queue.readFrom, limit = 1).epoch
+        } catch (_: CloudFailure) {
+            null
+        }
+
+    /** Asks whether a Stop arrived whose answer was lost. It never stops again by itself. */
+    public suspend fun checkStop() {
+        here { if (stop != StopState.Stopping) settleStop(isAsked = true) }
+    }
+
+    /** The session is on screen and shows these messages. */
+    internal fun shows(messageIds: Set<String>) {
+        if (messageIds == inChat) return
+        inChat = messageIds
+        scope.launch {
+            isRead.first { it }
+            change(mustSave = false) { it.inChat(messageIds) }
+            publish()
+        }
+    }
+
+    /** The access to its workspace ended. */
+    internal fun end() {
+        hasEnded = true
+        preparing?.job?.cancel()
+        queue = SendQueue()
+        mutableState.value = SendState()
+    }
+
+    /** After [end], returns when nothing is written any more. */
+    internal suspend fun lastSaved(): Unit = saves.withLock {}
+
+    /** Returns when [state] has what an earlier start of the app left. */
+    internal suspend fun restored() {
+        isRead.first { it }
+    }
+
+    /** Asks how the last messages of the session ended, for what the session itself doesn't say. */
+    internal suspend fun readEnds() {
+        here { observe() }
+    }
+
+    // The queue
+
+    private suspend fun <T> here(work: suspend () -> T): T? =
+        scope
+            .async {
+                isRead.first { it }
+                if (hasEnded) null else work()
+            }.await()
+
+    private suspend fun read() {
+        var wait = FIRST_WAIT
+        while (true) {
+            try {
+                kept = saved.sendQueue(account, chat)?.queue() ?: SendQueue()
+                break
+            } catch (_: IOException) {
+                delay(wait)
+                wait = minOf(wait * 2, LONGEST_WAIT)
+            }
+        }
+        queue = kept.restored()
+        if (queue.stop != null) stop = StopState.Unsure
+        if (queue.stop != null || queue.unsure != null) lost()
+        if (queue.messages.any { it.mustReplace }) takingOut = settling()
+        if (queue.delivered.any()) workspaceBefore = signs.workspace.value
+        isRead.value = true
+        publish()
+        if (sends) work()
+    }
+
+    /**
+     * Saves the change before it counts. With [mustSave] false it counts anyway: then the server has told something, and
+     * what is on the disk leads to asking the same again.
+     */
+    private suspend fun change(
+        mustSave: Boolean = true,
+        /** What leaves the queue doesn't come back. */
+        isLast: Boolean = true,
+        change: (SendQueue) -> SendQueue,
+    ): Boolean =
+        saves.withLock {
+            val next = change(queue).without(cleared)
+            if (hasEnded) return@withLock false
+            val isSaved = next == kept || saved.save(account, chat, next.changeFrom(kept))
+            if (isSaved) kept = next
+            isPhoneFull = !isSaved
+            val isNew = next != queue && (isSaved || !mustSave)
+            val before = queue.messages
+            if (isNew) queue = next
+            if (isLast) (before - queue.messages.toSet()).filterNot(::isStillHere).forEach(onGone)
+            // Only news makes it look again at what is next.
+            if (isNew) look() else publish()
+            isSaved
+        }
+
+    /** Also under another name, because the server had it once. */
+    private fun isStillHere(message: QueuedMessage) =
+        queue.messages.any { it.id == message.id || it.content == message.content }
+
+    private fun look() {
+        news.value += 1
+        publish()
+    }
+
+    private fun publish() {
+        if (!isRead.value || hasEnded) return
+        val waits = queue.delivered.filter { !it.hasBegun }
+        val workspace = signs.workspace.value
+        val state = workspace?.state?.known
+        val facts =
+            SendFacts(
+                live = signs.live.value,
+                // In the archive nothing is about to go.
+                isAwake =
+                    if (isArchived ||
+                        workspace?.archivedAt != null
+                    ) {
+                        false
+                    } else {
+                        state?.let { it == WorkspaceState.Running }
+                    },
+                hasNotStarted = !isStarting && waits.any { hasNotStarted(it) },
+                hold = hold.takeIf { trying.isOn },
+                isOnline = signs.isOnline.value,
+                isChecking = isChecking,
+                isStopping = isStopping,
+                inChat = inChat,
+            )
+        val (rows, outgoing) = queue.places(facts)
+        mutableState.value =
+            SendState(
+                isReady = true,
+                rows = rows,
+                outgoing = outgoing,
+                isPaused = queue.isPaused,
+                isFull = queue.isFull,
+                isUpdating = trying.isOn && hold == Hold.Update,
+                isPhoneFull = isPhoneFull,
+                editing = queue.editing,
+                deleted = deleted?.message?.id,
+                stop = stop,
+                stopNotice = stopNotice,
+                canStop = sends && isBusy,
+                stoppedTurns = queue.stoppedTurns.toSet(),
+                ends = ends,
+                hasUnreadable = queue.unreadable.any(),
+            )
+    }
+
+    /** A message that was sent wakes its workspace. If that is asleep or broken after all, only a new start helps. */
+    private fun hasNotStarted(message: QueuedMessage): Boolean {
+        val workspace = signs.workspace.value ?: return false
+        return workspace.isAtRest && (workspace !== workspaceBefore || age(message) >= PATIENCE)
+    }
+
+    private val Workspace.isAtRest: Boolean
+        get() = state.known == WorkspaceState.Failed || state.known == WorkspaceState.Stopped
+
+    private fun age(message: QueuedMessage): Duration =
+        (clock.millis() - (message.deliveredAt ?: message.createdAt)).milliseconds
+
+    // Sending
+
+    private suspend fun work(): Nothing {
+        while (true) {
+            val before = news.value
+            step()
+            news.first { it != before }
+        }
+    }
+
+    /** Does the one thing that is next. There is news when that is done, and when there may be something else. */
+    private suspend fun step() {
+        if (hasEnded || !signs.isOnline.value || trying.isOn || stop == StopState.Stopping) return
+        val next = queue.next(isBusy).takeUnless { isHeld }
+        val slipped = queue.slipped
+        when {
+            queue.stop != null -> if (!asking.isOn) settleStop()
+            queue.unsure != null -> if (!asking.isOn) settle()
+            slipped != null -> if (!asking.isOn) stopLate(slipped)
+            next != null -> go(next)
+            queue.delivered.any() && !isBusy -> if (!asking.isOn) observe()
+        }
+    }
+
+    private suspend fun go(message: QueuedMessage) {
+        val isKnown = signs.live.value != null && signs.workspace.value != null
+        if (!isKnown && !message.joinsTurn && !hasListened) {
+            hasListened = true
+            withTimeoutOrNull(LISTENING) {
+                signs.live.first { it != null }
+                signs.workspace.first { it != null }
+            }
+            return look()
+        }
+        takingOut?.takeIf { it.isActive }?.let {
+            it.join()
+            return look()
+        }
+        if (isArchived) return
+        val workspace = signs.workspace.value ?: askedWorkspace(message) ?: return
+        // Sending would bring it back from the archive.
+        if (workspace.archivedAt != null) {
+            isArchived = signs.workspace.value == null
+            return publish()
+        }
+        if (isHeld) return
+        try {
+            // That took a while, so something else can be next.
+            if (signs.open()) return look()
+        } catch (failure: CloudFailure) {
+            return if (failure.passes) hold(failure.hold) else fail(message, SendProblem.Refused)
+        }
+        if (message.content.waitsForFiles || message.mustReplace) prepare(message, workspace) else post(message)
+    }
+
+    /** One that isn't in the lists can be archived. */
+    private suspend fun askedWorkspace(message: QueuedMessage): Workspace? =
+        try {
+            client.workspace(chat.workspace.organizationId, chat.workspace.workspaceId)
+        } catch (failure: CloudFailure) {
+            if (failure.reason ==
+                CloudFailure.Reason.Refused
+            ) {
+                fail(message, SendProblem.NoAccess)
+            } else {
+                hold(failure.hold)
+            }
+            null
+        }
+
+    /** Unless the person did something else with it meanwhile. */
+    private suspend fun fail(
+        message: QueuedMessage,
+        problem: SendProblem,
+    ) {
+        change(mustSave = false) {
+            if (it.isUntouched(message)) it.notSent(message, Posted.Refused(problem)) else it
+        }
+    }
+
+    private suspend fun post(message: QueuedMessage) {
+        val stopsBefore = stops
+        val body = message.body ?: message.request()
+        if (body.encodeToByteArray().size > MOST_BYTES) return fail(message, SendProblem.TooLarge)
+        // Nothing leaves that isn't on the disk as leaving, or that isn't what is next any more.
+        val isSaved =
+            change {
+                val isNext = stop != StopState.Stopping && !isHeld && it.next(isBusy) == message
+                if (isNext) it.sending(message.id, body) else it
+            }
+        if (!isSaved) {
+            trying.end()
+            return hold(Hold.Busy, SAVE_AGAIN)
+        }
+        if (queue[message.id]?.state != State.Sending) return
+        // The person tapped Stop or closed the session while that was saved, or someone put the workspace away.
+        if (stops != stopsBefore || isHeld || signs.workspace.value?.archivedAt != null) {
+            return notNow(message, stopsBefore)
+        }
+        val before = signs.workspace.value
+        val posted = client.post(chat, message.id, body)
+        if (posted !is Posted.NotNow) trying.end()
+        when (posted) {
+            is Posted.Accepted -> {
+                workspaceBefore = before
+                arrived(message.id, posted.receipt)
+            }
+
+            is Posted.NotNow -> {
+                notNow(message, stopsBefore)
+                hold(posted.hold, posted.retryAfter)
+            }
+
+            is Posted.Refused -> {
+                change(mustSave = false) { it.notSent(message, posted) }
+            }
+
+            Posted.Taken -> {
+                taken(message.id)
+            }
+
+            Posted.Lost -> {
+                lost()
+                isChecking = true
+                change(mustSave = false) { it.unsure(message.id) }
+                settle(isAsked = true)
+            }
+        }
+    }
+
+    private suspend fun notNow(
+        message: QueuedMessage,
+        stopsBefore: Int,
+    ) {
+        // After a Stop it doesn't go before the others any more.
+        change(mustSave = false) { it.notNow(if (stops == stopsBefore) message else message.plain) }
+    }
+
+    private fun lost() {
+        underWay = settling()
+    }
+
+    private fun settling() = scope.launch { delay(SETTLING) }
+
+    /** Another ID for a message that waits again. */
+    private fun again(id: String): String = newId().also { if (id in cleared) cleared += it }
+
+    private suspend fun taken(id: String) {
+        change(mustSave = false) { it.renamed(id, again(id), SendProblem.EarlierVersionArrived) }
+    }
+
+    private suspend fun arrived(
+        id: String,
+        receipt: PromptReceipt,
+    ) {
+        asking.end()
+        queue[id]?.takeIf { it.state != State.Delivered }?.let(onArrived)
+        val isLate = queue[id]?.stoppedThrough?.let { receipt.epoch > it } == true
+        if (!isLate) {
+            // The live connection tells of its turn in a moment.
+            asking.begin()
+        }
+        scope.launch {
+            delay(PATIENCE)
+            // The workspace may never have started.
+            look()
+        }
+        change(mustSave = false) {
+            val now = it.delivered(id, receipt, clock.millis())
+            // The next Stop is another one.
+            if (isStopping || now[id]?.isStopped == true) now else now.copy(goesOn = null)
+        }
+    }
+
+    private suspend fun prepare(
+        message: QueuedMessage,
+        workspace: Workspace,
+    ) {
+        when (workspace.state.known) {
+            WorkspaceState.Running -> {}
+
+            // Started again and again by itself, a broken one would never rest.
+            WorkspaceState.Failed -> {
+                return if (isStarting) Unit else fail(message, SendProblem.WorkspaceDidNotStart)
+            }
+
+            WorkspaceState.Stopped -> {
+                return if (isStarting) Unit else wake(message)
+            }
+
+            else -> {
+                return
+            }
+        }
+        var isReady = false
+        var failure: CloudFailure? = null
+        val work =
+            scope.launch {
+                try {
+                    if (message.content.waitsForFiles) prepareFiles(message) else replace(message)
+                    isReady = true
+                } catch (refused: CloudFailure) {
+                    failure = refused
+                }
+            }
+        preparing = Preparing(message.id, work)
+        work.join()
+        preparing = null
+        if (isReady) trying.end()
+        failure?.let { failure ->
+            val isAboutFiles = message.content.waitsForFiles
+            when {
+                !failure.passes -> fail(message, if (isAboutFiles) SendProblem.FilesFailed else SendProblem.Refused)
+                else -> hold(failure.hold)
+            }
+        }
+        look()
+    }
+
+    private suspend fun prepareFiles(message: QueuedMessage) {
+        val content = files.prepare(chat, message.content)
+        change(mustSave = false) { if (it.isUntouched(message)) it.prepared(message.id, content) else it }
+    }
+
+    /** Done twice, it takes out nothing more. */
+    private suspend fun replace(message: QueuedMessage) {
+        if (message.isTooLarge) return fail(message, SendProblem.TooLarge)
+        val open = queue.delivered.filter { !it.hasBegun }
+        val begun = open.filter { isInChat(it) ?: throw CloudFailure(CloudFailure.Reason.Unreachable) }.map { it.id }
+        if (!change { it.cut(begun) }) return hold(Hold.Busy, SAVE_AGAIN)
+        // The person tapped Stop, closed the session or changed it meanwhile.
+        if (stop == StopState.Stopping || isHeld || queue.next(isBusy) != message) return
+        // What runs ends with it, and that isn't someone's Stop.
+        isStopKnown = true
+        var isAnswered = false
+        try {
+            takeOut(checkNotNull(message.replaces))
+            isAnswered = true
+            // What was at work is over.
+            asking.end()
+            change(mustSave = false) { it.replaced(message.id) }
+        } catch (failure: CloudFailure) {
+            isAnswered = failure.reason == CloudFailure.Reason.Refused
+            isStopKnown = !isAnswered
+            throw failure
+        } finally {
+            if (!isAnswered) takingOut = settling()
+            forgetStop()
+        }
+    }
+
+    private fun stopPreparing(id: String) {
+        preparing?.takeIf { it.id == id }?.job?.cancel()
+    }
+
+    private suspend fun wake(message: QueuedMessage) {
+        val failure = start() ?: return
+        if (failure.passes) hold(failure.hold) else fail(message, SendProblem.WorkspaceDidNotStart)
+    }
+
+    private val CloudFailure.passes: Boolean
+        get() =
+            reason == CloudFailure.Reason.Unreachable || reason == CloudFailure.Reason.SignIn ||
+                // It has just fallen asleep, and is woken again.
+                code == LinkProtocol.NOT_RUNNING
+
+    private val CloudFailure.hold: Hold
+        get() =
+            when {
+                reason == CloudFailure.Reason.SignIn -> Hold.SignIn
+                Posted.isUpdate(code) -> Hold.Update
+                status == null -> Hold.Connection
+                else -> Hold.Busy
+            }
+
+    /** Nothing goes until this has passed. */
+    private fun hold(
+        hold: Hold,
+        least: Duration? = null,
+    ) {
+        this.hold = hold
+        trying.begin(least ?: Duration.ZERO)
+        publish()
+    }
+
+    private fun release() {
+        trying.end()
+        asking.end()
+        hasListened = false
+        isArchived = false
+        look()
+    }
+
+    /** Settles what happened to a message whose answer was lost. */
+    private suspend fun settle(isAsked: Boolean = false) {
+        // Asked again and again by itself, it doesn't show.
+        isChecking = isAsked || underWay?.isActive == true
+        publish()
+        settling.withLock {
+            underWay?.join()
+            queue.unsure?.let { settle(it) }
+        }
+        isChecking = false
+        publish()
+    }
+
+    private suspend fun settle(message: QueuedMessage) {
+        val receipt =
+            try {
+                statuses(message.after) { items -> items.any { it.receipt.userMessageId == message.id } }
+                    .find { it.receipt.userMessageId == message.id }
+                    ?.receipt
+            } catch (_: CloudFailure) {
+                return asking.begin()
+            }
+        asking.end()
+        when {
+            receipt == null -> {
+                change(mustSave = false) { it.notSent(message, Posted.Refused(SendProblem.NotReceived)) }
+            }
+
+            message.hasEarlierVersion -> {
+                compare(message)
+            }
+
+            else -> {
+                arrived(message.id, receipt)
+            }
+        }
+    }
+
+    /** The server has a message under this ID. Sent once more, it can't run again, and the answer says which version it is. */
+    private suspend fun compare(message: QueuedMessage) {
+        when (val posted = client.post(chat, message.id, checkNotNull(message.body))) {
+            is Posted.Accepted -> arrived(message.id, posted.receipt)
+            Posted.Taken -> taken(message.id)
+            else -> asking.begin()
+        }
+    }
+
+    /** The messages of the session after [sequence], until [isEnough]. Without it, a missing one isn't there. */
+    private suspend fun statuses(
+        sequence: Long,
+        isEnough: (List<PromptStatus>) -> Boolean,
+    ): List<PromptStatus> {
+        val all = mutableListOf<PromptStatus>()
+        var after = sequence
+        while (true) {
+            val page = client.prompts(chat, after)
+            all += page.items
+            val next = page.nextAfter
+            if (next == null || next <= after || isEnough(all)) return all
+            after = next
+        }
+    }
+
+    /** Asks how the turns ended that this phone began. */
+    private suspend fun observe() {
+        // The live connection can miss an end, so it is asked for until it is known.
+        asking.begin()
+        val mine = queue.delivered
+        val from = minOf(queue.readFrom, mine.minOfOrNull { checkNotNull(it.receipt).sequence - 1 } ?: Long.MAX_VALUE)
+        val items =
+            try {
+                statuses(from) { false }
+            } catch (_: CloudFailure) {
+                return
+            }
+        ends =
+            (ends + items)
+                .associateBy { it.receipt.userMessageId }
+                .values
+                .toList()
+                .takeLast(ENDS)
+        val byId = items.associateBy { it.receipt.userMessageId }
+        val news = mine.filter { it.id != takenBack }.map { it to byId[it.id] }
+        val begun = news.filter { (_, status) -> status?.hasBegun == true }.map { (message) -> message.id }
+        val over = news.filter { (_, status) -> status == null || status.state.known?.isOver == true }
+        val unread = over.filter { (message, status) -> message.id !in begun && !message.hasBegun && !status.isDone }
+        // Only one that no agent ever had goes back into the queue.
+        val neverBegun = unread.filter { (message) -> !(isInChat(message) ?: return) }
+        val names =
+            neverBegun.associate { (message, status) ->
+                message.id to (again(message.id) to problem(message, status))
+            }
+        val lastOver = items.firstOrNull { it.state.known?.isOver != true } ?: items.lastOrNull()
+        change(mustSave = false) { now ->
+            // Meanwhile the person may have taken one back.
+            val done = over.filter { (message) -> message.id != takenBack && now[message.id]?.state == State.Delivered }
+            var next = now.begun(begun).read(lastOver?.receipt?.sequence?.minus(1) ?: 0)
+            for ((message) in done) {
+                val again = names[message.id]
+                next =
+                    if (again == null) next.without(message.id) else next.renamed(message.id, again.first, again.second)
+            }
+            val isStop =
+                done.any { (message, status) ->
+                    val again = names[message.id]
+                    val isKnown = message.isStopped || message.isCut
+                    if (again == null) !isKnown && status?.isStopOfSomeone == true else again.second == null
+                }
+            if (isStop) next.paused() else next
+        }
+        if (over.any()) asking.end()
+        publish()
+    }
+
+    private suspend fun isInChat(message: QueuedMessage): Boolean? =
+        if (message.id in inChat) true else signs.isInChat(message)
+
+    private val PromptStatus.hasBegun: Boolean
+        get() = begun == true || state.known == PromptState.Accepted || state.known == PromptState.Completed
+
+    private val PromptStatus?.isDone: Boolean get() = this?.state?.known == PromptState.Completed
+
+    private val PromptStatus.isStopOfSomeone: Boolean
+        get() =
+            state.known == PromptState.Cancelled && startFailed != true &&
+                (cancelCause == null || cancelCause.known == CancelCause.Person)
+
+    /** Null if it only waits again. */
+    private fun problem(
+        message: QueuedMessage,
+        status: PromptStatus?,
+    ): SendProblem? =
+        when {
+            status?.startFailed == true -> SendProblem.WorkspaceDidNotStart
+            message.isCut -> SendProblem.NotDelivered
+            message.isStopped || status?.isStopOfSomeone == true -> null
+            else -> SendProblem.NotDelivered
+        }
+
+    /** Null when it starts. */
+    private suspend fun start(): CloudFailure? {
+        val workspace = signs.workspace.value
+        val isRecovery = workspace?.state?.known == WorkspaceState.Failed && workspace.recoverable == true
+        isStarting = true
+        workspaceBefore = workspace
+        publish()
+        val failure =
+            try {
+                client.start(chat.workspace.workspaceId, isRecovery)
+                null
+            } catch (failure: CloudFailure) {
+                failure.takeIf { it.reason != CloudFailure.Reason.Unreadable }
+            }
+        if (failure != null) {
+            isStarting = false
+            publish()
+            return failure
+        }
+        scope.launch {
+            // Until the workspace says how that went.
+            withTimeoutOrNull(PATIENCE) { signs.workspace.first { it !== workspace } }
+            isStarting = false
+            look()
+        }
+        return null
+    }
+
+    // Stopping
+
+    private val isBusy: Boolean get() = signs.live.value.isBusy
+
+    private val isStopping: Boolean get() = stop == StopState.Stopping || stop == StopState.Unsure
+
+    private fun stopEnded(state: StopState) {
+        stop = state
+        look()
+    }
+
+    private suspend fun sendStop(pending: PendingStop) {
+        try {
+            client.stop(chat, pending.epoch)
+            took(pending)
+        } catch (failure: CloudFailure) {
+            if (failure.reason != CloudFailure.Reason.Refused) {
+                lost()
+                return settleStop(isAsked = true)
+            }
+            change(mustSave = false) { it.notStopped() }
+            stopEnded(StopState.Failed)
+        }
+    }
+
+    private suspend fun took(pending: PendingStop) {
+        isStopKnown = true
+        change(mustSave = false) { it.stopped() }
+        val isNewer = signs.live.value.isRunning && withTimeoutOrNull(SETTLING) { runsAfter(pending.epoch) } == true
+        if (isNewer && signs.live.value.isRunning) stopNotice = StopNotice.NewerTurn
+        stopEnded(StopState.Idle)
+        forgetStop()
+    }
+
+    private fun forgetStop() {
+        if (isBusy) return
+        scope.launch {
+            // It can still hear of the turn and then of its end.
+            delay(LISTENING)
+            if (!isBusy) isStopKnown = false
+        }
+    }
+
+    /** The Stop came too late for a turn that someone else had stopped, and another one runs. */
+    private suspend fun runsAfter(epoch: Long): Boolean {
+        val isNewer = { item: PromptStatus -> item.isOpen && !item.cancelRequested && item.receipt.epoch > epoch }
+        return try {
+            statuses(queue.readFrom) { it.any(isNewer) }.any(isNewer)
+        } catch (_: CloudFailure) {
+            false
+        }
+    }
+
+    /** Settles whether a Stop arrived whose answer was lost. */
+    private suspend fun settleStop(isAsked: Boolean = false) {
+        val pending = queue.stop ?: return
+        if (isAsked || underWay?.isActive == true) {
+            stop = StopState.Stopping
+            publish()
+        }
+        underWay?.join()
+        val epoch = epoch()
+        // Asked twice, the first answer counts.
+        if (queue.stop?.epoch != pending.epoch) return
+        when {
+            epoch == null -> {
+                asking.begin()
+                stopEnded(StopState.Unsure)
+            }
+
+            epoch > pending.epoch -> {
+                asking.end()
+                took(pending)
+            }
+
+            else -> {
+                asking.end()
+                change(mustSave = false) { it.notStopped() }
+                stopEnded(if (isBusy) StopState.Failed else StopState.Idle)
+            }
+        }
+    }
+
+    /** Ends a message that arrived after the Stop it belonged to, unless something newer would end with it. */
+    private suspend fun stopLate(message: QueuedMessage) {
+        asking.begin()
+        try {
+            val isOnlyOne = open(message).singleOrNull()?.receipt?.userMessageId == message.id
+            if (isOnlyOne) client.stop(chat, checkNotNull(message.receipt).epoch)
+            change(mustSave = false) { if (isOnlyOne) it.caught(message.id) else it.letGo(message.id) }
+            asking.end()
+            asking.begin()
+        } catch (_: CloudFailure) {
+            // Asked again after the rest.
+        }
+    }
+
+    /** What isn't over in the session, from everyone. */
+    private suspend fun open(message: QueuedMessage): List<PromptStatus> {
+        val from = minOf(queue.readFrom, checkNotNull(message.receipt).sequence - 1)
+        return statuses(from) { false }.filter { it.isOpen }
+    }
+
+    private val PromptStatus.isOpen: Boolean get() = state.known?.isOver != true
+
+    private suspend fun heard(live: LiveState?) {
+        isRead.first { it }
+        if (live == LiveState.Stopping && !isStopKnown && !isStopping) {
+            stops++
+            change(mustSave = false) { it.held() }
+        }
+        if (live.isRunning && !isStopKnown && !isStopping) change(mustSave = false) { it.copy(goesOn = null) }
+        if (!live.isBusy) {
+            if (stop == StopState.Idle) isStopKnown = false
+            if (stop == StopState.Failed) stop = StopState.Idle
+            if (stopNotice == StopNotice.NewerTurn) stopNotice = null
+        }
+        if (live.isRunning && stopNotice == StopNotice.AlreadyFinished) stopNotice = null
+        asking.end()
+        look()
+    }
+
+    /**
+     * Takes back a message that no agent has yet, and returns what it is called from now on. The server can only stop
+     * everything that waits in the session, so this works only where nothing else does.
+     */
+    private suspend fun takeBack(id: String): String? {
+        val message = queue[id]?.takeIf { sends && !it.hasBegun } ?: return null
+        takenBack = id
+        try {
+            if (!isCancelled(message)) return null
+            val again = again(id)
+            change(mustSave = false) { it.renamed(id, again, problem = null) }
+            return again
+        } finally {
+            takenBack = null
+            look()
+        }
+    }
+
+    private suspend fun isCancelled(message: QueuedMessage): Boolean {
+        val receipt = checkNotNull(message.receipt)
+        try {
+            val open = open(message).singleOrNull()?.takeIf { it.receipt.userMessageId == message.id }
+            if (open?.state?.known != PromptState.Queued) return false
+            try {
+                client.stop(chat, receipt.epoch)
+            } catch (_: CloudFailure) {
+                // What the server says next counts.
+            }
+            val end = client.prompts(chat, receipt.sequence - 1, limit = 1).items.singleOrNull()
+            val isEnded = end?.receipt?.userMessageId == message.id && end.state.known == PromptState.Cancelled
+            return isEnded && isInChat(message) == false
+        } catch (_: CloudFailure) {
+            return false
+        }
+    }
+
+    // The request
+
+    private val QueuedMessage.isTooLarge: Boolean
+        get() = !content.waitsForFiles && request().encodeToByteArray().size > MOST_BYTES
+
+    private fun QueuedMessage.request(): String {
+        val isAnswer = planReview != null
+        return WireJson.encodeToString(
+            PromptBody(
+                chatId = chat.chatId,
+                userMessageId = id,
+                agentId = options.agent,
+                // The answer to a plan names nothing that the plan has settled.
+                model = options.model.takeUnless { isAnswer },
+                effort = options.effort.takeUnless { isAnswer },
+                mode =
+                    when {
+                        isAnswer -> PromptMode.Prompt
+                        joinsTurn -> PromptMode.Steer
+                        else -> null
+                    },
+                permissionMode = options.permissionMode.takeUnless { isAnswer },
+                planReview = planReview,
+                prompt = content.parts,
+                startedAt = createdAt,
+                bubble = content.bubble,
+            ),
+        )
+    }
+
+    private companion object {
+        /** What the server reads of one request. */
+        const val MOST_BYTES = 256 * 1024
+        const val ENDS = 20
+        val SETTLING: Duration = 3.seconds
+
+        /** Most of the time the live connection is there in a moment. */
+        val LISTENING: Duration = 5.seconds
+        val SAVE_AGAIN: Duration = 10.seconds
+        val FIRST_WAIT: Duration = 2.seconds
+        val LONGEST_WAIT: Duration = 60.seconds
+
+        /** However long the server asks for. */
+        val LONGEST_HOLD: Duration = 5.minutes
+        val PATIENCE: Duration = 2.minutes
+    }
+}

@@ -130,8 +130,9 @@ export function OrganizationSwitcher({
   onOpenSettings?: () => void;
   onOrganizationChanged?: () => void;
   /** row: Settings' 32px nav row. rail: the icon rail's 24px tile; Settings
-   * and Log out live on their own rail items there. */
-  variant?: "row" | "rail";
+   * and Log out live on their own rail items there. action: a button that
+   * says "Switch organization", for a page this organization can't show. */
+  variant?: "row" | "rail" | "action";
   triggerClassName?: string;
 }) {
   const [open, setOpen] = useState(false);
@@ -220,6 +221,13 @@ export function OrganizationSwitcher({
             </IconButton>
           </DropdownMenuTrigger>
         </Tooltip>
+      ) : variant === "action" ? (
+        <DropdownMenuTrigger asChild>
+          <Button type="button" variant="ghost" className={triggerClassName}>
+            <Building2 strokeWidth={1.5} />
+            Switch organization
+          </Button>
+        </DropdownMenuTrigger>
       ) : (
         // A 32px nav row on the same icon column as the rows below it; a long
         // organization name truncates while the icon and the trailing chevron
@@ -238,7 +246,7 @@ export function OrganizationSwitcher({
         </DropdownMenuTrigger>
       )}
       <DropdownMenuContent
-        align="start"
+        align={variant === "action" ? "center" : "start"}
         className="w-64"
         {...(variant === "rail" ? { side: "right" as const, sideOffset: 8 } : {})}
       >

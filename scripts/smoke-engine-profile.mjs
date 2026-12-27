@@ -265,11 +265,12 @@ try {
     if (!bun && !binary) {
       phase = "engine from another release";
       const built = readFileSync(entry, "utf8");
-      const version = Number(/PROTOCOL_VERSION = (\d+);/.exec(built)?.[1]);
-      check(version > 1, "protocol constant not found");
+      const profileProtocol = /\bPROFILE_PROTOCOL_VERSION = (\d+);/;
+      const version = Number(profileProtocol.exec(built)?.[1]);
+      check(version > 1, "profile protocol constant not found");
       // Beside the real bundle, so its helpers and dependencies resolve.
       const copy = earlier = join(dirname(entry), "cli-earlier-" + randomUUID() + ".js");
-      writeFileSync(copy, built.replace(/PROTOCOL_VERSION = \d+;/, "PROTOCOL_VERSION = " + (version - 1) + ";"), { flag: "wx" });
+      writeFileSync(copy, built.replace(profileProtocol, "PROFILE_PROTOCOL_VERSION = " + (version - 1) + ";"), { flag: "wx" });
       let old, idle;
       try {
         idle = launch("start");

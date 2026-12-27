@@ -1,4 +1,5 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+import { terminalEchoMetrics } from "../terminal-echo-metrics";
 import {
   bridgePtyCreate,
   bridgePtyWrite,
@@ -161,6 +162,10 @@ describe("pty-bridge", () => {
     dataCb!({ type: "PTY_DATA", sessionId: "s1", data: "out" });
     expect(data).toEqual([{ sessionId: "s1", data: "out" }]);
     expect(unsub).toBe(off);
+    const answered = vi.spyOn(terminalEchoMetrics, "output");
+    dataCb!({ type: "PTY_DATA", sessionId: "s1", data: "", clear: true });
+    expect(data.at(-1)).toEqual({ sessionId: "s1", data: "", clear: true });
+    expect(answered).not.toHaveBeenCalled();
 
     const exits: unknown[] = [];
     subscribeBridgePtyExit(bridge, (e) => exits.push(e));

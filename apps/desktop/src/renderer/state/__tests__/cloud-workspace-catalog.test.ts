@@ -12,6 +12,8 @@ import { cloudRepositoryLayout } from "../../platform/bridge/cloud-repository-ro
 import { githubReviewCache, githubReviewKey } from "../../features/code-review/github-review-cache";
 import { isFileViewed, setFileViewed } from "../../shell/workbench/tabs/use-viewed-files";
 import { useTerminalPanelLayoutStore } from "../../shell/terminal/terminal-panel-layout";
+import { fileSearchView, keepFileSearchView } from "../../shell/file-search/file-search-memory";
+import { NO_OPTIONS } from "../../shell/file-search/file-search-model";
 import { peekLastRunAction, recordLastRunAction } from "../../shell/terminal/last-run-action";
 const api = vi.hoisted(() => ({ list: vi.fn(), read: vi.fn(), lifecycle: vi.fn(), forget: vi.fn(), projects: vi.fn(() => [] as unknown[]), rollout: false, complete: true }));
 vi.mock("../../platform/cloud-workspace-access", async importOriginal => ({
@@ -96,6 +98,17 @@ it("keeps the last run script through account retirement and partial snapshots, 
     api.complete = true;
     api.list.mockReset();
   }
+});
+
+it("forgets the file searches of a deleted Cloud workspace, and of no other", () => {
+  const key = `cloud://${target.organizationId}/${target.workspaceId}`;
+  const search = (text: string) => ({ text, options: NO_OPTIONS, folded: new Set<string>(), selected: null, found: null });
+  acceptCloudWorkspaceDocument(doc(1));
+  for (const folder of [key, "/local"]) keepFileSearchView(folder, search("cookie"));
+  acceptCloudWorkspaceDocument(doc(2, "archived"));
+  expect(fileSearchView(key).text).toBe("cookie");
+  acceptCloudWorkspaceDocument(doc(3, "deleted"));
+  expect([key, "/local"].map((folder) => fileSearchView(folder).text)).toEqual(["", "cookie"]);
 });
 
 it("keeps terminal layouts across archive and account retirement, then prunes a deleted Cloud workspace", () => {

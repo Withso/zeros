@@ -112,11 +112,15 @@ export const personalPreferencesSchema = z
     experimental: z.record(z.string(), z.boolean()),
     show_hidden_workspaces: z.boolean(),
     follow_up_behavior: z.enum(["queue", "steer"]),
+    // Older documents omit it and read as Enter. "mod-enter" is ⌘Enter, or Ctrl+Enter off a Mac.
+    send_key: z.enum(["enter", "mod-enter"]),
     restart_automatically_on_update: z.boolean(),
     // Older documents omit it and read as on.
     show_in_between_messages: z.boolean(),
     // Older documents omit it and read as off.
     show_all_steps: z.boolean(),
+    // Older documents omit it and read as off: resuming spends the plan with nobody there.
+    resume_at_limit_reset: z.boolean(),
     // Scrollback size per terminal in bytes; unknown sizes read as the default.
     terminal_scrollback_bytes: z.number().int().positive(),
     // Older documents omit it and read as off: only required checks hold Merge.
@@ -161,9 +165,11 @@ export const PERSONAL_PREFERENCE_STORAGE: Readonly<
   experimental: "zeros.experimentalFeatures",
   show_hidden_workspaces: "zeros:dashboard-show-hidden:v1",
   follow_up_behavior: "zeros.followUpBehavior",
+  send_key: "zeros.sendKey",
   restart_automatically_on_update: "zeros.restartAutomaticallyOnUpdate",
   show_in_between_messages: "zeros.showInBetweenMessages",
   show_all_steps: "zeros.showAllSteps",
+  resume_at_limit_reset: "zeros.resumeAtLimitReset",
   terminal_scrollback_bytes: "zeros.terminalScrollbackBytes",
   wait_for_all_checks: "zeros.waitForAllChecks",
   delete_branch_after_merge: "zeros.deleteBranchAfterMerge",

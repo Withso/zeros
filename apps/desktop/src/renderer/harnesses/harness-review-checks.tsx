@@ -83,11 +83,30 @@ function Checks() {
   );
 }
 
+// ?partial: what a fine-grained GitHub token can read of the same checks.
+function PartialChecks() {
+  const jobs = checks.filter((c) => c.rerunnable);
+  return (
+    <ReviewChecksSection
+      data={{ checks: jobs, deployments: [], total: 2, passed: 1, failed: 1, pending: 0,
+        partial: { refused: ["statuses"], unseen: ["ci-ok"] } }}
+      loading={false}
+      error={null}
+      prNumber={7}
+      branch="topic"
+      onAddToChat={() => {}}
+      onRetry={() => {}}
+      mergeableState="unstable"
+      checksUrl="https://github.com/example/fixture/pull/7/checks"
+    />
+  );
+}
+
 createRoot(document.getElementById("root")!).render(
   <TooltipProvider>
     <main className="bg-bg1 text-fg1 min-h-screen p-10">
       <div className="mx-auto flex max-w-xl flex-col gap-3">
-        <Checks />
+        {new URLSearchParams(location.search).has("partial") ? <PartialChecks /> : <Checks />}
       </div>
     </main>
   </TooltipProvider>,

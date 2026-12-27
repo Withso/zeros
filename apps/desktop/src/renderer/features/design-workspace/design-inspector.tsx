@@ -49,6 +49,7 @@ import { openDesignFramePreview } from "../../platform/bridge/design-context-bri
 import { shellOpenUrl } from "../../platform/app";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { cn } from "../../shared/ui/cn";
+import { popoverBoundaryProps } from "../../shared/ui/popover-boundary";
 import {
   Button,
   IconButton,
@@ -57,7 +58,6 @@ import {
   PanelHeader,
   PanelHeaderActions,
   PanelHeaderTitle,
-  PopoverPages,
   ScrollArea,
   Select,
   SelectContent,
@@ -148,7 +148,6 @@ import {
 } from "./design-style-provenance";
 import {
   DesignCardContext,
-  DesignCardPagesContext,
   DesignCardRow,
   type DesignCalmForm,
   InspectorGlyph,
@@ -184,6 +183,7 @@ import { beginDesignPointerGesture } from "./design-pointer-gesture";
 import { designContainerUpdates } from "./design-canvas-editing";
 import { DesignStyleEditor } from "./design-style-editor";
 import { DesignCardAround, designLayoutAround } from "./design-card-around";
+import { DesignBesideCards } from "./design-card-beside";
 import { DesignPanelGroup } from "./design-style-panel";
 import { DesignAddableSections, DesignCardAdd } from "./design-addable-sections";
 import { DesignColorRevalidatingContext } from "./design-color-picker";
@@ -2061,7 +2061,6 @@ export const DesignInspector = React.memo(function DesignInspector({
     rememberDesignInspectorSelectionTab(tabPreferencesRef.current, key, tabSimilarityKeyRef.current, value);
     setTabPreference({ key, value });
   }, []);
-  const [cardPages, setCardPages] = useState<HTMLElement | null>(null);
   const inspectorRef = useRef<HTMLElement | null>(null);
   const inspectorId = workspaceId
     ? `design-style-panel-${workspaceId}`
@@ -4076,7 +4075,7 @@ export const DesignInspector = React.memo(function DesignInspector({
     : componentHeader?.identity ?? (optionsTarget?.kind === "main" ? componentIdentity : missingComponent ? `zd-${missingComponent}` : null)
       ?? selectionTitle ?? selectionName;
   const cardHead = (
-    <PanelHeader size="panel" divider={false} data-design-inspector-header="" data-design-selection-type={selectionName}>
+    <PanelHeader size="panel" divider={false} data-design-card-head="" data-design-inspector-header="" data-design-selection-type={selectionName}>
       {componentSign ? <DesignComponentSign kind={componentSign} className="size-3.5" /> : null}
       <PanelHeaderTitle data-design-inspector-title=""
         className={componentHeader || optionsTarget?.kind === "main" ? "text-violet-text" : undefined}>{cardTitle}</PanelHeaderTitle>
@@ -4428,7 +4427,6 @@ export const DesignInspector = React.memo(function DesignInspector({
   // that holds this inspector and, under its Layers tab, the Layers tree.
   return (
     <DesignCardContext.Provider value={form}>
-    <DesignCardPagesContext.Provider value={form ? cardPages : null}>
     <DesignAddableSections selectionKey={styleOwnerKey} active={card}>
     <aside
       ref={inspectorRef}
@@ -4438,10 +4436,11 @@ export const DesignInspector = React.memo(function DesignInspector({
       data-design-state-held={heldState ?? undefined}
       data-design-inspector-view={layersShown ? "layers" : form || undefined}
       data-design-inspector-behind={card && handed ? "" : undefined}
-      className="bg-bg1 relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+      className={cn("relative flex min-h-0 min-w-0 flex-1 flex-col", !form && "bg-bg1 overflow-hidden")}
     >
-      {form ? <PopoverPages ref={setCardPages} /> : null}
+      <DesignBesideCards workspaceId={form ? workspaceId : null}>
       <Tabs
+        {...(form === "panel" ? popoverBoundaryProps : null)}
         value={shownTab ?? "layers"}
         onValueChange={(value) => {
           if (value === "layers") {
@@ -4451,7 +4450,7 @@ export const DesignInspector = React.memo(function DesignInspector({
           onLayersShownChange?.(false);
           selectInspectorTab(value as DesignInspectorTab);
         }}
-        className="flex min-h-0 flex-1 flex-col"
+        className={cn("flex min-h-0 flex-1 flex-col", form && "overflow-hidden rounded-xl")}
       >
         {/* S4: the selection's header first, then the tabs. Under Layers the
             tree starts right under the tabs, with no header above them. */}
@@ -4605,9 +4604,9 @@ export const DesignInspector = React.memo(function DesignInspector({
         </InertTabsContent>
         ) : null}
       </Tabs>
+      </DesignBesideCards>
     </aside>
     </DesignAddableSections>
-    </DesignCardPagesContext.Provider>
     </DesignCardContext.Provider>
   );
 });

@@ -32,7 +32,6 @@ import {
   history,
   defaultKeymap,
   historyKeymap,
-  indentWithTab,
   redo,
 } from "@codemirror/commands";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
@@ -139,7 +138,6 @@ const BASE_EXTENSIONS: Extension[] = [
     ...searchKeymap,
     ...historyKeymap,
     { key: "Mod-Shift-z", run: redo, preventDefault: true },
-    indentWithTab,
   ]),
   // zerosEditorTheme is NOT here — its `dark` flag tracks the code theme's
   // appearance, so it lives in the per-render extensions memo below.
@@ -467,6 +465,8 @@ export function CodeEditor({
       onChange={handleChange}
       onCreateEditor={handleCreateEditor}
       basicSetup={false}
+      // A command editor is one field of a form, so Tab moves on from it.
+      indentWithTab={!compact}
       theme="none"
       extensions={extensions}
       height={compact ? undefined : "100%"}

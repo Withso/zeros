@@ -109,6 +109,7 @@ export function ModelPill({
   onConfigure,
   onRefreshModels,
   onReadAgents,
+  place,
   onSelectAgentModel,
   redirectCrossAgent,
   onCloseFocus,
@@ -143,6 +144,8 @@ export function ModelPill({
   onConfigure: (configuration: ModelConfiguration, changed: Partial<ModelConfiguration>) => void;
   /** Called on opening, so that agents that couldn't be read are asked for again. */
   onReadAgents?: () => void;
+  /** The chat and its workspace, see AgentModelMenu. */
+  place?: string;
   /** Optional cloud metadata revalidation. Opens immediately with the retained
    * snapshot; the worker and control plane bound provider discovery. */
   onRefreshModels?: () => void;
@@ -219,6 +222,8 @@ export function ModelPill({
       onManageOffered={onManageOffered}
       agentsPending={agentsPending}
       agentsFailed={agentsFailed}
+      onReadAgents={onReadAgents}
+      place={place}
       organizationLocal={organizationLocal}
       initialize={initialize}
       value={{ agentId, model: activeValue, effort, fast, speed }}

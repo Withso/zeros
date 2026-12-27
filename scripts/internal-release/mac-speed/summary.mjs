@@ -1,6 +1,11 @@
 export const configurations = ["beforeA", "A", "C", "A-independent", "C-independent"];
 export const rounds = { default: 5, independent: 3 };
-export const floors = { startMs: 1000 / 60, openMs: 1000 / 60, switchMs: 1000 / 60, idleMiB: 10 };
+const frame = 1000 / 60;
+export const floors = {
+  startMs: frame, openMs: frame, firstShortMs: frame, returnShortMs: frame, returnLongMs: frame,
+  legacyOpenMs: frame, legacySwitchMs: frame, idleMiB: 10,
+};
+export const switches = [2, 3, 4, 5, 6, 7, 8, 9, 0, 1];
 
 export function schedule() {
   // No consecutive launches of the same revision, including across round boundaries.
@@ -21,6 +26,20 @@ const mad = values => {
 function distribution(values) {
   if (!values.length || !values.every(x => Number.isFinite(x) && x >= 0)) throw new Error("Incomplete measurements");
   return { median: median(values), mad: mad(values), min: Math.min(...values), max: Math.max(...values) };
+}
+
+// The landing chat (0) and the long chat (1) have already been opened.
+export function switchTimes(clicks) {
+  if (clicks.length !== switches.length || switches.some((index, i) => clicks[i]?.index !== index))
+    throw new Error("Unexpected chat sequence");
+  const presses = clicks.map(click => click.pressMs);
+  if (presses.some(ms => !Number.isFinite(ms) || ms < 0)) throw new Error("Missing press timing");
+  return {
+    firstShortMs: median(presses.slice(0, 8)),
+    returnShortMs: presses[8],
+    returnLongMs: presses[9],
+    legacySwitchMs: distribution(clicks.map(click => click.automationMs)).median,
+  };
 }
 
 export function compare(earlier, later, floor) {

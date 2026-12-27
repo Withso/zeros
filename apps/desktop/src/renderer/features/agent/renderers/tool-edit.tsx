@@ -8,6 +8,8 @@
 import { placeholderTitle } from "./tool-readiness";
 import { memo, useMemo } from "react";
 import { useTurnDisclosure } from "../turn-disclosures";
+import { useFindFold } from "../find/find-folds";
+import { findPartKey } from "../find/find-text";
 import { FileEdit } from "lucide-react";
 import { Button } from "@/renderer/shared/ui";
 import { cn } from "@/renderer/shared/ui/cn";
@@ -22,7 +24,7 @@ import { toolCompletionUnreported } from "./raw-output";
 import { embeddedMarkdownResource, ToolMarkdownResource } from "./tool-markdown-resource";
 import { fileRefPath } from "../markdown-file-path";
 
-interface DiffSource {
+export interface DiffSource {
   /** File path the diff applies to. */
   path: string;
   previousPath?: string;
@@ -60,6 +62,11 @@ export const EditCard: Renderer<AgentToolMessage> = memo(function EditCard({
   const visible = showAll
     ? sources
     : sources.slice(0, MAX_RENDERED_BATCH_EDITS);
+  useFindFold({
+    open: visible.length === sources.length,
+    reveal: () => setShowAll(true),
+    holds: ({ key }) => sources.some((_, index) => index >= visible.length && key === findPartKey(tool.id, index)),
+  });
   if (!sources.length)
     return (
       <EditFileRow tool={tool} ctx={ctx} source={null} baseline={baseline} />
@@ -75,6 +82,7 @@ export const EditCard: Renderer<AgentToolMessage> = memo(function EditCard({
           baseline={sources.length === 1 ? baseline : undefined}
           batch={sources.length > 1}
           disclosureKey={JSON.stringify(["edit", source.path, index])}
+          findKey={sources.length > 1 ? findPartKey(tool.id, index) : undefined}
         />
       ))}
       {visible.length < sources.length && (
@@ -93,6 +101,7 @@ const EditFileRow = memo(function EditFileRow({
   baseline,
   batch = false,
   disclosureKey,
+  findKey,
 }: {
   tool: AgentToolMessage;
   ctx: RendererContext;
@@ -100,6 +109,7 @@ const EditFileRow = memo(function EditFileRow({
   baseline?: string;
   batch?: boolean;
   disclosureKey?: string;
+  findKey?: string;
 }) {
   const counts = useMemo(
     () =>
@@ -115,19 +125,10 @@ const EditFileRow = memo(function EditFileRow({
   const hasChanges =
     counts !== null && (counts.added > 0 || counts.removed > 0);
   const isWrite = source?.write === true;
-  // A placeholder title ("Editing file") is never a description.
-  const path = source?.path ?? readPath(tool.rawInput) ?? (placeholderTitle(tool.title) ? undefined : tool.title);
-  const writeLineCount =
-    isWrite && source
-      ? contentLineCount(
-          (!batch && isObj(tool.rawInput)
-            ? writeFullContent(tool.rawInput)
-            : null) ?? source.after,
-        )
-      : null;
+  const path = editRowPath(tool, source);
   const meta: EventMeta = {
     Icon: FileEdit,
-    label: writeLineCount != null ? `Write ${writeLineCount} lines` : "Edit",
+    label: editRowLabel(tool, source, batch),
     target: path,
     filePath: source?.path ?? readPath(tool.rawInput) ?? undefined,
     targetFile: !!path,
@@ -149,7 +150,7 @@ const EditFileRow = memo(function EditFileRow({
         {source?.previousPath ? ` (from ${source.previousPath})` : ""}
       </div>
       {!settled && (
-        <div className="text-fg2 px-3 pb-2 text-xs">
+        <div className="text-fg2 px-3 pb-2 text-xs" data-find-skip="">
           {failed
             ? "Edit did not complete."
             : toolCompletionUnreported(tool.rawOutput)
@@ -166,7 +167,7 @@ const EditFileRow = memo(function EditFileRow({
         <EditDiff source={source} />
       ) : (
         !fallbackText && (
-          <div className="text-fg2 px-3 py-2 text-xs italic">
+          <div className="text-fg2 px-3 py-2 text-xs italic" data-find-skip="">
             No diff was captured for this edit.
           </div>
         )
@@ -189,6 +190,7 @@ const EditFileRow = memo(function EditFileRow({
     <EventRow
       message={tool}
       disclosureKey={disclosureKey}
+      findKey={findKey}
       ctx={ctx}
       meta={meta}
       detail={detail}
@@ -209,10 +211,28 @@ const EditFileRow = memo(function EditFileRow({
   );
 });
 
+/** The file an edit row names. A placeholder title ("Editing file") is never one. */
+export function editRowPath(tool: AgentToolMessage, source: DiffSource | null): string | undefined {
+  return source?.path ?? readPath(tool.rawInput) ?? (placeholderTitle(tool.title) ? undefined : tool.title);
+}
+
+export function editRowLabel(tool: AgentToolMessage, source: DiffSource | null, batch: boolean): string {
+  if (!source?.write) return "Edit";
+  const full = !batch && isObj(tool.rawInput) ? writeFullContent(tool.rawInput) : null;
+  return `Write ${contentLineCount(full ?? source.after)} lines`;
+}
+
+/** The patch an edit's detail draws. */
+export function editPatch(source: DiffSource): string {
+  return source.patch
+    ? ensureFileHeaders(source.patch, source.path)
+    : buildUnifiedDiffPatch(source.path, source.before, source.after);
+}
+
 /** Markdown documents a completed edit embedded in its own content, previewed
  *  from those bytes rather than read from disk. A batched row shows only the
  *  document for its own path. */
-function editMarkdownDocuments(
+export function editMarkdownDocuments(
   tool: AgentToolMessage,
   path: string | null,
 ): { uri: string; label: string; text: string }[] {
@@ -241,16 +261,14 @@ function EditDiff({
 }) {
   // A real agent patch renders verbatim, so the gutter matches the file on disk;
   // only snippet edits fall back to re-diffing.
+  const { path, before, after, patch: recorded } = source;
   const patch = useMemo(
-    () =>
-      source.patch
-        ? ensureFileHeaders(source.patch, source.path)
-        : buildUnifiedDiffPatch(source.path, source.before, source.after),
-    [source.patch, source.path, source.before, source.after],
+    () => editPatch({ path, before, after, patch: recorded }),
+    [path, before, after, recorded],
   );
   if (!patch) {
     return (
-      <div className="text-fg2 px-3 py-2 font-mono text-xs">No changes.</div>
+      <div className="text-fg2 px-3 py-2 font-mono text-xs" data-find-skip="">No changes.</div>
     );
   }
   return (

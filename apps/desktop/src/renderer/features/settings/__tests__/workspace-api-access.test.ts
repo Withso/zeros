@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 const control = vi.hoisted(() => ({
   generation: 1,
@@ -18,7 +19,8 @@ vi.mock("../../../platform/cloud-workspaces", () => ({
     return schema.parse({ workspaceApiAccess: control.values.get(organization) ?? true });
   },
 }));
-import { createElement } from "react";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { WorkspaceApiAccessSetting, showsWorkspaceApiAccess } from "../workspace-api-access-setting";
 import { clearWorkspaceApiAccess, loadWorkspaceApiAccess, saveWorkspaceApiAccess, workspaceApiAccessSnapshot } from "../workspace-api-access";
@@ -79,9 +81,69 @@ describe("workspace API access setting", () => {
     await expect(loadWorkspaceApiAccess(A)).rejects.toThrow();
     expect(workspaceApiAccessSnapshot(A)).toMatchObject({ value: undefined, failed: true });
   });
+
+  it.each(["organization", "account"])("ignores a late retry after changing %s", async change => {
+    control.fail = true;
+    await expect(loadWorkspaceApiAccess(A)).rejects.toThrow();
+    control.fail = false;
+    let release!: () => void;
+    control.hold = new Promise(resolve => { release = resolve; });
+    const retry = loadWorkspaceApiAccess(A);
+    control.hold = undefined;
+    const active = change === "organization" ? B : A;
+    if (change === "account") control.generation++;
+    control.values.set(active, false);
+    await loadWorkspaceApiAccess(active);
+    control.values.set(A, true);
+    release();
+    await expect(retry).resolves.toBe(true);
+    expect(workspaceApiAccessSnapshot(active).value).toBe(false);
+  });
 });
 
 describe("workspace API access row", () => {
+  it.each([true, false])("retries a failed read in place and recovers %s without a write", async value => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const node = document.createElement("div");
+    const root = createRoot(node);
+    onTestFinished(() => {
+      act(() => root.unmount());
+      vi.unstubAllGlobals();
+    });
+    const show = (surfaceActive: boolean) => act(async () => {
+      root.render(createElement(WorkspaceApiAccessSetting, { organizationId: A, surfaceActive }));
+    });
+    const retry = () => node.querySelector<HTMLButtonElement>('[aria-label="Retry workspace API access"]');
+    const toggle = () => node.querySelector<HTMLButtonElement>('[role="switch"]')!;
+    control.fail = true;
+    await show(false);
+    expect(control.calls).toHaveLength(0);
+    await show(true);
+    expect(toggle().disabled).toBe(true);
+    expect(retry()?.textContent).toBe("Retry");
+    expect(retry()?.parentElement?.textContent).toContain("Couldn't load this setting.");
+    expect(retry()?.closest("label")).toBeNull();
+    expect(node.textContent).not.toContain("Reopen Settings");
+
+    await act(async () => { retry()!.click(); });
+    expect(control.calls).toHaveLength(2);
+    expect(toggle().disabled).toBe(true);
+    control.fail = false;
+    control.values.set(A, value);
+    let release!: () => void;
+    control.hold = new Promise(resolve => { release = resolve; });
+    await act(async () => { retry()!.click(); retry()!.click(); });
+    expect(toggle().disabled).toBe(true);
+    await show(false);
+    expect(retry()!.disabled).toBe(true);
+    await show(true);
+    await act(async () => { release(); });
+    expect(retry()).toBeNull();
+    expect(toggle().disabled).toBe(false);
+    expect(toggle().getAttribute("aria-checked")).toBe(String(value));
+    expect(control.calls).toEqual(Array(3).fill({ path: `/v1/cloud-v2/organizations/${A}/api-access` }));
+  });
+
   it("appears for a cloud organization the account may use, never for the Local owner, an organization without cloud, or a paused account", () => {
     expect(showsWorkspaceApiAccess({ isPersonal: false, workspaceCapabilities: { cloud: true } }, true)).toBe(true);
     expect(showsWorkspaceApiAccess({ isPersonal: true, workspaceCapabilities: { cloud: true } }, true)).toBe(false);

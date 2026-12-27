@@ -5,6 +5,7 @@ import android.database.SQLException
 import androidx.room3.Room
 import androidx.sqlite.driver.AndroidSQLiteDriver
 import build.zeros.core.MeResponse
+import build.zeros.core.PersonalFolder
 import build.zeros.core.Placement
 import build.zeros.core.SavedRead
 import build.zeros.core.SavedReadChange
@@ -18,6 +19,11 @@ import build.zeros.core.auth.AuthFailure
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.chat.SavedChats
 import build.zeros.core.chat.Transcript
+import build.zeros.core.composer.SavedDrafts
+import build.zeros.core.send.SavedSendQueue
+import build.zeros.core.send.SavedSends
+import build.zeros.core.send.SendQueueChange
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -25,6 +31,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 import java.time.Clock
 import java.time.Instant
@@ -39,7 +46,9 @@ public class AccountStore(
     private val clock: Clock = Clock.systemUTC(),
 ) : AccountData,
     SavedReads,
-    SavedChats {
+    SavedChats,
+    SavedDrafts,
+    SavedSends {
     private val context = context.applicationContext
     private val folder = context.noBackupFilesDir.resolve("accounts")
     private val lane = Mutex()
@@ -62,6 +71,8 @@ public class AccountStore(
             val row = row(SavedReadOwner.Account, ME, WireJson.encodeToString(me), clock.instant())
             ignoringFailure {
                 database(account).chats().eraseOrganizationsExcept(current)
+                database(account).drafts().eraseOrganizationsExcept(current)
+                database(account).sends().eraseOrganizationsExcept(current)
                 database(account).savedReads().openAs(row, current)
             }
         }
@@ -80,6 +91,8 @@ public class AccountStore(
             admitted = setOfNotNull(except)
             organizations.keys.retainAll(admitted)
             for (account in databases.keys - admitted) databases.remove(account)?.close()
+            // They don't say whose they are. Android empties the cache too, so what can't go now goes later.
+            if (except == null) PersonalFolder.entries.forEach { context.cacheDir.resolve(it.path).deleteRecursively() }
             if (folder.exists()) {
                 val homes = folder.listFiles() ?: throw AuthFailure(AuthFailure.Reason.Storage)
                 val others = homes.filter { it.name != except?.folderName }
@@ -176,6 +189,7 @@ public class AccountStore(
             if (account !in admitted) return@inTurn
             ignoringFailure {
                 database(account).chats().eraseWorkspace(placement.wireName, workspaceId.lowercase())
+                database(account).drafts().eraseWorkspace(placement.wireName, workspaceId.lowercase())
             }
         }
 
@@ -191,6 +205,69 @@ public class AccountStore(
             ignoringFailure {
                 database(account).chats().eraseWorkspacesExcept(organizationId.lowercase(), placement.wireName, kept)
             }
+        }
+
+    override suspend fun drafts(account: AccountKey): Map<ChatAddress, String> =
+        inTurn {
+            if (account !in admitted) return@inTurn emptyMap()
+            val all = ignoringFailure { database(account).drafts().read() }
+            all.orEmpty().filterKeys { account.canSee(SavedReadOwner.Workspace(it.workspace)) }
+        }
+
+    override suspend fun save(
+        account: AccountKey,
+        chat: ChatAddress,
+        draft: String?,
+    ): Unit =
+        inTurn {
+            if (!account.canSee(SavedReadOwner.Workspace(chat.workspace))) return@inTurn
+            ignoringFailure { database(account).drafts().save(chat, draft) }
+        }
+
+    /** An account that can't see it gets no null, because that would say that nothing waits, now or later. */
+    override suspend fun sendQueue(
+        account: AccountKey,
+        chat: ChatAddress,
+    ): SavedSendQueue? =
+        inTurn {
+            if (!account.canSee(SavedReadOwner.Workspace(chat.workspace))) throw IOException("Not for this account")
+            namingFailure { database(account).sends().read(chat.name) }
+        }
+
+    override suspend fun save(
+        account: AccountKey,
+        chat: ChatAddress,
+        change: SendQueueChange,
+    ): Boolean =
+        inTurn {
+            if (!account.canSee(SavedReadOwner.Workspace(chat.workspace))) return@inTurn false
+            ignoringFailure { database(account).sends().save(chat.name, change) } != null
+        }
+
+    override suspend fun chatsWithSends(
+        account: AccountKey,
+        organizationId: String,
+    ): List<ChatAddress> =
+        inTurn {
+            if (!account.canSee(SavedReadOwner.Organization(organizationId))) throw IOException("Not for this account")
+            namingFailure { database(account).sends().withMessages(organizationId.lowercase()) }
+                .mapNotNull { it.address }
+        }
+
+    override suspend fun messages(account: AccountKey): List<String> =
+        inTurn {
+            if (account !in admitted) throw IOException("Not for this account")
+            namingFailure { database(account).sends().everything() }
+        }
+
+    override suspend fun eraseSends(
+        account: AccountKey,
+        placement: Placement,
+        workspaceId: String,
+    ): Unit =
+        inTurn {
+            if (account !in admitted) return@inTurn
+            ignoringFailure { database(account).sends().eraseWorkspace(placement.wireName, workspaceId.lowercase()) }
         }
 
     private fun AccountKey.canSee(owner: SavedReadOwner): Boolean {
@@ -212,16 +289,30 @@ public class AccountStore(
                 .databaseBuilder<AccountDatabase>(context, File(home, "saved.db").path)
                 .setDriver(AndroidSQLiteDriver())
                 .setQueryCoroutineContext(io)
+                .addCallback(WaitForDisk)
                 .build()
         }
+
+    /** For copies of what a person attaches. They go with everything else of the account. */
+    public fun files(account: AccountKey): File = folder.resolve(account.folderName).resolve("files")
 
     private suspend fun <T> inTurn(work: suspend () -> T): T = withContext(io) { lane.withLock { work() } }
 
     private inline fun <T> ignoringFailure(work: () -> T): T? =
         try {
-            work()
-        } catch (_: SQLException) {
+            namingFailure(work)
+        } catch (_: IOException) {
             null
+        }
+
+    /** Every failure of the storage is an [IOException]. Room has another one for a folder it can't write to. */
+    private inline fun <T> namingFailure(work: () -> T): T =
+        try {
+            work()
+        } catch (failure: SQLException) {
+            throw IOException(failure)
+        } catch (failure: IllegalStateException) {
+            throw if (failure is CancellationException) failure else IOException(failure)
         }
 
     private companion object {

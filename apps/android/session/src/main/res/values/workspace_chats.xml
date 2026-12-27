@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!-- The menu under the title, and the page of all chats. -->
+    <string name="workspace_chats">Chats</string>
+    <string name="workspace_chats_all">All chats</string>
+    <string name="workspace_chats_unnamed">Untitled chat</string>
+    <string name="workspace_chats_closed" tools:ignore="DuplicateStrings">Closed</string>
+    <string name="workspace_chats_messages">Messages</string>
+    <string name="workspace_chats_field">Chats and messages…</string>
+    <string name="workspace_chats_clear">Clear</string>
+    <string name="workspace_chats_empty">No chats yet</string>
+    <string name="workspace_chats_no_results">No results for “%1$s”</string>
+    <!-- Only for a screen reader. -->
+    <string name="workspace_chats_loading">Loading the chats</string>
+    <string name="workspace_chats_searching">Searching the messages</string>
+    <string name="workspace_chats_missed">Couldn’t load the chats</string>
+    <string name="workspace_chats_search_missed">Couldn’t search the messages</string>
+    <string name="workspace_chats_search_offline">Messages can’t be searched offline</string>
+    <string name="workspace_chats_search_too_large">There are too many messages here to search</string>
+
+    <!-- What the signs of a chat say to a screen reader. -->
+    <string name="workspace_chats_current">On screen</string>
+    <string name="workspace_chats_needs_you">Needs input</string>
+    <string name="workspace_chats_draft">Unsent draft</string>
+    <plurals name="workspace_chats_closed_count">
+        <item quantity="one">%1$d closed chat</item>
+        <item quantity="other">%1$d closed chats</item>
+    </plurals>
+
+    <!-- When a chat was last active, short in the row and long for a screen reader. -->
+    <string name="workspace_chats_age_now">now</string>
+    <string name="workspace_chats_age_minutes">%1$dm</string>
+    <string name="workspace_chats_age_hours">%1$dh</string>
+    <string name="workspace_chats_age_days">%1$dd</string>
+    <string name="workspace_chats_age_years">%1$dy</string>
+    <plurals name="workspace_chats_ago_minutes">
+        <item quantity="one">%1$d minute ago</item>
+        <item quantity="other">%1$d minutes ago</item>
+    </plurals>
+    <plurals name="workspace_chats_ago_hours">
+        <item quantity="one">%1$d hour ago</item>
+        <item quantity="other">%1$d hours ago</item>
+    </plurals>
+    <plurals name="workspace_chats_ago_days">
+        <item quantity="one">%1$d day ago</item>
+        <item quantity="other">%1$d days ago</item>
+    </plurals>
+    <plurals name="workspace_chats_ago_years">
+        <item quantity="one">%1$d year ago</item>
+        <item quantity="other">%1$d years ago</item>
+    </plurals>
+
+    <string name="workspace_chat_context">Context and limits</string>
+    <string name="workspace_chat_tools">Connected tools</string>
+    <string name="workspace_chat_rename">Rename</string>
+    <string name="workspace_chat_mark_unread">Mark as unread</string>
+    <string name="workspace_chat_details">Workspace details</string>
+    <string name="workspace_chat_close">Close chat</string>
+
+    <!-- Its two questions. -->
+    <string name="workspace_chat_rename_title">Rename chat</string>
+    <string name="workspace_chat_name">Name</string>
+    <string name="workspace_chat_close_title">An agent is still working. Stop it and close?</string>
+    <string name="workspace_chat_close_text">Closing “%1$s” ends its current turn.</string>
+    <string name="workspace_chat_close_text_unnamed">Closing this chat ends its current turn.</string>
+    <string name="workspace_chat_stop_and_close">Stop and close</string>
+    <plurals name="workspace_chat_close_unsent">
+        <item quantity="one">%1$d message isn’t sent yet. Delete it and close?</item>
+        <item quantity="other">%1$d messages aren’t sent yet. Delete them and close?</item>
+    </plurals>
+    <string name="workspace_chat_only_here">This chat is only on this phone.</string>
+    <string name="workspace_chat_delete_and_close">Delete and close</string>
+
+    <!-- What the server didn’t take. -->
+    <string name="workspace_chat_not_renamed">Couldn’t rename the chat</string>
+    <string name="workspace_chat_not_closed">Couldn’t close the chat</string>
+    <string name="workspace_chat_not_reopened">Couldn’t reopen the chat</string>
+</resources>

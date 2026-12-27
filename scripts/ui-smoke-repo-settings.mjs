@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { expect } from "@playwright/test";
+import { runCloudBranchFieldSmoke } from "./ui-smoke-cloud-branch-field.mjs";
 import { runCloudEnvironmentSmoke } from "./ui-smoke-cloud-environment.mjs";
 import { runCloudProjectSettingsSmoke } from "./ui-smoke-cloud-project-settings.mjs";
 
@@ -108,6 +109,12 @@ export async function runRepoSettingsSmoke({ page, check }) {
   await selectRepo("Local");
   await tab("Paths").click();
   await expect(page.getByRole("heading", { name: "Identity", exact: true })).toBeVisible();
+  const path = "/fixture/settings-local";
+  await page.getByText(path, { exact: true }).hover();
+  await expect(page.getByRole("tooltip")).toHaveText(path);
+  const rootPath = page.locator("[aria-describedby]").filter({ hasText: path });
+  expect(await rootPath.evaluate((node) => node.scrollWidth - node.clientWidth)).toBe(0);
+  await expect(rootPath).toHaveCSS("user-select", "text");
   await expect(page.getByRole("textbox", { name: "Workspaces path" })).toBeVisible();
   await selectRepo("Organization local");
   await expect(tab("Paths")).toHaveAttribute("aria-selected", "true");
@@ -205,6 +212,30 @@ export async function runRepoSettingsSmoke({ page, check }) {
     "Legacy repository Design sections resolve to Environment without Design operations",
     true,
   );
+
+  // Without an origin or a saved name, a Git checkout takes both values from the folder.
+  const longName = `${"X".repeat(160)}-shop`;
+  await page.evaluate(async (name) => {
+    const { upsertProject } = await import("/apps/desktop/src/renderer/state/projects-store.ts");
+    const { notifyProjectsChanged } = await import("/apps/desktop/src/renderer/state/use-projects.ts");
+    upsertProject({ repoRoot: `/fixture/${name}`, isGitRepository: true });
+    notifyProjectsChanged();
+    await window.repoSettingsOpenProject("both-admin");
+  }, longName);
+  await page.getByRole("tab", { name: longName, exact: true }).click();
+  const title = page.getByRole("heading", { level: 1, name: longName, exact: true });
+  const nameValue = projectPage.getByText(longName, { exact: true });
+  const slugValue = projectPage.getByText(longName.toLowerCase(), { exact: true });
+  await expect(title).toBeVisible();
+  await expect(nameValue).toBeVisible();
+  await expect(slugValue).toBeVisible();
+  const fits = (node) => node.scrollWidth <= node.clientWidth;
+  expect({
+    heading: await title.evaluate(fits),
+    name: await nameValue.locator("../..").evaluate(fits),
+    slug: await slugValue.locator("../..").evaluate(fits),
+  }).toEqual({ heading: true, name: true, slug: true });
+  check("A long folder name and its derived slug fit in the heading and Identity", true);
 
   // The real app settings rail keeps Back at the top of the sidebar column,
   // below the title bar, for every owner and in both themes. Public agent controls no longer need staff access.
@@ -324,6 +355,24 @@ export async function runRepoSettingsSmoke({ page, check }) {
   }
   check("A joined project page shows both places to owners, a read-only cloud side to members, and Clone to this Mac for a cloud-only repository", true);
   check("The unified Folder section keeps identity and shows the personal workspace path for Personal Local and joined projects", true);
+
+  const longFolder = `/Users/sam/code/${"X".repeat(160)}-shop`;
+  await page.evaluate(async (repoRoot) => {
+    const { upsertProject } = await import("/apps/desktop/src/renderer/state/projects-store.ts");
+    const { notifyProjectsChanged } = await import("/apps/desktop/src/renderer/state/use-projects.ts");
+    upsertProject({ repoRoot, name: "shop", originUrl: "https://github.com/example/cloud-settings.git" });
+    notifyProjectsChanged();
+    await window.repoSettingsOpenProject("both-admin");
+  }, longFolder);
+  const places = projectPage.locator("section").filter({
+    has: page.getByRole("heading", { name: "Where it runs", exact: true }),
+  });
+  await expect(places.getByText(longFolder, { exact: true })).toBeVisible();
+  await expect(places.getByText("/fixture/cloud-settings · Default for new workspaces", { exact: true })).toBeVisible();
+  expect(await places.evaluate((section) => section.scrollWidth - section.clientWidth)).toBe(0);
+  check("Where it runs keeps long folder names inside the page and identifies the default checkout", true);
+
   await runCloudEnvironmentSmoke({ page, check });
   await runCloudProjectSettingsSmoke({ page, check });
+  await runCloudBranchFieldSmoke({ page, check });
 }

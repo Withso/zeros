@@ -1,0 +1,107 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <string name="workspace_details_and">%1$s, %2$s</string>
+
+    <string name="workspace_notice_closed">Chat closed</string>
+    <string name="workspace_notice_closed_name">“%1$s” closed</string>
+    <string name="workspace_notice_too_long">Too long to copy or share</string>
+    <string name="workspace_notice_view_only">View only</string>
+
+    <string name="workspace_details_state_archived">Archived</string>
+    <string name="workspace_details_state_awake">Awake</string>
+    <string name="workspace_details_state_failed" tools:ignore="DuplicateStrings">Failed</string>
+    <string name="workspace_details_state_setting_up">Setting up…</string>
+    <string name="workspace_details_state_starting">Starting…</string>
+
+    <string name="workspace_details_archive">Archive</string>
+    <string name="workspace_details_archive_anyway">Stop and archive</string>
+    <string name="workspace_details_archive_ends">Archiving “%1$s” ends its current turn.</string>
+    <string name="workspace_details_archive_question">An agent is still working. Stop it and archive?</string>
+    <string name="workspace_details_branch">Branch</string>
+    <string name="workspace_details_cloud">Cloud workspace</string>
+    <string name="workspace_details_copy_branch">Copy the name</string>
+    <string name="workspace_details_copy_link">Copy link</string>
+    <string name="workspace_details_made">Made on %1$s</string>
+    <string name="workspace_details_pr_name">#%1$d · %2$s</string>
+    <string name="workspace_details_repository">Repository</string>
+    <string name="workspace_details_you">You</string>
+
+    <string name="workspace_details_change_archive">Couldn’t archive this workspace</string>
+    <string name="workspace_details_change_archive_later">This workspace can’t be archived yet</string>
+    <string name="workspace_details_change_not_allowed">You can’t change this workspace</string>
+    <string name="workspace_details_change_start">Couldn’t start this workspace</string>
+    <string name="workspace_details_change_unarchive">Couldn’t unarchive this workspace</string>
+    <string name="workspace_details_change_unreachable">Couldn’t reach Zeros</string>
+
+    <string name="workspace_setup_cut">It printed too much to keep, so the end is missing</string>
+    <string name="workspace_setup_ended_today">%1$s, today at %2$s</string>
+    <string name="workspace_setup_ended_only_today">Today at %1$s</string>
+    <string name="workspace_setup_exit">Exit %1$d</string>
+    <string name="workspace_setup_exit_command">%1$s, exit %2$d</string>
+    <string name="workspace_setup_failed">The setup failed</string>
+    <string name="workspace_setup_not_awake">The workspace isn’t running</string>
+    <string name="workspace_setup_not_given">Couldn’t give it to the agent</string>
+    <string name="workspace_setup_not_read">Couldn’t read the output</string>
+    <string name="workspace_setup_nothing">It printed nothing</string>
+    <string name="workspace_setup_nothing_yet">Nothing printed yet</string>
+    <string name="workspace_setup_refused">Its script couldn’t be read</string>
+    <string name="workspace_setup_running">Setting up</string>
+    <string name="workspace_setup_show_output">Show what it prints</string>
+    <string name="workspace_setup_source_changed">The checkout changed</string>
+    <string name="workspace_setup_stopped">The setup stopped</string>
+    <string name="workspace_setup_timed_out">Timed out</string>
+    <string name="workspace_setup_timed_out_command">%1$s, timed out</string>
+    <string name="workspace_setup_was_failed">Setup failed</string>
+    <string name="workspace_setup_was_finished">Setup finished</string>
+    <string name="workspace_setup_was_stopped">Setup stopped</string>
+
+    <string name="workspace_messages_missed">Couldn’t load your messages</string>
+    <string name="workspace_messages_missed_older">Couldn’t load earlier ones</string>
+    <string name="workspace_messages_none">You wrote nothing in this chat yet</string>
+    <plurals name="workspace_messages_files">
+        <item quantity="one">%1$d file</item>
+        <item quantity="other">%1$d files</item>
+    </plurals>
+    <plurals name="workspace_messages_photos">
+        <item quantity="one">%1$d photo</item>
+        <item quantity="other">%1$d photos</item>
+    </plurals>
+
+    <string name="workspace_share_back">Back to the menu</string>
+    <string name="workspace_share_concise">Copy concise transcript</string>
+    <string name="workspace_share_full">Copy full transcript</string>
+
+    <string name="workspace_details_failed_again_checkout">The checkout couldn’t be prepared and your files were kept. Start it to try again.</string>
+    <string name="workspace_details_failed_again_other">This workspace couldn’t start. Start it to try again.</string>
+    <string name="workspace_details_failed_again_worker_boot">The workspace computer did not start in time. Start it to try again.</string>
+    <string name="workspace_details_failed_other">This cloud workspace is unavailable.</string>
+    <string name="workspace_details_failed_checkpoint_corrupt">This workspace’s last checkpoint is damaged and cannot be restored.</string>
+    <string name="workspace_details_failed_checkpoint_download_failed">This workspace’s last checkpoint could not be downloaded. Start it to try again.</string>
+    <string name="workspace_details_failed_checkpoint_prerequisites_missing">This workspace’s last checkpoint needs commits that GitHub could not provide. Start it to try again.</string>
+    <string name="workspace_details_failed_checkpoint_repository_missing">This workspace’s repository could not be cloned for its restore. Start it to try again.</string>
+    <string name="workspace_details_failed_checkpoint_restore_failed">This workspace could not be restored from its last checkpoint. Start it to try again.</string>
+    <string name="workspace_details_failed_cloud_computer_build_required">Build the Cloud Computer first.</string>
+    <string name="workspace_details_failed_cloud_computer_changed">The Cloud Computer was just rebuilt. Create the workspace again.</string>
+    <string name="workspace_details_failed_cloud_computer_preparation_failed">The Cloud Computer could not be prepared, so this workspace was not created. Zeros tries again; create the workspace again later.</string>
+    <string name="workspace_details_failed_cloud_create_archived">Archived while the Cloud Computer was being prepared, so this workspace was never created.</string>
+    <string name="workspace_details_failed_cloud_create_refused">The workspace computer could not be created. Delete this workspace and create a new one.</string>
+    <string name="workspace_details_failed_cloud_create_stopped">Stopped while the Cloud Computer was being prepared, so this workspace was never created. Create a new one when you need it.</string>
+    <string name="workspace_details_failed_cloud_creator_access_lost">Its creator no longer has cloud access, so this workspace was never created.</string>
+    <string name="workspace_details_failed_cloud_environment_path_conflict">An environment file conflicts with an existing file or directory. Choose a different destination in Settings → Environment, then create a new workspace.</string>
+    <string name="workspace_details_failed_cloud_environment_path_ignored_required">Environment file destinations must be ignored by Git. Update the repository’s ignore rules or choose an ignored path, then create a new workspace.</string>
+    <string name="workspace_details_failed_cloud_environment_path_untracked_required">Environment file destinations must be untracked. Choose an untracked path in Settings → Environment, then create a new workspace.</string>
+    <string name="workspace_details_failed_cloud_environment_pin_changed">This workspace’s saved environment could not be verified. Check your environment defaults, then create a new workspace.</string>
+    <string name="workspace_details_failed_cloud_environment_runtime_required">This workspace needs a newer cloud runtime to prepare its environment. Update the runtime, then create a new workspace.</string>
+    <string name="workspace_details_failed_cloud_environment_seed_uncertain">The saved environment could not be prepared safely. Existing files were retained. Check your environment defaults, then create a new workspace.</string>
+    <string name="workspace_details_failed_cloud_source_access_denied">Your GitHub connection can no longer read this repository. Check repository access in Settings → GitHub, then create a new workspace.</string>
+    <string name="workspace_details_failed_cloud_source_checkout_failed">The repository or base branch could not be checked out. Existing files were retained. Check repository access and the base branch before creating a new workspace.</string>
+    <string name="workspace_details_failed_cloud_source_review_required">This repository’s identity changed on GitHub. Create a new workspace from it.</string>
+    <string name="workspace_details_failed_execution_first_boot_failed">This cloud workspace couldn’t start cleanly. Start it again; if it happens again, ask an organization owner.</string>
+    <string name="workspace_details_failed_github_authorization_expired">Your GitHub connection expired. Reconnect it in Settings → GitHub, then create a new workspace.</string>
+    <string name="workspace_details_failed_github_connection_required">Connect GitHub in Settings → GitHub, then create a new workspace.</string>
+    <string name="workspace_details_failed_pro_required">Creating a cloud workspace requires Pro.</string>
+    <string name="workspace_details_failed_repository_branch_not_found">The base branch no longer exists on GitHub. Choose another branch and create a new workspace.</string>
+    <string name="workspace_details_failed_repository_not_installed">This repository was removed from the Cloud Computer. Add it again, then create a new workspace.</string>
+    <string name="workspace_details_failed_sandbox_missing">This workspace’s computer no longer exists. Delete it and create a new one.</string>
+    <string name="workspace_details_failed_worker_boot_timeout">The workspace computer did not start in time. Delete it and create a new one.</string>
+</resources>

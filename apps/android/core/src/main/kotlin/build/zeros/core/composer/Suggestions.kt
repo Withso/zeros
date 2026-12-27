@@ -1,0 +1,247 @@
+package build.zeros.core.composer
+
+import build.zeros.core.link.LinkState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import java.time.Clock
+import java.time.Duration
+
+/** The list above the keyboard, and what it answers. */
+public data class SuggestionMenu(
+    val typed: Typed,
+    val list: SuggestionList,
+    /** Only commands and skills have tabs. */
+    val tab: CommandTab?,
+)
+
+/** In the order of the Mac. */
+public enum class CommandTab { All, Commands, Skills }
+
+public sealed interface SuggestionList {
+    public data object Loading : SuggestionList
+
+    /** The best one is the last: it stands lowest, closest to the thumb. */
+    public data class Rows(
+        val rows: List<Suggestion>,
+    ) : SuggestionList
+
+    public data object NothingFound : SuggestionList
+
+    /** The connection broke, or the workspace refused. A person can try again. */
+    public data object Unreachable : SuggestionList
+
+    /** Only starting the workspace helps. */
+    public data object Asleep : SuggestionList
+}
+
+/** The lists of one message field. Everything here runs on the one thread of [scope]. */
+public class Suggestions(
+    place: SuggestionPlace,
+    private val source: SuggestionSource,
+    private val scope: CoroutineScope,
+    clock: Clock,
+) {
+    private val mutableMenu = MutableStateFlow<SuggestionMenu?>(null)
+
+    /** Null while no list is open. */
+    public val menu: StateFlow<SuggestionMenu?> = mutableMenu.asStateFlow()
+
+    /** More can be known about it later. Then the lists are asked for again. */
+    public var place: SuggestionPlace = place
+        set(value) {
+            if (field == value) return
+            field = value
+            known.clear()
+            files.forget()
+            skills.forget()
+            pullRequests.forget()
+            ask()
+        }
+
+    /** The agent of this chat, whose commands and skills are listed. */
+    public var agent: String = ""
+        set(value) {
+            if (field == value) return
+            field = value
+            found = emptyList()
+            ask()
+        }
+
+    /** What the running agent said it knows, from [commandsFound]. */
+    public var found: List<SlashCommand> = emptyList()
+        set(value) {
+            field = value
+            show()
+        }
+
+    private val door = ListDoor()
+    private var typed: Typed? = null
+    private var tab = CommandTab.All
+
+    /** Files that some answer named, for a first list while the next answer is on its way. */
+    private val known = LinkedHashMap<String, PathEntry>()
+
+    private val files =
+        Answers<String, List<PathEntry>>(scope, clock, Duration.ofSeconds(2), { show() }) { query ->
+            val asked = place
+            asked.files(source, query).let { paths ->
+                val isWhole = paths.size < SuggestionPlace.MOST_PATHS
+                paths.entries().also { if (asked == place) learn(query, it, isWhole) }
+            }
+        }
+    private val skills =
+        Answers<String, List<SlashCommand>>(scope, clock, Duration.ofSeconds(10), { show() }) {
+            place.skills(source, it)
+        }
+    private val pullRequests =
+        Answers<Unit, List<PullRequestAnswer>>(scope, clock, Duration.ofSeconds(30), { show() }) {
+            place.pullRequests(source)
+        }
+
+    init {
+        scope.launch {
+            source.state
+                .map { it == LinkState.Asleep }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect { ask() }
+        }
+    }
+
+    /** After every change of the words or the cursor. Nothing is asked before this opens a list. */
+    public fun follow(edited: EditedWords) {
+        val now =
+            edited.words
+                .takeIf { edited.start == edited.end }
+                ?.typedAt(edited.start)
+                // A number alone doesn't say which of several repositories it belongs to.
+                ?.takeUnless { it.sign == Sign.Hash && place.repositories.isNotEmpty() }
+        val before = typed
+        typed = now.takeIf(door::admits)
+        if (typed?.sign != before?.sign) tab = CommandTab.All
+        if (typed == before) return
+        ask()
+    }
+
+    /** A tap beside the list. The same word doesn't open it again. */
+    public fun close() {
+        typed?.let { door.close(it, byHand = true) }
+        typed = null
+        ask()
+    }
+
+    public fun show(tab: CommandTab) {
+        this.tab = tab
+        show()
+    }
+
+    public fun tryAgain(): Unit = ask()
+
+    private fun ask() {
+        val typed = typed
+        when {
+            typed == null -> files.leave()
+            typed.sign == Sign.Hash -> pullRequests.want(Unit)
+            source.state.value == LinkState.Asleep -> Unit
+            typed.sign == Sign.At -> files.want(typed.query.asPathQuery())
+            agent.isNotEmpty() -> skills.want(agent)
+        }
+        show()
+    }
+
+    private fun show() {
+        val typed = typed
+        val list = typed?.let(::list)
+        // What was typed is plain words after all.
+        val isOver = typed?.sign == Sign.At && typed.query.any { it.isWhitespace() } && list.isEmpty
+        if (typed != null && isOver) {
+            door.close(typed, byHand = false)
+            this.typed = null
+        }
+        mutableMenu.value =
+            if (typed == null || list == null || isOver) {
+                null
+            } else {
+                SuggestionMenu(typed, list, tab.takeIf { typed.sign == Sign.Slash })
+            }
+    }
+
+    private val SuggestionList?.isEmpty: Boolean
+        get() = this !is SuggestionList.Rows && this != SuggestionList.Loading
+
+    private fun list(typed: Typed): SuggestionList =
+        when (typed.sign) {
+            Sign.At -> {
+                val answer = files[typed.query.asPathQuery()]
+                val entries = answer.value ?: known.values
+                rows(entries.ranked(typed.query).take(MOST_FILES).map { it.row(typed.query) }, answer)
+            }
+
+            Sign.Slash -> {
+                val answer = skills[agent]
+                val rows =
+                    slashCommands(agent, answer.value.orEmpty(), found)
+                        .filter {
+                            tab == CommandTab.All ||
+                                (it.kind == SlashCommand.Kind.Skill) == (tab == CommandTab.Skills)
+                        }.matching(typed.query)
+                        .map { it.row(agent, typed.query) }
+                val isKnown = tab == CommandTab.Commands || agent.isEmpty()
+                if (isKnown) rows(rows, KNOWN, false) else rows(rows, answer)
+            }
+
+            Sign.Hash -> {
+                val answer = pullRequests[Unit]
+                rows(
+                    answer.value
+                        .orEmpty()
+                        .mapNotNull { it.row(typed.query) }
+                        .take(MOST_PULL_REQUESTS),
+                    answer,
+                    false,
+                )
+            }
+        }
+
+    private fun rows(
+        best: List<Suggestion>,
+        answer: Answer<*>,
+        needsWorkspace: Boolean = true,
+    ): SuggestionList =
+        when {
+            best.isNotEmpty() -> SuggestionList.Rows(best.asReversed())
+            needsWorkspace && source.state.value == LinkState.Asleep -> SuggestionList.Asleep
+            answer.hasFailed -> SuggestionList.Unreachable
+            answer.value != null -> SuggestionList.NothingFound
+            else -> SuggestionList.Loading
+        }
+
+    private fun learn(
+        query: String,
+        entries: List<PathEntry>,
+        isWhole: Boolean,
+    ) {
+        // A whole answer that leaves out a fitting file means the file is gone.
+        if (isWhole) known.values.removeAll { it.match(query) != null }
+        for (entry in entries) {
+            known.remove(entry.path)
+            known[entry.path] = entry
+        }
+        while (known.size > MOST_KNOWN) known.remove(known.keys.first())
+    }
+
+    private companion object {
+        const val MOST_FILES = 8
+        const val MOST_PULL_REQUESTS = 10
+        const val MOST_KNOWN = 2048
+
+        /** Commands are known without asking. */
+        val KNOWN = Answer(emptyList<SlashCommand>())
+    }
+}

@@ -13,6 +13,8 @@
 // cards don't know their chat id, and this keeps them decoupled from
 // the pane store.
 
+import { OPEN_OVERLAY_SELECTOR } from "../../shared/ui/deferred-focus";
+
 /** True when `el` is inside the focused, visible pane — or not inside any pane
  *  at all (picker/beta flows, tests), which keeps the pre-panes behavior for
  *  chats mounted outside the split-pane tree. Retained chat/route layers are
@@ -25,4 +27,22 @@ export function isInFocusedPane(el: Element | null | undefined): boolean {
   const paneRoot = el?.closest("[data-pane-root]");
   if (!paneRoot) return true;
   return paneRoot.getAttribute("data-pane-focused") === "true";
+}
+
+/** Layers that Escape closes, wherever the keyboard is. */
+const ESCAPE_LAYERS = `${OPEN_OVERLAY_SELECTOR}, [aria-modal="true"], [data-sidebar-peek]`;
+const SIDE_PANEL = "[data-zeros-column-3]";
+let pressedPanel: Element | null = null;
+if (typeof window !== "undefined") {
+  window.addEventListener("pointerdown", (event) => {
+    pressedPanel = event.target instanceof Element ? event.target.closest(SIDE_PANEL) : null;
+  }, { capture: true, passive: true });
+}
+
+/** Whether Escape has something else to end first: an open layer, or what the
+ *  person does in the side panel, where a press can leave focus on the body
+ *  (it deselects a layer there, or leaves the browser's Design mode). */
+export function escapeBelongsElsewhere(): boolean {
+  if (document.querySelector(ESCAPE_LAYERS)) return true;
+  return document.activeElement === document.body && !!pressedPanel?.isConnected && !pressedPanel.closest("[inert]");
 }

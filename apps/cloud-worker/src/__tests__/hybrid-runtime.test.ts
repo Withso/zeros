@@ -54,7 +54,7 @@ it("serves two independent CP replicas, broadcasts a shared turn, and flushes HT
   const servers: Server[] = [], relays: CloudV2Relay[] = [], apps: WebSocket[] = [];
   const workspace: CloudV2Workspace = { id: WORKSPACE_ID, creatorUserId: WORKSPACE_ID, organizationId: config.workspace.organizationId,
     repository: config.workspace.repository, branch: config.workspace.branch, baseBranch: "main", name: "Fixture", state: "running",
-    boatSandboxId: "bx_fixture", computerBuildId: null, activeAt: null, archivedAt: null, errorCode: null,
+    boatSandboxId: "bx_fixture", computerBuildId: null, activeAt: null, archivedAt: null, errorCode: null, personStoppedAt: null,
     createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString() };
   try {
     worker.start();

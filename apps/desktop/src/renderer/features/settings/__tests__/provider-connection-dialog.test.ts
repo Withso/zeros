@@ -21,14 +21,17 @@ describe("connected provider feedback", () => {
     }));
   }
 
-  it("moves Claude Bedrock into the Custom providers section and hides unavailable Codex providers", () => {
+  it("lists company clouds for Claude in the Custom providers section and hides unavailable Codex providers", () => {
     const markup = renderToStaticMarkup(React.createElement(ProviderConnectionDialog, {
       provider: "claude", name: "Claude", open: true, onOpenChange: () => {}, method: "cli", onMethodChange: () => {},
-      busy: false, connected: false, children: null, bedrock: { selected: false, fields: () => null },
+      busy: false, connected: false, children: null, claudeRoutes: [
+        { id: "bedrock", description: "", detail: "", selected: false, fields: () => null },
+        { id: "vertex", description: "", detail: "", selected: false, fields: () => null },
+      ],
     }));
     expect(markup).toContain("Custom providers");
     expect(markup).toContain("Add provider");
-    expect(markup).toContain("Connect Amazon Bedrock with AWS credentials from this computer.");
+    expect(markup).toContain("Connect Amazon Bedrock or Google Cloud Vertex AI with credentials from this computer.");
     expect(markup).not.toContain("Coming soon");
     expect(render("cli", true)).not.toContain("Custom providers");
   });
