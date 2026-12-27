@@ -428,7 +428,6 @@ internal fun ViewerCard(ask: ViewerAsk) {
 
                 is ViewerAsk.Review -> {
                     CardTitle(stringResource(R.string.above_plan_ready), icon = R.drawable.ic_above_plan)
-                    Text(ask.text.withShortWords(), color = ZerosColors.fg1, style = ZerosType.small)
                 }
             }
         }

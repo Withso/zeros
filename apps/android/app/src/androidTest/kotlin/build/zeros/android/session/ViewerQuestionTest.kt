@@ -33,6 +33,53 @@ class ViewerQuestionTest {
     @get:Rule
     val rules: TestRule = RuleChain.outerRule(compose).around(app)
 
+    private val title = "Plan ready for review"
+
+    private fun openPlan(viewOnly: Boolean) {
+        val workspace = if (viewOnly) app.cloud.viewOnly else app.cloud.running
+        val plan =
+            SampleMessage("plan", "text") { at ->
+                WireJson
+                    .parseToJsonElement(
+                        """
+                {"id":"plan","kind":"text","role":"agent","codexPlanReady":true,"createdAt":$at,
+                "text":"# Plan title\n\n**One** thing"}
+                """,
+                    ).jsonObject
+            }
+        app.cloud.say(workspace.chats.first(), SampleMessages.person("Plan it", "start", "completed"), plan)
+        app.start()
+        app.waitUntil { compose.onNodeWithText(workspace.name).isDisplayed() }
+        compose.onNodeWithText(workspace.name).performClick()
+        app.waitUntil { compose.onNodeWithText(title).isDisplayed() }
+    }
+
+    @Test
+    fun aRejectedPlanStaysDismissedWhenWriteAccessEnds() {
+        openPlan(false)
+        compose.mainClock.advanceTimeBy(650)
+        compose.onNodeWithText("Reject").performClick()
+        app.waitUntil { !compose.onNodeWithText(title).isDisplayed() }
+        compose.runOnIdle {
+            app.cloud.running.canWrite = false
+            app.cloud.change(app.cloud.running)
+        }
+        app.waitUntil { compose.onNodeWithText("View only").isDisplayed() }
+        compose.waitForIdle()
+        compose.onNodeWithText(title).assertDoesNotExist()
+    }
+
+    @Test
+    fun aViewerReadsTheFormattedPlanOnceInTheChat() {
+        openPlan(true)
+        compose.onNodeWithText("# Plan title", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("**One**", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Plan title", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("One thing", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Reject").assertDoesNotExist()
+        Screenshots.save(compose.pictureWithDialogs(), "session-058-viewer")
+    }
+
     @Test
     fun anApprovalIsVisibleOnlyWhileTheServerSaysItWaits() {
         val workspace = app.cloud.viewOnly
@@ -91,7 +138,30 @@ class ViewerQuestionTest {
     }
 
     @Test
-    fun onlyTheOpenTurnShowsOptionsAndTheyArePlainText() {
+    fun theSampleServerLetsAPromotedViewerConnect() {
+        val workspace = app.cloud.viewOnly
+        val question = """
+            {"type":"AGENT_QUESTION_REQUEST","questionId":"loader","request":{
+            "sessionId":"s","questionId":"loader","toolCallId":"loader","source":"native_dialog","blocking":true,
+            "questions":[{"id":"q","prompt":"Which loader should a working row show?","multiSelect":false,
+            "options":[{"id":"one","label":"Run stream"},{"id":"two","label":"Agent puzzle"}],"allowOther":true}]}}
+        """
+        app.cloud.ask(workspace.chats.first(), WireJson.parseToJsonElement(question).jsonObject)
+        showWaitingQuestion()
+        compose.runOnIdle {
+            workspace.canWrite = true
+            app.cloud.change(workspace)
+        }
+        app.waitUntil { compose.onNodeWithText("Send answer").isDisplayed() }
+        compose.runOnIdle {
+            workspace.canWrite = false
+            app.cloud.change(workspace)
+        }
+        app.waitUntil { compose.onNodeWithText("View only").isDisplayed() }
+        compose.onNodeWithText("Send answer").assertDoesNotExist()
+    }
+
+    private fun showWaitingQuestion() {
         val workspace = app.cloud.viewOnly
         val chat = workspace.chats.first()
         val prompt = "Which loader should a working row show?"
@@ -118,6 +188,15 @@ class ViewerQuestionTest {
         app.waitUntil { compose.onNodeWithText("Agent puzzle").isDisplayed() }
         compose.onNodeWithText("Agent puzzle").assertIsDisplayed().assertHasNoClickAction()
         compose.onNodeWithText(prompt).assertHasNoClickAction()
+    }
+
+    @Test
+    fun onlyTheOpenTurnShowsOptionsAndTheyArePlainText() {
+        showWaitingQuestion()
+        val chat =
+            app.cloud.viewOnly.chats
+                .first()
+        val request = "Match the desktop"
         compose.onNodeWithText("View only").assertIsDisplayed()
         Screenshots.save(compose.pictureWithDialogs(), "session-158")
         app.cloud.say(chat, SampleMessages.person(request, "start", "cancelled"), SampleMessages.agent("Stopped here"))

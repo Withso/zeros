@@ -30,6 +30,7 @@ import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceState
 import build.zeros.core.asks.AsksState
 import build.zeros.core.asks.Plan
+import build.zeros.core.asks.ViewerAsk
 import build.zeros.core.asks.viewerAsk
 import build.zeros.core.chat.Chat
 import build.zeros.core.chat.ChatAddress
@@ -147,10 +148,11 @@ public fun SessionScreen(
         val viewerAsk =
             if (reading) {
                 val asks =
-                    remember(chat) {
-                        chat.state.map { it.transcript }.distinctUntilChanged().map { it?.viewerAsk() }.flowOn(
-                            Dispatchers.Default,
-                        )
+                    remember(chat, desk) {
+                        val history = chat.state.map { it.transcript }.distinctUntilChanged()
+                        combine(history, desk.hiddenPlans) { transcript, hidden ->
+                            transcript?.viewerAsk(hidden)
+                        }.flowOn(Dispatchers.Default)
                     }
                 asks.collectAsState(initial = null).value
             } else {
@@ -179,11 +181,10 @@ public fun SessionScreen(
                         stopped = known.stopped.takeIf { canWrite },
                         isStopping = sending.stop == StopState.Stopping,
                         reconnectingSince = known.reconnecting?.since?.toEpochMilli(),
+                        viewerPlan = viewerAsk as? ViewerAsk.Review,
                         inCards =
                             if (reading) {
-                                setOfNotNull(
-                                    viewerAsk?.id,
-                                )
+                                setOfNotNull(viewerAsk?.id)
                             } else {
                                 remember(known.asks) { known.asks.messageIds }
                             },

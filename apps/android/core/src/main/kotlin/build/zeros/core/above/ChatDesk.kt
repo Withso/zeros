@@ -46,6 +46,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
@@ -96,6 +97,13 @@ public class ChatDesk internal constructor(
     private val scope = accountScope + SupervisorJob(accountScope.coroutineContext.job)
     private val mutableState = MutableStateFlow(DeskState())
     public val state: StateFlow<DeskState> = mutableState.asStateFlow()
+
+    /** Also applies after write access ends, when the live questions are no longer followed. */
+    public val hiddenPlans: Flow<List<String>> =
+        putAway.state
+            .filterNotNull()
+            .map { it.of(chat.chatId).plans }
+            .distinctUntilChanged()
 
     private val mutableEvents = Channel<DeskEvent>(Channel.UNLIMITED)
     public val events: Flow<DeskEvent> = mutableEvents.receiveAsFlow()

@@ -200,7 +200,7 @@ public sealed interface ViewerAsk {
     ) : ViewerAsk
 }
 
-public fun Transcript.viewerAsk(): ViewerAsk? {
+public fun Transcript.viewerAsk(hiddenPlans: Collection<String> = emptyList()): ViewerAsk? {
     var waiting: ViewerAsk? = null
     var needsRunningTurn = true
     for (message in messages.asReversed()) {
@@ -216,6 +216,7 @@ public fun Transcript.viewerAsk(): ViewerAsk? {
         if (permission != null && permission != "waiting") continue
         if (message.kind == "text") {
             if (row.isCodexPlan) {
+                if (Plan.MESSAGE + message.id in hiddenPlans) return null
                 waiting = ViewerAsk.Review(message.id, row.text("text").orEmpty())
                 needsRunningTurn = false
             }
@@ -225,8 +226,10 @@ public fun Transcript.viewerAsk(): ViewerAsk? {
         val status = row.text("status")
         val plan = row.planText
         if (status == "pending" && plan != null && row.text("toolKind") == "switch_mode") {
+            val review = row.child("rawOutput")?.words(AskFrame.PLAN_REVIEW)
+            if (review != null && AskFrame.PERMISSION + review in hiddenPlans) return null
             waiting = ViewerAsk.Review(message.id, plan)
-            needsRunningTurn = row.child("rawOutput")?.words(AskFrame.PLAN_REVIEW) == null
+            needsRunningTurn = review == null
         }
         // Tool progress alone cannot distinguish a permission from work in progress.
         if (waiting == null && permission == "waiting" && result == null) {
