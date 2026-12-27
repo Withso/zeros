@@ -19,7 +19,8 @@ extension SessionModel {
         guard let row else { return nil }
         let pull = work.pull
         if let pull, let stage = pull.stage {
-            return .of(stage, number: pull.number, base: base(of: pull, row)).offering(allows)
+            return .of(stage, number: pull.number, base: base(of: pull, row), checks: pull.checks,
+                       newWork: pull.newWork && allows(.create)).offering(allows)
         }
         guard let count = changedFiles, count > 0 else { return nil }
         return .changes(count).offering(allows)
@@ -61,7 +62,7 @@ extension SessionModel {
 
     private var pullToCreate: PullRequestWork? {
         guard work.pulls.count > 1 else { return work.pulls.first }
-        let changed = work.pulls.filter(hasChanges)
+        let changed = work.pulls.filter { $0.stage == nil ? hasChanges($0) : $0.newWork }
         return changed.count == 1 ? changed[0] : nil
     }
 
@@ -78,7 +79,7 @@ extension SessionModel {
         case .merge: work.question = .merge(repository: pull.repository)
         case .archive: work.question = .archive
         case .create, .fix, .resolve:
-            guard !pull.giving else { return }
+            guard !pull.giving, step != .create || pull.stage == nil || pull.newWork else { return }
             pull.giving = true
             Task {
                 defer { pull.giving = false }
@@ -96,14 +97,17 @@ extension SessionModel {
 
     private func task(_ step: SessionPullRequestFace.Step, of pull: PullRequestWork) async -> AgentTask? {
         guard let row else { return nil }
-        let own = repository(of: pull, row), name = pull.repository ?? row.repository, branch = own?.branch ?? row.branch
+        let own = repository(of: pull, row), name = pull.repository ?? row.repository
+        let current = step == .create && pull.newWork ? pull.recorded.branch : nil
+        let branch = current?.name ?? own?.branch ?? row.branch
         let folder = own?.checkoutPath.split(separator: "/").last.map(String.init)
-        let base = base(of: pull, row), number = pull.number, failed = pull.checks?.checks.filter { $0.outcome == .failed } ?? []
+        let base = current?.base ?? base(of: pull, row), number = pull.number, failed = pull.checks?.checks.filter { $0.outcome == .failed } ?? []
         async let read = workspaces.prompts(for: name)
         let checkout = step != .fix && row.state == .known(.running) ? await work.changes.checkout(pull.repository) : AgentTask.Checkout()
         let prompts = await read
         switch step {
         case .create:
+            if let current, !pull.newWork || pull.recorded.branch != current { return nil }
             return .createPullRequest(branch: branch, base: base, repository: name, checkout: checkout, folder: folder,
                                       instructions: prompts.createPullRequest)
         case .resolve: return .resolveConflicts(base: base, checkout: checkout, folder: folder, instructions: prompts.resolveConflicts)
@@ -130,7 +134,7 @@ private struct SessionFollowsWork: ViewModifier {
     private struct Follow: Equatable {
         let on: Bool
         let turns: Int
-        let recorded: [String]
+        let recorded: [PullRequestWork.Record]
     }
 
     private var on: Bool { scenePhase != .background && model.scope.chats.online && model.row != nil }

@@ -96,6 +96,40 @@ final class ChangesWork {
         }
     }
 
+    struct Branch: Equatable {
+        let repository: String
+        let name: String
+        let base: String
+        let head: String?
+    }
+
+    func runningBranch(_ repository: String?, for user: String) -> Branch? {
+        guard let row = document(), row.state == .known(.running), row.archivedAt == nil,
+              row.access(for: user).allowsExecution else { return nil }
+        if let repository {
+            guard let own = row.repositories?.first(where: { $0.repository == repository }) else { return nil }
+            return Branch(repository: repository, name: own.github?.branch ?? own.branch,
+                          base: own.github?.baseBranch ?? own.baseBranch, head: own.github?.headSha)
+        }
+        return Branch(repository: row.repository, name: row.github?.branch ?? row.branch,
+                      base: row.github?.baseBranch ?? row.baseBranch, head: row.github?.headSha)
+    }
+
+    /// After a squash the whole diff can still be present. Only a dirty worktree or a descendant of
+    /// the merged head proves there's more. A different tip, even one on the same branch, doesn't.
+    func hasWork(after head: String?, in repository: String?) async -> Bool {
+        var params: [String: CloudJSONValue] = ["workspaceId": .string(workspaceID)]
+        if let repository { params["repository"] = .string(repository) }
+        let counts = try? await ask("git.changeCounts", params)
+        if let count = counts?.objectValue?["uncommitted"]?.integer, count > 0 { return true }
+        guard let head, !head.isEmpty, document()?.state == .known(.running) else { return false }
+        params["base"] = .string(head)
+        params["limit"] = 100
+        let log = try? await ask("git.log", params)
+        guard case .array(let commits) = log?.objectValue?["commits"] else { return false }
+        return commits.contains { $0.objectValue?["parents"]?.arrayValue?.contains(.string(head)) == true }
+    }
+
     /// What git says of the open checkout now, for the agent's task. While the workspace sleeps nothing is known.
     func checkout(_ repository: String?) async -> AgentTask.Checkout {
         var params: [String: CloudJSONValue] = ["workspaceId": .string(workspaceID)]

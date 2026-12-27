@@ -20,11 +20,11 @@ nonisolated struct SessionPullRequestFace: Equatable {
              step: .create)
     }
 
-    static func of(_ stage: PullRequestStage, number: Int?, base: String) -> Self {
+    static func of(_ stage: PullRequestStage, number: Int?, base: String, checks: CloudPullRequestChecks? = nil, newWork: Bool = false) -> Self {
         let open = "lucide-git-pull-request"
-        let words = words(for: stage, base: base)
+        let words = words(for: stage, base: base, checks: checks)
         return switch stage {
-        case .merged: Self(icon: "lucide-git-merge", tone: .merged, words: words, number: number, step: .archive)
+        case .merged: Self(icon: "lucide-git-merge", tone: .merged, words: words, number: number, step: newWork ? .create : .archive)
         case .closed: Self(icon: "lucide-git-pull-request-closed", words: words, number: number, step: .archive)
         case .draft: Self(icon: "lucide-git-pull-request-draft", words: words, number: number)
         case .ready(let allowed): Self(icon: open, tone: .good, words: words, number: number, step: allowed ? .merge : nil)
@@ -36,7 +36,7 @@ nonisolated struct SessionPullRequestFace: Equatable {
         }
     }
 
-    private static func words(for stage: PullRequestStage, base: String) -> String {
+    private static func words(for stage: PullRequestStage, base: String, checks: CloudPullRequestChecks?) -> String {
         switch stage {
         case .merged: String(localized: "Merged")
         case .closed: String(localized: "Closed")
@@ -44,7 +44,7 @@ nonisolated struct SessionPullRequestFace: Equatable {
         case .open, .checking: String(localized: "Pull request open")
         case .queued: String(localized: "In merge queue")
         case .autoMerge: String(localized: "Auto-merge on")
-        case .ready: String(localized: "Ready to merge")
+        case .ready: ready(checks)
         case .failed(let count): count == 1 ? String(localized: "1 check failed") : String(localized: "\(count) checks failed")
         case .notMergeable: String(localized: "Can’t be merged yet")
         case .waitingForApproval(let count):
@@ -57,15 +57,41 @@ nonisolated struct SessionPullRequestFace: Equatable {
         }
     }
 
+    /// The Mac names confirmed optional checks first. A missing requirement never earns that label.
+    private static func ready(_ checks: CloudPullRequestChecks?) -> String {
+        var parts = [String(localized: "Ready to merge")]
+        let failed = checks?.checks.filter { $0.outcome == .failed } ?? []
+        for optional in [true, false] {
+            let group = failed.filter { $0.required == (optional ? false : nil) }
+            let cancelled = group.count { $0.conclusion == "cancelled" }
+            let failures = group.count - cancelled
+            if failures > 0 {
+                if optional {
+                    parts.append(failures == 1 ? String(localized: "1 optional check failed") : String(localized: "\(failures) optional checks failed"))
+                } else {
+                    parts.append(failures == 1 ? String(localized: "1 check failed") : String(localized: "\(failures) checks failed"))
+                }
+            }
+            if cancelled > 0 {
+                if optional {
+                    parts.append(cancelled == 1 ? String(localized: "1 optional check cancelled") : String(localized: "\(cancelled) optional checks cancelled"))
+                } else {
+                    parts.append(cancelled == 1 ? String(localized: "1 check cancelled") : String(localized: "\(cancelled) checks cancelled"))
+                }
+            }
+        }
+        return parts.joined(separator: " · ")
+    }
+
     /// The same in the pull request's own sheet, after the word that says whether it is open.
-    static func line(_ stage: PullRequestStage, base: String) -> String {
+    static func line(_ stage: PullRequestStage, base: String, checks: CloudPullRequestChecks? = nil) -> String {
         switch stage {
-        case .merged, .closed: words(for: stage, base: base)
+        case .merged, .closed: words(for: stage, base: base, checks: checks)
         case .draft: String(localized: "Draft")
         case .open, .checking: String(localized: "Open")
         case .queued(let position?): String(localized: "Open, number \(position) in the merge queue")
         case .autoMerge: String(localized: "Open, merges by itself")
-        default: String(localized: "Open, \(lowered(words(for: stage, base: base)))")
+        default: String(localized: "Open, \(lowered(words(for: stage, base: base, checks: checks)))")
         }
     }
 

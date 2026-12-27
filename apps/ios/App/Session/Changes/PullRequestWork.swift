@@ -14,7 +14,17 @@ final class PullRequestWork {
     /// What the workspace's own document says about it, shown until GitHub was asked.
     @ObservationIgnored private let documented: () -> CloudGithubRepositoryState?
 
-    private(set) var pull: CloudPullRequest?
+    @ObservationIgnored var changes: ChangesWork?
+    private var workAfterMerge: ChangesWork.Branch?
+
+    private(set) var pull: CloudPullRequest? {
+        didSet {
+            if pull?.number != oldValue?.number || pull?.headSha != oldValue?.headSha || pull?.baseSha != oldValue?.baseSha {
+                checks = nil
+                workAfterMerge = nil
+            }
+        }
+    }
     private(set) var checks: CloudPullRequestChecks?
     /// GitHub was asked and there is none for this branch.
     private(set) var none = false
@@ -54,8 +64,28 @@ final class PullRequestWork {
     var number: Int? { pull?.number ?? known?.prNumber }
     var url: URL? { (pull?.url ?? known?.prUrl).flatMap(Self.web) }
 
-    /// Changes when the workspace's document tells of another pull request or state than before.
-    var recorded: String { documented().map { "\($0.prNumber ?? 0) \($0.prState ?? "")" } ?? "" }
+    struct Record: Equatable {
+        let number: Int?
+        let state: String?
+        let branch: ChangesWork.Branch?
+    }
+
+    var recorded: Record {
+        let own = documented()
+        return Record(number: own?.prNumber, state: own?.prState, branch: changes?.runningBranch(repository, for: workspace.account.accountID))
+    }
+
+    var newWork: Bool {
+        guard stage == .merged, !missed, let workAfterMerge else { return false }
+        return workAfterMerge == recorded.branch
+    }
+
+    private func checkForNewWork() async {
+        guard let pull, pull.isMerged, let branch = recorded.branch,
+              await changes?.hasWork(after: pull.headSha, in: repository) == true, self.pull == pull, recorded.branch == branch
+        else { workAfterMerge = nil; return }
+        workAfterMerge = branch
+    }
 
     /// Only a page on the web is opened.
     nonisolated static func web(_ address: String) -> URL? { URL(string: address).flatMap { $0.scheme?.lowercased() == "https" ? $0 : nil } }
@@ -68,6 +98,7 @@ final class PullRequestWork {
             defer { (loading, flight) = (false, nil) }
             do {
                 try await ask()
+                await checkForNewWork()
                 missed = false
             } catch is CancellationError {
             } catch { missed = true }
@@ -86,20 +117,20 @@ final class PullRequestWork {
                 return
             }
             none = false
-            if found.number != pull?.number { checks = nil }
             // This answer is shorter than a full read's, which stays while both name the same pull request.
             // Merged is for good: an answer from just before the merge doesn't take it back.
             let another = pull?.number != found.number
             if another || found.isMerged || pull?.isMerged != true && (found.isClosed || pull?.isClosed == true) { pull = found }
         }
         guard let number, stage?.isFinal != true else { return }
-        async let full: CloudGithubReply<CloudPullRequest> = transport.github(workspace, .get(number, repository: repository))
-        async let runs: CloudGithubReply<CloudPullRequestChecks> = transport.github(workspace, .checks(number, repository: repository))
-        let next = try await full.result
-        // Checks that can't be read leave the pull request's own state.
-        let read = try? await runs.result
-        pull = next
-        if let read { checks = read }
+        let before = pull
+        let full: CloudGithubReply<CloudPullRequest> = try await transport.github(workspace, .get(number, repository: repository))
+        // Checks have no head of their own in the reply. Start them after the head read, so an earlier
+        // answer can't be paired with a later push. The server verifies the revision again before replying.
+        let runs: CloudGithubReply<CloudPullRequestChecks>? = try? await transport.github(workspace, .checks(number, repository: repository))
+        guard pull == before else { return }
+        pull = full.result
+        if let runs { checks = runs.result }
     }
 
     /// How long to wait before the next read, while someone looks; nil once nothing changes any more.
