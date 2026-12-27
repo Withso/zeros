@@ -604,6 +604,11 @@ class AnswerFlowTest : AboveFlow() {
         hold("My initial")
         press("Edit and send again")
         field.performTextReplacement("Revision of the first turn")
+        field.performClick()
+        waitFor(hasText("Full access"))
+        compose.onNodeWithText("Full access").performClick()
+        compose.onAllNodesWithText("Reads and plans, changes nothing", useUnmergedTree = true).onFirst().performClick()
+        waitFor(hasText("Plan"))
         app.closeKeyboard()
         compose.mainClock.advanceTimeBy(1500)
         app.resetPhone()
@@ -622,6 +627,10 @@ class AnswerFlowTest : AboveFlow() {
                     ).fetchSemanticsNodes()
                     .isNotEmpty(),
         )
+        press("Send")
+        app.waitUntil { prompts.size == 2 }
+        assertEquals("plan", prompts.last().body.text("permissionMode"))
+        assertEquals("Revision of the first turn", prompts.last().shown)
     }
 
     @Test

@@ -220,6 +220,7 @@ internal class SessionCards(
     private fun sayAgain(
         id: String,
         message: Draft,
+        selected: AgentChoice? = null,
     ) {
         composer.edit(
             MessageToChange(
@@ -227,12 +228,13 @@ internal class SessionCards(
                 id = id,
                 message = message,
                 isInSession = true,
+                choice = selected,
                 onSave = { words, choice, release ->
                     above.changing = null
                     session.sayAgain(id, words, choice, release) { refused ->
                         // Meanwhile the person can change another one.
                         val cards = session.cards?.takeUnless { it.composer.look.value.isChanging }
-                        cards?.sayAgain(id, refused)
+                        cards?.sayAgain(id, refused, choice)
                         cards != null
                     }
                 },
@@ -251,7 +253,7 @@ internal class SessionCards(
     suspend fun follow(startChat: (AgentChoice?) -> Unit): Nothing {
         composer.savedRevision()?.let { saved ->
             if (saved.isInSession) {
-                sayAgain(saved.id, saved.message)
+                sayAgain(saved.id, saved.message, saved.choice)
             } else {
                 val held = session.edit(saved.id).await()
                 if (held != null) {
