@@ -58,6 +58,9 @@ public class HttpException internal constructor(
     public val retryAfter: Duration?,
     internal val clientDisabled: Boolean,
     internal val minimumVersion: String?,
+    /** The agent that has no login, and whose login that would be. */
+    internal val agent: String? = null,
+    internal val loginRequiredFrom: String? = null,
 ) : Exception("$status ${code.orEmpty()}") {
     public val isTransient: Boolean get() = status == 408 || status == 429 || status in 500..599
 
@@ -81,6 +84,8 @@ internal fun HttpResponse.exception(now: Instant): HttpException {
             status == 401 && code == "unauthorized" &&
                 error.field("message").text?.contains("[AUTH_CLIENT_ID_REJECTED]") == true,
         minimumVersion = error.field("minimumVersion").text,
+        agent = error.field("agent").text,
+        loginRequiredFrom = error.field("loginRequiredFrom").text,
     )
 }
 

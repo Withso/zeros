@@ -976,6 +976,8 @@ export interface DiffOptions {
   /** Also return the raw unified-diff text in `DiffResult.patch`.
    *  `@pierre/diffs` <PatchDiff> consumes this directly — no parse. */
   rawPatch?: boolean;
+  /** Opt in alongside rawPatch. Older callers expect both representations. */
+  patchOnly?: boolean;
   /** Complete context for a visible file's native hunk expansion controls. */
   fullContext?: boolean;
   /** Changes' Hide whitespace: the patch only, never the file list or line totals. */
@@ -1590,7 +1592,7 @@ export async function diff(opts: DiffOptions): Promise<DiffResult> {
     throw err;
   }
   return {
-    hunks: parseUnifiedDiff(stdout),
+    hunks: opts.rawPatch && opts.patchOnly ? [] : parseUnifiedDiff(stdout),
     ...(opts.rawPatch ? { patch: stdout } : {}),
   };
 }

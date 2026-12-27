@@ -96,4 +96,13 @@ describe("Control+Tab workspace tab cycling", () => {
     press(terminalInput(), { key: "w", code: "KeyW", metaKey: true });
     expect(store.closeActiveShellTab).toHaveBeenCalledTimes(1);
   });
+
+  it("leaves Command+W to an open find bar, which closes itself", () => {
+    const bar = document.createElement("div");
+    bar.setAttribute("data-find-bar", "");
+    const input = bar.appendChild(document.createElement("input"));
+    document.body.append(bar);
+    expect(press(input, { key: "w", code: "KeyW", metaKey: true }).defaultPrevented).toBe(false);
+    expect(store.closeActiveShellTab).not.toHaveBeenCalled();
+  });
 });
