@@ -2,9 +2,10 @@ import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { HttpError } from "../authz.js";
+import { readSend } from "./prompt-wake.js";
 import { localDeviceHeaders } from "./local-commands/routes.js";
 import type { CloudV2PromptOutbox } from "./prompt-outbox.js";
-import { CLOUD_V2_MAX_PROMPT_BYTES, CloudV2PromptLastStopSchema, CloudV2PromptSchema, CloudV2PromptStopSchema } from "./prompt-contract.js";
+import { CLOUD_PROMPT_SPEED_FEATURE, CLOUD_V2_MAX_PROMPT_BYTES, CloudV2PromptLastStopSchema, CloudV2PromptSchema, CloudV2PromptStopSchema } from "./prompt-contract.js";
 import { promptStatusFields, promptStatusQuery } from "./prompt-status-query.js";
 
 /** Admission precedes durable enqueue; returning a receipt never waits for
@@ -12,7 +13,7 @@ import { promptStatusFields, promptStatusQuery } from "./prompt-status-query.js"
 /** executionActive: the request's memoized mode read (routes.ts), shared with the team-sharing middleware, so one
  * request reads it once. */
 export function createCloudV2PromptRoutes(outbox: CloudV2PromptOutbox, authorizeSource?: (id: string, userId: string) => Promise<void>,
-  executionActive?: (c: Context, workspaceId: string) => Promise<boolean>): Hono {
+  executionActive?: (c: Context, workspaceId: string) => Promise<boolean>, promptSpeedReady?: () => Promise<boolean | undefined>): Hono {
   const app = new Hono(), path = "/v1/cloud-v2/workspaces/:id/prompts";
   const body = bodyLimit({ maxSize: CLOUD_V2_MAX_PROMPT_BYTES, onError: c => c.json({ error: { code: "payload_too_large" } }, 413) });
   const id = (input: string) => {
@@ -28,10 +29,15 @@ export function createCloudV2PromptRoutes(outbox: CloudV2PromptOutbox, authorize
     await next();
   });
   app.post(path, body, async c => {
-    const parsed = CloudV2PromptSchema.safeParse(await c.req.json().catch(() => null)), lastStop = CloudV2PromptLastStopSchema.safeParse(c.req.query("lastStop"));
-    if (!parsed.success || !lastStop.success) throw new HttpError(400, "invalid_request", "Invalid cloud prompt");
+    const { prompt, expectedStopCount } = await readSend(c);
+    const parsed = CloudV2PromptSchema.safeParse(prompt), lastStop = CloudV2PromptLastStopSchema.safeParse(c.req.query("lastStop"));
+    if (!parsed.success || !lastStop.success || parsed.data.speed !== undefined &&
+        (parsed.data.planReview || !promptStatusFields(c.req.header("X-Zeros-Client-Features")).features?.has(CLOUD_PROMPT_SPEED_FEATURE)))
+      throw new HttpError(400, "invalid_request", "Invalid cloud prompt");
+    // Fetch runtime metadata outside the workspace lock. Only a new send needs a capable boot.
+    const speedReady = parsed.data.speed !== undefined && await promptSpeedReady?.() === true;
     const { receipt, replay } = await outbox.enqueue(id(c.req.param("id")), c.get("user").id, parsed.data, c.get("user"), { device: localDeviceHeaders(c, true),
-      lastStop: lastStop.data === "none" ? null : lastStop.data });
+      speedReady, expectedStopCount, lastStop: lastStop.data === "none" ? null : lastStop.data });
     return c.json({ receipt }, replay ? 200 : 201);
   });
   app.get(path, async c => {
