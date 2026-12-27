@@ -18,6 +18,8 @@ import java.util.UUID
 internal class SampleMessage(
     val id: String,
     val kind: String,
+    val permission: JsonObject? = null,
+    val result: JsonObject? = null,
     val payload: (createdAt: Long) -> JsonObject,
 )
 

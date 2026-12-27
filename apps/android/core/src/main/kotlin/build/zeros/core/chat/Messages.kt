@@ -65,6 +65,9 @@ public data class Message(
     val payload: String,
     /** In milliseconds. */
     val createdAt: Long,
+    /** Negotiated history evidence stays separate from the provider payload. */
+    val permission: JsonObject? = null,
+    val result: JsonObject? = null,
 )
 
 internal val Message.isByPerson: Boolean get() = byPerson != null
@@ -185,3 +188,12 @@ internal class HistoryReply<T>(
         val organizationId: String,
     )
 }
+
+/** Keep server evidence with the revision it describes, outside the provider payload. */
+@Serializable
+public data class CachedState(
+    val revision: Long,
+    val beforeEpoch: String?,
+    val missing: Boolean = false,
+    val evidence: Map<Int, Message> = emptyMap(),
+)

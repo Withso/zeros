@@ -241,7 +241,14 @@ public class CloudClient(
         request: HistoryRequest,
         result: KSerializer<T>,
     ): T {
-        val reply = post(workspace, "history", WireJson.encodeToString(request), HistoryReply.serializer(result))
+        val reply =
+            post(
+                workspace,
+                "history",
+                WireJson.encodeToString(request),
+                HistoryReply.serializer(result),
+                feature = "interaction-result-v1",
+            )
         val owner = reply.workspace ?: return reply.result
         if (owner.organizationId != workspace.organizationId ||
             !owner.id.equals(workspace.workspaceId, ignoreCase = true)
