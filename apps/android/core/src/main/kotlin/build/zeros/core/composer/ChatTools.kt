@@ -3,6 +3,7 @@ package build.zeros.core.composer
 import build.zeros.core.CloudFailure
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.link.LinkProtocol
+import build.zeros.core.link.LinkState
 import build.zeros.core.link.WorkspaceLink
 import build.zeros.core.link.request
 import build.zeros.core.link.text
@@ -126,6 +127,10 @@ public class ChatTools(
         }
 
     private suspend fun read() {
+        if (link.state.value == LinkState.Asleep) {
+            session = null
+            return
+        }
         val before = switched
         try {
             val answer = toolsAnswer(answer())

@@ -175,6 +175,18 @@ class LiveAgentTest {
         }
 
     @Test
+    fun theSleepingWorkspaceKeepsTheKnownTaskUntilItCanBeAskedAgain() =
+        chat { chat ->
+            chat.open(isInTurn = true, tasks = listOf(task("a")))
+            val known = chat.now.background
+            chat.phone.machine.refusal = 409 to "cloud_workspace_not_running"
+            chat.phone.breaks(IOException())
+            chat.wait(5.seconds)
+            assertEquals(LinkState.Asleep, chat.phone.state)
+            assertEquals(gone.copy(background = known), chat.now)
+        }
+
+    @Test
     fun `nothing works while the workspace sleeps`() =
         chat { chat ->
             chat.phone.machine.refusal = 409 to "cloud_workspace_not_running"

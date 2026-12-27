@@ -60,9 +60,19 @@ public class LiveAgent(
             launch { listen(heard) }
             combine(heard, link.state) { said, state ->
                 when {
-                    state == LinkState.Asleep -> AgentHeard.ended.now
-                    state == LinkState.Open && said.isCurrent -> said.now
-                    else -> AgentNow()
+                    // Sleep cannot confirm that a background command ended.
+                    state == LinkState.Asleep -> {
+                        val ended = AgentHeard.ended.now
+                        ended.copy(background = said.now.background ?: ended.background)
+                    }
+
+                    state == LinkState.Open && said.isCurrent -> {
+                        said.now
+                    }
+
+                    else -> {
+                        AgentNow()
+                    }
                 }
             }.collect(::send)
         }.stateIn(scope, SharingStarted.WhileSubscribed(GRACE, replayExpirationMillis = 0), AgentNow())

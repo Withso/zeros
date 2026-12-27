@@ -29,6 +29,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import build.zeros.composer.R
 import build.zeros.composer.above.Line
+import build.zeros.composer.above.SleepingLine
+import build.zeros.composer.above.sleepingWorkspace
 import build.zeros.core.composer.ChatTools
 import build.zeros.core.composer.ConnectedTool
 import build.zeros.design.SwitchPicture
@@ -55,6 +57,12 @@ public fun ToolsSheet(
     ) { shown ->
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(top = 3.dp)) {
             val tools = shown.tools.orEmpty()
+            val sleep = sleepingWorkspace()
+            if (sleep != null) {
+                SleepingLine(sleep)
+                for (tool in tools) ToolRow(tool.copy(canSwitch = false), onSwitch, null)
+                return@Column
+            }
             for (tool in tools) ToolRow(tool, onSwitch, onSignIn)
             when {
                 shown.hasFailed -> {

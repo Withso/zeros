@@ -102,6 +102,41 @@ class ChatFlowTest {
     }
 
     @Test
+    fun sessionExtrasStartFromBackgroundWorkSendsNothing() {
+        open()
+        app.cloud.background(chat, listOf(SampleTask("preview", "pnpm dev", "ready")))
+        waitFor("pnpm dev")
+        app.cloud.sleep(workspace)
+        waitFor("Asleep")
+        compose.waitForIdle()
+        text("The workspace is asleep").assertIsDisplayed()
+        save("151-tasks")
+        compose.onNodeWithText("Start").performClick()
+        app.waitUntil { app.cloud.requests.any { it.path.endsWith("/start") } }
+        app.cloud.wake(workspace)
+        waitUntilGone("The workspace is asleep")
+        assertEquals(1, app.cloud.requests.count { it.path.endsWith("/start") })
+        assertEquals(0, app.cloud.prompts.sent.size)
+    }
+
+    @Test
+    fun sessionExtrasAWorkspaceCanSleepWhileReadingTaskOutput() {
+        open()
+        app.cloud.background(chat, listOf(SampleTask("preview", "pnpm dev", "ready in 612 ms")))
+        waitFor("pnpm dev")
+        text("pnpm dev").performClick()
+        waitFor("ready in 612 ms")
+        app.cloud.sleep(workspace)
+        waitFor("The workspace is asleep")
+        text("Stop this task").assertDoesNotExist()
+        save("151-output")
+        compose.onNodeWithText("Start").performClick()
+        app.waitUntil { app.cloud.requests.any { it.path.endsWith("/start") } }
+        assertEquals(1, app.cloud.requests.count { it.path.endsWith("/start") })
+        assertEquals(0, app.cloud.prompts.sent.size)
+    }
+
+    @Test
     fun aGroupOpensItsStepsAndAStepWhatItDid() {
         open()
         save("001-flow")

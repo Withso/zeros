@@ -2,6 +2,7 @@ package build.zeros.session
 
 import androidx.activity.compose.LocalActivity
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -25,6 +26,7 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import build.zeros.composer.Composer
+import build.zeros.composer.above.LocalWorkspaceSleep
 import build.zeros.composer.intake.DropArea
 import build.zeros.composer.over.dropVeil
 import build.zeros.core.ServerValue
@@ -34,6 +36,7 @@ import build.zeros.core.asks.AsksState
 import build.zeros.core.asks.Plan
 import build.zeros.core.asks.ViewerAsk
 import build.zeros.core.asks.viewerAsk
+import build.zeros.core.changes.WorkspaceSleep
 import build.zeros.core.chat.Chat
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.chat.Writer
@@ -145,7 +148,7 @@ public fun SessionScreen(
         return
     }
     // Going back to a session shows it where it was left.
-    rememberSaveableStateHolder().SaveableStateProvider(room.id) {
+    SessionContent(room.id, around.around?.sleep) {
         val chat = remember(home, workspaceId, room.id) { home.chats.open(workspaceId, room.id) }
         if (!room.isNew) StayCurrent(home, workspaceId, room.id, chat)
         val app = LocalContext.current.packageName
@@ -305,6 +308,17 @@ public fun SessionScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SessionContent(
+    id: String,
+    sleep: WorkspaceSleep?,
+    content: @Composable () -> Unit,
+) {
+    CompositionLocalProvider(LocalWorkspaceSleep provides sleep) {
+        rememberSaveableStateHolder().SaveableStateProvider(id, content)
     }
 }
 
