@@ -249,7 +249,7 @@ export const lostItsModel = (item: BotQueueItem | undefined): boolean => item?.b
 
 /** Whether a held message's own model is what it lost: its agent is there without it. When the Bot's own agent is
  * missing, a line on the page says why; no line speaks for another agent. Until the options are read, the service's word stands. */
-export function isReallyGone(options: BotOptions | undefined, choice: Pick<ModelChoice, "agent" | "model">, own: ModelChoice["agent"] | undefined): boolean {
+export function isReallyGone(options: BotOptions | null | undefined, choice: Pick<ModelChoice, "agent" | "model">, own: ModelChoice["agent"] | undefined): boolean {
   if (!options) return true;
   if (modelOf(options, choice.agent, choice.model)) return false;
   return choice.agent !== own || options.agents.some((entry) => entry.id === choice.agent);
@@ -289,6 +289,13 @@ export function fieldChoice(state: {
   if (!options || isOffered(options, wanted)) return wanted;
   const agents = options.agents.filter((entry) => entry.id === own.agent);
   return agents.length ? fitChoice({ agents }, wanted) : null;
+}
+
+/** What Send gives a message the service holds: its own model once that is offered again, with an
+ * effort and Fast that it has, else the field's. Null when there is none. */
+export function heldChoice(options: BotOptions | null, wanted: ModelChoice | null | undefined, field: ModelChoice | null): ModelChoice | null {
+  if (!options || !wanted || !modelOf(options, wanted.agent, wanted.model)) return field;
+  return isOffered(options, wanted) ? wanted : fitChoice({ agents: options.agents.filter((entry) => entry.id === wanted.agent) }, wanted);
 }
 
 /** A model in a card or a line of the conversation: "Opus 5.5". */

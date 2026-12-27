@@ -689,16 +689,63 @@ describe("a waiting message", () => {
     expect(client.sendBotQueueItem.mock.lastCall).toEqual([ORG, BOT, uid(1), 1, SONNET]);
   });
 
-  it("whose model is offered again is an ordinary one, and Send still names the model in the field", async () => {
+  it.each([["another model", SONNET], ["the same one", HAIKU]])("whose model is offered again goes out with it; a pick of %s stays", async (_name, picked) => {
     server.queue = [waits(1, HAIKU, { blockedReason: "model_unavailable" })];
     await show();
     expect(title()).toBe("1 queued message");
     expect(isRed()).toBe(false);
-    // It goes out with the field's model, so it doesn't claim to go with its own.
-    expect(mark(uid(1))).toBeNull();
+    expect(mark(uid(1))).toBe("Haiku 5.5");
     expect(field()).toBe("Opus 5.5 High");
+    act(() => setBotPick(key, picked));
     await click(cardAction());
-    expect(client.sendBotQueueItem.mock.calls).toEqual([[ORG, BOT, uid(1), 1, OPUS]]);
+    expect(client.sendBotQueueItem.mock.calls).toEqual([[ORG, BOT, uid(1), 1, HAIKU]]);
+    expect(server.messages).toMatchObject([{ id: uid(1), choice: HAIKU }]);
+    expect(botPick(key)).toEqual(picked);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("whose model isn't known goes out with the one in the field", async () => {
+    server.queue = [waits(1, null, { blockedReason: "model_unavailable" })];
+    await show();
+    await pick(SONNET);
+    expect(title()).toBe("1 queued message");
+    expect(mark(uid(1))).toBeNull();
+    await click(cardAction());
+    expect(client.sendBotQueueItem.mock.calls).toEqual([[ORG, BOT, uid(1), 1, SONNET]]);
+    expect(botPick(key)).toBeNull();
+  });
+
+  it("whose model went away again as it is sent says so once, and stays", async () => {
+    server.queue = [waits(1, HAIKU, { blockedReason: "model_unavailable" })];
+    await show();
+    server.options = { modelChange: true, agents: [without("claude-haiku-5-5")] };
+    await click(cardAction());
+    expect(client.sendBotQueueItem.mock.lastCall).toEqual([ORG, BOT, uid(1), 1, HAIKU]);
+    expect(title()).toBe("Haiku 5.5 isn’t available any more");
+    expect(mark(uid(1))).toBeNull();
+    expect(toast.error).not.toHaveBeenCalled();
+    await click(cardAction());
+    expect(client.sendBotQueueItem.mock.lastCall).toEqual([ORG, BOT, uid(1), 1, OPUS]);
+    expect(server.queue).toEqual([]);
+  });
+
+  it("of another agent keeps it where the service can change the agent, and never changes it without a word", async () => {
+    server.options = { modelChange: true, agentChange: true, agents: [claude, cursor] };
+    server.queue = [waits(1, AUTO, { blockedReason: "model_unavailable" })];
+    await show();
+    expect(title()).toBe("1 queued message");
+    expect(mark(uid(1))).toBe("Auto");
+    server.options = { modelChange: true, agents: [claude, cursor] };
+    act(() => root.render(null));
+    leaveBotsScope(scope);
+    await show();
+    expect(title()).toBe("Auto isn’t available any more");
+    server.options = { modelChange: true, agentChange: true, agents: [claude, cursor] };
+    act(() => root.render(null));
+    leaveBotsScope(scope);
+    await show();
+    await click(cardAction());
+    expect(client.sendBotQueueItem.mock.calls).toEqual([[ORG, BOT, uid(1), 1, AUTO]]);
   });
 
   it("of another agent that is gone says so: nothing else on the page does", async () => {
@@ -719,7 +766,7 @@ describe("a waiting message", () => {
       server.options = { modelChange: true, agents: [without("claude-haiku-5-5")] };
       client.getBotOptions.mockRejectedValue(refused(500, "internal"));
     }],
-  ])("is never refused in silence: %s", async (_name, change) => {
+  ] as const)("is never refused in silence: %s", async (_name, change) => {
     server.queue = [waits(1, HAIKU)];
     await show();
     change();
@@ -727,6 +774,17 @@ describe("a waiting message", () => {
     expect(title()).toBe("1 queued message");
     expect(card()!.textContent).toContain("Waiting 1");
     expect(toast.error).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps its model with an effort it has when its own effort is gone", async () => {
+    const [opus, sonnet, haiku] = claude.models;
+    server.options = { modelChange: true, agents: [{ ...claude, models: [opus!, sonnet!, { ...haiku!, effortLevels: ["low"], defaultEffort: "low" }] }] };
+    server.queue = [waits(1, HAIKU, { blockedReason: "model_unavailable" })];
+    await show();
+    expect(title()).toBe("1 queued message");
+    expect(mark(uid(1))).toBe("Haiku 5.5");
+    await click(cardAction());
+    expect(client.sendBotQueueItem.mock.calls).toEqual([[ORG, BOT, uid(1), 1, { ...HAIKU, effort: "low" }]]);
   });
 
   it("held for a reason this version doesn't know stays readable, and takes no other model", async () => {
@@ -881,6 +939,38 @@ describe("a disconnected agent", () => {
     await press(input(), "Enter");
     await settle();
     expect(sends()).toMatchObject([{ text: "Check the refunds", choice: OPUS }]);
+  });
+
+  it("lets a held message keep its own model after reconnecting; a pick stays for the next one", async () => {
+    server.queue = [waits(1, HAIKU, { blockedReason: "model_unavailable" })];
+    await show();
+    await pick(SONNET);
+    await inSettings("cursor");
+    expect(reasonOf(cardAction())).toBe("Claude is disconnected");
+    expect(mark(uid(1))).toBe("Haiku 5.5");
+
+    await inSettings("claude", "cursor");
+    expect(title()).toBe("1 queued message");
+    expect(mark(uid(1))).toBe("Haiku 5.5");
+    expect(field()).toBe("Sonnet 5.5 High");
+    await click(cardAction());
+    expect(client.sendBotQueueItem.mock.calls).toEqual([[ORG, BOT, uid(1), 1, HAIKU]]);
+    expect(field()).toBe("Sonnet 5.5 High");
+    expect(botPick(key)).toEqual(SONNET);
+  });
+
+  it("lets a held message go out with the other agent when the person picks it, and then doesn't name its own", async () => {
+    server.options = { modelChange: true, agentChange: true, agents: [] };
+    server.queue = [waits(1, HAIKU, { blockedReason: "model_unavailable" })];
+    offers("cursor");
+    await show();
+    await openRow("agent");
+    await click(document.querySelector("[data-bot-agent='cursor']"));
+    expect(title()).toBe("1 queued message");
+    expect(mark(uid(1))).toBeNull();
+    await click(cardAction());
+    expect(client.sendBotQueueItem.mock.calls).toEqual([[ORG, BOT, uid(1), 1, AUTO]]);
+    expect(botPick(key)).toBeNull();
   });
 
   it("works again when the person comes back to the page after reconnecting", async () => {

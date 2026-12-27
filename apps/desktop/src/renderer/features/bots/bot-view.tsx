@@ -49,6 +49,7 @@ import {
   choiceOf,
   dockKind,
   fieldChoice,
+  heldChoice,
   isModelGone,
   isOffered,
   isReallyGone,
@@ -312,22 +313,23 @@ export function BotView({ scope, summary, active, needsPro = false, onOpenGenera
     }
   }, [refresh]);
 
-  /** The first waiting message goes out with its own model. One that lost it takes the field's. */
+  /** The first waiting message goes out with its own model. A held one has to name it, and takes the field's when its own is gone. */
   const sendWaiting = async (item: BotQueueItem) => {
-    const choice = lostItsModel(item) ? chosen : null;
+    const choice = lostItsModel(item) ? heldChoice(changeable, item.choice, chosen) : null;
+    const replaced = !!choice && !(item.choice && sameModel(choice, item.choice));
     setBusy("send-queue");
     try {
       await sendBotQueueItem(scope.organizationId, id, item.id, item.revision, ...(choice ? [choice] as const : []));
       if (choice) {
         publishTaken(scope, id, choice);
-        pickSent(choice);
+        if (replaced) pickSent(choice);
       }
     } catch (error) {
       const reread = isModelGone(error) ? rereadBotOptions(scope) : null;
       // The page itself says that the model or its agent is gone, unless it already did.
-      const [fresh, offered] = reread && !choice ? await Promise.all([rereadBot(scope, id), reread]) : [null, null];
+      const [fresh, reoffered] = reread && !replaced ? await Promise.all([rereadBot(scope, id), reread]) : [null, null];
       const held = fresh?.queue.find((entry) => entry.id === item.id), wanted = held?.choice ?? own;
-      if (!lostItsModel(held) || !offered || !wanted || modelOf(offered, wanted.agent, wanted.model)) toast.error(errorText(error, "Couldn’t send"));
+      if (!lostItsModel(held) || !reoffered || !wanted || modelOf(reoffered, wanted.agent, wanted.model)) toast.error(errorText(error, "Couldn’t send"));
     } finally {
       refresh();
       setBusy(null);
@@ -466,8 +468,15 @@ export function BotView({ scope, summary, active, needsPro = false, onOpenGenera
     : undefined;
   const markOf = (choice: ModelChoice | null | undefined) =>
     (choice && own && !sameModel(choice, own) ? { agent: choice.agent, name: modelName(options, choice) } : undefined);
+  const isGone = (choice: ModelChoice) => isReallyGone(changeable, choice, own?.agent);
+  /** A held message whose model is gone, or that Send gives another one, doesn't name its own. */
+  const keepsModel = (item: BotQueueItem) => {
+    if (!lostItsModel(item)) return true;
+    const given = heldChoice(changeable, item.choice, chosen);
+    return !!item.choice && !isGone(item.choice) && (!given || sameModel(given, item.choice));
+  };
   const queueRows: PendingRow[] = queue.map((item) => ({
-    id: item.id, text: item.text, editable: !withoutPro, model: lostItsModel(item) ? undefined : markOf(item.choice),
+    id: item.id, text: item.text, editable: !withoutPro, model: keepsModel(item) ? markOf(item.choice) : undefined,
   }));
   const rowHandlers = {
     // A change begun before Pro ended waits with its text, and goes on with Pro.
@@ -592,7 +601,8 @@ export function BotView({ scope, summary, active, needsPro = false, onOpenGenera
     const first = queue[0]!;
     const lost = !withoutPro && lifecycle === "active" && lostItsModel(first);
     const wanted = lost ? first.choice ?? own : null;
-    const goneModel = wanted && isReallyGone(options, wanted, own?.agent) ? wanted : null;
+    const goneModel = wanted && isGone(wanted) ? wanted : null;
+    const given = lost ? heldChoice(changeable, first.choice, chosen) : null;
     const pendingAction: PendingAction | null = withoutPro ? null : action === "resume" || lifecycle === "paused"
       ? { label: "Resume", icon: "resume", busy: busy === "resume", onClick: () => void runAction("resume") }
       : action === "send"
@@ -601,7 +611,7 @@ export function BotView({ scope, summary, active, needsPro = false, onOpenGenera
             icon: "send",
             busy: busy === "send-queue",
             // Which model it takes has to be on screen first.
-            disabledReason: editingReason ?? (lost ? noModel ?? (chosen && options ? undefined : models.readError ? "Couldn’t load models" : "Loading models") : undefined),
+            disabledReason: editingReason ?? (lost ? (given && options ? undefined : noModel ?? (models.readError ? "Couldn’t load models" : "Loading models")) : undefined),
             onClick: () => void sendWaiting(first),
           }
         : null;
