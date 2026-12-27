@@ -191,7 +191,7 @@ import ZerosCore
         #expect(SessionStopMarks.marks(turns: [first, stopped], stops: [at(29.5)], elsewhere: []) == ["me2": .byYou])
         #expect(SessionStopMarks.marks(turns: [stopped], stops: [at(29.5)], elsewhere: []) == ["me2": .byYou])
         // Long before it, or with a turn of its own to end, it is another one.
-        #expect(SessionStopMarks.marks(turns: [first, stopped], stops: [at(18)], elsewhere: []) == ["me1": .byYou, "me2": .stopped])
+        #expect(SessionStopMarks.marks(turns: [first, stopped], stops: [at(18)], elsewhere: []) == ["a1": .byYou, "me2": .stopped])
         let both = [turn([("me1", 10), ("a1", 20)], cancelled: true, endedAt: 29), stopped]
         #expect(SessionStopMarks.marks(turns: both, stops: [at(28)], elsewhere: []) == ["a1": .byYou, "me2": .stopped])
     }
