@@ -48,11 +48,13 @@ jobs:
       matrix:
         # One emulator would take longer than its time for all tests, so each machine takes a part of them.
         include:
-          - { device: android12, part: 1, parts: 2 }
-          - { device: android12, part: 2, parts: 2 }
-          - { device: android17, part: 1, parts: 3 }
-          - { device: android17, part: 2, parts: 3 }
-          - { device: android17, part: 3, parts: 3 }
+          - { device: android12, part: 1, parts: 3 }
+          - { device: android12, part: 2, parts: 3 }
+          - { device: android12, part: 3, parts: 3 }
+          - { device: android17, part: 1, parts: 4 }
+          - { device: android17, part: 2, parts: 4 }
+          - { device: android17, part: 3, parts: 4 }
+          - { device: android17, part: 4, parts: 4 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

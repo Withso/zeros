@@ -8,6 +8,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ShortcutManager
 import android.net.Uri
 import android.os.Build
 import android.os.PersistableBundle
@@ -32,8 +33,8 @@ import java.io.File
 import java.io.InputStream
 
 /**
- * Composer 12, 16 to 20, 29, 40, 64 and 75: the message field between the windows of a whole Android, with its camera, its
- * files and its photos.
+ * Composer 12, 16 to 20, 24, 27, 29, 31, 40, 64 and 75: the message field between the windows of a whole Android, with its
+ * camera, its files and its photos.
  */
 @RunWith(AndroidJUnit4::class)
 class AndroidsWindowsTest {
@@ -232,6 +233,56 @@ class AndroidsWindowsTest {
     }
 
     @Test
+    fun picturesAreDraggedFromAnotherApp() {
+        assumeTrue("only the newest Android puts apps side by side for a test", Build.VERSION.SDK_INT >= NEWEST)
+        val sample = activities().single().taskId
+        phone.run("am start -n ${instrumentation.context.packageName}/${OtherGallery::class.java.name}")
+        phone.waitFor("picture-0\\.png")
+        phone.run("dumpsys activity service SystemUIService WMShell splitscreen moveToSideStage $sample 0")
+        phone.waitFor(HINT)
+        phone.drag(from = phone.waitFor("picture-0\\.png"), to = phone.waitFor(HINT)) {
+            phone.waitFor("Drop to attach")
+            phone.save("windows-027")
+        }
+        phone.waitFor("Remove picture-0\\.png")
+        phone.waitFor("Remove picture-1\\.png")
+        phone.save("windows-027-dropped")
+    }
+
+    @Test
+    fun aScreenshotIsSharedWithAChat() {
+        val chats = context.getSystemService(ShortcutManager::class.java)
+        phone.waitUntil({ "Android knows no chat" }) { chats.dynamicShortcuts.any { "${it.shortLabel}" == CHAT } }
+        phone.press("KEYCODE_HOME")
+        phone.waitWithout(HINT)
+        phone.press("KEYCODE_SYSRQ")
+        phone.waitFor("Share.*")
+        phone.save("windows-024")
+        phone.tap("Share.*")
+        shareAgainUntilTheChatIsThere()
+        phone.save("windows-031")
+        phone.tap(CHAT)
+        phone.waitFor("Remove .*")
+        phone.save("windows-031-shared")
+    }
+
+    /** On a slow phone Android doesn't wait for the chats, and shows its window without them. */
+    private fun shareAgainUntilTheChatIsThere() {
+        val picture = lazy { keepPicture("shared.png", samples.photo(0)) }
+        phone.waitUntil({ "“$CHAT” never stood in the share window" }) {
+            if (phone.isThere(CHAT)) return@waitUntil true
+            if (phone.isThere(NO_CHATS)) {
+                phone.press("KEYCODE_BACK")
+                phone.waitWithout(NO_CHATS)
+                val share = Intent(Intent.ACTION_SEND).setType("image/png").putExtra(Intent.EXTRA_STREAM, picture.value)
+                val window = Intent.createChooser(share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null)
+                context.startActivity(window.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+            false
+        }
+    }
+
+    @Test
     fun aBigUploadIsInTheNotifications() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             phone.run("pm grant ${context.packageName} ${Manifest.permission.POST_NOTIFICATIONS}")
@@ -276,6 +327,8 @@ class AndroidsWindowsTest {
         val DOWNLOADS: Uri = MediaStore.Downloads.EXTERNAL_CONTENT_URI
         const val HINT = "Send follow up"
         const val CHAT = "Working rows"
+        const val NO_CHATS = "No recommended people to share with"
+        const val NEWEST = 37
         const val PARITY = "Run the parity tests again and fix what fails"
         const val PHOTOS = 8
 
