@@ -384,7 +384,7 @@ actor FixtureTransport: ShellTransport {
         }
         if ProcessInfo.processInfo.arguments.contains("-fixture-pill-open") {
             return SessionSampleBridge(SessionSample(answers: [
-                "file.tree": ["files": ["App/Design/ActivityLead.swift", "App/DesignOld/Outside.swift"]],
+                "file.tree": ["files": ["App/Design/ReviewTiming.swift", "App/DesignOld/Outside.swift"]],
                 "file.read": ["kind": "text", "content": "let timing = 95"],
             ]))
         }
