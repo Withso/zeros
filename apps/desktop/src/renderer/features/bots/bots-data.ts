@@ -193,8 +193,8 @@ export function useNewBotModels(scope: BotsScope) {
     options: ready,
     error: ready ? null : options.readError,
     retry: refresh,
-    /** Only for an empty list; null while the connections are unknown. */
-    missing: ready && none && connected ? missingBotAgent(connected) : null,
+    /** Only for an empty list, once the connections are known. */
+    missing: !!ready && none && !!connected && missingBotAgent(connected),
   };
 }
 

@@ -1,7 +1,7 @@
 // What sits above a Bot's composer: one card for every unsent message (the
-// queue, or a message a blocker kept), the paused line, or the Restore bar of
-// an archived Bot. The card shows the count, the rows and one action; no
-// state label or instructions.
+// queue, or a message a blocker kept) or the paused line; and what stands in
+// its place: the Restore bar of an archived Bot, or Upgrade without Pro. The
+// card shows the count, the rows and one action; no state label or instructions.
 
 import { useId, useState, type ReactNode } from "react";
 import { ArrowUp, Check, ChevronDown, ChevronUp, CircleAlert, CircleDashed, Pause, Pencil, Play, PlugZap, RotateCw, Trash2, WifiOff } from "lucide-react";
@@ -11,6 +11,7 @@ import { Button } from "../../shared/ui/primitives/button";
 import { IconButton } from "../../shared/ui/primitives/icon-button";
 import { Kbd } from "../../shared/ui/primitives/kbd";
 import { DOCK_CARD_CLS } from "../agent/composer-shell";
+import { BotStopButton } from "./bot-composer";
 import { BotRetryLine } from "./bot-retry-line";
 import type { SendBlocker } from "./bots-model";
 import { useSendKeyNames } from "../settings/send-key";
@@ -223,6 +224,18 @@ export function RestoreBar({ name, onRestore, busy, failed = false }: { name: st
           </Button>
         </>
       )}
+    </div>
+  );
+}
+
+/** Without Pro a Bot can only be read: Upgrade replaces the composer. What still
+ * runs can be stopped, as the composer would. */
+export function ProEndedBar({ running, stopping, onStop, onUpgrade }: { running: boolean; stopping: boolean; onStop: () => void; onUpgrade: () => void }) {
+  return (
+    <div className={cn(DOCK_CARD_CLS, "flex min-h-12 items-center gap-3 pr-2 pl-4")} data-bot-pro-ended="">
+      <span className="text-fg2 min-w-0 flex-1 truncate text-xs leading-4.5">You no longer have access to Bots</span>
+      {running && <BotStopButton stopping={stopping} onStop={onStop} />}
+      <Button type="button" variant="secondary" onClick={onUpgrade} data-bot-upgrade="">Upgrade</Button>
     </div>
   );
 }
