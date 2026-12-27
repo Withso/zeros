@@ -245,6 +245,7 @@ public class OrganizationHome internal constructor(
 
     private val desks =
         ChatDesks(
+            writers = writers,
             account = account,
             organizationId = organizationId,
             client = client,

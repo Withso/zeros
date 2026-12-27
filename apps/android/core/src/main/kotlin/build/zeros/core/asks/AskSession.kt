@@ -95,6 +95,18 @@ public class AskSession(
     /** The files of a patch come with its step, and the question for it only names them. */
     private val changes = LinkedHashMap<String, List<FileChange>>()
     private val transcript = TranscriptAsks(chatId)
+    private var active: AskFrame.Turn? = null
+    internal val parkedTurn = MutableStateFlow<String?>(null)
+    private var allowed: (actor: String?, parked: String?) -> Boolean = { _, _ -> true }
+
+    internal fun restrict(check: (actor: String?, parked: String?) -> Boolean) {
+        allowed = check
+        publish()
+    }
+
+    private val Entry.mayAnswer: Boolean
+        get() = if (isLive) allowed(active?.actor?.takeIf { ask.id in heard }, null) else allowed(null, transcript.turn)
+
     private var takesPlanReviews = true
     private var expiry: Job? = null
     private var notices = 0L
@@ -132,7 +144,12 @@ public class AskSession(
         answer: Answer,
     ) {
         scope.launch {
-            val entry = entries[askId]?.takeUnless { it.isBusy || it.isSettled || !it.ask.takes(answer) }
+            val current = entries[askId]
+            if (current != null && !current.mayAnswer) {
+                giveBack(current.ask, answer)
+                return@launch
+            }
+            val entry = current?.takeUnless { it.isBusy || it.isSettled || !it.ask.takes(answer) }
             if (entry == null) {
                 val known = entries[askId] ?: justOver?.takeIf { it.ask.id == askId }
                 // The same answer twice is one that is on its way or was given back.
@@ -167,7 +184,8 @@ public class AskSession(
     public fun retry(askId: String) {
         scope.launch {
             val entry =
-                entries[askId]?.takeIf { it.delivery is Delivery.NotDelivered && !it.isSettled } ?: return@launch
+                entries[askId]?.takeIf { it.mayAnswer && it.delivery is Delivery.NotDelivered && !it.isSettled }
+                    ?: return@launch
             val answer = entry.answer ?: return@launch
             val followUp = entry.followUp
             val ask = entry.ask
@@ -237,6 +255,15 @@ public class AskSession(
                 entries[said.askId]?.let { settle(it, said.ending) }
             }
 
+            is AskFrame.Turn -> {
+                if (said.running || said.id == active?.id) {
+                    val next = said.takeIf { it.running }
+                    // An old request can still be here while its settlement is on the way.
+                    if (active != null && active?.id != next?.id) heard.clear()
+                    active = next
+                }
+            }
+
             is AskFrame.Step -> {
                 remember(said.toolCallId, said.changes)
                 val entry = entries.values.find { it.isLive && it.toolCallId == said.toolCallId } ?: return
@@ -245,6 +272,7 @@ public class AskSession(
             }
 
             is AskFrame.Ready -> {
+                active = null
                 takesPlanReviews = said.takesPlanReviews
                 heard.clear()
                 isLoaded = false
@@ -253,6 +281,8 @@ public class AskSession(
             }
 
             AskFrame.Loaded -> {
+                active = null
+                heard.clear()
                 isLoaded = true
                 if (listing != null) waitForMore()
             }
@@ -429,6 +459,7 @@ public class AskSession(
             if (entry.isSettled) return end(entry)
             if (entry.route == null || entry.unsure != null) return keepUndelivered(entry)
         }
+        if (!entry.mayAnswer) return keepUndelivered(entry)
         entry.unsure = response
         entry.isInFlight = true
         val failure =
@@ -528,7 +559,8 @@ public class AskSession(
 
     private fun publish() {
         val (live, listed) = entries.values.filterNot { it.isSettled }.partition { it.isLive }
-        val shown = live + listed
+        parkedTurn.value = transcript.turn.takeIf { listed.isNotEmpty() }
+        val shown = (live + listed).filter { it.mayAnswer }
         val first = shown.firstOrNull()
         if (first !== front) {
             front = first

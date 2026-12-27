@@ -9,6 +9,7 @@ import build.zeros.core.WorkspaceAddress
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.chat.Chats
+import build.zeros.core.chat.Writers
 import build.zeros.core.link.WorkspaceLinks
 import build.zeros.core.live.LiveState
 import build.zeros.core.send.ChatSenders
@@ -26,6 +27,7 @@ internal class ChatDesks(
     private val organizationId: String,
     private val client: CloudClient,
     private val chats: Chats,
+    private val writers: Writers,
     private val links: WorkspaceLinks,
     private val senders: ChatSenders,
     private val saved: SavedReads,
@@ -71,6 +73,7 @@ internal class ChatDesks(
         return ChatDesk(
             chat = address,
             viewerId = account.accountId,
+            writers = writers,
             sender = senders.open(id, address.chatId),
             openChat = { chats.open(id, address.chatId) },
             link = links.open(id),

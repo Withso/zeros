@@ -47,6 +47,66 @@ class AttendTest {
             .state.value
 
     @Test
+    fun `a new turn does not inherit a permission from another turn`() =
+        desk { phone ->
+            phone.workspace = phone.workspace?.copy(following = true, canExecute = true)
+            phone.works()
+            val screen = phone.opens()
+            phone.connects()
+
+            fun turn(
+                id: String,
+                actor: String,
+            ) = phone.says(
+                json(
+                    """{"type":"AGENT_SESSION_UPDATE","chatId":"$CHAT","notification":{"update":{
+                    "sessionUpdate":"turn_state","state":"running","turnId":"$id","actingUserId":"$actor"}}}""",
+                ),
+            )
+            turn("u1", "other")
+            phone.says(PLAN)
+            turn("u2", phone.home.viewerId)
+            assertTrue(screen.asks.isEmpty())
+        }
+
+    @Test
+    fun `shared answers wait for the turn owner even when the permission arrives first`() =
+        desk { phone ->
+            phone.workspace = phone.workspace?.copy(following = true, canExecute = true)
+            phone.works()
+            val screen = phone.opens()
+            phone.connects()
+            phone.says(PLAN)
+            assertTrue(screen.asks.isEmpty())
+
+            fun turn(user: String) =
+                phone.says(
+                    json(
+                        """{"type":"AGENT_SESSION_UPDATE","chatId":"$CHAT","notification":{"update":{
+                    "sessionUpdate":"turn_state","state":"running","turnId":"u1","actingUserId":"$user"}}}""",
+                    ),
+                )
+            turn("another")
+            assertTrue(screen.asks.isEmpty())
+            screen.desk.answer("permission:2b7e", Answer.Approve("Keep the tests"))
+            phone.pass()
+            assertTrue(
+                phone.machine.socket
+                    .received()
+                    .none { it.text("type") == ANSWER },
+            )
+            turn(phone.home.viewerId)
+            assertEquals(
+                "permission:2b7e",
+                screen.asks
+                    .single()
+                    .ask.id,
+            )
+            phone.changes { copy(canExecute = false) }
+            assertTrue(screen.asks.isEmpty())
+        }
+
+    @Test
     fun `there is one desk for a session, whatever the case of its workspace`() =
         desk { phone ->
             phone.start()
