@@ -29,9 +29,10 @@ export function createFindHighlights() {
   const matches = new OwnedRanges(MATCH, 0);
   const current = new OwnedRanges(CURRENT, 1);
   return {
-    paint(ranges: readonly AbstractRange[], active: AbstractRange | null): void {
+    /** The current match is several ranges where it wraps over rows. */
+    paint(ranges: readonly AbstractRange[], active: readonly AbstractRange[]): void {
       matches.set(ranges);
-      current.set(active ? [active] : []);
+      current.set(active);
     },
     clear(): void {
       matches.set([]);

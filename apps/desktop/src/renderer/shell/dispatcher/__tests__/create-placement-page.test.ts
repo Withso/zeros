@@ -2,6 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { IssueActions } from "../use-create-issues";
 
 const ORG = "11111111-1111-4111-8111-111111111111";
 const s = vi.hoisted(() => ({
@@ -17,15 +18,15 @@ const s = vi.hoisted(() => ({
   cloudReason: null as string | null,
   dispatch: vi.fn(),
   composerKeys: [] as Array<string | null>,
-  composerProps: null as null | { initialConfiguration?: { selection: { agentId: string } }; onConfigurationChange?: (configuration: unknown) => void },
+  composerProps: null as null | { initialConfiguration?: { selection: { agentId: string } }; onConfigurationChange?: (configuration: unknown) => void; issueRef?: { current: unknown } },
   cloudRepositories: [{ id: "withso/zeros", owner: "withso", name: "zeros", defaultBranch: "main" }],
   selectedCloud: null as string | null,
   selectComputerRepository: vi.fn(),
   computerSources: [] as unknown[],
   sourceProps: null as null | { branchRequest: unknown; onBranchRequestHandled: (id: number) => void },
   toastInfo: vi.fn(),
-  localSource: null as null | { openRequestId?: number | null },
-  cloudSource: null as null | { openRequestId?: number | null },
+  localSource: null as null | { openRequestId?: number | null; issueActions?: IssueActions },
+  cloudSource: null as null | { openRequestId?: number | null; issueActions?: IssueActions },
   cloudTarget: null as null | { value: string | null; onChange(branch: string | null): void },
   goBack: vi.fn(() => true),
   createCloud: vi.fn(),
@@ -105,7 +106,7 @@ vi.mock("../create-from-source", () => ({
   LocalCreateTarget: () => null,
 }));
 vi.mock("../cloud-computer-source", () => ({
-  CloudComputerSourcePicker: (props: { openRequestId?: number | null }) => { s.cloudSource = props; return null; },
+  CloudComputerSourcePicker: (props: NonNullable<typeof s.cloudSource>) => { s.cloudSource = props; return null; },
   computerSourceReadKey: () => "source",
   computerBranchBase: (name: string) => ({ kind: "branch", branch: `refs/heads/${name}`, label: name, source: "github" }),
   warmComputerSources: () => {},
@@ -496,6 +497,14 @@ describe("Create from a branch or pull request (⇧⌘N)", () => {
     expect(tab("Cloud")?.getAttribute("aria-selected")).toBe("true");
     expect(s.cloudSource?.openRequestId).toEqual(expect.any(Number));
     expect(peekCreateFromSourceRequest()).toBeNull();
+  });
+
+  it.each(["local", "cloud"] as const)("puts an issue from the %s source picker into the message", (placement) => {
+    render(`${placement}-zeros`);
+    const attach = vi.fn(), issue = { number: 128 } as never;
+    s.composerProps!.issueRef!.current = attach;
+    s[`${placement}Source`]!.issueActions!.onPick(issue);
+    expect(attach.mock.calls).toEqual([[issue]]);
   });
 
   it("follows Create's own repository when the request names none", () => {

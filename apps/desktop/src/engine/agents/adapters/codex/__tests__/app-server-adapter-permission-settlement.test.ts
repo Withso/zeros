@@ -24,6 +24,8 @@ const rt = vi.hoisted(() => ({
   userInputCalls: [] as Array<{ questionId: string; response: unknown }>,
   startThreadCalls: [] as Array<Record<string, unknown>>,
   runTurnImpl: null as null | (() => Promise<unknown>),
+  /** What went to Codex, in its order. */
+  sent: [] as string[],
 }));
 
 vi.mock("../app-server", () => ({
@@ -60,12 +62,13 @@ vi.mock("../app-server", () => ({
         }
         return rt.runTurnImpl();
       },
-      interruptTurn: async () => {},
+      interruptTurn: async (_threadId: string, turnId: string) => { rt.sent.push(`interrupt ${turnId}`); },
       respondToPermission: (permissionId: string, response: unknown) => {
         rt.respondCalls.push({ permissionId, response });
       },
       respondToUserInput: (questionId: string, response: unknown) => {
         rt.userInputCalls.push({ questionId, response });
+        rt.sent.push(`release ${questionId}`);
       },
       onNotification: (method: string, handler: (params: unknown) => void) => {
         let handlers = rt.notificationHandlers.get(method);
@@ -171,6 +174,7 @@ describe("codex permission settlement receipts", () => {
     rt.userInputCalls = [];
     rt.startThreadCalls = [];
     rt.runTurnImpl = null;
+    rt.sent = [];
   });
 
   afterEach(() => {
@@ -481,8 +485,22 @@ describe("codex permission settlement receipts", () => {
       "codex",
       "question-stop",
       session.sessionId,
-      { outcome: "dismissed" },
+      { outcome: "dismissed", stopped: true },
     );
+  });
+
+  it("interrupts the turn before it releases the question that the turn waits for", async () => {
+    const { adapter, emit } = makeAdapter();
+    const { session } = await adapter.newSession({ cwd: "/tmp/proj" });
+    for (const handler of rt.notificationHandlers.get("turn/started") ?? []) handler({ threadId: "thread-1", turn: { id: "turn-1" } });
+    raiseQuestion("question-stop");
+
+    await adapter.cancel({ sessionId: session.sessionId });
+
+    expect(rt.sent).toEqual(["interrupt turn-1", "release question-stop"]);
+    const messages = emit.onSessionUpdate.mock.calls.reduce((current, [, event]) => applyUpdate(current, event), [] as AgentMessage[]);
+    expect(messages.find((message) => message.kind === "tool" && message.toolKind === "question"))
+      .toMatchObject({ rawOutput: { zerosQuestion: { outcome: "skipped", stopped: true } } });
   });
 
   it("receipts normal responses too, exactly once", async () => {
@@ -583,7 +601,7 @@ describe("codex permission settlement receipts", () => {
     }
     const request = emit.onQuestionRequest.mock.calls[0][2];
     await adapter.cancel({ sessionId: session.sessionId });
-    expect(emit.onQuestionSettled).toHaveBeenCalledWith("codex", request.questionId, session.sessionId, { outcome: "dismissed" });
+    expect(emit.onQuestionSettled).toHaveBeenCalledWith("codex", request.questionId, session.sessionId, { outcome: "dismissed", stopped: true });
     expect(rt.userInputCalls).toEqual([]);
   });
 

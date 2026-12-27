@@ -480,6 +480,89 @@ describe("cloud source lists through the selected cloud connection", () => {
     expect(JSON.stringify(pullRequests)).not.toContain("private body");
   });
 
+  const issueRow = (number: number, extra: Record<string, unknown> = {}) => ({ number, title: `Issue ${number}`, created_at: "2026-12-20T10:00:00Z",
+    html_url: `https://github.com/owner/project/issues/${number}`, state: "open", user: { login: "mira" }, body: "It fails.", comments: 1, labels: [{ name: "bug" }], ...extra });
+  const issuesPath = "/repositories/42/issues?state=open&sort=created&direction=desc&per_page=100&page=1";
+
+  it("lists open issues, finds them by GitHub's current name of the repository and reads one with its comments", async () => {
+    const { service, fetcher } = fixture("github-app"), who = person();
+    serve(fetcher, {
+      "/repos/former/project": () => Response.json(repository),
+      [issuesPath]: () => Response.json([issueRow(9), issueRow(8, { pull_request: {} })]),
+      "/search/issues": () => Response.json({ total_count: 1, incomplete_results: false, items: [issueRow(4)] }),
+      "/repositories/42/issues/9": () => Response.json(issueRow(9)),
+      "/repositories/42/issues/9/comments?per_page=60&page=1": () => Response.json([{ user: { login: "sam" }, created_at: "2026-12-21T10:00:00Z", body: "Here too." }]),
+    });
+    expect(await service.issues(who, "former/project", {})).toEqual({ issues: [{ number: 9, title: "Issue 9", createdAt: "2026-12-20T10:00:00Z" }] });
+    expect(await service.issues(who, "former/project", { search: "login" })).toEqual({ issues: [{ number: 4, title: "Issue 4", createdAt: "2026-12-20T10:00:00Z" }] });
+    expect(new URLSearchParams(paths(fetcher).find(path => path.startsWith("/search"))!.split("?")[1]).get("q")).toBe('repo:owner/project is:issue is:open in:title "login"');
+    expect(await service.issues(who, "former/project", { number: 9 })).toMatchObject({ number: 9, author: "mira", labels: ["bug"], body: "It fails.",
+      comments: [{ author: "sam", createdAt: "2026-12-21T10:00:00Z", body: "Here too." }], omittedComments: 0 });
+  });
+
+  it("asks for no issues where they are turned off", async () => {
+    const { service, fetcher } = fixture("pat");
+    serve(fetcher, { "/repos/owner/project": () => Response.json({ ...repository, has_issues: false }) });
+    expect(await service.issues(person(), "owner/project", {})).toEqual({ issues: [], off: true });
+    expect(paths(fetcher)).toEqual(["/repos/owner/project"]);
+  });
+
+  it("tells a connection without the right to read issues from one that can't see the repository", async () => {
+    const { service, fetcher } = fixture("github-app");
+    serve(fetcher, {
+      "/repos/owner/project": () => Response.json(repository),
+      [issuesPath]: () => Response.json({ message: "Resource not accessible by integration" }, { status: 403, headers: { "x-ratelimit-remaining": "4000" } }),
+    });
+    await expect(service.issues(person(), "owner/project", {})).rejects.toMatchObject({ status: 403, code: "github_issues_unavailable" });
+    await expect(service.issues(person(), "owner/secret", {})).rejects.toMatchObject({ code: "github_repository_unavailable" });
+  });
+
+  it("says that an issue is gone when it was deleted, moved away or is a pull request, and that none could be read when GitHub is down", async () => {
+    const answers = [Response.json(issueRow(9, { pull_request: {} })), new Response(null, { status: 404 }), new Response(null, { status: 410 }),
+      new Response(null, { status: 301, headers: { location: "https://api.github.com/repositories/7/issues/3" } })];
+    for (const answer of answers) {
+      const { service, fetcher } = fixture("github-app");
+      serve(fetcher, { "/repos/owner/project": () => Response.json(repository), "/repositories/42/issues/9": () => answer });
+      await expect(service.issues(person(), "owner/project", { number: 9 })).rejects.toMatchObject({ status: 404, code: "github_issue_unavailable" });
+      expect(paths(fetcher)).toEqual(["/repos/owner/project", "/repositories/42/issues/9"]);
+    }
+    const { service, fetcher } = fixture("github-app");
+    serve(fetcher, { "/repos/owner/project": () => Response.json(repository), "/repositories/42/issues/9": () => new Response(null, { status: 502 }) });
+    await expect(service.issues(person(), "owner/project", { number: 9 })).rejects.toMatchObject({ code: "github_unavailable" });
+  });
+
+  it("asks for less at a time where whole texts are too large, and fails instead of calling the list empty", async () => {
+    const { service, fetcher } = fixture("pat"), who = person(), page = (size: number) => issuesPath.replace("per_page=100", `per_page=${size}`), large = () => new Response("[" + " ".repeat(2 * 1024 * 1024) + "]");
+    serve(fetcher, { "/repos/owner/project": () => Response.json(repository), [issuesPath]: large, [page(20)]: () => Response.json([issueRow(9)]) });
+    expect(await service.issues(who, "owner/project", {})).toMatchObject({ issues: [{ number: 9 }] });
+    serve(fetcher, { "/repos/owner/project": () => Response.json(repository), [issuesPath]: large, [page(20)]: large });
+    await expect(service.issues(who, "owner/project", {})).rejects.toMatchObject({ status: 503, code: "github_unavailable" });
+  });
+
+  it("still gives an issue whose comments are too large to take in", async () => {
+    const { service, fetcher } = fixture("pat");
+    serve(fetcher, {
+      "/repos/owner/project": () => Response.json(repository),
+      "/repositories/42/issues/9": () => Response.json(issueRow(9)),
+      ...Object.fromEntries([60, 20].map(size => [`/repositories/42/issues/9/comments?per_page=${size}&page=1`, () => new Response("[" + " ".repeat(2 * 1024 * 1024) + "]")])),
+    });
+    expect(await service.issues(person(), "owner/project", { number: 9 })).toMatchObject({ comments: [], omittedComments: 1 });
+  });
+
+  it("holds only searches back once GitHub's search is used up", async () => {
+    const { service, fetcher } = fixture("pat"), who = person();
+    serve(fetcher, {
+      "/repos/owner/project": () => Response.json(repository),
+      [issuesPath]: () => Response.json([issueRow(9)]),
+      "/search/issues": () => new Response(null, { status: 403, headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 40) } }),
+    });
+    await expect(service.issues(who, "owner/project", { search: "login" })).rejects.toMatchObject({ code: "github_rate_limited" });
+    const asked = fetcher.mock.calls.length;
+    await expect(service.issues(who, "owner/project", { search: "logout" })).rejects.toMatchObject({ code: "github_rate_limited" });
+    expect(fetcher).toHaveBeenCalledTimes(asked);
+    expect((await service.issues(who, "owner/project", {})).issues).toHaveLength(1);
+  });
+
   it("answers a repository the connection cannot read as unavailable, before any list", async () => {
     const { service, fetcher } = fixture("github-app");
     serve(fetcher, {});

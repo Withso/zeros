@@ -55,6 +55,32 @@ it.each(["bypass", "plan"])("uses Local's %s question/approval behavior in the p
   } finally { await adapter.dispose(); await fixture.close(); }
 }, 30_000);
 
+it.each(["default", "bypass"])("ends the turn when the person stops Claude with a question open in %s, and Claude never takes the stop for leave to go on", async mode => {
+  const fixture = await claudeNativeApi(() => [{ name: "AskUserQuestion", input: nativeQuestionInput }]);
+  const settled: unknown[] = [];
+  const adapter = new ClaudeSdkAdapter({ projectRoot: fixture.directory, mcpServers: [], sessionDirRoot: join(fixture.directory, "sessions"), emit: {
+    onSessionUpdate: () => {}, onAgentStderr: () => {}, onAgentExit: () => {}, onPermissionRequest: () => {},
+    onQuestionRequest: () => { setTimeout(() => void adapter.cancel({ sessionId: session.sessionId }), 50); },
+    onQuestionSettled: (_agent: string, _question: string, _session: string, outcome: unknown) => { settled.push(outcome); },
+  } } as AgentAdapterContext, { queryFn: args => query({ ...args, options: {
+    ...args.options, env: fixture.env, spawnClaudeCodeProcess: fixture.spawnClaudeCodeProcess, persistSession: false, settingSources: [], strictMcpConfig: true,
+  } }) });
+  // Claude refuses Bypass to root anywhere but in a sandbox, which is where such tests run as root.
+  const env = { ...fixture.env, IS_SANDBOX: "1" };
+  fixture.env = env;
+  const { session } = await adapter.newSession({ cwd: fixture.directory, cliBinary: fixture.executable, env: { ...env, ANTHROPIC_MODEL: "claude-sonnet-4-6", ZEROS_PERMISSION_MODE: mode } });
+  const prompt = (text: string) => adapter.prompt({ sessionId: session.sessionId, prompt: [{ type: "text", text }] });
+  try {
+    await expect(prompt("Ask me.")).resolves.toMatchObject({ stopReason: "cancelled" });
+    expect(settled).toEqual([{ outcome: "dismissed", stopped: true }]);
+    expect(fixture.requests).toHaveLength(1);
+    await expect(prompt("Something else.")).resolves.toMatchObject({ stopReason: "end_turn" });
+    expect(fixture.requests).toHaveLength(2);
+    expect(JSON.stringify(fixture.requests[1]!.messages)).not.toMatch(/best judgment|dismissed the question/);
+    expect(JSON.stringify(fixture.results.get("toolu_fixture_1")?.content)).toMatch(/wait for the user/i);
+  } finally { await adapter.dispose(); await fixture.close(); }
+}, 30_000);
+
 it("keeps the person's ask rules for the rest of a turn in which they chose Bypass, also for one part of a command", async () => {
   const run = (command: string) => ({ name: "Bash", input: { command, description: "Offline fixture" } });
   const fixture = await claudeNativeApi(() => [run("touch first.txt"), run("touch second.txt"), run("touch third.txt && touch asked.txt"), run("touch asked.txt")]);

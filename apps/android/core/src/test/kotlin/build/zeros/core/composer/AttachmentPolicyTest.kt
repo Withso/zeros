@@ -128,4 +128,13 @@ class AttachmentPolicyTest {
         val body = source.substringAfter("const $name = new Set([").substringBefore("]);")
         return Regex("\"([^\"]+)\"").findAll(body).map { it.groupValues[1] }.toList()
     }
+
+    @Test
+    fun `a person reads only the names of the files in an answer`() {
+        val names = listOf("Bild \"1\" (neu).png" to "image/png", "notes.txt" to "text/plain")
+        val files = names.map { (name, type) -> AttachmentPolicy.reference(name, type, ".context/a\\b/$name") }
+        val answer = (listOf("Like this") + files).joinToString("\n\n")
+        assertEquals("Like this\n\nBild \"1\" (neu).png\n\nnotes.txt", AttachmentPolicy.withNames(answer))
+        assertEquals("Attached file: none", AttachmentPolicy.withNames("Attached file: none"))
+    }
 }

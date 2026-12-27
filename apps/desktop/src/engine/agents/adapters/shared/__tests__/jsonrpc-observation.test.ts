@@ -19,6 +19,20 @@ function process(order: string[] = []) {
 }
 
 describe("trusted per-request native write observation", () => {
+  it("keeps the runtime busy until an inbound host request has settled", async () => {
+    const { client, child } = process();
+    let finish!: () => void;
+    client.onRequest("host", () => new Promise<void>(resolve => { finish = resolve; }));
+    expect(client.idle).toBe(true);
+    child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 99, method: "host" }) + "\n");
+    expect(client.idle).toBe(false);
+    finish();
+    await Promise.resolve();
+    expect(client.idle).toBe(true);
+    client.close();
+    expect(client.idle).toBe(false);
+  });
+
   it("observes actual write return after the legacy outbound hook and before awaited acknowledgement", async () => {
     const order: string[] = [], { client } = process(order);
     const result = await client.request("turn/start", {}, { onWritten: () => order.push("written") });

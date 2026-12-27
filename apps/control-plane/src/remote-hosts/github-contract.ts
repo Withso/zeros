@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { GithubIssueNumberSchema, GithubIssueSearchSchema } from '../cloud/github-issues.js';
 // Standalone control-plane mirror checked against packages/protocol by github-contract.test.ts.
 const RemoteDeviceKeySchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 
@@ -179,7 +180,11 @@ export const RemotePullRequestActionSchema = z.discriminatedUnion('op', [
 export type RemotePullRequestAction = z.infer<typeof RemotePullRequestActionSchema>;
 
 /** The same for what a new workspace there can go on with. The answer is what Cloud's own menu gets. */
-export const RemoteGithubSourcesLookSchema = z.strictObject({ hostId: uuid, project: RemoteGithubProjectSchema, kind: z.enum(['branches', 'pulls']) });
+export const RemoteGithubSourcesLookSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ hostId: uuid, project: RemoteGithubProjectSchema, kind: z.enum(['branches', 'pulls']) }),
+  z.strictObject({ hostId: uuid, project: RemoteGithubProjectSchema, kind: z.literal('issues'), search: GithubIssueSearchSchema.optional() }),
+  z.strictObject({ hostId: uuid, project: RemoteGithubProjectSchema, kind: z.literal('issue'), number: GithubIssueNumberSchema }),
+]);
 export type RemoteGithubSourcesLook = z.infer<typeof RemoteGithubSourcesLookSchema>;
 
 export const remoteGithubSigned = (context: keyof typeof REMOTE_GITHUB_CONTEXTS, payload: string) =>

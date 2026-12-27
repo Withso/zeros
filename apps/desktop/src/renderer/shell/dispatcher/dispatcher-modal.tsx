@@ -8,6 +8,7 @@ import { useSettingsEscape } from "../../features/settings/settings-escape";
 import { goBackInShellHistory } from "../shell-tabs-actions";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Cloud, Laptop } from "lucide-react";
+import type { GithubIssue } from "@zeros/protocol/github-issues";
 
 import { toast } from "../../shared/ui/primitives/elements";
 import { Tabs, TabsList, TabsTrigger } from "../../shared/ui/primitives/tabs";
@@ -15,6 +16,7 @@ import { Tooltip } from "../../shared/ui/primitives/tooltip";
 import { ComposerTray } from "../../features/agent/composer-tray";
 import { isFeatureEnabled } from "../../config/release-channel";
 import { requestProviderSettings, requestUserSettingsSection } from "../../features/settings/settings-navigation";
+import { useOpenGithubSettings } from "../../features/settings/use-open-github-settings";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { machineShownHere } from "../../features/remote-hosts/machine-owner";
 import { createDrafts } from "../../features/remote-hosts/remote-create-drafts";
@@ -530,6 +532,8 @@ function ActiveDispatcherPage({
       createComposerDrafts.selectProject({ owner: draftOwner, placement, project: cloudDraftProject });
   }, [active, placement, selectedProject, draftOwner, cloudDraftProject, cloudUnread, removed.holds]);
   const preview = useCreateAttachmentPreview(active, draftKey);
+  const issueRef = useRef<(issue: GithubIssue) => void>(null), onPickIssue = (issue: GithubIssue) => issueRef.current?.(issue);
+  const openGithubSettings = useOpenGithubSettings();
   // Escape leaves Create the way Settings leaves: out of the prompt first, then
   // back through the sidebar's history. A shown attachment preview closes first.
   useSettingsEscape(active, () => {
@@ -1090,6 +1094,7 @@ function ActiveDispatcherPage({
               onChange={next => setComputerSource(next && cloud.sourceOwner ? { owner: cloud.sourceOwner, base: next } : null)}
               openRequestId={sourcePickerRequestId}
               onOpenRequestHandled={() => setSourcePickerRequestId(null)}
+              issueActions={{ onPick: onPickIssue, onOpenSettings: openManageRepositories }}
             /> : !needsGitSetup && selectedProject && (
               <CreateFromSource
                 key={JSON.stringify([
@@ -1105,6 +1110,7 @@ function ActiveDispatcherPage({
                 onOpenRequestHandled={() => setSourcePickerRequestId(null)}
                 branchRequest={linkBranch?.placement === "local" && linkBranch.target === selectedProject.id ? linkBranch : null}
                 onBranchRequestHandled={(id) => setLinkBranch(value => value?.id === id ? null : value)}
+                issueActions={{ onPick: onPickIssue, onOpenSettings: openGithubSettings }}
                 onChange={(next) =>
                   setSourceSelection(
                     next && selectedProject
@@ -1195,6 +1201,7 @@ function ActiveDispatcherPage({
               active={active}
               onOpenAttachment={preview.open}
               onAttachmentsChange={preview.changed}
+              issueRef={issueRef}
               agents={placement === "cloud" ? cloudAgents : agents}
               agentsFailed={placement === "cloud" && cloudAgentsFailed}
               agentsAbsent={placement === "cloud" && !computerIdentity && !cloud.checking}

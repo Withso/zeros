@@ -357,6 +357,12 @@ describe("formatTranscript — full", () => {
     expect(out).toContain("Which db? → Postgres");
   });
 
+  it("says that the agent was stopped at a question, which is no skip", () => {
+    const at = (zerosQuestion: object) => run([tool({ title: "AskUserQuestion", toolKind: "question", rawOutput: { zerosQuestion } })]).text;
+    expect(at({ outcome: "skipped", stopped: true })).toContain("Question not answered: the agent was stopped.");
+    expect(at({ outcome: "skipped" })).toContain("Question skipped.");
+  });
+
   it("records the question option the user CLICKED, not its opaque id", () => {
     const out = run([
       {
