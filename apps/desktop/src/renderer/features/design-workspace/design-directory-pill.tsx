@@ -18,7 +18,7 @@ import {
   designDirectoryTargetKeyForWorkspace,
   useDesignDirectoryTarget,
 } from "../../state/design-directory-target";
-import { shortcutAriaKeys, shortcutText } from "../../state/shortcuts";
+import { useShortcutAriaKeys, useShortcutText } from "../../state/shortcuts";
 
 import { observeDesignCanvasPaint } from "./design-canvas-camera";
 import type { DesignCanvasRect, DesignViewport } from "./design-canvas-math";
@@ -136,6 +136,7 @@ export function DesignDirectoryPill({
   panelVisible: boolean;
   onTogglePanel: () => void;
 }) {
+  const commandsKeys = useShortcutText("command-palette"), commandsAriaKeys = useShortcutAriaKeys("command-palette");
   const place = (
     <>
       {"workspace" in directory
@@ -176,8 +177,8 @@ export function DesignDirectoryPill({
       </Tooltip>}
       {onActionsSlot && !corners && <span ref={onActionsSlot} data-design-header-actions="" className="contents" />}
       {actions}
-      {corners && onCommands && !designSystemOpen && <Tooltip label="Commands" shortcut={shortcutText("command-palette")} side="bottom">
-        <IconButton label="Commands" size="standard" data-design-commands="" disabled={!active} aria-keyshortcuts={shortcutAriaKeys("command-palette")} onClick={onCommands}>
+      {corners && onCommands && !designSystemOpen && <Tooltip label="Commands" shortcut={commandsKeys} side="bottom">
+        <IconButton label="Commands" size="standard" data-design-commands="" disabled={!active} aria-keyshortcuts={commandsAriaKeys} onClick={onCommands}>
           <Search />
         </IconButton>
       </Tooltip>}

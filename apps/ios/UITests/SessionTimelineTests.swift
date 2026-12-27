@@ -61,7 +61,7 @@ final class SessionTimelineTests: SessionCase {
 
     @MainActor func testADeletedChatLeadsHome() {
         let app = XCUIApplication()
-        app.launchArguments = ["-fixture-account", "-new-session", "-session-sample", "gone-6"]
+        app.launchArguments = ["-fixture-account", "-session-sample", "gone-6"]
         app.launch()
         wait(app.staticTexts["This chat is no longer available"], "A deleted chat has no words")
         shoot(app, "session-06-gone")
@@ -303,29 +303,113 @@ final class SessionTimelineTests: SessionCase {
         let app = launch("long-9")
         wait(text(app, "Row 250 now"), "The chat didn’t open at its end")
         for round in 1...6 {
-            app.swipeDown(velocity: round.isMultiple(of: 2) ? .fast : .slow)
-            let jump = app.buttons["jump-latest"]
-            wait(jump, "The chat didn’t leave its end")
-            // Long enough for a fast scroll to stop.
-            RunLoop.current.run(until: Date().addingTimeInterval(1.5))
-            let read = app.staticTexts.allElementsBoundByIndex.first {
-                $0.label.count > 25 && $0.frame.minY > 250 && $0.isHittable
+            guard let (words, place) = leaveAndReturn(app, round.isMultiple(of: 2) ? .fast : .slow, "Round \(round)") else { return }
+            guard round == 6 else { continue }
+            // Nor does it move when the message field opens before you scrolled.
+            app.buttons["composer-field"].tap()
+            wait(app.keyboards.firstMatch, "The field has no keyboard")
+            for _ in 1...5 {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+                XCTAssertEqual(words.frame.minY, place, accuracy: 2, "The keyboard moved it")
             }
-            guard let read else { return XCTFail("No words are in sight") }
-            let words = String(read.label.prefix(25)), place = read.frame.minY
-            app.navigationBars.buttons.firstMatch.tap()
-            let start = Date()
-            openFromHome(app)
-            let again = text(app, words)
-            XCTAssertTrue(again.waitForExistence(timeout: 5), "Round \(round): \(words) isn’t there")
-            XCTAssertLessThan(Date().timeIntervalSince(start), 15, "Round \(round): opening it took too long")
-            let deadline = Date().addingTimeInterval(3)
-            while Date() < deadline, abs(again.frame.minY - place) > 2 { RunLoop.current.run(until: Date().addingTimeInterval(0.2)) }
-            XCTAssertEqual(again.frame.minY, place, accuracy: 2, "Round \(round), \(words): it stands somewhere else than you left it")
-            // The bar over the chat can take its room later, and the chat once went up by as much.
-            RunLoop.current.run(until: Date().addingTimeInterval(1.5))
-            XCTAssertEqual(again.frame.minY, place, accuracy: 2, "Round \(round), \(words): it didn’t stay where you left it")
         }
+    }
+
+    /// The first times after the app started its rows are laid out most slowly, and the chat once opened at its end.
+    @MainActor func testALongChatOpensAgainWhereYouLeftItRightAfterTheAppStarted() {
+        for start in 1...3 {
+            let app = launch("long-9")
+            wait(text(app, "Row 250 now"), "The chat didn’t open at its end")
+            for round in 1...2 {
+                guard leaveAndReturn(app, XCUIGestureVelocity(2400), "Start \(start), round \(round)") != nil else { return }
+            }
+        }
+    }
+
+    /// Bringing the chat to its place once counted as a scroll that stopped at its end, so the next time it opened there.
+    @MainActor func testALongChatYouOnlyLookedAtKeepsItsPlace() {
+        let app = launch("long-9")
+        wait(text(app, "Row 250 now"), "The chat didn’t open at its end")
+        guard let (read, place) = leaveAndReturn(app, .fast, "The first time") else { return }
+        let words = String(read.label.prefix(25))
+        for round in 1...3 { _ = comesBack(app, words, place, "Only looked at, round \(round)") }
+    }
+
+    /// A long chat once showed none of its rows after a short pull had closed the message field, and again when the field
+    /// opened. Asking for its rows brings them back, so only the picture is looked at, and touches go by place.
+    @MainActor func testALongChatShowsItsRowsAfterAPullClosedTheField() {
+        let app = launch("long-9")
+        wait(text(app, "Row 250 now"), "The chat didn’t open at its end")
+        for opened in ["at its end", "where you left it"] {
+            if opened == "where you left it" {
+                guard leaveAndReturn(app, .fast, "Before the pull") != nil else { return }
+                app.buttons["jump-latest"].tap()
+                RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+            }
+            for round in 1...2 {
+                touch(app, 150, 815).tap()
+                RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+                XCTAssertTrue(showsWords(), "\(opened), round \(round): the chat is empty above the keyboard")
+                touch(app, 200, 200).press(forDuration: 0.02, thenDragTo: touch(app, 200, 260), withVelocity: 120, thenHoldForDuration: 0.4)
+                RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+                XCTAssertTrue(showsWords(), "\(opened), round \(round): the chat is empty after the pull")
+            }
+        }
+    }
+
+    @MainActor private func touch(_ app: XCUIApplication, _ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
+    }
+
+    /// Whether something light, its words, stands between the title and an open keyboard.
+    @MainActor private func showsWords() -> Bool {
+        let picture = XCUIScreen.main.screenshot().image
+        let part = CGRect(x: 16, y: 125, width: picture.size.width - 32, height: 270)
+        guard let screen = picture.cgImage?.cropping(to: part.applying(CGAffineTransform(scaleX: picture.scale, y: picture.scale)))
+        else { return false }
+        var greys = [UInt8](repeating: 0, count: screen.width * screen.height)
+        greys.withUnsafeMutableBytes { bytes in
+            CGContext(data: bytes.baseAddress, width: screen.width, height: screen.height, bitsPerComponent: 8, bytesPerRow: screen.width,
+                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)?
+                .draw(screen, in: CGRect(x: 0, y: 0, width: screen.width, height: screen.height))
+        }
+        return greys.count { $0 > 110 } * 500 > greys.count
+    }
+
+    /// Scrolls up, leaves the chat, opens it again, and looks whether its words stand where they were. Returns the words it
+    /// looked at, and where they stood.
+    @MainActor private func leaveAndReturn(_ app: XCUIApplication, _ velocity: XCUIGestureVelocity,
+                                           _ round: String) -> (XCUIElement, CGFloat)? {
+        app.swipeDown(velocity: velocity)
+        wait(app.buttons["jump-latest"], "\(round): the chat didn’t leave its end")
+        // Long enough for a fast scroll to stop.
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+        let read = app.staticTexts.allElementsBoundByIndex.first {
+            $0.label.count > 25 && $0.frame.minY > 250 && $0.isHittable
+        }
+        guard let read else {
+            XCTFail("\(round): no words are in sight")
+            return nil
+        }
+        let place = read.frame.minY
+        return (comesBack(app, String(read.label.prefix(25)), place, round), place)
+    }
+
+    /// Leaves the chat, opens it again, and looks whether its words stand at `place`.
+    @MainActor private func comesBack(_ app: XCUIApplication, _ words: String, _ place: CGFloat, _ round: String) -> XCUIElement {
+        app.navigationBars.buttons.firstMatch.tap()
+        let start = Date()
+        openFromHome(app)
+        let again = text(app, words)
+        XCTAssertTrue(again.waitForExistence(timeout: 5), "\(round): \(words) isn’t there")
+        XCTAssertLessThan(Date().timeIntervalSince(start), 15, "\(round): opening it took too long")
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline, abs(again.frame.minY - place) > 2 { RunLoop.current.run(until: Date().addingTimeInterval(0.2)) }
+        XCTAssertEqual(again.frame.minY, place, accuracy: 2, "\(round), \(words): it stands somewhere else than you left it")
+        // The bar over the chat can take its room later, and the chat once went up by as much.
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+        XCTAssertEqual(again.frame.minY, place, accuracy: 2, "\(round), \(words): it didn’t stay where you left it")
+        return again
     }
 
     @MainActor func testTheLargestText() {

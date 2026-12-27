@@ -31,6 +31,10 @@ enum SessionOpening {
 struct SessionOpener: View {
     let scope: OrganizationStores
     let key: ChatCacheKey.Workspace
+    /// This screen took the place of another one, which the stack has to show before a chat can take its place in turn: a chat
+    /// that comes in the same update never shows. From Home it does, and there it has to be the same update, for a chat that
+    /// comes while this screen slides in would end the slide.
+    var waits = false
     let open: (ChatCacheKey) -> Void
     @State private var safeBottom = BottomGap.ofWindow
 
@@ -43,7 +47,7 @@ struct SessionOpener: View {
 
     private var next: Next? {
         guard let list = workspaces.sessions(in: key), let chats = list.value?.chats else { return nil }
-        if let id = SessionOpening.chat(of: chats, waiting: scope.chats.waiting(in: key), last: scope.chats.lastShown[key]) {
+        if let id = SessionOpening.chat(of: chats, waiting: scope.chats.waiting(in: key), last: scope.chats.lastShown(in: key)) {
             return .chat(id)
         }
         // Nothing was written here yet. Only once the list is read: a saved copy can be older than the first chat.
@@ -92,11 +96,15 @@ struct SessionOpener: View {
             }
         }
         .onChange(of: next, initial: true) { _, next in
-            switch next {
-            case .chat(let id): open(ChatCacheKey(workspace: key, chatID: id))
-            case .first: if let chat = workspaces.startSession(in: key) { open(chat) }
-            case nil: break
-            }
+            if waits { Task { go(to: next) } } else { go(to: next) }
+        }
+    }
+
+    private func go(to next: Next?) {
+        switch next {
+        case .chat(let id): open(ChatCacheKey(workspace: key, chatID: id))
+        case .first: if let chat = workspaces.startSession(in: key) { open(chat) }
+        case nil: break
         }
     }
 

@@ -65,6 +65,14 @@ public class ComposerState(
 
     /** The field takes the cursor as soon as it is on the screen. */
     internal var isWanted by mutableStateOf(false)
+
+    /** The person was writing when the screen went away. Before Android closes a screen, it takes the cursor out. */
+    internal var wasWriting = false
+        private set
+
+    internal fun pause() {
+        wasWriting = isFocused && over == null
+    }
 }
 
 /** One at a time. */

@@ -56,9 +56,9 @@ internal class FakeDesk(
     val drafts: FakeDrafts = FakeDrafts(),
     /** What an earlier launch left in the queue. */
     waiting: List<Draft> = emptyList(),
+    val other: OtherApp = OtherApp(context.cacheDir.resolve("composer-other")),
 ) {
     val chat = address("easing")
-    val other = OtherApp(context.cacheDir.resolve("composer-other"))
     val workspace = FakeWorkspace()
     val session = RecordedSession()
     val ears = FakeEars()
@@ -148,7 +148,7 @@ private object NoReads : SavedReads {
     ) = Unit
 }
 
-/** Takes every file, as soon as [isTaking]. */
+/** Takes every file, and says so as soon as [isTaking]. */
 internal class FakeWorkspace : WorkspaceLink {
     override val state = MutableStateFlow(LinkState.Open)
     override val frames = MutableSharedFlow<LinkFrame>(extraBufferCapacity = 10)
@@ -177,7 +177,6 @@ internal class FakeWorkspace : WorkspaceLink {
         val operation = fields.getValue("op").jsonPrimitive.content
         if (operation.startsWith("tools.session.")) return Json.parseToJsonElement(TOOLS)
         if (operation != "attachment.write") return JsonArray(emptyList())
-        isTaking.first { it }
         val name = asked.getValue("filename").jsonPrimitive.content
         // Without a size it is asked whether the file is there already.
         val total = asked["totalBytes"]?.jsonPrimitive?.long ?: sizes[name] ?: return JsonObject(emptyMap())
@@ -186,6 +185,7 @@ internal class FakeWorkspace : WorkspaceLink {
         names += name
         files[name] = files[name] ?: ByteArray(0)
         files[name] = files.getValue(name) + Base64.getDecoder().decode(asked.getValue("base64").jsonPrimitive.content)
+        isTaking.first { it }
         return buildJsonObject {
             put("bytes", total)
             put("relativePath", ".context/attachments/$name")

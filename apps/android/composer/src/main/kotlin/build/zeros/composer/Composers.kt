@@ -7,6 +7,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import build.zeros.composer.intake.BackgroundUpload
 import build.zeros.composer.intake.Intake
 import build.zeros.composer.intake.IntakeRules
@@ -84,7 +86,10 @@ public class Composers(
     /** Of messages that were being changed when Android built the screen again. The field it opens next goes on. */
     private val rebuilt = mutableMapOf<ChatAddress, OpenDraft>()
 
-    /** The person picked this chat for something, so its field opens with the cursor in it. */
+    /**
+     * The person picked this chat for something, or was writing in it when Android built the screen again. So its field
+     * opens with the cursor in it.
+     */
     private var picked: ChatAddress? = null
 
     init {
@@ -97,7 +102,8 @@ public class Composers(
 
     /**
      * What another app shared goes into the field of [chat], and nothing is sent. It is a draft like any other, so it
-     * doesn't matter whether that field is on the screen. The files go up once a field of its workspace is.
+     * doesn't matter whether that field is on the screen. The files go up once a field of its workspace is. While an
+     * older message is being changed there, it waits behind that, because the change can be thrown away.
      */
     public fun share(
         received: Received,
@@ -105,19 +111,20 @@ public class Composers(
     ) {
         val address = chat.lowercase()
         if (shown.none { it.chat == address }) picked = address
-        scope.launch {
-            // Behind what an earlier launch kept.
-            drafts.restored()
-            val field = shown.lastOrNull { it.chat == address }
-            if (field != null) {
-                field.add(received)
-            } else {
-                val draft = OpenDraft(address, drafts)
-                attaching(draft).take(received) { text ->
-                    draft.change { it.copy(words = it.words.followedBy(text)) }
+        scope
+            .launch {
+                // Behind what an earlier launch kept.
+                drafts.restored()
+                val field = shown.lastOrNull { it.chat == address && it.draft.changing.value == null }
+                if (field != null) {
+                    field.add(received)
+                } else {
+                    val draft = OpenDraft(address, drafts)
+                    attaching(draft).take(received) { text ->
+                        draft.change { it.copy(words = it.words.followedBy(text)) }
+                    }
                 }
-            }
-        }
+            }.invokeOnCompletion { ended -> if (ended != null) received.close() }
     }
 
     /**
@@ -176,6 +183,13 @@ public class Composers(
     ) {
         shown -= composer
         composer.leave(isRebuilt)
+        if (isRebuilt && composer.state.wasWriting) {
+            picked = composer.chat
+            scope.launch {
+                delay(BUILT_WITHIN)
+                if (picked == composer.chat) picked = null
+            }
+        }
         if (composer.draft.changing.value == null) return
         rebuilt[composer.chat] = composer.draft
         // It goes by itself. If it can't, the person finds it in the field again.
@@ -242,6 +256,7 @@ public fun rememberComposer(
     val composer = remember(composers, chat, link.link) { composers.open(chat, link, place, session) }
     LaunchedEffect(composer, place) { composers.learn(chat, place) }
     val activity = LocalActivity.current
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { composer.state.pause() }
     DisposableEffect(composer) {
         composers.start(composer)
         onDispose { composers.leave(composer, isRebuilt = activity?.isChangingConfigurations == true) }

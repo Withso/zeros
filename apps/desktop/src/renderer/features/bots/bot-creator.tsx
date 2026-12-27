@@ -5,9 +5,9 @@
 // until the first Send.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, ChevronDown, Cloud, Pencil, Shuffle, X } from "lucide-react";
+import { ArrowLeft, ChevronDown, CircleAlert, Cloud, Pencil, Shuffle, X } from "lucide-react";
 
-import { createBot, type BotOptions, type BotProfile } from "../../platform/cloud-bots";
+import { createBot, getBot, listBots, type BotOptions, type BotProfile } from "../../platform/cloud-bots";
 import { cn } from "../../shared/ui/cn";
 import { Button } from "../../shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogTitle } from "../../shared/ui/primitives/dialog";
@@ -15,6 +15,7 @@ import { IconButton } from "../../shared/ui/primitives/icon-button";
 import { Input } from "../../shared/ui/primitives/input";
 import { SkeletonLine } from "../../shared/ui/primitives/skeleton";
 import { Tooltip } from "../../shared/ui/primitives/tooltip";
+import { ZerosSpinner } from "../../shared/ui/loading/zeros-spinner";
 import { useWorkspaceStore } from "../../state/workspace-store";
 import { AgentIcon } from "../agent/agent-icon";
 import { requestProviderSettings } from "../settings/settings-navigation";
@@ -24,15 +25,17 @@ import {
   AvatarShapeGrid,
   BotAvatar,
   createAvatarMotionSource,
+  normalizeAvatar,
   randomAvatar,
   randomBotName,
   type BotAvatarConfig,
 } from "./avatar";
+import { createOneBot } from "./bot-create";
 import { BotModelMenu } from "./bot-model-menu";
 import { BotRetryLine } from "./bot-retry-line";
-import { botEffortLabel, errorText, fitChoice, missingBotAgentText, modelLabel, type ModelChoice } from "./bots-model";
-import { publishProfile, scopeKey, useNewBotModels, type BotsScope } from "./bots-data";
-import { newBotDraft } from "./bots-nav";
+import { BLOCKER_TITLE, botEffortLabel, errorText, fitChoice, missingBotAgentText, modelLabel, type ModelChoice } from "./bots-model";
+import { botsListCache, publishProfile, refreshBotsList, scopeKey, useNewBotModels, type BotsScope } from "./bots-data";
+import { newBotDraft, type NewBotDraft } from "./bots-nav";
 
 export const BOT_NAME_MAX = 40;
 
@@ -73,7 +76,8 @@ function CreatorBody({ scope, organizationName, onOpenChange, onCreated }: BotCr
   const previewLink = useMemo(() => ({ source: motionSource, key: avatar.type }), [motionSource, avatar.type]);
   const [nameError, setNameError] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
-  const [creating, setCreating] = useState(false);
+  // Unknown: the answer was lost, and the same request is being asked again.
+  const [creating, setCreating] = useState<"pending" | "unknown" | null>(() => (draft.attempt?.open ? "unknown" : null));
   const nameRef = useRef<HTMLInputElement>(null);
 
   const models = useNewBotModels(scope);
@@ -92,7 +96,44 @@ function CreatorBody({ scope, organizationName, onOpenChange, onCreated }: BotCr
     : !ready ? (models.error ? "Couldn’t load models" : "Loading models")
       : !choice ? "Loading models" : null;
 
-  const submit = useCallback(async () => {
+  const running = useRef<AbortController | null>(null);
+  const ask = useCallback(async (attempt: NonNullable<NewBotDraft["attempt"]>, asked: boolean) => {
+    const abort = new AbortController();
+    running.current = abort;
+    const input = JSON.parse(attempt.body) as Parameters<typeof createBot>[1];
+    attempt.open = true;
+    setCreating(asked ? "unknown" : "pending");
+    setFailure(null);
+    const outcome = await createOneBot({
+      create: () => createBot(scope.organizationId, input, attempt.key),
+      find: async () => {
+        const looks = JSON.stringify(normalizeAvatar(input.avatar));
+        const made = (await listBots(scope.organizationId)).find((bot) =>
+          !attempt.known.includes(bot.id) && bot.name === input.name && JSON.stringify(normalizeAvatar(bot.avatar)) === looks);
+        return made ? getBot(scope.organizationId, made.id) : null;
+      },
+      onUnknown: () => setCreating("unknown"),
+      signal: abort.signal,
+      asked,
+    });
+    if (outcome.kind !== "stopped") attempt.open = false;
+    if (outcome.kind === "created") publishProfile(scope, outcome.profile);
+    // New Bot closed meanwhile: its Bot, if there is one, shows in the list.
+    if (abort.signal.aborted) return refreshBotsList(scope);
+    if (outcome.kind === "created") return onCreated(outcome.profile);
+    setCreating(null);
+    if (outcome.kind === "refused") setFailure(errorText(outcome.error, "Couldn’t create the Bot."));
+  }, [onCreated, scope]);
+
+  // Back from Settings while the answer is still unknown: go on asking.
+  const askRef = useRef(ask);
+  askRef.current = ask;
+  useEffect(() => {
+    if (draft.attempt?.open) void askRef.current(draft.attempt, true);
+    return () => running.current?.abort();
+  }, [draft]);
+
+  const submit = useCallback(() => {
     if (creating) return;
     if (!trimmed) {
       setNameError(true);
@@ -100,24 +141,19 @@ function CreatorBody({ scope, organizationName, onOpenChange, onCreated }: BotCr
       return;
     }
     if (!ready || !choice) return;
-    const input = {
+    if (navigator.onLine === false) return setFailure(BLOCKER_TITLE.offline);
+    const body = JSON.stringify({
       name: trimmed, avatar, instructions: null,
       agent: choice.agent, model: choice.model, effort: choice.effort, fast: choice.fast,
-    };
-    const body = JSON.stringify(input);
-    if (draft.attempt?.body !== body) draft.attempt = { key: crypto.randomUUID(), body };
-    setCreating(true);
-    setFailure(null);
-    try {
-      const profile = await createBot(scope.organizationId, input, draft.attempt.key);
-      publishProfile(scope, profile);
-      onCreated(profile);
-    } catch (error) {
-      setFailure(errorText(error, "Couldn’t create the Bot."));
-    } finally {
-      setCreating(false);
+    });
+    if (draft.attempt?.body !== body) {
+      const known = botsListCache.peekSnapshot(scopeKey(scope)).data?.map((bot) => bot.id) ?? [];
+      draft.attempt = { key: crypto.randomUUID(), body, known, open: false };
     }
-  }, [avatar, choice, creating, draft, onCreated, ready, scope, trimmed]);
+    void ask(draft.attempt, false);
+  }, [ask, avatar, choice, creating, draft, ready, scope, trimmed]);
+  // What was sent is what is being saved: nothing changes until the answer is there.
+  const held = creating ? { inert: "" } : {};
 
   // Settings opens at Claude, with Cursor's tab beside it.
   const connectAgent = () => {
@@ -130,8 +166,8 @@ function CreatorBody({ scope, organizationName, onOpenChange, onCreated }: BotCr
       className="flex h-160 max-h-full max-w-260 flex-row overflow-hidden"
       showCloseButton={false}
       aria-describedby={undefined}
-      onSubmitShortcut={() => void submit()}
-      submitDisabled={!!blocker || creating}
+      onSubmitShortcut={submit}
+      submitDisabled={!!blocker || !!creating}
       onEscapeKeyDown={(event) => {
         if (!customizing) return;
         event.preventDefault();
@@ -145,6 +181,7 @@ function CreatorBody({ scope, organizationName, onOpenChange, onCreated }: BotCr
           !customizing && "justify-center pb-6",
         )}
         data-view={customizing ? "customize" : "gallery"}
+        {...held}
       >
         {customizing && (
           <div className="flex h-12 shrink-0 items-center gap-1 px-2">
@@ -235,7 +272,7 @@ function CreatorBody({ scope, organizationName, onOpenChange, onCreated }: BotCr
             <X strokeWidth={1.5} />
           </IconButton>
         </Tooltip>
-        <div className="text-fg2 mt-4 mb-1.5 flex items-center justify-between text-3xxs leading-4">
+        <div className="text-fg2 mt-4 mb-1.5 flex items-center justify-between text-3xxs leading-4" {...held}>
           <span id="bots-creator-shapes">Shapes</span>
           <Tooltip label="Shuffle">
             <IconButton type="button" size="compact" label="Shuffle shapes" onClick={() => setSeed((value) => value + 1)} data-bots-shuffle="">
@@ -243,29 +280,34 @@ function CreatorBody({ scope, organizationName, onOpenChange, onCreated }: BotCr
             </IconButton>
           </Tooltip>
         </div>
-        <div className="border-border1 min-h-40 flex-1 overflow-y-auto rounded-lg border" role="group" aria-labelledby="bots-creator-shapes">
+        <div className="border-border1 min-h-40 flex-1 overflow-y-auto rounded-lg border" role="group" aria-labelledby="bots-creator-shapes" {...held}>
           <AvatarShapeGrid value={avatar} onChange={setAvatar} seed={seed} motionSource={motionSource} />
         </div>
-        <div className="mt-3">
+        <div className="mt-3" {...held}>
           <AvatarColorRow value={avatar} onChange={setAvatar} />
         </div>
         <div className="mt-4 flex min-h-7 items-center justify-end gap-2">
           <span
-            className={cn("min-w-0 flex-1 text-3xxs leading-4 text-balance", failure ? "text-red-text" : "text-fg3")}
+            className={cn("flex min-w-0 flex-1 items-center gap-1.5 text-3xxs leading-4 text-balance", failure || creating ? "text-fg2" : "text-fg3")}
             role={failure ? "alert" : undefined}
             aria-live="polite"
             data-bots-creator-hint=""
           >
-            {failure ?? (noModels ? blocker : "")}
+            {failure && <CircleAlert className="text-red-text size-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />}
+            {creating === "unknown" && <ZerosSpinner size={12} />}
+            <span className="min-w-0">
+              {creating === "unknown" ? `Checking whether ${trimmed} was saved` : failure ?? (noModels ? blocker : "")}
+            </span>
           </span>
-          <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>Cancel</Button>
+          <Button type="button" variant="secondary" disabled={!!creating} onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button
             type="button"
             variant="primary"
-            loading={creating}
+            loading={creating === "pending"}
+            disabled={creating === "unknown"}
             aria-disabled={blocker ? true : undefined}
             aria-description={blocker ?? undefined}
-            onClick={() => { if (!blocker) void submit(); }}
+            onClick={() => { if (!blocker) submit(); }}
             data-bots-create=""
           >
             Create

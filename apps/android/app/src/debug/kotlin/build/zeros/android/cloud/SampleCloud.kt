@@ -24,6 +24,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -40,6 +41,8 @@ import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CopyOnWriteArraySet
 
 /**
  * The server in the memory of a test, so that the real core has something to talk to: one account that is signed in, its
@@ -62,38 +65,57 @@ internal class SampleCloud :
     val viewOnly = content.viewOnly
     val workspaces = mutableListOf(running, asleep, viewOnly)
 
+    // The app writes these from its own threads while a test reads them.
+
     /** Every request that reached the server, also those for a stream or a socket. */
-    val requests = mutableListOf<SampleRequest>()
+    val requests: MutableList<SampleRequest> = CopyOnWriteArrayList()
 
     /** Every frame that the app sent on a socket. */
-    val frames = mutableListOf<JsonObject>()
+    val frames: MutableList<JsonObject> = CopyOnWriteArrayList()
 
     /** What the app asked and nothing here answers. */
-    val unanswered = mutableSetOf<String>()
+    val unanswered: MutableSet<String> = CopyOnWriteArraySet()
 
-    private val streams = mutableListOf<SampleStream>()
-    private val events = mutableListOf<List<String>>()
+    private val streams = CopyOnWriteArrayList<SampleStream>()
+    private val events = CopyOnWriteArrayList<List<String>>()
     private val tickets = mutableSetOf<String>()
 
     /** Questions and approvals that nobody has answered. */
     private val asks = mutableListOf<JsonObject>()
     private var starts = 1
 
+    private val composer = SampleComposer()
+
+    /** The messages that the app sent. */
+    val prompts = SamplePrompts(this)
+
+    /** What the agent does with a message or an answer that reached it. Nothing by itself: a test decides. */
+    var onTurn: (SampleChat) -> Unit = {}
+
     val routes: MutableMap<String, suspend (SampleRequest) -> JsonObject> =
         mutableMapOf(
             "POST /user_management/authenticate" to { signIn(it) },
             "POST /auth/android-revoke" to { JsonObject(emptyMap()) },
-            "GET /v1/me" to { SampleAccount.me },
+            "GET /v1/me" to { SampleAccount.me() },
             "GET /v1/auth/snapshot" to { buildJsonObject { put("cursor", events.size) } },
             "GET /v1/cloud-v2/workspaces" to { list(it) },
             "GET /v1/cloud-v2/workspaces/{id}" to { buildJsonObject { put("workspace", workspace(it).document()) } },
             "POST /v1/cloud-v2/workspaces/{id}/history" to { history(it) },
             "POST /v1/cloud-v2/workspaces/{id}/connect" to { connect(it) },
+            "POST /v1/cloud-v2/workspaces/{id}/start" to { start(workspace(it)) },
+            "POST /v1/cloud-v2/workspaces/{id}/prompts" to { prompts.take(workspace(it), it.body) },
+            "GET /v1/cloud-v2/workspaces/{id}/prompts" to { prompts.list(workspace(it), it.query) },
+            "POST /v1/cloud-v2/workspaces/{id}/prompts/stop" to { prompts.stop(workspace(it), it.body) },
             "GET /v1/cloud-v2/organizations/{id}/repository-icons" to { icons() },
+            "GET /v1/organizations/{id}/members" to { SampleAccount.members },
+            "GET /v1/cloud-v2/workspaces/{id}/agent-options" to { composer.options(workspace(it)) },
         )
 
     /** By operation, what a workspace answers to its parameters. */
-    val operations: MutableMap<String, (SampleWorkspace, JsonObject) -> JsonElement> = mutableMapOf()
+    val operations: MutableMap<String, (SampleWorkspace, JsonObject) -> JsonElement> =
+        composer.operations.toMutableMap().apply {
+            put("messages.truncateFrom") { workspace, message -> prompts.takeOut(workspace, message) }
+        }
 
     /** By type, what happens on a frame of the app. */
     val answers: MutableMap<String, SampleStream.(JsonObject) -> Unit> =
@@ -103,9 +125,17 @@ internal class SampleCloud :
             "CONNECTED" to {},
             "AGENT_LOAD_SESSION" to { load(it) },
             "WORKSPACE_REQUEST" to { operate(it) },
+            "AGENT_BACKGROUND_TASK_OUTPUT" to { onTask(it) { _, task -> put("output", task.printed) } },
+            "AGENT_STOP_BACKGROUND_TASK" to { onTask(it) { chat, task -> background(chat, chat.tasks - task) } },
             "AGENT_QUESTION_RESPONSE" to { settle(it, "questionId") },
             "AGENT_PERMISSION_RESPONSE" to { settle(it, "permissionId") },
         )
+
+    // What stands around a session. Each adds its own to the three above.
+    val chats = SampleChats(this)
+    val git = SampleGit(this)
+    val github = SampleGithub(this)
+    val setup = SampleSetup(this)
 
     private val network = MutableStateFlow(true)
 
@@ -124,8 +154,9 @@ internal class SampleCloud :
     fun say(
         chat: SampleChat,
         vararg messages: SampleMessage,
+        at: Instant = Instant.now(),
     ) {
-        chat.store(messages.asList(), Instant.now())
+        chat.store(messages.asList(), at)
         announce(chat, "messages") { put("revision", chat.revision) }
     }
 
@@ -136,6 +167,48 @@ internal class SampleCloud :
     ) {
         chat.become(state)
         announce(chat, "live") { putLive(chat) }
+        // The workspace itself also tells it, to every phone that is connected.
+        update(chat, "turn_state") {
+            put("turnId", "turn-${chat.id}")
+            put("state", if (state == LiveState.Idle) "completed" else "running")
+        }
+        if (state == LiveState.Idle) {
+            asks.filter { it.text("chatId") == chat.id }.forEach { settle(chat, it, CANCELLED) }
+            prompts.finished(chat)
+        }
+    }
+
+    /** What the agent of [chat] has running in the background from now on. */
+    fun background(
+        chat: SampleChat,
+        tasks: List<SampleTask>,
+    ) {
+        chat.tasks = tasks
+        update(chat, "background_tasks_update") { putTasks(chat) }
+    }
+
+    private fun update(
+        chat: SampleChat,
+        what: String,
+        fields: JsonObjectBuilder.() -> Unit,
+    ) = links(workspace(chat)).forEach { link ->
+        link.tell("AGENT_SESSION_UPDATE") {
+            put("agentId", chat.agentId)
+            put("chatId", chat.id)
+            put("executionId", "execution-${chat.id}")
+            putJsonObject("notification") {
+                putSession(chat)
+                putJsonObject("update") {
+                    put("sessionUpdate", what)
+                    fields()
+                }
+            }
+        }
+    }
+
+    private fun JsonObjectBuilder.putTasks(chat: SampleChat) {
+        put("tasks", JsonArray(chat.tasks.map { it.document() }))
+        put("waiting", false)
     }
 
     /**
@@ -152,21 +225,59 @@ internal class SampleCloud :
         links(workspace(chat)).forEach { it.tell(sent) }
     }
 
+    /** The person answers what [chat] asks on another device. */
+    fun answerElsewhere(chat: SampleChat) {
+        asks.filter { it.text("chatId") == chat.id }.forEach { settle(chat, it, ANSWERED) }
+        status(chat, LiveState.Working)
+    }
+
     /** Whether a phone is connected to it. */
     fun isConnected(workspace: SampleWorkspace): Boolean = links(workspace).isNotEmpty()
 
     /** The machine stops, and with it what the agents do and the connections to it. */
     fun sleep(workspace: SampleWorkspace) {
-        workspace.chats.filter { it.state != LiveState.Idle }.forEach { status(it, LiveState.Idle) }
-        asks.removeAll { ask -> workspace.chats.any { it.id == ask.text("chatId") } }
-        links(workspace).forEach { it.end(SocketClosed(MACHINE_STOPPED)) }
         change(workspace, WorkspaceState.Stopped)
+        workspace.chats.filter { it.state != LiveState.Idle }.forEach { status(it, LiveState.Idle) }
+        links(workspace).forEach { it.end(SocketClosed(MACHINE_STOPPED)) }
     }
 
     /** The machine runs again, with a new process that knows nothing of the connections before. */
     fun wake(workspace: SampleWorkspace) {
         starts++
         change(workspace, WorkspaceState.Running)
+        workspace.chats.forEach(prompts::goOn)
+    }
+
+    /** As if somebody had begun to make it at [since]: it has no machine and no session yet. */
+    fun make(
+        workspace: SampleWorkspace,
+        since: Instant,
+    ) {
+        workspace.chats = emptyList()
+        workspace.createdAt = since
+        change(workspace, WorkspaceState.Creating)
+    }
+
+    /** Its machine didn't start, so what waited for it doesn't go any more. It can start again. */
+    fun fail(workspace: SampleWorkspace) {
+        workspace.errorCode = "execution_first_boot_failed"
+        change(workspace, WorkspaceState.Failed)
+        workspace.chats.forEach(prompts::drop)
+    }
+
+    /** Its owner deletes it. */
+    fun delete(workspace: SampleWorkspace) {
+        workspaces -= workspace
+        change(workspace, WorkspaceState.Stopped, "deleted")
+        links(workspace).forEach { it.end(SocketClosed(MACHINE_STOPPED)) }
+    }
+
+    /** Its machine takes a moment, until [wake]. */
+    fun start(workspace: SampleWorkspace): JsonObject {
+        val rests = workspace.state == WorkspaceState.Stopped || workspace.state == WorkspaceState.Failed
+        workspace.errorCode = null
+        if (rests) change(workspace, WorkspaceState.Starting)
+        return buildJsonObject { put("workspace", workspace.document()) }
     }
 
     override suspend fun send(request: HttpRequest): HttpResponse {
@@ -247,7 +358,7 @@ internal class SampleCloud :
         stream.answer(frame)
     }
 
-    private fun workspace(request: SampleRequest): SampleWorkspace =
+    fun workspace(request: SampleRequest): SampleWorkspace =
         workspaces.find { it.id == request.ids.first() } ?: throw SampleRefusal(NOT_FOUND, "not_found")
 
     private fun workspace(chat: SampleChat): SampleWorkspace = workspaces.first { chat in it.chats }
@@ -288,9 +399,11 @@ internal class SampleCloud :
         events.drop(last).forEach { stream.send(*it.toTypedArray()) }
     }
 
-    private fun change(
+    /** Every phone reads the list of the workspaces again. */
+    fun change(
         workspace: SampleWorkspace,
-        state: WorkspaceState,
+        state: WorkspaceState = workspace.state,
+        what: String = "lifecycle",
     ) {
         workspace.state = state
         workspace.updatedAt = Instant.now()
@@ -304,7 +417,7 @@ internal class SampleCloud :
                 putJsonObject("payload") {
                     put("resource", "cloud_workspace")
                     put("workspaceId", workspace.id)
-                    put("change", "lifecycle")
+                    put("change", what)
                 }
                 put("createdAt", "${workspace.updatedAt}")
             }
@@ -390,7 +503,7 @@ internal class SampleCloud :
 
     private fun list(request: SampleRequest): JsonObject =
         buildJsonObject {
-            val listed = if (request.query["archived"] == "only") emptyList() else workspaces
+            val listed = workspaces.filter { it.isArchived == (request.query["archived"] == "only") }
             put("workspaces", JsonArray(listed.map { it.document() }))
             put("teamSharing", 1)
         }
@@ -418,6 +531,7 @@ internal class SampleCloud :
                 "chats.list" -> chats(workspace)
                 "messages.range" -> chat().range(number("fromIndex").int, number("toIndex").int)
                 "messages.since" -> chat().since(number("revision").long)
+                "messages.senders" -> senders(workspace, parameters.getValue("userMessageIds").jsonArray)
                 else -> unanswered("$request with $operation")
             }
         return buildJsonObject {
@@ -428,6 +542,17 @@ internal class SampleCloud :
             }
         }
     }
+
+    /** Whoever made the workspace also wrote in it. */
+    private fun senders(
+        workspace: SampleWorkspace,
+        ids: JsonArray,
+    ): JsonObject =
+        buildJsonObject {
+            putJsonObject("senders") {
+                for (id in ids) putJsonObject(id.jsonPrimitive.content) { put("userId", workspace.creatorId) }
+            }
+        }
 
     private fun chat(
         workspace: SampleWorkspace,
@@ -442,7 +567,8 @@ internal class SampleCloud :
 
     // The connection to a workspace
 
-    private fun links(workspace: SampleWorkspace) =
+    /** What the phones have open to it. */
+    fun links(workspace: SampleWorkspace): List<SampleStream> =
         streams.filter { it.request.route == LINK && workspace.id in it.request.ids }
 
     private fun connect(request: SampleRequest): JsonObject {
@@ -484,7 +610,10 @@ internal class SampleCloud :
         tell("AGENT_SESSION_LOADED", to = frame) {
             put("agentId", chat.agentId)
             putSession(chat)
-            putJsonObject("response") { putSession(chat) }
+            putJsonObject("response") {
+                putSession(chat)
+                putJsonObject("backgroundTasks") { putTasks(chat) }
+            }
             put("promptActive", chat.state != LiveState.Idle)
         }
         asks.filter { it.text("chatId") == chatId }.forEach { tell(it) }
@@ -494,6 +623,25 @@ internal class SampleCloud :
     private fun JsonObjectBuilder.putSession(chat: SampleChat) {
         put("sessionId", "session-${chat.id}")
         put("executionId", "execution-${chat.id}")
+    }
+
+    private fun SampleStream.onTask(
+        frame: JsonObject,
+        answer: JsonObjectBuilder.(SampleChat, SampleTask) -> Unit,
+    ) {
+        val chat = workspace(request).chats.first { "execution-${it.id}" == frame.text("executionId") }
+        val task = chat.tasks.find { it.id == frame.text("taskId") }
+        if (task == null) {
+            tell("AGENT_ERROR", to = frame) {
+                put("code", "VALIDATION_FAILED")
+                put("message", "This task is not there.")
+            }
+            return
+        }
+        tell("WORKSPACE_RESPONSE", to = frame) {
+            put("op", frame.getValue("type"))
+            putJsonObject("result") { answer(chat, task) }
+        }
     }
 
     private fun SampleStream.operate(frame: JsonObject) {
@@ -527,28 +675,58 @@ internal class SampleCloud :
             }
             return
         }
-        asks -= ask
         val chat = workspace(request).chats.first { it.id == ask.text("chatId") }
-        val isQuestion = key == "questionId"
+        settle(chat, ask, frame.getValue("response").jsonObject["outcome"] ?: CANCELLED)
+        tell("WORKSPACE_RESPONSE", to = frame) {
+            put("op", frame.getValue("type"))
+            putJsonObject("result") { put("accepted", true) }
+        }
+        if (chat.state != LiveState.Waiting || asks.any { it["chatId"] == ask["chatId"] }) return
+        status(chat, LiveState.Working)
+        onTurn(chat)
+    }
+
+    /** It is over, which every phone hears. */
+    private fun settle(
+        chat: SampleChat,
+        ask: JsonObject,
+        outcome: JsonElement,
+    ) {
+        asks -= ask
+        val isQuestion = "questionId" in ask
+        val key = if (isQuestion) "questionId" else "permissionId"
+        val request = ask["request"]?.jsonObject
+        request?.let { SampleMessages.settled(it, outcome.jsonObject) }?.let { say(chat, it) }
         links(workspace(chat)).forEach { link ->
             link.tell(if (isQuestion) "AGENT_QUESTION_SETTLED" else "AGENT_PERMISSION_SETTLED") {
                 put("agentId", chat.agentId)
                 put("chatId", chat.id)
                 put(key, ask.getValue(key))
                 if (isQuestion) {
-                    put("outcome", frame.getValue("response").jsonObject.getValue("outcome"))
+                    put("outcome", outcome)
                 } else {
                     putSession(chat)
                 }
             }
         }
-        tell("WORKSPACE_RESPONSE", to = frame) {
-            put("op", frame.getValue("type"))
-            putJsonObject("result") { put("accepted", true) }
-        }
     }
 
     private companion object {
+        /** How a question ends that got no answer. */
+        val CANCELLED = buildJsonObject { put("outcome", "cancelled") }
+
+        /** The first option of the first question. */
+        val ANSWERED =
+            buildJsonObject {
+                put("outcome", "answered")
+                putJsonArray("answers") {
+                    addJsonObject {
+                        put("questionId", "q0")
+                        putJsonArray("selectedOptionIds") { add("o0") }
+                    }
+                }
+            }
+
         const val EVENTS = "GET /v1/auth/events"
         const val NEWS = "GET /v2/cloud/account-stream"
         const val LINK = "GET /v2/cloud/workspaces/{id}/bridge"

@@ -77,6 +77,7 @@ import build.zeros.core.composer.written
 import build.zeros.core.link.LinkFrame
 import build.zeros.core.link.LinkState
 import build.zeros.design.ZerosTheme
+import kotlinx.coroutines.Job
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.After
@@ -361,6 +362,61 @@ class ComposerFlowTest {
         waitFor { desk.session.sent.size == 1 }
         onMain { desk.workspace.state.value = LinkState.Asleep }
         assertEquals("nothing waits any more", listOf("start"), desk.session.done)
+    }
+
+    /** Whoever stops the workspace after the tap on Send, on another device too, has the last word. */
+    @Test
+    fun aLaterStopKeepsTheMessageOnThePhone() {
+        desk.workspace.isTaking.value = false
+        attach("spec.md")
+        type("Read this first")
+        waitFor { tiles.singleOrNull()?.state is TileState.Uploading }
+        onMain { composer.send() }
+        assertEquals(SendLook.Waits, composer.look.value.send)
+        onMain { desk.workspace.state.value = LinkState.Asleep }
+        staysAsADraft()
+        waitFor { desk.stays == 0 }
+
+        // Someone starts it again. The file goes up, but the message is still the person's to send.
+        desk.workspace.isTaking.value = true
+        onMain { desk.workspace.state.value = LinkState.Open }
+        waitFor { tiles.single().state is TileState.Ready }
+        staysAsADraft()
+        assertEquals("nobody asked for a start", emptyList<String>(), desk.session.done)
+        onMain { composer.send() }
+        assertEquals(listOf("Read this first"), desk.session.words)
+    }
+
+    @Test
+    fun aStopWhileTheWorkspaceStartsCountsToo() {
+        desk.workspace.state.value = LinkState.Asleep
+        attach("spec.md")
+        type("Read this first")
+        waitFor {
+            tiles.size == 1 &&
+                desk.composers.intake.coming.value
+                    .isEmpty()
+        }
+        onMain { composer.send() }
+        assertEquals(listOf("start"), desk.session.done)
+        onMain { desk.workspace.state.value = LinkState.Opening }
+        assertEquals(SendLook.Waits, composer.look.value.send)
+        onMain { desk.workspace.state.value = LinkState.Asleep }
+        staysAsADraft()
+        assertEquals("a tap starts it once", listOf("start"), desk.session.done)
+
+        onMain { composer.send() }
+        assertEquals("the next tap starts it again", listOf("start", "start"), desk.session.done)
+        onMain { desk.workspace.state.value = LinkState.Open }
+        waitFor { desk.session.words == listOf("Read this first") }
+    }
+
+    private fun staysAsADraft() {
+        rule.waitForIdle()
+        assertEquals(SendLook.On, composer.look.value.send)
+        assertEquals("Read this first", composer.state.words.words.text)
+        assertEquals(listOf("spec.md"), names)
+        assertTrue(desk.session.sent.isEmpty())
     }
 
     @Test
@@ -691,12 +747,14 @@ class ComposerFlowTest {
         onMain { composer.dictation.start() }
         desk.ears.hear(Heard.Ready, Heard.Words("Run the tests", isSure = true))
         waitFor { (composer.dictation.state.value as? DictationState.On)?.sure == "Run the tests" }
-        desk.ears.isSlow = true
+        val lastWords = Job()
+        desk.ears.lastWords = lastWords
         chat = null
         rule.waitForIdle()
         chat = desk.chat
         rule.waitForIdle()
         type("Wait.")
+        lastWords.complete()
         waitFor { composer.state.words.words.text == "Wait. Run the tests" }
     }
 
@@ -744,6 +802,9 @@ class ComposerFlowTest {
         rule.pressBack()
         assertNull(composer.look.value.list)
         assertEquals("@", composer.state.words.words.text)
+        assertTrue(composer.state.isFocused)
+        rule.pressBack()
+        assertFalse(composer.state.isFocused)
         assertFalse(rule.activity.onBackPressedDispatcher.hasEnabledCallbacks())
     }
 
@@ -816,6 +877,26 @@ class ComposerFlowTest {
         tap("Stop the agent")
         assertEquals(listOf("stop"), desk.session.done)
         assertEquals(StopLook.Stopping, composer.look.value.stop)
+    }
+
+    @Test
+    fun nothingIsSentWhileNoOtherMessageCanWait() {
+        type("One more thing")
+        assertEquals(SendLook.On, composer.look.value.send)
+        onMain { desk.session.news.value = SessionNews(isFull = true) }
+        waitFor { composer.look.value.send == SendLook.Off }
+        onMain { composer.send() }
+        assertEquals(emptyList<String>(), desk.session.done)
+        rule.onNodeWithText("One more thing").assertIsDisplayed()
+        // Also not in the place of another one of the session, because it waits like all others.
+        val other = Draft(Words("Something else"))
+        onMain { composer.edit(MessageToChange("m1", other, isInSession = true, onSave = { _, _ -> })) }
+        assertEquals(SendLook.Off, composer.look.value.send)
+        onMain { composer.edit(MessageToChange("m2", other, onSave = { _, _ -> })) }
+        waitFor { composer.look.value.send == SendLook.On }
+        onMain { composer.stopChanging() }
+        onMain { desk.session.news.value = SessionNews() }
+        waitFor { composer.look.value.send == SendLook.On }
     }
 
     @Test

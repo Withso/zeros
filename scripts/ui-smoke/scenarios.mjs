@@ -95,6 +95,8 @@ export const scenarioRegistry = [
     780,
   ),
   fresh("cloud-create-failure", "create-composer", "runCloudCreateFailureSmoke", 1100, 780),
+  fresh("cloud-create-return", "create-composer", "runCloudCreateReturnSmoke", 1100, 780),
+  fresh("cloud-create-branches", "create-composer", "runCloudCreateBranchesSmoke", 1100, 780),
   fresh("cloud-create-agent", "create-composer", "runCloudCreateAgentSmoke", 1100, 780),
   fresh("create-shortcut-typing", "create-drafts", "runCreateShortcutTypingSmoke", 1280, 800),
   fresh(
@@ -141,6 +143,7 @@ export const scenarioRegistry = [
   ),
   fresh("draft-indicators", "draft-indicators", "runDraftIndicatorsSmoke"),
   fresh("app-sidebar", "app-sidebar", "runAppSidebarSmoke", 1280, 800),
+  fresh("file-search", "file-search", "runFileSearchSmoke", 1440, 900, "app-sidebar"),
   fresh("sidebar-sections", "sidebar-sections", "runSidebarSectionsSmoke", 1280, 800, "app-sidebar"),
   fresh("sidebar-add-workspaces", "sidebar-add-workspaces", "runSidebarAddWorkspacesSmoke", 1280, 800, "app-sidebar"),
   fresh("bots", "bots", "runBotsSmoke", 1280, 800),
@@ -381,6 +384,7 @@ export const scenarioRegistry = [
   ),
   shared("folder-create", "folder-create", "runFolderCreateSmoke"),
   shared("folder-design-setup", "folder-create", "runFolderDesignSetupSmoke"),
+  fresh("shortcuts-list", "shortcuts-list", "runShortcutsListSmoke", 1000, 640),
   shared("dialog-chrome", "project-folder-setup", "runDialogChromeSmoke"),
   shared(
     "terminal-workbench",

@@ -33,6 +33,7 @@ internal class FakePrompts(
         val workspaceState: WorkspaceState,
     ) {
         var state = PromptState.Queued
+        var acceptedAt: String? = null
         var startFailed = false
         var cause: CancelCause? = null
         var begun = false
@@ -268,6 +269,7 @@ internal class FakePrompts(
                 sequence = item.sequence,
                 epoch = item.epoch,
                 workspaceState = ServerValue.Known(item.workspaceState),
+                acceptedAt = item.acceptedAt,
             )
         // The server writes both numbers as text.
         val numbers =

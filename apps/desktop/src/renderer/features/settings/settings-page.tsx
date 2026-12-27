@@ -75,6 +75,7 @@ import {
   useWorkspaceStore,
   selectActiveFolder,
 } from "../../state/store";
+import { useShortcutText } from "../../state/shortcuts";
 import { useRecoveringRead } from "../../state/use-recovering-read";
 import {
   providerMemorySettingsCache,
@@ -126,6 +127,7 @@ import { useInternalFeature, useIsInternalUser } from "./internal-features";
 import { useComputersActive } from "../remote-hosts/computers-gate";
 import { RemoteAccessPauseRow } from "./remote-access-pause";
 import { FollowUpBehaviorSetting } from "./follow-up-behavior-setting";
+import { SendKeySetting } from "./send-key-setting";
 import { setShowInBetweenMessages, useShowInBetweenMessages } from "./in-between-messages";
 import { setShowAllSteps, useShowAllSteps } from "./show-all-steps";
 import { FullDiskAccessRow } from "./full-disk-access-row";
@@ -1159,6 +1161,7 @@ function LocalGeneralPanel({ surfaceActive }: { surfaceActive: boolean }) {
   return (
     <div className="flex flex-col gap-8">
       <SettingsGroup>
+        <SendKeySetting />
         <FollowUpBehaviorSetting />
         <ShowInBetweenMessagesRow />
         <ShowAllStepsRow />
@@ -1181,6 +1184,7 @@ function PersonalGeneralPanel({ surfaceActive }: { surfaceActive: boolean }) {
   return (
     <div className="flex flex-col gap-8">
       <SettingsGroup title="Chat">
+        <SendKeySetting />
         <FollowUpBehaviorSetting />
         <ShowInBetweenMessagesRow />
         <ShowAllStepsRow />
@@ -1221,10 +1225,11 @@ function ShowInBetweenMessagesRow() {
 
 function ShowAllStepsRow() {
   const showAllSteps = useShowAllSteps();
+  const keys = useShortcutText("toggle-all-steps");
   return (
     <SettingsRow
       label="Show all steps"
-      hint="Work groups start open. ⌃O opens or folds them all."
+      hint={`Work groups start open.${keys ? ` ${keys} opens or folds them all.` : ""}`}
       htmlFor="show-all-steps"
     >
       <Switch

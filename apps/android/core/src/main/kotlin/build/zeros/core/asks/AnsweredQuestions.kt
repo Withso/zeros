@@ -117,7 +117,7 @@ public object AnsweredQuestions {
         val text = row.planText ?: return null
         val outcome =
             when (row.text("status")) {
-                "completed" -> Answered.Outcome.Yes
+                "completed" -> stopped(Ending.of(row)) ?: Answered.Outcome.Yes
                 "failed" -> stopped(Ending.of(row)) ?: Answered.Outcome.No
                 else -> return null
             }

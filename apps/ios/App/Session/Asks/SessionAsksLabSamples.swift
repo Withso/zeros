@@ -544,7 +544,7 @@ final class SessionAsksRoom {
     /// The words in the field, as the desk reads them.
     var text: String {
         get { desk.words }
-        set { desk.store.draft = newValue }
+        set { desk.store.composer.text = ComposerText(newValue) }
     }
     /// The field has the keyboard.
     var isFocused = false {

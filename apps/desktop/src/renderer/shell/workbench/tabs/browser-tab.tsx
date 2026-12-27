@@ -138,7 +138,7 @@ import {
   useWorkspaceDispatch,
   type PendingComposerAppend,
 } from "../../../state/store";
-import { handleShortcut, shortcutText } from "../../../state/shortcuts";
+import { isShortcut, shortcutText, useShortcut, useShortcutText } from "../../../state/shortcuts";
 import {
   isExpectedElectron,
   nativeInvoke,
@@ -1590,20 +1590,11 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
   // The Design Mode key toggles it here for the active tab. With focus inside the
   // iframe, the picker forwards the chord as `zeros:picker:toggle-request` to
   // that tab's own listener (use-iframe-webview.ts).
-  useEffect(() => {
-    if (!active || !designModeEnabled) return;
-    const controller = new AbortController();
-    const handler = (e: KeyboardEvent) => {
-      // Text fields keep the chord.
-      if (!browserShortcutAllowed(e)) return;
-      handleShortcut(e, "browser-design-mode", () => webview.setDesignMode(!webview.designModeActive), controller.signal);
-    };
-    window.addEventListener("keydown", handler);
-    return () => {
-      controller.abort();
-      window.removeEventListener("keydown", handler);
-    };
-  }, [active, designModeEnabled, webview]);
+  useShortcut("browser-design-mode", () => webview.setDesignMode(!webview.designModeActive), {
+    enabled: active && designModeEnabled,
+    // Text fields keep the chord.
+    when: browserShortcutAllowed,
+  });
 
   const annotateEscapeRef = useRef<() => void>(() => {});
   // The first Escape dismisses the chip (ElementChip stops propagation); the next
@@ -2145,6 +2136,7 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
     if (!snapshot) {
       const reason = result.error;
       if (reason === "cancelled" || reason === "superseded") return;
+      const designModeKeys = shortcutText("browser-design-mode");
       const description =
         reason === "element-not-found"
           ? "The selected element is no longer in the page. Click it again in design mode."
@@ -2152,7 +2144,7 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
             ? "Fork timed out — the page may be large. Reload the tab and try again."
             : reason === "capture-failed" || reason === "capture-error"
               ? "Capture failed. Reload the browser tab, re-enter design mode, and select the element again."
-              : `Reload the browser tab, enter design mode (${shortcutText("browser-design-mode")}), and select the element again.`;
+              : `Reload the browser tab, enter design mode${designModeKeys ? ` (${designModeKeys})` : ""}, and select the element again.`;
       toast.error("Could not fork this element.", { description });
       return;
     }
@@ -3207,6 +3199,7 @@ function ElementChip({
     };
   }, [onDismiss]);
 
+  const addKeys = useShortcutText("add-selection-to-chat");
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Escape") {
       e.preventDefault();
@@ -3214,18 +3207,10 @@ function ElementChip({
       onDismiss();
       return;
     }
-    // ⌘+L or Ctrl+L stages the selection in the active chat's composer.
-    // Also Enter (without Shift) submits. Shift/Option variants are
-    // rejected so this plain chord can't double-fire alongside other
-    // L-key chords (⇧⌘L is the internal copy-logs shortcut).
-    const isCmdL =
-      (e.metaKey || e.ctrlKey) &&
-      !e.shiftKey &&
-      !e.altKey &&
-      (e.key === "l" || e.key === "L");
+    // ⌘L stages the selection in the active chat's composer, and so does Enter.
     const isEnter =
       e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing;
-    if (isCmdL || isEnter) {
+    if (isEnter || isShortcut(e.nativeEvent, "add-selection-to-chat")) {
       e.preventDefault();
       onSubmit(text);
     }
@@ -3290,8 +3275,8 @@ function ElementChip({
             onKeyDown={handleKeyDown}
             placeholder={
               elements.length === 1
-                ? "Describe the change or ⌘L to add to chat"
-                : `Describe (${elements.length} elements) or ⌘L`
+                ? `Describe the change${addKeys ? ` or ${addKeys} to add to chat` : ""}`
+                : `Describe (${elements.length} elements)${addKeys ? ` or ${addKeys}` : ""}`
             }
             spellCheck={false}
             autoFocus

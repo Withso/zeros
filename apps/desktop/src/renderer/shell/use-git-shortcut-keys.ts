@@ -1,12 +1,8 @@
 import { useEffect, useRef } from "react";
 import { hasShortcutPriorityClaim } from "../features/agent/shortcut-priority";
+import { onShortcut } from "../state/shortcuts";
 import { useWorkspaceStore } from "../state/store";
-import {
-  gitShortcutsFor,
-  matchGitShortcut,
-  runGitShortcut,
-  type GitShortcutTarget,
-} from "./pr/git-shortcuts";
+import { GIT_SHORTCUTS, gitShortcutsFor, runGitShortcut, type GitShortcut, type GitShortcutTarget } from "./pr/git-shortcuts";
 
 /** Git keys on the workspace page. They fire from the composer too (the
  *  chords type nothing); an editor or canvas that handles a chord first keeps it. */
@@ -16,16 +12,12 @@ export function useGitShortcutKeys(target: GitShortcutTarget | null): void {
     latest.current = target;
   });
   useEffect(() => {
-    const handler = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.repeat || hasShortcutPriorityClaim()) return;
-      const kind = matchGitShortcut(event);
-      if (!kind || useWorkspaceStore.getState().activePage !== "workspace") return;
-      const current = latest.current;
-      if (!current || !gitShortcutsFor(current).has(kind)) return;
-      event.preventDefault();
-      runGitShortcut(kind, current);
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
+    const offs = (Object.keys(GIT_SHORTCUTS) as GitShortcut[]).map((kind) =>
+      onShortcut(`git-${kind}`, () => runGitShortcut(kind, latest.current), {
+        once: true,
+        when: () => !hasShortcutPriorityClaim() && useWorkspaceStore.getState().activePage === "workspace" &&
+          gitShortcutsFor(latest.current).has(kind),
+      }));
+    return () => offs.forEach((off) => off());
   }, []);
 }

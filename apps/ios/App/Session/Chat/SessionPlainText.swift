@@ -41,14 +41,20 @@ nonisolated struct SessionPlainText: Equatable, Sendable {
             case .list(let items): add(items)
             case .quote(let blocks): add(blocks, depth: depth)
             case .code(let code, _): lines.append(Line(text: code, style: .code))
-            case .table(let rows):
-                for (index, row) in rows.enumerated() {
-                    let cells = row.map { String($0.characters) }.joined(separator: "\t")
-                    lines.append(Line(text: cells, style: .body, follows: index > 0))
-                }
+            case .table(let rows): add(rows, follows: false)
+            case .chart(let chart):
+                if !chart.title.isEmpty { lines.append(Line(text: chart.title, style: .body)) }
+                add(chart.table, follows: !chart.title.isEmpty)
+            case .page(let page): lines.append(Line(text: page.title, style: .body))
             case .picture(let picture): lines.append(Line(text: picture.name, style: .body))
             case .divider: continue
             }
+        }
+    }
+
+    private mutating func add(_ rows: [[AttributedString]], follows: Bool) {
+        for (index, row) in rows.enumerated() {
+            lines.append(Line(text: SessionTableText.tabbed([row]), style: .body, follows: follows || index > 0))
         }
     }
 
@@ -68,5 +74,16 @@ nonisolated struct SessionPlainText: Equatable, Sendable {
                 lines[place] = Line(text: line.text, style: .item(place == first ? marker : "", depth: item.depth), follows: tight)
             }
         }
+    }
+}
+
+nonisolated enum SessionTableText {
+    /// Rows as lines and columns with tabs between them, which Numbers, Excel and Notes paste as a table.
+    static func tabbed(_ rows: [[AttributedString]]) -> String {
+        rows.map { row in
+            row.map { cell in
+                String(cell.characters).split(whereSeparator: { $0.isNewline || $0 == "\t" }).joined(separator: " ")
+            }.joined(separator: "\t")
+        }.joined(separator: "\n")
     }
 }

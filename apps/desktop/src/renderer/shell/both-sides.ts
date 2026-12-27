@@ -1,7 +1,7 @@
 // ⌘. hides the sidebar and the right panel together, and brings back what it hid.
 import { useEffect, useRef } from "react";
 
-import { handleShortcut } from "../state/shortcuts";
+import { useShortcut } from "../state/shortcuts";
 import { getShellTabs } from "./shell-tabs-store";
 import { setSidebarCollapsed, sidebarCollapsed, useSidebarCollapsed } from "./sidebar-collapsed";
 import { closeSidebarPeek, dockSidebarPeek } from "./sidebar-peek";
@@ -72,19 +72,13 @@ export function useBothSidesToggle(shell: {
       else if (!next.sidebar) closeSidebarPeek({ instant: true });
       else if (!dockSidebarPeek()) setSidebarCollapsed(false);
     };
-    const controller = new AbortController();
-    const onKeyDown = (event: KeyboardEvent) => {
-      // A Design canvas with the keyboard claims the key for its own panels.
-      if (!event.repeat) handleShortcut(event, "toggle-both-sides", toggle, controller.signal);
-    };
     toggleShown = toggle;
-    window.addEventListener("keydown", onKeyDown);
     return () => {
       if (toggleShown === toggle) toggleShown = null;
-      controller.abort();
-      window.removeEventListener("keydown", onKeyDown);
     };
   }, []);
+  // A Design canvas with the keyboard claims the key for its own panels.
+  useShortcut("toggle-both-sides", toggleBothSides, { once: true });
 }
 
 export function resetBothSidesForTests(): void {

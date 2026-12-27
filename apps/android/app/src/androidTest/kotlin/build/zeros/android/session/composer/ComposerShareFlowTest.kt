@@ -23,6 +23,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.composer.Composer
 import build.zeros.composer.ComposerProblem
+import build.zeros.composer.MessageToChange
 import build.zeros.composer.above.ComposerAbove
 import build.zeros.composer.field.ComposerField
 import build.zeros.composer.intake.Received
@@ -33,8 +34,11 @@ import build.zeros.composer.share.Sharing
 import build.zeros.composer.share.address
 import build.zeros.composer.share.shareTarget
 import build.zeros.core.chat.ChatAddress
+import build.zeros.core.composer.Draft
 import build.zeros.core.composer.TileContent
 import build.zeros.core.composer.TileState
+import build.zeros.core.composer.Words
+import build.zeros.core.composer.written
 import build.zeros.design.ZerosTheme
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -47,6 +51,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.util.concurrent.CountDownLatch
 
 /** From the chat a person picks to its field, where everything waits and nothing is sent: frames 32 and 33. */
 @RunWith(AndroidJUnit4::class)
@@ -160,6 +165,53 @@ class ComposerShareFlowTest {
         assertEquals("Look at this\nhttps://zeros.build", field.state.words.words.text)
         assertEquals("Look at this\nhttps://zeros.build", draft.words.text)
         assertTrue(desk.session.sent.isEmpty())
+    }
+
+    @Test
+    fun aMessageThatIsBeingChangedStaysAsItIs() {
+        chat = desk.chat
+        rule.waitForIdle()
+        val changed = mutableListOf<Draft>()
+        val message = MessageToChange("m1", Draft(Words("Run it")), onSave = { draft, _ -> changed += draft })
+        onMain { field.edit(message) }
+        onMain { desk.composers.share(received(screenshot(), text = "Why do they jump?"), desk.chat) }
+        waitFor { draft.words.text == "Why do they jump?" && draft.tiles.size == 1 && coming.isEmpty() }
+        rule.onNodeWithText("Run it").assertIsDisplayed()
+        assertTrue(tiles.isEmpty())
+        onMain { field.send() }
+        assertEquals("Run it", changed.single().words.written)
+        assertTrue(changed.single().tiles.isEmpty())
+        rule.onNodeWithText("Why do they jump?").assertIsDisplayed()
+        waitFor { tiles.singleOrNull()?.state is TileState.Ready }
+        assertTrue(desk.session.sent.isEmpty())
+    }
+
+    /** Android takes the files back from a screen that ends, and that may be right after the tap on the chat. */
+    @Test
+    fun whoGoesStraightBackLosesNoFile() {
+        val other = desk.other
+        val app = HoldingApp(rule.activity, other)
+        desk.close()
+        desk = FakeDesk(app, other = other)
+        val sharing = Sharing(app, desk.scope, other.resolver)
+        val files = Array(40) { other.offer("$it".encodeToByteArray(), "$it.txt", "text/plain") }
+        onMain { sharing.take(received(*files)) }
+        waitFor {
+            sharing.look.value
+                ?.files
+                ?.none { it.isComing } == true
+        }
+        other.gate = CountDownLatch(1)
+        onMain {
+            sharing.give(desk.chat, desk.composers)
+            other.isUnwilling = true
+        }
+        waitFor { other.opened.isNotEmpty() }
+        assertEquals(files.map { it.uri }.toSet(), other.held.toSet())
+        other.gate.countDown()
+        waitFor { draft.tiles.size == files.size && coming.isEmpty() }
+        assertTrue(draft.tiles.all { it.state == TileState.Waiting })
+        waitFor { other.held.isEmpty() }
     }
 
     @Test

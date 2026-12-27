@@ -52,6 +52,7 @@ class ChatReaderTest {
             end
             > Stop
             [Ran 1] 1 failed
+            -- stopped Unknown
             """.trimIndent(),
             page.items.joinToString("\n") { it.sketch() },
         )
@@ -114,6 +115,24 @@ class ChatReaderTest {
             }
             assertEquals(whole.size, reader.read(chat.transcript()).ids.size)
         }
+    }
+
+    @Test
+    fun `a group that a page had cut is found again after the app began anew`() {
+        val chat = SavedChat().apply { work() }
+        val whole = ChatReader().read(chat.transcript())
+        var cut = 0
+        for (from in chat.messages.indices) {
+            // Without its helper, what that did stands in a group of the chat.
+            if (chat.messages.drop(from).any { "parentToolId" in it.payload }) continue
+            for (group in ChatReader().read(chat.transcript(from)).items.filterIsInstance<Group>()) {
+                if (whole.items.any { it.id == group.id }) continue
+                val found = assertNotNull(whole.group(group.id), "from $from")
+                assertTrue(found.steps.map { it.id }.containsAll(group.steps.map { it.id }))
+                cut++
+            }
+        }
+        assertTrue(cut > 0)
     }
 
     private fun Message.isHelperOrPart() = "parentToolId" in payload || "\"subagent\"" in payload

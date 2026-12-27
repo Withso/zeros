@@ -9,13 +9,18 @@ struct SessionTimelineScroll: View {
     @State private var openedAt: String?
     /// How far below the top it began then.
     @State private var openedTop: CGFloat?
-    /// The rows of a long chat are scroll targets: from the start when it opens where you left it, else once it is
-    /// scrolled. With them from the start, one opened at its end at the largest text size showed none of its rows.
+    /// The rows of a long chat are scroll targets only while it stands at one of them: where you left it, or a message it
+    /// jumped to. Turning them on makes the lazy stack guess all heights anew, and under a finger it then showed no row at
+    /// all. While they are on, a jump to the end as the keyboard comes goes too far by the keyboard's height, and shows
+    /// none either. So they are off at the end.
     @State private var targetsOn: Bool
     /// A long chat builds only the rows in sight. A lazy stack guesses the height of the others, and in a chat about one
     /// screen high its guess and the scroll chased each other until the app froze, so a short chat builds all its rows.
     @State private var isLazy: Bool
     @State private var placed = false
+    /// A chat that opens where you left it is clear until it stands there, for a quarter of a second at most. iOS 27 often
+    /// showed the end of a long one first, as the row it opens at wasn't laid out yet.
+    @State private var isShown: Bool
     @State private var track = SessionScrollTrack()
     /// Something came while you read further up.
     @State private var unseen = false
@@ -45,6 +50,7 @@ struct SessionTimelineScroll: View {
         _openedAt = State(initialValue: place)
         _openedTop = State(initialValue: place == nil ? nil : model.store.placeTop)
         _targetsOn = State(initialValue: place != nil)
+        _isShown = State(initialValue: place == nil)
         let isLazy = items.count > 40 || model.store.transcript.value?.read.nextRangeRequest != nil
         _isLazy = State(initialValue: isLazy)
         _isLong = State(initialValue: isLazy ? true : nil)
@@ -60,8 +66,8 @@ struct SessionTimelineScroll: View {
 
     var body: some View {
         let outgoing = SessionOutgoing.messages(model), page = page
-        let rows = SessionTimelineRow.all(page.items, turns: page.turns, outgoing: outgoing, files: extras.files,
-                                          stopped: extras.stopped, above: model.backgroundRows.helpers)
+        let rows = SessionTimelineRow.all(page.items, turns: page.turns, changes: model.turnChanges, outgoing: outgoing,
+                                          files: extras.files, stopped: extras.stopped, above: model.backgroundRows.helpers)
         let ids = outgoing.map(\.id)
         measured(chat(page, rows), rows)
             .onAppear(perform: appear)
@@ -93,7 +99,7 @@ struct SessionTimelineScroll: View {
                     SessionChatLoader(label: "Loading new messages").frame(height: 24).accessibilityIdentifier("news-loader")
                 }
             }
-            .opacity(editing == nil ? 1 : 0.35)
+            .opacity(!isShown ? 0 : editing == nil ? 1 : 0.35)
             .animation(.easeOut(duration: 0.2), value: editing)
         }
         .environment(\.sessionChatWidth, width)
@@ -103,8 +109,13 @@ struct SessionTimelineScroll: View {
         // The end would otherwise win over the place you left, and with the chat already laid out nothing else moves it.
         .defaultScrollAnchor(openedAt == nil ? UnitPoint.bottom : nil, for: .initialOffset)
         .defaultScrollAnchor(.topLeading, for: .alignment)
+        // The end goes up in one movement with the message field and the keyboard. `follow` alone gets there in one step,
+        // before them. A lazy chat has only `follow`: with its guessed heights iOS 27 jumps first, or stops short of the end.
+        .defaultScrollAnchor(model.atEnd && !isLazy ? UnitPoint.bottom : nil, for: .sizeChanges)
         .scrollPosition($position, anchor: .top)
-        .scrollDismissesKeyboard(.immediately)
+        // `scrolled` closes the field. Left to the scroll view, the field drops to the bottom in one step, with the
+        // keyboard still sliding down over it, and closes only after that.
+        .scrollDismissesKeyboard(.never)
     }
 
     /// What the chat learns from where it is scrolled to, and what moves it.
@@ -123,7 +134,10 @@ struct SessionTimelineScroll: View {
                 track.nearTop = near
                 loadEarlier()
             }
-            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { track.offset = $1 }
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { old, offset in
+                track.offset = offset
+                if offset < 1, old >= 1 { reachedTop() }
+            }
             .onScrollPhaseChange { _, phase in scrolled(phase) }
             .onChange(of: typeSize) { resized() }
             .onChange(of: editing) { _, id in if let id { go(to: id) } }
@@ -179,9 +193,14 @@ struct SessionTimelineScroll: View {
         if placed { judge() } else { model.atEnd = openedAt == nil }
         if model.jumpTarget != nil {
             placed = true
+            isShown = true
         } else if let place = openedAt, !placed {
             placed = true
             settle(at: place, asLeft: true)
+            Task {
+                try? await Task.sleep(for: .milliseconds(250))
+                isShown = true
+            }
         } else if !store.transcript.loading {
             place()
         }
@@ -212,23 +231,24 @@ struct SessionTimelineScroll: View {
         if place != nil, !targetsOn { targetsOn = true }
         track.byHand = false
         track.stopFollowing()
-        track.aim = nil
+        track.stopStepping()
+        track.steps = 0
         track.isOpening = asLeft && openedTop != nil
         track.isSettling = true
+        track.isToRow = place != nil
         if track.isOpening, track.opened != nil, track.offset != nil { lift() } else { bring(to: place) }
         track.settling?.cancel()
         track.settling = Task {
-            for _ in 0..<3 {
-                try? await Task.sleep(for: .milliseconds(150))
+            // The row it opens at can be missing from the first layout, and nothing says so. It looks again at once.
+            for pause in track.isOpening ? [20, 20, 40, 70, 150, 150] : [150, 150, 150] {
+                try? await Task.sleep(for: .milliseconds(pause))
                 guard !Task.isCancelled, !track.byHand else { return }
-                // The rows stand still now, so it goes by where the chat really is and not by where the last step went.
-                track.aim = nil
                 if track.isOpening, track.opened != nil { lift() } else { bring(to: place) }
             }
             try? await Task.sleep(for: .milliseconds(150))
             guard !Task.isCancelled else { return }
             track.isSettling = false
-            if !track.isScrolling { judge() }
+            if !track.isScrolling { rest() }
         }
     }
 
@@ -238,11 +258,26 @@ struct SessionTimelineScroll: View {
 
     /// The row the chat opens at stands at the top now, and its first lines go above it again as far as they were. Whether
     /// they do is measured, not worked out, so a second step takes away what the first one missed.
+    ///
+    /// A chat that is held at a number takes that number once more with every new layout, without the bar over it, and stands
+    /// too low by the bar's height for a moment or for good. So a step lets go of its number once it is laid out, and what
+    /// the chat reports until then leads to no other step.
     private func lift() {
-        guard track.isOpening, !track.byHand, let missed, let from = track.aim ?? track.offset else { return }
-        let aim = from + missed
-        track.aim = aim
-        position.scrollTo(y: aim)
+        guard track.isOpening, !track.byHand, !track.isStepping, track.steps < SessionScrollTrack.mostSteps, let missed,
+              let from = track.offset else { return }
+        track.steps += 1
+        track.isStepping = true
+        let isInSight = isOpenedInSight
+        if isInSight { position.scrollTo(y: from + missed) } else { bring(to: openedAt) }
+        track.stepping = Task {
+            try? await Task.sleep(for: .milliseconds(40))
+            guard !Task.isCancelled else { return }
+            if isInSight { position = ScrollPosition(idType: String.self) }
+            try? await Task.sleep(for: .milliseconds(40))
+            guard !Task.isCancelled else { return }
+            track.isStepping = false
+            lift()
+        }
     }
 
     /// How far the row it opens at stands from where it was, if that is more than a point.
@@ -251,12 +286,21 @@ struct SessionTimelineScroll: View {
         return top - openedTop
     }
 
+    /// The row it opens at stands at the top, or where it was, or less than a screen from there. Just after the app started it
+    /// can say for a moment that it stands far below. A step by that much took the chat to its end and the row out of the
+    /// layout, so that nothing corrected it. The chat goes back to the row by its name then.
+    private var isOpenedInSight: Bool {
+        guard let openedTop, let top = track.opened, let room = track.end?.room else { return true }
+        return top < room && top > openedTop - room
+    }
+
     /// The row it opens at was laid out somewhere else. It is held where you left it until something else moves the chat:
     /// the bar over the chat can take its room more than a second after it came in, and the chat went up by as much.
     private func liftAgain() {
-        guard track.isOpening, !track.byHand, missed != nil else { return }
+        if !isShown, missed == nil { isShown = true }
+        guard track.isOpening, !track.byHand, !track.isStepping, missed != nil else { return }
         if track.isSettling {
-            if track.limit.allows() { lift() }
+            lift()
         } else if track.late < 5 {
             track.late += 1
             settle(at: openedAt, asLeft: true)
@@ -266,9 +310,10 @@ struct SessionTimelineScroll: View {
     /// Leaving keeps the place you last stopped at for the next time. A chat you only looked at keeps the one it opened at.
     private func leave() {
         track.settling?.cancel()
-        track.isSettling = false
+        track.stopStepping()
         track.stopFollowing()
-        if track.isScrolling { keepPlace() }
+        if track.isScrolling, !track.isHeld { keepPlace() }
+        track.isSettling = false
         guard track.moved else { return }
         store.place = track.place
         store.placeTop = track.placeTop
@@ -276,7 +321,7 @@ struct SessionTimelineScroll: View {
 
     private func keepPlace() {
         let isAtEnd = model.atEnd || track.toLatest, edge = isAtEnd ? nil : track.edge
-        track.place = isAtEnd ? nil : edge?.id ?? track.top ?? position.viewID(type: String.self)
+        track.place = isAtEnd ? nil : edge?.id ?? track.top ?? track.first?.id ?? position.viewID(type: String.self)
         // At the very top nothing reaches over it: the first row begins below the lines that say when the chat began.
         track.placeTop = edge?.top ?? (isAtEnd || track.first?.id != track.place ? nil : track.first?.top)
         track.toLatest = false
@@ -291,20 +336,46 @@ struct SessionTimelineScroll: View {
         if phase == .interacting || (phase != .idle && phase != .tracking && !track.isSettling) { track.letGo() }
         if phase == .interacting {
             track.byHand = true
+            track.isSettling = false
             track.toLatest = false
             track.stopFollowing()
             track.earlierFailed = false
             model.jumpTarget = nil
+            if model.fieldFocused { model.fieldFocused = false }
             loadEarlier()
         }
-        // Your scroll, or one VoiceOver makes, reads where it takes the chat from now on.
-        if phase != .idle, !track.toLatest, !targetsOn { targetsOn = true }
         // Read where it stops, not as the screen is taken away: by then it can report nothing in sight. A jump to the end
-        // that stopped short of it still goes on.
-        if phase == .idle, !track.toLatest || track.end?.isNear != false {
-            judge()
-            keepPlace()
+        // that stopped short of it still goes on. iOS 27 also says so before the chat appeared, when it stands nowhere yet.
+        if phase == .idle, placed || track.byHand, !track.toLatest || track.end?.isNear != false {
+            rest()
+            // What brings the chat to a row is no scroll of yours. Its place in between once took the place you had left.
+            if !track.isHeld { keepPlace() }
         }
+    }
+
+    /// A tap on the status bar takes the chat to its top and reports no scroll, so nothing else keeps that place.
+    private func reachedTop() {
+        guard placed, !track.isScrolling, !track.isHeld else { return }
+        Task {
+            // The rows say where they are a moment later.
+            try? await Task.sleep(for: .milliseconds(150))
+            if !track.isScrolling, !track.isHeld, let offset = track.offset, offset < 1 { keepPlace() }
+        }
+    }
+
+    /// The chat has come to rest. At its end it goes to no row any more, unless that is still to come.
+    private func rest() {
+        judge()
+        guard isLazy, targetsOn, model.atEnd, !track.isSettling else { return }
+        track.letGo()
+        untarget()
+        position.scrollTo(edge: .bottom)
+    }
+
+    private func untarget() {
+        targetsOn = false
+        // Nothing reports what is first on screen now. Your place is read from the rows themselves.
+        track.top = nil
     }
 
     private func moved(from old: SessionTimelineEnd?, to new: SessionTimelineEnd) {
@@ -318,7 +389,7 @@ struct SessionTimelineScroll: View {
             // It comes in out of sight, as the chat goes along with its end.
             isLong = true
         }
-        guard placed || track.byHand else { return }
+        guard placed || track.byHand, !track.isComing else { return }
         // Words that are written at the end, and a message field that grows, keep the chat at its end.
         // On its way to the end it counts as there.
         switch new.step(from: old, wasAtEnd: model.atEnd || track.toLatest, isHeld: editing == nil && !track.isLeaving) {
@@ -334,7 +405,7 @@ struct SessionTimelineScroll: View {
 
     /// The chat stands still, so its newest place says whether that is its end.
     private func judge() {
-        if let end = track.end, placed || track.byHand { stand(end.isNear) }
+        if let end = track.end, placed || track.byHand, !track.isComing { stand(end.isNear) }
     }
 
     /// Goes along with its end. A jump can get lost while something else moves the chat, and then nothing reports a new
@@ -352,7 +423,7 @@ struct SessionTimelineScroll: View {
                 position.scrollTo(edge: .bottom)
             }
             track.isFollowing = false
-            if !track.isScrolling { judge() }
+            if !track.isScrolling { rest() }
         }
     }
 
@@ -376,19 +447,21 @@ struct SessionTimelineScroll: View {
     private func grown(_ chat: Grown) {
         guard !isLazy, chat.count > 40, !track.isScrolling, chat.count > 120 || (!chat.isWorking && model.atEnd) else { return }
         isLazy = true
-        settle(at: model.atEnd ? nil : track.top)
+        settle(at: model.atEnd ? nil : track.edge?.id ?? track.top)
     }
 
     private func jumpToLatest() {
         // A jump that still brings the chat to where it opened would pull it back.
         track.settling?.cancel()
-        track.isOpening = false
+        track.isSettling = false
+        track.letGo()
         track.byHand = false
         track.place = nil
         track.placeTop = nil
         track.moved = true
         track.toLatest = true
         stand(true)
+        if isLazy { untarget() }
         withAnimation(reduceMotion ? nil : .snappy) { position.scrollTo(edge: .bottom) }
         track.settling = Task {
             // A long way down goes over rows whose heights were only guessed, and can stop short. It can also get lost while
@@ -408,16 +481,29 @@ struct SessionTimelineScroll: View {
         if !targetsOn { targetsOn = true }
         track.settling?.cancel()
         track.stopFollowing()
-        track.isOpening = false
+        track.letGo()
         track.toLatest = false
         // The chat stands where you asked for, so opening it doesn't take it to its end any more.
         placed = true
+        track.isSettling = true
+        track.isToRow = false
+        track.place = id
+        track.placeTop = 0
+        track.moved = true
         withAnimation(reduceMotion ? nil : .snappy) { position.scrollTo(id: id, anchor: .top) }
         track.settling = Task {
             for pause in [450, 200] {
                 try? await Task.sleep(for: .milliseconds(pause))
-                guard !Task.isCancelled, !track.isByHandNow else { return }
+                guard !Task.isCancelled else { return }
+                if track.isByHandNow { break }
                 position.scrollTo(id: id, anchor: .top)
+            }
+            try? await Task.sleep(for: .milliseconds(100))
+            guard !Task.isCancelled else { return }
+            track.isSettling = false
+            if !track.isScrolling {
+                rest()
+                keepPlace()
             }
         }
     }

@@ -68,6 +68,19 @@ class RoomSearchTest {
         }
 
     @Test
+    fun `counts the space between the words as one`() =
+        search { phone, search ->
+            val typed = "\tpuzzle  \n moves\n"
+            assertEquals("puzzle moves", RoomSearch.words(typed))
+            search.type(phone, typed)
+            phone.wait(1.seconds)
+            assertEquals(listOf("search puzzle moves"), phone.server.news())
+            assertEquals("puzzle moves", search.state.value.words)
+            assertEquals("", RoomSearch.words("  \n"))
+            assertEquals(1_000, RoomSearch.words("a".repeat(300_000)).length)
+        }
+
+    @Test
     fun `searches the messages once the person stops typing`() =
         search { phone, search ->
             phone.server.hits =
@@ -149,5 +162,7 @@ class RoomSearchTest {
         assertTrue(far.startsWith("…aaa") && far.endsWith("b…"), far)
         assertEquals(31, far.indexOf("word"))
         assertEquals(122, far.length)
+        // One word may not be longer than a line, as Android can't show a huge one.
+        assertEquals(121, matchingLine("a,b;".repeat(50_000), "missing").length)
     }
 }

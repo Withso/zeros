@@ -39,10 +39,11 @@ struct SessionTitleMenu: View {
         .accessibilityIdentifier("session-title")
     }
 
-    /// A chat without a message is new: its own name leads, and the workspace stands below.
+    /// A chat without a message is new: its own name leads, and the workspace stands below. It leads too where this
+    /// version of the app can't read the workspace.
     static func words(_ model: SessionModel) -> (title: String, place: String, detail: String) {
         let repository = model.row?.repository.repositoryName ?? "", chat = model.listedChat.name
-        if SessionTimelineState.current(model) == .empty { return (chat, title(model), repository) }
+        if title(model).isEmpty || SessionTimelineState.current(model) == .empty { return (chat, title(model), repository) }
         return (title(model), repository, model.isAsleep && !model.isArchived ? String(localized: "Asleep") : chat)
     }
 }

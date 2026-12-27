@@ -6,6 +6,7 @@ import build.zeros.core.auth.AccountKey
 import build.zeros.core.chat.ChatAddress
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
+import java.io.IOException
 
 /** The messages of one session that are on their way, as text. */
 public class SavedSendQueue(
@@ -49,6 +50,9 @@ public interface SavedSends {
         organizationId: String,
     ): List<ChatAddress>
 
+    /** Each message of the account, wherever it goes. Throws [java.io.IOException] if they can't be read now. */
+    public suspend fun messages(account: AccountKey): List<String>
+
     /** All of a workspace that this account can't see any more. */
     public suspend fun eraseSends(
         account: AccountKey,
@@ -67,6 +71,14 @@ private class Head(
     val goesOn: Boolean? = null,
     val editing: String? = null,
 )
+
+/** What [account] still has to send. Null while that isn't known. */
+public suspend fun SavedSends.unsent(account: AccountKey): List<MessageContent>? =
+    try {
+        messages(account).map { (decoded(QueuedMessage.serializer(), it) ?: return null).content }
+    } catch (_: IOException) {
+        null
+    }
 
 /** What this version can't read stays saved as it is. */
 internal fun SavedSendQueue.queue(): SendQueue {

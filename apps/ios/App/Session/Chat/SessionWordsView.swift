@@ -11,11 +11,13 @@ extension EnvironmentValues {
     }
 }
 
-/// What the agent said, and under a finished answer its two buttons.
+/// What the agent said, and under a finished answer the files it changed and its two buttons.
 struct SessionWordsView: View {
     let words: SessionWords
     /// What the answer took.
     let turn: SessionTurn?
+    /// The files its turn changed.
+    let changes: [TurnChange]
     let model: SessionModel
     let isInChat: Bool
     @Environment(\.sessionChatWidth) private var width
@@ -30,6 +32,7 @@ struct SessionWordsView: View {
                 } preview: {
                     preview
                 }
+            if !changes.isEmpty { SessionTurnChanges(changes: changes, model: model) }
             if words.isAnswer { SessionAnswerFooter(words: words) }
         }
         .accessibilityElement(children: .contain)

@@ -54,6 +54,14 @@ struct ComposerTileView: View {
     let retry: () -> Void
     let usePictures: () -> Void
 
+    /// Where a touch is for the ×, or for the arrow before it. Everywhere else it is for the tile.
+    static func buttons(_ face: ComposerTileFace, in tile: CGRect) -> CGRect {
+        let side = ComposerTileRemove.side(face)
+        let width = face.canRetry && !face.isPicture ? side + ComposerSize.touch : side
+        return CGRect(x: tile.maxX - width, y: face.isPicture ? tile.minY : tile.midY - side / 2,
+                      width: width, height: side)
+    }
+
     var body: some View {
         Group {
             if tile.face.isPicture {
@@ -244,6 +252,9 @@ private struct ComposerTileRemove: View {
     let face: ComposerTileFace
     let action: () -> Void
 
+    /// 44 would reach past the middle of a picture, and a tap there has to open it.
+    static func side(_ face: ComposerTileFace) -> CGFloat { face.isPicture ? 30 : ComposerSize.touch }
+
     var body: some View {
         Button(action: action) {
             Image("lucide-x").font(.system(size: 11, weight: .bold))
@@ -251,7 +262,7 @@ private struct ComposerTileRemove: View {
                 .frame(width: 22, height: 22)
                 .background(face.isPicture ? Color(white: 0.078, opacity: 0.78) : .white.opacity(0.10), in: .circle)
                 .padding(face.isPicture ? 5 : 10)
-                .frame(width: ComposerSize.touch, height: ComposerSize.touch,
+                .frame(width: Self.side(face), height: Self.side(face),
                        alignment: face.isPicture ? .topTrailing : .trailing)
                 .contentShape(.rect)
         }

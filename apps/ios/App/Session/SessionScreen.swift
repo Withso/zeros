@@ -18,7 +18,9 @@ struct SessionScreen: View {
 
     var body: some View {
         @Bindable var model = model
-        SessionTimeline(model: model)
+        // One view around whatever the chat shows. Without it all that follows belongs to each of its states, and the message
+        // field is made again, without its keyboard, when the chat was read.
+        ZStack { SessionTimeline(model: model) }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             // iOS 27 draws a lighter band with a line under the bar otherwise.
             .scrollEdgeEffectStyle(.soft, for: .top)
@@ -30,6 +32,7 @@ struct SessionScreen: View {
                 if !SessionTimelineState.current(model).isQuiet { bottom.background { fade } }
             }
             .readsBottomInset(into: $safeBottom)
+            .ignoresSafeArea(model.field.isAbovePanel ? .keyboard : [], edges: .bottom)
             .background(ZerosColor.canvas)
             .sessionDrop(model: model)
             // The bar shows the title menu; the name is for VoiceOver and the back button's menu.

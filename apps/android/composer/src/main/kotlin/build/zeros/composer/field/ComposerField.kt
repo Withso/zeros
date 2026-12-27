@@ -22,6 +22,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -115,6 +116,7 @@ private fun Field(
     }
     val isOpen = state.isFocused || state.isWanted || state.hasPhotos || look.tiles.isNotEmpty() || look.isChanging
     CloseWithTheKeyboard(state)
+    CloseBeforeTheChat(state)
     LaunchedEffect(state.isWanted) {
         if (state.isWanted) {
             state.focus.requestFocus()
@@ -221,6 +223,16 @@ private fun CloseWithTheKeyboard(state: ComposerState) {
     }
 }
 
+/**
+ * The keyboard closes itself when a person goes back. While it is still on its way, or stands on a desk, the swipe would
+ * leave the chat.
+ */
+@Composable
+private fun CloseBeforeTheChat(state: ComposerState) {
+    val focus = LocalFocusManager.current
+    BackHandler(state.isFocused && state.over == null) { focus.clearFocus() }
+}
+
 @Composable
 private fun WordsPlace(
     look: ComposerLook,
@@ -232,6 +244,8 @@ private fun WordsPlace(
     onLines: (Int) -> Unit,
 ) {
     val density = LocalDensity.current
+    // A field that goes with its focus tells nobody.
+    DisposableEffect(state) { onDispose { state.isFocused = false } }
     var held by remember { mutableStateOf(Rect.Zero) }
     val touches =
         WordsTouches(

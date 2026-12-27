@@ -319,7 +319,7 @@ export function sendBlocker(error: unknown): SendBlocker {
     if (error.code === "agent_login_required") return { kind: "reconnect", agent: error.agent ?? null };
     if (error.code === "project_changed") return { kind: "project" };
     if (error.code === "bot_delivery_unavailable") return { kind: "unavailable", message: "Delivery isn’t available" };
-    if (error.status >= 500 || error.status === 0 || error.status === 408) return { kind: "unconfirmed" };
+    if (outcomeUnknown(error)) return { kind: "unconfirmed" };
     return { kind: "failed", message: error.message || "Couldn’t send" };
   }
   if (typeof navigator !== "undefined" && navigator.onLine === false) return { kind: "offline" };
@@ -356,6 +356,16 @@ export function isMissing(error: unknown): boolean {
 export function isRevisionConflict(error: unknown): boolean {
   return error instanceof ControlPlaneError && error.status === 409 &&
     (error.code === "bot_revision_conflict" || error.code === "revision_conflict" || error.code === "conflict");
+}
+
+/** The Bot is already past this action, for example paused elsewhere. */
+export function isLifecycleConflict(error: unknown): boolean {
+  return error instanceof ControlPlaneError && error.status === 409 && error.code === "bot_lifecycle_conflict";
+}
+
+/** A lost answer, a timeout or a server fault: the write may have happened. */
+export function outcomeUnknown(error: unknown): boolean {
+  return !(error instanceof ControlPlaneError) || error.status >= 500 || error.status === 0 || error.status === 408;
 }
 
 export function errorText(error: unknown, fallback: string): string {

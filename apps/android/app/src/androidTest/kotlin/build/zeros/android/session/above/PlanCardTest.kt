@@ -2,18 +2,16 @@ package build.zeros.android.session.above
 
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -22,20 +20,21 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import build.zeros.android.session.SessionSamples
 import build.zeros.core.AgentId
 import build.zeros.core.ServerValue
 import build.zeros.core.asks.Answer
 import build.zeros.core.asks.Delivery
 import build.zeros.core.asks.Plan
 import build.zeros.core.asks.WaitingAsk
-import build.zeros.design.ZerosCard
+import build.zeros.core.turns.Working
 import build.zeros.design.ZerosColors
-import build.zeros.design.ZerosType
 import build.zeros.session.above.AboveMenu
 import build.zeros.session.above.DecidedPlanCard
 import build.zeros.session.above.FoldedApproval
 import build.zeros.session.above.PlanCard
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -47,7 +46,7 @@ class PlanCardTest {
     @get:Rule
     val compose = createAndroidComposeRule<ComponentActivity>()
 
-    private val stage by lazy { AboveStage(compose).apply { open() } }
+    private val stage by lazy { AboveStage(compose, SessionSamples.planning).apply { open() } }
     private val answers = mutableListOf<Answer>()
     private var opens = 0
     private var copies = 0
@@ -75,11 +74,7 @@ class PlanCardTest {
                 menu = menu,
             )
         }
-        if (words.isEmpty()) {
-            stage.show(isNew, menu) { card() }
-        } else {
-            stage.show(isNew, menu, AboveStage.KEYBOARD, field = { Written(words) }) { card() }
-        }
+        stage.show(isNew, menu, words.ifEmpty { null }) { card() }
     }
 
     private fun assertShows(vararg words: String) {
@@ -137,6 +132,9 @@ class PlanCardTest {
         stage.screenshot("session-058-off")
         button("Reject").assertIsNotEnabled()
         button("Approve").assertIsNotEnabled()
+        // Its arrow isn't the brightest thing of the card then.
+        val arrow = stage.icon("More choices").captureToImage().toPixelMap()
+        assertEquals(ZerosColors.bg4, arrow[arrow.width / 4, arrow.height / 2])
         stage.icon("More choices").performClick()
         stage.press("Implement in new chat")
         assertEquals(listOf<Answer>(Answer.ImplementInNewChat), answers)
@@ -188,6 +186,7 @@ class PlanCardTest {
 
     @Test
     fun aDecidedPlanInTheChat() {
+        stage.behind = SessionSamples.asking
         stage.show {
             Column(Modifier.padding(4.dp), Arrangement.spacedBy(14.dp)) {
                 DecidedPlanCard("Working rows use the run stream", isApproved = false, { opens++ })
@@ -207,6 +206,9 @@ class PlanCardTest {
         stage.fontScale = 2f
         show()
         assertShows("Reject", "Approve")
+        // As in frame 14: the white one is on top, and the title begins at the edge.
+        val (yes, no) = listOf("Approve", "Reject").map { button(it).fetchSemanticsNode().boundsInRoot }
+        assertTrue(yes.bottom < no.top)
         stage.screenshot("session-058-large")
         stage.fontScale = 1.3f
         show(words = NOTE)
@@ -215,15 +217,6 @@ class PlanCardTest {
     }
 
     /** As high as the drawn field with two rows. */
-    @Composable
-    private fun Written(words: String) {
-        ZerosCard(padding = 0.dp) {
-            Box(Modifier.fillMaxWidth().height(88.dp).padding(16.dp, 12.dp)) {
-                Text(words, color = ZerosColors.fg1, style = ZerosType.body)
-            }
-        }
-    }
-
     internal companion object {
         const val NOTE = "leave the gallery out, and add the archived rows"
         val PLAN =

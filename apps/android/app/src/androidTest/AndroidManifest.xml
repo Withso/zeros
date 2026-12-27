@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+        <!-- Another app than the one that is tested: it runs by itself, with the rights of the tests' own package. -->
+        <activity
+            android:name="build.zeros.android.OtherGallery"
+            android:exported="true" />
+    </application>
+</manifest>

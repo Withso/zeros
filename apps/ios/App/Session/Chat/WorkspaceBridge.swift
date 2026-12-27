@@ -145,8 +145,10 @@ actor WorkspaceBridge: WorkspaceRequests {
     private func rest() {
         resting = nil
         guard !wanted else { return }
-        // The run ends with its socket, or, while it waits to try again, with its task.
+        // The run ends with its socket, or, while it waits to try again, with its task. A request that comes before it has
+        // ended waits for the next connection.
         socket?.close()
+        socket = nil
         running?.cancel()
     }
 

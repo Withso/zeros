@@ -9,8 +9,8 @@
 // The rows are ordinary menu items, so the menu's keyboard navigation and
 // focus keep working; choosing one never closes the menu. A hidden group keeps
 // its count, so the user can see what the eye takes out of view. A pinned group
-// (Archived, which always paints last) can be hidden but not moved, and the
-// movable groups stay above it.
+// (Archived, which always paints last) can be hidden but not moved, and a fixed
+// one (My workspaces, in View > Sections) neither; the movable ones stay above.
 
 import { useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Eye, EyeOff, GripVertical } from "lucide-react";
@@ -24,24 +24,31 @@ export interface SidebarGroupOrderItem {
   label: string;
   count?: number;
   pinned?: boolean;
+  /** Shows the whole label on hover: a person's own name can be cut off. */
+  titled?: boolean;
+  /** Always last and always shown: neither a grip nor an eye. */
+  fixed?: boolean;
 }
 
 export function SidebarGroupOrderList({
+  label = "Groups",
   items,
   hidden,
   onReorder,
   onToggleHidden,
 }: {
+  label?: string;
   items: readonly SidebarGroupOrderItem[];
   hidden: readonly string[];
-  onReorder: (keys: string[]) => void;
+  /** The new order, and the one that moved. */
+  onReorder: (keys: string[], moved: string) => void;
   onToggleHidden: (key: string, hidden: boolean) => void;
 }) {
   const listRef = useRef<HTMLDivElement | null>(null);
   const [drag, setDrag] = useState<{ key: string; to: number } | null>(null);
-  const keys = items.filter((item) => !item.pinned).map((item) => item.key);
+  const keys = items.filter((item) => !item.pinned && !item.fixed).map((item) => item.key);
   const pinnedKeys = items.filter((item) => item.pinned).map((item) => item.key);
-  const reorder = (next: string[]) => onReorder([...next, ...pinnedKeys]);
+  const reorder = (next: string[], moved: string) => onReorder([...next, ...pinnedKeys], moved);
 
   const dropIndexAt = (clientY: number) => {
     const rows = listRef.current?.querySelectorAll<HTMLElement>("[data-sidebar-group-order]") ?? [];
@@ -71,18 +78,30 @@ export function SidebarGroupOrderList({
     if (!drag) return;
     const next = moveSidebarGroup(keys, drag.key, drag.to);
     setDrag(null);
-    if (next.some((key, index) => key !== keys[index])) reorder(next);
+    if (next.some((key, index) => key !== keys[index])) reorder(next, drag.key);
   };
 
   return (
-    <div ref={listRef} role="group" aria-label="Groups" data-sidebar-group-order-list="">
+    <div ref={listRef} role="group" aria-label={label} data-sidebar-group-order-list="">
       {items.map((item, index) => {
+        const line = drag && drag.to === index && drag.key !== item.key && (
+          <div className="bg-accent mx-2 h-0.5 rounded-full" aria-hidden="true" data-sidebar-group-drop="" />
+        );
+        if (item.fixed) return (
+          <div key={item.key}>
+            {line}
+            <div className="text-fg1 flex h-7 items-center gap-2 px-2 text-xs">
+              <span className="-ml-1 size-4 shrink-0" aria-hidden="true" />
+              <span className="min-w-0 flex-1 truncate">{item.label}</span>
+              {item.count != null && <span className="text-fg3 ml-3 shrink-0 text-3xxs tabular-nums">{item.count}</span>}
+              <span className="ml-1 size-3.5 shrink-0" aria-hidden="true" />
+            </div>
+          </div>
+        );
         const isHidden = hidden.includes(item.key);
         return (
           <div key={item.key}>
-            {drag && drag.to === index && drag.key !== item.key && (
-              <div className="bg-accent mx-2 h-0.5 rounded-full" aria-hidden="true" data-sidebar-group-drop="" />
-            )}
+            {line}
             <DropdownMenuItem
               role="menuitemcheckbox"
               aria-checked={!isHidden}
@@ -100,7 +119,7 @@ export function SidebarGroupOrderList({
                 if (item.pinned) return;
                 const to = event.key === "ArrowUp" ? index - 1 : index + 2;
                 if (to < 0 || to > keys.length) return;
-                reorder(moveSidebarGroup(keys, item.key, to));
+                reorder(moveSidebarGroup(keys, item.key, to), item.key);
                 // Keep focus on the group that moved, whichever rows React
                 // re-inserts, so repeated Alt+↑/↓ keeps moving the same one.
                 const moved = item.key;
@@ -135,7 +154,7 @@ export function SidebarGroupOrderList({
                 <GripVertical strokeWidth={1.5} className="size-3.5" />
               </span>
               )}
-              <span className="min-w-0 flex-1 truncate">{item.label}</span>
+              <span className="min-w-0 flex-1 truncate" title={item.titled ? item.label : undefined}>{item.label}</span>
               {item.count != null && <span className="text-fg3 ml-3 shrink-0 text-3xxs tabular-nums">{item.count}</span>}
               <span className="text-fg3 ml-1 inline-flex shrink-0" aria-hidden="true">
                 {isHidden ? <EyeOff strokeWidth={1.5} className="size-3.5" /> : <Eye strokeWidth={1.5} className="size-3.5" />}

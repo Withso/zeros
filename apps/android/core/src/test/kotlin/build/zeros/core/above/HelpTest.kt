@@ -362,6 +362,32 @@ class HelpTest {
         }
 
     @Test
+    fun `a workspace that sleeps is woken to make room`() =
+        desk { phone ->
+            phone.workspace = phone.workspace?.copy(state = ServerValue.Known(WorkspaceState.Stopped))
+            phone.machine.refusal = 409 to "cloud_workspace_not_running"
+            val screen = phone.shown(build = TOO_LONG)
+            assertIs<Trouble.TooLong>(screen.trouble)
+            phone.taps(screen, Action.Compact)
+            assertEquals(listOf("start"), phone.starts)
+            assertEquals(Action.Compact, screen.state.doing)
+            phone.pass(20.seconds)
+            phone.machine.refusal = null
+            phone.changes(WorkspaceState.Running)
+            phone.pass()
+            phone.connects()
+            phone.hears("AGENT_LOAD_SESSION", """"sessionId":"exec-1","executionId":"exec-1"""", "AGENT_SESSION_LOADED")
+            phone.hears("AGENT_COMPACT")
+            phone.shows {
+                TOO_LONG()
+                tool("compaction", "completed", at = now + 120_000)
+            }
+            phone.pass()
+            assertEquals(listOf("Fix the tests"), phone.chat.prompts.texts)
+            assertEquals(emptyList(), screen.events)
+        }
+
+    @Test
     fun `room that couldn't be made leaves the card`() =
         desk { phone ->
             val screen = phone.shown(build = TOO_LONG)

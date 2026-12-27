@@ -1,0 +1,176 @@
+package build.zeros.android.session.above
+
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTextReplacement
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import build.zeros.android.cloud.SampleScenes
+import build.zeros.core.WorkspaceState
+import build.zeros.core.live.LiveState
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** What a person can do with the messages that wait, up to what reaches the server. */
+@RunWith(AndroidJUnit4::class)
+class QueueFlowTest : AboveFlow() {
+    private val said get() = prompts.map { it.text }
+
+    private fun row(words: String) = hasText(words) and !hasSetTextAction()
+
+    /** The agent works, and [words] wait for it. */
+    private fun wait(vararg words: String) {
+        open()
+        send("First")
+        app.waitUntil { chat.state == LiveState.Working }
+        for (message in words) {
+            send(message)
+            waitFor(row(message) or hasText("queued messages", substring = true))
+        }
+        app.closeKeyboard()
+        assertEquals(listOf("First"), said)
+    }
+
+    private fun agentIsDone() = compose.runOnIdle { app.cloud.status(chat, LiveState.Idle) }
+
+    /** Long enough for anything that would still go by itself. */
+    private fun stays(vararg words: String) {
+        compose.mainClock.advanceTimeBy(20_000)
+        compose.waitForIdle()
+        assertEquals(words.toList(), said)
+    }
+
+    @Test
+    fun aWaitingMessageIsChanged() {
+        wait("Second")
+        press("More for this message")
+        press("Edit")
+        waitFor(hasText("Editing queued message"))
+        field.assertTextContains("Second")
+        agentIsDone()
+        stays("First")
+        field.performTextReplacement("Second, but slower")
+        press("Save")
+        app.waitUntil { prompts.size == 2 }
+        stays("First", "Second, but slower")
+        waitUntilGone(hasText("Editing queued message"))
+        field.assertTextContains("")
+    }
+
+    @Test
+    fun aChangeThatCouldNotBeSavedIsStillAChange() {
+        wait("Second")
+        press("More for this message")
+        press("Edit")
+        waitFor(hasText("Editing queued message"))
+        field.performTextReplacement("Second, but slower")
+        app.sends.isFull = true
+        press("Save")
+        waitFor(hasText("Editing queued message"))
+        field.assertTextContains("Second, but slower")
+        agentIsDone()
+        stays("First")
+        app.sends.isFull = false
+        press("Save")
+        app.waitUntil { prompts.size == 2 }
+        stays("First", "Second, but slower")
+        field.assertTextContains("")
+    }
+
+    @Test
+    fun aDeletedMessageNeverGoes() {
+        wait("Second")
+        press("More for this message")
+        press("Delete")
+        waitFor(hasText("Message deleted"))
+        waitUntilGone(row("Second"))
+        agentIsDone()
+        stays("First")
+    }
+
+    @Test
+    fun aDeletedMessageComesBack() {
+        wait("Second")
+        press("More for this message")
+        press("Delete")
+        press("Undo")
+        waitFor(row("Second"))
+        agentIsDone()
+        app.waitUntil { prompts.size == 2 }
+        stays("First", "Second")
+    }
+
+    /** Only one notice stands below the title, and this one goes by itself. */
+    @Test
+    fun aDeletedMessageComesBackAlsoWhileSomethingIsMissing() {
+        app.cloud.say(chat, *SampleScenes.history(turns = 400))
+        open()
+        waitFor(hasScrollToIndexAction())
+        compose.runOnIdle { app.cloud.isOnline = false }
+        val messages = compose.onNode(hasScrollToIndexAction())
+        app.waitUntil {
+            messages.performScrollToIndex(0)
+            compose.onAllNodesWithText("Couldn’t load more").fetchSemanticsNodes().isNotEmpty()
+        }
+        send("Second")
+        app.closeKeyboard()
+        press("More for this message")
+        press("Delete")
+        press("Undo")
+        waitFor(row("Second"))
+        waitFor(hasText("Couldn’t load more"))
+    }
+
+    @Test
+    fun aMessageJoinsWhatTheAgentDoes() {
+        wait("Second", "Third")
+        press("2 queued messages")
+        waitFor(row("Third"))
+        compose.mainClock.advanceTimeBy(600)
+        pressIn("Third", "Send now")
+        app.waitUntil { prompts.size == 2 }
+        assertEquals(listOf("First", "Third"), said)
+        assertEquals(true, prompts.last().isSteer)
+        agentIsDone()
+        app.waitUntil { prompts.size == 3 }
+        stays("First", "Third", "Second")
+    }
+
+    @Test
+    fun withoutConnectionTheyWaitAndGoOnce() {
+        open()
+        compose.runOnIdle { app.cloud.isOnline = false }
+        send("Good morning")
+        app.closeKeyboard()
+        waitFor(hasText("Waiting for connection"))
+        stays()
+        compose.runOnIdle { app.cloud.isOnline = true }
+        app.waitUntil { prompts.size == 1 }
+        stays("Good morning")
+        waitUntilGone(hasText("Waiting for connection"))
+    }
+
+    @Test
+    fun aWorkspaceThatDidNotStartIsTriedAgain() {
+        val asleep = app.cloud.asleep
+        open(asleep)
+        send("Good morning")
+        app.closeKeyboard()
+        app.waitUntil { asleep.state == WorkspaceState.Starting }
+        compose.runOnIdle { app.cloud.fail(asleep) }
+        waitFor(hasText("The workspace didn’t start"))
+        // First the card of the workspace, then the one of the message.
+        compose.mainClock.advanceTimeBy(3_000)
+        press("Try again")
+        app.waitUntil { asleep.state == WorkspaceState.Starting }
+        compose.runOnIdle { app.cloud.wake(asleep) }
+        waitUntilGone(hasText("The workspace didn’t start"))
+        waitFor(row("Good morning"))
+        app.waitUntil { asleep.chats.first().state == LiveState.Working }
+        assertEquals(1, prompts.count { it.state != "cancelled" })
+    }
+}

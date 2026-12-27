@@ -1,0 +1,16 @@
+{
+  "title": "Zeichen 文字 🙂",
+  "exportedAt": 1790000260000,
+  "messages": [
+    {"msgId":"t1","kind":"text","createdAt":1790000020000,"payload":{"id":"t1","kind":"text","createdAt":1790000020000,"role":"user","text":"日本語, العربية, é and 👩‍👩‍👧‍👦 　﻿\n"}},
+    {"msgId":"t2","kind":"text","createdAt":1790000040000,"payload":{"id":"t2","kind":"text","createdAt":1790000040000,"role":"agent","text":"```ts\nconst fence = \"```\";\n```\n\n````md\n```\n````","turnId":"t1"}},
+    {"msgId":"t3","kind":"tool","createdAt":1790000060000,"payload":{"id":"t3","kind":"tool","createdAt":1790000060000,"toolCallId":"call-3","title":"Reading `odd`.md","toolKind":"read","status":"completed","rawInput":{"file_path":"odd.md"},"content":[{"type":"content","content":{"type":"text","text":"# A heading\n```\ncode\n```\n> quote\n`````"}}],"turnId":"t1"}},
+    {"msgId":"t4","kind":"tool","createdAt":1790000080000,"payload":{"id":"t4","kind":"tool","createdAt":1790000080000,"toolCallId":"call-4","title":"Windows","toolKind":"read","status":"completed","rawInput":{"file_path":"win.txt"},"content":[{"type":"content","content":{"type":"text","text":"first\r\nsecond\r\n\tthird   fourth"}}],"turnId":"t1"}},
+    {"msgId":"t5","kind":"text","createdAt":1790000100000,"payload":{"id":"t5","kind":"text","createdAt":1790000100000,"role":"agent","text":"Half a character: \ud83d and \ude00.᠎","turnId":"t1"}},
+    {"msgId":"t6","kind":"tool","createdAt":1790000120000,"payload":{"id":"t6","kind":"tool","createdAt":1790000120000,"toolCallId":"call-6","title":"Odd JSON","toolKind":"other","status":"completed","rawInput":{"2":"two","10":"ten","b":"\ud83d    \u0001 \b\f\t \" \\ /","01":1,"a":"é","":null,"4294967295":0},"turnId":"t1"}},
+    {"msgId":"numbers","kind":"tool","createdAt":1790000140000,"payload":"{\"id\":\"numbers\",\"kind\":\"tool\",\"createdAt\":1790000140000,\"turnId\":\"t1\",\"toolCallId\":\"n\",\"title\":\"Numbers\",\"toolKind\":\"other\",\"status\":\"completed\",\"rawInput\":{\"a\":1.0,\"b\":-0,\"c\":1e21,\"d\":123456789012345680000,\"e\":1e-7,\"f\":0.000001,\"g\":5e-324,\"h\":1.7976931348623157e308,\"i\":9007199254740993,\"j\":-1.50,\"k\":0.1,\"l\":1E5},\"rawOutput\":0.30000000000000004}"},
+    {"msgId":"t8","kind":"tool","createdAt":1790000160000,"payload":{"id":"t8","kind":"tool","createdAt":1790000160000,"toolCallId":"call-8","title":"","toolKind":"other","status":"completed","content":[{"type":"content","content":{"type":"text","text":"\n\n  \n"}}],"turnId":"t1"}},
+    {"msgId":"t9","kind":"text","createdAt":1790000180000,"payload":{"id":"t9","kind":"text","createdAt":1790000180000,"role":"agent","text":"\n \n","turnId":"t1"}},
+    {"msgId":"t10","kind":"text","createdAt":1790000200000,"payload":{"id":"t10","kind":"text","createdAt":1790000200000,"role":"agent","text":"Done ​\n ","turnId":"t1"}}
+  ]
+}

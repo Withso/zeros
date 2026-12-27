@@ -10,6 +10,7 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import build.zeros.android.session.SessionSamples
 import build.zeros.core.asks.Answered.Outcome
 import build.zeros.core.asks.Answered.Questions
 import build.zeros.session.above.AnsweredCard
@@ -24,7 +25,7 @@ class AnsweredCardTest {
     @get:Rule
     val compose = createAndroidComposeRule<ComponentActivity>()
 
-    private val stage by lazy { AboveStage(compose) }
+    private val stage by lazy { AboveStage(compose, SessionSamples.finished) }
 
     @Before
     fun open() = stage.open()

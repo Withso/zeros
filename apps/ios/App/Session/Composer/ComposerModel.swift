@@ -184,6 +184,16 @@ final class ComposerModel {
         selection = NSRange(location: new.string.utf16.count, length: 0)
     }
 
+    /// Words that went. What you wrote meanwhile is the next message, also when it stands right behind them, and what you
+    /// selected there stays selected.
+    private func takeAway(_ sent: ComposerText) {
+        guard !sent.string.isEmpty, let next = text.behind(sent) else { return }
+        let gone = sent.string.utf16.count
+        let start = max(0, selection.location - gone), end = max(start, NSMaxRange(selection) - gone)
+        text = next
+        selection = NSRange(location: start, length: end - start)
+    }
+
     // MARK: What you bring
 
     /// Keeps a place for one that is being read. False when the message is full.
@@ -196,6 +206,13 @@ final class ComposerModel {
 
     /// One was read: it goes up, or its tile says why it can't.
     func place(_ item: ComposerItem) {
+        if let index = aside?.items.firstIndex(where: { $0.id == item.id }) {
+            // It belongs to the message that waits beside the one you are changing.
+            aside?.items[index] = item
+            changed()
+            Task { await uploads.add([item]) }
+            return
+        }
         guard let index = items.firstIndex(where: { $0.id == item.id }) else {
             // You took it away meanwhile.
             if let file = item.file { Task { try? await files.delete(file, in: key) } }
@@ -203,6 +220,8 @@ final class ComposerModel {
         }
         items[index] = item
         Task { await uploads.add([item]) }
+        // The message may have waited for this one, and it can't go.
+        proceed()
     }
 
     /// Brings back a tile you took away.
@@ -339,6 +358,7 @@ final class ComposerModel {
             note = .words(String(localized: "This message is too long to send."))
             return
         }
+        let wasChanging = isChanging
         do {
             try await deliver(SendContent(text: message.text, prompt: message.prompt, bubble: message.bubble,
                                           names: message.attachments.map(\.name)))
@@ -355,8 +375,8 @@ final class ComposerModel {
             return
         }
         guard !ended else { return }
-        // What you wrote meanwhile is the next message.
-        if text == sent.text { set(ComposerText()) }
+        // A waiting message that you changed is away already, and what stood here before is back.
+        if isChanging == wasChanging { takeAway(sent.text) }
         // One that can't go stays for you to see.
         let gone = Set(sent.items.filter { !$0.staysBehind }.map(\.id))
         items.removeAll { gone.contains($0.id) }
@@ -445,8 +465,8 @@ final class ComposerModel {
         for attachment in attachments where !known.contains(attachment.id) {
             if let item = ComposerItem(attachment) {
                 items.append(withPicture(item))
-            } else {
-                Task { await bring(attachment) }
+            } else if let held = hold(attachment) {
+                Task { await fill(held) }
             }
         }
     }
@@ -465,20 +485,29 @@ final class ComposerModel {
         return item
     }
 
-    /// A photo or text that an earlier version put into the message itself still has to go to the workspace.
-    private func bring(_ attachment: PromptAttachment) async {
+    /// A photo or text that stands in the message itself still has to go to the workspace.
+    func bring(_ attachment: PromptAttachment) async {
+        if let held = hold(attachment) { await fill(held) }
+    }
+
+    /// Its place in the field is there at once, so the message can't go without it.
+    private func hold(_ attachment: PromptAttachment) -> (item: ComposerItem, bytes: Data)? {
         let bytes: Data
         switch attachment.content {
         case .image(let data, _): bytes = data
         case .text(let words): bytes = Data(words.utf8)
-        case .reference: return
+        case .reference: return nil
         }
         let isPicture = attachment.mimeType.hasPrefix("image/")
-        var item = ComposerItem(id: attachment.id, kind: isPicture ? .photo : .file, name: attachment.name,
+        let item = ComposerItem(id: attachment.id, kind: isPicture ? .photo : .file, name: attachment.name,
                                 detail: ComposerIntake.size(bytes.count), mimeType: attachment.mimeType, size: bytes.count)
-        guard hold(item) else { return }
+        return items.contains(where: { $0.id == item.id }) || hold(item) ? (item, bytes) : nil
+    }
+
+    private func fill(_ held: (item: ComposerItem, bytes: Data)) async {
+        var item = held.item
         do {
-            try await files.write(bytes, as: item.id, in: key)
+            try await files.write(held.bytes, as: item.id, in: key)
             item.file = item.id
             item.state = .waiting
         } catch { item.state = .notFound }

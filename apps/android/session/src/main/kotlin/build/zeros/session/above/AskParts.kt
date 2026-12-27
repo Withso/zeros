@@ -22,13 +22,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -64,50 +62,46 @@ internal fun AskCard(
     foot: (@Composable ColumnScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit = {},
 ) {
-    val isOnItsWay = waiting.delivery is Delivery.Answering
     Column(modifier) {
         if (count > 1) NextLooksOut()
-        AboveCard(
-            key = waiting.ask.id to waiting.shownAt,
-            modifier =
-                if (isOnItsWay) {
-                    Modifier.alpha(ON_ITS_WAY).ignoresTaps().semantics { disabled() }
-                } else {
-                    Modifier
-                },
-            announcement = title,
-            foot =
-                foot?.let {
-                    {
-                        if (waiting.delivery is Delivery.NotDelivered) DidNotArrive()
-                        it()
-                    }
-                },
-        ) {
-            CardTitle(
-                title,
-                if (isFlat) Modifier.padding(bottom = 2.dp) else Modifier,
-                icon,
-                note = note,
-                noteColor = noteColor,
-                noteStyle = noteStyle,
-                onClose = onClose,
-                closeLabel = closeLabel,
-                isFlat = isFlat,
-                align = titleAlign,
+        OnItsWay(waiting.delivery is Delivery.Answering) { look ->
+            AboveCard(
+                key = waiting.ask.id to waiting.shownAt,
+                modifier = look,
+                announcement = title,
+                foot =
+                    foot?.let {
+                        {
+                            if (waiting.delivery is Delivery.NotDelivered) DidNotArrive()
+                            it()
+                        }
+                    },
             ) {
-                if (count > 1) {
-                    Text(
-                        stringResource(R.string.above_ask_first_of, count),
-                        Modifier.padding(top = 1.dp),
-                        ZerosColors.fg3,
-                        maxLines = 1,
-                        style = ZerosType.note,
-                    )
+                CardTitle(
+                    title,
+                    if (isFlat) Modifier.padding(bottom = 2.dp) else Modifier,
+                    icon,
+                    note = note,
+                    noteColor = noteColor,
+                    noteStyle = noteStyle,
+                    onClose = onClose,
+                    closeLabel = closeLabel,
+                    isFlat = isFlat,
+                    align = titleAlign,
+                ) {
+                    if (count > 1) {
+                        Text(
+                            stringResource(R.string.above_ask_first_of, count),
+                            Modifier.padding(top = 1.dp),
+                            ZerosColors.fg3,
+                            maxLines = 1,
+                            style = ZerosType.note,
+                        )
+                    }
+                    beside?.invoke(this)
                 }
-                beside?.invoke(this)
+                content()
             }
-            content()
         }
     }
 }
@@ -148,6 +142,3 @@ internal fun DidNotArrive() {
         Text(stringResource(R.string.above_ask_not_delivered), color = ZerosColors.redText, style = ZerosType.small)
     }
 }
-
-/** As a message that is on its way. */
-internal const val ON_ITS_WAY = .8f

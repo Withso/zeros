@@ -66,6 +66,9 @@ private class Sent(
     /** The card said that the version before had arrived. */
     var hadArrived = false
 
+    /** The session was closed while the message was on its way or at the server, so both are right. */
+    var isClosed = false
+
     /** Nothing changed its place. */
     var isInOrder = true
 }
@@ -90,6 +93,17 @@ private class Chance(
     /** What waited when the person tapped Stop, until they say "go on". */
     private var held = emptySet<String>()
     private var lastDeleted: Sent? = null
+
+    private var isClosing = false
+
+    /** The session is being closed, so nothing leaves. */
+    private var isHeld = false
+
+    /** The session stands among the closed ones. The server would take a message for it all the same. */
+    private var isShut = false
+
+    /** How often the person said "go on". */
+    private var goOns = 0
 
     /** What an agent had when the session went on from an earlier message. */
     private val takenOut = mutableSetOf<String>()
@@ -127,6 +141,7 @@ private class Chance(
         phone.saved.time = { if (isWell) Duration.ZERO else millis(150) }
         phone.files = MessageFiles { _, content -> prepared(content) }
         phone.takeOut = ::takeOut
+        phone.open = ::open
         world.launch { work() }
         world.launch { tell() }
         repeat(random.nextInt(10, 60)) {
@@ -151,6 +166,8 @@ private class Chance(
         if (text != null) {
             val isRepeat = server.items.any { it.id == message.text("userMessageId") }
             require(text !in held || isRepeat) { "$text left although it was held by a Stop" }
+            require(!isHeld || isRepeat) { "$text left while its session was being closed" }
+            require(!isShut || isRepeat) { "$text left for a closed session" }
             require(isRepeat || phone.workspace.value?.archivedAt == null) { "$text left for an archived workspace" }
         }
         if (!isNetworkUp) {
@@ -209,6 +226,20 @@ private class Chance(
         if (luck < 20) throw CloudFailure(CloudFailure.Reason.Unreachable)
         if (luck < 30) throw CloudFailure(CloudFailure.Reason.Refused)
         return MessageContent(content.text)
+    }
+
+    /** Opens the session on the server, and says whether it was closed. */
+    private suspend fun open(): Boolean {
+        if (!isShut) return false
+        if (!isNetworkUp) throw CloudFailure(CloudFailure.Reason.Unreachable)
+        val luck = if (isWell) FINE else random.nextInt(100)
+        note("opening the session leaves with $luck")
+        delay(millis(if (isWell) 0 else 2_000))
+        if (luck < 10) throw CloudFailure(CloudFailure.Reason.Refused)
+        if (luck in 20..<40) isShut = false
+        if (luck < 40) throw CloudFailure(CloudFailure.Reason.Unreachable)
+        isShut = false
+        return true
     }
 
     /** Over the live connection, which loses it or its answer as well. */
@@ -426,9 +457,10 @@ private class Chance(
             in 88..<91 -> network()
             in 91..<93 -> flip("the stream is up") { isStreamUp = !isStreamUp }
             in 93..<96 -> flip("the disk is full") { phone.saved.isFull = !phone.saved.isFull }
-            in 96..<98 -> flip("the disk can't be read") { phone.saved.isUnreadable = !phone.saved.isUnreadable }
+            96 -> flip("the disk can't be read") { phone.saved.isUnreadable = !phone.saved.isUnreadable }
+            97 -> flip("the session can't be read") { phone.isChatReadable = !phone.isChatReadable }
             98 -> archive()
-            else -> flip("the session can't be read") { phone.isChatReadable = !phone.isChatReadable }
+            else -> if (chance(50)) close() else shut()
         }
     }
 
@@ -496,7 +528,7 @@ private class Chance(
         // From now on it can run.
         new.isUnclear = true
         sent += new
-        if (place == SendPlace.Last) held = emptySet()
+        if (place == SendPlace.Last) goOn()
         tap<SendResult>("send $text $place", heard = {
             new.isUnclear = false
             new.isSaved = it is SendResult.Saved
@@ -515,7 +547,7 @@ private class Chance(
         new.isUnclear = true
         sent += new
         replaced[text] = item.id
-        held = emptySet()
+        goOn()
         tap<SendResult>("say $text instead of ${item.text}", heard = {
             new.isUnclear = false
             new.isSaved = it is SendResult.Saved
@@ -595,7 +627,7 @@ private class Chance(
         val row = row { it.message.state == QueuedMessage.State.Waiting } ?: return
         val text = row.message.content.text
         sent(text).isInOrder = false
-        held = emptySet()
+        goOn()
         tap("send $text now") { sendNow(row.message.id) }
     }
 
@@ -607,8 +639,69 @@ private class Chance(
     }
 
     private fun resume() {
-        held = emptySet()
+        goOn()
         tap("resume") { resume() }
+    }
+
+    private fun goOn() {
+        held = emptySet()
+        goOns++
+    }
+
+    /** Closes the session, and thinks better of it or not. After that it goes on, as if it was opened again. */
+    private fun close() {
+        if (!phone.isOpen || isClosing) return
+        isClosing = true
+        val isUndone = chance(40)
+        val time = millis(6_000)
+        tap("close", unheard = { isClosing = false }, heard = { cleared: Cleared? ->
+            isClosing = false
+            if (cleared != null && cleared != Cleared.NotSaved) closed(cleared)
+        }) {
+            hold(true)
+            isHeld = phone.sender === this
+            delay(time)
+            val cleared = if (isUndone) null else clear()
+            if (phone.sender === this) isHeld = false
+            if (cleared == null || cleared == Cleared.NotSaved) hold(false)
+            cleared
+        }
+    }
+
+    /** Closes a session that stays among the closed ones, and brings it back or not. The next message opens it again. */
+    private fun shut() {
+        if (!phone.isOpen || isShut || isClosing) return
+        val isUndone = chance(40)
+        val time = millis(6_000)
+        val before = goOns
+        val there = sent.toList()
+        tap("shut", heard = { _: Unit -> }) {
+            val isNew = pause()
+            note("shut, and something waited: $isNew")
+            // What the person wrote since then opens it again.
+            if (phone.sender !== this || goOns != before) return@tap
+            isShut = true
+            val isKept = isNew && !phone.saved.isFull
+            if (isKept) held = there.flatMap { it.versions }.toSet() - ran.toSet()
+            if (!isUndone) return@tap
+            delay(time)
+            isShut = false
+            if (!isNew) return@tap
+            goOn()
+            resume()
+        }
+    }
+
+    private fun closed(cleared: Cleared) {
+        val state = phone.state
+        val left = state.rows.map { it.message.content.text } + state.outgoing.map { it.content.text }
+        lastDeleted = null
+        for (message in sent.filterNot { it.isDeleted }) {
+            val isThere = message.versions.any { it in left || it in ran }
+            require(!isThere || cleared == Cleared.NotAll || message.versions.any { it in ran }) { "$left is left" }
+            if (isThere || message.isUnclear) message.isClosed = true else message.isDeleted = true
+        }
+        if (chance(50)) server.stop()
     }
 
     private fun retry(row: QueueRow) {
@@ -625,6 +718,7 @@ private class Chance(
         if (phone.isOpen) {
             note("the app is closed")
             phone.close()
+            isHeld = false
             // A Stop may not have been saved yet.
             held = emptySet()
             if (chance(50)) return
@@ -661,7 +755,10 @@ private class Chance(
         showArchive()
         server.asked.clear()
         held = emptySet()
-        if (!phone.isOpen || chance(50)) phone.start()
+        if (!phone.isOpen || chance(50)) {
+            isHeld = false
+            phone.start()
+        }
         repeat(MOST_ROUNDS) {
             phone.wait(1.minutes)
             failure?.let { throw it }
@@ -701,7 +798,7 @@ private class Chance(
                 else -> {}
             }
         }
-        if (state.isPaused) tap("resume") { resume() }
+        if (state.isPaused) resume()
         // With another card, because someone else's message waits there as well.
         val isStuck = state.rows.any() && state.rows.none { it.reason is WaitReason.Problem }
         if (isStuck && server.workspaceState == WorkspaceState.Failed) server.onWake()
@@ -713,7 +810,7 @@ private class Chance(
             val last = message.versions.last()
             val expected =
                 when {
-                    message.isUnclear -> continue
+                    message.isUnclear || message.isClosed -> continue
 
                     // The person can have changed one that an agent had begun with.
                     message.versions.size > 1 && message.versions.any { it in takenOut } -> continue

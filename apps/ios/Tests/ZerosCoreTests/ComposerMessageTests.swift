@@ -169,14 +169,14 @@ struct ComposerMessageTests {
 
     @Test func theWordsCountOnceMoreInPieces() throws {
         let pill = ComposerPill(kind: .file, value: "src/a.ts")
-        // 2.5 MB go three times but not four.
-        let long = String(repeating: "a", count: 2_500_000)
+        // 66 KB go three times but not four.
+        let long = String(repeating: "a", count: 66_000)
         #expect(PromptAttachment.fit([], text: long))
         #expect(ComposerMessage(ComposerText(long), items: []).fits)
         let segmented = ComposerText("\(long)\(Self.mark)", pills: [pill])
         #expect(!ComposerMessage(segmented, items: []).fits)
         #expect(throws: CloudPromptValidationError.tooLarge) { try CloudPendingSend(request(segmented)) }
-        let shorter = ComposerText("\(long.prefix(2_000_000))\(Self.mark)", pills: [pill])
+        let shorter = ComposerText("\(long.prefix(48_000))\(Self.mark)", pills: [pill])
         #expect(ComposerMessage(shorter, items: Self.everyItem).fits)
         _ = try CloudPendingSend(request(shorter, Self.everyItem))
     }

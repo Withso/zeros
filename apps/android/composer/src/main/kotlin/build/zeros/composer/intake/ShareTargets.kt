@@ -26,12 +26,22 @@ public class ShareTargets(
     private val context = context.applicationContext
     private val shortcuts = context.getSystemService(ShortcutManager::class.java)
 
-    /** The newest first. An empty list takes all of them away, for signing out. */
+    /** The newest first. An empty list takes all of them away with their names, for signing out. */
     public fun show(chats: List<ShareTarget>) {
         val shown = chats.take(minOf(MOST, shortcuts.maxShortcutCountPerActivity))
         val gone = shortcuts.getShortcuts(ShortcutManager.FLAG_MATCH_DYNAMIC or ShortcutManager.FLAG_MATCH_CACHED)
         shortcuts.removeLongLivedShortcuts(gone.map { it.id } - shown.map { it.chat }.toSet())
+        // One that was pinned before a sign-out is off since then.
+        shortcuts.enableShortcuts(shown.map { it.chat })
         shortcuts.dynamicShortcuts = shown.mapIndexed(::shortcut)
+        if (shown.isEmpty()) blankPinned()
+    }
+
+    /** No app can take away what the person pinned, and Android goes on to show its name. So it gets that of the app. */
+    private fun blankPinned() {
+        val pinned = shortcuts.getShortcuts(ShortcutManager.FLAG_MATCH_PINNED).filter { it.isEnabled }.map { it.id }
+        shortcuts.updateShortcuts(pinned.map { shortcut(0, ShareTarget(it, "")) })
+        shortcuts.disableShortcuts(pinned)
     }
 
     /** The person sent something to this [chat], which helps Android to choose the order. */
@@ -45,6 +55,8 @@ public class ShareTargets(
             context.packageManager
                 .getLaunchIntentForPackage(context.packageName)
                 ?.putExtra(Intent.EXTRA_SHORTCUT_ID, target.chat)
+                // Without these, an app that runs already only comes forward and never hears of the chat.
+                ?.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         return ShortcutInfo
             .Builder(context, target.chat)
             .setShortLabel(target.name.ifBlank { context.applicationInfo.loadLabel(context.packageManager) })

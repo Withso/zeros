@@ -9,6 +9,9 @@ import ZerosCore
 final class SessionField {
     /// Apple's photos panel is open below the field.
     var showsPhotos = false
+    /// You tapped the field over the panel, and the keyboard isn't there yet.
+    private(set) var waitsForKeyboard = false
+    @ObservationIgnored var hasKeyboard = false { didSet { if hasKeyboard { waitsForKeyboard = false } } }
     /// The field reaches from the title to the keyboard.
     var isFull = false
     /// The words fill the field as high as it gets by itself.
@@ -31,11 +34,27 @@ final class SessionField {
     @ObservationIgnored var frame = CGRect.zero
     @ObservationIgnored var words = CGRect.zero
     /// The photos panel's height, from the screen's bottom.
-    var panel: CGFloat = ComposerPhotosPanel.height
+    var panel: CGFloat = ComposerPhotosPanel.top
+
+    /// The field stands above the panel, and the keyboard's own room doesn't count: that is gone at once when the panel
+    /// opens, while its height is told a moment later, and the chat fell into the room between.
+    var isAbovePanel: Bool { showsPhotos || waitsForKeyboard }
+
+    /// The keyboard takes the panel's place. The field stays up until it comes, or for a moment where none does.
+    func closePhotosForKeyboard() {
+        guard showsPhotos else { return }
+        showsPhotos = false
+        guard !hasKeyboard else { return }
+        waitsForKeyboard = true
+        Task {
+            try? await Task.sleep(for: .milliseconds(700))
+            waitsForKeyboard = false
+        }
+    }
 
     /// From the field to the safe area below it.
     func gap(_ safeBottom: CGFloat) -> CGFloat {
-        if showsPhotos { return panel + ComposerSize.cardGap - safeBottom }
+        if isAbovePanel { return panel + ComposerSize.cardGap - BottomGap.ofWindow }
         // A little more above the keyboard than today's field has.
         return safeBottom < 50 ? BottomGap.of(safeBottom) : 12
     }
@@ -168,10 +187,11 @@ extension SessionModel {
             return composer.clear()
         }
         field.isFull = false
+        let asked = editing == nil && !composer.items.isEmpty ? desk.answering : nil
         composer.send { [weak self] content in
             guard let self, let options = self.sendOptions else { throw SendError.notSaved }
-            // The words answer what the agent asks, and what you brought follows right behind them.
-            if self.editing == nil, !composer.items.isEmpty,
+            // The words answer what the agent asked as you sent them, and what you brought follows right behind them.
+            if let asked, asked == self.desk.answering,
                SessionAnswering.take(composer.text.sent, files: composer.filesOnly, in: self) { return }
             if case .queued(let id) = self.editing?.message {
                 try await self.store.sender.change(id, to: content, options: self.store.picked == nil ? nil : options)

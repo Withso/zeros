@@ -127,6 +127,7 @@ import { forgetLastRunActions } from "../../shell/terminal/last-run-action";
 import { forgetPinnedWorkspaces } from "../../state/pinned-workspaces";
 import { forgetSectionWorkspaces } from "../../state/sidebar-sections";
 import { forgetReviewCachesForFolders } from "../code-review/review-cache-forget";
+import { forgetFileSearches } from "../../shell/file-search/file-search-memory";
 import { clearTerminalFolders } from "../../shell/terminal/terminal-store";
 import { clearChatPaneFolders } from "../../state/chat-panes-store";
 import { clearDashboardRepoFilter } from "../dashboard/preferences";
@@ -1905,6 +1906,7 @@ export function RemoveRepositoryDialog({
         ...workspaces.map((workspace) => workspace.id),
       ]);
       forgetReviewCachesForFolders(folderBelongsToRemovedRepo);
+      forgetFileSearches(folderBelongsToRemovedRepo);
       for (const workspaceId of new Set([
         project.repoRoot,
         ...workspaces

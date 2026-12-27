@@ -125,6 +125,7 @@ describe("dragging a card on Home's board", () => {
   it.each([
     ["Esc", () => act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); })],
     ["a cancelled pointer", () => fire(window, "pointercancel")],
+    ["a pointer taken from the card", () => fire(document.querySelector("[data-card=b]")!, "lostpointercapture")],
     ["another window", () => act(async () => { window.dispatchEvent(new Event("blur")); })],
   ])("%s puts the card back, and letting go afterwards opens nothing", async (_, stop) => {
     const board = show(rows), card = board.card("b");

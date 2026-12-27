@@ -55,6 +55,7 @@ nonisolated enum SessionStepBoxes {
             let action = row.input["action"]?.objectValue ?? [:]
             boxes.input(row.input.words("url", "URL", "query", "q") ?? action.words("url", "query"))
             boxes.output()
+        case .connector where SessionShown.name(row) != nil: break
         case .connector:
             boxes.input(SessionConnector.arguments(row).map(SessionStepOutput.lines))
             boxes.output()
