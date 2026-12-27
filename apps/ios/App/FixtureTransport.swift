@@ -304,6 +304,13 @@ actor FixtureTransport: ShellTransport {
            let result = fixture["result"] as? [String: Any] {
             chats = result["chats"] as? [[String: Any]] ?? []
         }
+        if steerStatus != nil, let index = chats.firstIndex(where: { $0["id"] as? String == "chat-7" }) {
+            chats[index]["historyCache"] = ["messageCount": 501, "revision": 1]
+        }
+        if Self.slow.contains("-fixture-written-plan"), let index = chats.firstIndex(where: { $0["id"] as? String == "chat-6" }) {
+            chats[index]["agentId"] = "codex"
+            chats[index]["model"] = "gpt-5.5"
+        }
         // A session started on the phone is listed once its first message is accepted, as the server does.
         var started: [String] = []
         for receipt in sent where receipt.workspaceId == workspace.workspaceID && !started.contains(receipt.chatId)
@@ -327,9 +334,16 @@ actor FixtureTransport: ShellTransport {
 
     private static let viewerApproval = ProcessInfo.processInfo.arguments.contains("-fixture-viewer-approval")
     private let viewerAsk: Bool
+    private let steerStatus: String?
 
-    init(viewerQuestion: Bool = ProcessInfo.processInfo.arguments.contains("-fixture-viewer-question")) {
+    init(viewerQuestion: Bool = ProcessInfo.processInfo.arguments.contains("-fixture-viewer-question"), steerStatus: String? = nil) {
+        self.steerStatus = steerStatus
         viewerAsk = Self.viewerApproval || viewerQuestion
+    }
+
+    func senders(_ key: ChatCacheKey, of messages: [String]) async throws -> [String: String] {
+        guard Self.slow.contains("-fixture-written-plan"), let actor = Self.sharedActor else { throw ShellError.missingFixture }
+        return messages.contains("opening") ? ["opening": actor] : [:]
     }
 
     /// The viewer gets the question and its later answer at the same index, without a bridge frame.
@@ -377,6 +391,19 @@ actor FixtureTransport: ShellTransport {
             ?? "FixtureTranscript")
         let own = written.filter { $0.workspace == key.workspace.workspaceID && $0.chat == key.chatID }
         func row(_ index: Int) throws -> [String: Any] {
+            if let steerStatus, key.chatID == "chat-7" {
+                if index == 500 {
+                    var question = try viewerRow(answered: false)
+                    question["index"] = index
+                    return question
+                }
+                let payload = switch index {
+                case 0: #"{"role":"user","text":"Check","turnSummary":{"status":"\#(steerStatus)"}}"#
+                case 1: #"{"role":"user","text":"Also this","steeredTurnId":"turn-0"}"#
+                default: #"{"role":"agent","text":"Checking","phase":"commentary"}"#
+                }
+                return ["index": index, "msgId": "turn-\(index)", "kind": "text", "payload": payload, "createdAt": index]
+            }
             if viewerAsk, key.workspace.workspaceID == workspaceID, key.chatID == "chat-7", index == 2 {
                 return try viewerRow(answered: false)
             }
@@ -385,6 +412,15 @@ actor FixtureTransport: ShellTransport {
                 let payload = try JSONEncoder().encode(["role": "user", "text": own[place].text])
                 return ["index": index, "msgId": own[place].id, "kind": "text", "createdAt": 1_767_225_600_000 + place,
                         "payload": String(decoding: payload, as: UTF8.self)]
+            }
+            if Self.slow.contains("-fixture-written-plan"), key.chatID == "chat-6" {
+                let payload = switch index {
+                case 0: #"{"role":"user","text":"Plan this","turnSummary":{"status":"completed","agentId":"codex"}}"#
+                case 1: #"{"role":"agent","text":"Checked the rows."}"#
+                default: #"{"role":"agent","text":"# Working rows\n1. Read the rows.","codexPlanReady":true}"#
+                }
+                return ["index": index, "msgId": index == 0 ? "opening" : "written-\(index)", "kind": "text",
+                        "payload": payload, "createdAt": index]
             }
             if key.chatID == "chat-4" {
                 let payload = try JSONEncoder().encode(["toolCallId": "sample", "title": "Read output sample",
@@ -406,7 +442,9 @@ actor FixtureTransport: ShellTransport {
         var result: [String: Any] = ["revision": history.revision, "messageCount": history.messageCount,
                                      "fromIndex": bounds.lowerBound, "toIndex": bounds.upperBound,
                                      "rows": try bounds.map(row)]
-        if !bounds.isEmpty && bounds.lowerBound > 0 { result["turnOpening"] = try row(0) }
+        if !bounds.isEmpty && bounds.lowerBound > 0 && !(steerStatus != nil && bounds.lowerBound == 1) {
+            result["turnOpening"] = try row(0)
+        }
         return try decode(["result": result])
     }
 

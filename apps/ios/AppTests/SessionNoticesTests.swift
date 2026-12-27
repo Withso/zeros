@@ -93,6 +93,18 @@ import ZerosCore
         }
     }
 
+    @Test(arguments: ["running", "cancelled"])
+    func aSteerAtTheStartOfAFullPageNeedsTheRealOpening(_ status: String) async throws {
+        let owner = OrganizationKey(account: FixtureTransport.account, organizationID: "22222222-2222-4222-8222-222222222222")
+        let key = ChatCacheKey(workspace: owner.workspace("44444444-4444-4444-8444-444444444444"), chatID: "chat-7")
+        let reader = TranscriptReader(transport: FixtureTransport(steerStatus: status), cache: GRDBChatCache.inMemory())
+        let read = try await reader.read(reader.cache.read(key), count: 501, older: false)
+        let snapshot = try #require(read.snapshot)
+        #expect(snapshot.rows[0]?.msgId == "turn-0" || snapshot.turnOpenings[1]?.msgId == "turn-0")
+        let page = await SessionPageMaker().make(snapshot, .init())
+        #expect((page.pendingAsk != nil) == (status == "running"))
+    }
+
     @Test func aReaderHearsTheQuestionAndSeesItsAnswerWithoutLeaving() async throws {
         let app = AppDependencies(transport: FixtureTransport(viewerQuestion: true), credentials: { FixtureTransport.account },
                                   cache: GRDBChatCache.inMemory(), now: Date.init, uuid: UUID.init)
@@ -176,6 +188,30 @@ import ZerosCore
             try await sessionWait { model.chat.page != nil }
             #expect(model.desk.hasAsk == (status == "pending" && title != "Running git status"))
         }
+    }
+
+    @Test func aLocalRejectionLeavesTheOtherWriterFreeToSend() async throws {
+        let id = UUID().uuidString
+        func writer(_ author: String) async throws -> SessionModel {
+            let model = try await open("chats-idle") {
+                $0.workspace["teamWriting"] = 1
+                $0.workspace["canExecute"] = true
+                $0.senders = ["opening": author]
+                $0.messages = [.user("Plan", id: "opening"), .agent("Build this", id: id, ["codexPlanReady": true])]
+            }
+            await model.workspaces.loadAgentOptions(model.workspace)
+            await model.composer.load()
+            return model
+        }
+        let a = try await writer(FixtureTransport.account.accountID), b = try await writer("teammate")
+        let first = Task { await a.chat.follow(a) }, second = Task { await b.chat.follow(b) }
+        defer { first.cancel(); second.cancel() }
+        try await sessionWait { a.desk.front != nil && b.desk.readOnlyAsk != nil }
+        guard case .plan(let plan) = a.desk.front else { throw SessionTestError.noAsk }
+        a.desk.answer(plan, .reject)
+        #expect(!a.desk.hasAsk && b.desk.readOnlyAsk != nil && b.desk.front == nil)
+        b.composer.text = ComposerText("Keep going")
+        #expect(b.canWrite && b.canSendMessage)
     }
 
     @Test func aMarkedCodexPlanCanBeReadUntilSuperseded() async throws {

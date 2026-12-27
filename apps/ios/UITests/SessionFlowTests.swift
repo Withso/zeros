@@ -119,6 +119,18 @@ final class SessionFlowTests: SessionAsksCase {
         XCTAssertFalse(allow.exists || send.exists)
     }
 
+    @MainActor func testAnotherWritersFinishedPlanLeavesTheMessageField() throws {
+        let app = try open("Plan review", in: Self.own, "-fixture-their-turn", "-fixture-written-plan")
+        let card = element(app, "ask-plan")
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["plan-approve"].exists || app.buttons["plan-reject"].exists)
+        XCTAssertTrue(app.buttons["composer-field"].exists || app.textViews["composer-text"].exists)
+        shoot(app, "shared-plan-writing", settled: card)
+        say("Continue with the rows", app)
+        XCTAssertTrue(message(app, "Continue with the rows").waitForExistence(timeout: 10))
+        goes(app, "ask-plan", within: 10)
+    }
+
     @MainActor func testOnlyTheActingUserCanAnswerTheSharedQuestion() throws {
         var app = try open("Needs you", in: Self.own, "-fixture-their-turn")
         let card = element(app, "ask-question")
