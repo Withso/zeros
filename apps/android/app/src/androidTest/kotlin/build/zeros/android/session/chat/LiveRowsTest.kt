@@ -4,8 +4,10 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -21,8 +23,11 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
+import build.zeros.android.cloud.SampleAccount
 import build.zeros.android.cloud.SampleApp
 import build.zeros.android.cloud.SampleChat
+import build.zeros.android.cloud.SampleContent
+import build.zeros.android.cloud.SampleMessage
 import build.zeros.android.cloud.SampleMessages.agent
 import build.zeros.android.cloud.SampleMessages.by
 import build.zeros.android.cloud.SampleMessages.editing
@@ -36,6 +41,10 @@ import build.zeros.android.cloud.SampleScenes
 import build.zeros.android.cloud.text
 import build.zeros.android.pressBack
 import build.zeros.core.live.LiveState
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -67,8 +76,11 @@ class LiveRowsTest {
         compose.onNodeWithText(workspace.name).performClick()
     }
 
-    private fun begin(question: String = "now make it faster") {
-        cloud.say(chat, person(question))
+    private fun begin(
+        question: String = "now make it faster",
+        ago: Long = 0,
+    ) {
+        cloud.say(chat, person(question), at = Instant.now().minusSeconds(ago))
         cloud.status(chat, LiveState.Working)
         app.start()
         open()
@@ -239,13 +251,29 @@ class LiveRowsTest {
     ) = running("cd apps/ios && pnpm test:ios --sizes compact,regular", "Run the iOS tests", output, "run", isDone)
 
     @Test
-    fun currentWorkChangesWhileHistoryWaits() {
-        begin(QUESTION)
+    fun thinkingOpensTheWorkAfterAnEarlierTurn() {
+        val earlier = Instant.now().minusSeconds(120)
+        cloud.say(chat, *SampleContent(earlier).firstTurn().toTypedArray(), at = earlier)
+        begin(QUESTION, ago = 8)
         cloud.stream(chat, thought("The easing on the desktop is different."))
-        shown("Thinking")
+        val thinking = hasText("Thinking") and hasClickAction()
+        app.waitUntil { compose.onAllNodes(thinking).fetchSemanticsNodes().any { it.layoutInfo.isPlaced } }
+        shown("Explored 4 files")
+        shown("Cycle")
         save("029")
+        compose.onNode(thinking).performClick()
+        app.waitUntil {
+            compose.onAllNodes(hasContentDescription("Close")).fetchSemanticsNodes().any { it.layoutInfo.isPlaced }
+        }
+    }
+
+    @Test
+    fun currentWorkChangesWhileHistoryWaits() {
+        begin(QUESTION, ago = 150)
+        cloud.stream(chat, thought("The easing on the desktop is different."), at = Instant.now().minusSeconds(145))
+        shown("Thinking")
         val path = "/work/App/PuzzleGlyph.swift"
-        cloud.stream(chat, reading(path, "read", isDone = false))
+        cloud.stream(chat, reading(path, "read", isDone = false), at = Instant.now().minusSeconds(140))
         shown("Reading PuzzleGlyph.swift")
         cloud.stream(
             chat,
@@ -257,6 +285,7 @@ class LiveRowsTest {
             *edits(),
             agent("Both files are changed. Now I check it with the tests on both text sizes."),
             command("Starting"),
+            at = Instant.now().minusSeconds(134),
         )
         shown("Running the iOS tests")
         shown("Edited 2 files")
@@ -264,19 +293,47 @@ class LiveRowsTest {
     }
 
     @Test
-    fun stepsAndOutputChangeInTheOpenSheet() {
+    fun theFinishedGroupOpensWithItsThoughtAndCommand() {
         begin(QUESTION)
-        val first = "✓ ZerosCoreTests     39 passed"
-        cloud.stream(chat, *edits(), command(first))
+        cloud.stream(
+            chat,
+            reading("/work/App/PuzzleGlyph.swift"),
+            reading("/work/App/ActivityLead.swift"),
+            reading("/work/Tests/PuzzleVectorTests.swift"),
+            reading("/work/desktop/run-stream.tsx"),
+            agent("I’ll switch the rows and take the easing from the desktop source."),
+            thought("**Thought about the easing**\nThe desktop uses a different curve."),
+            *edits(),
+            command("All passed", isDone = true),
+            agent("Done. Working rows now use the run stream, with the easing of the Mac. All 51 tests pass."),
+        )
+        cloud.status(chat, LiveState.Idle)
+        shown("All 51 tests pass")
+        val group = "Edited 2 files, ran 1 command"
+        shown(group)
+        compose.onNodeWithText(group).performClick()
+        shown("Thought about the easing")
+        shown("Edited ActivityLead.swift")
+        shown("Edited PuzzleGlyph.swift")
+        shown("Ran the iOS tests")
+        save("032")
+    }
+
+    @Test
+    fun stepsAndOutputChangeInTheOpenSheet() {
+        begin(QUESTION, ago = 155)
+        val first = "✓ ZerosCoreTests      39 passed"
+        cloud.stream(chat, *edits(), command(first), at = Instant.now().minusSeconds(134))
         shown("Running the iOS tests")
         compose.onNodeWithText("Running the iOS tests", substring = true).performClick()
         shown("Edited PuzzleGlyph.swift")
-        save("032")
         compose.onAllNodesWithText("Running the iOS tests").onLast().performClick()
         shown("ZerosCoreTests")
-        val output = "$first\n✓ PuzzleVectorTests  12 passed\n  HomeFramesTests    31 of 55\n  running testCompactView…"
+        val output =
+            "$first\n✓ PuzzleVectorTests   12 passed\n  HomeFramesTests     31 of 55\n  running testCompactView…"
         cloud.stream(chat, command(output))
         shown("running testCompactView")
+        compose.mainClock.advanceTimeBy(500)
         save("034")
         compose.onAllNodesWithText("Running the iOS tests").onLast().performClick()
         cloud.stream(chat, command(output, isDone = true), reading("/work/App/Report.swift"))
@@ -286,7 +343,7 @@ class LiveRowsTest {
 
     @Test
     fun aHelperChangesBeforeTheMirror() {
-        begin("check that Android has the same rows")
+        begin("check that Android has the same rows", ago = 75)
         val helper = helping("Check the Android rows", "Compare the rows.")
         cloud.stream(
             chat,
@@ -294,12 +351,20 @@ class LiveRowsTest {
             reading("/work/App/PuzzleGlyph.swift"),
             agent("I’ll let a helper compare the two, and run the tests meanwhile."),
             helper,
+            at = Instant.now().minusSeconds(64),
         )
         shown("Check the Android rows")
-        cloud.stream(chat, reading("/work/App/HomeRow.kt", isDone = false).by(helper), command("Starting"))
+        cloud.stream(
+            chat,
+            reading("/work/App/HomeRow.kt", isDone = false).by(helper),
+            command("Starting"),
+            at = Instant.now().minusSeconds(48),
+        )
         shown("Reading HomeRow.kt")
         shown("Running the iOS tests")
         save("037")
+        compose.onNodeWithText("Check the Android rows").performClick()
+        shown("Compare the rows.")
     }
 
     @Test
@@ -337,6 +402,105 @@ class LiveRowsTest {
         cloud.wake(workspace)
         cloud.stream(chat, agent("One two three four five", "answer"))
         shown("One two three four five")
+    }
+
+    private fun version(
+        text: String,
+        update: Long,
+        withdrawn: Boolean = false,
+    ) = SampleMessage("answer", "text") { at ->
+        buildJsonObject {
+            put("id", "answer")
+            put("createdAt", at)
+            put("updatedAt", at + update)
+            put("kind", "text")
+            put("role", "agent")
+            put("text", text)
+            if (withdrawn) put("retracted", true)
+        }
+    }
+
+    @Test
+    fun aShorterCorrectionWinsBeforeAndAfterHistory() {
+        begin()
+        cloud.stream(chat, version("Final draft", 1))
+        shown("Final draft")
+        cloud.stream(chat, version("Final", 2), agent("Next"))
+        shown("Next")
+        compose.onNodeWithText("Final draft").assertDoesNotExist()
+        compose.onNodeWithText("Final").assertIsDisplayed()
+        cloud.say(chat)
+        cloud.status(chat, LiveState.Idle)
+        cloud.say(chat, person("What next"))
+        shown("What next")
+        compose.onNodeWithText("Final").assertIsDisplayed()
+    }
+
+    @Test
+    fun aWithdrawnAnswerNeverStandsBesideItsReplacement() {
+        begin()
+        cloud.stream(chat, version("Final draft", 1))
+        shown("Final draft")
+        cloud.stream(chat, version("", 2, true), agent("Final draft", "replacement"), agent("Moving on"))
+        shown("Moving on")
+
+        fun count() = compose.onAllNodes(hasText("Final draft")).fetchSemanticsNodes().count { it.layoutInfo.isPlaced }
+        assertEquals(1, count())
+        cloud.say(chat)
+        cloud.say(chat, person("What next"))
+        shown("What next")
+        assertEquals(1, count())
+    }
+
+    @Test
+    fun aSharedPromptCannotBeEditedBeforeItsWriterIsKnown() {
+        val route = "POST /v1/cloud-v2/workspaces/{id}/history"
+        val answer = cloud.routes.getValue(route)
+        val hold = CompletableDeferred<Unit>()
+        cloud.routes[route] = {
+            if (it.body.text("op") == "messages.senders" && "otherperson" in it.body.toString()) hold.await()
+            answer(it)
+        }
+        chat.senders["otherperson"] = SampleAccount.COLLEAGUE
+        begin()
+        app.waitUntil { compose.onAllNodes(hasText("Unknown sender")).fetchSemanticsNodes().isEmpty() }
+        val words = "A question from Maya"
+        cloud.stream(chat, person(words, "otherperson"))
+        shown(words)
+        compose.onNodeWithText("Unknown sender").assertIsDisplayed()
+        compose.onNodeWithText(words).performTouchInput { longClick() }
+        shown("Copy")
+        val offered = compose.onAllNodes(hasText("Edit and send again")).fetchSemanticsNodes().size
+        compose.pressBack()
+        val revision = chat.revision
+        hold.complete(Unit)
+        shown("Maya")
+        assertEquals(revision, chat.revision)
+        cloud.say(chat)
+        compose.onNodeWithText(words).performTouchInput { longClick() }
+        shown("Copy")
+        compose.onNodeWithText("Edit and send again").assertDoesNotExist()
+        assertEquals(0, offered)
+    }
+
+    @Test
+    fun archivingKeepsTheAnswerUntilHistoryCatchesUp() {
+        begin()
+        cloud.stream(chat, agent("Seen already", "answer"))
+        shown("Seen already")
+        cloud.sleep(workspace)
+        compose.mainClock.advanceTimeBy(2000)
+        compose.onNodeWithText("Seen already").assertIsDisplayed()
+        workspace.fields["archivedAt"] = JsonPrimitive("2026-01-15T09:12:01.000Z")
+        cloud.change(workspace)
+        app.waitUntil { compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isEmpty() }
+        compose.mainClock.advanceTimeBy(6000)
+        shown("now make it faster")
+        compose.onNodeWithText("Seen already").assertIsDisplayed()
+        val stopped = reads
+        cloud.say(chat, agent("Seen already and more", "answer"))
+        shown("Seen already and more")
+        assertEquals(stopped, reads)
     }
 
     private companion object {
