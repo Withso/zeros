@@ -247,10 +247,8 @@ actor FixtureTransport: ShellTransport {
                            "nextCursor": matches.count > limit && query.cursor == nil ? cursor as Any : NSNull()])
     }
 
-    var openingReads = 0
-
     func detail(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse {
-        if key.workspaceID == Self.writableID { try await openingDetail() }
+        if key.workspaceID == Self.writableID { try await Self.openingRequest(list: false) }
         let owner = OrganizationKey(account: key.account, organizationID: key.organizationID)
         let list = try rows(owner)
         if key.organizationID == organizationID {
@@ -283,8 +281,12 @@ actor FixtureTransport: ShellTransport {
         try JSONDecoder().decode(T.self, from: JSONSerialization.data(withJSONObject: object))
     }
 
-    func sessions(_ workspace: ChatCacheKey.Workspace) throws -> CloudHistoryReply<CloudChatListResult> {
-        if workspace.workspaceID == Self.writableID { try openingRequest(list: true) }
+    func sessions(_ workspace: ChatCacheKey.Workspace) async throws -> CloudHistoryReply<CloudChatListResult> {
+        if workspace.workspaceID == Self.writableID { try await Self.openingRequest(list: true) }
+        return try sessionList(workspace)
+    }
+
+    private func sessionList(_ workspace: ChatCacheKey.Workspace) throws -> CloudHistoryReply<CloudChatListResult> {
         let list = try rows(OrganizationKey(account: workspace.account, organizationID: workspace.organizationID))
         guard list.contains(where: { $0["id"] as? String == workspace.workspaceID })
             || (workspace.organizationID == organizationID && [Self.teamLinkID, Self.refusedLinkID].contains(workspace.workspaceID))
@@ -313,13 +315,14 @@ actor FixtureTransport: ShellTransport {
     }
 
     private func history(_ key: ChatCacheKey) throws -> (revision: Int, messageCount: Int) {
-        guard let chat = try sessions(key.workspace).result.chats.first(where: { $0.id == key.chatID }) else {
+        guard let chat = try sessionList(key.workspace).result.chats.first(where: { $0.id == key.chatID }) else {
             throw ShellError.mismatchedOwner
         }
         return chat.historyCache.map { ($0.revision, $0.messageCount) } ?? (0, 0)
     }
 
-    func range(_ key: ChatCacheKey, request: CloudHistoryRequest) throws -> CloudHistoryReply<TranscriptRange> {
+    func range(_ key: ChatCacheKey, request: CloudHistoryRequest) async throws -> CloudHistoryReply<TranscriptRange> {
+        if key.chatID == "chat-1" { try await Self.openingRange() }
         let history = try history(key)
         guard case let .range(chat, from, to) = request, chat == key.chatID,
               from >= 0, to >= from, to - from <= CloudHistoryRequest.rangeLimit else { throw ShellError.missingFixture }
@@ -347,6 +350,12 @@ actor FixtureTransport: ShellTransport {
                 return ["index": index, "msgId": item.msgId, "kind": item.kind,
                         "payload": item.payload, "createdAt": item.createdAt]
             }
+            if Self.longChat, key.chatID == "chat-2" {
+                let words = "Notebook entry " + String(index + 1) + String(repeating: "\nMore notes", count: 6)
+                let payload = try JSONEncoder().encode(["role": "user", "text": words])
+                return ["index": index, "msgId": "entry-\(index)", "kind": "text",
+                        "payload": String(decoding: payload, as: UTF8.self), "createdAt": index]
+            }
             let role = index == 0 ? "user" : "agent"
             let payload = try JSONEncoder().encode(["role": role, "text": "Notebook entry \(index + 1)"])
             return ["index": index, "msgId": "entry-\(index)", "kind": "text",
@@ -360,7 +369,7 @@ actor FixtureTransport: ShellTransport {
     }
 
     func since(_ key: ChatCacheKey, revision: Int) async throws -> CloudHistoryReply<CloudMessageDeltaResult> {
-        if Self.openingNews, key.chatID == "chat-1", revision == 1 { return try await news() }
+        if Self.openingNews, key.chatID == (Self.longChat ? "chat-2" : "chat-1"), revision == 1 { return try await Self.news() }
         let history = try history(key)
         return try decode(["result": ["resync": revision != history.revision, "revision": history.revision,
                                       "fromRevision": revision, "messageCount": history.messageCount, "rows": []]])

@@ -57,6 +57,9 @@ struct WorkspaceShell: View {
 
     var body: some View {
         places
+        #if DEBUG
+        .overlay(alignment: .topTrailing) { OpeningControl(online: scope.chats.online) }
+        #endif
         .sheet(item: $sheet) { item in
             switch item {
             case .status(let key): if let row = scope.workspaces.document(key) { WorkspaceStatus(row: row) { sheet = nil } }

@@ -7,19 +7,30 @@ final class OpeningTests: SessionAsksCase {
         press(app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"].firstMatch)
     }
 
-    @MainActor func testLastChatIsReadableWhileTheWorkspaceAndHistoryRefresh() {
+    @MainActor private func event(_ app: XCUIApplication, _ value: String, advance: Bool = true, line: UInt = #line) {
+        let button = app.buttons["opening-event"].firstMatch
+        XCTAssertTrue(eventually { button.exists && button.value as? String == value }, "Expected \(value)", line: line)
+        if advance { press(button, line: line) }
+    }
+
+    @MainActor private func savedChat(long: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-fixture-account"]
+        app.launchArguments = ["-fixture-account"] + (long ? ["-fixture-opening-long"] : [])
         app.launchEnvironment["OPENING_CACHE"] = UUID().uuidString
         app.launch()
         open(app)
-        let title = app.buttons["session-title"].firstMatch
-        press(title)
-        press(words(app, "Planning session"))
-        let message = words(app, "You said: What changed in the notebook?")
+        press(app.buttons["session-title"].firstMatch)
+        press(words(app, long ? "Long session" : "Planning session"))
+        let message = words(app, long ? "You said: Notebook entry 503" : "You said: What changed in the notebook?")
         XCTAssertTrue(message.waitForExistence(timeout: 10))
         app.terminate()
+        return app
+    }
 
+    @MainActor func testLastChatIsReadableWhileTheWorkspaceAndHistoryRefresh() {
+        let app = savedChat()
+        let message = words(app, "You said: What changed in the notebook?")
+        let title = app.buttons["session-title"].firstMatch
         app.launchArguments.append("-fixture-opening-news")
         app.launch()
         open(app)
@@ -28,10 +39,57 @@ final class OpeningTests: SessionAsksCase {
         XCTAssertFalse(element(app, "session-skeleton").exists)
         XCTAssertTrue(element(app, "news-loader").waitForExistence(timeout: 5))
         let top = message.frame.minY
+        event(app, "online 1")
         XCTAssertTrue(eventually { (title.value as? String)?.contains("Revised plan") == true })
+        XCTAssertEqual(message.frame.minY, top, accuracy: 1)
+        event(app, "online 1")
         XCTAssertTrue(words(app, "You said: The tests passed.").waitForExistence(timeout: 10))
         goes(app, "news-loader")
         XCTAssertEqual(message.frame.minY, top, accuracy: 1)
+    }
+
+    @MainActor func testAPartlyVisibleRowStaysPutThroughBothReplies() throws {
+        let app = savedChat(long: true)
+        app.launchArguments.append("-fixture-opening-news")
+        app.launch()
+        open(app)
+        XCTAssertTrue(element(app, "news-loader").waitForExistence(timeout: 10))
+        let edge = app.navigationBars.firstMatch.frame.maxY
+        let entries = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'You said: Notebook entry'"))
+        var partlyShown: XCUIElement?
+        for _ in 0..<4 where partlyShown == nil {
+            app.swipeDown(velocity: .slow)
+            partlyShown = entries.allElementsBoundByIndex.first { $0.frame.minY < edge && $0.frame.maxY > edge }
+        }
+        let row = try XCTUnwrap(partlyShown)
+        let top = row.frame.minY, message = words(app, row.label)
+        XCTAssertFalse(words(app, "You said: Notebook entry 503").isHittable)
+        event(app, "online 1")
+        XCTAssertTrue(eventually { (app.buttons["session-title"].firstMatch.value as? String)?.contains("Revised plan") == true })
+        XCTAssertEqual(message.frame.minY, top, accuracy: 1)
+        event(app, "online 1")
+        XCTAssertTrue(eventually { app.buttons["new-activity"].exists || app.buttons["jump-latest"].exists })
+        XCTAssertEqual(message.frame.minY, top, accuracy: 1)
+        press(app.buttons["new-activity"].exists ? app.buttons["new-activity"] : app.buttons["jump-latest"])
+        XCTAssertTrue(words(app, "You said: The tests passed.").waitForExistence(timeout: 10))
+    }
+
+    @MainActor func testASavedZeroCountOpensAtTheNewestRowsBeforeTheListAnswers() {
+        let app = XCUIApplication()
+        app.launchEnvironment["OPENING_CACHE"] = UUID().uuidString
+        app.launchArguments = ["-fixture-account", "-fixture-opening-zero"]
+        app.launch()
+        open(app)
+        XCTAssertTrue(app.staticTexts["Couldn’t load this chat"].waitForExistence(timeout: 10))
+        app.terminate()
+        app.launchArguments = ["-fixture-account", "-fixture-opening-populated"]
+        app.launch()
+        open(app)
+        XCTAssertTrue(element(app, "session-skeleton").waitForExistence(timeout: 10))
+        event(app, "online 1")
+        XCTAssertTrue(words(app, "You said: What changed in the notebook?").waitForExistence(timeout: 10))
+        event(app, "online 1")
+        XCTAssertTrue(element(app, "session-timeline").exists)
     }
 
     @MainActor private func offline(_ arguments: String...) -> XCUIApplication {
@@ -46,26 +104,48 @@ final class OpeningTests: SessionAsksCase {
 
     @MainActor func testTheFirstOpeningResumesWhenTheNetworkReturns() {
         let app = offline()
+        event(app, "offline 1")
         XCTAssertTrue(element(app, "session-timeline").waitForExistence(timeout: 12))
+        event(app, "online 2", advance: false)
         XCTAssertFalse(app.buttons["Try again"].exists)
+    }
+
+    @MainActor func testTheNetworkReturnsBeforeTheFailedReadEnds() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-fixture-account", "-fixture-opening-reconnect", "-fixture-opening-late", "-fixture-opening-miss"]
+        app.launch()
+        open(app)
+        event(app, "offline 1")
+        event(app, "online 1")
+        XCTAssertTrue(app.staticTexts["Couldn’t load this chat"].waitForExistence(timeout: 10))
+        event(app, "online 2", advance: false)
+        press(app.buttons["Try again"])
+        XCTAssertTrue(element(app, "session-timeline").waitForExistence(timeout: 10))
+        event(app, "online 3", advance: false)
     }
 
     @MainActor func testASecondMissWaitsForATap() {
         let app = offline("-fixture-opening-miss")
-        XCTAssertTrue(app.staticTexts["Couldn’t load this chat"].waitForExistence(timeout: 18))
+        event(app, "offline 1")
+        XCTAssertTrue(app.staticTexts["Couldn’t load this chat"].waitForExistence(timeout: 10))
+        event(app, "online 2", advance: false)
         press(app.buttons["Try again"])
         XCTAssertTrue(element(app, "session-timeline").waitForExistence(timeout: 10))
+        event(app, "online 3", advance: false)
     }
 
     @MainActor func testBackLeavesTheFailedOpeningAlone() {
         let app = offline("-fixture-opening-miss")
         press(app.navigationBars.firstMatch.buttons.element(boundBy: 0))
         XCTAssertTrue(app.staticTexts["Offline"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Offline"].waitForNonExistence(timeout: 18))
+        event(app, "offline 1")
+        XCTAssertTrue(app.staticTexts["Offline"].waitForNonExistence(timeout: 5))
+        event(app, "online 1", advance: false)
         open(app)
-        // Only the third request succeeds. A hidden retry would have spent the second already.
         XCTAssertTrue(app.staticTexts["Couldn’t load this chat"].waitForExistence(timeout: 5))
+        event(app, "online 2", advance: false)
         press(app.buttons["Try again"])
         XCTAssertTrue(element(app, "session-timeline").waitForExistence(timeout: 10))
+        event(app, "online 3", advance: false)
     }
 }

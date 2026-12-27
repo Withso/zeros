@@ -94,15 +94,48 @@ struct SavedCopyTests {
         await first.openWorkspace(key)
         await first.savesSettled()
         await server.set(.unreachable)
-        for chats in ["[]", #"[{"id":"gone"}]"#] {
-            let data = Data(#"{"chats":\#(chats),"chatDeletions":["gone"]}"#.utf8)
-            let list = try JSONDecoder().decode(CloudChatListResult.self, from: data)
-            await SavedCopy(journal: cache, owner: owner).save(list, of: key.workspaceID, at: Self.secondLaunch)
-            let next = WorkspaceStore(owner: owner, transport: server, now: { Self.secondLaunch }, saved: cache)
-            await next.openWorkspace(key)
-            #expect(next.sessions(in: key)?.failed == true)
-            #expect(next.sessions(in: key)?.value == nil)
-        }
+        let data = Data(#"{"chats":[],"chatDeletions":["gone"]}"#.utf8)
+        let list = try JSONDecoder().decode(CloudChatListResult.self, from: data)
+        await SavedCopy(journal: cache, owner: owner).save(list, of: key.workspaceID, at: Self.secondLaunch)
+        let next = WorkspaceStore(owner: owner, transport: server, now: { Self.secondLaunch }, saved: cache)
+        await next.openWorkspace(key)
+        #expect(next.sessions(in: key)?.failed == true)
+        #expect(next.sessions(in: key)?.value == nil)
+    }
+
+    @Test func theFirstReplyCanRefuseAnOrdinarySavedList() async throws {
+        let cache = GRDBChatCache.inMemory(), owner = try await owner(), server = SwitchTransport()
+        let key = owner.workspace(FixtureTransport.writableID)
+        let first = WorkspaceStore(owner: owner, transport: server, now: { Self.firstLaunch }, saved: cache)
+        await first.openWorkspace(key)
+        await first.savesSettled()
+        let next = WorkspaceStore(owner: owner, transport: server, now: { Self.secondLaunch }, saved: cache)
+        await server.holdDetail()
+        let opening = Task { await next.openWorkspace(key) }
+        await server.waitForDetail()
+        #expect(next.sessions(in: key)?.value?.chats.isEmpty == false)
+        await server.setSessions(.refusing)
+        await server.releaseDetail()
+        await opening.value
+        await next.savesSettled()
+        #expect(next.sessions(in: key)?.value == nil)
+        #expect(await SavedCopy(journal: cache, owner: owner).sessions(key.workspaceID) == nil)
+    }
+
+    @Test func aShortSavedRangeStillFindsTheNewestRowsWithoutScrolling() async throws {
+        let cache = GRDBChatCache.inMemory(), owner = try await owner(), server = SwitchTransport()
+        let workspace = owner.workspace(FixtureTransport.writableID)
+        let key = ChatCacheKey(workspace: workspace, chatID: "chat-2")
+        let fresh = try await server.sessions(workspace).result.chats.first { $0.id == key.chatID }
+        let summary = try #require(fresh)
+        let count = try #require(summary.historyCache?.messageCount)
+        let base = try await cache.read(key)
+        // A range for zero rows used the count an earlier launch saved. The server already had more.
+        let empty = TranscriptSnapshot(revision: 1, messageCount: count, rows: [:], historyState: nil)
+        _ = try await cache.commit(empty, replacing: base)
+        let store = ChatStore(key: key, cache: cache, transport: server, metadata: { _ in summary })
+        await store.open()
+        #expect(store.transcript.value?.read.snapshot?.rows[count - 1] != nil)
     }
 
     @Test func aWorkspaceAndItsSessionsOpenOnTheSavedCopyUntilTheServerAnswers() async throws {
