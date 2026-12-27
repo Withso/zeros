@@ -102,7 +102,8 @@ public class Composers(
 
     /**
      * What another app shared goes into the field of [chat], and nothing is sent. It is a draft like any other, so it
-     * doesn't matter whether that field is on the screen. The files go up once a field of its workspace is.
+     * doesn't matter whether that field is on the screen. The files go up once a field of its workspace is. While an
+     * older message is being changed there, it waits behind that, because the change can be thrown away.
      */
     public fun share(
         received: Received,
@@ -110,19 +111,20 @@ public class Composers(
     ) {
         val address = chat.lowercase()
         if (shown.none { it.chat == address }) picked = address
-        scope.launch {
-            // Behind what an earlier launch kept.
-            drafts.restored()
-            val field = shown.lastOrNull { it.chat == address }
-            if (field != null) {
-                field.add(received)
-            } else {
-                val draft = OpenDraft(address, drafts)
-                attaching(draft).take(received) { text ->
-                    draft.change { it.copy(words = it.words.followedBy(text)) }
+        scope
+            .launch {
+                // Behind what an earlier launch kept.
+                drafts.restored()
+                val field = shown.lastOrNull { it.chat == address && it.draft.changing.value == null }
+                if (field != null) {
+                    field.add(received)
+                } else {
+                    val draft = OpenDraft(address, drafts)
+                    attaching(draft).take(received) { text ->
+                        draft.change { it.copy(words = it.words.followedBy(text)) }
+                    }
                 }
-            }
-        }
+            }.invokeOnCompletion { ended -> if (ended != null) received.close() }
     }
 
     /**

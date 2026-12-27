@@ -1,9 +1,9 @@
 package build.zeros.android.session.composer
 
 import android.app.UiAutomation.FLAG_DONT_USE_ACCESSIBILITY
-import android.os.Build
 import android.os.ParcelFileDescriptor.AutoCloseInputStream
 import android.os.SystemClock
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -43,7 +43,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** The field and the keyboard of the phone. Robolectric has none, so there only the cursor counts. */
+/** The field and the keyboard of the phone. Robolectric and small emulators have none, so there only the cursor counts. */
 @RunWith(AndroidJUnit4::class)
 class ComposerKeyboardTest {
     @get:Rule
@@ -51,7 +51,12 @@ class ComposerKeyboardTest {
 
     private lateinit var desk: FakeDesk
     private lateinit var composer: Composer
-    private val hasKeyboard = Build.FINGERPRINT != "robolectric"
+    private val hasKeyboard by lazy {
+        rule.activity
+            .getSystemService(InputMethodManager::class.java)
+            .enabledInputMethodList
+            .isNotEmpty()
+    }
 
     /**
      * As the field knows it. Android itself says it a moment earlier, and a keyboard that goes again in this moment never
