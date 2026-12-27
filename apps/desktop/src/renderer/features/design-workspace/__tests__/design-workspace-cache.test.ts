@@ -1745,6 +1745,36 @@ describe("design workspace cache", () => {
       expect(platformMocks.readSnapshot).not.toHaveBeenCalled();
     });
 
+    it.each(["ws_revision", "cloud://org-a/workspace-a"])(
+      "does not keep another version's document revision when a frame returns in %s",
+      async (owner) => {
+        const before = snapshot(), frame = before.frames[0]!;
+        const changed = structuredClone(before);
+        changed.frames[0]!.sourceVersion = "b".repeat(24);
+        designWorkspaceSnapshotCache.setData(owner, before);
+        const key = designFoundationKey(owner, frame.file, frame.sourceVersion);
+        let finish!: (value: DesignFoundationOpenWire) => void;
+        platformMocks.foundationOpen
+          .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+          .mockResolvedValueOnce(opened("document:home", "home:1"));
+        const reading = designFoundationCache.load(key, () => fetchDesignFoundation(key));
+        await vi.waitFor(() => expect(platformMocks.foundationOpen).toHaveBeenCalledOnce());
+        designWorkspaceSnapshotCache.setData(owner, changed);
+        finish(opened("document:home", "home:2"));
+        await expect(reading).rejects.toThrow(/changed/);
+        expect(designFoundationCache.peekSnapshot(key).data).toBeUndefined();
+
+        designWorkspaceSnapshotCache.setData(owner, before);
+        platformMocks.applyTransaction.mockResolvedValue({ result: null });
+        await applyDesignEditCached(owner, frame, draft(), {
+          movementGuard: { sourceVersion: frame.sourceVersion }, isCurrent: () => true,
+        });
+        expect(platformMocks.foundationOpen).toHaveBeenCalledTimes(2);
+        expect(platformMocks.applyTransaction).toHaveBeenCalledOnce();
+        expect(platformMocks.applyTransaction.mock.calls[0]![2].baseRevision).toBe("home:1");
+      },
+    );
+
     it("joins the exact in-flight document read before committing the original targets once", async () => {
       const current = snapshot([
         { file: "home.html" },

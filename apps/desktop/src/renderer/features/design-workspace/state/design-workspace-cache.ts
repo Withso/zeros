@@ -1063,9 +1063,15 @@ export async function fetchDesignFoundation(
   ) {
     throw new Error("Invalid design foundation cache key.");
   }
-  return executeDesignReadWithTransientRetry(() =>
+  const opened = await executeDesignReadWithTransientRetry(() =>
     designFoundationOpen(workspaceId, frame),
   );
+  // The engine opens the current file. Don't keep its revision under a
+  // previous version's key if the frame changed while the read was in flight.
+  const snapshot = preparedDesignSnapshot(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data);
+  if (snapshot && !snapshot.frames.some(item => item.file === frame && item.sourceVersion === sourceVersion))
+    throw new Error("Design frame changed while its document was opening.");
+  return opened;
 }
 
 function invalidateWorkspaceDesignFoundations(
