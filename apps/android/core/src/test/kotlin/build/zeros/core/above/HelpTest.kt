@@ -231,6 +231,19 @@ class HelpTest {
         }
 
     @Test
+    fun `another model doesn't send again what another chat wrote`() =
+        desk { phone ->
+            val screen =
+                phone.shown {
+                    prompt("u1", status = "failed", isFromOtherChat = true)
+                    failure("u1", cloud = provider("model-unavailable"))
+                }
+            phone.taps(screen, Action.TryAgain)
+            assertEquals(emptyList(), phone.chat.prompts.items)
+            assertEquals(emptyList(), screen.events)
+        }
+
+    @Test
     fun `a workspace that failed is recovered, and the message that it lost goes again`() =
         desk { phone ->
             phone.workspace =

@@ -1,0 +1,314 @@
+package build.zeros.session.above
+
+import android.text.format.DateFormat
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.sp
+import build.zeros.core.AgentId
+import build.zeros.core.ServerValue
+import build.zeros.core.known
+import build.zeros.core.trouble.LostWork
+import build.zeros.core.trouble.Trouble
+import build.zeros.core.trouble.Trouble.Action
+import build.zeros.design.ZerosColors
+import build.zeros.design.ZerosType
+import build.zeros.session.R
+import java.time.Instant
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+
+/** What the words of a [Trouble] need from elsewhere. Null as long as it isn't known. */
+public data class TroubleNames(
+    /** What the person wrote in the message that couldn't go. The card is about that message then. */
+    val message: String? = null,
+    /** Who made the workspace. */
+    val creator: String? = null,
+    /** As the model menu calls it. */
+    val model: String? = null,
+)
+
+/**
+ * What went wrong, above the message field. [Trouble.CloudIsOff] has no card: there is no field then, and
+ * [AboveNotice.CloudIsOff] says it.
+ */
+@Composable
+public fun TroubleCard(
+    trouble: Trouble,
+    onAction: (Action) -> Unit,
+    modifier: Modifier = Modifier,
+    names: TroubleNames = TroubleNames(),
+    /** What can be done with the message of [TroubleNames.message]. */
+    more: List<AboveChoice> = emptyList(),
+    /** Shows [more]. */
+    menu: AboveMenu? = null,
+    /** In the time zone of the phone. */
+    clock: () -> ZonedDateTime = ZonedDateTime::now,
+) {
+    if (trouble is Trouble.WorkLost) {
+        WorkLostCard(trouble, onAction, modifier, clock)
+        return
+    }
+    val words = trouble.words(names, clock) ?: return
+    // A tool holds nothing up for long, so it isn't red. It is the only one a person puts away.
+    val isTool = trouble is Trouble.ToolSignIn
+    val action = trouble.actions.firstOrNull { it != Action.Dismiss }
+    AboveLines(trouble, modifier, listOfNotNull(words.title, words.note).joinToString()) {
+        if (words.isOfMessage && names.message != null) {
+            CardLine(
+                title = names.message,
+                note = words.alone,
+                red = RedPart.Note,
+                titleLines = 1,
+                icon = R.drawable.ic_above_alert,
+                action = action?.word,
+                onAction = { action?.let(onAction) },
+                content = menu?.takeIf { more.isNotEmpty() }?.let { { MoreButton(more, it) } },
+            )
+        } else {
+            CardLine(
+                title = words.title,
+                note = words.note,
+                red = if (isTool) null else RedPart.Title,
+                action = action?.word,
+                onAction = { action?.let(onAction) },
+                onClose = if (isTool) ({ onAction(Action.Dismiss) }) else null,
+            )
+        }
+    }
+}
+
+/** It is rare and must not be overlooked, so it has a title and words of its own, and stays until "Got it". */
+@Composable
+private fun WorkLostCard(
+    trouble: Trouble.WorkLost,
+    onAction: (Action) -> Unit,
+    modifier: Modifier,
+    clock: () -> ZonedDateTime,
+) {
+    val time = trouble.stoppedAt?.let { time(it, clock(), "MMMd") }
+    val isBackup = trouble.restored.known == LostWork.Restored.Earlier
+    val title = stringResource(R.string.above_trouble_work_lost)
+    val note =
+        when {
+            isBackup && time != null -> stringResource(R.string.above_trouble_work_backup_after, time)
+            isBackup -> stringResource(R.string.above_trouble_work_backup)
+            time != null -> stringResource(R.string.above_trouble_work_gone_before, time)
+            else -> stringResource(R.string.above_trouble_work_gone)
+        }
+    AboveCard(
+        key = trouble,
+        modifier = modifier,
+        announcement = title,
+        foot = {
+            val word = stringResource(R.string.above_trouble_got_it)
+            MainButton(word, { onAction(Action.Dismiss) }, Modifier.fillMaxWidth())
+        },
+    ) {
+        // More to read than in any other card, so its lines stand a little further apart.
+        val style = ZerosType.small.copy(lineHeight = 22.sp)
+        CardTitle(title, color = ZerosColors.redText, note = note, noteColor = ZerosColors.fg2, noteStyle = style)
+    }
+}
+
+/** What a card says. */
+private class TroubleWords(
+    val title: String,
+    val note: String? = null,
+    /** It holds a message up, which then stands in the card itself. */
+    val isOfMessage: Boolean = false,
+    /** For the one line below that message. */
+    val alone: String = title,
+)
+
+@Composable
+private fun Trouble.words(
+    names: TroubleNames,
+    clock: () -> ZonedDateTime,
+): TroubleWords? =
+    when (this) {
+        is Trouble.StoppedWorking -> {
+            val note = words ?: stringResource(R.string.above_trouble_stopped_note)
+            TroubleWords(stringResource(R.string.above_trouble_stopped), note)
+        }
+
+        is Trouble.NotDelivered -> {
+            TroubleWords(stringResource(R.string.above_trouble_not_delivered))
+        }
+
+        is Trouble.UsageLimit -> {
+            TroubleWords(stringResource(R.string.above_trouble_limit), until?.let { again(it, clock()) })
+        }
+
+        is Trouble.SignedOut -> {
+            signedOut(names)
+        }
+
+        is Trouble.ModelUnavailable -> {
+            val name = names.model?.short
+            val unknown = stringResource(R.string.above_trouble_model_unknown)
+            TroubleWords(if (name == null) unknown else stringResource(R.string.above_trouble_model, name))
+        }
+
+        is Trouble.TooLong -> {
+            TroubleWords(stringResource(R.string.above_trouble_too_long))
+        }
+
+        is Trouble.CutOff -> {
+            TroubleWords(stringResource(R.string.above_trouble_cut_off))
+        }
+
+        is Trouble.FellAsleep -> {
+            TroubleWords(stringResource(R.string.above_trouble_asleep))
+        }
+
+        is Trouble.StoppedAnswering -> {
+            TroubleWords(stringResource(R.string.above_trouble_silent))
+        }
+
+        is Trouble.ChatLost -> {
+            val note = stringResource(R.string.above_trouble_chat_lost_note)
+            TroubleWords(stringResource(R.string.above_trouble_chat_lost), note)
+        }
+
+        is Trouble.CreatorMissing -> {
+            TroubleWords(stringResource(R.string.above_trouble_creator_missing), isOfMessage = true)
+        }
+
+        is Trouble.DidNotStart -> {
+            val title = stringResource(R.string.above_trouble_not_started)
+            if (canRecover) {
+                TroubleWords(title, isOfMessage = true)
+            } else {
+                val new = stringResource(R.string.above_trouble_not_started_new)
+                TroubleWords(title, new, isOfMessage = true, stringResource(R.string.above_trouble_not_started_ever))
+            }
+        }
+
+        is Trouble.ToolSignIn -> {
+            val name = tool?.short
+            val unknown = stringResource(R.string.above_trouble_tool_unknown)
+            TroubleWords(
+                title = if (name == null) unknown else stringResource(R.string.above_trouble_tool, name),
+                note = if (isWaiting) stringResource(R.string.above_trouble_tool_waits) else null,
+            )
+        }
+
+        is Trouble.WorkLost, Trouble.CloudIsOff -> {
+            null
+        }
+    }
+
+@Composable
+@ReadOnlyComposable
+private fun Trouble.SignedOut.signedOut(names: TroubleNames): TroubleWords {
+    val agent = agentName(agent)
+    return when {
+        login == Trouble.Login.Creators -> {
+            val creator = names.creator?.short ?: stringResource(R.string.above_trouble_creator)
+            TroubleWords(stringResource(R.string.above_trouble_connect, creator, agent), isOfMessage = true)
+        }
+
+        needsVerification -> {
+            val note = stringResource(R.string.above_trouble_verify_note)
+            TroubleWords(stringResource(R.string.above_trouble_verify, agent), note)
+        }
+
+        else -> {
+            // Whose login it is decides where someone signs in, so nothing is said before that is known.
+            val note = login?.let { stringResource(R.string.above_trouble_signed_out_note) }
+            TroubleWords(stringResource(R.string.above_trouble_signed_out, agent), note)
+        }
+    }
+}
+
+private val Action.word: String?
+    @Composable
+    @ReadOnlyComposable
+    get() =
+        when (this) {
+            // For the person, a workspace that starts once more is one more try.
+            Action.TryAgain, Action.Start, Action.Recover -> stringResource(R.string.chat_try_again)
+
+            Action.Continue -> stringResource(R.string.above_trouble_continue)
+
+            Action.ChooseModel -> stringResource(R.string.above_trouble_choose_model)
+
+            Action.Compact -> stringResource(R.string.above_trouble_compact)
+
+            Action.SignIn -> stringResource(R.string.above_trouble_sign_in)
+
+            Action.NewChat -> stringResource(R.string.session_new_chat)
+
+            Action.Dismiss -> null
+        }
+
+/** The agents under the names they have everywhere in Zeros. */
+@Composable
+@ReadOnlyComposable
+internal fun agentName(agent: ServerValue<AgentId>?): String =
+    stringResource(
+        when (agent?.known) {
+            AgentId.Claude -> R.string.above_agent_claude
+            AgentId.Codex -> R.string.above_agent_codex
+            AgentId.Cursor -> R.string.above_agent_cursor
+            null -> R.string.above_agent_unknown
+        },
+    )
+
+/** Null once it has passed. */
+@Composable
+@ReadOnlyComposable
+private fun again(
+    at: Instant,
+    now: ZonedDateTime,
+): String? {
+    val then = at.atZone(now.zone)
+    return when {
+        !then.isAfter(now) -> {
+            null
+        }
+
+        then.toLocalDate() == now.toLocalDate() -> {
+            stringResource(R.string.above_trouble_limit_today, time(at, now))
+        }
+
+        // From a week on, a weekday is no longer one certain day.
+        then.toLocalDate() < now.toLocalDate().plusDays(DAYS) -> {
+            stringResource(R.string.above_trouble_limit_day, time(at, now, "EEEE"))
+        }
+
+        else -> {
+            stringResource(R.string.above_trouble_limit_day, time(at, now, "MMMd"))
+        }
+    }
+}
+
+/** "4:00 PM" or "16:00", as the phone is set, with the [day] before it if one is asked for. */
+@Composable
+@ReadOnlyComposable
+private fun time(
+    at: Instant,
+    now: ZonedDateTime,
+    day: String = "",
+): String {
+    val locale = LocalConfiguration.current.locales[0]
+    val hours = if (DateFormat.is24HourFormat(LocalContext.current)) "Hm" else "hma"
+    val pattern = DateFormat.getBestDateTimePattern(locale, day + hours)
+    return DateTimeFormatter.ofPattern(pattern, locale).format(at.atZone(now.zone))
+}
+
+/** Only a name may be cut, and the words around it stay whole. */
+private val String.short: String
+    get() {
+        val name = trim()
+        if (name.codePointCount(0, name.length) <= NAME) return name
+        return name.take(name.offsetByCodePoints(0, NAME)).trimEnd() + "…"
+    }
+
+private const val NAME = 24
+private const val DAYS = 7L
