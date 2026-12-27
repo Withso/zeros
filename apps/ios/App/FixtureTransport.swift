@@ -4,7 +4,7 @@ import Synchronization
 import ZerosCore
 
 actor FixtureTransport: ShellTransport {
-    static let account = ChatCacheKey.Account(environment: "fixture", accountID: "11111111-1111-4111-8111-111111111111")
+    static let account = ChatCacheKey.Account(environment: openingCache ?? "fixture", accountID: "11111111-1111-4111-8111-111111111111")
     private let organizationID = "22222222-2222-4222-8222-222222222222"
     private let emptyID = "33333333-3333-4333-8333-333333333333"
     /// An organization with cloud workspaces turned off.
@@ -247,7 +247,10 @@ actor FixtureTransport: ShellTransport {
                            "nextCursor": matches.count > limit && query.cursor == nil ? cursor as Any : NSNull()])
     }
 
-    func detail(_ key: ChatCacheKey.Workspace) throws -> CloudWorkspaceResponse {
+    var openingReads = 0
+
+    func detail(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse {
+        if key.workspaceID == Self.writableID { try await openingDetail() }
         let owner = OrganizationKey(account: key.account, organizationID: key.organizationID)
         let list = try rows(owner)
         if key.organizationID == organizationID {
@@ -281,6 +284,7 @@ actor FixtureTransport: ShellTransport {
     }
 
     func sessions(_ workspace: ChatCacheKey.Workspace) throws -> CloudHistoryReply<CloudChatListResult> {
+        if workspace.workspaceID == Self.writableID { try openingRequest(list: true) }
         let list = try rows(OrganizationKey(account: workspace.account, organizationID: workspace.organizationID))
         guard list.contains(where: { $0["id"] as? String == workspace.workspaceID })
             || (workspace.organizationID == organizationID && [Self.teamLinkID, Self.refusedLinkID].contains(workspace.workspaceID))
@@ -293,6 +297,7 @@ actor FixtureTransport: ShellTransport {
            let result = fixture["result"] as? [String: Any] {
             chats = result["chats"] as? [[String: Any]] ?? []
         }
+        openingChats(&chats)
         // A session started on the phone is listed once its first message is accepted, as the server does.
         var started: [String] = []
         for receipt in sent where receipt.workspaceId == workspace.workspaceID && !started.contains(receipt.chatId)
@@ -354,7 +359,8 @@ actor FixtureTransport: ShellTransport {
         return try decode(["result": result])
     }
 
-    func since(_ key: ChatCacheKey, revision: Int) throws -> CloudHistoryReply<CloudMessageDeltaResult> {
+    func since(_ key: ChatCacheKey, revision: Int) async throws -> CloudHistoryReply<CloudMessageDeltaResult> {
+        if Self.openingNews, key.chatID == "chat-1", revision == 1 { return try await news() }
         let history = try history(key)
         return try decode(["result": ["resync": revision != history.revision, "revision": history.revision,
                                       "fromRevision": revision, "messageCount": history.messageCount, "rows": []]])

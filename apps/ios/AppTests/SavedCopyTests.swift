@@ -64,6 +64,47 @@ struct SavedCopyTests {
         #expect(unsaved.page?.value == nil)
     }
 
+    @Test func aRelaunchShowsTheSavedChatBeforeDetailAnswersAndStillRefreshesAfterNavigation() async throws {
+        let cache = GRDBChatCache.inMemory(), owner = try await owner(), server = SwitchTransport()
+        let key = owner.workspace(FixtureTransport.writableID)
+        let first = WorkspaceStore(owner: owner, transport: server, now: { Self.firstLaunch }, saved: cache)
+        await first.openWorkspace(key)
+        await first.savesSettled()
+
+        let next = WorkspaceStore(owner: owner, transport: server, now: { Self.secondLaunch }, saved: cache)
+        next.showing(key.workspaceID)
+        await server.holdDetail()
+        let opening = Task { await next.openWorkspace(key) }
+        await server.waitForDetail()
+        #expect(next.detail(key)?.value != nil)
+        #expect(next.session(ChatCacheKey(workspace: key, chatID: "chat-1")) != nil)
+        #expect(next.detail(key)?.loading == true)
+        // Replacing the workspace with its chat cancels the workspace route's task.
+        opening.cancel()
+        await server.releaseDetail()
+        await opening.value
+        #expect(await server.sessionReads == 2)
+        #expect(next.sessions(in: key)?.ended == 1)
+    }
+
+    @Test func anEmptyOrDeletedSavedListCannotStartOrOpenAChatOffline() async throws {
+        let cache = GRDBChatCache.inMemory(), owner = try await owner(), server = SwitchTransport()
+        let key = owner.workspace(FixtureTransport.writableID)
+        let first = WorkspaceStore(owner: owner, transport: server, now: { Self.firstLaunch }, saved: cache)
+        await first.openWorkspace(key)
+        await first.savesSettled()
+        await server.set(.unreachable)
+        for chats in ["[]", #"[{"id":"gone"}]"#] {
+            let data = Data(#"{"chats":\#(chats),"chatDeletions":["gone"]}"#.utf8)
+            let list = try JSONDecoder().decode(CloudChatListResult.self, from: data)
+            await SavedCopy(journal: cache, owner: owner).save(list, of: key.workspaceID, at: Self.secondLaunch)
+            let next = WorkspaceStore(owner: owner, transport: server, now: { Self.secondLaunch }, saved: cache)
+            await next.openWorkspace(key)
+            #expect(next.sessions(in: key)?.failed == true)
+            #expect(next.sessions(in: key)?.value == nil)
+        }
+    }
+
     @Test func aWorkspaceAndItsSessionsOpenOnTheSavedCopyUntilTheServerAnswers() async throws {
         let cache = GRDBChatCache.inMemory(), owner = try await owner(), transport = SwitchTransport()
         let first = WorkspaceStore(owner: owner, transport: transport, now: { Self.firstLaunch }, saved: cache)
@@ -298,6 +339,14 @@ private actor SwitchTransport: ShellTransport {
     private var answer = Answer.reachable
     private let fixture = FixtureTransport()
     private(set) var detailReads = 0
+    private(set) var sessionReads = 0
+    private var holding = false
+    private var held: CheckedContinuation<Void, Never>?
+
+    func holdDetail() { holding = true }
+    func waitForDetail() async { while held == nil { await Task.yield() } }
+    func releaseDetail() { holding = false; held?.resume(); held = nil }
+
     /// The account has left every organization since.
     private var left = false
     /// Session lists answer this way instead, when set.
@@ -336,10 +385,12 @@ private actor SwitchTransport: ShellTransport {
     func detail(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse {
         try check()
         detailReads += 1
+        if holding { await withCheckedContinuation { held = $0 } }
         return try await fixture.detail(key)
     }
 
     func sessions(_ workspace: ChatCacheKey.Workspace) async throws -> CloudHistoryReply<CloudChatListResult> {
+        sessionReads += 1
         try check(sessionAnswer)
         return try await fixture.sessions(workspace)
     }
