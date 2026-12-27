@@ -10,7 +10,7 @@
 // A name configured in any of the repositories wins over a name both run
 // generated in another: the generated one moves on to its next free name.
 import { withSystemTx, type Tx } from "../db.js";
-import { mcpAccounts, withMcpAccountNames } from "../mcp/accounts.js";
+import { withMcpAccountNames } from "../mcp/accounts.js";
 import { mcpNameNamespace, mcpOrganizationAlias } from "../mcp/model.js";
 import type { McpAuthorization, McpOAuth } from "../mcp/oauth.js";
 import { mcpConfiguredName, mcpGeneratedSuffix, mcpNotFound, uuid, withMcpGeneratedName, type CloudMcpRepositoryTarget, type McpStore } from "../mcp/store.js";
@@ -129,19 +129,16 @@ export type ChatTool = {
 export async function workspaceChatTools(store: McpStore, tx: Tx, workspace: CloudV2Workspace, userId: string,
   first: CloudMcpRepositoryTarget): Promise<ChatTool[]> {
   const { entries, perRepository } = await selectWorkspaceMcp(store, tx, workspace, userId, first, { ...CLOUD_DELIVERY, inventoryOnly: true });
-  const ids = entries.map(({ server }) => server.id);
-  const checks = await store.inventoryChecks(tx, userId, ids);
-  const accounts = await mcpAccounts(tx, userId, ids);
+  const selections = new Map(entries.map(({ server, source }) => [server.id, source.accounts.get(server.id) ?? null]));
+  const checks = await store.inventoryChecks(tx, userId, selections);
   const tools = new Map<string, ChatTool>();
   const readOnly = { canToggle: false, canRetry: false } as const;
-  for (const { server, source } of entries) {
+  for (const { server } of entries) {
     const { id, name } = server, record = checks.get(id);
     const base = { ...readOnly, id, name, enabled: true, observedAt: null };
     if (server.transport !== "stdio" && server.auth === "oauth") {
       // Checks predate account selection. Do not attribute one account's check to another.
-      const selected = source.accounts.get(id);
-      const signedIn = selected ? accounts.get(id)?.some(account => account.id === selected && account.status === "connected") : record?.legacy;
-      tools.set(id, { ...base, state: signedIn ? "unknown" : "needs-auth" });
+      tools.set(id, { ...base, state: record?.needsAuth ? "needs-auth" : "unknown" });
     } else {
       const check = record?.check;
       tools.set(id, check ? { ...base, state: "stale", lastState: check.status, observedAt: Date.parse(check.checkedAt) }
