@@ -209,7 +209,9 @@ internal class OpenSession(
         message: Draft,
         choice: AgentChoice?,
         asked: String?,
+        unavailable: Boolean,
     ) {
+        val selected = choice?.options ?: options()
         deliver(message) {
             val content = message.message(checkoutPath())
             val front =
@@ -220,7 +222,7 @@ internal class OpenSession(
             val isAnswer =
                 front != null && answer != null && above.take(answer, front) { desk.answer(front.ask.id, it) }
             if (isAnswer) composers.letGo(message)
-            isAnswer || isSent(content, choice?.options ?: options())
+            isAnswer || isSent(content, selected, unavailable = unavailable)
         }
     }
 
@@ -270,8 +272,9 @@ internal class OpenSession(
         content: MessageContent,
         options: SendOptions,
         replaces: String? = null,
+        unavailable: Boolean = false,
     ): Boolean {
-        val result = hand(content, options, replaces)
+        val result = hand(content, options, replaces, unavailable)
         if (result is SendResult.Saved || result == SendResult.Empty) {
             above.isNotSaved = false
             return true
@@ -290,9 +293,10 @@ internal class OpenSession(
         content: MessageContent,
         options: SendOptions,
         replaces: String? = null,
+        unavailable: Boolean = false,
     ): SendResult {
         if (home.sends) scope.launch { rooms.reopen(chat.chatId) }
-        return desk.sender.send(content, options, replaces = replaces)
+        return desk.sender.send(content, options, replaces = replaces, unavailable = unavailable)
     }
 
     /** The words of a message that waits, changed in the field. */

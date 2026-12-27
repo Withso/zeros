@@ -202,6 +202,7 @@ public class ChatSender internal constructor(
         id: String = newId(),
         /** The message of the session that the person said differently. The session goes on from there. */
         replaces: String? = null,
+        unavailable: Boolean = false,
     ): SendResult =
         here {
             val message =
@@ -221,7 +222,19 @@ public class ChatSender internal constructor(
             }
             stopNotice = null
             if (stop == StopState.Failed) stop = StopState.Idle
-            if (change { it.with(message, place) }) SendResult.Saved(id) else SendResult.NotSaved
+            val saved =
+                change {
+                    val next = it.with(message, place)
+                    if (unavailable) {
+                        next.notSent(
+                            message,
+                            Posted.Refused(SendProblem.AgentNotSetUp, options.agent),
+                        )
+                    } else {
+                        next
+                    }
+                }
+            if (saved) SendResult.Saved(id) else SendResult.NotSaved
         } ?: SendResult.NotSaved
 
     /** Sends one before all others, and into the turn that runs. */

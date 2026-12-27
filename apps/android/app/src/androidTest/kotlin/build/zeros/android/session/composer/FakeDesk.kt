@@ -211,6 +211,7 @@ internal class RecordedSession : ComposerSession {
         message: Draft,
         choice: AgentChoice?,
         asked: String?,
+        unavailable: Boolean,
     ) {
         sent += message to choice
         answered += asked

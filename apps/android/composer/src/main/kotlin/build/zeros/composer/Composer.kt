@@ -238,10 +238,16 @@ public class Composer internal constructor(
         val ready = draft.of(changed)?.takeIf { it.sendState == SendState.Ready } ?: return
         val sent = ready.send()
         val choice = choice()
+        val unavailable =
+            choice != null && desk.agents.state.value.options
+                ?.offered
+                ?.none { it.id == choice.agent } == true
+        if (unavailable && changed != null) return showAgents()
         if (changed == null) {
             // First out of the field, because what can't be sent comes back into it.
             draft.changeOwn { sent.rest }
-            session.send(sent.message, choice, asked)
+            if (sent.message.handoff != null && choice != null) desk.choices.keep(chatId, choice)
+            session.send(sent.message, choice, asked, unavailable)
         } else {
             val message = draft.changing.value?.asked
             draft.begin(null)
@@ -457,7 +463,12 @@ public class Composer internal constructor(
         return if (options == null) {
             chosen?.takeIf { news.agent == null || it.agent == news.agent }
         } else {
-            options.choice(chosen, news.agent)
+            val bound = desk.choices.chats.value[chatId] ?: news.last ?: draft.now.handoff?.choice
+            if (bound != null && (news.agent == null || bound.agent == news.agent)) {
+                options.choice(bound, bound.agent) ?: bound
+            } else {
+                options.choice(chosen, news.agent)
+            }
         }
     }
 

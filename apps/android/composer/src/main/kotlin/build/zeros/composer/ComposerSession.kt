@@ -25,6 +25,7 @@ public interface ComposerSession {
         message: Draft,
         choice: AgentChoice?,
         asked: String?,
+        unavailable: Boolean = false,
     )
 
     public fun stopAgent()

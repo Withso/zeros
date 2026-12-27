@@ -35,6 +35,7 @@ import build.zeros.core.asks.Plan
 import build.zeros.core.chat.Chat
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.chat.Writer
+import build.zeros.core.composer.AgentChoice
 import build.zeros.core.composer.Draft
 import build.zeros.core.composer.EditedWords
 import build.zeros.core.composer.Pill
@@ -401,7 +402,9 @@ private class Requests(
         val room =
             rooms.state.value.current
                 ?.takeIf { it.id == source.chatId } ?: return
-        val choice = field.composer.look.value.agent.choice ?: room.last
+        val choice =
+            field.composer.look.value.agent.choice ?: room.last
+                ?: room.agentId?.let { AgentChoice(it, "", permissionMode = AgentChoice.FULL) }
         scope.launch {
             val handoff =
                 messages.chat.page.sideChat(said.id, room.title ?: "New chat", choice, messages.hasOlder)

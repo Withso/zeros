@@ -412,4 +412,59 @@ class AnswerFlowTest : AboveFlow() {
         assertEquals(prefix + "Use this", prompts.single().text)
         assertEquals("Use this", prompts.single().shown)
     }
+
+    private fun branch(words: String = "Cycle:") {
+        hold(words)
+        press("Side chat from here")
+        waitUntilGone(hasText(words, substring = true))
+        waitFor(hasSetTextAction())
+        compose.waitForIdle()
+    }
+
+    @Test fun choosingPlanThenTwoOffline() {
+        open()
+        field.performClick()
+        waitFor(hasText("Full access"))
+        compose.onNodeWithText("Full access").performClick()
+        compose.onAllNodesWithText("Reads and plans, changes nothing", useUnmergedTree = true).onFirst().performClick()
+        app.closeKeyboard()
+        branch()
+        compose.runOnIdle { app.cloud.isOnline = false }
+        send("My first")
+        app.closeKeyboard()
+        waitFor(hasText("Waiting for connection"))
+        send("My second")
+        app.closeKeyboard()
+        compose.runOnIdle { app.cloud.isOnline = true }
+        app.waitUntil { prompts.firstOrNull()?.chat?.state == LiveState.Working }
+        compose.runOnIdle { app.cloud.status(prompts.first().chat, LiveState.Idle) }
+        app.waitUntil { prompts.size == 2 }
+        assertEquals(listOf("plan", "plan"), prompts.map { it.body.text("permissionMode") })
+    }
+
+    @Test
+    fun anUnavailableAgentRequiresAChoiceBeforeSharingHistory() {
+        val route = "GET /v1/cloud-v2/workspaces/{id}/agent-options"
+        val get = app.cloud.routes.getValue(route)
+        app.cloud.routes[route] = { request ->
+            val options = get(request)
+            val offered = options.getValue("agents").jsonArray.filter { it.jsonObject.text("id") == "codex" }
+            JsonObject(options + ("agents" to kotlinx.serialization.json.JsonArray(offered)))
+        }
+        open()
+        branch()
+        send("Stay with my agent")
+        app.closeKeyboard()
+        app.waitUntil {
+            prompts.isNotEmpty() ||
+                compose.onAllNodesWithText("Choose an agent").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertTrue(prompts.isEmpty())
+        press("Choose an agent")
+        press("Codex")
+        press("Save")
+        app.waitUntil { prompts.isNotEmpty() }
+        assertEquals("codex", prompts.single().body.text("agentId"))
+        assertTrue("1,520 ms" in prompts.single().text)
+    }
 }
