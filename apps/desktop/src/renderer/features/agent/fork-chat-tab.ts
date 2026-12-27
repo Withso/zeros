@@ -48,7 +48,7 @@ export function latestForkableTurn(
   return null;
 }
 
-function turnInFlight(chatId: string): boolean {
+export function turnInFlight(chatId: string): boolean {
   const { sessions, pendingLocalTurns } = useSessionsStore.getState();
   return chatAgentActivity(sessions[chatId], pendingLocalTurns[chatId]) !== null;
 }
@@ -103,13 +103,11 @@ export function forkIntoNewTab(
   trackPendingTextAttachmentDelivery(fresh.id, delivery);
 }
 
-/** The chat tab menu and ⌥⌘↵: fork through the latest finished turn, so a
- * running turn never copies a moving stream. */
-export function forkChatFromLatestTurn(
+/** The history through the latest finished turn, so a running turn never
+ * copies a moving stream. */
+export function readLatestTurnTranscript(
   chat: ChatThread,
-  dispatch: Dispatch = useWorkspaceStore.getState().dispatch,
-): void {
-  if (!canForkChat(chat)) return;
+): { sourceLabel: string; snapshot: Promise<TranscriptSnapshot> } {
   const inFlight = turnInFlight(chat.id);
   const sourceLabel = transcriptPillLabel({ title: chat.title, summary: "" });
   const snapshot = loadFullTranscript(chat.id).then(({ messages, complete }) => {
@@ -123,5 +121,15 @@ export function forkChatFromLatestTurn(
     );
     return { text, count, truncated, complete };
   });
+  return { sourceLabel, snapshot };
+}
+
+/** The chat tab menu and ⌥⌘↵. */
+export function forkChatFromLatestTurn(
+  chat: ChatThread,
+  dispatch: Dispatch = useWorkspaceStore.getState().dispatch,
+): void {
+  if (!canForkChat(chat)) return;
+  const { sourceLabel, snapshot } = readLatestTurnTranscript(chat);
   forkIntoNewTab(dispatch, chat, sourceLabel, snapshot);
 }
