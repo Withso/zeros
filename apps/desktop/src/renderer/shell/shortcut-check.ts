@@ -1,5 +1,5 @@
 // What the shortcuts list says about keys that another row has.
-import { sameShortcutKeys, type ShortcutState, type ShortcutStates } from "../../../shared/shortcut-changes";
+import { sameShortcutKeys, sharePlace, type ShortcutState, type ShortcutStates } from "../../../shared/shortcut-changes";
 import { shortcutAnswers, shortcutPress, shortcutWords, type ShortcutKeys } from "../../../shared/shortcut-keys";
 import { DESIGN_SHORTCUTS, type ShortcutDef } from "../../../shared/shortcut-table";
 
@@ -13,8 +13,17 @@ const PLACES: Record<NonNullable<ShortcutDef["place"]>, string> = {
   terminal: "In a terminal", composer: "In the composer", "find-bar": "In the find bar",
 };
 
+/** Why a row is off that the person never turned off: an update gave it keys that were theirs already. */
+function takenOverText({ id, row, standard, now, change }: ShortcutState, states: ShortcutStates): string | null {
+  if (now || change?.off) return null;
+  const keys = change?.keys ? { keys: change.keys, code: change.code } : undefined;
+  const owner = [...states.values()].find((other) =>
+    other.id !== id && sharePlace(other.row, row) && other.now?.code && sameShortcutKeys(other.now, { id, row, standard }, keys));
+  return owner ? `${owner.now!.keys} is yours for ${shortcutName(owner.row)}` : null;
+}
+
 /** What a row's keys do in a smaller place, where they belong to something else. */
-export function elsewhereTexts({ row, now }: ShortcutState, states: ShortcutStates, newDesignTab: boolean): string[] {
+function elsewhereTexts({ row, now }: ShortcutState, states: ShortcutStates, newDesignTab: boolean): string[] {
   if (!now || row.place || row.fixed) return [];
   const design = DESIGN_SHORTCUTS.filter(({ keys, newTab }) =>
     (!newTab || newDesignTab) && (keys === now.keys || shortcutAnswers({ keys }, shortcutPress(now)) === "yes"));
@@ -22,12 +31,14 @@ export function elsewhereTexts({ row, now }: ShortcutState, states: ShortcutStat
   return [...design.map(({ label }) => `In Design: ${label}`), ...others.map((other) => `${PLACES[other.row.place!]}: ${shortcutName(other.row)}`)];
 }
 
-/** The shortcut that has these keys in the same place. A smaller place, such as a terminal, keeps its own,
- *  but the menu bar is everywhere. */
+/** The quiet words after a row's name about its keys and other rows. */
+export const keysTexts = (slots: readonly ShortcutState[], states: ShortcutStates, newDesignTab: boolean): string[] =>
+  [...new Set(slots.flatMap((slot) => [takenOverText(slot, states) ?? [], elsewhereTexts(slot, states, newDesignTab)].flat()))];
+
+/** The shortcut that has these keys in the same place. */
 export function shortcutOwner(id: string, keys: ShortcutKeys, states: ShortcutStates): ShortcutState | null {
   const { row } = states.get(id)!;
-  const meets = (other: ShortcutDef) => other.place === row.place || other.menu || row.menu;
-  return [...states.values()].find((other) => other.id !== id && meets(other.row) && other.now && sameShortcutKeys(keys, other, other.now)) ?? null;
+  return [...states.values()].find((other) => other.id !== id && sharePlace(other.row, row) && other.now && sameShortcutKeys(keys, other, other.now)) ?? null;
 }
 
 export function takenText(owner: ShortcutState): string {

@@ -411,6 +411,7 @@ const commandTable: Record<string, CommandHandler> = {
   shortcuts_get: notImpl("shortcuts_get", 0),
   shortcuts_save: notImpl("shortcuts_save", 0),
   shortcuts_record: notImpl("shortcuts_record", 0),
+  shortcuts_open_settings: notImpl("shortcuts_open_settings", 0),
 };
 
 export function listCommandNames(): string[] {

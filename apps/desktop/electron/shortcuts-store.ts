@@ -5,6 +5,7 @@ import {
   patchShortcutChanges,
   readShortcutChange,
   resolveShortcuts,
+  type SavedShortcuts,
   type ShortcutChange,
   type ShortcutChanges,
   type ShortcutPatch,
@@ -28,7 +29,8 @@ let states: ShortcutStates | null = null;
 /** The file can't be read. It stays as it is until the first change, which keeps it beside the new one. */
 let damaged = false;
 
-export function resetShortcutsStoreForTesting(): void {
+/** The next question reads the file again. */
+export function forgetShortcuts(): void {
   changes = null;
   states = null;
   damaged = false;
@@ -40,7 +42,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 function readFile(): ShortcutChanges {
   let text: string;
   try {
-    text = readBoundedUtf8FileSync(shortcutsPath(), MAX_FILE_BYTES, { noFollow: true });
+    text = readBoundedUtf8FileSync(shortcutsPath(), MAX_FILE_BYTES, { noFollow: true, root: zerosDataDir() });
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT" || code === "ENOTDIR") return {};
@@ -65,13 +67,20 @@ export function shortcutChanges(): ShortcutChanges {
   return changes;
 }
 
+export function savedShortcuts(): SavedShortcuts {
+  const changes = shortcutChanges();
+  return { changes, damaged };
+}
+
 /** The keys every command has now. */
 export function shortcutStates(): ShortcutStates {
   return (states ??= resolveShortcuts(shortcutChanges()));
 }
 
-/** Saves the patch and returns every change. Throws when it could not be saved; then nothing changed. */
-export function saveShortcutChanges(patch: ShortcutPatch): ShortcutChanges {
+/** Saves the patch. Throws when it could not be saved; then nothing changed. */
+export function saveShortcutChanges(patch: ShortcutPatch): void {
+  // It may have been repaired since: then the patch goes on top of it.
+  if (damaged) forgetShortcuts();
   const next = patchShortcutChanges(shortcutChanges(), patch);
   const text = `${JSON.stringify({ version: 1, changes: next })}\n`;
   if (Buffer.byteLength(text, "utf8") > MAX_FILE_BYTES) throw new Error("too many shortcut changes");
@@ -80,13 +89,18 @@ export function saveShortcutChanges(patch: ShortcutPatch): ShortcutChanges {
   const temp = `${file}.${randomUUID()}.tmp`;
   try {
     writeFileSync(temp, text, { mode: 0o600 });
-    if (damaged && existsSync(file)) renameSync(file, `${file}.damaged-${new Date().toISOString().replace(/[:.]/g, "-")}`);
+    const kept = damaged && existsSync(file) ? `${file}.damaged-${new Date().toISOString().replace(/[:.]/g, "-")}` : null;
+    if (kept) renameSync(file, kept);
+    try {
+      renameSync(temp, file);
+    } catch (error) {
+      if (kept) renameSync(kept, file);
+      throw error;
+    }
     damaged = false;
-    renameSync(temp, file);
   } finally {
     rmSync(temp, { force: true });
   }
   changes = next;
   states = null;
-  return next;
 }

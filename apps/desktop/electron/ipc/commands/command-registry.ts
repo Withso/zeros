@@ -122,7 +122,7 @@ import {
   ghPatRestore,
   withNativeErrors,
 } from "./github";
-import { shortcutsGet, shortcutsRecord, shortcutsSave } from "./shortcuts";
+import { shortcutsGet, shortcutsOpenSettings, shortcutsRecord, shortcutsSave } from "./shortcuts";
 // Detach-mode IPC removed (dead — zero renderer callers; its detach_state access
 // was the last DB-touching path in main). Engine impl stays for a future re-wire.
 import {
@@ -408,4 +408,5 @@ export function registerAllCommands(): void {
   setCommand("shortcuts_get", shortcutsGet);
   setCommand("shortcuts_save", shortcutsSave);
   setCommand("shortcuts_record", shortcutsRecord);
+  setCommand("shortcuts_open_settings", shortcutsOpenSettings);
 }

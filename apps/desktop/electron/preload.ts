@@ -40,6 +40,7 @@ const ALLOWED_COMMANDS = new Set<string>([
   "shortcuts_get",
   "shortcuts_save",
   "shortcuts_record",
+  "shortcuts_open_settings",
   "agent_context_files",
   "app_info",
   "edit_history",
