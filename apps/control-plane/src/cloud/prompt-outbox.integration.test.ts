@@ -643,17 +643,62 @@ suite("durable cloud prompt delivery", () => {
     });
   });
 
-  const targetedStop = (expectedSequence?: unknown, throughEpoch = "0", features = "prompt-stop-target-v1") =>
+  const targetedStop = (expectedSequence?: unknown, throughEpoch = "0", features = "prompt-stop-target-v1", expectedUserMessageId?: unknown) =>
     app().request(`/v1/cloud-v2/workspaces/${workspace.id}/prompts/stop`, { method: "POST",
       headers: { "content-type": "application/json", "X-Zeros-Client-Features": features },
-      body: JSON.stringify({ chatId: "native-chat", throughEpoch, expectedSequence }) });
+      body: JSON.stringify({ chatId: "native-chat", throughEpoch, expectedSequence, expectedUserMessageId }) });
 
   it("requires an exact opt-in and a receipt sequence, leaving untargeted Stop unchanged", async () => {
     expect((await submit()).status).toBe(201);
     for (const features of ["", "prompt-stop-target-v10"]) expect((await targetedStop("1", "0", features)).status).toBe(400);
     for (const invalid of [1, "0", "01", "-1", null, "9223372036854775808"]) expect((await targetedStop(invalid)).status).toBe(400);
     expect((await (await status()).json()).items[0].state).toBe("queued");
+    expect(await (await targetedStop("1")).json()).toEqual({ chatId: "native-chat", epoch: "1", result: "stopped" });
     expect(await (await targetedStop()).json()).toEqual({ chatId: "native-chat", epoch: "1" });
+  });
+
+  it("protects the latest delivered steer until the underlying turn ends, even after compaction", async () => {
+    const begin = async (input: ReturnType<typeof prompt>) => {
+      expect((await submit(input)).status).toBe(201);
+      const { deliveryId } = await inbox(), turn = { userMessageId: input.userMessageId, dispatchId: randomUUID() };
+      expect((await worker("begin", { ...turn, deliveryId })).status).toBe(200);
+      return turn;
+    };
+    await begin(prompt());
+    const second = await begin(prompt(undefined, { mode: "steer" }));
+    expect(await (await targetedStop("1")).json()).toMatchObject({ epoch: "0", result: "newer_turn" });
+    expect((await worker("outcome", { ...second, state: "completed" })).status).toBe(200);
+    expect(await (await targetedStop("1")).json()).toMatchObject({ epoch: "0", result: "newer_turn" });
+    await pool.query("UPDATE cloud_v2_prompt_outbox SET payload=NULL,payload_bytes=0 WHERE workspace_id=$1 AND state='completed'", [workspace.id]);
+    expect(await (await targetedStop("1")).json()).toMatchObject({ epoch: "0", result: "newer_turn" });
+    expect(await (await targetedStop("2")).json()).toMatchObject({ epoch: "1", result: "stopped" });
+    expect((await (await status()).json()).items[0].cancelRequested).toBe(true);
+  });
+
+  it("keeps a replacement chat's first message safe from a retried Stop with the same numbers", async () => {
+    const first = prompt(), next = prompt();
+    const request = (id: string) => targetedStop("1", "0", "prompt-stop-target-v1", id);
+    expect((await submit(first)).status).toBe(201);
+    expect(await (await request(first.userMessageId)).json()).toMatchObject({ result: "stopped" });
+    await pool.query("UPDATE cloud_v2_chats SET deleted_at=now() WHERE workspace_id=$1", [workspace.id]);
+    await pool.query("UPDATE cloud_v2_chats SET deleted_at=NULL WHERE workspace_id=$1", [workspace.id]);
+    expect(await (await submit(next)).json()).toMatchObject({ receipt: { epoch: "0", sequence: "1" } });
+    expect(await (await request(first.userMessageId)).json()).toEqual({ chatId: "native-chat", epoch: "0", result: "newer_turn" });
+    expect((await pull()).prompts[0]?.payload).toEqual(next);
+    expect(await (await request(next.userMessageId)).json()).toMatchObject({ epoch: "1", result: "stopped" });
+  });
+
+  it("still closes the chat to agents when an agent stopped the same turn first", async () => {
+    const chatId = "native-chat";
+    expect((await submit()).status).toBe(201);
+    await store.prompts.stop(workspace.id, creator, chatId, "0", undefined, "agent");
+    expect(await (await targetedStop("1")).json()).toMatchObject({ epoch: "1", result: "already_finished" });
+    const send = () => store.prompts.enqueueApi(workspace.id, creator, { chatId, userMessageId: randomUUID(), agentId: "codex",
+      message: "Continue", senderCredential: { kind: "workspace_token", credentialId: randomUUID() } });
+    await expect(send()).rejects.toMatchObject({ code: "stopped_by_person" });
+    expect((await submit()).status).toBe(201);
+    expect(await (await targetedStop("1")).json()).toMatchObject({ epoch: "1", result: "newer_turn" });
+    await send();
   });
 
   it("stops only a pending target, and a retry of the Stop never consumes a later send", async () => {

@@ -14,6 +14,24 @@ database("begin-time actors through the real desktop and worker routes", () => {
   afterEach(async () => { await f?.close(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
   afterAll(() => pool.end());
 
+  it.each([false, true])("targets retained background work unless another message is waiting (newer %s)", async newer => {
+    await f.login(); await f.activate();
+    const features = f.features+",begin-lease-v1,shared-turn-follow-ups-v1";
+    expect((await f.hello(features)).status).toBe(200);
+    const first = await f.dispatch();
+    expect((await f.worker("turn-lease", first.lease)).status).toBe(200);
+    expect((await f.worker("prompts/outcome", { userMessageId: first.input.userMessageId, dispatchId: first.begin.dispatchId,
+      state: "completed" }, { features })).status).toBe(200);
+    const state = async () => (await pool.query("SELECT state FROM cloud_v2_execution_contexts WHERE id=$1", [first.begun.contextId])).rows[0].state;
+    expect(await state()).toBe("active");
+    if (newer) expect((await f.send()).status).toBe(201);
+    const response = await f.call(`/v1/cloud-v2/workspaces/${f.workspace.id}/prompts/stop`, "POST",
+      { chatId: "chat", throughEpoch: "0", expectedSequence: "1" }, f.creator,
+      { "X-Zeros-Team-Sharing": "1", "X-Zeros-Client-Features": "prompt-stop-target-v1" });
+    expect(await response.json()).toMatchObject(newer ? { result: "newer_turn", epoch: "0" } : { result: "stopped", epoch: "1" });
+    expect(await state()).toBe(newer ? "active" : "revoked");
+  });
+
   it("keeps an active turn and the other sender's queued message when a Stop targets the earlier sequence", async () => {
     await f.login(f.creator); await f.login(f.viewer); await f.activate();
     expect((await f.hello()).status).toBe(200);

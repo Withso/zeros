@@ -264,6 +264,10 @@ it("keeps targeted Stop separate from worker Stops and acknowledgements in both 
   for (const schemas of [sharedPrompts, controlPrompts]) {
     expect(schemas.CLOUD_PROMPT_STOP_TARGET_FEATURE).toBe("prompt-stop-target-v1");
     expect(schemas.CloudV2TargetedStopSchema.parse(target)).toEqual(target);
+    const bound = { ...target, expectedUserMessageId: "message-1" };
+    expect(schemas.CloudV2TargetedStopSchema.parse(bound)).toEqual(bound);
+    expect(schemas.CloudV2TargetedStopSchema.safeParse({ ...target, expectedUserMessageId: "" }).success).toBe(false);
+    expect(schemas.CloudV2PromptStopSchema.safeParse(bound).success).toBe(false);
     expect(schemas.CloudV2PromptStopSchema.safeParse(target).success).toBe(false);
     expect(schemas.CloudV2TargetedStopSchema.safeParse(stop).success).toBe(false);
     expect(schemas.CloudV2TargetedStopReplySchema.safeParse(reply).success).toBe(false);
