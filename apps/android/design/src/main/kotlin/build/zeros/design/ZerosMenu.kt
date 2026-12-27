@@ -1,5 +1,6 @@
 package build.zeros.design
 
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -57,6 +58,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.shadow.Shadow
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreInterceptKeyBeforeSoftKeyboard
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -86,7 +92,8 @@ import androidx.compose.ui.unit.dp
  * Google's expressive menu in our colors, over the whole screen: at its [anchor], or below the top bar without one. It
  * shows one [page] at a time and is closed without one. A tap beside it closes it, and Back leads to the [parent] of the
  * page. It isn't a window of its own, so the keyboard stays open, and the screen takes what lies behind out of reach
- * while it is open.
+ * while it is open. Back closes the menu before the keyboard. Up to Android 12 only a field can see to that, with
+ * [zerosMenuGetsBack].
  */
 @Composable
 public fun <T : Any> ZerosMenu(
@@ -141,6 +148,20 @@ public fun <T : Any> ZerosMenu(
     }
 }
 
+/**
+ * Up to Android 12 the keyboard gets Back from the field that has the cursor, and closes. While a [ZerosMenu] [isOpen],
+ * this field gives it to the menu instead. Later versions of Android never ask a field.
+ */
+@Composable
+public fun Modifier.zerosMenuGetsBack(isOpen: () -> Boolean): Modifier {
+    val back = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher ?: return this
+    return onPreInterceptKeyBeforeSoftKeyboard { event ->
+        val isForMenu = event.key == Key.Back && isOpen()
+        if (isForMenu && event.type == KeyEventType.KeyUp) back.onBackPressed()
+        isForMenu
+    }
+}
+
 /** The page that is open and, while a finger swipes back, its parent below it. They share the [corner] at the button. */
 @Composable
 private fun <T : Any> MenuLayers(
@@ -166,6 +187,7 @@ private fun <T : Any> MenuLayers(
             onBack = { onPage(behind) },
             front = { swipe -> menuInFront(swipe, origin, hasParent = behind != null) },
             alignment = corner,
+            isOverKeyboard = true,
             content = content,
         )
     }

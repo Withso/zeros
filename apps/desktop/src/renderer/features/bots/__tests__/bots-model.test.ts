@@ -207,6 +207,7 @@ describe("send blockers", () => {
     expect(isRefused(new ControlPlaneError(403, "github_cloud_access_denied", ""))).toBe(true);
     // A sign-in that ended says nothing about access, and 404 is also the answer to someone who was removed.
     expect(isRefused(new ControlPlaneError(401, "session_revoked", ""))).toBe(false);
+    expect(isRefused(new ControlPlaneError(403, "pro_required", ""))).toBe(false);
     expect(isRefused(new ControlPlaneError(404, "not_found", ""))).toBe(false);
     expect(isRevisionConflict(new ControlPlaneError(409, "bot_revision_conflict", ""))).toBe(true);
     expect(isRevisionConflict(new ControlPlaneError(409, "bot_busy", ""))).toBe(false);

@@ -49,6 +49,8 @@ const own = organization(OWN, "Ada", true), acme = organization(ACME, "Acme"), h
 /** Answers like the service does. */
 const server = {
   signedOut: false,
+  /** Without it the conversation stays readable, but answers made from a repository are withheld, and no file opens. */
+  pro: true,
   /** Someone who isn't a member gets the same 404 as for Bots that don't exist. */
   member: true,
   /** Bots that have read from a repository the owner can't read any more. */
@@ -63,6 +65,7 @@ const admit = () => {
   if (!server.member) throw new ControlPlaneError(404, "not_found", "Bot not found");
 };
 const refuse = () => { throw new ControlPlaneError(403, "github_cloud_access_denied", "Your connected GitHub account no longer has the required repository access."); };
+const needPro = () => { throw new ControlPlaneError(403, "pro_required", "Cloud workspaces need Pro. This workspace opens again when Pro is active."); };
 const nameOf = (id: string) => server.bots.find((bot) => bot.id === id)!.name;
 const bot = (id: string, name: string, patch: Partial<BotSummary> = {}): BotSummary => ({
   id, name, avatar: { version: 1, type: "clover", color: AVATAR_COLORS[0], shading: "fabric" },
@@ -81,6 +84,12 @@ const historyOf = (id: string): BotHistory => {
   } as BotHistory;
 };
 
+/** Pro has ended: the owner's own words stay, and repositories aren't asked. */
+const withheld = (id: string): BotHistory => ({
+  ...historyOf(id), proRequired: true,
+  messages: [{ id: `${id}:ask`, role: "user", text: `Ask for ${nameOf(id)}`, createdAt: "2026-12-18T09:00:00.000Z", status: "answered", replyWithheld: true }],
+}) as BotHistory;
+
 let host: HTMLDivElement;
 let root: Root;
 
@@ -89,14 +98,18 @@ beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.clearAllMocks();
-  Object.assign(server, { signedOut: false, member: true, refused: new Set(), bound: new Set(), bots: [bot(SCOUT, "Scout"), bot(HERALD, "Herald")], queue: [] });
+  Object.assign(server, { signedOut: false, pro: true, member: true, refused: new Set(), bound: new Set(), bots: [bot(SCOUT, "Scout"), bot(HERALD, "Herald")], queue: [] });
   client.listBots.mockImplementation(async () => { admit(); return [...server.bots]; });
   client.getBot.mockImplementation(async (_org: string, id: string) => {
     admit();
     return server.bound.has(id) && server.refused.has(id) ? refuse() : profileOf(id);
   });
-  client.getBotMessages.mockImplementation(async (_org: string, id: string) => { admit(); return server.refused.has(id) ? refuse() : historyOf(id); });
-  client.getBotFile.mockImplementation(async (_org: string, id: string) => { admit(); return server.refused.has(id) ? refuse() : { name: "notes.md", markdown: "# Notes" }; });
+  client.getBotMessages.mockImplementation(async (_org: string, id: string) => {
+    admit();
+    if (!server.pro) return withheld(id);
+    return server.refused.has(id) ? refuse() : historyOf(id);
+  });
+  client.getBotFile.mockImplementation(async (_org: string, id: string) => { admit(); if (!server.pro) needPro(); return server.refused.has(id) ? refuse() : { name: "notes.md", markdown: "# Notes" }; });
   client.performBotAction.mockImplementation(async () => {});
   client.updateBotQueue.mockImplementation(async () => {});
   forgetEverything();
@@ -354,6 +367,57 @@ describe("a repository the owner can't read any more", () => {
   });
 });
 
+describe("Pro that ended", () => {
+  it("never claims a lost repository until the service refuses one, and keeps what was written", async () => {
+    await write();
+    await open();
+    // Both at once: Pro ends and Scout's repository is lost.
+    server.pro = false;
+    server.refused.add(SCOUT);
+    await readAgain();
+    expect(line()).toBeNull();
+    expect(host.textContent).not.toContain("You don’t have access to a repository");
+    expect(host.textContent).toContain("Ask for Scout");
+    expect(host.textContent).not.toContain("found it in ledger");
+    expect(host.textContent).toContain("Unsent to Scout");
+    expect(input().value).toBe("Draft for Scout");
+    expect(host.querySelector<HTMLButtonElement>("[data-bot-send]")!.disabled).toBe(true);
+    // Pro is back: now the service asks for the repository, and refuses.
+    server.pro = true;
+    await readAgain();
+    expect(line()?.textContent).toBe(`${REFUSED}Retry`);
+    expect(host.textContent).not.toContain("Ask for Scout");
+    expect(written()).toEqual(all);
+    // Pro ends again: the refusal ends with it, and the conversation is readable without the answers.
+    server.pro = false;
+    await readAgain();
+    expect(line()).toBeNull();
+    expect(host.textContent).toContain("Ask for Scout");
+    server.pro = true;
+    server.refused.clear();
+    await readAgain();
+    expect(host.textContent).toContain("Scout found it in ledger.");
+    expect(host.textContent).toContain("Unsent to Scout");
+    expect(client.sendBotMessage).not.toHaveBeenCalled();
+    expect(written()).toEqual(all);
+  });
+
+  it("closes no Bot and marks no file when a read meets the end of Pro", async () => {
+    await write();
+    await open();
+    client.getBotMessages.mockImplementation(async () => needPro());
+    client.getBot.mockImplementation(async () => needPro());
+    client.getBotFile.mockImplementation(async () => needPro());
+    await readAgain();
+    expect(line()?.textContent ?? "").not.toContain("You don’t have access");
+    expect(message()).toBeNull();
+    act(() => host.querySelector<HTMLButtonElement>("[data-bot-file] button")!.click());
+    await wait(100);
+    expect(host.querySelector("[data-bot-file-denied]")).toBeNull();
+    expect(written()).toEqual(all);
+  });
+});
+
 describe("someone who was removed from the organization", () => {
   const remove = () => {
     server.member = false;
@@ -416,6 +480,27 @@ describe("someone who was removed from the organization", () => {
     render(true);
     await wait(100);
     expect(message()).toContain("Bots need a Cloud organization");
+  });
+
+  it("is told so although Personal, where Zeros moves on to, has Bots of its own", async () => {
+    const ownCloud = { ...own, workspaceCapabilities: { local: true, cloud: true }, seat: "pro" as const };
+    vi.mocked(controlPlane.me).mockImplementation(async () => account(ownCloud, acme, harbor));
+    await act(async () => { await refreshTeams(); });
+    await write();
+    await open();
+    vi.mocked(controlPlane.me).mockImplementation(async () => account(ownCloud, harbor));
+    await act(async () => { await refreshTeams(); });
+    await wait(3_000);
+    expect(getActiveOrganizationIdSnapshot()).toBe(OWN);
+    expect(message()).toContain("You’re no longer in Acme");
+    expect(written()).toEqual(none);
+    // Coming back later shows Personal's own Bots.
+    render(false);
+    render(true);
+    await wait(100);
+    expect(message()).toBeNull();
+    expect(host.querySelector("[data-bots-page]")).not.toBeNull();
+    clearBotsScope({ userId: "user", organizationId: OWN });
   });
 
   it("isn't assumed while the organization still lists them, and loses nothing", async () => {

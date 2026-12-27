@@ -352,9 +352,10 @@ export function blockerTitle(blocker: SendBlocker): string {
   return BLOCKER_TITLE[blocker.kind];
 }
 
-/** Refused for lack of access to a repository. A sign-in that ended (401) refuses everything and proves nothing here. */
+/** Refused for lack of access to a repository. A sign-in that ended (401) or Pro
+ * that ended refuses everything and proves nothing here. */
 export function isRefused(error: unknown): boolean {
-  return error instanceof ControlPlaneError && error.status === 403;
+  return error instanceof ControlPlaneError && error.status === 403 && error.code !== "pro_required";
 }
 
 /** The account itself no longer lists the organization. An answer without the
@@ -394,7 +395,7 @@ export function errorText(error: unknown, fallback: string): string {
 /** Thread entries in order, with a day stamp before the first message of each day. */
 export type ThreadEntry =
   | { kind: "stamp"; key: string; label: string }
-  | { kind: "message"; key: string; message: BotMessage; lastOfRun: boolean };
+  | { kind: "message"; key: string; message: BotMessage; lastOfRun: boolean; withheldEnd?: true };
 
 export function threadEntries(messages: readonly BotMessage[], now = Date.now()): ThreadEntry[] {
   const out: ThreadEntry[] = [];
@@ -407,7 +408,8 @@ export function threadEntries(messages: readonly BotMessage[], now = Date.now())
       out.push({ kind: "stamp", key: `stamp:${thisDay}`, label: dayStamp(at, now) });
     }
     const next = messages[index + 1];
-    out.push({ kind: "message", key: message.id, message, lastOfRun: !next || next.role !== message.role });
+    out.push({ kind: "message", key: message.id, message, lastOfRun: !next || next.role !== message.role,
+      ...(message.replyWithheld && !next?.replyWithheld ? { withheldEnd: true as const } : {}) });
   });
   return out;
 }

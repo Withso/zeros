@@ -36,7 +36,7 @@ import { ControlPlaneError } from "../../team/control-plane";
 import { AVATAR_COLORS } from "../avatar";
 import { BotView } from "../bot-view";
 import { discardPendingSend } from "../bot-send";
-import { botHistoryCache, botKey, botProfileCache, clearBotsScope } from "../bots-data";
+import { botHistoryCache, botKey, botProfileCache, clearBotsScope, readWholeHistory } from "../bots-data";
 import { setBotDraft } from "../bots-nav";
 
 const scope = { userId: "user", organizationId: ORG };
@@ -79,6 +79,27 @@ afterEach(() => {
 const settle = () => act(async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); });
 
 describe("BotView", () => {
+  it("never combines previously readable replies with a page fetched after Pro ended", async () => {
+    const expired = { proRequired: true, messages: [{ id: "request", role: "user", text: "Question", replyWithheld: true }], nextAfter: null };
+    client.getBotMessages.mockResolvedValueOnce({ messages: [{ id: "reply", text: "Source" }], nextAfter: 1 })
+      .mockResolvedValueOnce({ ...expired, messages: [] }).mockResolvedValueOnce(expired);
+    expect(await readWholeHistory(ORG, BOT)).toEqual(expired);
+    expect(client.getBotMessages.mock.calls.map(call => call[2])).toEqual([0, 1, 0]);
+  });
+
+  it("explains withheld replies once, keeps the requests and prevents sending without Pro", async () => {
+    client.getBotMessages.mockResolvedValue({ proRequired: true, queue: [], nextAfter: null, lifecycle: "active", activity: "idle",
+      messages: ["First", "Second"].map(text => ({ text, id: text, role: "user", replyWithheld: true, createdAt: summary.updatedAt })) });
+    act(() => root.render(createElement(TooltipProvider, null, createElement(BotView, {
+      scope, summary, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(),
+    }))));
+    await settle();
+    expect(host.textContent).toContain("First");
+    expect(host.textContent).toContain("Second");
+    expect(host.textContent?.match(/These answers show again when Pro is active/g)).toHaveLength(1);
+    expect(host.querySelector('[aria-description*="Cloud workspaces need Pro"]')).not.toBeNull();
+  });
+
   it("never clears a hold another window placed; the owner takes it over only by editing", async () => {
     act(() => root.render(createElement(TooltipProvider, null, createElement(BotView, {
       scope, summary, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(),
@@ -560,6 +581,19 @@ describe("BotView", () => {
   };
   const wakeCard = () => host.querySelector("[data-bot-pending='wake']");
   const wakeRetry = () => wakeCard()!.querySelector<HTMLButtonElement>("[data-bot-pending-action='retry']")!;
+
+  it("keeps the failed wake message in Personal history while Pro is inactive", async () => {
+    client.getBotMessages.mockResolvedValue({ ...failedWake("restart"), proRequired: true });
+    const input = await renderView();
+    expect(wakeCard()).toBeNull();
+    expect(host.querySelector("[data-bot-user-message]")?.textContent).toContain(wakeRequest.text);
+    expect(host.querySelector("[data-bot-turn-retry]")).toBeNull();
+    typeInto(input, "Draft");
+    pressEnter(input);
+    await settle();
+    expect(client.sendBotMessage).not.toHaveBeenCalled();
+    expect(client.retryBotWake).not.toHaveBeenCalled();
+  });
 
   it("keeps the first request in the setup card and retries it by ID without a second send", async () => {
     const request = { ...wakeRequest, failureReason: "start_failed" };

@@ -1,6 +1,6 @@
 // The Bots page: its own sidebar column (the Bots list and the selected
 // Bot's sessions), and in the main area the selected Bot, All Bots, or the
-// empty state. Bots exist only in a non-personal Cloud organization whose
+// empty state. Bots exist only in a Cloud organization whose
 // control plane serves them; everything is keyed by owner and organization.
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
