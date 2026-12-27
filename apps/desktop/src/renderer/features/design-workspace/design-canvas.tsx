@@ -2343,6 +2343,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
               : current,
           );
         } else {
+          const selection = designWorkspaceView(workspaceId);
           // The save that was refused may have arrived, and only its answer was lost.
           const before = edit.unsaved ? await readDesignNewText(workspaceId, edit) : null;
           let there = before?.words == null ? null : before.frame;
@@ -2398,6 +2399,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             );
             if (!created) {
               throw new Error("The created canvas text is unavailable.");
+            }
+            if (!designSelectionUnchangedSince(workspaceId, selection)) {
+              setInlineTextEdit((current) => current?.id === edit.id ? null : current);
+              return true;
             }
             useDesignWorkspaceUiStore
               .getState()
@@ -2486,11 +2491,11 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           if (!nextFrame) {
             throw new Error("The created text frame is no longer available.");
           }
-          const currentSelection = designWorkspaceView(workspaceId);
           const editorStillOwnsSelection =
             (!canvasPageOwner || isCurrentDesignPageOwner(canvasPageOwner)) &&
-            currentSelection.selectedFrame === edit.frame &&
-            currentSelection.selectedNodeId === null;
+            selection.selectedFrame === edit.frame &&
+            selection.selectedNodeId === null &&
+            designSelectionUnchangedSince(workspaceId, selection);
           if (editorStillOwnsSelection) {
             useDesignWorkspaceUiStore
               .getState()
@@ -7381,7 +7386,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           const result = await duplicateDesignFrameCached(workspaceId, clip.frame.file, owner.pageId,
             { sourceVersion: cut.sourceVersion, geometry: { x, y, w, h, z }, cutSource: cut.source, cutFrameId: clip.frame.frameId, cutTitle: clip.frame.title, cutKind: clip.frame.kind });
           const pasted = result.snapshot.frames.find(candidate => candidate.file === result.frame.file);
-          if (pasted && current()) void selectDesignFrame(workspaceId, pasted, { selected: true, reveal: true, owner }).catch(() => {});
+          if (pasted && ownsPaste()) void selectDesignFrame(workspaceId, pasted, { selected: true, reveal: true, owner }).catch(() => {});
           return null;
         }
         if (ontoCanvas && (source || kept !== undefined)) {
@@ -8553,6 +8558,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const createChildFrame = useCallback(
     async (
       owner: DesignCanvasFrameWire,
+      selection: DesignWorkspaceViewState,
       start: { x: number; y: number },
       end?: { x: number; y: number },
       prepared?: {
@@ -8566,7 +8572,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       if (!workspaceId || !folder || creatingFrameRef.current) return;
       creatingFrameRef.current = true;
       setCreatingFrame(true);
-      const selection = designWorkspaceView(workspaceId);
+      let selectionAtSave = selection;
       let preview: { runtime: DesignFrameRuntimeConnection; nodeId: string } | null = null;
       try {
         const runtime = prepared?.runtime ?? designFrameRuntime(workspaceId, owner.file);
@@ -8618,10 +8624,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             hideCreationDraft();
             const store = useDesignRuntimeStore.getState();
             store.publishSnapshot(workspaceId, folder, owner.file, painted.snapshot, owner.sourceVersion);
-            if (
-              designWorkspaceView(workspaceId).selectedFrame === selection.selectedFrame &&
-              designWorkspaceView(workspaceId).selectedNodeId === selection.selectedNodeId
-            ) {
+            if (designSelectionUnchangedSince(workspaceId, selection)) {
               void selectDesignNode({
                 workspaceId,
                 folder,
@@ -8630,6 +8633,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
                 details: painted.details[0],
                 owner: canvasPageOwner,
               }).catch(() => {});
+              // Selecting the preview advances the event. A click away can
+              // leave the same empty selection we had before drawing.
+              selectionAtSave = designWorkspaceView(workspaceId);
             }
           } catch {
             // The saved document still gains the child; it simply reloads.
@@ -8661,16 +8667,13 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           },
           { runtimeInserts: [insert] },
         );
-        const current = designWorkspaceView(workspaceId);
         const nextFrame = result.snapshot?.frames.find(
           (frame) => frame.file === owner.file,
         );
         if (
           nextFrame &&
           (!canvasPageOwner || isCurrentDesignPageOwner(canvasPageOwner)) &&
-          ((current.selectedFrame === selection.selectedFrame &&
-            current.selectedNodeId === selection.selectedNodeId) ||
-            (preview && current.selectedFrame === owner.file && current.selectedNodeId === nodeId))
+          designSelectionUnchangedSince(workspaceId, selectionAtSave)
         ) {
           // Publish identity immediately; the adopted (or incoming) runtime
           // supplies the new node's exact-generation details.
@@ -8925,6 +8928,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         cleanup(false);
         activateTool("select");
         if (owner) {
+          const selection = designWorkspaceView(workspaceId);
           creatingFrameRef.current = true;
           void (async () => {
             await settleLiveInsert().finally(() => { creatingFrameRef.current = false; });
@@ -8933,6 +8937,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
               : undefined;
             await createChildFrame(
               owner,
+              selection,
               localStart,
               moved
                 ? { x: latest.x - owner.x, y: latest.y - owner.y }
