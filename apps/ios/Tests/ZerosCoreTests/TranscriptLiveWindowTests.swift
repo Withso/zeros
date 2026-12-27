@@ -93,4 +93,34 @@ struct TranscriptLiveWindowTests {
         #expect(!history(["a", "b"]).covers(try #require(window([row("b", "longer")]))))
         #expect(!history(["a"]).covers(try #require(window([row("b")]))))
     }
+
+    @Test func theHistoryCanFinishTheSameAnswer() throws {
+        let answer = CloudIndexedMessage(index: 0, msgId: "a", kind: "text", payload: #"{"role":"agent","text":"one more"}"#, createdAt: 1)
+        let saved = TranscriptSnapshot(revision: 34, messageCount: 1, rows: [0: answer], historyState: nil)
+        #expect(saved.covers(try #require(window([row("a", #"{"role":"agent","text":"one","phase":"commentary"}"#)]))))
+        #expect(!saved.covers(try #require(window([row("a", #"{"role":"agent","text":"two"}"#)]))))
+    }
+
+    @Test func theLastTaskCanFinishWhileDisconnected() throws {
+        let running = #"{"toolKind":"background_task","status":"in_progress"}"#
+        let done = #"{"toolKind":"background_task","status":"completed"}"#
+        let live = try #require(window([.object(["msgId": "t", "kind": "tool", "payload": .string(running), "createdAt": 1])]))
+        let task = CloudIndexedMessage(index: 0, msgId: "t", kind: "tool", payload: done, createdAt: 1)
+        let answer = CloudIndexedMessage(index: 1, msgId: "a", kind: "text", payload: "Done", createdAt: 2)
+        let saved = TranscriptSnapshot(revision: 4, messageCount: 2, rows: [0: task, 1: answer], historyState: nil)
+        #expect(saved.covers(live), "The old task would hide the answer that followed")
+    }
+
+    @Test func aFullReadCannotGoBackBehindTheLastEdit() throws {
+        func read(_ epoch: String, _ sequence: Int, _ revision: Int, after previous: TranscriptLiveWindow? = nil) -> TranscriptLiveWindow? {
+            TranscriptLiveWindow(.object(["messageFeed": feed(sequence, epoch), "messages": .array([row("a")]),
+                                          "historyState": ["revision": .integer(Int64(revision))]]), after: previous)
+        }
+        let edited = try #require(read("run", 7, 2))
+        #expect(read("run", 6, 2, after: edited) == nil)
+        #expect(read("run", 10, 1, after: edited) == nil)
+        #expect(read("restart", 1, 1, after: edited) == nil)
+        #expect(read("restart", 1, 2, after: edited) != nil)
+        #expect(edited.taking(.object(["messageFeed": feed(8), "historyState": ["revision": 1], "unchanged": true])) == nil)
+    }
 }

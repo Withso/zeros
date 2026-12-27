@@ -32,14 +32,15 @@ struct SessionNewestRowsTests {
                  "payload": .string(SessionRowsScript.json(["kind": "text", "role": "agent", "text": .string(text)]))])
     }
 
-    private func history(_ rows: [String]) throws -> TranscriptSnapshot {
+    private func history(_ rows: [String], afterEdit revision: Int? = nil) throws -> TranscriptSnapshot {
         var all: [Int: CloudIndexedMessage] = [:]
         for (index, text) in rows.enumerated() {
             guard case .object(var fields) = Self.row("m\(index)", text) else { continue }
             fields["index"] = .integer(Int64(index))
             all[index] = try JSONDecoder().decode(CloudIndexedMessage.self, from: JSONEncoder().encode(fields))
         }
-        return TranscriptSnapshot(revision: 1, messageCount: rows.count, rows: all, historyState: nil)
+        let state = try revision.map { try JSONDecoder().decode(CloudHistoryState.self, from: Data(#"{"revision":\#($0)}"#.utf8)) }
+        return TranscriptSnapshot(revision: 1, messageCount: rows.count, rows: all, historyState: state)
     }
 
     private func texts(_ snapshot: TranscriptSnapshot) -> [String] {
@@ -82,11 +83,35 @@ struct SessionNewestRowsTests {
         #expect(shown(old, SessionNewestRows(), cut: nil).snapshot == old)
     }
 
+    @Test func metadataDoesNotFinishAnAnswer() throws {
+        let live = try #require(TranscriptLiveWindow(.object([
+            "messageFeed": ["epoch": "run", "sequence": 8],
+            "messages": .array([Self.row("m0", "All checks passed.")]),
+        ])))
+        let row = try JSONDecoder().decode(CloudIndexedMessage.self, from: Data(#"""
+            {"index":0,"msgId":"m0","kind":"text","createdAt":1,
+             "payload":"{\"role\":\"agent\",\"kind\":\"text\",\"text\":\"All checks\",\"phase\":\"commentary\",\"createdAt\":1700000000000}"}
+            """#.utf8))
+        let saved = TranscriptSnapshot(revision: 9, messageCount: 1, rows: [0: row], historyState: nil)
+        #expect(texts(SessionNewestRows(window: live).over(saved)) == ["All checks passed."])
+    }
+
+    @Test func anEarlierWindowCannotUndoAnEditOnAnotherPhone() throws {
+        let saved = try history(["go", "the new request", "the new answer"], afterEdit: 2)
+        let live = try #require(TranscriptLiveWindow(.object([
+            "messageFeed": ["epoch": "run", "sequence": 37], "historyState": ["revision": 1],
+            "messages": .array([Self.row("m0", "go"), Self.row("removed", "the old request"), Self.row("old", "old answer")]),
+        ])))
+        let rows = SessionNewestRows(window: live, isHeard: true)
+        let page = SessionPageSource(history: saved, newest: rows, cut: nil, inputs: SessionPageInputs())
+        #expect(texts(page.snapshot) == ["go", "the new request", "the new answer"])
+    }
+
     @Test func wordsAppearAsTheyAreWritten() async throws {
         let workspace = Workspace(), chat = SessionChat(), before = try history(["go"])
         await workspace.say(["go", "I look"])
         let (news, tell) = AsyncStream.makeStream(of: WorkspaceNews.self)
-        let following = Task { await chat.followRows(news, chatID: "chat", calls: workspace, patience: .milliseconds(40)) }
+        let following = Task { await chat.followRows(news, chatID: "chat", calls: workspace) }
         tell.yield(.connected)
         #expect(await settles { self.texts(chat.newest.over(before)) == ["go", "I look"] })
         await workspace.say(["go", "I look at the row"])
@@ -96,21 +121,20 @@ struct SessionNewestRowsTests {
         #expect(await settles { self.texts(chat.newest.over(before)) == ["go", "I look at the row"] })
         #expect(await workspace.asked == ["messages.window", "messages.changes"])
 
-        // The turn is over: what stands stays until the history has it, and goes after a while in any case.
+        // The turn is over. Only the history can replace the answer.
         tell.finish()
         await following.value
         #expect(!chat.newest.isHeard)
         #expect(texts(chat.newest.over(before)) == ["go", "I look at the row"])
         let after = try history(["go", "I look at the row", "Done."])
         #expect(texts(chat.newest.over(after)) == ["go", "I look at the row", "Done."])
-        #expect(await settles { chat.newest == SessionNewestRows() })
     }
 
     @Test func aBrokenConnectionKeepsTheWordsAndGoesOn() async throws {
         let workspace = Workspace(), chat = SessionChat(), before = try history(["go"])
         await workspace.say(["go", "One"])
         let (news, tell) = AsyncStream.makeStream(of: WorkspaceNews.self)
-        let following = Task { await chat.followRows(news, chatID: "chat", calls: workspace, patience: .seconds(20)) }
+        let following = Task { await chat.followRows(news, chatID: "chat", calls: workspace) }
         defer { following.cancel() }
         tell.yield(.connected)
         #expect(await settles { chat.newest.isHeard })

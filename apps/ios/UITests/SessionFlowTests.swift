@@ -147,6 +147,13 @@ final class SessionFlowTests: SessionAsksCase {
         }
     }
 
+    @MainActor func testTheLastWordsStayWhenTheConnectionBreaks() throws {
+        let app = try open("Needs you", in: Self.own, "-fixture-live-rows")
+        let answer = words(app, "Both checks passed.")
+        XCTAssertTrue(answer.waitForExistence(timeout: 10), "The live answer never arrived")
+        XCTAssertFalse(answer.waitForNonExistence(timeout: 22), "The old history took back the end of the answer")
+    }
+
     /// A link to the workspace you are in, and its row in Home, lead back to the chat you looked at last.
     @MainActor func testTheChatYouLookedAtLastOpensAgain() throws {
         let app = try open("Long session", in: Self.readOnly)

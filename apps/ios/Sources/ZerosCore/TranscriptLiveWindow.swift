@@ -9,8 +9,8 @@ public struct TranscriptLiveWindow: Equatable, Sendable {
     let rows: [CloudMessageRow]
     /// The message that opened the turn, when the window begins in the middle of it.
     let opening: CloudMessageRow?
-    private let epoch: String
-    private let sequence: Int
+    private let feed: Feed
+    fileprivate var historyRevision: Int { feed.historyRevision }
 
     /// What to ask `messages.window` with.
     public static func request(_ chatID: String) -> [String: CloudJSONValue] {
@@ -18,32 +18,34 @@ public struct TranscriptLiveWindow: Equatable, Sendable {
     }
 
     /// The result of `messages.window`. Nil when the workspace doesn't number its changes, so nothing could follow.
-    public init?(_ result: CloudJSONValue) {
-        guard let fields = result.fields, let feed = Feed(fields["messageFeed"]), case .array(let messages)? = fields["messages"] else { return nil }
+    public init?(_ result: CloudJSONValue, after previous: Self? = nil) {
+        guard let fields = result.fields, let feed = Feed(fields), case .array(let messages)? = fields["messages"] else { return nil }
+        // A restart resets the feed's sequence. The revision of an edit survives it.
+        if let last = previous?.feed {
+            guard feed.historyRevision >= last.historyRevision, feed.epoch != last.epoch || feed.sequence >= last.sequence else { return nil }
+        }
         rows = messages.compactMap(CloudMessageRow.init)
         guard rows.count == messages.count, Set(rows.map(\.msgId)).count == rows.count else { return nil }
         opening = fields["turnOpening"].flatMap(CloudMessageRow.init)
-        epoch = feed.epoch
-        sequence = feed.sequence
+        self.feed = feed
     }
 
     private init(rows: [CloudMessageRow], opening: CloudMessageRow?, feed: Feed) {
         self.rows = rows
         self.opening = opening
-        epoch = feed.epoch
-        sequence = feed.sequence
+        self.feed = feed
     }
 
     /// What to ask `messages.changes` with.
     public func changes(_ chatID: String) -> [String: CloudJSONValue] {
-        Self.request(chatID).merging(["epoch": .string(epoch), "after": .integer(Int64(sequence))]) { $1 }
+        Self.request(chatID).merging(["epoch": .string(feed.epoch), "after": .integer(Int64(feed.sequence))]) { $1 }
     }
 
     /// The window with the result of `messages.changes` in it, or nil when the whole window has to be read again: rows were
     /// removed, the workspace started anew, or a row is missing.
     public func taking(_ result: CloudJSONValue) -> Self? {
-        guard let fields = result.fields, fields["reset"] != .bool(true), let feed = Feed(fields["messageFeed"]),
-              feed.epoch == epoch, feed.sequence >= sequence else { return nil }
+        guard let fields = result.fields, fields["reset"] != .bool(true), let feed = Feed(fields),
+              feed.epoch == self.feed.epoch, feed.sequence >= self.feed.sequence, feed.historyRevision == historyRevision else { return nil }
         if fields["unchanged"] == .bool(true) { return Self(rows: rows, opening: opening, feed: feed) }
         guard case .array(let ids)? = fields["ids"], case .array(let changed)? = fields["messages"] else { return nil }
         var known = Dictionary((rows + [opening].compactMap(\.self)).map { ($0.msgId, $0) }) { first, _ in first }
@@ -63,14 +65,17 @@ public struct TranscriptLiveWindow: Equatable, Sendable {
         return Self(rows: next, opening: opens, feed: feed)
     }
 
-    private struct Feed {
+    private struct Feed: Equatable, Sendable {
         let epoch: String
         let sequence: Int
+        let historyRevision: Int
 
-        init?(_ value: CloudJSONValue?) {
-            guard let fields = value?.fields, case .string(let epoch)? = fields["epoch"], let sequence = fields["sequence"]?.whole else { return nil }
+        init?(_ result: [String: CloudJSONValue]) {
+            guard let fields = result["messageFeed"]?.fields, case .string(let epoch)? = fields["epoch"],
+                  let sequence = fields["sequence"]?.whole else { return nil }
             self.epoch = epoch
             self.sequence = sequence
+            historyRevision = result["historyState"]?.fields?["revision"]?.whole ?? 0
         }
     }
 }
@@ -79,6 +84,7 @@ public extension TranscriptSnapshot {
     /// The history with the workspace's newest rows at its end. Where the two don't meet, it stays as it is: the history
     /// is too far behind, and a gap would look like the whole chat.
     func showing(_ live: TranscriptLiveWindow) -> TranscriptSnapshot {
+        guard (historyState?.revision ?? 0) <= live.historyRevision else { return self }
         let places = Dictionary(live.rows.enumerated().map { ($1.msgId, $0) }) { first, _ in first }
         var start: Int?
         // The newest row that both have says where the window stands.
@@ -106,10 +112,27 @@ public extension TranscriptSnapshot {
                                   turnOpenings: turnOpenings.filter { $0.key < end })
     }
 
-    /// The history has all of the window, and nothing shorter.
+    /// A replacement supersedes the old rows. Within a revision, a saved answer can have extra metadata before
+    /// it has all the words, or already have the rest of the same sentence.
     func covers(_ live: TranscriptLiveWindow) -> Bool {
-        let held = Dictionary(rows.values.map { ($0.msgId, $0.payload.utf8.count) }) { first, _ in first }
-        return live.rows.allSatisfy { row in held[row.msgId].map { $0 >= row.payload.utf8.count } ?? false }
+        let revision = historyState?.revision ?? 0
+        if revision != live.historyRevision { return revision > live.historyRevision }
+        let held = Dictionary(rows.values.map { ($0.msgId, $0) }) { first, _ in first }
+        return live.rows.allSatisfy { row in
+            guard let saved = held[row.msgId], saved.kind == row.kind else { return false }
+            if saved.payload == row.payload { return true }
+            guard let read = try? JSONDecoder().decode(Content.self, from: Data(saved.payload.utf8)) else { return false }
+            if row.kind == "tool" { return read.status == "completed" || read.status == "failed" }
+            guard let written = try? JSONDecoder().decode(Content.self, from: Data(row.payload.utf8)),
+                  let words = written.text, written.role == read.role else { return false }
+            return read.text?.hasPrefix(words) == true
+        }
+    }
+
+    private struct Content: Decodable {
+        let role: String?
+        let text: String?
+        let status: String?
     }
 }
 
