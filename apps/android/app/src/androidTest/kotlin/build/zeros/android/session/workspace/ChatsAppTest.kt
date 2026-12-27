@@ -494,6 +494,70 @@ class ChatsAppTest {
         assertEquals(emptyList<SampleRequest>(), edits)
     }
 
+    private fun closeUnsent() {
+        tapMore("Close chat")
+        waitFor(UNSENT)
+        tap("Delete and close")
+        waitForChat(rows.title)
+    }
+
+    @Test
+    fun whatWaitsInANewChatIsDeletedOnlyWithAYes() {
+        open()
+        tapMore("New chat")
+        waitForChat("New chat")
+        app.cloud.isOnline = false
+        waitFor("Offline")
+        send("Look at the loader")
+        compose.onNode(hasSetTextAction()).performTextInput("And at the rows")
+        compose.onNodeWithContentDescription("Send").performClick()
+        waitFor("2 queued messages")
+        tapMore("Close chat")
+        waitFor("2 messages aren’t sent yet. Delete them and close?")
+        save("unsent")
+        tap("Cancel")
+        waitWithout("Delete and close")
+
+        // Neither another chat nor Home takes them away.
+        openMenu()
+        tap(rows.title)
+        waitForChat(rows.title)
+        compose.pressBack()
+        waitForHome()
+        compose.mainClock.advanceTimeBy(A_WHILE)
+        enter()
+        openMenu()
+        compose.onNode(hasText("New chat") and isRow).performClick()
+        waitForChat("New chat")
+        waitFor("2 queued messages")
+
+        app.cloud.isOnline = true
+        app.waitUntil {
+            app.cloud.prompts.sent
+                .isNotEmpty()
+        }
+        compose.mainClock.advanceTimeBy(A_WHILE)
+        waitFor("And at the rows")
+    }
+
+    @Test
+    fun whatWaitedStaysDeletedAfterHome() {
+        open()
+        tapMore("New chat")
+        waitForChat("New chat")
+        app.cloud.isOnline = false
+        waitFor("Offline")
+        send("Look at the loader")
+        closeUnsent()
+        compose.pressBack()
+        waitForHome()
+        app.cloud.isOnline = true
+        compose.mainClock.advanceTimeBy(A_WHILE)
+        enter()
+        assertEquals(workspace.chats.map { it.title }, menu())
+        assertEquals(0, app.cloud.prompts.sent.size)
+    }
+
     @Test
     fun aClosedNewChatNeverSendsWhatWaited() {
         open()
@@ -502,13 +566,11 @@ class ChatsAppTest {
         app.cloud.isOnline = false
         waitFor("Offline")
         send("Look at the loader")
-        tapMore("Close chat")
-        waitForChat(rows.title)
+        closeUnsent()
         undo().performClick()
         waitForChat("New chat")
         app.waitUntil { isSaid("Look at the loader") }
-        tapMore("Close chat")
-        waitForChat(rows.title)
+        closeUnsent()
         compose.mainClock.advanceTimeBy(A_WHILE)
         waitWithout("Chat closed")
 
@@ -535,8 +597,7 @@ class ChatsAppTest {
         waitForChat("New chat")
         send("Look at the loader")
         app.waitUntil { isAsked.isCompleted }
-        tapMore("Close chat")
-        waitForChat(rows.title)
+        closeUnsent()
         compose.mainClock.advanceTimeBy(A_WHILE)
         waitWithout("Chat closed")
 
@@ -585,6 +646,7 @@ class ChatsAppTest {
         const val SEARCH = "Chats and messages…"
         const val LAST_OF_NOTE = "Working rows now move with the run stream, as on the Mac."
         const val QUESTION = "An agent is still working. Stop it and close?"
+        const val UNSENT = "1 message isn’t sent yet. Delete it and close?"
 
         /** In milliseconds, until the app surely heard what was said. */
         const val A_MOMENT = 1_000L

@@ -185,6 +185,66 @@ class RoomNewTest {
             assertNull(phone.state.room("new-1"))
         }
 
+    @Test
+    fun `one with messages that never left is closed only with a yes`() =
+        phone { phone ->
+            phone.start()
+            phone.does { start() }
+            phone.does { rename("new-1", "Planned") }
+            phone.does { keep(setOf("new-1")) }
+            phone.unsent["new-1"] = 2
+            phone.does { close("new-1") }
+            assertEquals("new-1", phone.state.question?.id)
+            assertEquals(2, phone.state.unsent)
+            assertEquals("new-1", phone.current)
+            assertEquals(emptyMap(), phone.waiting)
+
+            phone.does { answer(closes = false) }
+            assertNull(phone.state.question)
+            assertEquals("Planned", phone.room("new-1").title)
+            assertEquals(emptyMap(), phone.waiting)
+
+            phone.does { close("new-1") }
+            phone.does { answer(closes = true) }
+            assertNull(phone.state.question)
+            assertNull(phone.state.room("new-1"))
+            assertEquals("new-1", phone.state.justClosed?.id)
+            assertEquals(mapOf("new-1" to "held"), phone.waiting)
+            phone.does { undo() }
+            assertEquals(mapOf("new-1" to "free"), phone.waiting)
+            assertEquals("new-1", phone.current)
+            assertEquals("Planned", phone.room("new-1").title)
+        }
+
+    @Test
+    fun `it can come back even if its messages weren't told of yet`() =
+        phone { phone ->
+            phone.start()
+            phone.does { start() }
+            phone.unsent["new-1"] = 1
+            phone.does { close("new-1") }
+            phone.does { answer(closes = true) }
+            assertEquals("new-1", phone.state.justClosed?.id)
+            phone.does { undo() }
+            assertEquals("new-1", phone.current)
+        }
+
+    @Test
+    fun `the question goes once the server has the message, and the next close asks nothing`() =
+        phone { phone ->
+            phone.start()
+            phone.does { start() }
+            phone.does { keep(setOf("new-1")) }
+            phone.unsent["new-1"] = 1
+            phone.does { close("new-1") }
+            phone.server.add("new-1")
+            phone.does { accepted("new-1", "message", "Hello") }
+            assertNull(phone.state.question)
+            assertEquals(0, phone.state.unsent)
+            phone.does { answer(closes = true) }
+            assertFalse(phone.room("new-1").isClosed)
+        }
+
     /** Closed while its first message is on its way. */
     private fun closing(test: suspend (RoomPhone) -> Unit) =
         phone { phone ->

@@ -119,6 +119,15 @@ class ChatsFramesTest {
     }
 
     @Test
+    fun closingWhatIsNotSent() {
+        stage.show {
+            chats.Session()
+            CloseQuestion(ChatsSamples.rows, {}, {}, unsent = 1)
+        }
+        stage.save("142-unsent")
+    }
+
+    @Test
     fun dialogsInLargeText() {
         language.use(fontScale = 2f)
         stage.fontScale = 2f

@@ -105,8 +105,10 @@ public data class RoomsState(
     val isLoading: Boolean = false,
     /** Why the last read brought nothing new. */
     val failure: CloudFailure? = null,
-    /** Closing this one ends what its agent does, so the person is asked first. */
+    /** Closing this one ends what its agent does, or deletes [unsent] messages, so the person is asked first. */
     val question: Room? = null,
+    /** How many messages of [question] only this phone has. 0 when it is asked for its agent. */
+    val unsent: Int = 0,
     val justClosed: ClosedRoom? = null,
     val refusal: RoomRefusal? = null,
 ) {

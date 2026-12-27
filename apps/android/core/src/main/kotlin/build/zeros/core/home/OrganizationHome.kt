@@ -34,6 +34,7 @@ import build.zeros.core.send.AttachedChats
 import build.zeros.core.send.ChatSenders
 import build.zeros.core.send.MessageContent
 import build.zeros.core.send.SavedSends
+import build.zeros.core.send.unsent
 import build.zeros.core.sharedCheckoutPath
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -222,6 +223,11 @@ public class OrganizationHome internal constructor(
 
     private inner class SenderMessages : WaitingMessages {
         private val ChatAddress.sender get() = senders.open(workspace.workspaceId, chatId)
+
+        override suspend fun count(chat: ChatAddress) =
+            chat.sender.state
+                .first { it.isReady }
+                .unsent
 
         override suspend fun hold(
             chat: ChatAddress,

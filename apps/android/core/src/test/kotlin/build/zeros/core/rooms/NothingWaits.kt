@@ -5,6 +5,8 @@ import build.zeros.core.send.Cleared
 
 /** For tests in which nobody sends anything. */
 internal object NothingWaits : WaitingMessages {
+    override suspend fun count(chat: ChatAddress) = 0
+
     override suspend fun hold(
         chat: ChatAddress,
         isHeld: Boolean,

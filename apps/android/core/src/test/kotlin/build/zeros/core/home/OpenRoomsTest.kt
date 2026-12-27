@@ -133,19 +133,81 @@ class OpenRoomsTest {
             assertNull(rooms.state.value.current)
         }
 
-    /** A new session whose first message waits for the network, and then it is closed. */
-    private fun TestScope.closeUnsent(phone: HomePhone): WorkspaceRooms {
-        val rooms = show(phone)
-        phone.hasNetwork.value = false
+    private fun TestScope.send(
+        phone: HomePhone,
+        text: String,
+    ) {
         backgroundScope.launch {
             phone.home.senders
                 .open(id("a"), "chat")
-                .send(MessageContent("first"), SendPhone.OPTIONS)
+                .send(MessageContent(text), SendPhone.OPTIONS)
         }
         runCurrent()
+    }
+
+    /** A new session whose messages wait for the network, and then the person taps "Close chat". */
+    private fun TestScope.askUnsent(
+        phone: HomePhone,
+        vararg texts: String = arrayOf("first"),
+    ): WorkspaceRooms {
+        val rooms = show(phone)
+        phone.hasNetwork.value = false
+        texts.forEach { send(phone, it) }
         rooms.keep(setOf("chat"))
         rooms.show("chat")
         rooms.close("chat")
+        runCurrent()
+        val state = rooms.state.value
+        assertEquals("chat", state.question?.id)
+        assertEquals(texts.size, state.unsent)
+        assertTrue("chat" in rooms.open)
+        return rooms
+    }
+
+    @Test
+    fun `a new session that stays keeps all that waits, also after a restart`() =
+        home { phone ->
+            val rooms = askUnsent(phone, "first", "second")
+            rooms.answer(closes = false)
+            runCurrent()
+            assertNull(rooms.state.value.question)
+            assertEquals(0, rooms.state.value.unsent)
+            assertTrue("chat" in rooms.open)
+
+            phone.start()
+            advanceTimeBy(1.minutes)
+            assertEquals(emptyList(), phone.prompts.texts)
+            phone.hasNetwork.value = true
+            advanceTimeBy(10.seconds)
+            assertEquals(listOf("first"), phone.prompts.texts)
+            phone.hasNetwork.value = false
+            runCurrent()
+            val state =
+                phone.home.senders
+                    .open(id("a"), "chat")
+                    .state.value
+            assertEquals(listOf("first", "second"), state.rows.map { it.message.content.text })
+            assertEquals(listOf(true, false), state.rows.map { it.isOnServer })
+        }
+
+    @Test
+    fun `the question goes when the message leaves after all`() =
+        home { phone ->
+            val rooms = askUnsent(phone)
+            phone.hasNetwork.value = true
+            advanceTimeBy(10.seconds)
+            assertEquals(listOf("first"), phone.prompts.texts)
+            assertNull(rooms.state.value.question)
+            assertEquals(0, rooms.state.value.unsent)
+            assertTrue("chat" in rooms.open)
+            // Else it asks for ever how that ends.
+            phone.hasNetwork.value = false
+        }
+
+    /** A new session whose first message waits for the network, and then it is closed. */
+    private fun TestScope.closeUnsent(phone: HomePhone): WorkspaceRooms {
+        val rooms = askUnsent(phone)
+        rooms.answer(closes = true)
         runCurrent()
         assertFalse("chat" in rooms.open)
         phone.hasNetwork.value = true
