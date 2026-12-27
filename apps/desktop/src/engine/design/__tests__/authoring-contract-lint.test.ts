@@ -1,7 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { mutateDesignNodeDuplicateSource } from "@zeros/design-web";
 import { designColorLiteralKey } from "../authoring-lint";
 import {
   DESIGN_DIRECTORY_NAME,
@@ -29,6 +31,17 @@ const busy = (attributes = "") =>
   `<section class="shot"${attributes}>${card("One")}${card("Two")}${card("Three")}<p style="margin: 0; color: rgb(255 0 68)">A</p><p style="margin: 0; color: rgb(255 0 68)">B</p><p style="margin: 0; color: rgb(255 0 68)">C</p></section>`; // check:ui ignore-line -- authored frame colour fixture.
 const row = (label: string) => `<div class="row"><span class="icon"></span><span class="label">${label}</span><span class="meta"></span></div>`;
 
+function duplicateRow() {
+  let source = page(`<main><div data-oid="row" style="display:flex;gap:8px">
+    <div data-oid="circle" style="width:24px;height:24px;border-radius:50%"></div>
+    <div data-oid="label" style="font-size:16px;font-weight:400">Task</div>
+  </div></main>`);
+  for (let i = 0; i < 3; i++) {
+    source = mutateDesignNodeDuplicateSource(source, "row", `row-copy-${randomUUID()}`);
+  }
+  return source;
+}
+
 interface Case {
   frame: string;
   source: string;
@@ -54,6 +67,36 @@ const CASES: Case[] = [
     source: page(`<main><div style="display: flex; gap: 8px">A</div><div style="display: flex; gap: 8px">B</div></main>`),
     must: [],
     mustNot: [...CONTRACT_RULES],
+  },
+  {
+    frame: "duplicate-row.html",
+    source: duplicateRow(),
+    must: [],
+    mustNot: ["repeated-inline-style"],
+  },
+  {
+    frame: "drawn-and-written.html",
+    // Only the first two layers count toward a shared class.
+    source: page(`<main>
+<div data-oid="title" style="width:40px;height:20px"></div>
+<div data-oid="subtitle" style="width:40px;height:20px"></div>
+<div data-oid="text-4124014766e74dab" style="width:40px;height:20px"></div>
+<div data-oid="frame-${randomUUID()}" style="width:40px;height:20px"></div>
+<div data-oid="rectangle-${randomUUID()}" style="width:40px;height:20px"></div>
+<div data-oid="copy-${randomUUID()}" style="width:40px;height:20px"></div>
+</main>`),
+    must: [],
+    mustNot: ["repeated-inline-style"],
+  },
+  {
+    frame: "written-names.html",
+    source: page(`<main>
+<div data-oid="frame-a" style="display:flex;gap:8px"></div>
+<div data-oid="frame-copy-b" style="display:flex;gap:8px"></div>
+<div data-oid="copy-c" style="display:flex;gap:8px"></div>
+</main>`),
+    must: ["repeated-inline-style"],
+    mustNot: [],
   },
   {
     frame: "one-off-edits.html",

@@ -138,6 +138,18 @@ function inlineDeclarationKey(style: string): string | null {
   return [...new Set(declarations)].sort().join("; ");
 }
 
+// The canvas saves each drawn layer's values inline. Match its generated
+// IDs narrowly so authored names such as "frame-a" still count. A duplicate
+// includes the copy ID in every child's ID as well as its own.
+const CANVAS_UUID = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
+const DRAWN_LAYER = new RegExp(`^(?:frame|rectangle|flow|selection-group|selection-frame)-${CANVAS_UUID}$`);
+const COPIED_LAYER = new RegExp(`(?:^|-)copy-${CANVAS_UUID}(?:-|$)`);
+
+function hasCanvasLayerId(oid: string): boolean {
+  // Text uses the first 16 hex digits of a UUID.
+  return /^text-[0-9a-f]{12}4[0-9a-f]{3}$/.test(oid) || DRAWN_LAYER.test(oid) || COPIED_LAYER.test(oid);
+}
+
 function repeatedInlineStyles(
   file: string,
   layers: readonly { element: Element; oid: string | null }[],
@@ -145,7 +157,7 @@ function repeatedInlineStyles(
   const groups = new Map<string, { element: Element; oid: string | null }[]>();
   for (const layer of layers) {
     const style = attribute(layer.element, "style");
-    if (!style) continue;
+    if (!style || (layer.oid && hasCanvasLayerId(layer.oid))) continue;
     const key = inlineDeclarationKey(style);
     if (!key) continue;
     const group = groups.get(key);
