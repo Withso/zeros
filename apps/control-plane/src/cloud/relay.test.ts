@@ -116,8 +116,9 @@ describe("cloud v2 relay", () => {
     await vi.waitFor(() => expect(connectedWorkers).toHaveLength(1));
     return connectedWorkers[0]!;
   };
-  const app = async (explicit = false) => {
-    const ws = new WebSocket(`${url}/v2/cloud/workspaces/${workspaceId}/bridge`, [CLOUD_V2_BRIDGE_PROTOCOL, `ticket.${ticket}`, ...(explicit ? [explicitWakeProtocol] : [])]);
+  const app = async (explicit = false, features = "") => {
+    const ws = new WebSocket(`${url}/v2/cloud/workspaces/${workspaceId}/bridge`, [CLOUD_V2_BRIDGE_PROTOCOL, `ticket.${ticket}`, ...(explicit ? [explicitWakeProtocol] : [])],
+      { headers: { "X-Zeros-Client-Features": features } });
     sockets.push(ws);
     await opened(ws);
     return ws;
@@ -2529,6 +2530,32 @@ describe("cloud v2 relay", () => {
     expect(deps.store.appAccessSnapshot).toHaveBeenCalledOnce();
     await expect(detached).resolves.toEqual({ t: "close", clientId });
     expect(activity).not.toHaveBeenCalled();
+  });
+
+  it("answers a stopped merge preview without waking or queuing it", async () => {
+    state = "stopped"; ticketWake = false;
+    const a = await app(false, "merge-preview-v1");
+    const replies: unknown[] = [];
+    a.on("message", raw => replies.push(JSON.parse(String(raw))));
+    a.send(JSON.stringify({ type: "WORKSPACE_REQUEST", id: "preview", op: "git.mergePreview" }));
+    await vi.waitFor(() => expect(replies.length || vi.mocked(deps.wake).mock.calls.length).toBeTruthy());
+    expect(deps.wake).not.toHaveBeenCalled();
+    expect(replies[0]).toMatchObject({ type: "WORKSPACE_RESPONSE", requestId: "preview", result: { state: "unknown" } });
+    expect(connectedWorkers).toHaveLength(0);
+  });
+
+  it.each([[true, true], [false, true], [true, false]])("requires both merge preview peers (worker=%s, app=%s)", async (workerOpt, appOpt) => {
+    if (workerOpt) workerServer.on("headers", headers => headers.push("X-Zeros-Worker-Features: merge-preview-v1"));
+    const frames: any[] = [];
+    workerServer.on("connection", socket => socket.on("message", data => frames.push(JSON.parse(String(data)))));
+    const a = await app(false, appOpt ? "other, merge-preview-v1" : "merge-preview-v10");
+    await vi.waitFor(() => expect(frames.some(f => f.t === "open")).toBe(true));
+    const replies: any[] = [];
+    a.on("message", raw => replies.push(JSON.parse(String(raw))));
+    a.send(JSON.stringify({ type: "WORKSPACE_REQUEST", id: "preview", op: "git.mergePreview" }));
+    await vi.waitFor(() => expect(frames.some(f => f.t === "frame") || replies.length > 0).toBe(true));
+    expect(frames.some(f => f.t === "frame")).toBe(workerOpt && appOpt);
+    if (!workerOpt || !appOpt) expect(replies[0]).toMatchObject({ requestId: "preview", result: { state: "unknown" } });
   });
 
   it("relays app frames to the worker verbatim and worker frames back", async () => {

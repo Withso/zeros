@@ -1,0 +1,51 @@
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { expect, it } from "vitest";
+import { GitService } from "../git";
+import { repositoryFixture } from "./repository-fixture";
+
+async function divergence(count = 1) {
+  const { scope, git, root } = await repositoryFixture();
+  const files = Array.from({ length: count }, (_, i) => `both ${i}.txt`);
+  const commit = async (text: string) => {
+    await Promise.all(files.map(file => writeFile(join(root, file), text)));
+    await git("add", ".");
+    await git("commit", "-m", text);
+    return git("rev-parse", "HEAD");
+  };
+  const ancestor = await git("rev-parse", "HEAD"), headSha = await commit("topic");
+  await git("switch", "main");
+  const baseSha = await commit("base");
+  const service = new GitService(scope);
+  const preview = (params = {}) => service.handle("git.mergePreview", { headSha, baseSha, ...params });
+  return { git, root, headSha, baseSha, preview, ancestor };
+}
+
+it("compares two commits without using checkout drivers, refs, index, files or object writes", async () => {
+  const { git, root, preview, baseSha, headSha, ancestor } = await divergence();
+  await git("config", "merge.custom.driver", "true");
+  await writeFile(join(root, ".gitattributes"), "*.txt merge=custom\n");
+  await writeFile(join(root, "both 0.txt"), "staged");
+  await git("add", ".");
+  await writeFile(join(root, "both 0.txt"), "local");
+  const state = async () => [await git("show-ref"), await git("count-objects", "-v"),
+    await readFile(join(root, ".git/index")), await readFile(join(root, "both 0.txt"))];
+  const before = await state();
+  expect(await preview()).toEqual({ state: "conflicts", baseSha, headSha, files: ["both 0.txt"], truncated: false });
+  expect(await preview({ baseSha: ancestor })).toEqual({ state: "clean", baseSha: ancestor, headSha, files: [], truncated: false });
+  expect(await state()).toEqual(before);
+});
+
+it("reports unknown for a missing object, a tree, a tag or a symbolic revision", async () => {
+  const { git, preview } = await divergence();
+  await git("tag", "-a", "release", "-m", "release");
+  for (const headSha of ["f".repeat(40), await git("rev-parse", "HEAD^{tree}"), await git("rev-parse", "release"), "HEAD"])
+    expect(await preview({ headSha })).toEqual({ state: "unknown" });
+});
+
+it("reports a bounded list of conflict names", async () => {
+  const { preview } = await divergence(103);
+  const result = await preview() as { files: string[] };
+  expect(result).toMatchObject({ state: "conflicts", truncated: true });
+  expect(result.files).toHaveLength(100);
+});
