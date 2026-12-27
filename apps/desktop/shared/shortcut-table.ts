@@ -112,6 +112,12 @@ const CATEGORIES = [
         keywords: ["navigation", "left", "panel", "collapse", "hide", "show"],
       },
       {
+        id: "move-sidebar-group",
+        label: "Move sidebar group (on its header)",
+        keys: ["⌥↑", "⌥↓"],
+        keywords: ["repository", "status", "reorder", "order", "up", "down"],
+      },
+      {
         id: "toggle-right-panel",
         label: "Toggle right panel",
         keys: ["⌥⌘B"],
@@ -438,6 +444,12 @@ const CATEGORIES = [
         label: "New terminal (in a terminal)",
         keys: ["⌘T"],
         keywords: ["terminal", "shell", "tab"],
+      },
+      {
+        id: "clear-terminal",
+        label: "Clear terminal (in a terminal)",
+        keys: ["⌘K"],
+        keywords: ["terminal", "shell", "screen", "scrollback", "output", "history"],
       },
       {
         id: "workspace-by-number",

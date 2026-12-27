@@ -37,6 +37,7 @@ interface PtyDataLike {
   sessionId: string;
   data: string;
   outputOffset?: unknown;
+  clear?: unknown;
 }
 const offset = (value: unknown): number | undefined =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
@@ -139,6 +140,14 @@ export function bridgePtyWrite(
   };
   const remote = remoteTerminals(args.sessionId);
   if (remote) return remote.write(args.sessionId, args.data);
+  if (!directPtySend(message)) bridge.send(message);
+}
+
+/** No `inputSource`: the cloud relay joins queued writes that share one, and the clear would be lost. */
+export function bridgePtyClear(bridge: RuntimeClient, { sessionId }: { sessionId: string }): void {
+  const remote = remoteTerminals(sessionId);
+  if (remote) return remote.clear(sessionId);
+  const message = { type: "PTY_WRITE" as const, sessionId, data: "", clear: true as const };
   if (!directPtySend(message)) bridge.send(message);
 }
 
@@ -287,9 +296,9 @@ export function subscribeBridgePtyData(
 ): () => void {
   return bridge.on("PTY_DATA", (msg) => {
     const m = msg as unknown as PtyDataLike;
-    terminalEchoMetrics.output(m.sessionId);
+    if (m.clear !== true) terminalEchoMetrics.output(m.sessionId);
     const outputOffset = offset(m.outputOffset);
-    handler({ sessionId: m.sessionId, data: m.data, ...(outputOffset === undefined ? {} : { outputOffset }) });
+    handler({ sessionId: m.sessionId, data: m.data, ...(outputOffset === undefined ? {} : { outputOffset }), ...(m.clear === true ? { clear: true } : {}) });
   });
 }
 
@@ -320,10 +329,10 @@ export function subscribeDirectPtyStreams(
 ): () => void {
   const offData = handlers.data ? subscribeDirectPtyData((m) => {
     const sessionId = String(m.sessionId);
-    terminalEchoMetrics.output(sessionId);
+    if (m.clear !== true) terminalEchoMetrics.output(sessionId);
     const outputOffset = offset(m.outputOffset);
     handlers.data!({ sessionId, data: typeof m.data === "string" ? m.data : "",
-      ...(outputOffset === undefined ? {} : { outputOffset }) });
+      ...(outputOffset === undefined ? {} : { outputOffset }), ...(m.clear === true ? { clear: true } : {}) });
   }) : () => {};
   const offExit = handlers.exit ? subscribeDirectPtyExit((m) => {
     const sessionId = String(m.sessionId);

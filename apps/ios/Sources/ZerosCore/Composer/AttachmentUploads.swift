@@ -1,0 +1,382 @@
+import Foundation
+
+/// Why a request got no answer that says the file is fine. The app's live connection tells them apart.
+public enum AttachmentRequestError: Error, Sendable, Equatable {
+    /// The workspace sleeps, and nothing here wakes it.
+    case asleep
+    /// There is no connection, so the request never left.
+    case offline
+    /// The connection closed or no answer came in time: the workspace may have taken it all the same.
+    case closed
+    /// The workspace's own answer.
+    case refused(code: String, message: String)
+}
+
+/// Where one item stands now. Each one tells all there is to tell, so only an item's newest counts.
+public struct AttachmentUpdate: Sendable, Equatable, Identifiable {
+    public enum Wait: Sendable, Equatable { case connection, workspace }
+
+    public let id: String
+    public let state: ComposerItem.State
+    /// What a waiting item waits for; nil while it only waits for its turn.
+    public let waitsFor: Wait?
+
+    public init(id: String, state: ComposerItem.State, waitsFor: Wait? = nil) {
+        self.id = id
+        self.state = state
+        self.waitsFor = waitsFor
+    }
+}
+
+/// Brings what one chat's message carries into its workspace, with the Mac's `attachment.write`: two files at a time in
+/// the order you added them, each a piece at a time. It goes on when you leave the chat. A connection that drops costs
+/// no more than the piece on its way: the workspace keeps an unfinished file for five minutes.
+public actor AttachmentUploads {
+    /// How long the Mac waits for an answer too.
+    static let timeout: Duration = .seconds(60)
+    /// Before the second try and before the third.
+    static let pauses: [Duration] = [.seconds(1), .seconds(3)]
+    static let updateEvery: Duration = .milliseconds(100)
+
+    private let chat: ChatCacheKey
+    private let files: AttachmentFiles
+    private let request: @Sendable (_ op: String, _ params: [String: CloudJSONValue],
+                                 _ timeout: Duration) async throws -> CloudJSONValue
+    private let updated: @Sendable (AttachmentUpdate) async -> Void
+    private let now: @Sendable () -> ContinuousClock.Instant
+    private let sleep: @Sendable (Duration) async throws -> Void
+
+    /// In the order they were added.
+    private var jobs: [Job] = []
+    /// Why nothing goes up now, until the app says it can.
+    private var blocked: AttachmentUpdate.Wait?
+    /// Counts what the app said, so a try that began before the good news doesn't wait for news that already came.
+    private var news = 0
+    private var outbox: [AttachmentUpdate] = []
+    private var delivering: Task<Void, Never>?
+
+    /// One item on its way. Only this actor touches it.
+    private final class Job {
+        let item: ComposerItem
+        var state: ComposerItem.State = .waiting
+        /// Tries in a row that got no further.
+        var tries = 0
+        /// Where the workspace may stand in this file: two places once an answer was lost, none when it holds nothing.
+        /// While there are any, the workspace is asked first whether the whole file is there.
+        var places: Set<Int>
+        /// How much of it the workspace has, once this try knows.
+        var received: Int?
+        var furthest = -1
+        var updatedAt: ContinuousClock.Instant?
+        var cancelled = false
+        var task: Task<Void, Never>?
+
+        init(_ item: ComposerItem, places: Set<Int>) {
+            self.item = item
+            self.places = places
+        }
+    }
+
+    /// Another try can't change this.
+    private struct Final: Error { let state: ComposerItem.State }
+
+    /// `request` is one WORKSPACE_REQUEST over the live connection. It throws an `AttachmentRequestError`; any other
+    /// error counts as `closed`. `updated` gets every change, one at a time and in order.
+    public init(chat: ChatCacheKey, files: AttachmentFiles,
+                request: @escaping @Sendable (_ op: String, _ params: [String: CloudJSONValue],
+                                     _ timeout: Duration) async throws -> CloudJSONValue,
+                now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
+                sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+                updated: @escaping @Sendable (AttachmentUpdate) async -> Void) {
+        self.chat = chat
+        self.files = files
+        self.request = request
+        self.now = now
+        self.sleep = sleep
+        self.updated = updated
+    }
+
+    // MARK: What the app says
+
+    /// Takes these after the ones already here. `fromDraft`: an earlier launch may have sent them, so the workspace is
+    /// asked before anything goes. One that is already here only tells again how it stands.
+    public func add(_ items: [ComposerItem], fromDraft: Bool = false) {
+        for item in items {
+            if let known = job(item.id) {
+                tell(known)
+                continue
+            }
+            switch item.state {
+            case .uploaded, .tooLarge, .notAllowed, .notFound: continue
+            case .preparing, .waiting, .uploading, .failed: break
+            }
+            // One you took away a moment ago may have arrived all the same.
+            let known = fromDraft || jobs.contains { $0.item.id == item.id }
+            let job = Job(item, places: known ? [0] : [])
+            if item.state == .failed { job.state = .failed }
+            if item.size > AttachmentPolicy.maxBytes { job.state = .tooLarge }
+            jobs.append(job)
+            tell(job)
+        }
+        start()
+    }
+
+    /// Try again, for one that failed.
+    public func retry(_ id: String) {
+        guard let job = job(id), job.state == .failed else { return }
+        job.tries = 0
+        job.places.insert(0)
+        job.state = .waiting
+        tell(job)
+        start()
+    }
+
+    /// Forgets an item, whatever became of it. Nothing more is told about it, but for an update already on its way, and
+    /// the workspace drops the part it has; a file that arrived stays there. A piece on its way is answered first,
+    /// because the workspace refuses to drop a file while it writes one.
+    public func cancel(_ id: String) {
+        guard let job = job(id) else { return }
+        job.cancelled = true
+        outbox.removeAll { $0.id == id }
+        job.task?.cancel()
+        if job.task == nil, job.places.isEmpty { jobs.removeAll { $0 === job } }
+        start()
+    }
+
+    /// The message was sent, or access to the workspace ended.
+    public func cancelAll() {
+        for job in jobs where !job.cancelled { cancel(job.item.id) }
+    }
+
+    /// The live connection is up again.
+    public func connectionReturned() { unblock(.connection) }
+
+    public func workspaceAwake() { unblock(.workspace) }
+
+    private func unblock(_ wait: AttachmentUpdate.Wait) {
+        news += 1
+        guard blocked == wait else { return }
+        blocked = nil
+        for job in jobs where job.state == .waiting { tell(job) }
+        start()
+    }
+
+    private func job(_ id: String) -> Job? { jobs.first { $0.item.id == id && !$0.cancelled } }
+
+    // MARK: One file
+
+    private func start() {
+        guard blocked == nil else { return }
+        for job in jobs where job.task == nil && (job.state == .waiting || job.cancelled) {
+            let going = jobs.filter { $0.task != nil }
+            guard going.count < AttachmentPolicy.uploadsAtOnce else { return }
+            // One that was taken away and added again starts once the first has gone.
+            guard !going.contains(where: { $0.item.id == job.item.id }) else { continue }
+            job.task = Task {
+                await run(job)
+                job.task = nil
+                if job.cancelled { jobs.removeAll { $0 === job } }
+                start()
+            }
+        }
+    }
+
+    private func run(_ job: Job) async {
+        while !job.cancelled {
+            let heard = news
+            do {
+                let place = try await upload(job)
+                job.places = []
+                job.state = place
+                return tell(job)
+            } catch let end as Final {
+                job.state = end.state
+                tell(job)
+                break
+            } catch AttachmentRequestError.offline {
+                if heard == news { return wait(job, for: .connection) }
+            } catch AttachmentRequestError.asleep {
+                if heard == news { return wait(job, for: .workspace) }
+            } catch {
+                job.tries += 1
+                guard job.tries <= Self.pauses.count else {
+                    job.state = .failed
+                    tell(job)
+                    break
+                }
+                try? await sleep(Self.pauses[job.tries - 1])
+            }
+        }
+        // The workspace takes four files at once from everyone, so none is left there half done.
+        guard !job.places.isEmpty else { return }
+        job.places = []
+        _ = try? await ask(job, ["abort": .bool(true)])
+    }
+
+    private func wait(_ job: Job, for wait: AttachmentUpdate.Wait) {
+        let before = blocked
+        blocked = wait
+        job.state = .waiting
+        for other in jobs where other.state == .waiting && (other === job || before != wait) { tell(other) }
+    }
+
+    /// One try. Returns where the file lies in the workspace.
+    private func upload(_ job: Job) async throws -> ComposerItem.State {
+        guard let name = job.item.file else { throw Final(state: .notFound) }
+        let file: AttachmentFile
+        do {
+            file = try await files.open(name, in: chat)
+        } catch AttachmentFilesError.notFound {
+            throw Final(state: .notFound)
+        }
+        // The file says how large it is; the item was only told.
+        guard file.size <= AttachmentPolicy.maxBytes else { throw Final(state: .tooLarge) }
+        // It may have arrived with its last answer lost, and the workspace never takes a file twice.
+        if !job.places.isEmpty, let place = try await find(job) { return place }
+        job.places.remove(file.size)
+        job.received = nil
+        job.updatedAt = nil
+        while true {
+            try Task.checkCancellation()
+            if let place = try await step(job, file) { return place }
+        }
+    }
+
+    /// Nil when the workspace doesn't have it.
+    private func find(_ job: Job) async throws -> ComposerItem.State? {
+        do {
+            return try await ask(job, ["resolve": .bool(true)])
+        } catch AttachmentRequestError.refused("ATTACHMENT_UNAVAILABLE", _) {
+            return nil
+        }
+    }
+
+    /// The next piece. After a lost answer nobody knows whether the piece before it arrived, so this one goes from the
+    /// furthest place. The workspace refuses a piece that doesn't start where it stands, and only then one goes from an
+    /// earlier place, or the file from its beginning.
+    private func step(_ job: Job, _ file: AttachmentFile) async throws -> ComposerItem.State? {
+        if let received = job.received {
+            return try await send(job, file, at: received, count: min(AttachmentPolicy.pieceBytes, file.size - received))
+        }
+        if let place = job.places.max(), place > 0 {
+            do {
+                return try await send(job, file, at: place, count: min(AttachmentPolicy.pieceBytes, file.size - place))
+            } catch let error as AttachmentRequestError where error.isMisplaced {
+                return nil
+            }
+        }
+        if !job.places.isEmpty {
+            _ = try await ask(job, ["abort": .bool(true)])
+            job.places = []
+        }
+        // Without bytes, as on the Mac: a file the workspace won't have is refused before any of it goes.
+        return try await send(job, file, at: 0, count: 0)
+    }
+
+    private func send(_ job: Job, _ file: AttachmentFile, at offset: Int,
+                      count: Int) async throws -> ComposerItem.State? {
+        let piece = try file.read(at: offset, count: count)
+        guard piece.count == count else { throw AttachmentFilesError.failed }
+        let before = job.places
+        let end = offset + count
+        job.places.insert(end)
+        let place: ComposerItem.State?
+        do {
+            place = try await ask(job, ["offset": .integer(Int64(offset)), "totalBytes": .integer(Int64(file.size)),
+                                        "base64": .string(piece.base64EncodedString())])
+        } catch let error as AttachmentRequestError where error.isMisplaced {
+            job.places = before.subtracting([offset])
+            throw error
+        }
+        // Saved exactly when its last byte is there.
+        guard (place != nil) == (end == file.size) else { throw AttachmentRequestError.closed }
+        job.places = [end]
+        job.received = end
+        if end > job.furthest {
+            job.furthest = end
+            job.tries = 0
+        }
+        job.state = .uploading(sent: end)
+        let time = now()
+        if end == file.size || job.updatedAt.map({ time - $0 >= Self.updateEvery }) ?? true {
+            job.updatedAt = time
+            tell(job)
+        }
+        return place
+    }
+
+    /// Where the file lies, or nil when the workspace waits for more of it. The upload goes by the item's own id, so a
+    /// later launch can still end what this one left there.
+    private func ask(_ job: Job, _ more: [String: CloudJSONValue]) async throws -> ComposerItem.State? {
+        let item = job.item, request = request
+        let params = [
+            "attachmentId": .string(item.id), "uploadId": .string(item.id), "filename": .string(item.name),
+            "mimeType": .string(item.mimeType), "base64": .string(""),
+        ].merging(more) { $1 }
+        do {
+            // A task of its own: cancelling the item never cuts off a request the workspace is already working on.
+            let answer = try await Task { try await request("attachment.write", params, Self.timeout) }.value
+            guard case .object(let fields) = answer else { throw AttachmentRequestError.closed }
+            guard fields["pending"] != .bool(true) else { return nil }
+            guard case .string(let path)? = fields["relativePath"], !path.isEmpty,
+                  case .string(let absolutePath)? = fields["absolutePath"], !absolutePath.isEmpty else {
+                throw AttachmentRequestError.closed
+            }
+            return .uploaded(path: path, absolutePath: absolutePath)
+        } catch let error as AttachmentRequestError {
+            guard let state = error.outcome else { throw error }
+            throw Final(state: state)
+        }
+    }
+
+    // MARK: What the app hears
+
+    private func tell(_ job: Job) {
+        guard !job.cancelled else { return }
+        let update = AttachmentUpdate(id: job.item.id, state: job.state,
+                                      waitsFor: job.state == .waiting ? blocked : nil)
+        // While the app is busy only the newest progress of an item waits for it.
+        if case .uploading = job.state, let last = outbox.lastIndex(where: { $0.id == update.id }),
+           case .uploading = outbox[last].state {
+            outbox[last] = update
+        } else {
+            outbox.append(update)
+        }
+        guard delivering == nil else { return }
+        delivering = Task {
+            while !outbox.isEmpty { await updated(outbox.removeFirst()) }
+            delivering = nil
+        }
+    }
+
+    /// Finishes once nothing is on its way and the app has heard everything.
+    func settled() async {
+        while true {
+            if let task = jobs.lazy.compactMap(\.task).first {
+                await task.value
+            } else if let delivering {
+                await delivering.value
+            } else {
+                return
+            }
+        }
+    }
+}
+
+extension AttachmentRequestError {
+    // The workspace answers nearly every refusal with one code, ATTACHMENT_INVALID, so only its words tell them apart.
+
+    /// The refusals another try can't change.
+    fileprivate var outcome: ComposerItem.State? {
+        guard case .refused(_, let message) = self else { return nil }
+        if message.contains("500 MB attachment limit") { return .tooLarge }
+        if message.contains("aren't supported") { return .notAllowed }
+        return nil
+    }
+
+    /// The piece doesn't start where the workspace stands in the file, or it holds nothing of it.
+    fileprivate var isMisplaced: Bool {
+        guard case .refused(_, let message) = self else { return false }
+        return message.contains("Unexpected attachment offset")
+    }
+}

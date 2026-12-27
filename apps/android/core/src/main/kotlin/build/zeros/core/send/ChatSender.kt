@@ -496,7 +496,7 @@ public class ChatSender internal constructor(
                 deleted = deleted?.message?.id,
                 stop = stop,
                 stopNotice = stopNotice,
-                canStop = sends && (isBusy || queue.messages.any { !it.isHere }),
+                canStop = sends && isBusy,
                 stoppedTurns = queue.stoppedTurns.toSet(),
                 ends = ends,
                 hasUnreadable = queue.unreadable.any(),

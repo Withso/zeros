@@ -4899,6 +4899,7 @@ export class ZerosEngine {
         // the only gate is the per-workspace restriction (remote clients refused
         // for a restricted/unknown workspace; local desktop always allowed).
         if (this.mayOperateTerminal(client, msg.sessionId)) {
+          if (msg.clear) this.clearTerminal(msg.sessionId);
           this.pty.write(msg.sessionId, msg.data);
         }
         break;
@@ -10075,6 +10076,15 @@ export class ZerosEngine {
     return this.terminals.remoteMayOperate(
       sessionId,
       listRemoteRestrictedWorkspaceIds(),
+    );
+  }
+
+  /** Every copy the engine keeps, then every view, at the same point of the output. */
+  private clearTerminal(sessionId: string): void {
+    this.pty.clear(sessionId);
+    this.runs.clearData(sessionId);
+    this.broadcast(
+      createMessage({ type: "PTY_DATA", source: "engine", sessionId, data: "", clear: true }),
     );
   }
 

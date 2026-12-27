@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  matchesClearTerminalHotkey,
   resolveTerminalHotkey,
   terminalPanelStripIds,
   workbenchTerminalTarget,
@@ -75,6 +76,20 @@ describe("resolveTerminalHotkey", () => {
     expect(resolveTerminalHotkey(key({ metaKey: false, ctrlKey: true, key: "w", code: "KeyW" }), true)).toBeNull();
     expect(resolveTerminalHotkey(key({ metaKey: false, key: "w", code: "KeyW" }), true)).toBeNull();
   });
+});
+
+describe("matchesClearTerminalHotkey", () => {
+  const clear = { ...key({ key: "k", code: "KeyK" }), repeat: false };
+  it("takes Command+K on the printed letter, and by position on a layout without one", () => {
+    expect(matchesClearTerminalHotkey(clear)).toBe(true);
+    expect(matchesClearTerminalHotkey({ ...clear, code: "KeyV" })).toBe(true);
+    expect(matchesClearTerminalHotkey({ ...clear, key: "л" })).toBe(true);
+  });
+
+  it.each([{ metaKey: false, ctrlKey: true }, { ctrlKey: true }, { altKey: true }, { shiftKey: true }, { repeat: true }, { isComposing: true }, { key: "j", code: "KeyJ" }])(
+    "leaves Control+K to the shell, and other chords, held keys and composition alone: %j",
+    (change) => expect(matchesClearTerminalHotkey({ ...clear, ...change })).toBe(false),
+  );
 });
 
 describe("workbenchTerminalTarget", () => {

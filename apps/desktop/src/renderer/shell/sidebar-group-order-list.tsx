@@ -17,22 +17,13 @@ import { Eye, EyeOff, GripVertical } from "lucide-react";
 
 import { cn } from "../shared/ui/cn";
 import { DropdownMenuItem } from "../shared/ui/primitives/dropdown-menu";
+import { moveSidebarGroup } from "./sidebar-view-model";
 
 export interface SidebarGroupOrderItem {
   key: string;
   label: string;
   count?: number;
   pinned?: boolean;
-}
-
-/** The order after moving `key` to `to` (an index in the current order). */
-export function moveSidebarGroup(keys: readonly string[], key: string, to: number): string[] {
-  const from = keys.indexOf(key);
-  if (from < 0) return [...keys];
-  const next = keys.filter((entry) => entry !== key);
-  const target = Math.max(0, Math.min(next.length, to > from ? to - 1 : to));
-  next.splice(target, 0, key);
-  return next;
 }
 
 export function SidebarGroupOrderList({

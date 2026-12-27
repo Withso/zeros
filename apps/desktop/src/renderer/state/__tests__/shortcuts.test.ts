@@ -157,7 +157,10 @@ describe("the keys as text", () => {
   it("are typed nowhere else for General and View", async () => {
     const { readFile, readdir } = await import("node:fs/promises");
     const root = new URL("../../../..", import.meta.url);
-    const keys = SHORTCUT_CATEGORIES.slice(0, 2).flatMap((category) => category.shortcuts.flatMap((shortcut) => shortcut.keys));
+    const keysOf = (categories: typeof SHORTCUT_CATEGORIES) => categories.flatMap((category) => category.shortcuts.flatMap((shortcut) => shortcut.keys));
+    // Keys that a chat or workspace command has too may be written for that one.
+    const elsewhere = keysOf(SHORTCUT_CATEGORIES.slice(2));
+    const keys = keysOf(SHORTCUT_CATEGORIES.slice(0, 2)).filter((key) => !elsewhere.includes(key));
     const typed: string[] = [];
     for (const folder of ["src/renderer", "electron"]) {
       for (const file of await readdir(new URL(`${folder}/`, root), { recursive: true })) {

@@ -5,8 +5,8 @@ import android.content.Intent
 import android.content.pm.ShortcutInfo
 import android.content.pm.ShortcutManager
 import android.graphics.drawable.Icon
-import android.os.Build
 import androidx.annotation.DrawableRes
+import build.zeros.composer.R
 
 /** A chat as it stands in Android's share window. */
 public data class ShareTarget(
@@ -14,10 +14,14 @@ public data class ShareTarget(
     val name: String,
 )
 
-/** Puts the last chats on top of Android's share window. Their names are kept by Android until they are taken away. */
+/**
+ * Puts the last chats on top of Android's share window. Their names are kept by Android until they are taken away. It
+ * shows them only for an app whose first screen names `composer_share_targets` in the manifest. They stand at a long
+ * press on the app's icon, too: whatever is left out there isn't in the share window either.
+ */
 public class ShareTargets(
     context: Context,
-    @param:DrawableRes private val icon: Int,
+    @param:DrawableRes private val icon: Int = R.drawable.ic_composer_share,
 ) {
     private val context = context.applicationContext
     private val shortcuts = context.getSystemService(ShortcutManager::class.java)
@@ -49,19 +53,14 @@ public class ShareTargets(
             .setIntent(open ?: Intent(Intent.ACTION_MAIN))
             .setLongLived(true)
             .setRank(rank)
-            .apply {
-                // A long press on the app's icon is a place for other things.
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    setExcludedFromSurfaces(ShortcutInfo.SURFACE_LAUNCHER)
-                }
-            }.build()
+            .build()
     }
 
     private companion object {
         /** As many as Android shows. */
         const val MOST = 8
 
-        /** The share targets of the app's screen name it, too. */
+        /** Also in `composer_share_targets`. */
         const val CATEGORY = "build.zeros.composer.CHAT"
     }
 }

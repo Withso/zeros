@@ -28,9 +28,17 @@ public class Chats internal constructor(
                 ChatAddress(WorkspaceAddress(Placement.Cloud, organizationId, workspaceId.lowercase()), chatId)
             val chat = opened.remove(address) ?: Chat(address, client, kept, scope, clock)
             opened[address] = chat
-            if (opened.size > CAPACITY) opened.remove(opened.keys.first())
+            makeRoom(chat)
             chat
         }
+
+    /** What is left behind here is read again from the phone's copy. */
+    private fun makeRoom(current: Chat) {
+        val others = opened.values.filter { it !== current && !it.isOnScreen }.iterator()
+        while (others.hasNext() && (opened.size > CAPACITY || opened.values.sumOf { it.size } > MOST)) {
+            opened.remove(others.next().address)
+        }
+    }
 
     internal fun heard(notice: LiveNotice.ChatsChanged) {
         val id = notice.workspaceId.lowercase()
@@ -68,5 +76,8 @@ public class Chats internal constructor(
 
     private companion object {
         const val CAPACITY = 12
+
+        /** Of all sessions together, in characters. */
+        const val MOST = 48L * 1024 * 1024
     }
 }

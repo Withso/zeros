@@ -1,12 +1,15 @@
 import Foundation
 
-/// A photo or text file sent inside a message. The server takes a prompt request of up to 8 MiB and has no upload
-/// route for iOS, so an attachment rides in the request itself: an image block for the agent, and a name-only entry in
-/// the message bubble so the transcript never holds the bytes.
+/// A photo or file sent with a message. The server takes a prompt request of up to 8 MiB. A small photo or text file
+/// can ride in the request itself: an image block for the agent, and a name-only entry in the message bubble so the
+/// transcript never holds the bytes. A file that is already in the workspace goes by its path, whatever its size.
 public struct PromptAttachment: Sendable, Equatable, Identifiable {
     public enum Content: Sendable, Equatable {
         case image(Data, mimeType: String)
         case text(String)
+        /// In the workspace, at this path from its root and at this absolute one, under the attachment's own id. The
+        /// agent gets the path and opens the file itself.
+        case reference(path: String, absolutePath: String, mimeType: String, size: Int, kind: CloudPromptAttachmentKind)
     }
 
     public let id: String
@@ -25,6 +28,9 @@ public struct PromptAttachment: Sendable, Equatable, Identifiable {
             requestBytes = Self.jsonLength(data.base64EncodedString()) + entry + 96
         case .text(let text):
             requestBytes = Self.jsonLength(Self.fileBlock(name: name, text: text)) + entry + 64
+        case .reference(let path, let absolutePath, let mimeType, _, _):
+            let reference = AttachmentPolicy.reference(name: name, mimeType: mimeType, path: absolutePath)
+            requestBytes = [reference, mimeType, path, id].reduce(entry + 96) { $0 + Self.jsonLength($1) }
         }
     }
 
@@ -39,6 +45,7 @@ public struct PromptAttachment: Sendable, Equatable, Identifiable {
         switch content {
         case .image: .image
         case .text: .text
+        case .reference(_, _, _, _, let kind): kind
         }
     }
 
@@ -46,6 +53,7 @@ public struct PromptAttachment: Sendable, Equatable, Identifiable {
         switch content {
         case .image(_, let mimeType): mimeType
         case .text: "text/plain"
+        case .reference(_, _, let mimeType, _, _): mimeType
         }
     }
 
@@ -54,6 +62,7 @@ public struct PromptAttachment: Sendable, Equatable, Identifiable {
         switch content {
         case .image(let data, _): data.count
         case .text(let text): text.utf8.count
+        case .reference(_, _, _, let size, _): size
         }
     }
 
@@ -91,11 +100,21 @@ public struct PromptAttachment: Sendable, Equatable, Identifiable {
     }
 
     /// Display fields for the message bubble. Nil without attachments, so a plain message is sent as before.
-    public static func bubble(text: String, attachments: [PromptAttachment]) -> CloudPromptBubble? {
-        guard !attachments.isEmpty else { return nil }
-        return CloudPromptBubble(retryText: text, displayText: text, attachments: attachments.map {
-            CloudPromptAttachment(name: $0.name, mimeType: $0.mimeType, kind: $0.kind, size: Double($0.size))
-        })
+    /// `segments`: the message piece by piece, when it has pills or tiles to draw again.
+    public static func bubble(text: String, attachments: [PromptAttachment],
+                              segments: [CloudPromptSegment]? = nil) -> CloudPromptBubble? {
+        guard !attachments.isEmpty || segments != nil else { return nil }
+        return CloudPromptBubble(retryText: text, displayText: text, attachments: attachments.map(\.entry),
+                                 segments: segments)
+    }
+
+    /// How the bubble names it. A file in the workspace says where it lies, so every device can show it.
+    var entry: CloudPromptAttachment {
+        guard case .reference(let path, _, _, _, _) = content else {
+            return CloudPromptAttachment(name: name, mimeType: mimeType, kind: kind, size: Double(size))
+        }
+        return CloudPromptAttachment(name: name, mimeType: mimeType, kind: kind, delivery: .reference,
+                                     size: Double(size), diskPath: path, attachmentId: id)
     }
 
     /// The text and attachments of a saved message, so it can go back into the composer.
@@ -110,6 +129,13 @@ public struct PromptAttachment: Sendable, Equatable, Identifiable {
         let attachments = zip(named, request.prompt.suffix(named.count)).enumerated().compactMap { index, pair -> PromptAttachment? in
             let (entry, block) = pair
             let id = "\(request.userMessageId)-\(index)"
+            if entry.delivery == .reference {
+                guard let path = entry.diskPath, case .text(let reference, _) = block else { return nil }
+                // Without a readable reference the agent still finds the file from the workspace's root.
+                return PromptAttachment(id: entry.attachmentId ?? id, name: entry.name, content: .reference(
+                    path: path, absolutePath: AttachmentPolicy.referencedPath(reference) ?? path,
+                    mimeType: entry.mimeType, size: entry.size.flatMap { Int(exactly: $0) } ?? 0, kind: entry.kind))
+            }
             switch block {
             case .image(let data, let mimeType, _, _):
                 return Data(base64Encoded: data).map { PromptAttachment(id: id, name: entry.name, content: .image($0, mimeType: mimeType)) }
@@ -129,6 +155,9 @@ public struct PromptAttachment: Sendable, Equatable, Identifiable {
         case .text(let text):
             // The Mac's inline file block, so every agent reads the file the same way.
             .text(text: Self.fileBlock(name: name, text: text), annotations: nil)
+        case .reference(_, let absolutePath, let mimeType, _, _):
+            .text(text: AttachmentPolicy.reference(name: name, mimeType: mimeType, path: absolutePath),
+                  annotations: nil)
         }
     }
 

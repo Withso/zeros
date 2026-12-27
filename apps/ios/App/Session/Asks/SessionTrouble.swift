@@ -12,6 +12,8 @@ nonisolated struct SessionTrouble: Identifiable, Equatable, Sendable {
         case signedOut(agent: String)
         case modelUnavailable(String)
         case tooLong
+        /// The agent tried to shorten the chat and couldn't.
+        case noRoom
         /// The answer reached its greatest length, or the budget of one turn.
         case cutOff
         case asleep
@@ -94,10 +96,11 @@ private nonisolated extension SessionTrouble.Kind {
         case .signedOut: 0
         case .limit: 1
         case .modelUnavailable: 2
-        case .tooLong: 3
-        case .cutOff: 4
-        case .asleep, .silent: 5
-        case .stopped, .toolSignIn, .workLost, .notSaved: 6
+        case .noRoom: 3
+        case .tooLong: 4
+        case .cutOff: 5
+        case .asleep, .silent: 6
+        case .stopped, .toolSignIn, .workLost, .notSaved: 7
         }
     }
 }
@@ -180,10 +183,21 @@ private nonisolated struct SessionTroubleTurn {
         case "max_tokens", "budget_exhausted", "max_turn_requests": found.append(.cutOff)
         default: break
         }
+        if triedToMakeRoom { found.append(.noRoom) }
         if status == "failed" { found.append(.stopped) }
         // Claude tells of its limit in a note before the turn fails for it. With extra usage the agent goes on after it.
         if found.contains(.stopped), endsAtClaudesLimit { found.append(.limit(until: nil)) }
         return found
+    }
+
+    /// Whether shortening the chat failed, and the agent did nothing after it.
+    private var triedToMakeRoom: Bool {
+        guard let last = rows.lastIndex(where: {
+            // Read only when it can be one: a tool's row can hold a whole file.
+            $0.kind == "tool" && $0.payload.contains("\"compaction\"") && $0.fields["toolKind"]?.text == "compaction"
+        }) else { return false }
+        let step = rows[last].fields
+        return step["status"]?.text == "failed" && Self.ownNotice(step) && !rows[(last + 1)...].contains(where: Self.isWork)
     }
 
     /// Whether the agent did nothing any more after Claude's note about its limit.

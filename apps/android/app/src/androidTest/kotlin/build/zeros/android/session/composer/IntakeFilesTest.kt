@@ -344,11 +344,34 @@ class IntakeFilesTest {
             intake.forget(one.id)
             assertFalse(File(one.file.place).exists())
             assertFalse(File(one.file.preview!!).exists())
-            intake.forgetAllBut(setOf(two.id))
+            // The app was closed in between.
+            Intake(context, folder, TestRules, other.resolver).forgetAllBut(setOf(two.id))
             assertTrue(File(two.file.place).exists())
             assertTrue(File(two.file.preview!!).exists())
             assertFalse(File(old.file.place).exists())
             assertEquals(2, folder.list()!!.size)
+        }
+
+    @Test
+    fun whatArrivesWhileOldFilesAreClearedStays() =
+        runBlocking {
+            var bring = {}
+            val slow =
+                object : File(folder.path) {
+                    override fun listFiles(): Array<File>? = super.listFiles().also { bring() }
+                }
+            val intake = Intake(context, slow, TestRules, other.resolver)
+            other.gate = CountDownLatch(1)
+            val found = intake.look(listOf(other.offer(picture(), "shot.png", "image/png"))).single()
+            val bringing = async(Dispatchers.IO) { intake.bring(found) }
+            // Its folder is there, and it is whole before the old ones are deleted.
+            while (!folder.resolve(found.tile.id).exists()) delay(5)
+            bring = {
+                other.gate.countDown()
+                runBlocking { bringing.await() }
+            }
+            intake.forgetAllBut(emptySet())
+            assertTrue(File(bringing.await().file.place).exists())
         }
 
     @Test

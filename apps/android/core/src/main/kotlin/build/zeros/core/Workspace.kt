@@ -41,6 +41,10 @@ public enum class AgentId {
 
     @SerialName("cursor")
     Cursor,
+    ;
+
+    /** As the server writes it. */
+    public val wireName: String get() = serializer().descriptor.getElementName(ordinal)
 }
 
 /** A workspace as the server lists it, with the fields this app reads. */
@@ -86,6 +90,12 @@ public data class Workspace(
     /** Null for a placement this version doesn't know: such a workspace is listed, but never opened or sent to. */
     public val address: WorkspaceAddress?
         get() = placement.known?.let { WorkspaceAddress(it, organizationId, id) }
+
+    /** The name a person gave it, or else its first one. */
+    public val displayName: String get() = title ?: name
+
+    /** The part of `owner/name` that people know its repository by. */
+    public val repositoryName: String get() = repository.substringAfterLast('/')
 
     public fun access(viewerId: String): WorkspaceAccess {
         if (placement.known != Placement.Cloud || creatorUserId == null) return WorkspaceAccess.Unavailable

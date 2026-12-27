@@ -17,7 +17,7 @@ internal class FilmFacts(
 internal fun filmFacts(file: File): FilmFacts? =
     openFilm(file) { film ->
         val seconds = film.length?.let { (it / 1000.0).roundToInt() }
-        FilmFacts(film.at(0, SMALL_EDGE, MediaMetadataRetriever.OPTION_CLOSEST_SYNC), seconds)
+        FilmFacts(film.at(0, SMALL_EDGE), seconds)
     }
 
 /**
@@ -84,12 +84,18 @@ private val MediaMetadataRetriever.edge: Int
 
 private fun MediaMetadataRetriever.number(key: Int): Long? = extractMetadata(key)?.toLongOrNull()
 
-/** The whole picture, with its longer side as long as [edge]. */
+/**
+ * The whole picture, with its longer side as long as [edge]. Android's own decoder can be some pictures late. That is no
+ * loss in the middle of a film, but a recording of the screen has few pictures and would lose its start. So the first
+ * one is asked for as a sync picture, which is never late.
+ */
 private fun MediaMetadataRetriever.at(
     moment: Long,
     edge: Int,
-    option: Int = MediaMetadataRetriever.OPTION_CLOSEST,
-): Bitmap? = getScaledFrameAtTime(moment * 1000, option, edge, edge)
+): Bitmap? {
+    val option = if (moment == 0L) MediaMetadataRetriever.OPTION_CLOSEST_SYNC else MediaMetadataRetriever.OPTION_CLOSEST
+    return getScaledFrameAtTime(moment * 1000, option, edge, edge)
+}
 
 private const val TINY_EDGE = 32
 private const val SMALL_EDGE = 384

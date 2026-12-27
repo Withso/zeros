@@ -13,6 +13,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import build.zeros.composer.intake.Source
 import java.io.File
 import java.io.FileNotFoundException
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 
 /** An app that gives its files to others, and may be slow, sparing with words, or unwilling. */
@@ -27,7 +28,9 @@ internal class OtherApp(
     )
 
     private val entries = mutableMapOf<String, Entry>()
-    val opened = mutableListOf<String>()
+
+    /** Two files are opened at the same time. */
+    val opened: MutableList<String> = CopyOnWriteArrayList()
 
     /** Opening waits for it. */
     var gate = CountDownLatch(0)
