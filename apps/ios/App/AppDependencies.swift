@@ -107,7 +107,7 @@ struct AppDependencies {
     #if DEBUG
     static func fixture() -> Self {
         var counter: UInt32 = 0
-        let cache = GRDBChatCache.inMemory(), fixture = FixtureTransport()
+        let cache = FixtureTransport.changeCount ? GRDBChatCache() : .inMemory(), fixture = FixtureTransport()
         let sample = SessionSample.chosen
         let transport: any ShellTransport = OfflineLaunchTransport.enabled
             ? OfflineLaunchTransport(saving: fixture, into: cache)

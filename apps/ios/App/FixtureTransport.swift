@@ -96,6 +96,7 @@ actor FixtureTransport: ShellTransport {
         revisited["name"] = "Recently revisited"
         revisited["createdAt"] = "2025-09-01T00:00:00.000Z"
         revisited["activeAt"] = "2026-02-01T00:00:00.000Z"
+        if Self.changeCount { revisited["github"] = nil }
         var archived = template
         archived["id"] = Self.archivedID
         archived["name"] = "Archived workspace"
@@ -338,6 +339,7 @@ actor FixtureTransport: ShellTransport {
             }
             if ["chat-1", "chat-5", "chat-6", "chat-7"].contains(key.chatID) {
                 guard sample.indices.contains(index) else { throw ShellError.missingFixture }
+                if Self.changeCount, key.chatID == "chat-1", index == 4 { return Self.editRow(index) }
                 let item = sample[index]
                 return ["index": index, "msgId": item.msgId, "kind": item.kind,
                         "payload": item.payload, "createdAt": item.createdAt]
@@ -490,6 +492,8 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
               let type = frame["type"] as? String else { return }
         let chat = frame["chatId"] as? String ?? ""
         switch type {
+        case "WORKSPACE_REQUEST" where FixtureTransport.changeCount:
+            if let answer = Self.changeAnswer(frame) { push(answer) }
         case "AGENT_LOAD_SESSION" where chat == "chat-7":
             if !answered.contains("q:runner-question") { push(Self.question) }
             if !answered.contains("p:delete-runner") { push(Self.approval) }
