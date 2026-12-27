@@ -68,26 +68,40 @@ final class ComposerFieldTests: SessionAsksCase {
         shoot(app, "composer-05-pulled", settled: field)
     }
 
-    @MainActor func testTheFirstSelectionHandleAboveTheWordsMovesWithoutATile() {
+    @MainActor private func selectGreen() -> (XCUIApplication, XCUICoordinate) {
         let app = planning()
         if app.buttons["composer-field"].exists { app.buttons["composer-field"].tap() }
         let text = app.textViews["composer-text"]
-        type("1111 2222 3333\n2\n3\n4\n5\n6\n7\n8", into: text)
-        let size = app.buttons["composer-size"], field = element(app, "composer")
+        type("Red green blue\n2\n3\n4\n5\n6\n7\n8", into: text)
+        let size = app.buttons["composer-size"]
         press(size)
         XCTAssertTrue(eventually { text.frame.height > 175 })
         XCTAssertFalse(element(app, "composer-tile").exists)
         let start = text.coordinate(withNormalizedOffset: .zero)
-        let left = 16 + ("1111 " as NSString).size(withAttributes: [.font: UIFont.preferredFont(forTextStyle: .body)]).width
+        let left = 16 + ("Red " as NSString).size(withAttributes: [.font: UIFont.preferredFont(forTextStyle: .body)]).width
         start.withOffset(CGVector(dx: left + 13, dy: 12)).doubleTap()
         shoot(app, "composer-05-handle")
-        let handle = start.withOffset(CGVector(dx: left, dy: -5))
+        return (app, start.withOffset(CGVector(dx: left, dy: -6)))
+    }
+
+    @MainActor func testPullingTheHandleDoesNotShrinkTheField() {
+        let (app, handle) = selectGreen()
+        handle.press(forDuration: 0.2, thenDragTo: handle.withOffset(CGVector(dx: 0, dy: 100)))
+        shoot(app, "composer-05-handle-down")
+        XCTAssertEqual(app.buttons["composer-size"].label, "Make the field smaller")
+        XCTAssertTrue(app.showsKeyboard)
+    }
+
+    @MainActor func testTheFirstSelectionHandleAboveTheWordsMovesWithoutATile() {
+        let (app, handle) = selectGreen()
+        let text = app.textViews["composer-text"], size = app.buttons["composer-size"]
+        let start = text.coordinate(withNormalizedOffset: .zero)
         handle.press(forDuration: 0.2, thenDragTo: start.withOffset(CGVector(dx: 16, dy: 10)))
         shoot(app, "composer-05-moved")
         text.typeText("9")
-        XCTAssertEqual(text.value as? String, "9 3333\n2\n3\n4\n5\n6\n7\n8")
+        XCTAssertEqual(text.value as? String, "9 blue\n2\n3\n4\n5\n6\n7\n8")
         XCTAssertEqual(size.label, "Make the field smaller")
-        pullTop(field)
+        pullTop(element(app, "composer"))
         XCTAssertTrue(eventually { size.label == "Make the field larger" && app.showsKeyboard })
     }
 
