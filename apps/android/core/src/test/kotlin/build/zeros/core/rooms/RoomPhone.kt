@@ -82,17 +82,19 @@ internal class RoomPhone(
         scope.cancel()
         scope = newScope()
         unread = RoomUnread(account, HomePhone.ORGANIZATION, saved, scope, clock)
+        val client = CloudClient("https://api.example.com", server::send)
         rooms =
             WorkspaceRooms(
                 account = account,
                 address = ADDRESS,
-                client = CloudClient("https://api.example.com", server::send),
+                client = client,
                 saved = saved,
                 viewerId = "me",
                 workspace = workspace,
                 agents = agents,
                 unread = unread,
                 waiting = Waiting(),
+                edits = AccountEdits(client, scope).open(ADDRESS),
                 scope = scope,
                 clock = clock,
                 newId = { "new-${++made}" },

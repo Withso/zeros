@@ -19,6 +19,7 @@ import build.zeros.core.chat.FakeHistory
 import build.zeros.core.chat.FakeSavedChats
 import build.zeros.core.chat.KeptChats
 import build.zeros.core.link.FakeWorkspace
+import build.zeros.core.rooms.AccountEdits
 import build.zeros.core.send.FakePrompts
 import build.zeros.core.send.FakeSavedSends
 import kotlinx.coroutines.CoroutineScope
@@ -83,12 +84,13 @@ internal class HomePhone(
         if (::scope.isInitialized) scope.cancel()
         scope = test.backgroundScope + SupervisorJob()
         saves = OrderedSaves(account, saved, scope, clock)
+        val client = CloudClient("https://api.example.com", ::send)
         home =
             OrganizationHome(
                 account = account,
                 organizationId = ORGANIZATION,
                 slug = "zeros",
-                client = CloudClient("https://api.example.com", ::send),
+                client = client,
                 streams = machine.streams,
                 accountPictures = {
                     askedPictures += it
@@ -103,6 +105,7 @@ internal class HomePhone(
                 isOnline = hasNetwork,
                 isCloudOff = flowOf(false),
                 saves = saves,
+                edits = AccountEdits(client, scope),
                 scope = scope,
                 clock = clock,
             )

@@ -13,6 +13,7 @@ import build.zeros.core.home.OpenWorkspace
 import build.zeros.core.home.OpenWorkspaces
 import build.zeros.core.link.LinkPhone
 import build.zeros.core.live.LiveState
+import build.zeros.core.rooms.AccountEdits
 import build.zeros.core.rooms.NothingWaits
 import build.zeros.core.rooms.Rooms
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -340,6 +341,7 @@ class ChangesLinkTest {
                 workspace = { workspace },
                 agents = { agents },
                 waiting = NothingWaits,
+                edits = AccountEdits(client, test.backgroundScope),
                 scope = test.backgroundScope,
                 clock = Clock.systemUTC(),
             )
