@@ -264,14 +264,109 @@ describe("General keeps what the owner typed", () => {
     expect(client.updateBot).not.toHaveBeenCalled();
   });
 
-  it("keeps an archived Bot's edits when the service refuses them", async () => {
+});
+
+describe("an archived Bot is only for reading", () => {
+  const archiveElsewhere = () => elsewhere({ lifecycle: "archived" });
+
+  it("offers no way to change its name, instructions or avatar, and says nothing more", async () => {
     server = { ...server, lifecycle: "archived" };
     await open();
-    type(field(), "Never push to main.");
+    expect(find("[data-bot-name]")?.textContent).toBe("Scout");
+    expect(find("[data-bot-rename]")).toBeNull();
+    expect(find("[data-bot-general-avatar]")).toBeNull();
+    expect(field().readOnly).toBe(true);
+    expect(field().value).toBe("Cite paths.");
+    expect(footer()).toBeNull();
+    expect(find("[data-bot-general-restore]")).not.toBeNull();
+    act(() => field().focus());
     await press("Escape");
-    expect(client.updateBot).toHaveBeenCalledTimes(1);
-    expect(footer()).toContain("Couldn’t save your changes");
+    expect(shown).toBeNull();
+    expect(client.updateBot).not.toHaveBeenCalled();
+  });
+
+  it("invites no typing into empty instructions", async () => {
+    server = { ...server, lifecycle: "archived", instructions: null };
+    await open();
+    expect(field().placeholder).toBe("");
+    expect(field().value).toBe("");
+  });
+
+  it("keeps the text typed while another device archived it, with Discard only", async () => {
+    await open();
+    type(field(), "Never push to main.");
+    archiveElsewhere();
+    await press("Escape");
+    expect(shown).toBe(BOT);
     expect(field().value).toBe("Never push to main.");
+    expect(field().readOnly).toBe(true);
+    expect(footer()).toBe("Couldn’t save your changesDiscard");
+
+    // Closing now closes, asks nothing of the service and keeps the text.
+    const asked = client.updateBot.mock.calls.length;
+    await press("Escape");
+    expect(shown).toBeNull();
+    await open();
+    expect(field().value).toBe("Never push to main.");
+    expect(footer()).toBe("Couldn’t save your changesDiscard");
+    show(null);
+    await settle();
+    expect(client.updateBot).toHaveBeenCalledTimes(asked);
+    expect(toast.error).not.toHaveBeenCalled();
+
+    await open();
+    await click(button("Discard"));
+    expect(field().value).toBe("Cite paths.");
+    expect(footer()).toBeNull();
+    expect(shown).toBe(BOT);
+    expect(server.instructions).toBe("Cite paths.");
+  });
+
+  it("keeps an unsaved name and avatar in sight too", async () => {
+    await open();
+    faults = [{ status: 500 }, { status: 500 }];
+    await click(find("[data-bot-general-avatar]")!);
+    await click(find("[data-bot-general-appearance] [role='radio'][aria-checked='false']")!);
+    await click(button("Done", "[data-bot-general-appearance]"));
+    await rename("Beacon");
+    await press("Enter");
+    archiveElsewhere();
+    await click(button("Retry"));
+    expect(find("[data-bot-name]")?.textContent).toBe("Beacon");
+    expect(find("[data-bot-general-avatar]")).toBeNull();
+    expect(footer()).toBe("Couldn’t save your changesDiscard");
+    await click(button("Discard"));
+    expect(find("[data-bot-name]")?.textContent).toBe("Scout");
+    expect(footer()).toBeNull();
+  });
+
+  it("asks for no choice between two versions it can't save", async () => {
+    await open();
+    type(field(), "Never push to main.");
+    elsewhere({ instructions: "Ask first." });
+    archiveElsewhere();
+    await press("Escape");
+    expect(find("[data-bot-conflict]")).toBeNull();
+    expect(footer()).toBe("Couldn’t save your changesDiscard");
+    expect(field().value).toBe("Never push to main.");
+  });
+
+  it("saves the kept text after Restore, on Retry", async () => {
+    await open();
+    type(field(), "Never push to main.");
+    archiveElsewhere();
+    await press("Escape");
+    const asked = client.updateBot.mock.calls.length;
+    await click(find("[data-bot-general-restore]")!);
+    expect(client.updateBot).toHaveBeenCalledTimes(asked);
+    expect(server.lifecycle).toBe("active");
+    expect(server.instructions).toBe("Cite paths.");
+    expect(field().readOnly).toBe(false);
+    expect(field().value).toBe("Never push to main.");
+    expect(footer()).toBe("Couldn’t save your changesDiscardRetry");
+    await click(button("Retry"));
+    expect(server.instructions).toBe("Never push to main.");
+    expect(footer()).toBeNull();
   });
 });
 

@@ -52,12 +52,13 @@ export function blockerLead(blocker: SendBlocker): ReactNode {
   }
 }
 
-function CardAction({ label, icon, onClick, busy, disabledReason, primary }: PendingAction) {
+function CardAction({ label, icon, onClick, busy, disabledReason, primary, quiet = false }: PendingAction & { quiet?: boolean }) {
   return (
     <Button
       type="button"
       variant={primary ? "primary" : "ghost"}
       size="compact"
+      className={quiet ? "text-fg2" : undefined}
       loading={busy}
       aria-disabled={disabledReason ? true : undefined}
       aria-description={disabledReason}
@@ -101,7 +102,7 @@ export function PendingCard({
   onSaveEdit: () => void;
   onCancelEdit: () => void;
   onDelete: (id: string) => void;
-  kind: "queue" | "blocker" | "recovery" | "wake";
+  kind: "queue" | "blocker" | "recovery" | "wake" | "stop";
 }) {
   const listId = useId();
   const [collapsed, setCollapsed] = useState(false);
@@ -125,7 +126,7 @@ export function PendingCard({
             {collapsed ? <ChevronUp strokeWidth={1.5} /> : <ChevronDown strokeWidth={1.5} />}
           </IconButton>
         )}
-        {secondary && <CardAction {...secondary} />}
+        {secondary && <CardAction {...secondary} quiet />}
         {action && <CardAction {...action} />}
       </div>
       {detail && <p className="text-fg2 m-0 px-3 pb-2.5 text-3xxs leading-4" data-bot-pending-detail="">{detail}</p>}
@@ -186,12 +187,22 @@ export function PendingCard({
   );
 }
 
+/** The conversation is an earlier copy while this computer is offline. */
+export function OfflineLine({ label }: { label: string }) {
+  return (
+    <div role="status" className="flex min-h-8 items-center gap-2 px-3" data-bot-offline="">
+      <WifiOff className="text-fg3 size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+      <span className="text-fg2 min-w-0 truncate text-xs leading-4.5">{label}</span>
+    </div>
+  );
+}
+
 /** Paused with nothing pending: one line with Resume. */
-export function PausedLine({ onResume, busy }: { onResume: () => void; busy: boolean }) {
+export function PausedLine({ label, onResume, busy }: { label: string; onResume: () => void; busy: boolean }) {
   return (
     <div className={cn(DOCK_CARD_CLS, "flex min-h-9 items-center gap-2 pr-1.5 pl-3")} data-bot-paused="">
       <Pause className="text-fg3 size-3.5" strokeWidth={1.5} aria-hidden="true" />
-      <span className="text-fg2 min-w-0 flex-1 text-xs leading-4.5">Paused</span>
+      <span className="text-fg2 min-w-0 flex-1 text-xs leading-4.5">{label}</span>
       <Button type="button" variant="ghost" size="compact" loading={busy} onClick={onResume}>
         <Play strokeWidth={1.5} />
         Resume

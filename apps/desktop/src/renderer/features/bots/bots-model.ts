@@ -113,6 +113,9 @@ export function queueCountLabel(count: number): string {
   return `${count} queued message${count === 1 ? "" : "s"}`;
 }
 
+/** A pause lets the running request finish first. */
+export const pausedLabel = (activity: BotActivity): string => (botIsBusy(activity) ? "Pauses after this request" : "Paused");
+
 /** How a Bot whose machine is lost comes back, as history reports it.
  * Only these offer Recover; an ordinary failed turn does not. */
 export type BotRecovery = "replace" | "restart";
@@ -124,8 +127,9 @@ export function recoveryOf(history: unknown): BotRecovery | null {
 
 /** What sits above the composer, in priority order: one surface at a time.
  * A paused Bot and a lost machine refuse new sends, so nothing may cover
- * Resume or Recover: a message a blocker kept joins that card instead. */
-export type DockKind = "restore" | "blocker" | "recovery" | "wake" | "queue" | "paused" | null;
+ * Resume or Recover: a message a blocker kept joins that card instead. Only an
+ * unconfirmed Stop comes before them: until then nobody knows what still runs. */
+export type DockKind = "restore" | "stop" | "blocker" | "recovery" | "wake" | "queue" | "paused" | null;
 
 export function dockKind(state: {
   lifecycle: BotLifecycle;
@@ -133,9 +137,12 @@ export function dockKind(state: {
   recovery: BotRecovery | null;
   /** The machine didn't come up for the newest message. */
   wakeFailed?: boolean;
+  /** The owner's Stop took too long. Until it is confirmed nothing may be sent. */
+  stopUnconfirmed?: boolean;
   queueLength: number;
 }): DockKind {
   if (state.lifecycle === "archived") return "restore";
+  if (state.stopUnconfirmed) return "stop";
   if (state.lifecycle === "paused") return state.queueLength > 0 || state.blocked ? "queue" : "paused";
   if (state.wakeFailed && state.recovery !== "replace") return "wake";
   if (state.recovery) return "recovery";
@@ -396,8 +403,17 @@ export function threadEntries(messages: readonly BotMessage[], now = Date.now())
   return out;
 }
 
+const timeOf = (at: Date) => at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+
+/** When the conversation on screen was read: the time, with its day only when that isn't today. */
+export function offlineLabel(readAt: number, now = Date.now()): string {
+  const at = new Date(readAt);
+  const when = at.toDateString() === new Date(now).toDateString() ? timeOf(at) : dayStamp(at, now).replace("Yesterday", "yesterday");
+  return `Offline · history from ${when}`;
+}
+
 function dayStamp(at: Date, now: number): string {
-  const time = at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  const time = timeOf(at);
   const today = new Date(now);
   const yesterday = new Date(now - 86_400_000);
   if (at.toDateString() === today.toDateString()) return `Today at ${time}`;

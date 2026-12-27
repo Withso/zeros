@@ -240,10 +240,23 @@ describe("recovery and retry surfaces", () => {
     expect(onClick).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps the second way on quieter than the action", () => {
+    const onClick = vi.fn();
+    render(createElement(PendingCard, {
+      kind: "wake", title: "Couldn’t set up Scout", rows: [],
+      secondary: { label: "Open setup", icon: "review", onClick }, action: { label: "Retry", icon: "retry", onClick },
+      editingId: null, selectedId: null, onSelect: vi.fn(), onEdit: vi.fn(), onSaveEdit: vi.fn(), onCancelEdit: vi.fn(), onDelete: vi.fn(),
+    }));
+    const [second, action] = [...host.querySelectorAll<HTMLElement>("[data-bot-pending-action]")];
+    expect([second!.textContent, action!.textContent]).toEqual(["Open setup", "Retry"]);
+    expect(second!.className).toContain("text-fg2");
+    expect(action!.className).not.toContain("text-fg2");
+  });
+
   it("puts Retry on the newest failed request's note only, from the wire shape", () => {
     const onRetry = vi.fn();
     render(createElement(BotThread, {
-      name: "Scout", avatar, pending: null, live: null, onOpenFile: vi.fn(), onOpenResult: vi.fn(), opening: new Set<string>(),
+      name: "Scout", avatar, pending: null, live: null, onOpenFile: vi.fn(), onOpenResult: vi.fn(), opening: new Set<string>(), denied: new Set<string>(),
       messages: [
         { id: "t0", role: "user", text: "First", status: "interrupted", createdAt: "2026-12-18T10:00:00.000Z" },
         { id: "t1", role: "user", text: "Why?", status: "failed", createdAt: "2026-12-18T10:01:00.000Z" },
@@ -261,9 +274,24 @@ describe("recovery and retry surfaces", () => {
 
 describe("the conversation", () => {
   const thread = (messages: BotMessage[], look: LooseBotAvatar = avatar) => createElement(BotThread, {
-    name: "Scout", avatar: look, pending: null, live: null, onOpenFile: vi.fn(), onOpenResult: vi.fn(), opening: new Set<string>(), messages,
+    name: "Scout", avatar: look, pending: null, live: null, onOpenFile: vi.fn(), onOpenResult: vi.fn(), opening: new Set<string>(), denied: new Set<string>(), messages,
   });
   const at = "2026-12-18T10:00:00.000Z";
+
+  it("keeps the newest message in view when something below takes its place, unless the owner scrolled up", () => {
+    let resize = () => {};
+    vi.stubGlobal("ResizeObserver", class { constructor(listener: () => void) { resize = listener; } observe() {} disconnect() {} });
+    render(thread([{ id: "r1", role: "bot", text: "Done.", createdAt: at }]));
+    const el = host.querySelector<HTMLElement>("[data-bot-thread]")!;
+    Object.defineProperty(el, "scrollHeight", { value: 900 });
+    Object.defineProperty(el, "clientHeight", { value: 400, configurable: true });
+    act(() => resize());
+    expect(el.scrollTop).toBe(900);
+    el.scrollTop = 100;
+    act(() => { el.dispatchEvent(new Event("scroll", { bubbles: true })); });
+    act(() => resize());
+    expect(el.scrollTop).toBe(100);
+  });
 
   it("says the words first, then shows the session and the file", () => {
     render(thread([{

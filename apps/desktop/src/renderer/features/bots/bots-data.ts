@@ -3,7 +3,7 @@
 // can never paint another account's Bots. Reads keep their last confirmed
 // snapshot while revalidating; writes refresh the keys they affect.
 
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
 import {
   getBot,
@@ -28,6 +28,7 @@ import { ControlPlaneError } from "../team/control-plane";
 import { useActiveOrganizationContext, useTeams } from "../team/team-store";
 import { forgetBotEdits } from "./bot-edits";
 import { discardPendingSend, forgetPendingSends } from "./bot-send";
+import { forgetStops } from "./bot-stop";
 import { botsOffered, fitChoice, missingBotAgent, modelsDiffer } from "./bots-model";
 
 export interface BotsScope {
@@ -53,6 +54,14 @@ export function useBotsScope(): BotsScope | null {
     [organizationId, userId],
   );
 }
+
+function subscribeOnline(listener: () => void): () => void {
+  window.addEventListener("online", listener);
+  window.addEventListener("offline", listener);
+  return () => { window.removeEventListener("online", listener); window.removeEventListener("offline", listener); };
+}
+export const isOnline = () => typeof navigator === "undefined" || navigator.onLine !== false;
+export const useOnline = (): boolean => useSyncExternalStore(subscribeOnline, isOnline, isOnline);
 
 export const scopeKey = (scope: BotsScope) => JSON.stringify([scope.userId, scope.organizationId]);
 export const botKey = (scope: BotsScope, botId: string) => JSON.stringify([scope.userId, scope.organizationId, botId]);
@@ -88,6 +97,7 @@ export function useBotsList(scope: BotsScope | null) {
     const known = new Set(list.data.map(bot => botKey(scope, bot.id)));
     forgetPendingSends(key.slice(0, -1), known);
     forgetBotEdits(key.slice(0, -1), known);
+    forgetStops(key.slice(0, -1), known);
   }, [key, scope, list.data, list.readError]);
   return list;
 }
@@ -217,6 +227,7 @@ export function forgetBot(scope: BotsScope, botId: string): void {
   if (list) botsListCache.setData(key, list.filter((bot) => bot.id !== botId));
   discardPendingSend(botKey(scope, botId));
   forgetBotEdits(botKey(scope, botId));
+  forgetStops(botKey(scope, botId));
   botProfileCache.forget(botKey(scope, botId));
   botHistoryCache.forget(botKey(scope, botId));
   botsListCache.invalidate(key);
@@ -229,6 +240,7 @@ export function clearBotsScope(scope: BotsScope): void {
     for (const key of cache.keys()) if (key === scopeKey(scope) || key.startsWith(prefix + ",")) cache.forget(key);
   }
   forgetBotEdits(prefix + ",");
+  forgetStops(prefix + ",");
 }
 
 /** Follow the Bot on screen only; changes refetch its row, profile and history. */
