@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="above_ask_first_of">1 of %1$d</string>
+    <string name="above_ask_not_delivered">Your answer didn’t arrive.</string>
+</resources>
