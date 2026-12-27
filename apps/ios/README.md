@@ -19,10 +19,13 @@ xcrun simctl install booted Zeros.app
 xcrun simctl launch booted build.zeros.ios.alpha -fixture-account
 ~~~
 
-Open Example workspace → Planning session, expand the tools, then use the
-title to switch to Long session or Empty session. Copy is labeled “Copy loaded
-transcript” until all indexed rows are present. The fixture account answers from
+Open Example workspace: it opens on the chat you read last. Tap a group of steps to
+see them, and the title to change to another chat. The fixture account answers from
 files in the app: what you send there reaches no server.
+
+Add `-session-sample <name>` to open one made-up chat, such as `finished`, `composer-35`
+or `asks-45`; the numbers are those of the design's frames. `SessionSample` finds them,
+and every part of the screen has its samples in a file of its own.
 Release builds do not enable the fixture account.
 
 ### Native design foundations
@@ -216,15 +219,15 @@ sends it when it opens. The extension never signs in: the refresh token works on
 the app out. It also can't open the app, as Apple gives share extensions no way to.
 
 Its target is in `project-share.yml`, which `project.yml` includes only with `ZEROS_SHARE=YES`. Without it the project is
-the same as without the extension, since a device build can't be signed before Arun has made the App Group and the
-extension's App ID at developer.apple.com. To try it in a simulator, which needs neither:
+the same as without the extension, since a device build can't be signed before the App Group and the extension's App ID
+exist at developer.apple.com. To try it in a simulator, which needs neither:
 
 ```sh
 ZEROS_SHARE=YES xcodegen generate
 gh workflow run ios.yml --ref <branch> -f share=true -f tests="ZerosUITests/ShareExtensionTests"
 ```
 
-After Arun's clicks, write `enable: YES` in `project.yml` in place of `enable: ${ZEROS_SHARE}`. The next TestFlight run
+Once they exist, write `enable: YES` in `project.yml` in place of `enable: ${ZEROS_SHARE}`. The next TestFlight run
 makes the two new profiles by itself. Don't switch it on before the app sends what waits (`SharedInbox.messages`): until
 then a shared message would only lie there.
 
@@ -240,8 +243,9 @@ xcrun simctl install booted Zeros.app
 xcrun simctl launch booted build.zeros.ios.alpha
 ```
 
-It runs on `main` after each change to the app and before a TestFlight upload, not on pull requests: it takes about an
-hour there. Before merging, run the same steps on a Mac, or this workflow on the branch, whole or for some tests only:
+It runs on `main` after each change to the app and before a TestFlight upload, not on pull requests: it takes over an
+hour there, on three runners at once. Before merging, run the same steps on a Mac, or this workflow on the branch, whole
+or for some tests only:
 
 ```sh
 gh workflow run ios.yml --ref <branch> -f tests="ZerosUITests/LaunchTests ZerosTests"

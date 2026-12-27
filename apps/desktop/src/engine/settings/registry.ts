@@ -133,6 +133,7 @@ const SPECS: readonly Spec[] = [
   ["preferences.experimental", "json", PERSONAL, "account", "general"],
   ["preferences.show_hidden_workspaces", "boolean", PERSONAL, "account", "general"],
   ["preferences.follow_up_behavior", "string", PERSONAL, "account", "general"],
+  ["preferences.send_key", "string", PERSONAL, "account", "general"],
   ["preferences.restart_automatically_on_update", "boolean", PERSONAL, "mac", "general"],
   ["preferences.show_in_between_messages", "boolean", PERSONAL, "account", "general"],
   ["preferences.show_all_steps", "boolean", PERSONAL, "account", "general"],

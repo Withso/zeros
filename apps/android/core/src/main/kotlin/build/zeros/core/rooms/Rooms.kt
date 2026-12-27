@@ -1,7 +1,10 @@
 package build.zeros.core.rooms
 
 import build.zeros.core.CloudClient
+import build.zeros.core.OrderedSaves
 import build.zeros.core.Placement
+import build.zeros.core.SavedReadChange
+import build.zeros.core.SavedReadOwner
 import build.zeros.core.SavedReads
 import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceAddress
@@ -9,10 +12,10 @@ import build.zeros.core.auth.AccountKey
 import build.zeros.core.live.LiveNotice
 import build.zeros.core.live.LiveState
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import java.time.Clock
 
@@ -25,43 +28,41 @@ public class Rooms internal constructor(
     private val workspace: (id: String) -> Flow<Workspace?>,
     /** What the agents of one workspace are at, by session. */
     private val agents: (workspaceId: String) -> Flow<Map<String, LiveState>>,
+    private val waiting: WaitingMessages,
+    private val edits: AccountEdits,
     private val scope: CoroutineScope,
     private val clock: Clock,
 ) {
-    private class Opened(
-        val rooms: WorkspaceRooms,
-        val job: Job,
-    )
-
-    private val opened = HashMap<String, Opened>()
+    private val opened = HashMap<String, WorkspaceRooms>()
     private val unread = RoomUnread(account, organizationId, saved, scope, clock)
+    private val saves = OrderedSaves(account, saved, scope, clock)
+
+    /** Null before the first list. */
+    private var active: Set<String>? = null
 
     /** Always the same one for a workspace. */
     public fun open(workspaceId: String): WorkspaceRooms {
         val id = workspaceId.lowercase()
-        return synchronized(opened) { opened.getOrPut(id) { opened(id) } }.rooms
+        return synchronized(opened) { opened.getOrPut(id) { rooms(id) } }
     }
 
-    private fun opened(id: String): Opened {
-        val job = SupervisorJob(scope.coroutineContext.job)
-        return Opened(rooms(id, scope + job), job)
-    }
+    private fun rooms(id: String) =
+        WorkspaceRooms(
+            account = account,
+            address = address(id),
+            client = client,
+            saved = saved,
+            viewerId = account.accountId,
+            workspace = workspace(id),
+            agents = agents(id),
+            unread = unread,
+            waiting = waiting,
+            edits = edits.open(address(id)),
+            scope = scope + SupervisorJob(scope.coroutineContext.job),
+            clock = clock,
+        )
 
-    private fun rooms(
-        id: String,
-        scope: CoroutineScope,
-    ) = WorkspaceRooms(
-        account = account,
-        address = WorkspaceAddress(Placement.Cloud, organizationId, id),
-        client = client,
-        saved = saved,
-        viewerId = account.accountId,
-        workspace = workspace(id),
-        agents = agents(id),
-        unread = unread,
-        scope = scope,
-        clock = clock,
-    )
+    private fun address(id: String) = WorkspaceAddress(Placement.Cloud, organizationId, id)
 
     internal fun heard(notice: LiveNotice): Unit = all().forEach { it.heard(notice) }
 
@@ -71,9 +72,34 @@ public class Rooms internal constructor(
     /** It was deleted, or this account can't see it any more. */
     internal fun remove(workspaceId: String) {
         val id = workspaceId.lowercase()
-        synchronized(opened) { opened.remove(id) }?.job?.cancel()
+        synchronized(opened) { opened.remove(id) }?.end()
         unread.remove(id)
+        erase(setOf(id))
     }
 
-    private fun all(): List<WorkspaceRooms> = synchronized(opened) { opened.values.map { it.rooms } }
+    /** The workspaces that are active now. Another one is archived, or the access to it ended, so its copy goes. */
+    internal fun keepOnly(workspaceIds: Set<String>) {
+        scope.launch {
+            val before = active
+            active = workspaceIds
+            // What an earlier start of the app left is known only from the copies themselves.
+            val kept =
+                before ?: saved.readWorkspaces(account, organizationId, RoomCopy.NAME).keys.map { it.workspaceId }
+            val shown = synchronized(opened) { opened.keys.toSet() }
+            erase(kept.map { it.lowercase() } - workspaceIds - shown)
+        }
+    }
+
+    private fun erase(ids: Collection<String>) {
+        if (ids.isEmpty()) return
+        saves.save(
+            ids.flatMap { id ->
+                listOf(RoomCopy.NAME, Setup.GIVEN).map {
+                    SavedReadChange(SavedReadOwner.Workspace(address(id)), it, value = null)
+                }
+            },
+        )
+    }
+
+    private fun all(): List<WorkspaceRooms> = synchronized(opened) { opened.values.toList() }
 }

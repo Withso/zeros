@@ -167,7 +167,7 @@ export function ReviewChecksSection({
   useGitShortcutRequests(FIX_CHECKS_SHORTCUT, active && !!data, () => {
     const failed = bucketChecks(data?.checks ?? []).failed;
     if (failed.length === 0) {
-      toast.error(`${GIT_SHORTCUTS["fix-checks"].label} isn't available`, { description: "No checks are failing." });
+      toast.error(`${GIT_SHORTCUTS["fix-checks"]} isn't available`, { description: "No checks are failing." });
       return;
     }
     onAddToChat(fixPrompt(failed));

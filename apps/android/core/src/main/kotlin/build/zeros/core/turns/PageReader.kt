@@ -1,5 +1,7 @@
 package build.zeros.core.turns
 
+import build.zeros.core.trouble.Stopped
+
 /** Makes a page from what each message says. It remembers what the pages before it said that no message says. */
 internal class PageReader {
     private val ids = ItemIds()
@@ -22,19 +24,24 @@ internal class PageReader {
             items += merges.before(turn)
             val progress = turn.progress(if (turn === turns.last()) state.isWorking else false)
             val feed = FeedReader(page, turn.rows, progress).read(turn.begunAt)
-            items += feed.withEnd(turn, isOver = progress != Progress.Running)
+            val isOver = progress != Progress.Running
+            items += feed.withEnd(turn, isOver, turn.stoppedBy(state).takeIf { isOver })
             inBackground += feed.helpers.filter { it.isInBackground }
             isLive = progress == Progress.Running
         }
         // The line of an agent that works stays the last one.
         if (!isLive) items += merges.rest
-        if (state.isWorking == true && !isLive && !state.isAskingPerson) items += page.lineAfterEnd(turns.lastOrNull())
+        if (state.isWorking == true && !isLive) {
+            val line = page.interruption ?: if (state.isAskingPerson) null else page.lineAfterEnd(turns.lastOrNull())
+            if (line != null) items += line
+        }
         return ChatPage(
             items = items,
             startedAt = if (isComplete) rows.firstOrNull()?.entry?.at else null,
             background = Background(inBackground, page.tasks.running),
             open = page.open.toList(),
             endedTasks = page.tasks.ended,
+            unheardTasks = page.tasks.unheard,
         )
     }
 
@@ -42,14 +49,23 @@ internal class PageReader {
     private fun Feed.withEnd(
         turn: Turn,
         isOver: Boolean,
+        stopped: Stopped?,
     ): List<ChatItem> {
         val hasChanges = isOver && turn.hasChanges
-        if (answer.isEmpty() && !hasChanges) return items
-        val place = items.indexOfLast { it !is Turning } + 1
-        val last = items.lastOrNull { it is Said && it.isAnswer }?.id ?: turn.id
-        val end = TurnEnd("end-$last", answer, turn.details, turn.id, hasChanges)
-        return items.take(place) + end + items.drop(place)
+        val ends = mutableListOf<ChatItem>()
+        if (answer.isNotEmpty() || hasChanges) {
+            val last = items.lastOrNull { it is Said && it.isAnswer }?.id ?: turn.id
+            ends += TurnEnd("end-$last", answer, turn.details, turn.id, hasChanges)
+        }
+        if (stopped != null) ends += StoppedTurn("stopped-${turn.id}", stopped)
+        if (ends.isEmpty()) return items
+        // "Chat finished" began the turn.
+        val place = items.indexOfLast { it !is Turning || it.what == Turning.Change.ChatFinished } + 1
+        return items.take(place) + ends + items.drop(place)
     }
+
+    private fun Turn.stoppedBy(state: LiveState): Stopped? =
+        if (state.stopped == null) Stopped.Unknown.takeIf { isStopped } else state.stopped[id]
 
     /** The agent works again, but nothing of that is here yet. */
     private fun Page.lineAfterEnd(turn: Turn?): Working {

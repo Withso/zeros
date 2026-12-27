@@ -1,20 +1,22 @@
 package build.zeros.android.session.above
 
 import androidx.activity.ComponentActivity
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.WindowInfo
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -22,8 +24,12 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import build.zeros.android.session.SessionSamples
 import build.zeros.core.AgentId
 import build.zeros.core.ServerValue
 import build.zeros.core.asks.Answer
@@ -37,9 +43,7 @@ import build.zeros.core.asks.FileChange.Line
 import build.zeros.core.asks.Pick
 import build.zeros.core.asks.Question
 import build.zeros.core.asks.WaitingAsk
-import build.zeros.design.ZerosCard
-import build.zeros.design.ZerosColors
-import build.zeros.design.ZerosType
+import build.zeros.core.turns.Working
 import build.zeros.session.above.AboveMenu
 import build.zeros.session.above.ApprovalCard
 import build.zeros.session.above.FoldedApproval
@@ -60,7 +64,7 @@ class ApprovalCardTest {
     @get:Rule
     val compose = createAndroidComposeRule<ComponentActivity>()
 
-    private val stage by lazy { AboveStage(compose) }
+    private val stage by lazy { AboveStage(compose, SessionSamples.merging) }
     private val answers = mutableListOf<Answer>()
     private val opened = mutableListOf<Action.Changes>()
     private var retries = 0
@@ -91,6 +95,13 @@ class ApprovalCardTest {
                 root = root,
             )
         }
+    }
+
+    private fun layout(text: SemanticsNodeInteraction): TextLayoutResult {
+        val layouts = mutableListOf<TextLayoutResult>()
+        val action = text.fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action
+        assertEquals(true, action?.invoke(layouts))
+        return layouts.single()
     }
 
     private fun assertShows(vararg words: String) {
@@ -265,6 +276,8 @@ class ApprovalCardTest {
         show(approval(Action.Changes(listOf(FileChange("min.js", FileChange.Kind.Write, long)), null, null)))
         compose.assertHugeWordIsBroken()
         assertShows("min.js", "Allow once")
+        val drawn = layout(compose.onNodeWithText("xxx", substring = true))
+        assertTrue("it begins behind its number", drawn.getLineEnd(0) > 20)
         stage.screenshot("session-054-long-line")
     }
 
@@ -438,10 +451,82 @@ class ApprovalCardTest {
     }
 
     @Test
+    fun anotherAnswerAfterANoThatDidNotArrive() {
+        val delivery = mutableStateOf<Delivery>(Delivery.NotDelivered(Answer.Choose(DENY)))
+        val menu = AboveMenu()
+        stage.show(menu = menu) {
+            ApprovalCard(WaitingAsk(merge, delivery.value, NOW), 1, { answers += it }, { retries++ }, menu, null)
+        }
+        val chooses = {
+            stage.icon("More choices").performClick()
+            stage.press("Allow for this project")
+            assertShows("Allow for this project?")
+            stage.letStand()
+        }
+        chooses()
+        stage.press("Back")
+        assertShows("Do you want to run this command?")
+        stage.letStand()
+        chooses()
+        stage.press("Allow")
+        assertAnswered(PROJECT)
+
+        // Then that one doesn't arrive, and it is a no after all.
+        compose.runOnIdle { delivery.value = Delivery.NotDelivered(Answer.Choose(PROJECT)) }
+        compose.waitForIdle()
+        stage.letStand()
+        stage.press("Deny")
+        assertEquals(Answer.Choose(DENY), answers.last())
+        compose.runOnIdle { delivery.value = Delivery.Answering(Answer.Choose(DENY)) }
+        assertShows("Do you want to run this command?")
+        assertEquals(0, retries)
+    }
+
+    /** As on a phone on its side with large type, where buttons that stay would leave no room for what they allow. */
+    @Test
+    fun aLowWindow() {
+        val low =
+            object : WindowInfo {
+                override val isWindowFocused = true
+                override val containerDpSize = DpSize(892.dp, 412.dp)
+            }
+        val card = { scale: Float ->
+            stage.fontScale = scale
+            stage.show {
+                CompositionLocalProvider(LocalWindowInfo provides low) {
+                    ApprovalCard(WaitingAsk(merge, Delivery.Waiting, NOW), 1, { answers += it }, {}, AboveMenu(), null)
+                }
+            }
+        }
+        card(1f)
+        assertShows("$ pnpm agent:merge 1598", "Allow once")
+        stage.screenshot("approval-low")
+        card(2f)
+        assertShows("Do you want to run this command?", "$ pnpm agent:merge 1598")
+        stage.screenshot("approval-low-large")
+        compose.onNodeWithText("Allow once").performScrollTo()
+        stage.press("Allow once")
+        assertAnswered(ONCE)
+    }
+
+    @Test
+    fun codeReadsFromTheLeftEverywhere() {
+        val long = "git log --oneline --graph --decorate --all -- android ios packages scripts"
+        stage.show {
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                val asks = approval(Action.Command(long, null, null))
+                ApprovalCard(WaitingAsk(asks, Delivery.Waiting, NOW), 1, {}, {}, AboveMenu(), null)
+            }
+        }
+        assertEquals(LayoutDirection.Ltr, layout(compose.onNodeWithText("$ $long")).layoutInput.layoutDirection)
+        stage.screenshot("approval-right-to-left")
+    }
+
+    @Test
     fun anApprovalWhileYouWrite() {
         var opens = 0
         val folded = { approval: Approval, delivery: Delivery ->
-            stage.show(keyboard = AboveStage.KEYBOARD, field = { Written() }) {
+            stage.show(words = "and write the note for the release") {
                 FoldedApproval(WaitingAsk(approval, delivery, NOW), { opens++ })
             }
         }
@@ -530,21 +615,16 @@ class ApprovalCardTest {
         val lines = "Removed:   style: waiting ? .stream : .agent,"
         compose.onNodeWithContentDescription(lines, substring = true).assertExists()
         show(merge, Delivery.Answering(Answer.Choose(ONCE)))
-        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.Disabled)).assertExists()
-        compose.onNode(hasText("Allow once") and hasClickAction()).assertExists()
+        for (word in listOf("Allow once", "Deny")) {
+            compose.onNode(hasText(word) and hasClickAction()).assertIsNotEnabled()
+        }
+        stage.icon("More choices").assertIsNotEnabled()
+        show(merge)
+        for (word in listOf("Allow once", "Deny")) compose.onNodeWithText(word).assertIsEnabled()
     }
 
     /** As high as the drawn field with two rows. */
-    @Composable
-    private fun Written() {
-        ZerosCard(padding = 0.dp) {
-            Box(Modifier.fillMaxWidth().height(88.dp).padding(16.dp, 12.dp)) {
-                Text("and write the note for the release", color = ZerosColors.fg1, style = ZerosType.body)
-            }
-        }
-    }
-
-    private companion object {
+    internal companion object {
         /** On its own, because the repository's tests take a whole path for a file that has to be there. */
         const val IOS = "apps/ios"
 

@@ -75,7 +75,7 @@ extension SessionModel {
     fileprivate var storedTasks: Set<String> {
         guard let page else { return [] }
         let all = [page.groups.flatMap(\.entries)] + page.children.values
-        return Set(all.joined().lazy.filter { $0.tool.map { $0.kind == "background_task" && $0.face.running } ?? false }.map(\.id))
+        return Set(all.joined().lazy.filter { $0.tool.map { $0.row.toolKind == "background_task" && $0.row.isOpen } ?? false }.map(\.id))
     }
 }
 

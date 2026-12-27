@@ -8,7 +8,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -36,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import build.zeros.android.session.SessionSamples
 import build.zeros.core.AgentId
 import build.zeros.core.send.AttachmentKind
 import build.zeros.core.send.MessageContent
@@ -49,7 +49,6 @@ import build.zeros.core.send.SendOptions
 import build.zeros.core.send.SendProblem
 import build.zeros.core.send.SendState
 import build.zeros.core.send.WaitReason
-import build.zeros.design.ZerosCard
 import build.zeros.design.ZerosPill
 import build.zeros.session.above.AboveMenu
 import build.zeros.session.above.AboveNotice
@@ -135,25 +134,32 @@ class QueueCardTest {
         vararg rows: QueueRow,
         isOpen: Boolean = false,
         isTyping: Boolean = false,
-        field: Dp = 89.dp,
+        words: String = "open a pull request when it is green",
         isNew: Boolean = false,
         notice: AboveNotice? = null,
+        isOffline: Boolean = false,
         change: SendState.() -> SendState = { this },
     ) {
         done.clear()
         this.isOpen = isOpen
         state = SendState(isReady = true, rows = rows.toList()).change()
+        val isAtWork = state.rows.any { it.reason == WaitReason.Agent || it.reason == WaitReason.Editing }
+        stage.behind = if (isAtWork) SessionSamples.running else SessionSamples.finished
         val menu = AboveMenu()
         val card = @Composable {
             CompositionLocalProvider(LocalHapticFeedback provides haptics) {
                 QueueCard(state, isTyping, this.isOpen, { this.isOpen = it }, actions, QueueNames("Maya"), menu)
             }
         }
-        if (isTyping) {
-            stage.show(isNew, menu, AboveStage.KEYBOARD, field = { ZerosCard(Modifier.height(field)) {} }) { card() }
-        } else {
-            stage.show(isNew, menu, notice = notice?.let { { ZerosPill(it.words) } }) { card() }
-        }
+        stage.show(
+            isNew = isNew,
+            menu = menu,
+            words = words.takeIf { isTyping },
+            isChanging = state.editing != null,
+            isFull = state.isFull,
+            // Without a network the session says that below its title.
+            notice = if (isOffline) ({ ZerosPill("Offline") }) else notice?.let { { ZerosPill(it.words) } },
+        ) { card() }
     }
 
     private fun seen(vararg words: String) = words.forEach { compose.onNodeWithText(it).assertIsDisplayed() }
@@ -214,7 +220,7 @@ class QueueCardTest {
 
     @Test
     fun sendingWhileOffline() {
-        show(waits("1", GALLERY, WaitReason.Connection), waits("2", FILM, WaitReason.Connection))
+        show(waits("1", GALLERY, WaitReason.Connection), waits("2", FILM, WaitReason.Connection), isOffline = true)
         seen("2 queued messages", "Waiting for connection")
         gone(GALLERY)
         stage.screenshot("session-089")
@@ -280,7 +286,7 @@ class QueueCardTest {
     @Test
     fun aWaitingMessageIsBeingChanged() {
         val rows = THREE.map { if (it.message.id == "2") it.copy(reason = WaitReason.Editing) else it }.toTypedArray()
-        show(*rows, isTyping = true, field = 152.dp) { copy(editing = "2") }
+        show(*rows, isTyping = true, words = FILM_NEW) { copy(editing = "2") }
         seen("3 queued messages", "One is being changed")
         stage.screenshot("session-093")
 
@@ -542,7 +548,8 @@ class QueueCardTest {
         show(*many(20), isOpen = true)
         val card = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.PaneTitle)).fetchSemanticsNode()
         val screen = screen().fetchSemanticsNode().size.height
-        assertTrue(card.size.height <= screen / 2)
+        // Each part is rounded to a whole point of the screen.
+        assertTrue(card.size.height <= screen / 2 + 1)
         stage.screenshot("queue-many")
         gone("message 20")
         seen("20 queued messages", "message 1")
@@ -853,7 +860,7 @@ class QueueCardTest {
     /** The rows from the top. */
     private fun order(): List<String> =
         compose
-            .onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.StateDescription))
+            .onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.StateDescription) and stage.isInCards)
             .fetchSemanticsNodes()
             .sortedBy { it.boundsInRoot.top }
             .map { it.config[SemanticsProperties.Text].first().text }
@@ -887,6 +894,7 @@ class QueueCardTest {
         const val TASK = "Run the parity tests again and fix what fails"
         const val GALLERY = "also update the design gallery"
         const val FILM = "then make a film of four rows"
+        const val FILM_NEW = "then make a film of four working rows, one of them with reduced motion"
         const val REQUEST = "open a pull request"
         const val LONG = 700L
         val THREE = arrayOf(waits("1", GALLERY), waits("2", FILM), waits("3", REQUEST))

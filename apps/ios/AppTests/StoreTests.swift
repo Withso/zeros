@@ -851,7 +851,7 @@ struct StoreTests {
         await store.summaryLookup?.value
         #expect(store.metadata?.id == chat.chatID)
         #expect(scope.workspaces.sessions(in: writable)?.value?.chats.count == listed + 1)
-        #expect(store.transcript.value?.groups.isEmpty == true)
+        #expect(store.transcript.value?.groups.count == 1, "What you sent")
 
         // Only where you can send: never in a read-only or archived workspace, nor one whose access ended.
         for id in ["44444444-4444-4444-8444-444444444444", FixtureTransport.archivedID] {
@@ -1081,11 +1081,14 @@ struct StoreTests {
         draft.attachments = [notes, DraftAttachment(id: "photo", name: "Photo", state: .preparing)]
         let chat = try #require(await draft.attempt?.value)
         let store = try #require(scope.chats.store(for: chat))
-        #expect(draft.opened == chat && store.draft == "And the README" && store.attachments.map(\.id) == ["notes", "photo"])
+        #expect(draft.opened == chat && store.draft == "And the README" && store.composer.items.map(\.id) == ["notes", "photo"])
         #expect(draft.text.isEmpty && draft.attachments.isEmpty)
         let photo = PromptAttachment(id: "photo", name: "Photo.jpg", content: .text("photo"))
         draft.imported(DraftAttachment(id: "photo", name: "Photo.jpg", state: .ready(photo)))
-        #expect(store.attachments.last?.ready == photo && draft.attachments.isEmpty)
+        #expect(draft.attachments.isEmpty)
+        // Both lie on this iPhone for the session's composer to bring up, and nothing went by itself.
+        try await waitUntil { store.composer.items.allSatisfy { $0.file != nil } }
+        #expect(store.composer.items.map(\.name) == ["notes.txt", "Photo.jpg"] && !store.composer.isLeaving)
         let first = try #require(draft.pending?.round)
         draft.keep(spoken: "with the logs", in: scope, from: first)
         #expect(store.draft == "And the README with the logs" && draft.text.isEmpty)
@@ -1103,10 +1106,83 @@ struct StoreTests {
         let next = try #require(await draft.attempt?.value)
         let nextStore = try #require(scope.chats.store(for: next))
         #expect(draft.text == "Caption" && draft.attachments.map(\.id) == ["notes"])
-        #expect(nextStore.draft.isEmpty && nextStore.attachments.isEmpty)
+        #expect(nextStore.composer.isEmpty)
         draft.keep(spoken: "later", in: scope, from: second)
         #expect(draft.text == "Caption later" && nextStore.draft.isEmpty)
     }
+
+    /// The server takes no photo inside a message, only small ones fit. It goes up from the session's composer, and then
+    /// the message goes by itself, once, with what was queued behind it.
+    @Test func aNewWorkspacesPhotoGoesUpFirstAndItsMessageGoesOnce() async throws {
+        let fixture = FixtureTransport()
+        let (app, scope, project) = try await creator(sending: fixture)
+        let draft = scope.newWorkspace
+        draft.choose(project)
+        draft.pendingShown = true
+        draft.text = "Make it look like this"
+        draft.attachments = [Self.photo]
+        #expect(draft.send(in: scope))
+        draft.text = "Then run the tests"
+        draft.queue(in: scope)
+        let chat = try #require(await draft.attempt?.value)
+        let store = try #require(scope.chats.store(for: chat)), composer = store.composer
+        #expect(composer.isLeaving && composer.text == ComposerText("Make it look like this\n\nThen run the tests"))
+        #expect(composer.items.map(\.id) == ["photo"] && store.sender.queue.isEmpty)
+        // It is on its way: no way back says it wasn't sent, but one is kept in case it stays.
+        draft.pendingShown = false
+        draft.leftPending()
+        #expect(!draft.unsentWaits && draft.shownFailure == nil && draft.unsent.map(\.chat) == [chat])
+        await composer.load()
+        composer.place(Self.uploaded)
+        try await waitUntil { composer.isEmpty && !composer.isLeaving }
+        await store.sender.posting?.value
+        #expect(await fixture.sentAttachments == [["Photo.jpg"]])
+        #expect(store.sender.queue.entries.isEmpty && store.sender.queue.delivered?.text == "Make it look like this\n\nThen run the tests")
+        withExtendedLifetime(app) {}
+    }
+
+    /// Words written under a photo's message, or spoken there and read late, go only when you send them. So all of it
+    /// waits in the session's composer, and nothing goes by itself.
+    @Test func wordsUnderAPhotosMessageKeepItInTheComposer() async throws {
+        let fixture = FixtureTransport()
+        let (app, scope, project) = try await creator(sending: fixture)
+        let draft = scope.newWorkspace
+        draft.choose(project)
+        draft.pendingShown = true
+        draft.text = "Make it look like this"
+        draft.attachments = [Self.photo]
+        #expect(draft.send(in: scope))
+        draft.text = "Not sure about this one"
+        let chat = try #require(await draft.attempt?.value)
+        let first = try #require(scope.chats.store(for: chat))
+        #expect(!first.composer.isLeaving && first.draft == "Make it look like this\n\nNot sure about this one")
+        #expect(first.composer.items.map(\.id) == ["photo"] && draft.text.isEmpty)
+        draft.leftPending()
+        #expect(draft.unsentWaits && draft.shownFailure == .unsent)
+
+        draft.text = "Make it look like this"
+        draft.attachments = [Self.photo]
+        #expect(draft.send(in: scope))
+        let round = try #require(draft.pending?.round)
+        let next = try #require(await draft.attempt?.value)
+        let second = try #require(scope.chats.store(for: next))
+        #expect(second.composer.isLeaving)
+        draft.keep(spoken: "with the logs", in: scope, from: round)
+        #expect(!second.composer.isLeaving && second.draft == "Make it look like this with the logs")
+        for composer in [first.composer, second.composer] {
+            await composer.load()
+            composer.place(Self.uploaded)
+        }
+        #expect(first.sender.queue.isEmpty && second.sender.queue.isEmpty)
+        #expect(await fixture.sentAttachments.isEmpty)
+        withExtendedLifetime(app) {}
+    }
+
+    private static let photo = DraftAttachment(id: "photo", name: "Photo.jpg", state: .ready(PromptAttachment(
+        id: "photo", name: "Photo.jpg", content: .image(Data(count: 400 * 1024), mimeType: "image/jpeg"))))
+    private static let uploaded = ComposerItem(
+        id: "photo", kind: .photo, name: "Photo.jpg", detail: "400 KB", mimeType: "image/jpeg", size: 400 * 1024, file: "photo",
+        state: .uploaded(path: ".zeros/photo.jpg", absolutePath: "/workspace/.zeros/photo.jpg"))
 
     /// Words spoken under one waiting screen stay with its send, however late they land: in the session that took
     /// that screen's place, never in a later send's session, or in the New workspace composer when none did.
@@ -1181,9 +1257,9 @@ struct StoreTests {
         #expect(draft.unsentWaits && draft.shownFailure == .unsent)
         #expect(draft.openUnsent(in: scope) == chat && draft.unsentWaits)
         // Cleared there, nothing is left to go back for; written again, it is.
-        store.draft = ""
+        store.composer.text = ComposerText()
         #expect(!draft.unsentWaits && draft.shownFailure == nil)
-        store.draft = "Run the tests"
+        store.composer.text = ComposerText("Run the tests")
         #expect(draft.unsentWaits)
 
         // Sent from there, then back to New workspace while it saves: until the save answers, the way back stays.
@@ -1196,9 +1272,9 @@ struct StoreTests {
         draft.settleUnsent()
         #expect(!draft.unsent.isEmpty && draft.unsentWaits)
         // The message on its way keeps it on its own, even with the composer emptied meanwhile.
-        store.draft = ""
+        store.composer.text = ComposerText()
         #expect(draft.unsentWaits)
-        store.draft = "Run the tests"
+        store.composer.text = ComposerText("Run the tests")
         // It wasn't saved: it leaves the queue, the words are still in the composer, and so is the way back to them.
         await cache.release(failing: true)
         await #expect(throws: SendError.notSaved) { try await sending.value }
@@ -1208,12 +1284,12 @@ struct StoreTests {
 
         // Saved and taken by the server, with more words left in the composer: those still wait to be sent.
         try await store.sender.send("Run the tests", attachments: [], options: options)
-        store.draft = "And the README"
+        store.composer.text = ComposerText("And the README")
         await store.sender.posting?.value
         #expect(store.sender.queue.entries.isEmpty && store.sender.queue.delivered?.text == "Run the tests")
         #expect(draft.unsentWaits && draft.shownFailure == .unsent)
         // Cleared there: nothing is left to go back for.
-        store.draft = ""
+        store.composer.text = ComposerText()
         #expect(!draft.unsentWaits && draft.shownFailure == nil)
         draft.settleUnsent()
         #expect(draft.unsent.isEmpty && draft.failure == nil)
@@ -1251,7 +1327,7 @@ struct StoreTests {
         #expect(draft.openUnsent(in: scope) == chat)
         // Cleared there, nothing is left to go back for; words spoken there that land later are. Why a later try
         // failed, shown since, stays.
-        store.draft = ""
+        store.composer.text = ComposerText()
         draft.settleUnsent()
         #expect(draft.unsent.isEmpty && !draft.unsentWaits && draft.shownFailure == nil)
         guard let notes = listing.repositories?.first(where: { $0.repository == "example/notes" }) else {
@@ -1305,9 +1381,9 @@ struct StoreTests {
         let later = try #require(scope.chats.store(for: second))
         #expect(first != second && earlier.draft == "Run the tests" && later.draft == "Check the build")
         #expect(draft.unsentWaits && draft.shownFailure == .unsent && draft.openUnsent(in: scope) == second)
-        later.draft = ""
+        later.composer.text = ComposerText()
         #expect(draft.unsentWaits && draft.openUnsent(in: scope) == first)
-        earlier.draft = ""
+        earlier.composer.text = ComposerText()
         #expect(!draft.unsentWaits && draft.shownFailure == nil && draft.openUnsent(in: scope) == nil)
         #expect(draft.unsent.isEmpty)
         withExtendedLifetime(app) {}
@@ -1351,7 +1427,7 @@ struct StoreTests {
         #expect(store.draft == "Run the tests" && draft.shownFailure == .unsent)
         await transport.goOfflineMidPost()
         try await store.sender.send("Run the tests", attachments: [], options: SendOptions(continuing: nil))
-        store.draft = ""
+        store.composer.text = ComposerText()
         try await waitUntil { store.sender.queue.entries.first?.state == .unconfirmed }
         #expect(store.sender.confirming && !draft.unsentWaits && draft.shownFailure == nil)
         // The read waits for a request still on its way to land first.
@@ -1359,7 +1435,7 @@ struct StoreTests {
         #expect(store.sender.queue.entries.map(\.state) == [.unconfirmed])
         #expect(draft.unsentWaits && draft.shownFailure == .unconfirmed && draft.openUnsent(in: scope) == chat)
         // Words written there again are what it says wait.
-        store.draft = "And the README"
+        store.composer.text = ComposerText("And the README")
         #expect(draft.shownFailure == .unsent)
         withExtendedLifetime(app) {}
     }
@@ -1592,6 +1668,36 @@ struct StoreTests {
         #expect(!open.sender.atWork && !open.sender.canStop && !later.sender.atWork)
     }
 
+    /// The chat you looked at last in a workspace is still known after the app was closed, until you lose the workspace.
+    @Test func theLastChatOfAWorkspaceIsKeptPastTheLaunch() throws {
+        let name = "last-chats-\(UUID().uuidString)", settings = try #require(UserDefaults(suiteName: name))
+        defer { settings.removePersistentDomain(forName: name) }
+        let owner = OrganizationKey(account: FixtureTransport.account, organizationID: "org")
+        func launched(_ settings: UserDefaults?) -> ChatRegistry {
+            ChatRegistry(owner: owner, cache: GRDBChatCache.inMemory(), transport: FixtureTransport(), metadata: { _ in nil },
+                         settings: settings)
+        }
+        let one = owner.workspace("ONE"), two = owner.workspace("two")
+        let first = launched(settings)
+        for (workspace, chat) in [(one, "a"), (two, "b"), (one, "c")] { first.shown(ChatCacheKey(workspace: workspace, chatID: chat)) }
+        #expect(first.lastShown(in: one) == "c" && first.lastShown(in: two) == "b")
+
+        // Leaving the organization or signing in again keeps them.
+        first.invalidate()
+        let second = launched(settings)
+        #expect(second.lastShown(in: one) == "c" && second.lastShown(in: two) == "b")
+        second.invalidate(workspace: one)
+        #expect(second.lastShown(in: one) == nil && launched(settings).lastShown(in: one) == nil)
+        #expect(launched(settings).lastShown(in: two) == "b" && launched(nil).lastShown(in: two) == nil)
+
+        // Only so many, and the oldest goes first.
+        let third = launched(settings)
+        for number in 0..<130 { third.shown(ChatCacheKey(workspace: owner.workspace("w\(number)"), chatID: "x")) }
+        #expect(settings.stringArray(forKey: ChatRegistry.lastChatsKey)?.count == 128)
+        #expect(third.lastShown(in: two) == nil && third.lastShown(in: owner.workspace("w1")) == nil)
+        #expect(third.lastShown(in: owner.workspace("w2")) == "x")
+    }
+
     @Test func chatRetentionDoesNotDuplicateLiveStoresOrMixOwners() async throws {
         let owner = OrganizationKey(account: FixtureTransport.account, organizationID: "org")
         let registry = ChatRegistry(owner: owner, cache: GRDBChatCache.inMemory(), transport: FixtureTransport(),
@@ -1649,7 +1755,7 @@ struct StoreTests {
                                  drafts: drafts), drafts)
         }
         let (first, written) = launch()
-        try #require(first.store(for: key)).draft = "Fix the menu"
+        try #require(first.store(for: key)).composer.text = ComposerText("Fix the menu")
         await written.settled()
 
         let (second, kept) = launch()
@@ -1660,7 +1766,7 @@ struct StoreTests {
         #expect(open.draft == "Fix the menu")
         second.invalidate(workspace: key.workspace)
         // A late write from the old screen keeps nothing either.
-        open.draft = "Fix the row"
+        open.composer.text = ComposerText("Fix the row")
         #expect(kept.workspaces.isEmpty && second.store(for: key)?.draft.isEmpty == true)
     }
 
@@ -1730,7 +1836,7 @@ struct StoreTests {
                                                  .range(chatId: key.chatID, fromIndex: 3, toIndex: 503)])
     }
 
-    @Test func transcriptToolsKeepDistinctRowIDsAndMarkdownStructure() async throws {
+    @Test func transcriptToolsKeepDistinctRowIDs() async throws {
         let app = AppDependencies.fixture()
         await app.session.open()
         let scope = try #require(app.session.scope)
@@ -1741,73 +1847,28 @@ struct StoreTests {
         let groups = try #require(store.transcript.value?.groups)
         #expect(groups.map(\.id) == ["plan-1", "plan-2", "plan-3", "plan-6"])
         #expect(groups[2].entries.map(\.id) == ["plan-3", "plan-4", "plan-5"])
-        let blocks = MarkdownBlock.parse("- *item*\n\n| H | X |\n| --- | --- |\n| a | b |\n\n~~~\n*x*\n~~~")
-        guard blocks.count == 3, case .prose(let list) = blocks[0], case .table(let table) = blocks[1] else {
-            Issue.record("Expected a list, table and code block")
-            return
-        }
-        #expect(String(list.characters) == "• item")
-        // The view draws the marker in its own column, so a wrapped item hangs under its words.
-        let item = try #require(TranscriptMarkdown.listItem(list))
-        #expect(item.marker == "•" && String(item.words.characters) == "item")
-        let ordered = try #require(MarkdownBlock.parse("12. twelve").first)
-        guard case .prose(let numbered) = ordered else { Issue.record("Expected an ordered item"); return }
-        #expect(TranscriptMarkdown.listItem(numbered)?.marker == "12.")
-        #expect(TranscriptMarkdown.listItem(AttributedString("Version 2. ships")) == nil)
-        // A run of items is drawn as one list, its items closer together than the paragraphs around it.
-        let mixed: [MarkdownBlock] = [.prose(AttributedString("Plan:")), .prose(AttributedString("1. Read")),
-                                      .prose(AttributedString("2. Draw")), .prose(AttributedString("Then ship.")),
-                                      .prose(AttributedString("• one"))]
-        let runs = MarkdownRun.runs(mixed)
-        #expect(runs == [.block(0), .list([1, 2]), .block(3), .list([4])])
-        #expect(runs.map(\.id) == [0, 1, 3, 4])
-        // Its markers share one column, as wide as the longest, so "9." and "10." end together.
-        #expect(MarkdownRun.widestMarker(["8.", "9.", "10.", "11."]) == "10.")
-        #expect(MarkdownRun.widestMarker(["•", "•"]) == "•")
-        #expect(table.map { $0.map { String($0.characters) } } == [["H", "X"], ["a", "b"]])
-        #expect(blocks[2] == .code("*x*\n", language: nil))
     }
 
-    @Test func transcriptCopiesOnlyPresentedFields() {
-        let unsupported = "This message isn’t supported in this version"
-        let cases = [
-            ("thinking", #"{"text":"Considering","private":"omit"}"#, "Considering"),
-            ("text", #"{"role":"thought","text":"Considering"}"#, "Considering"),
-            ("thinking", #"{"redacted":true,"text":"omit"}"#, "Thinking (redacted)"),
-            ("text", #"{"role":"thought","redacted":true,"text":"omit"}"#, "Thinking (redacted)"),
-            ("text", #"{"role":"system","text":"Ready","internal":"omit"}"#, "Ready"),
-            ("text", #"{"role":"user","retracted":true,"text":"omit"}"#, ""),
-            ("text", #"{"role":"user","text":"Match this","attachments":[{"name":"IMG.jpg","mimeType":"image/jpeg","kind":"image","thumbnailUri":"data:omit"}]}"#,
-             "Match this\nIMG.jpg"),
-            ("text", #"{"role":"user","text":"","segments":[{"type":"text","text":"x"},{"type":"attachment","name":"spec.md","mimeType":"text/plain","kind":"text"}]}"#,
-             "spec.md"),
-            ("text", #"{"role":"agent","display":"quiet","text":"omit"}"#, ""),
-            ("error_notice", #"{"severity":"warning","message":"Retry later","rawMessage":"omit"}"#, "Retry later"),
-            ("error_notice", #"{"severity":"error","message":"Stop","display":"quiet"}"#, ""),
-            ("question", #"{"questions":[{"prompt":"Which file?","answer":{"freeText":"omit"}}]}"#, "Which file?"),
-            ("mode_switch", #"{"from":"build","to":"plan","reason":"Review","private":"omit"}"#, "Switched to Plan mode\nReview"),
-            ("subagent", #"{"marker":"end","parentToolId":"p","summary":"omit"}"#, ""),
-            ("tool", #"{"title":"Read","toolCallId":"r","private":"omit"}"#, "Read"),
-            ("unknown", #"{"rawPayload":"omit"}"#, unsupported),
-            ("new-kind", #"{"text":"omit"}"#, unsupported),
-            ("text", "{bad", unsupported),
+    @Test func aRowSaysOnlyWhatTheAppAsksOfIt() {
+        let cases: [(String, String, TranscriptEntry.Content)] = [
+            ("thinking", #"{"text":"Considering"}"#, .thinking),
+            ("text", #"{"role":"thought","redacted":true}"#, .thinking),
+            ("text", #"{"role":"system","text":"Ready"}"#, .other),
+            ("text", #"{"role":"user","retracted":true,"text":"omit"}"#, .hidden),
+            ("text", #"{"role":"user","text":"Match this"}"#, .user("Match this")),
+            ("text", #"{"role":"agent","text":"Done."}"#, .answer),
+            ("text", #"{"role":"agent","display":"quiet","text":"omit"}"#, .hidden),
+            ("error_notice", #"{"severity":"error","message":"Stop","display":"quiet"}"#, .hidden),
+            ("question", #"{"questions":[{"prompt":"Which file?"}]}"#, .question),
+            ("question", #"{"questions":[]}"#, .unsupported),
+            ("mode_switch", #"{"from":"build","to":"plan"}"#, .other),
+            ("subagent", #"{"marker":"end","parentToolId":"p","summary":"omit"}"#, .hidden),
+            ("new-kind", #"{"text":"omit"}"#, .unsupported),
+            ("text", "{bad", .unsupported),
         ]
         for (kind, payload, expected) in cases {
-            let entry = TranscriptEntry(id: "row", kind: kind, payload: payload) { _, _ in [] }
-            #expect(entry.copyText == expected)
+            #expect(TranscriptEntry(id: "row", kind: kind, payload: payload).content == expected, "\(kind) \(payload)")
         }
-    }
-
-    @Test func copyKeepsAnAttachmentsFullNameWhileTheChipIsBounded() {
-        let first = String(repeating: "a", count: 201) + "-first.txt"
-        let second = String(repeating: "a", count: 201) + "-second.txt"
-        let payload = #"{"role":"user","text":"","attachments":[{"name":"\#(first)","mimeType":"text/plain","kind":"text"},"#
-            + #"{"name":"\#(second)","mimeType":"text/plain","kind":"text"}]}"#
-        let entry = TranscriptEntry(id: "row", kind: "text", payload: payload) { _, _ in [] }
-        #expect(entry.copyText == first + "\n" + second)
-        guard case .user(_, let attachments) = entry.content else { Issue.record("Expected a user message"); return }
-        #expect(attachments.map(\.name) == [first, second])
-        #expect(attachments.allSatisfy { $0.label.count < first.count })
     }
 
     @Test func missingListCountersUseAuthoritativeHistoryNotAnAssumedEmptyChat() async throws {
@@ -1845,12 +1906,10 @@ struct StoreTests {
         }
         let key = ChatCacheKey(environment: "fixture", accountID: "a", organizationID: "o", workspaceID: "w", chatID: "c")
         let snapshot = TranscriptSnapshot(revision: 1, messageCount: rows.count, rows: rows, historyState: nil)
-        let page = TranscriptPage(read: .init(key: key, generation: UUID(), snapshot: snapshot)) { _, _ in [] }
+        let page = TranscriptPage(read: .init(key: key, generation: UUID(), snapshot: snapshot))
         #expect(page.groups.flatMap(\.entries).map(\.id) == ["parent", "root"])
         #expect(page.children["p"]?.map(\.id) == ["new"])
-        #expect(page.predecessors["new"]?.map(\.id) == ["old"])
         #expect(page.children["c1"]?.map(\.id) == ["error"])
-        #expect(page.copyText == "Agent\n\nOld\n\nRoot\n\nNew\n\nChild error")
     }
 
     @Test func setAsidePlanIsAnswerableUntilYouWriteAgain() throws {
@@ -1864,14 +1923,12 @@ struct StoreTests {
             }
             let key = ChatCacheKey(environment: "fixture", accountID: "a", organizationID: "o", workspaceID: "w", chatID: "c")
             let snapshot = TranscriptSnapshot(revision: 1, messageCount: rows.count, rows: rows, historyState: nil)
-            return TranscriptPage(read: .init(key: key, generation: UUID(), snapshot: snapshot)) { _, _ in [] }
+            return TranscriptPage(read: .init(key: key, generation: UUID(), snapshot: snapshot))
         }
         let ask = ("ask", "text", #"{"role":"user","text":"Plan it"}"#)
         let plan = ("plan", "tool", #"{"title":"ExitPlanMode","toolCallId":"x","status":"pending","rawInput":{"plan":"1. Do it"},"rawOutput":{"zerosPlanReview":""# + review + #""}}"#)
         let parked = try page([ask, plan])
-        #expect(parked.parkedPlan == "plan")
-        guard case .plan(let body)? = parked.groups.last?.entries.last?.content else { Issue.record("not a plan"); return }
-        #expect(body.reviewID == review && body.pending && body.text.full == "1. Do it")
+        #expect(parked.parkedPlan == TranscriptPlan(text: "1. Do it", reviewID: review, pending: true))
         #expect(try page([ask, plan, ("later", "text", #"{"role":"user","text":"Change step 1"}"#)]).parkedPlan == nil)
         let live = ("plan", "tool", #"{"title":"ExitPlanMode","toolCallId":"x","status":"pending","rawInput":{"plan":"1. Do it"}}"#)
         #expect(try page([ask, live]).parkedPlan == nil)
@@ -1879,7 +1936,7 @@ struct StoreTests {
         #expect(try page([ask, done]).parkedPlan == nil)
     }
 
-    @Test func turnFooterSitsUnderTheLastAnswerWithTimeAndTools() throws {
+    @Test func theChatKnowsWhatItsLastTurnChanged() throws {
         let rows: [(String, String, String, Int)] = [
             ("ask", "text", #"{"role":"user","text":"Check it"}"#, 0),
             ("first", "text", #"{"role":"agent","text":"Looking."}"#, 1000),
@@ -1895,11 +1952,9 @@ struct StoreTests {
         }
         let key = ChatCacheKey(environment: "fixture", accountID: "a", organizationID: "o", workspaceID: "w", chatID: "c")
         let snapshot = TranscriptSnapshot(revision: 1, messageCount: indexed.count, rows: indexed, historyState: nil)
-        let page = TranscriptPage(read: .init(key: key, generation: UUID(), snapshot: snapshot)) { _, _ in [] }
-        #expect(page.footers.keys.sorted() == ["answer"])
-        #expect(page.footers["answer"] == TurnFooter(markdown: "**Done.**", summary: "Worked for 12s · 2 tools", isLast: true))
+        let page = TranscriptPage(read: .init(key: key, generation: UUID(), snapshot: snapshot))
+        #expect(page.changes.isEmpty)
         #expect(plainText(markdown: "**Done.** See `x`") == "Done. See x")
-        #expect(page.footers["answer"]?.changes.isEmpty == true)
         let edits: [(String, String, String, Int)] = [
             ("ask", "text", #"{"role":"user","text":"Fix it"}"#, 0),
             ("e1", "tool", #"{"title":"Edit","toolCallId":"a","mergeKey":"edit:/r/A.swift","toolKind":"edit","status":"completed","rawInput":{"file_path":"/r/A.swift","old_string":"a","new_string":"b\nc"}}"#, 1000),
@@ -1916,15 +1971,15 @@ struct StoreTests {
             editRows[index] = try JSONDecoder().decode(CloudIndexedMessage.self, from: data)
         }
         let edited = TranscriptPage(read: .init(key: key, generation: UUID(), snapshot: TranscriptSnapshot(
-            revision: 1, messageCount: editRows.count, rows: editRows, historyState: nil))) { _, _ in [] }
+            revision: 1, messageCount: editRows.count, rows: editRows, historyState: nil)))
         // Two edits to one file add up; a failed edit changed nothing; two files with one name stay apart.
         #expect(edited.groups.flatMap(\.entries).map(\.id).contains("e1") == false)
-        let changes = edited.footers["done"]?.changes ?? []
+        let changes = edited.changes
         #expect(changes.map(\.file) == ["A.swift", "index.ts", "index.ts"])
-        // Both edits to A.swift count, though the second folds the first into its card: "a" -> "b\nc", then "x" -> "y".
+        // Both edits to A.swift count, though the second folds the first: "a" -> "b\nc", then "x" -> "y".
         #expect(changes.first?.added == 3 && changes.first?.removed == 2)
         #expect(changes.map(\.path) == ["/r/A.swift", "/r/a/index.ts", "/r/b/index.ts"])
-        #expect(changes.map(\.deleted) == [false, false, true])
+        #expect(changes.map(\.kind) == [.modified, .modified, .deleted])
         #expect(changes[1].added == 1 && changes[1].removed == 1)
     }
 
@@ -1938,7 +1993,7 @@ struct StoreTests {
             }
             let key = ChatCacheKey(environment: "fixture", accountID: "a", organizationID: "o", workspaceID: "w", chatID: "c")
             let snapshot = TranscriptSnapshot(revision: 1, messageCount: rows.count, rows: rows, historyState: nil)
-            return TranscriptPage(read: .init(key: key, generation: UUID(), snapshot: snapshot)) { _, _ in [] }
+            return TranscriptPage(read: .init(key: key, generation: UUID(), snapshot: snapshot))
         }
         let ask = ("text", #"{"role":"user","text":"Fix it"}"#)
         let question = ("question", #"{"questions":[{"id":"q","prompt":"Which one?"}]}"#)
@@ -1946,20 +2001,6 @@ struct StoreTests {
         #expect(try page([ask, question, ("thinking", #"{"text":"Waiting"}"#)]).asksQuestion)
         #expect(try !page([ask, question, ("text", #"{"role":"agent","text":"Done."}"#)]).asksQuestion)
         #expect(try !page([ask]).asksQuestion)
-    }
-
-    @Test func largeToolBoundsPreviewAndLayoutButKeepsFullCopy() throws {
-        let output = String(repeating: "x", count: 2 * 1024 * 1024) + "End"
-        let payload = try JSONEncoder().encode(["toolCallId": "t", "title": "Read", "rawOutput": output])
-        let entry = TranscriptEntry(id: "row", kind: "tool", payload: String(decoding: payload, as: UTF8.self)) { _, _ in [] }
-        let tool = try #require(entry.tool)
-        #expect(tool.preview.utf8.count == 200 && tool.detail.truncated)
-        #expect(tool.detail.visible.utf8.count == 16 * 1024)
-        #expect(tool.fullOutput == output)
-        let combining = "a" + String(repeating: "\u{0301}", count: 40_000)
-        let bounded = TranscriptText(combining)
-        #expect(bounded.truncated && bounded.visible.utf8.count <= TranscriptText.displayLimit)
-        #expect(!bounded.visible.contains("\u{fffd}"))
     }
 
     private func waitUntil(seconds: Int = 2, _ condition: @MainActor () async -> Bool) async throws {

@@ -6,7 +6,7 @@
 // ============================================
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Ellipsis, ListFilter, ListPlus, Pencil, Plus, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Ellipsis, Eye, EyeOff, ListFilter, ListPlus, Pencil, Plus, Trash2 } from "lucide-react";
 
 import { useShownSections } from "../state/sidebar-section-actions";
 import { renameOwnSection, SECTION_NAME_LIMIT, setOwnSectionCollapsed, type OwnSection } from "../state/sidebar-sections";
@@ -14,8 +14,8 @@ import { OWN_SECTION_VIEW_DEFAULTS, ownSectionFilterCount } from "../state/sideb
 import { useInlineNameField } from "../shared/lib/use-inline-name-field";
 import { cn } from "../shared/ui/cn";
 import { getLastInputModality } from "../shared/ui/overlay-focus";
-import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "../shared/ui/primitives/context-menu";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "../shared/ui/primitives/dropdown-menu";
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuShortcut, ContextMenuTrigger } from "../shared/ui/primitives/context-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuTrigger } from "../shared/ui/primitives/dropdown-menu";
 import { toast } from "../shared/ui/primitives/elements";
 import { IconButton } from "../shared/ui/primitives/icon-button";
 import { Input } from "../shared/ui/primitives/input";
@@ -25,6 +25,7 @@ import type { AddWorkspaceRow } from "./sidebar-add-workspaces-model";
 import { setSidebarCollapsed } from "./sidebar-collapsed";
 import { SidebarGroupHeader } from "./sidebar-group-header";
 import { dockSidebarPeek, holdSidebarPeek } from "./sidebar-peek";
+import type { SidebarMovable } from "./sidebar-reorder-list";
 import { SIDEBAR_ROW_ACTION_CLS } from "./sidebar-repository-header";
 import { SidebarSectionFilterItems, SidebarSectionViewItems } from "./sidebar-section-view-items";
 import { ContextMenuRows } from "./sidebar-view-menu-rows";
@@ -33,7 +34,7 @@ import type { SidebarFilterCounts } from "./sidebar-view-model";
 const NAME_TOAST = "sidebar-section-name";
 /** A right-click menu can leave a trailing click on the header it covered. */
 const PHANTOM_CLICK_WINDOW_MS = 250;
-const ACTION_CLS = cn(SIDEBAR_ROW_ACTION_CLS, "opacity-0 group-hover/header:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 group-has-focus-visible/header:opacity-100");
+const ACTION_CLS = cn(SIDEBAR_ROW_ACTION_CLS, "opacity-0 group-hover/header:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 group-has-focus-visible/header:opacity-100 group-data-dragging/header:hidden");
 
 /** Enter or clicking away saves; Escape, or no name, changes nothing. A message
  * says why a name is refused: Enter then keeps the field open with its text,
@@ -86,10 +87,10 @@ export function SidebarSectionNameInput({ name, failure, onSave, onDone }: {
   );
 }
 
-const DROPDOWN = { Item: DropdownMenuItem, Separator: DropdownMenuSeparator };
-const CONTEXT = { Item: ContextMenuItem, Separator: ContextMenuSeparator };
+const DROPDOWN = { Item: DropdownMenuItem, Separator: DropdownMenuSeparator, Shortcut: DropdownMenuShortcut };
+const CONTEXT = { Item: ContextMenuItem, Separator: ContextMenuSeparator, Shortcut: ContextMenuShortcut };
 
-export function SidebarOwnSectionHeader({ owner, section, count, total, filterCounts, controls, actions, className, addable, onCreate, onDelete }: {
+export function SidebarOwnSectionHeader({ owner, section, count, total, filterCounts, controls, actions, movable, concealed, onMoveUp, onMoveDown, onHide, addable, onCreate, onDelete }: {
   owner: string;
   section: OwnSection;
   count: number;
@@ -101,7 +102,13 @@ export function SidebarOwnSectionHeader({ owner, section, count, total, filterCo
   controls: string;
   /** The filter menu, while this is the first header in the list. */
   actions?: ReactNode;
-  className?: string;
+  movable?: SidebarMovable;
+  /** Hidden, and drawn only for the open workspace. Clicking it shows it again. */
+  concealed?: boolean;
+  /** Null where it can't go further. */
+  onMoveUp: (() => void) | null;
+  onMoveDown: (() => void) | null;
+  onHide: (hidden: boolean) => void;
   /** The workspaces "Add workspaces…" offers, read when it opens. */
   addable: () => readonly AddWorkspaceRow[];
   /** Open Create for this section. */
@@ -144,13 +151,17 @@ export function SidebarOwnSectionHeader({ owner, section, count, total, filterCo
     onDelete();
   };
   /** The same rows under ⋯ and on right-click. */
-  const rows = ({ Item, Separator }: typeof DROPDOWN | typeof CONTEXT, view: ReactNode) => (
+  const rows = ({ Item, Separator, Shortcut }: typeof DROPDOWN | typeof CONTEXT, view: ReactNode) => (
     <>
       <Item onSelect={rename}><Pencil /><span>Rename…</span></Item>
       <Item onSelect={addWorkspaces}><ListPlus /><span>Add workspaces…</span></Item>
       <Separator />
       {view}
       <Separator />
+      <Item disabled={!onMoveUp} onSelect={() => onMoveUp?.()}><ArrowUp /><span>Move up</span><Shortcut>⌥↑</Shortcut></Item>
+      <Item disabled={!onMoveDown} onSelect={() => onMoveDown?.()}><ArrowDown /><span>Move down</span><Shortcut>⌥↓</Shortcut></Item>
+      <Separator />
+      <Item onSelect={() => onHide(!concealed)}>{concealed ? <Eye /> : <EyeOff />}<span>{concealed ? "Show" : "Hide"}</span></Item>
       <Item variant="destructive" onSelect={remove}><Trash2 /><span>Delete section</span></Item>
     </>
   );
@@ -174,19 +185,22 @@ export function SidebarOwnSectionHeader({ owner, section, count, total, filterCo
       else if (getLastInputModality() === "pointer") menuClosedAt.current = Date.now();
     }}>
       <ContextMenuTrigger asChild disabled={renaming}>
-        <div ref={header} className={cn("min-w-0", className)}>
+        <div ref={header} className="min-w-0">
           <SidebarGroupHeader
             level="section"
             label={section.name}
             titled
             count={count}
             total={total}
-            expanded={!section.collapsed}
+            expanded={!section.collapsed && !concealed}
             controls={controls}
+            movable={movable}
             onToggle={() => {
               const closedAt = menuClosedAt.current;
               menuClosedAt.current = 0;
-              if (Date.now() - closedAt >= PHANTOM_CLICK_WINDOW_MS) setOwnSectionCollapsed(owner, section.id, !section.collapsed);
+              if (Date.now() - closedAt < PHANTOM_CLICK_WINDOW_MS) return;
+              if (concealed) onHide(false);
+              setOwnSectionCollapsed(owner, section.id, !concealed && !section.collapsed);
             }}
             editor={renaming ? (
               <SidebarSectionNameInput

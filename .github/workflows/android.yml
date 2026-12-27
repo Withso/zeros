@@ -42,11 +42,17 @@ jobs:
 
   emulator:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
-        device: [android12, android17]
+        # One emulator would take longer than its time for all tests, so each machine takes a part of them.
+        include:
+          - { device: android12, part: 1, parts: 2 }
+          - { device: android12, part: 2, parts: 2 }
+          - { device: android17, part: 1, parts: 3 }
+          - { device: android17, part: 2, parts: 3 }
+          - { device: android17, part: 3, parts: 3 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -59,15 +65,30 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      # A test that waits for ever fails after three minutes and shows where, instead of using up the machine's time.
       - name: Test on the emulator
         env:
           DEVICE: ${{ matrix.device }}
-        run: ./gradlew ":app:${DEVICE}DebugAndroidTest" -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect
+          PART: ${{ matrix.part }}
+          PARTS: ${{ matrix.parts }}
+        run: >-
+          ./gradlew ":app:${DEVICE}DebugAndroidTest"
+          -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect
+          -Pandroid.testInstrumentationRunnerArguments.numShards="$PARTS"
+          -Pandroid.testInstrumentationRunnerArguments.shardIndex="$((PART - 1))"
+          -Pandroid.testInstrumentationRunnerArguments.timeout_msec=180000
+      # A part that finds no test passes, too.
+      - name: Count the tests
+        if: ${{ !cancelled() }}
+        run: |
+          count=$(cat app/build/outputs/androidTest-results/managedDevice/debug/*/TEST-*.xml | grep -c "<testcase " || true)
+          echo "$count tests ran"
+          test "$count" -gt 0
       # Pictures of the screens, for comparing them with the approved drawings.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: android-screenshots-${{ matrix.device }}
+          name: android-screenshots-${{ matrix.device }}-${{ matrix.part }}
           # With two managed devices, the Android Gradle plugin puts only one device's pictures under outputs.
           path: |
             apps/android/app/build/outputs/managed_device_android_test_additional_output
@@ -77,7 +98,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ failure() }}
         with:
-          name: android-test-reports-${{ matrix.device }}
+          name: android-test-reports-${{ matrix.device }}-${{ matrix.part }}
           path: |
             apps/android/app/build/reports/androidTests
             apps/android/app/build/outputs/androidTest-results

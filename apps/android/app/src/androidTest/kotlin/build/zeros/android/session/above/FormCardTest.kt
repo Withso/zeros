@@ -7,6 +7,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasClickAction
@@ -14,12 +16,14 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import build.zeros.android.session.SessionSamples
 import build.zeros.core.AgentId
 import build.zeros.core.ServerValue
 import build.zeros.core.asks.Answer
@@ -32,6 +36,7 @@ import build.zeros.core.asks.Form
 import build.zeros.core.asks.Form.Field
 import build.zeros.core.asks.Form.Input
 import build.zeros.core.asks.WaitingAsk
+import build.zeros.core.turns.Working
 import build.zeros.session.above.AboveMenu
 import build.zeros.session.above.AskDrafts
 import build.zeros.session.above.FormCard
@@ -53,7 +58,7 @@ class FormCardTest {
     @get:Rule
     val compose = createAndroidComposeRule<ComponentActivity>()
 
-    private val stage by lazy { AboveStage(compose) }
+    private val stage by lazy { AboveStage(compose, SessionSamples.writing) }
     private val answers = mutableListOf<Answer>()
     private var retries = 0
     private var delivery by mutableStateOf<Delivery>(Delivery.Waiting)
@@ -169,6 +174,23 @@ class FormCardTest {
     }
 
     @Test
+    fun nothingMovesWhileItIsPutRight() {
+        val text = Input.Text(null, takesEmpty = false, keepsBlanks = true)
+        val first = Field("first", "First", null, isRequired = true, text)
+        val between = List(8) { Field("$it", "Field $it", null, isRequired = false, text) }
+        show(ISSUE.copy(fields = listOf(first) + between + first.copy(id = "last", label = "Last")))
+        field("Last").performScrollTo()
+        stage.press("Send")
+        field("First").assertIsDisplayed().performTextInput("a")
+        compose.waitForIdle()
+        field("First").assertIsDisplayed()
+        // The next try leads on to the next one.
+        stage.press("Send")
+        field("Last").assertIsDisplayed()
+        field("First").assertIsNotDisplayed()
+    }
+
+    @Test
     fun whatNobodyTouched() {
         val fields =
             listOf(
@@ -218,6 +240,8 @@ class FormCardTest {
         stage.press("Decline")
         stage.press("Tell the team")
         assertEquals(listOf(answer), answers)
+        for (word in listOf("Decline", "Send", "Tell the team")) compose.onNodeWithText(word).assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Team, Phone apps").assertIsNotEnabled()
         delivery = Delivery.NotDelivered(answer)
         compose.waitForIdle()
         compose.onNodeWithText("Your answer didn’t arrive.").assertIsDisplayed()

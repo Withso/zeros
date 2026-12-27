@@ -1,0 +1,267 @@
+package build.zeros.core.send
+
+import build.zeros.core.AgentId
+import build.zeros.core.CloudFailure
+import build.zeros.core.WireJson
+import build.zeros.core.asks.FollowUp
+import build.zeros.core.chat.Chat
+import build.zeros.core.chat.ChatAddress
+import build.zeros.core.composer.AgentChoice
+import build.zeros.core.composer.ChatTurn
+import build.zeros.core.composer.Draft
+import build.zeros.core.composer.EditedWords
+import build.zeros.core.composer.Outgoing
+import build.zeros.core.composer.Tile
+import build.zeros.core.composer.TileContent
+import build.zeros.core.composer.TileState
+import build.zeros.core.composer.Words
+import build.zeros.core.composer.conciseTranscript
+import build.zeros.core.composer.outgoing
+import build.zeros.core.pulls.AgentJob
+import build.zeros.core.turns.Asked
+import build.zeros.core.turns.Attachment
+import build.zeros.core.turns.ChatReader
+import build.zeros.core.turns.LiveState
+import build.zeros.core.turns.Said
+import java.time.Clock
+import java.time.LocalDateTime
+import build.zeros.core.composer.PromptAttachment as FieldAttachment
+import build.zeros.core.composer.PromptPart as FieldPart
+import build.zeros.core.composer.PromptSegment as FieldSegment
+
+/**
+ * What the message field holds, as a message that can wait. [asDraft] brings it back into the field. The words of
+ * another chat are read only when it goes, by [AttachedChats].
+ */
+public suspend fun Draft.message(
+    /** Where the repository lies, in a workspace with several. */
+    checkoutPath: String?,
+    now: LocalDateTime = LocalDateTime.now(),
+): MessageContent {
+    val isWhole = tiles.none { it.content is TileContent.Chat }
+    return outgoing(now, checkoutPath) { _, _ -> "" }.content.copy(
+        draft = WireJson.encodeToString(this),
+        waitsForFiles = !isWhole,
+    )
+}
+
+/**
+ * The same as the words of an answer, which can hold nothing else: the agent opens the files that they name. Null for a
+ * message with more than that.
+ */
+public val MessageContent.answer: String?
+    get() {
+        val words = parts.map { (it as? PromptPart.Text ?: return null).text }
+        return words.filter { it.isNotBlank() }.joinToString("\n\n").takeUnless { waitsForFiles || it.isEmpty() }
+    }
+
+/** What a button writes for the person. The chat shows only its short name. */
+public val AgentJob.message: MessageContent
+    get() =
+        MessageContent(
+            text = text,
+            bubble = shown?.let { PromptBubble(retryText = text, displayText = it, autoAction = action) },
+        )
+
+/** For the field, when the message is changed. */
+public val MessageContent.asDraft: Draft
+    get() =
+        try {
+            draft?.let { WireJson.decodeFromString<Draft>(it) }
+        } catch (_: IllegalArgumentException) {
+            // Another part of the app keeps something else there.
+            null
+        } ?: Draft(Words(bubble?.retryText ?: text))
+
+/** A message that comes back into the field, with [rest], which was written since, behind it. */
+public fun Draft.followedBy(rest: Draft): Draft {
+    val gap = if (words.isBlank || rest.words.isBlank) "" else "\n"
+    val start = words.copy(text = words.text + gap)
+    return Draft(
+        words = EditedWords(start, start.text.length).insert(rest.words).words,
+        tiles = (tiles + rest.tiles).distinctBy { it.id },
+    )
+}
+
+/** How it stands in the session until the session itself has it. */
+public val OutgoingMessage.asked: Asked
+    get() =
+        Asked(
+            id = id,
+            text = content.bubble?.displayText ?: content.text,
+            at = at,
+            attachments =
+                content.bubble?.attachments.orEmpty().map {
+                    Attachment(
+                        name = it.name,
+                        mimeType = it.mimeType,
+                        kind =
+                            when (it.kind) {
+                                AttachmentKind.Image -> Attachment.Kind.Image
+                                AttachmentKind.Text -> Attachment.Kind.Text
+                                AttachmentKind.File -> Attachment.Kind.File
+                            },
+                        size = it.size,
+                        path = it.diskPath,
+                        attachmentId = it.attachmentId,
+                    )
+                },
+            isOnItsWay = !hasArrived,
+            canChange = !joinsTurn,
+        )
+
+/** A message of the session, for the field. Its files are in the workspace already. */
+public val Asked.asDraft: Draft
+    get() =
+        Draft(
+            words = Words(text),
+            tiles =
+                attachments.mapIndexedNotNull { index, file ->
+                    val path = file.path ?: return@mapIndexedNotNull null
+                    val place = path.substring(maxOf(0, path.indexOf(ATTACHED)))
+                    val content = TileContent.File(file.name, file.mimeType, file.size ?: 0, place = "")
+                    Tile("$id-$index", content, TileState.Ready(place, path.takeIf { it != place }))
+                },
+        )
+
+/** Where the files of messages lie, from the top of a repository. */
+private const val ATTACHED = ".context/"
+
+/** What a plan is implemented with in a session of its own. */
+public val FollowUp.NewChat.message: Draft
+    get() {
+        val tile = Tile(askId, TileContent.PastedText(plan, fileName), TileState.Ready())
+        return Draft(Words(text), listOf(tile))
+    }
+
+/** Null for an agent that this app doesn't know. */
+public val AgentChoice.options: SendOptions?
+    get() {
+        val agent = AgentId.entries.find { it.wireName == agent } ?: return null
+        val mode = PermissionMode.entries.find { it.wireName == permissionMode }
+        return SendOptions(agent, model.ifBlank { null }, effort, mode)
+    }
+
+private val PermissionMode.wireName get() = PermissionMode.serializer().descriptor.getElementName(ordinal)
+
+/** Puts the words of other chats into a message that goes. */
+internal class AttachedChats(
+    private val open: (workspaceId: String, chatId: String) -> Chat,
+    private val checkoutPath: (workspaceId: String) -> String?,
+    private val clock: Clock,
+) : MessageFiles {
+    override suspend fun prepare(
+        chat: ChatAddress,
+        content: MessageContent,
+    ): MessageContent =
+        content.asDraft
+            .outgoing(LocalDateTime.now(clock), checkoutPath(chat.workspace.workspaceId), ::transcript)
+            .content
+            .copy(draft = content.draft)
+
+    private suspend fun transcript(
+        content: TileContent.Chat,
+        room: Int,
+    ): String {
+        val chat = open(content.workspaceId, content.chatId)
+        chat.refresh()
+        while (true) {
+            val state = chat.state.value
+            state.failure?.let { throw it }
+            val transcript = state.transcript ?: throw CloudFailure(CloudFailure.Reason.Unreadable)
+            if (transcript.isComplete) {
+                val items = ChatReader().read(transcript, LiveState(isWorking = false)).items
+                val turns = mutableListOf<ChatTurn>()
+                for (item in items) {
+                    if (item is Asked) {
+                        turns +=
+                            ChatTurn(item.text, item.attachments.map { "${it.name} (${it.mimeType})" })
+                    }
+                    if (item !is Said || !item.isAnswer) continue
+                    val turn = turns.removeLastOrNull() ?: ChatTurn(null)
+                    turns += turn.copy(answers = turn.answers + item.text)
+                }
+                return conciseTranscript(content.title, turns, clock.instant(), room)
+            }
+            val before = transcript.messages.size
+            chat.loadOlder()
+            // Each page is one step further, or nothing is.
+            if (chat.state.value.transcript
+                    ?.messages
+                    ?.size == before && chat.state.value.failure == null
+            ) {
+                throw CloudFailure(CloudFailure.Reason.Unreadable)
+            }
+        }
+    }
+}
+
+// The message field names the parts of a message itself, with only those fields that it uses.
+
+private val Outgoing.content: MessageContent
+    get() =
+        MessageContent(
+            text = text,
+            parts = prompt.map { it.part },
+            bubble =
+                bubble?.let { bubble ->
+                    PromptBubble(
+                        retryText = bubble.retryText,
+                        displayText = bubble.displayText,
+                        attachments = bubble.attachments?.map { it.attachment },
+                        segments = bubble.segments?.map { it.segment },
+                    )
+                },
+        )
+
+private val FieldPart.part: PromptPart
+    get() =
+        when (this) {
+            is FieldPart.Text -> PromptPart.Text(text)
+            is FieldPart.File -> PromptPart.Resource(TextResource(resource.uri, null, resource.mimeType, resource.blob))
+        }
+
+private val FieldAttachment.attachment: PromptAttachment
+    get() =
+        PromptAttachment(
+            name = name,
+            mimeType = mimeType,
+            kind = kind.kind,
+            delivery = delivery,
+            size = size,
+            diskPath = diskPath,
+            attachmentId = attachmentId,
+        )
+
+private val FieldAttachment.Kind.kind: AttachmentKind
+    get() =
+        when (this) {
+            FieldAttachment.Kind.Image -> AttachmentKind.Image
+            FieldAttachment.Kind.Text -> AttachmentKind.Text
+            FieldAttachment.Kind.File -> AttachmentKind.File
+        }
+
+private val FieldSegment.segment: PromptSegment
+    get() =
+        when (this) {
+            is FieldSegment.Text -> {
+                PromptSegment.Text(text)
+            }
+
+            is FieldSegment.Mention -> {
+                val isFolder = kind == FieldSegment.Mention.Kind.Folder
+                PromptSegment.Mention(label, path, if (isFolder) MentionKind.Folder else MentionKind.File)
+            }
+
+            is FieldSegment.Attachment -> {
+                PromptSegment.Attachment(
+                    name = name,
+                    mimeType = mimeType,
+                    kind = kind.kind,
+                    delivery = delivery,
+                    size = size,
+                    diskPath = diskPath,
+                    attachmentId = attachmentId,
+                )
+            }
+        }

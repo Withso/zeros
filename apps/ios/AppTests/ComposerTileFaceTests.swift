@@ -107,6 +107,19 @@ struct ComposerTileFaceTests {
         #expect(spoken(item(.quote, "“I would. Them too”", detail: "Quote")) == ["“I would. Them too”", "Quote"])
     }
 
+    @MainActor @Test func onlyTheCornerOfAPictureIsForItsCross() {
+        let tile = CGRect(x: 0, y: 0, width: 64, height: 64)
+        let picture = ComposerTileFace(item(.photo, "Screenshot.png"), hasPicture: true)
+        let cross = ComposerTileView.buttons(picture, in: tile)
+        #expect(cross.contains(CGRect(x: 37, y: 5, width: 22, height: 22)))
+        #expect(!cross.contains(CGPoint(x: 32, y: 32)) && !cross.contains(CGPoint(x: 14, y: 51)))
+        let wide = CGRect(x: 0, y: 0, width: 190, height: 64)
+        let file = ComposerTileFace(item(.file, "Motion spec.pdf"), hasPicture: false)
+        #expect(ComposerTileView.buttons(file, in: wide) == CGRect(x: 146, y: 10, width: 44, height: 44))
+        let failed = ComposerTileFace(item(.file, "Motion spec.pdf", .failed), hasPicture: false)
+        #expect(ComposerTileView.buttons(failed, in: wide) == CGRect(x: 102, y: 10, width: 88, height: 44))
+    }
+
     @MainActor @Test func aTileHasItsPlaceBeforeItIsDrawn() {
         #expect(ComposerTileRow.left(of: 0, widths: [64], in: 370) == 12)
         #expect(ComposerTileRow.left(of: 2, widths: [64, 64, 190], in: 370) == 156)

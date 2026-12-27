@@ -107,6 +107,9 @@ public class CloudClient(
         return if (started.state.known == WorkspaceState.Stopping) change(workspaceId, "restart") else started
     }
 
+    /** Stops its machine, and with it an agent at work, and puts it into the archive. */
+    internal suspend fun archive(workspaceId: String): Workspace = change(workspaceId, "archive")
+
     private suspend fun change(
         workspaceId: String,
         action: String,
@@ -119,7 +122,7 @@ public class CloudClient(
 
     /** What the organization set for everyone, by `owner/name` in lowercase. */
     internal suspend fun repositoryIcons(organizationId: String): Map<String, SharedIcon> =
-        get("$organizations/${encoded(organizationId)}/repository-icons", RepositoryIconsResponse.serializer())
+        get(organizationId, "repository-icons", RepositoryIconsResponse.serializer())
             .icons
             .associate { it.repository.lowercase() to it.icon }
 
@@ -248,14 +251,18 @@ public class CloudClient(
         return reply.result
     }
 
-    /** Sends [body] to the route [path] of a workspace. A part of the path that isn't plain has to be [encoded]. */
+    /**
+     * Sends [body] to the route [path] of a workspace. A part of the path that isn't plain has to be [encoded]. With a
+     * [feature], the server may answer in a way that not every version of the app understands.
+     */
     internal suspend fun <T> post(
         workspace: WorkspaceAddress,
         path: String,
         body: String,
         reply: DeserializationStrategy<T>,
         patience: Duration? = null,
-    ): T = post("$workspaces/${encoded(workspace.workspaceId)}/$path", body, reply, patience)
+        feature: String? = null,
+    ): T = post("$workspaces/${encoded(workspace.workspaceId)}/$path", body, reply, patience, feature)
 
     /** Asks for a name for a session, from what the person wrote first. */
     internal suspend fun <T> chatTitle(
@@ -268,10 +275,18 @@ public class CloudClient(
         body: String,
         reply: DeserializationStrategy<T>,
         patience: Duration?,
+        feature: String? = null,
     ): T {
-        val headers = HEADERS + ("Content-Type" to "application/json")
+        val headers = if (feature == null) JSON else JSON + (FEATURES to "${HEADERS[FEATURES]}, $feature")
         return ask(HttpRequest("POST", url, headers, body.encodeToByteArray(), patience), reply)
     }
+
+    /** Reads the route [path] of an organization. A part of it that isn't plain has to be [encoded]. */
+    internal suspend fun <T> get(
+        organizationId: String,
+        path: String,
+        reply: DeserializationStrategy<T>,
+    ): T = get("$organizations/${encoded(organizationId)}/$path", reply)
 
     internal fun encoded(value: String): String = URLEncoder.encode(value, "UTF-8")
 
@@ -307,12 +322,13 @@ public class CloudClient(
 
     private companion object {
         const val NOT_FOUND = 404
+        const val FEATURES = "X-Zeros-Client-Features"
 
         /** Without the first, the server leaves out what others share. The second allows titles in every script. */
         val HEADERS =
             mapOf(
                 "X-Zeros-Team-Sharing" to "1",
-                "X-Zeros-Client-Features" to "workspace-title-code-points",
+                FEATURES to "workspace-title-code-points",
             )
 
         val JSON = HEADERS + ("Content-Type" to "application/json")
@@ -320,12 +336,12 @@ public class CloudClient(
         /** Without them, the server doesn't say why a message ended. */
         val PROMPT_ENDS =
             mapOf(
-                "X-Zeros-Client-Features" to
+                FEATURES to
                     "workspace-title-code-points, prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1",
             )
 
         /** Without it, a workspace of several repositories refuses the connection. */
         val SEVERAL_REPOSITORIES =
-            mapOf("X-Zeros-Client-Features" to "workspace-title-code-points, workspace-repositories-v1")
+            mapOf(FEATURES to "workspace-title-code-points, workspace-repositories-v1")
     }
 }

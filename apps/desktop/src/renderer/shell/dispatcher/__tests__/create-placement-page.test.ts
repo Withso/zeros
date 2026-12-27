@@ -27,7 +27,7 @@ const s = vi.hoisted(() => ({
   toastInfo: vi.fn(),
   localSource: null as null | { openRequestId?: number | null; issueActions?: IssueActions },
   cloudSource: null as null | { openRequestId?: number | null; issueActions?: IssueActions },
-  cloudTarget: null as null | { value: string | null; onChange(branch: string | null): void },
+  cloudTarget: null as null | { value: string | null; disabled: boolean; onChange(branch: string | null): void },
   goBack: vi.fn(() => true),
   createCloud: vi.fn(),
   watchOutcome: vi.fn(),
@@ -242,6 +242,8 @@ beforeEach(() => {
   resetCreateSectionForTests();
   resetOwnSectionsForTests();
   setShownSections({ owner: "local", onPage: true, onScreen: true });
+  // Cleared words also end what an earlier test left unconfirmed.
+  createComposerDrafts.set(cloudDraft(), { text: "Earlier test", json: null, attachments: [] });
   for (const key of [localDraft, cloudDraft()]) createComposerDrafts.delete(key);
 });
 afterEach(() => {
@@ -612,8 +614,8 @@ describe("Create in the cloud hands the prompt to the new workspace's chat", () 
     expect(s.cloudTarget?.value).toBeNull();
     act(() => s.cloudTarget!.onChange("release"));
     expect(s.cloudTarget?.value).toBe("release");
-    s.createCloud.mockReturnValue(new Promise(() => {}));
-    act(() => { void (s.composerProps as unknown as { onCreate: (payload?: DispatcherCreatePayload) => Promise<void> }).onCreate(); });
+    s.createCloud.mockRejectedValue(new Error("Fixture ended"));
+    await act(async () => { await (s.composerProps as unknown as { onCreate: (payload?: DispatcherCreatePayload) => Promise<void> }).onCreate(); });
     expect(s.createCloud).toHaveBeenCalledWith(expect.objectContaining({ repository: { owner: "withso", name: "zeros" }, baseBranch: "release" }), "code", undefined);
   });
 
@@ -672,6 +674,140 @@ describe("Create in the cloud hands the prompt to the new workspace's chat", () 
     render();
     await confirm();
     expect(container.querySelector("[data-create-section-trigger]")?.getAttribute("aria-label")).toBe("Section: Waiting");
+  });
+
+  describe("after leaving Create and coming back to the same draft", () => {
+    const page = () => s.composerProps as unknown as { busy: boolean; onCreate: (payload?: DispatcherCreatePayload) => Promise<void> };
+    const leave = () => act(() => {
+      root?.render(null);
+      useWorkspaceStore.setState(state => ({ navigationVersion: (state.navigationVersion ?? 0) + 1 }));
+    });
+
+    it("waits for the request an earlier page sent, then opens its chat once", async () => {
+      const confirm = submit();
+      leave();
+      render();
+      expect(page().busy).toBe(true);
+      await act(async () => { await page().onCreate(); });
+      expect(s.createCloud).toHaveBeenCalledTimes(1);
+      await confirm();
+      expect(actions().filter(action => action.type === "ADD_CHAT")).toHaveLength(1);
+      expect(actions().filter(action => action.type === "REQUEST_AUTO_SEND")).toHaveLength(1);
+      expect(page().busy).toBe(false);
+      expect(createComposerDrafts.get(cloudDraft())).toBeUndefined();
+    });
+
+    it("keeps words written since and does not open over them", async () => {
+      const confirm = submit();
+      leave();
+      render();
+      act(() => { createComposerDrafts.set(cloudDraft(), { text: "A newer prompt", json: null, attachments: [] }); });
+      await confirm();
+      expect(actions().some(action => action.type === "ADD_CHAT")).toBe(false);
+      expect(actions().filter(action => action.type === "MERGE_CHATS")).toHaveLength(1);
+      expect(createComposerDrafts.get(cloudDraft())?.draft.text).toBe("A newer prompt");
+      expect(page().busy).toBe(false);
+    });
+
+    it.each(["release", null])("retries an unconfirmed Create on the branch it shows (Merge into: %s)", async branch => {
+      s.settings.set("create:placement:v1", "cloud");
+      render();
+      if (branch) act(() => s.cloudTarget!.onChange(branch));
+      let refuse!: (error: Error) => void;
+      s.createCloud.mockReturnValueOnce(new Promise((_, reject) => { refuse = reject; }));
+      let sent!: Promise<void>;
+      act(() => { sent = page().onCreate(); });
+      leave();
+      render();
+      expect(s.cloudTarget).toMatchObject({ value: branch, disabled: true });
+      await act(async () => { refuse(new Error("Connection lost")); await sent; });
+      expect(s.cloudTarget).toMatchObject({ value: branch, disabled: false });
+      s.createCloud.mockRejectedValue(new Error("Connection lost"));
+      await act(async () => { await page().onCreate(); });
+      const bodies = s.createCloud.mock.calls.map(([{ onNotice: _, ...input }]) => input);
+      expect(bodies[0]).toMatchObject(branch ? { baseBranch: branch } : { repository: { owner: "withso", name: "zeros" } });
+      expect(bodies[1]).toEqual(bodies[0]);
+      // Another branch, chosen now, is another request.
+      act(() => s.cloudTarget!.onChange("next"));
+      await act(async () => { await page().onCreate(); });
+      expect(s.createCloud.mock.calls[2]![0]).toMatchObject({ baseBranch: "next" });
+      expect(s.createCloud.mock.calls[2]![0].idempotencyKey).not.toBe(bodies[0]!.idempotencyKey);
+    });
+
+    const picker = () => container.querySelector<HTMLButtonElement>("[data-create-section-trigger]")!;
+    const shown = () => [picker().getAttribute("aria-label"), picker().disabled];
+    const section = (call: number) => s.createCloud.mock.calls[call]![2] as { id: string; place(key: string): void };
+
+    it("keeps the section, branch and request through Home, This Mac and back, and a retry", async () => {
+      const week = make("This week");
+      make("Waiting");
+      s.settings.set("create:placement:v1", "cloud");
+      openCreateSection(week.id);
+      render();
+      act(() => {
+        s.cloudTarget!.onChange("release");
+        createComposerDrafts.set(cloudDraft(), { text: "Repair the checkout page", json: null, attachments: [] });
+      });
+      let refuse!: (error: Error) => void;
+      s.createCloud.mockReturnValueOnce(new Promise((_, reject) => { refuse = reject; }));
+      let sent!: Promise<void>;
+      act(() => { sent = page().onCreate(); });
+      expect(shown()).toEqual(["Section: This week", true]);
+      leave();
+      act(() => openCreateSection());
+      render();
+      expect(shown()).toEqual(["Section: This week", true]);
+      press(tab("This Mac")!);
+      expect(shown()).toEqual(["Section: None", false]);
+      press(tab("Cloud")!);
+      expect(shown()).toEqual(["Section: This week", true]);
+      await act(async () => { refuse(new Error("Connection lost")); await sent; });
+      expect(shown()).toEqual(["Section: This week", false]);
+      // Answered, so its words go along to This Mac and back.
+      press(tab("This Mac")!);
+      expect(createComposerDrafts.get(localDraft)?.draft.text).toBe("Repair the checkout page");
+      expect(shown()).toEqual(["Section: This week", false]);
+      press(tab("Cloud")!);
+      expect([shown(), s.cloudTarget!.value]).toEqual([["Section: This week", false], "release"]);
+      s.createCloud.mockRejectedValue(new Error("Connection lost"));
+      await act(async () => { await page().onCreate(); });
+      const [first, second] = s.createCloud.mock.calls.map(([{ onNotice: _, ...input }]) => input);
+      expect(s.createCloud).toHaveBeenCalledTimes(2);
+      expect(second).toEqual(first);
+      expect(second).toMatchObject({ baseBranch: "release", idempotencyKey: expect.any(String) });
+      expect([section(0).id, section(1).id]).toEqual([week.id, week.id]);
+    });
+
+    it("shows the section it was sent with until it is answered, whatever + was pressed since", async () => {
+      const week = make("This week"), waiting = make("Waiting");
+      openCreateSection(week.id);
+      const confirm = submit();
+      for (const id of [waiting.id, null]) {
+        leave();
+        act(() => openCreateSection(id));
+        render();
+        expect(shown()).toEqual(["Section: This week", true]);
+      }
+      act(() => openCreateSection(waiting.id));
+      expect(shown()).toEqual(["Section: This week", true]);
+      section(0).place(folder);
+      expect(ownSections("local").map(row => row.workspaceIds)).toEqual([[folder], []]);
+      act(() => { createComposerDrafts.set(cloudDraft(), { text: "A newer prompt", json: null, attachments: [] }); });
+      await confirm();
+      expect(s.createCloud).toHaveBeenCalledTimes(1);
+      expect(shown()).toEqual(["Section: Waiting", false]);
+    });
+
+    it("leaves This Mac free, and does not copy a sent prompt to it", async () => {
+      const confirm = submit();
+      leave();
+      render();
+      expect(page().busy).toBe(true);
+      press(tab("This Mac")!);
+      expect(page().busy).toBe(false);
+      expect(createComposerDrafts.get(localDraft)).toBeUndefined();
+      await confirm();
+    });
   });
 
   it("never pulls another organization into the chat and keeps the prompt in Create", async () => {

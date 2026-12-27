@@ -14,6 +14,7 @@ import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import { assertNoRemoteIdentity, remoteUnavailableError } from "./cloud-runtime-wire";
 import { DESIGN_COMPONENT_BINDINGS_CAPABILITY, DESIGN_COMPONENT_BINDINGS_PARAM, DESIGN_INSTANCE_SLOT_TEXT_CAPABILITY, DESIGN_INSTANCE_SLOT_TEXT_PARAM, DESIGN_OPTIONS_SHOW_NOTHING_CAPABILITY, DESIGN_OPTIONS_SHOW_NOTHING_PARAM } from "@zeros/protocol/design-catalog";
 import { CLOUD_GITHUB_PR_OPERATIONS } from "@zeros/protocol/cloud-github-pr";
+import { FILE_SEARCH_OPERATION, FileSearchPageSchema, type FileSearchPage, type FileSearchParams } from "@zeros/protocol/file-search";
 import type { GitBlameResult } from "@zeros/protocol/git-review-actions";
 import type { GithubIssue, GithubIssueList } from "@zeros/protocol/github-issues";
 import { WORKSPACE_NAME_LIMIT, WORKSPACE_TITLE_CODE_POINTS_FEATURE } from "@zeros/protocol/workspace-display-name";
@@ -1109,6 +1110,11 @@ export async function bridgeFileBlobRead(
   blob: string,
 ): Promise<ReadFileResult> {
   return (await workspaceOp(bridge, "file.read", { workspaceId, path, blob })) as ReadFileResult;
+}
+
+/** One page of a search in the text of a workspace's files. */
+export async function bridgeFileSearch(bridge: RuntimeClient, params: FileSearchParams): Promise<FileSearchPage> {
+  return FileSearchPageSchema.parse(await workspaceOp(bridge, FILE_SEARCH_OPERATION, params));
 }
 
 /** Write one file's content under a workspace (bounded; secret paths refused for

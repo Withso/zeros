@@ -114,7 +114,11 @@ public struct SendQueueFace: Sendable, Equatable {
     /// Your messages the chat draws before the transcript has them, the ones still on their way at 80%. One that waits
     /// for the workspace, for the connection or for Zeros stands in the card instead.
     public static func outgoing(_ queue: ChatSendQueue, _ now: Surroundings) -> [OutgoingMessage] {
-        var shown: [OutgoingMessage] = []
+        // After a Stop a message stays where it stood until a read says what became of it. One whose workspace was still
+        // starting stood in the card.
+        let ended = (queue.stopping ?? []) + (queue.ending.map { [$0] } ?? [])
+        var shown = ended.filter { $0.began == true || $0.workspaceState == .known(.running) }
+            .map { OutgoingMessage(id: $0.id, text: $0.text) }
         if let delivered = queue.delivered, waitingForWorkspace(queue, now) == nil {
             shown.append(.init(id: delivered.id, text: delivered.text))
         }

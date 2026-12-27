@@ -15,6 +15,7 @@ import build.zeros.core.auth.AuthVault
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.chat.SavedChats
 import build.zeros.core.chat.Transcript
+import build.zeros.core.composer.SavedDrafts
 import java.time.Instant
 
 /** What the phone saves, in memory. It knows who is signed in from an earlier start of the app, and nothing else yet. */
@@ -22,11 +23,13 @@ internal class SampleStore :
     AuthVault,
     AccountData,
     SavedReads,
-    SavedChats {
+    SavedChats,
+    SavedDrafts {
     private var record: AuthRecord? = WireJson.decodeFromString(AuthRecord.serializer(), SIGNED_IN)
-    private var me: MeResponse? = WireJson.decodeFromJsonElement(MeResponse.serializer(), SampleAccount.me)
+    private var me: MeResponse? = WireJson.decodeFromJsonElement(MeResponse.serializer(), SampleAccount.me())
     private val reads = mutableMapOf<Pair<SavedReadOwner, String>, SavedRead>()
     private val chats = mutableMapOf<ChatAddress, Transcript>()
+    private val drafts = mutableMapOf<ChatAddress, String>()
 
     override fun read(): AuthRecord? = record
 
@@ -52,6 +55,7 @@ internal class SampleStore :
         me = null
         reads.clear()
         chats.clear()
+        drafts.clear()
     }
 
     override suspend fun read(
@@ -82,6 +86,16 @@ internal class SampleStore :
         }
     }
 
+    override suspend fun drafts(account: AccountKey): Map<ChatAddress, String> = drafts.toMap()
+
+    override suspend fun save(
+        account: AccountKey,
+        chat: ChatAddress,
+        draft: String?,
+    ) {
+        if (draft == null) drafts -= chat else drafts[chat] = draft
+    }
+
     override suspend fun transcript(
         account: AccountKey,
         chat: ChatAddress,
@@ -109,7 +123,9 @@ internal class SampleStore :
         placement: Placement,
         workspaceId: String,
     ) {
-        chats.keys.removeAll { it.workspace.placement == placement && it.workspace.workspaceId == workspaceId }
+        for (saved in listOf(chats, drafts)) {
+            saved.keys.removeAll { it.workspace.placement == placement && it.workspace.workspaceId == workspaceId }
+        }
     }
 
     override suspend fun eraseOthers(

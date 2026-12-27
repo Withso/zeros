@@ -34,6 +34,7 @@ import {
 } from "../platform/git";
 import { clearChangesFilters } from "../shell/workbench/tabs/changes-filter-store";
 import { forgetChangesSnapshots } from "../shell/workbench/tabs/changes-snapshot-cache";
+import { forgetFileSearches } from "../shell/file-search/file-search-memory";
 import { forgetPrCachesForWorkspace } from "../shell/pr/pr-cache-forget";
 import { forgetReviewCachesForFolders } from "../features/code-review/review-cache-forget";
 import { clearTerminalFolders } from "../shell/terminal/terminal-store";
@@ -100,7 +101,7 @@ import {
 } from "./workspace-resolution";
 import { getActiveOrganizationSnapshot, getActiveOrganizationIdSnapshot, getTeamStoreState } from "../features/team/team-store";
 import { filterRowsForOrganization, filterProjectsForOrganization, localWorkShowsEverywhere } from "../features/team/organization-capabilities";
-import { buildSidebarSections, rowsShownForPlacements, sidebarNeighborAfterRemoval, sidebarWorkspaceListFilter } from "../shell/sidebar-workspace-model";
+import { buildSidebarSections, rowsShownForPlacements, sidebarNeighborAfterRemoval, sidebarWorkspaceListFilter, withoutHiddenSections } from "../shell/sidebar-workspace-model";
 import { sidebarGroupingId, sidebarProjectionArgs } from "../shell/sidebar-projection";
 import { filterSidebarWorkspaces, type SidebarWorkspaceSignal } from "../shell/sidebar-view-model";
 import { agentSignalOfChats, readSidebarWorkspaceSignals, sidebarChatIdsByWorkspace } from "../shell/use-sidebar-workspace-signals";
@@ -115,6 +116,7 @@ import { myUserId, sharingOrganization } from "../platform/team-sharing-state";
 import { sidebarSectionLookup } from "./cloud-workspace-creators";
 import { pinnedWorkspaceIds } from "./pinned-workspaces";
 import { shownSections } from "./sidebar-section-actions";
+import { sectionLayout } from "./sidebar-section-layout";
 import { ownSections } from "./sidebar-sections";
 import { getSidebarListPreferences, sidebarHiddenPlacements, sidebarRepositoryFilterOwner, sidebarRepositoryIds } from "./sidebar-list-preferences";
 import {
@@ -211,12 +213,14 @@ function pickRepointTarget(leaving: Workspace): {
   });
   const islandOf = (workspace: Workspace) => getPrIslandKind(pullRequestTarget(workspace), workspace.prNumber);
   const activeAtByWorkspaceId = sidebarWorkspaceActivity(cached, state.chats, state.workspaceActivityByFolder);
-  const own = ownSections(shownSections().owner);
+  const { owner: sectionOwner } = shownSections();
+  const layout = sectionLayout(sectionOwner), own = layout.off ? [] : ownSections(sectionOwner);
   const shown = filterSidebarWorkspaces(rowsShownForPlacements(cached, hidden), view, signalOf, undefined, islandOf);
   const listed = shown.some((workspace) => workspace.id === leaving.id) ? shown : [...shown, leaving];
   const sections = buildSidebarSections({
     sectionOf: sidebarSectionLookup(getCloudWorkspaceDocuments(), myUserId(), pinnedWorkspaceIds(), own),
     ownSections: own,
+    sectionOrder: layout.order,
     sharing: sharingOrganization(organizationId),
     filter,
     sort: preferences.sort,
@@ -239,7 +243,7 @@ function pickRepointTarget(leaving: Workspace): {
     projects,
     activity: { activeAtByWorkspaceId },
   });
-  const next = sidebarNeighborAfterRemoval(sections.flatMap(section => section.entries), leaving, archivingIds);
+  const next = sidebarNeighborAfterRemoval(withoutHiddenSections(sections, layout.hidden, leaving.id).flatMap(section => section.entries), leaving, archivingIds);
   if (next?.kind === "pending" && next.pending.path) {
     return {
       folder: next.pending.path,
@@ -374,6 +378,7 @@ function commitConfirmedDeletion(
   forgetReviewCachesForFolders((folder) =>
     workspaceOwnsFolder(workspace, folder, projects),
   );
+  forgetFileSearches((folder) => folder === workspace.path);
   forgetDesignWorkspaceBootSnapshot(workspace.id);
   forgetDesignWorkspaceView(workspace.id);
   const project = findProjectForFolder(workspace.repoRoot, projects);

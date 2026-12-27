@@ -25,6 +25,17 @@ public sealed interface SendResult {
     public data object Empty : SendResult
 }
 
+/** What became of everything that waited in a session that was closed. */
+public enum class Cleared {
+    All,
+
+    /** The server has one already, or may have it, and closing the session has to end that. */
+    NotAll,
+
+    /** The phone couldn't save it, so everything is still there. */
+    NotSaved,
+}
+
 public enum class StopState {
     Idle,
 
@@ -94,6 +105,8 @@ public data class OutgoingMessage(
     val at: Long = 0,
     /** The message that it is said instead of. That one and all after it are out of the session. */
     val replaces: String? = null,
+    /** It went into the turn that runs. */
+    val joinsTurn: Boolean = false,
 )
 
 /** Everything a screen shows about sending in one session. */
@@ -126,7 +139,9 @@ public data class SendState(
 )
 
 /** Something waits here that the server doesn't have. */
-internal val SendState.isUnsent: Boolean get() = rows.any { !it.isOnServer } || outgoing.any { !it.hasArrived }
+internal val SendState.isUnsent: Boolean get() = unsent > 0
+
+internal val SendState.unsent: Int get() = rows.count { !it.isOnServer } + outgoing.count { !it.hasArrived }
 
 internal val LiveState?.isBusy: Boolean
     get() =
@@ -171,7 +186,14 @@ internal fun SendQueue.places(facts: SendFacts): Pair<List<QueueRow>, List<Outgo
             message.id !in facts.inChat -> {
                 val hasArrived = message.state == State.Delivered
                 outgoing +=
-                    OutgoingMessage(message.id, message.content, hasArrived, message.createdAt, message.replaces)
+                    OutgoingMessage(
+                        id = message.id,
+                        content = message.content,
+                        hasArrived = hasArrived,
+                        at = message.createdAt,
+                        replaces = message.replaces,
+                        joinsTurn = message.joinsTurn,
+                    )
             }
         }
     }

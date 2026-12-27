@@ -339,7 +339,7 @@ export interface ZerosBrowserServiceOptions {
     browserSessionId: string;
     conversationId: string;
   }) => void;
-  /** ⌘B, ⌥⌘B or ⌘. pressed on a page that an agent works on, whose keys are locked. */
+  /** ⌘B, ⌥⌘B or ⌘. pressed on a page that an agent works on, whose keys are locked, and ⇧⌘F on any page. */
   onSideKey?: (command: SideCommand) => void;
   maxSessions?: number;
   idleSessionMs?: number;
@@ -2801,7 +2801,7 @@ function createLease(
   const guardDirectPageKeys = (event: Electron.Event, input: Electron.Input) => {
     const side = sideKey(input);
     const forSide = side && record.lease === lease && lease.attachedTo !== lease.parkingWindow
-      ? browserSideKeyDisposition({ actor: lease.actor, agentDispatched: lease.agentInputDepth > 0, held: side.held })
+      ? browserSideKeyDisposition({ actor: lease.actor, agentDispatched: lease.agentInputDepth > 0, held: side.held, inMenuBar: side.inMenuBar })
       : "pass";
     if (side && forSide !== "pass") {
       event.preventDefault();

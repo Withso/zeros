@@ -379,6 +379,45 @@ class PlanDecisionTest {
         }
 
     @Test
+    fun `words for the first answer come back when another one takes its place, once`() {
+        for (isRestarted in listOf(true, false)) {
+            desk { phone ->
+                phone.parks()
+                var screen = phone.opens()
+                phone.chat.prompts.faults += FakePrompts.Fault.Answer(400)
+                screen.desk.answer(PLAN, Answer.Approve("Keep the tests"))
+                phone.pass()
+                if (isRestarted) {
+                    phone.start()
+                    phone.live(LiveState.Idle)
+                    screen = phone.opens()
+                    phone.pass()
+                }
+                screen.desk.answer(PLAN, Answer.Reject("Two steps"))
+                phone.pass(1.minutes)
+                assertEquals(
+                    listOf<DeskEvent>(DeskEvent.Returned("Keep the tests", hadFiles = false)),
+                    screen.events,
+                    "$isRestarted",
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `the same words for another answer go with it`() =
+        desk { phone ->
+            phone.parks()
+            val screen = phone.opens()
+            phone.chat.prompts.faults += FakePrompts.Fault.Answer(400)
+            screen.desk.answer(PLAN, Answer.Approve("Keep the tests"))
+            phone.pass()
+            screen.desk.answer(PLAN, Answer.Reject("Keep the tests"))
+            phone.pass(1.minutes)
+            assertEquals(emptyList(), screen.events)
+        }
+
+    @Test
     fun `a refused decision is still there after a restart, and both ways out work`() =
         desk { phone ->
             phone.parks()
@@ -412,6 +451,69 @@ class PlanDecisionTest {
             phone.pass()
             assertEquals(listOf("Approved the plan"), phone.chat.prompts.texts)
         }
+
+    @Test
+    fun `words of an answer that the phone couldn't save come back once the person is away`() =
+        desk { phone ->
+            phone.parks()
+            val screen = phone.opens()
+            phone.savedSends.isFull = true
+            screen.desk.answer(PLAN, Answer.Approve("Keep the tests"))
+            phone.pass()
+            assertEquals(emptyList(), screen.events)
+            screen.leaves()
+            phone.pass(5.minutes)
+            val later = phone.opens()
+            assertEquals(listOf<DeskEvent>(DeskEvent.Returned("Keep the tests", hadFiles = false)), later.events)
+            assertEquals(Delivery.Waiting, later.front.delivery)
+        }
+
+    @Test
+    fun `an answer that the queue has stays there while the person is away`() =
+        desk { phone ->
+            phone.parks()
+            val screen = phone.opens()
+            phone.chat.prompts.faults += FakePrompts.Fault.Answer(400)
+            screen.desk.answer(PLAN, Answer.Approve("Keep the tests"))
+            phone.pass()
+            screen.leaves()
+            phone.pass(5.minutes)
+            val later = phone.opens()
+            assertEquals(emptyList(), later.events)
+            assertEquals(Delivery.NotDelivered(Answer.Approve("Keep the tests")), later.front.delivery)
+            // Only the queue has the words now.
+            later.desk.answer(PLAN, Answer.Reject("Two steps"))
+            phone.pass(1.minutes)
+            assertEquals(listOf<DeskEvent>(DeskEvent.Returned("Keep the tests", hadFiles = false)), later.events)
+        }
+
+    @Test
+    fun `an answer goes also when the queue was read only after the person left`() {
+        for (isFull in listOf(false, true)) {
+            desk { phone ->
+                phone.parks()
+                val queue = CompletableDeferred<Unit>()
+                phone.disk.hold = queue
+                phone.start()
+                phone.live(LiveState.Idle)
+                val screen = phone.opens()
+                screen.desk.answer(PLAN, Answer.Approve("Keep the tests"))
+                phone.pass()
+                screen.leaves()
+                phone.pass(5.minutes)
+                assertEquals(emptyList(), phone.sent)
+                phone.savedSends.isFull = isFull
+                queue.complete(Unit)
+                phone.pass()
+                val returned = listOf<DeskEvent>(DeskEvent.Returned("Keep the tests", hadFiles = false))
+                assertEquals(if (isFull) returned else emptyList(), phone.opens().events)
+                assertEquals(
+                    if (isFull) emptyList() else listOf("Approved the plan", "Keep the tests"),
+                    phone.sent.map { it.text },
+                )
+            }
+        }
+    }
 
     @Test
     fun `two taps send one answer`() =

@@ -65,4 +65,8 @@
     <string name="above_notice_not_stopped">Couldn’t stop</string>
     <string name="above_notice_too_late">Too late, it has ended</string>
     <string name="above_notice_updating">Zeros is being updated</string>
+    <string name="above_reconnecting">Reconnecting the agent…</string>
+    <string name="above_stopped_elsewhere">Stopped on another device</string>
+    <string name="above_stopped_here">Stopped by you</string>
+    <string name="above_stopping">Stopping…</string>
 </resources>

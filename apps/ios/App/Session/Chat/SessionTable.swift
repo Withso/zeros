@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// A table in the chat. Two columns share the width and wrap; more keep their widths and scroll sideways when they are
-/// too wide. Then a tap opens the table over the whole screen.
+/// too wide. Then a tap opens the table over the whole screen, and so it does when the table is too long for the chat.
 struct SessionTable: View {
     let rows: [[AttributedString]]
     let title: String?
@@ -11,14 +11,24 @@ struct SessionTable: View {
     @State private var width: CGFloat = 0
 
     private var columns: Int { rows.first?.count ?? 0 }
-    private var isWide: Bool { columns > 2 && edges.overflows }
+    /// No more than 40 rows or 400 cells stand in the chat itself, under the head.
+    private var most: Int { max(1, min(40, 400 / max(1, columns))) + 1 }
+    private var isCut: Bool { rows.count > most }
+    private var opens: Bool { isCut || (columns > 2 && edges.overflows) }
 
     var body: some View {
+        let shown = isCut ? Array(rows.prefix(most)) : rows
         Group {
             if columns <= 2 {
-                SessionTableGrid(rows: rows)
+                SessionTableGrid(rows: shown)
             } else {
-                SessionSidewaysScroll(edges: $edges, fades: false) { SessionTableGrid(rows: rows, least: width) }
+                SessionSidewaysScroll(edges: $edges, fades: false) { SessionTableGrid(rows: shown, least: width) }
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if isCut {
+                LinearGradient(colors: [Color("bg3").opacity(0), Color("bg3")], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 72).allowsHitTesting(false)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -27,17 +37,17 @@ struct SessionTable: View {
         .clipShape(.rect(cornerRadius: 14, style: .continuous))
         .overlay { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(ZerosColor.ink.opacity(0.16), lineWidth: 0.5) }
         .contentShape(.rect)
-        .onTapGesture { if isWide { isOpen = true } }
+        .onTapGesture { if opens { isOpen = true } }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text("Table"))
-        .accessibilityActions { if isWide { Button("Open table") { isOpen = true } } }
+        .accessibilityActions { if opens { Button("Open table") { isOpen = true } } }
         .accessibilityIdentifier("session-table")
         .fullScreenCover(isPresented: $isOpen) { SessionTablePage(rows: rows, title: title) }
     }
 }
 
 /// The table over the whole screen. Its head and its first column stay while the rest moves.
-private struct SessionTablePage: View {
+struct SessionTablePage: View {
     let rows: [[AttributedString]]
     let title: String?
 
@@ -52,7 +62,12 @@ private struct SessionTablePage: View {
                 SessionHairline()
                 ScrollView([.horizontal, .vertical]) {
                     // At the largest sizes a column that stays would leave no room for the others.
-                    SessionTableGrid(rows: rows, least: width, pinned: .init(head: true, column: !typeSize.isAccessibilitySize))
+                    let pinned = SessionTableGrid.Pinned(head: true, column: !typeSize.isAccessibilitySize)
+                    if rows.count * (rows.first?.count ?? 0) > 400 {
+                        SessionLongTable(rows: rows, least: width, pinned: pinned)
+                    } else {
+                        SessionTableGrid(rows: rows, least: width, pinned: pinned)
+                    }
                 }
                 .defaultScrollAnchor(.topLeading)
                 .scrollBounceBehavior(.basedOnSize, axes: [.horizontal, .vertical])
@@ -70,16 +85,5 @@ private struct SessionTablePage: View {
             }
         }
         .tint(ZerosColor.ink)
-    }
-}
-
-nonisolated enum SessionTableText {
-    /// Rows as lines and columns with tabs between them, which Numbers, Excel and Notes paste as a table.
-    static func tabbed(_ rows: [[AttributedString]]) -> String {
-        rows.map { row in
-            row.map { cell in
-                String(cell.characters).split(whereSeparator: { $0.isNewline || $0 == "\t" }).joined(separator: " ")
-            }.joined(separator: "\t")
-        }.joined(separator: "\n")
     }
 }

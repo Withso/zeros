@@ -380,3 +380,22 @@ private struct PendingCard: View {
         .accessibilityIdentifier("pending-" + message.id)
     }
 }
+
+/// A queue card's top row, as on the Send board: the header, then the card's action, on one line, with the title and
+/// subtitle side by side. At accessibility text sizes one line has no room for them (run 50426178028 recorded the
+/// subtitle squeezed to a letter a line, spilling over the screen), so the title and subtitle stack and the action
+/// moves under the header.
+enum QueueCardRow {
+    static func stacks(_ size: DynamicTypeSize) -> Bool { size.isAccessibilitySize }
+
+    /// The header and the action.
+    static func layout(_ stacked: Bool) -> AnyLayout {
+        stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 8))
+    }
+
+    /// The title and subtitle.
+    static func words(_ stacked: Bool) -> AnyLayout {
+        stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+    }
+}

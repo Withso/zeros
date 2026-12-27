@@ -1,17 +1,15 @@
 // ⇧⌘A → Archive the open workspace: the archive of its right-click menu, with
 // the same questions and Undo.
 
-import { useEffect } from "react";
-
 import { activeRemoteHostBridge } from "../platform/bridge/remote-host-bridge";
 import type { Workspace } from "../platform/git";
 import { navigationShortcutBlocked } from "../shared/lib/navigation-shortcuts";
-import { handleShortcutLetter } from "../shared/lib/shortcut-letter";
 import { isConcealed, OPEN_OVERLAY_SELECTOR } from "../shared/ui/deferred-focus";
 import { useArchiveWorkspace } from "../state/archive-actions";
 import { workspaceCanManage } from "../state/cloud-workspace-creators";
 import { isLocalMainWorkspace } from "../state/local-main-workspace";
 import { pendingWorkspaceMode, usePendingWorkspacesStore } from "../state/pending-workspaces";
+import { useShortcut } from "../state/shortcuts";
 import { workspaceIsReadOnly } from "../state/workspace-history";
 
 /** Whether its menu offers Archive now, read at the press. */
@@ -30,20 +28,14 @@ function overlayOpen(): boolean {
 }
 
 /** Fires inside the composer, an editor and the terminal too: ⇧⌘A types and
- *  selects nothing there. Only ⌘: ⌃⇧A selects to the start of the line. */
+ *  selects nothing there. */
 export function useArchiveWorkspaceHotkey(workspace: Workspace | null, enabled: boolean): void {
   const archiveWorkspace = useArchiveWorkspace();
-  useEffect(() => {
-    if (!enabled || !workspace) return;
-    const handler = (event: KeyboardEvent) => {
-      if (!event.metaKey || !event.shiftKey || event.ctrlKey || event.altKey) return;
-      if (navigationShortcutBlocked(event) || overlayOpen() || !canArchive(workspace)) return;
-      handleShortcutLetter(event, "a", () => {
-        // The next workspace is open by then: a held key takes only one.
-        if (!event.repeat) void archiveWorkspace(workspace);
-      });
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, [archiveWorkspace, enabled, workspace]);
+  useShortcut("archive-workspace", (event) => {
+    // The next workspace is open by then: a held key takes only one.
+    if (!event.repeat) void archiveWorkspace(workspace!);
+  }, {
+    enabled: enabled && !!workspace,
+    when: (event) => !navigationShortcutBlocked(event) && !overlayOpen() && canArchive(workspace!),
+  });
 }

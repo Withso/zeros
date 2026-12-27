@@ -77,7 +77,10 @@ import { CommandPaletteController } from "./shell/command-palette-controller";
 import { useCommandPaletteHotkey } from "./shell/use-command-palette-hotkey";
 import { FeedbackDialog } from "./shell/dialogs/feedback-dialog";
 import { onFeedbackDialogRequest } from "./shell/feedback-controller";
-import { onAppPaletteRequest } from "./shell/palette-requests";
+import { onAppPaletteRequest, requestTextSearch } from "./shell/palette-requests";
+import { FileSearch } from "./shell/file-search/file-search";
+import { selectedWords } from "./shell/file-search/selected-words";
+import { useFileSearchRequest } from "./shell/file-search/use-file-search-request";
 import { openChangelog } from "./features/update/changelog";
 import {
   nextWorkbenchColumnState,
@@ -147,7 +150,7 @@ import {
   saveStickyDefaults,
 } from "./shell/sticky-defaults";
 import { isEditableHotkeyTarget } from "./shell/editable-target";
-import { handleShortcut } from "./state/shortcuts";
+import { useShortcut } from "./state/shortcuts";
 import { getSetting, setSetting } from "./platform/settings";
 import {
   useInviteDeepLink,
@@ -729,6 +732,7 @@ function ShellRouter() {
     toggleSidebar,
     toggleRightPanel: toggleWorkbench,
     toggleBothSides,
+    searchText: () => requestTextSearch(selectedWords()),
   });
 
   // Git keys (⇧⌘P, ⇧⌘K, ⌥⌘L, ⇧⌘M, ⇧⌘X, ⇧⌘G, ⇧⌘C) act on the repository the
@@ -749,18 +753,11 @@ function ShellRouter() {
 
   // Toggle theme flips the resolved variant, not the stored mode: with the OS in
   // dark mode, "system" and "dark" look identical, so cycling modes could look dead.
-  React.useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      // Skipped inside editable surfaces, but pass through a focused
-      // terminal (see apps/desktop/src/renderer/shell/editable-target.ts).
-      if (isEditableHotkeyTarget(e.target)) return;
-      handleShortcut(e, "toggle-theme", () => {
-        setPrefs({ mode: getVariant() === "dark" ? "light" : "dark" });
-      });
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, []);
+  useShortcut("toggle-theme", () => setPrefs({ mode: getVariant() === "dark" ? "light" : "dark" }), {
+    // Skipped inside editable surfaces, but pass through a focused
+    // terminal (see apps/desktop/src/renderer/shell/editable-target.ts).
+    when: (event) => !isEditableHotkeyTarget(event.target),
+  });
 
   // Send feedback opens the app's single feedback dialog; other surfaces summon it
   // through feedback-controller. Its key fires inside editable surfaces too: the chord types
@@ -770,16 +767,9 @@ function ShellRouter() {
     () => onFeedbackDialogRequest(() => setFeedbackOpen(true)),
     [],
   );
-  React.useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if (!isFeedbackConfigured()) return;
-      handleShortcut(e, "send-feedback", () => setFeedbackOpen(true));
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, []);
+  useShortcut("send-feedback", () => setFeedbackOpen(true), { when: isFeedbackConfigured });
 
-  const [palette, setPalette] = React.useState<"commands" | "files" | "shortcuts" | null>(null);
+  const [palette, setPalette] = React.useState<"commands" | "files" | "text" | "shortcuts" | null>(null);
   const toggleShortcuts = React.useCallback(
     () => setPalette((prev) => prev === "shortcuts" ? null : "shortcuts"),
     [],
@@ -795,6 +785,7 @@ function ShellRouter() {
     [],
   );
   useCommandPaletteHotkey(toggleCommands, toggleFileSearch);
+  const textSearch = useFileSearchRequest(palette === "text", React.useCallback(() => setPalette("text"), []));
   // The sidebar's Search and Help buttons, and the menu bar's Help menu.
   React.useEffect(() => onAppPaletteRequest(setPalette), []);
   React.useEffect(() => {
@@ -849,6 +840,11 @@ function ShellRouter() {
           onShowShortcuts={() => setPalette("shortcuts")}
           revealWorkbench={revealWorkbench}
           toggleWorkbench={toggleWorkbench}
+        />}
+        {palette === "text" && <FileSearch
+          request={textSearch}
+          onDismiss={() => setPalette(current => current === "text" ? null : current)}
+          revealWorkbench={revealWorkbench}
         />}
       </AddProjectProvider>
       <ShortcutsPalette open={palette === "shortcuts"} onOpenChange={open => setPalette(current => open ? "shortcuts" : current === "shortcuts" ? null : current)} />

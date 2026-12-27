@@ -41,7 +41,8 @@ internal class Page(
 
     /** If the helper works now. Null if nobody knows. */
     fun isLive(helper: Entry.Call): Boolean? {
-        val ids = helper.taskIds().ifEmpty { return null }
+        // Codex never says which of its helpers work.
+        val ids = helper.taskIds().ifEmpty { return if (state.isGone) false else null }
         return liveIds?.let { live -> ids.any { it in live } }
     }
 
@@ -51,6 +52,15 @@ internal class Page(
             val background = state.background?.takeIf { it.isAwaited && it.tasks.isNotEmpty() } ?: return null
             return if (tasks.running.isEmpty()) Now.WaitingForHelpers(background.tasks.size) else Now.WaitingForTasks
         }
+
+    /** What the line of the agent says instead of what it does. */
+    val interruption: Working?
+        get() =
+            when {
+                state.isStopping -> Working(WORKING, Now.Stopping, since = null)
+                state.reconnectingSince != null -> Working(WORKING, Now.Reconnecting, state.reconnectingSince)
+                else -> null
+            }
 
     fun steps(
         row: Row,

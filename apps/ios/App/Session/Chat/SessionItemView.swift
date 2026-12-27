@@ -25,7 +25,7 @@ struct SessionItemView: View, Equatable {
     @ViewBuilder private var item: some View {
         switch row.item {
         case .message(let message): SessionMessageView(message: message, isOnItsWay: row.isOnItsWay, model: model)
-        case .words(let words): SessionWordsView(words: words, turn: row.turn, model: model, isInChat: isInChat)
+        case .words(let words): SessionWordsView(words: words, turn: row.turn, changes: row.changes, model: model, isInChat: isInChat)
         case .work(let work): SessionWorkLine(work: work, model: model)
         case .helpers(let helpers): SessionHelpersCard(helpers: helpers, model: model)
         case .line(let line): SessionThinLine(line: line)

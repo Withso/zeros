@@ -1,5 +1,6 @@
 import type { ChangesHistory } from "@zeros/protocol/changes-history";
 import type { GitBlameResult } from "@zeros/protocol/git-review-actions";
+import type { FileSearchPage, FileSearchParams } from "@zeros/protocol/file-search";
 import type { GithubIssue, GithubIssueList } from "@zeros/protocol/github-issues";
 import type { RemotePullRequestAction } from "@zeros/protocol/remote-github";
 import { parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
@@ -25,6 +26,7 @@ import type {
   WorkspaceFileListing,
 } from "./bridge/workspace-bridge";
 import {
+  bridgeFileSearch,
   bridgeFileTree,
   bridgeWorkspaceFileListing,
   bridgeIgnoredEntries,
@@ -1597,6 +1599,15 @@ export async function listWorkspaceFileListing(
     return bridgeWorkspaceFileListing(requireBridge("list repository files"), cwd, limit, true);
   }
   return readWorkspaceFileListing(cwd, limit, true);
+}
+
+/** The next page of a search in the text of a workspace's files, or its first without a cursor. */
+export async function searchWorkspaceText(
+  cwd: string,
+  search: Omit<FileSearchParams, "workspaceId">,
+): Promise<FileSearchPage> {
+  const bridge = requireBridge("search the files");
+  return bridgeFileSearch(bridge, { ...search, workspaceId: await bridgeWorkspaceIdFor(bridge, cwd) });
 }
 
 async function readWorkspaceFileListing(

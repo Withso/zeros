@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
+import androidx.core.content.FileProvider
 import androidx.core.graphics.createBitmap
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -298,6 +299,84 @@ class IntakeFilesTest {
             )
         }
 
+    @Test
+    fun twoAppsThatNeverAnswerDontStopTheFilesOfAThird() =
+        runBlocking {
+            other.gate = CountDownLatch(1)
+            val stuck = intake.look(List(5) { other.offer(ByteArray(3), "$it.txt", null) })
+            val bringing = stuck.map { async(Dispatchers.IO) { intake.bring(it) } }
+            withTimeout(20_000) { while (other.opened.size < 5) delay(5) }
+            val gate = other.gate
+            other.gate = CountDownLatch(0)
+            val tile =
+                withTimeout(20_000) {
+                    intake.bring(intake.look(listOf(other.offer(ByteArray(3), "new.txt", null))).single())
+                }
+            assertTrue(File(tile.file.place).exists())
+            gate.countDown()
+            bringing.forEach { assertEquals(TileState.Waiting, it.await().state) }
+        }
+
+    @Test
+    fun aFileThatNobodyWantsAnyMoreIsntOpenedFurther() =
+        runBlocking {
+            other.gate = CountDownLatch(1)
+            other.listens = true
+            val found = intake.look(listOf(other.offer(ByteArray(3), "slow.txt", null))).single()
+            val bringing = async(Dispatchers.IO) { intake.bring(found) }
+            withTimeout(20_000) { while (other.opened.isEmpty()) delay(5) }
+            intake.forget(found.tile.id)
+            assertEquals(TileState.NotFound, withTimeout(20_000) { bringing.await() }.state)
+        }
+
+    @Test
+    fun aPhotoThatIsCalledSomethingElseDoesntSayWhereItWasMade() {
+        for (kind in listOf(null, "application/octet-stream", "image/*", "text/plain")) {
+            val tile = bring(other.offer(photo(), "cache-7", kind)).single()
+            assertEquals("cache-7.jpg" to "image/jpeg", tile.file.name to tile.file.mimeType)
+            assertEquals("cache-7.jpg", File(tile.file.place).name)
+            assertNotNull(tile.file.preview)
+            val notes = ExifInterface(tile.file.place)
+            assertNull("$kind", notes.getAttribute(ExifInterface.TAG_GPS_LATITUDE))
+        }
+        val exact = bring(other.offer(photo(), "cache-7", null).copy(isExact = true)).single()
+        assertEquals("cache-7", exact.file.name)
+        assertArrayEquals(photo(), File(exact.file.place).readBytes())
+    }
+
+    @Test
+    fun aFilmWithoutAnEndingDoesntSayWhereItWasMade() {
+        val place = "+52.5200+013.4050/".encodeToByteArray()
+        val film = ByteBuffer.allocate(12 + 8 + 8 + 8 + place.size)
+        film.putInt(12).put("ftypisom".encodeToByteArray())
+        for (kind in listOf("moov", "udta", "loci")) {
+            film.putInt(film.remaining()).put(kind.encodeToByteArray())
+        }
+        film.put(place)
+        val tile = bring(other.offer(film.array(), "cache-8", null)).single()
+        assertEquals("cache-8.mp4" to "video/mp4", tile.file.name to tile.file.mimeType)
+        assertFalse("+52.52" in File(tile.file.place).readText())
+    }
+
+    @Test
+    fun whatWasSharedFromAChatComesIntoAnotherOne() {
+        val shared =
+            context.cacheDir
+                .resolve("shared/0b1e")
+                .apply { mkdirs() }
+                .resolve("rows.txt")
+        try {
+            shared.writeText("Rows")
+            val address = FileProvider.getUriForFile(context, "${context.packageName}.shared", shared)
+            val intake = Intake(context, folder, TestRules)
+            val tile = runBlocking { intake.bring(intake.look(listOf(Source(address))).single()) }
+            assertEquals("rows.txt", tile.file.name)
+            assertEquals("Rows", File(tile.file.place).readText())
+        } finally {
+            shared.parentFile?.deleteRecursively()
+        }
+    }
+
     private fun pixels(photo: ByteArray): IntArray {
         val bitmap = BitmapFactory.decodeByteArray(photo, 0, photo.size)
         return IntArray(bitmap.width * bitmap.height).also {
@@ -365,7 +444,8 @@ class IntakeFilesTest {
             val found = intake.look(listOf(other.offer(picture(), "shot.png", "image/png"))).single()
             val bringing = async(Dispatchers.IO) { intake.bring(found) }
             // Its folder is there, and it is whole before the old ones are deleted.
-            while (!folder.resolve(found.tile.id).exists()) delay(5)
+            while (bringing.isActive && !folder.resolve(found.tile.id).exists()) delay(5)
+            assertTrue("the other app gives it", bringing.isActive)
             bring = {
                 other.gate.countDown()
                 runBlocking { bringing.await() }

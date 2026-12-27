@@ -23,12 +23,13 @@ final class SessionTimelineExtras {
         let queue = model.store.sender.queue, page = model.chat.page, isLive = page?.live != nil
         return SessionStopLines.Reason(revision: isLive ? 0 : model.store.transcript.value?.read.snapshot?.revision ?? 0,
                                        items: isLive ? 0 : page?.items.count ?? 0, stops: queue.stops ?? [],
-                                       elsewhere: Set(queue.stopsElsewhere ?? []))
+                                       elsewhere: Set(queue.stopsElsewhere ?? []), taken: SessionOutgoing.taken(model).map(\.id))
     }
 
     func readStops(_ model: SessionModel) async {
         let reason = Self.reason(model)
-        let lines = await SessionStopLines.lines(model.chat.page?.items ?? [], model.store.transcript.value?.read.snapshot,
+        let items = (model.chat.page?.items ?? []) + SessionOutgoing.taken(model)
+        let lines = await SessionStopLines.lines(items, model.store.transcript.value?.read.snapshot,
                                                  stops: reason.stops, elsewhere: reason.elsewhere)
         if !Task.isCancelled, lines != stopped { stopped = lines }
     }

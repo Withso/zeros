@@ -3,6 +3,7 @@ package build.zeros.core.rooms
 import build.zeros.core.AgentId
 import build.zeros.core.CloudFailure
 import build.zeros.core.ServerValue
+import build.zeros.core.composer.AgentChoice
 import build.zeros.core.home.folded
 import build.zeros.core.live.LiveState
 import java.time.Instant
@@ -44,6 +45,8 @@ public data class Room(
     val state: RoomState = RoomState.Read,
     val isClosed: Boolean = false,
     val agent: ServerValue<AgentId>? = null,
+    /** What its agent ran with last. Null for one that never ran. */
+    val last: AgentChoice? = null,
     /** It exists only on this phone, because nothing was sent in it yet. */
     val isNew: Boolean = false,
 ) {
@@ -77,6 +80,17 @@ public data class RoomRefusal(
 /** What to show beside the name of the workspace. */
 public enum class RoomsMark { NeedsYou, Working }
 
+/** Whether the server answered as if there were no such workspace. */
+internal val CloudFailure.isEnd: Boolean
+    get() = reason == CloudFailure.Reason.Refused && status in ENDED
+
+private const val FORBIDDEN = 403
+private const val NOT_FOUND = 404
+private val ENDED = setOf(FORBIDDEN, NOT_FOUND)
+
+/** What the server answers from now on when it is asked for the workspace. */
+internal fun goneWorkspace(): CloudFailure = CloudFailure(CloudFailure.Reason.Refused, NOT_FOUND)
+
 /** The sessions of one workspace. */
 public data class RoomsState(
     /** The ones that work first, then the one that was active last. Null while nothing is known, which is never none. */
@@ -91,13 +105,18 @@ public data class RoomsState(
     val isLoading: Boolean = false,
     /** Why the last read brought nothing new. */
     val failure: CloudFailure? = null,
-    /** Closing this one ends what its agent does, so the person is asked first. */
+    /** Closing this one ends what its agent does, or deletes [unsent] messages, so the person is asked first. */
     val question: Room? = null,
+    /** How many messages of [question] only this phone has. 0 when it is asked for its agent. */
+    val unsent: Int = 0,
     val justClosed: ClosedRoom? = null,
     val refusal: RoomRefusal? = null,
 ) {
     /** The last read failed: what is here is from an earlier one. */
     val isMissed: Boolean get() = failure != null
+
+    /** The workspace was deleted, or the person may not see it any more. */
+    val isGone: Boolean get() = failure?.isEnd == true
 
     /** Someone who waits for an answer counts more than an agent at work. */
     val mark: RoomsMark?

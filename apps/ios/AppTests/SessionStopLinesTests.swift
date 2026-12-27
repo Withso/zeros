@@ -37,6 +37,17 @@ struct SessionStopLinesTests {
         #expect(SessionStopLines.all(items, chat, stops: [], elsewhere: []).isEmpty)
     }
 
+    /// The chat was last read before it had your message: the line stands under the message, not above it.
+    @Test func aMessageTheChatDoesNotHaveYetCountsToo() throws {
+        let chat = try snapshot([("q1", plain, 0), ("a1", plain, 5)])
+        let taken = SessionItem.message(SessionMessage(id: "q2", text: "Hi", attachments: [], sentAt: Self.start + 20_000, canEdit: false))
+        let stop = Date(timeIntervalSince1970: Double(Self.start) / 1000 + 21)
+        let lines = SessionStopLines.all([message("q1"), words("a1"), taken], chat, stops: [stop], elsewhere: [])
+        #expect(lines == ["q2": "Stopped by you"])
+        let rows = SessionTimelineRow.all([message("q1"), words("a1")], outgoing: [OutgoingMessage(id: "q2", text: "Hi")], stopped: lines)
+        #expect(rows.map(\.stopped) == [nil, nil, "Stopped by you"])
+    }
+
     @Test func aStopFromSomewhereElseSaysSo() throws {
         let chat = try snapshot([("q1", cancelled, 0), ("a1", plain, 5), ("q2", plain, 20)])
         let items = [message("q1"), words("a1"), message("q2")]

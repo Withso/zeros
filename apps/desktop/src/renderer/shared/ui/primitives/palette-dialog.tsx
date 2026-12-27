@@ -17,13 +17,14 @@ export function PaletteDialog({
   children,
   className,
   onCloseAutoFocus,
+  onPointerDownOutside,
   ...props
-}: ComponentProps<typeof Dialog> & {
-  title: string;
-  description: string;
-  className?: string;
-  onCloseAutoFocus?: ComponentProps<typeof DialogContent>["onCloseAutoFocus"];
-}) {
+}: ComponentProps<typeof Dialog> &
+  Pick<ComponentProps<typeof DialogContent>, "onCloseAutoFocus" | "onPointerDownOutside"> & {
+    title: string;
+    description: string;
+    className?: string;
+  }) {
   return (
     <Dialog {...props}>
       <DialogContent
@@ -31,6 +32,7 @@ export function PaletteDialog({
         showCloseButton={false}
         aria-label={title}
         onCloseAutoFocus={onCloseAutoFocus}
+        onPointerDownOutside={onPointerDownOutside}
         className={cn(
           // Fixed geometry keeps category switches from moving the search field.
           "z-modal border-border2/60 fixed top-1/2 left-1/2 flex h-[min(72vh,432px)] w-[92vw] max-w-[660px] -translate-x-1/2 -translate-y-1/2 flex-col gap-0 overflow-hidden border p-0 shadow-[var(--shadow-dropdown)]",

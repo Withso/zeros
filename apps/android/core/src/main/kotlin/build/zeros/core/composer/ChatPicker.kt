@@ -207,19 +207,24 @@ public data class NamedChat(
     val name: String,
 )
 
-/** The last chats of the workspaces that were opened on this phone, as far as the phone knows them. */
+/**
+ * The last chats of the workspaces that were opened on this phone, as far as the phone knows them. Null while nothing is
+ * known, which isn't the same as none.
+ */
 @OptIn(ExperimentalCoroutinesApi::class)
-public fun OrganizationHome.lastChats(): Flow<List<NamedChat>> =
+public fun OrganizationHome.lastChats(): Flow<List<NamedChat>?> =
     state
         .map { state ->
+            if (state.content == HomeContent.Loading || state.content == HomeContent.Unavailable) return@map null
             val writable = state.rows.map { it.workspace }.filter { it.isWritable(this) }
             state.view.opened
                 .mapNotNull { id -> writable.find { it.id.equals(id, ignoreCase = true) }?.id }
                 .take(LAST)
         }.distinctUntilChanged()
         .flatMapLatest { ids ->
-            if (ids.isEmpty()) return@flatMapLatest flowOf(emptyList())
+            if (ids.isNullOrEmpty()) return@flatMapLatest flowOf(ids?.let { emptyList() })
             combine(ids.map { rooms.open(it).state }) { lists ->
+                if (lists.all { it.open == null }) return@combine null
                 ids
                     .zip(lists)
                     .flatMap { (id, list) ->

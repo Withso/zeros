@@ -1,16 +1,14 @@
 package build.zeros.android.session.above
 
+import android.os.Build
+import android.view.WindowManager.LayoutParams.FLAG_SECURE
 import androidx.activity.ComponentActivity
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertCountEquals
@@ -23,7 +21,6 @@ import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.hasClickAction
-import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -48,9 +45,8 @@ import build.zeros.core.asks.Pick
 import build.zeros.core.asks.Question
 import build.zeros.core.asks.Unknown
 import build.zeros.core.asks.WaitingAsk
-import build.zeros.design.ZerosCard
-import build.zeros.design.ZerosColors
-import build.zeros.design.ZerosType
+import build.zeros.core.turns.Working
+import build.zeros.session.above.AboveMenu
 import build.zeros.session.above.AskDrafts
 import build.zeros.session.above.AskedQuestion
 import build.zeros.session.above.OnlyOnMacCard
@@ -73,7 +69,7 @@ class QuestionCardTest {
     @get:Rule
     val compose = createAndroidComposeRule<ComponentActivity>()
 
-    private val stage by lazy { AboveStage(compose) }
+    private val stage by lazy { AboveStage(compose, SessionSamples.asking) }
     private val answers = mutableListOf<Answer>()
     private var retries = 0
     private var delivery by mutableStateOf<Delivery>(Delivery.Waiting)
@@ -96,8 +92,7 @@ class QuestionCardTest {
         this.delivery = delivery
         stage.show(
             isNew = isNew,
-            keyboard = if (typed == null) 0.dp else AboveStage.KEYBOARD,
-            field = { if (typed == null) SessionSamples.Field() else OpenField(typed) },
+            words = typed,
         ) {
             AskedQuestion(
                 waiting = WaitingAsk(ask, this@QuestionCardTest.delivery, NOW),
@@ -116,18 +111,8 @@ class QuestionCardTest {
         return draft
     }
 
-    /** As high as the drawn one. */
-    @Composable
-    private fun OpenField(words: String) {
-        ZerosCard(padding = 0.dp) {
-            Box(Modifier.fillMaxWidth().height(89.dp).padding(horizontal = 16.dp, vertical = 12.dp)) {
-                Text(words, color = ZerosColors.fg1, style = ZerosType.body)
-            }
-        }
-    }
-
     private fun row(text: String): SemanticsNodeInteraction =
-        compose.onNode(hasText(text, substring = true) and hasClickAction())
+        compose.onNode(hasText(text, substring = true) and hasClickAction() and stage.isInCards)
 
     private fun close() = stage.icon("Skip the question").performClick()
 
@@ -280,12 +265,15 @@ class QuestionCardTest {
     @Test
     fun aSecret() {
         val draft = QuestionDraft(KEY)
-        stage.show(keyboard = AboveStage.KEYBOARD, field = { if (!draft.isTypingSecret) SessionSamples.Field() }) {
+        val card: @Composable ColumnScope.() -> Unit = {
             AskedQuestion(WaitingAsk(KEY, delivery, NOW), 1, draft, { answers += it }, {}, {}, {})
+        }
+        stage.show(false, AboveMenu(), AboveStage.KEYBOARD, cards = card) {
+            if (draft.isTypingSecret) null else ({ SessionSamples.Field(SessionSamples.asking.stop) })
         }
         compose.onNodeWithText("Send").assertIsNotEnabled()
         compose.onNodeWithText("Enter a value…").assertIsDisplayed()
-        val field = compose.onNode(hasSetTextAction())
+        val field = stage.input()
         field.performTextInput(SECRET)
         compose.waitForIdle()
         assertTrue(draft.isTypingSecret)
@@ -297,9 +285,13 @@ class QuestionCardTest {
 
         stage.icon("Show the value").performClick()
         compose.onNodeWithText(SECRET).assertIsDisplayed()
-        stage.screenshot("session-049-shown")
+        // Before Android 13 a phone takes no picture at all then, so this test gets none either.
+        val isOld = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
+        assertEquals(isOld, takesNoPicture())
+        if (!isOld) stage.screenshot("session-049-shown")
         stage.icon("Hide the value").performClick()
         compose.onNodeWithText(SECRET).assertDoesNotExist()
+        assertFalse(takesNoPicture())
 
         draft.isWriting = true
         assertFalse("its field stays in the card", draft.isFolded || draft.takesFieldWords)
@@ -310,6 +302,8 @@ class QuestionCardTest {
         assertEquals(listOf(Answer.Picks(mapOf("key" to Pick(words = SECRET)))), answers)
     }
 
+    private fun takesNoPicture(): Boolean = compose.activity.window.attributes.flags and FLAG_SECURE != 0
+
     @Test
     fun aSecretWithOptions() {
         val keep = option("keep", "The key from last time")
@@ -317,7 +311,7 @@ class QuestionCardTest {
         val draft = show(ask)
         stage.press("Next")
         stage.letStand()
-        val field = compose.onNode(hasSetTextAction())
+        val field = stage.input()
         field.performTextInput(SECRET)
         row("The key").assertIsNotSelected().performClick().assertIsSelected()
         compose.onNodeWithText("Enter a value…").assertIsDisplayed()

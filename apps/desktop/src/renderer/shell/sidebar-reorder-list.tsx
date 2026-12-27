@@ -19,21 +19,24 @@ import {
 import { flushSync } from "react-dom";
 
 import { beginDesignPointerGesture } from "../features/design-workspace/design-pointer-gesture";
-import { DRAG_THRESHOLD_PX, edgePull, holdClicks, liftCopy, scrollByPull } from "../shared/ui/pointer-drag";
+import { DRAG_THRESHOLD_PX, edgeRoller, holdClicks, liftCopy } from "../shared/ui/pointer-drag";
 import { sidebarScrollTopToReveal } from "./sidebar-workspace-model";
 
 /** The list's gap between two rows, which the line fills. */
 const GAP_PX = 2;
 /** At most 13 headers a second go by at an edge. */
-const EDGE_PX_PER_MS = 0.4;
+export const EDGE_PX_PER_MS = 0.4;
 
 // A held header folds away what is under its kind of header, and the rows that stand in a section without one. Plain
 // folders are one row already. A folded arrow points right.
+// A held section folds every other one to its header.
 const LIST_CLS =
-  "relative flex flex-col gap-0.5 data-sidebar-moving:[overflow-anchor:none] data-sidebar-moving:**:cursor-grabbing data-sidebar-moving:[&_[role=group]_[role=group]]:hidden data-sidebar-moving:[&_[role=group]>:not(:has([data-sidebar-header-arrow]),[data-sidebar-folder])]:hidden data-sidebar-moving:[&_[role=group]_[data-sidebar-header-arrow]>.lucide-chevron-down]:-rotate-90";
+  "relative flex flex-col gap-0.5 data-sidebar-moving:[overflow-anchor:none] data-sidebar-moving:**:cursor-grabbing data-sidebar-moving:[&_[role=group]_[role=group]]:hidden data-sidebar-moving:[&_[role=group]>:not(:has([data-sidebar-header-arrow]),[data-sidebar-folder])]:hidden data-sidebar-moving:[&_[role=group]_[data-sidebar-header-arrow]>.lucide-chevron-down]:-rotate-90 data-[sidebar-moving=sections]:[&_[role=group]]:hidden data-[sidebar-moving=sections]:[&_[data-sidebar-header-arrow]>.lucide-chevron-down]:-rotate-90";
 // Only the name, at most so wide: a whole header over the gap between two others would hide the line there.
 const LIFTED_CLS = "border-border2 bg-bg2 text-fg1 w-fit border pr-2 *:last:hidden";
 const LIFTED_SHARE = 0.6;
+/** The headers of whole sections; every other `list` holds the groups inside one. */
+export const SECTIONS_MOVE_LIST = "sections";
 /** The place that a held header leaves. */
 export const SIDEBAR_HELD_CLS = "data-dragging:bg-transparent data-dragging:text-fg2 data-dragging:opacity-40";
 
@@ -121,7 +124,6 @@ export function SidebarReorderList({
     dragRef.current?.cancel();
     const start = { x: event.clientX, y: event.clientY };
     let at = start, corner = start, lifted: HTMLElement | null = null, height = 0, heldAt = 0, scrollTop = 0;
-    let frame = 0, rolledAt = 0, mayRoll = false;
 
     /** The gap that the held header is over. The two around its own place change nothing. */
     const aim = () => {
@@ -145,18 +147,13 @@ export function SidebarReorderList({
       list.style.paddingBottom = `${Math.max(0, top - content + view)}px`;
       scroller.scrollTop = top;
     };
-    const roll = (now: number) => {
-      const ms = rolledAt ? Math.min(32, now - rolledAt) : 16, area = scroller.getBoundingClientRect(), headers = headersOf(movable);
-      const pull = edgePull(at.y, area.top, area.bottom), first = headers[0], last = headers.at(-1);
-      // Only while the first or last place, line included, is out of view.
-      const more = first && last && (pull < 0
+    // Only while the first or last place, line included, is out of view.
+    const roller = edgeRoller(scroller, start.y, EDGE_PX_PER_MS, pull => {
+      const area = scroller.getBoundingClientRect(), headers = headersOf(movable), first = headers[0], last = headers.at(-1);
+      return !!first && !!last && (pull < 0
         ? first.getBoundingClientRect().top - GAP_PX < area.top
         : last.getBoundingClientRect().bottom + GAP_PX > area.bottom);
-      // One picked up at an edge stays there until the pointer goes towards that edge, or comes back to it.
-      mayRoll ||= pull === 0 || (at.y - start.y) * Math.sign(pull) >= DRAG_THRESHOLD_PX;
-      rolledAt = more && mayRoll && scrollByPull(scroller, "scrollTop", pull, ms, EDGE_PX_PER_MS) ? now : 0;
-      frame = rolledAt ? requestAnimationFrame(roll) : 0;
-    };
+    });
     const lift = () => {
       const box = header.getBoundingClientRect();
       ({ height } = box);
@@ -167,7 +164,7 @@ export function SidebarReorderList({
       // Held where it was pressed, or at its end when that part of the header isn't in the copy.
       corner = { x: Math.min(start.x - box.left, lifted.offsetWidth - height / 2), y: start.y - box.top };
       header.dataset.dragging = "";
-      list.dataset.sidebarMoving = "";
+      list.dataset.sidebarMoving = movable.list;
       keepAt(box.top);
       holdClicks();
       // A wheel or an edge moves the headers under a pointer that stays where it is.
@@ -177,7 +174,7 @@ export function SidebarReorderList({
       dragRef.current = null;
       if (!lifted) return;
       const place = drop ? aim() : null;
-      cancelAnimationFrame(frame);
+      roller.stop();
       scroller.removeEventListener("scroll", aim);
       lifted.remove();
       delete header.dataset.dragging;
@@ -192,6 +189,7 @@ export function SidebarReorderList({
       target: toggle,
       pointerId: event.pointerId,
       cursor: "grabbing",
+      recapture: true,
       onMove: (pointer) => {
         at = { x: pointer.clientX, y: pointer.clientY };
         if (!lifted) {
@@ -200,7 +198,7 @@ export function SidebarReorderList({
         }
         lifted!.style.transform = `translate(${at.x - corner.x}px, ${at.y - corner.y}px)`;
         aim();
-        if (!frame) frame = requestAnimationFrame(roll);
+        roller.at(at.y);
       },
       onFinish: () => end(true),
       onCancel: () => end(false),

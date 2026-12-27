@@ -38,6 +38,7 @@ import { REPOSITORY_ICON_CHIP_CLS, RepositoryIcon } from "../features/repositori
 import { prefetchSettingsForRepo } from "../features/settings/use-settings";
 import type { Project } from "../state/projects-store";
 import type { OwnSectionId } from "../state/sidebar-sections";
+import { useShortcutText } from "../state/shortcuts";
 import { useWorkspaceDispatch } from "../state/store";
 import { prefetchWorkspacesFor } from "../state/use-projects";
 import { cn } from "../shared/ui/cn";
@@ -123,6 +124,7 @@ export function SidebarRepositoryHeader({
   onToggle,
 }: SidebarRepositoryHeaderProps) {
   const move = useSidebarMovable(movable);
+  const fromSourceKeys = useShortcutText("create-workspace-from-source");
   const dispatch = useWorkspaceDispatch();
   const { openDispatcher } = useAddProject();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -262,7 +264,7 @@ export function SidebarRepositoryHeader({
                     >
                       <Link2 />
                       <span>Create from…</span>
-                      <DropdownMenuShortcut>⇧⌘N</DropdownMenuShortcut>
+                      {fromSourceKeys && <DropdownMenuShortcut>{fromSourceKeys}</DropdownMenuShortcut>}
                     </DropdownMenuItem>
                     <DropdownMenuItem
                       onSelect={() => {

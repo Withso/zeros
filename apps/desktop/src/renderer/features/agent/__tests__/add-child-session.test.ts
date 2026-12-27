@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ChatThread } from "../../../state/store";
 import type { TranscriptSnapshot } from "../chat-transcript-attach";
 import { addChildSession, canAddChildSession, createChildChat, hasParentContext } from "../add-child-session";
-import { childSessionParentFor, handleAddChildSessionShortcut } from "../../../shell/use-add-child-session-hotkey";
+import { childSessionParentFor } from "../../../shell/use-add-child-session-hotkey";
 
 const parent: ChatThread = {
   id: "parent",
@@ -106,16 +106,6 @@ describe("Add child session", () => {
     expect(childSessionParentFor([parent, side], "side")?.id).toBe("parent");
     expect(childSessionParentFor([parent, side], "parent")?.id).toBe("parent");
     expect(childSessionParentFor([parent], null)).toBeNull();
-  });
-
-  it("answers ⌥⌘T only", () => {
-    const key = { metaKey: true, altKey: true, ctrlKey: false, shiftKey: false, code: "KeyK", key: "t" };
-    const add = vi.fn();
-    for (const modifiers of [{}, { shiftKey: true }, { altKey: false }, { ctrlKey: true }, { repeat: true }]) {
-      const event = Object.assign(new Event("keydown", { cancelable: true }), key, modifiers) as KeyboardEvent;
-      handleAddChildSessionShortcut(event, add);
-    }
-    expect(add).toHaveBeenCalledTimes(1);
   });
 });
 

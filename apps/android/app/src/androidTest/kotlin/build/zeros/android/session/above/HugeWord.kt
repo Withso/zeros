@@ -16,11 +16,21 @@ internal val HUGE_WORD = "a,b;".repeat(50_000)
  * Only a real phone ends the app then, Robolectric goes on.
  */
 internal fun SemanticsNodeInteractionsProvider.assertHugeWordIsBroken() {
-    val texts = onAllNodes(isRoot(), useUnmergedTree = true).fetchSemanticsNodes().flatMap { it.texts() }
-    assertTrue("a huge word is shown", texts.any { it.length >= HUGE_WORD.length })
-    val words = texts.flatMap { it.split(' ', '\n', '\u200A') }
-    assertEquals(emptyList<String>(), words.filter { it.length > 1000 }.map { it.take(40) })
+    assertTrue("a huge word is shown", texts().any { it.length >= HUGE_WORD.length })
+    assertNoWordIsHuge()
 }
+
+/** The same for a place that shows only a part of it. */
+internal fun SemanticsNodeInteractionsProvider.assertNoWordIsHuge() {
+    val words = texts().flatMap { it.split(' ', '\n', '\u200A') }
+    assertEquals(emptyList<String>(), words.filter { it.length > LONGEST }.map { it.take(40) })
+}
+
+private fun SemanticsNodeInteractionsProvider.texts(): List<String> =
+    onAllNodes(isRoot(), useUnmergedTree = true).fetchSemanticsNodes().flatMap { it.texts() }
+
+/** The first word of a line has its number with it. */
+private const val LONGEST = 1010
 
 private fun SemanticsNode.texts(): List<String> =
     config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +

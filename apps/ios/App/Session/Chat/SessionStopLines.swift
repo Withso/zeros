@@ -10,6 +10,8 @@ nonisolated enum SessionStopLines {
         let items: Int
         let stops: [Date]
         let elsewhere: Set<String>
+        /// Your messages that the chat doesn't have yet.
+        let taken: [String]
     }
 
     @concurrent static func lines(_ items: [SessionItem], _ snapshot: TranscriptSnapshot?, stops: [Date],

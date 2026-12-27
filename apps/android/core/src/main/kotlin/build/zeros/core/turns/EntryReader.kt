@@ -1,6 +1,7 @@
 package build.zeros.core.turns
 
 import build.zeros.core.WireJson
+import build.zeros.core.asks.isCodexPlan
 import build.zeros.core.chat.Message
 import build.zeros.core.chat.TurnOpening
 import kotlinx.serialization.SerializationException
@@ -146,6 +147,7 @@ private fun JsonObject.toWords(
     isRetracted = this["retracted"].flag == true,
     isQuiet = isQuiet(),
     updatedAt = this["updatedAt"].whole,
+    isPlan = isCodexPlan,
 )
 
 private fun JsonObject.toThought(
@@ -179,10 +181,18 @@ private fun JsonObject.toPerson(
             .mapNotNull { it.fields }
             .ifEmpty { null }
     val attached = parts?.filter { it["type"].string == "attachment" }.orEmpty()
+    val action = this["autoAction"].string?.ifEmpty { null }
+    val name = this["text"].string.orEmpty()
+    val written = parts?.joinToString("") { it.partWords() }
     return Entry.Person(
         id = id,
         at = at,
-        text = (parts?.joinToString("") { it.partWords() } ?: this["text"].string.orEmpty()).trimEnd(),
+        text =
+            when {
+                written == null -> name
+                action in ofPullRequest -> listOf(name, written).filter { it.isNotBlank() }.joinToString("\n\n")
+                else -> written
+            }.trimEnd(),
         attachments =
             attached
                 .ifEmpty { this["attachments"].elements.orEmpty() }
@@ -190,8 +200,13 @@ private fun JsonObject.toPerson(
         summary = this["turnSummary"].fields?.toSummary(),
         joins = this["steeredTurnId"].string,
         isNote = this["localNote"].fields != null,
+        action = action,
+        from = this["localFrom"].fields?.let { it["title"].string.orEmpty() },
     )
 }
+
+/** With these, the text is only what the button says. The parts are what stood in the message field. */
+private val ofPullRequest = setOf("create-pr", "create-draft-pr", "resolve", "commit-and-push", "update-branch")
 
 private fun JsonObject.partWords(): String =
     when (this["type"].string) {

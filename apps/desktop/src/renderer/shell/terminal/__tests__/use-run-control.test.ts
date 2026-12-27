@@ -5,7 +5,6 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const fx = vi.hoisted(() => ({
-  listeners: new Set<() => void>(),
   startRun: vi.fn(),
   toast: { info: vi.fn(), error: vi.fn() },
   store: {
@@ -28,12 +27,7 @@ const fx = vi.hoisted(() => ({
 
 vi.mock("../../use-git-refresh-key", () => ({ useGitRefreshKey: () => 0, triggerGitRefresh: vi.fn() }));
 vi.mock("../../../features/remote-hosts/computers-gate", () => ({ useComputersActive: () => false }));
-vi.mock("../../../platform/runtime", () => ({
-  nativeListen: async (_event: string, callback: () => void) => {
-    fx.listeners.add(callback);
-    return () => fx.listeners.delete(callback);
-  },
-}));
+vi.mock("../../../platform/runtime", () => ({ isNativeRuntime: () => true }));
 vi.mock("../../../state/use-active-workspace", () => ({
   useActiveWorkspace: () => ({ workspace: fx.workspace }),
 }));
@@ -107,9 +101,8 @@ it("Cmd+R starts the default script after another script ran last", async () => 
   await act(async () => root.unmount());
   root = createRoot(document.createElement("div"));
   await act(async () => root.render(createElement(Probe)));
-  expect(fx.listeners.size).toBe(1);
   await act(async () => {
-    for (const listener of fx.listeners) listener();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "r", code: "KeyR", metaKey: true }));
   });
   expect(started()).toEqual(["dev"]);
   expect(peekLastRunAction(fx.workspace.id)).toBe("dev");

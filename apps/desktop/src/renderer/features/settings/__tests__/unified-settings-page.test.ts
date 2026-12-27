@@ -605,6 +605,7 @@ describe("unified Settings rail", () => {
     expect([...container.querySelectorAll("h2")].map(h => h.textContent)).toEqual(expect.arrayContaining(["Chat", "Dashboard", "System"]));
     expect(page).toContain("Follow-up messages");
     expect(page).toContain("Resume chats when usage limits reset");
+    expect(page).toContain("Send messages with");
     expect(page).toContain("Hidden workspaces");
     expect(page).not.toContain("This Mac");
     expect(page).toContain("Restart on update");
@@ -618,6 +619,7 @@ describe("unified Settings rail", () => {
     expect(container.textContent).toContain("workspace-api-access-fixture");
     expect(container.textContent).toContain("local-commands-fixture");
     expect(container.textContent).not.toContain("Follow-up messages");
+    expect(container.textContent).not.toContain("Send messages with");
 
     state.saved.set(`${ORGANIZATION_OWNER}:section`, "user:computer-use");
     render();

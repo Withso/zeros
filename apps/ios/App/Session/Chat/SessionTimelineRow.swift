@@ -10,25 +10,32 @@ nonisolated struct SessionTimelineRow: Identifiable, Equatable, Sendable {
     var stopped: String?
     /// What an answer took, for its details.
     var turn: SessionTurn?
+    /// The files its turn changed.
+    var changes: [TurnChange] = []
 
     var id: String { item.id }
 
     /// The chat's rows and, after them, your messages that it doesn't have yet. A message keeps its id on the way into
     /// the chat, so its bubble stays the same one. `files`: what this iPhone sent along, which it can show at once.
     /// `above`: helpers that stand over the message field while they go on. The chat has their card once they are done.
-    static func all(_ items: [SessionItem], turns: [String: SessionTurn] = [:], outgoing: [OutgoingMessage],
+    /// `changes`: the files of the last turn, which stand under its answer.
+    static func all(_ items: [SessionItem], turns: [String: SessionTurn] = [:], changes: [TurnChange] = [], outgoing: [OutgoingMessage],
                     files: [String: [SessionAttachment]] = [:], stopped: [String: String] = [:],
                     above: Set<String> = []) -> [SessionTimelineRow] {
         var rows = (above.isEmpty ? items : items.compactMap { $0.without(above) }).map { item -> SessionTimelineRow in
             var row = SessionTimelineRow(item: item)
             if !stopped.isEmpty { row.stopped = stopped[item.id] }
             switch item {
-            case .words(let words) where words.isAnswer: row.turn = words.turn.flatMap { turns[$0] }
+            case .words(let words) where words.isAnswer:
+                row.turn = words.turn.flatMap { turns[$0] }
             case .message(let message) where !files.isEmpty:
                 if let sent = files[message.id] { row = SessionTimelineRow(item: .message(message.showing(sent)), stopped: row.stopped) }
             default: break
             }
             return row
+        }
+        if !changes.isEmpty, let answer = rows.lastIndex(where: { if case .words(let words) = $0.item { words.isAnswer } else { false } }) {
+            rows[answer].changes = changes
         }
         guard !outgoing.isEmpty else { return rows }
         let ids = Set(items.map(\.id))
@@ -36,7 +43,7 @@ nonisolated struct SessionTimelineRow: Identifiable, Equatable, Sendable {
             let sent = SessionMessage(id: message.id, text: message.text, attachments: files[message.id] ?? [], sentAt: nil,
                                       canEdit: false)
             if !sent.text.isEmpty || !sent.attachments.isEmpty {
-                rows.append(SessionTimelineRow(item: .message(sent), isOnItsWay: message.sending))
+                rows.append(SessionTimelineRow(item: .message(sent), isOnItsWay: message.sending, stopped: stopped[message.id]))
             }
         }
         return rows
@@ -72,8 +79,18 @@ enum SessionOutgoing {
         let items = model.chat.page?.items ?? []
         let inChat = delivered.map { id in items.contains { $0.id == id } } ?? false
         let outgoing = SendQueueFace.outgoing(sender.queue, sender.surroundings(inChat: inChat, running: !model.isAsleep))
+        let unread = sender.unread.map { OutgoingMessage(id: $0.id, text: $0.text) }
         // The workspace can have one before the server said that it took it.
-        return outgoing.filter { message in !items.contains { $0.id == message.id } }
+        return (unread + outgoing).filter { message in !items.contains { $0.id == message.id } }
+    }
+
+    /// Those of them that the server took, and when: a Stop's line stands under them too.
+    static func taken(_ model: SessionModel) -> [SessionItem] {
+        let sender = model.store.sender, shown = Set(messages(model).map(\.id))
+        return (sender.unread + sender.queue.unsettled).filter { shown.contains($0.id) }.map { sent in
+            .message(SessionMessage(id: sent.id, text: sent.text, attachments: [],
+                                    sentAt: Int(sent.deliveredAt.timeIntervalSince1970 * 1000), canEdit: false))
+        }
     }
 
     /// What was sent along with the messages on their way, by their id. It is read out of the saved requests, away from
@@ -81,7 +98,7 @@ enum SessionOutgoing {
     static func bodies(_ queue: ChatSendQueue, of ids: [String]) -> [String: Data] {
         var bodies: [String: Data] = [:]
         for entry in queue.entries where ids.contains(entry.id) && !entry.attachments.isEmpty { bodies[entry.id] = entry.body }
-        if let sent = queue.delivered, ids.contains(sent.id), sent.attachments?.isEmpty == false { bodies[sent.id] = sent.body }
+        for sent in queue.unsettled where ids.contains(sent.id) && sent.attachments?.isEmpty == false { bodies[sent.id] = sent.body }
         return bodies
     }
 

@@ -83,10 +83,12 @@ struct SessionTimelineTests {
         func words(_ id: String, isAnswer: Bool) -> SessionItem {
             .words(SessionWords(id: id, text: "", blocks: [], turn: "q", isAnswer: isAnswer, isWriting: false))
         }
-        let rows = SessionTimelineRow.all([words("between", isAnswer: false), words("answer", isAnswer: true)],
-                                          turns: ["q": SessionTurn(agent: "claude")], outgoing: [], stopped: ["answer": "Stopped by you"])
-        #expect(rows.map(\.turn?.agent) == [nil, "claude"])
-        #expect(rows.map(\.stopped) == [nil, "Stopped by you"])
+        let change = TurnChange(path: "/code/a.swift", kind: .modified, added: 2, removed: 1)
+        let rows = SessionTimelineRow.all([words("earlier", isAnswer: true), words("between", isAnswer: false), words("answer", isAnswer: true)],
+                                          turns: ["q": SessionTurn(agent: "claude")], changes: [change], outgoing: [], stopped: ["answer": "Stopped by you"])
+        #expect(rows.map(\.turn?.agent) == ["claude", nil, "claude"])
+        #expect(rows.map(\.changes) == [[], [], [change]])
+        #expect(rows.map(\.stopped) == [nil, nil, "Stopped by you"])
     }
 
     @Test func helpersOverTheMessageFieldDontStandInTheChatToo() {

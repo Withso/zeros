@@ -68,6 +68,7 @@ import { Badge, Tooltip } from "../../../shared/ui/primitives";
 import { RunStream } from "../../../shared/ui/loading";
 import { resolveIcon } from "../../../shared/ui/icon-registry";
 import { useWorkspaceStore } from "../../../state/store";
+import { useShortcut } from "../../../state/shortcuts";
 import { useActiveWorkspace } from "../../../state/use-active-workspace";
 import {
   documentIsVisible,
@@ -114,9 +115,12 @@ import { RUN_ADD_SUBTAB } from "../../terminal/terminal-tab-selection";
 import { selectTerminalPanelLayout, useTerminalPanelLayoutStore } from "../../terminal/terminal-panel-layout";
 import {
   focusTerminalSurface,
-  resolveTerminalHotkey,
+  terminalPanelTabIndex,
+  inWorkbenchTerminal,
+  terminalKeysAllowed,
   terminalPanelStripIds,
   workbenchTerminalTarget,
+  type TerminalHotkey,
 } from "../../terminal/terminal-hotkeys";
 import { requestWorkbenchReveal } from "../workbench-visibility-controller";
 import { focusLiveChatComposer } from "../../../features/agent/composer-file-attachment-delivery";
@@ -576,12 +580,32 @@ export function TerminalPanel({
   mainBodyRef.current = mainBody;
   const hotkeyRef = useRef<(event: KeyboardEvent) => void>(() => {});
   hotkeyRef.current = (event) => {
-    if (event.defaultPrevented) return;
-    const target = event.target instanceof Element ? event.target : null;
-    if (target?.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) return;
-    const terminalId = workbenchTerminalTarget(target);
-    const hotkey = resolveTerminalHotkey(event, terminalId !== null);
-    if (!hotkey) return;
+    if (event.defaultPrevented || !terminalKeysAllowed(event)) return;
+    const index = terminalPanelTabIndex(event);
+    if (index === null || !stripIds()[index]) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.repeat) runHotkey({ kind: "select", index }, workbenchTerminalTarget(event.target));
+  };
+  // A held key is taken too, or the terminal would type it.
+  const runKey = (kind: Exclude<TerminalHotkey["kind"], "select">) => (event: KeyboardEvent) => {
+    if (!event.repeat) runHotkey({ kind }, workbenchTerminalTarget(event.target));
+  };
+  const inTerminal = { enabled: hotkeysActive, capture: true, when: inWorkbenchTerminal };
+  useShortcut("close-terminal", runKey("close"), inTerminal);
+  useShortcut("new-terminal", runKey("new"), inTerminal);
+  useShortcut("focus-terminal", runKey("focus"), { enabled: hotkeysActive, capture: true, when: terminalKeysAllowed });
+  useShortcut("toggle-terminal-panel", runKey("toggle-panel"), { enabled: hotkeysActive && hasPanel, capture: true, when: terminalKeysAllowed });
+  function stripIds() {
+    return terminalPanelStripIds({
+      setupId: SETUP_SUBTAB,
+      runIds: actions.map((action) => runIdFor(action.id)),
+      runAddId: showRunAdd ? RUN_ADD_SUBTAB : null,
+      shellIds: plainTerminals.map((session) => session.id),
+      docked: dockedIds,
+    });
+  }
+  function runHotkey(hotkey: TerminalHotkey, terminalId: string | null) {
     const placement =
       terminalId === null
         ? null
@@ -590,18 +614,6 @@ export function TerminalPanel({
           : dockedIds.has(terminalId)
             ? "panel"
             : null;
-    const stripIds = terminalPanelStripIds({
-      setupId: SETUP_SUBTAB,
-      runIds: actions.map((action) => runIdFor(action.id)),
-      runAddId: showRunAdd ? RUN_ADD_SUBTAB : null,
-      shellIds: plainTerminals.map((session) => session.id),
-      docked: dockedIds,
-    });
-    if (hotkey.kind === "toggle-panel" && !hasPanel) return;
-    if (hotkey.kind === "select" && !stripIds[hotkey.index]) return;
-    event.preventDefault();
-    event.stopPropagation();
-    if (event.repeat) return;
     const focusMain = () => focusTerminalSurface(() => mainBodyRef.current);
     const focusPanel = () =>
       focusTerminalSurface(
@@ -638,7 +650,7 @@ export function TerminalPanel({
         return;
       }
       case "select":
-        handleActivate(stripIds[hotkey.index]!);
+        handleActivate(stripIds()[hotkey.index]!);
         return openPanel();
       case "close":
         if (placement === "tab" && mainTab && terminalId)
@@ -658,7 +670,7 @@ export function TerminalPanel({
         addWorkbenchTerminal(folderKey, placement, scope);
         return placement === "tab" ? focusMain() : focusPanel();
     }
-  };
+  }
   useEffect(() => {
     if (!hotkeysActive) return;
     const handler = (event: KeyboardEvent) => hotkeyRef.current(event);

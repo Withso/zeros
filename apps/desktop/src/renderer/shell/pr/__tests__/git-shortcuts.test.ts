@@ -17,7 +17,6 @@ import { onWorkbenchRevealRequest } from "../../workbench/workbench-visibility-c
 import {
   GIT_SHORTCUT_REQUEST_MS,
   gitShortcutsFor,
-  matchGitShortcut,
   requestGitShortcut,
   resetGitShortcutsForTests,
   runGitShortcut,
@@ -31,10 +30,6 @@ function workspace(patch: Partial<Workspace> = {}): Workspace {
   return { id: "ws-1", path: folder, prNumber: null, prUrl: null, ...patch } as Workspace;
 }
 
-function key(init: KeyboardEventInit) {
-  return new KeyboardEvent("keydown", init);
-}
-
 beforeEach(() => {
   resetGitShortcutsForTests();
   mocks.toastError.mockReset();
@@ -42,25 +37,6 @@ beforeEach(() => {
   useWorkspaceStore.setState({ activeChatId: null, newAgentFolder: folder, activePage: "workspace" });
 });
 afterEach(() => vi.useRealTimers());
-
-describe("matchGitShortcut", () => {
-  it("maps each Command chord", () => {
-    expect(matchGitShortcut(key({ key: "P", code: "KeyP", metaKey: true, shiftKey: true }))).toBe("create-pr");
-    expect(matchGitShortcut(key({ key: "K", code: "KeyK", metaKey: true, shiftKey: true }))).toBe("commit-and-push");
-    expect(matchGitShortcut(key({ key: "M", code: "KeyM", metaKey: true, shiftKey: true }))).toBe("merge");
-    expect(matchGitShortcut(key({ key: "X", code: "KeyX", metaKey: true, shiftKey: true }))).toBe("fix-checks");
-    expect(matchGitShortcut(key({ key: "G", code: "KeyG", metaKey: true, shiftKey: true }))).toBe("open-on-github");
-    expect(matchGitShortcut(key({ key: "C", code: "KeyC", metaKey: true, shiftKey: true }))).toBe("show-uncommitted");
-    expect(matchGitShortcut(key({ key: "¬", code: "KeyL", metaKey: true, altKey: true }))).toBe("pull");
-  });
-
-  it("leaves other chords alone", () => {
-    expect(matchGitShortcut(key({ key: "p", code: "KeyP", metaKey: true }))).toBeNull();
-    expect(matchGitShortcut(key({ key: "L", code: "KeyL", metaKey: true, shiftKey: true }))).toBeNull();
-    expect(matchGitShortcut(key({ key: "P", code: "KeyP", ctrlKey: true, shiftKey: true }))).toBeNull();
-    expect(matchGitShortcut(key({ key: "¬", code: "KeyL", metaKey: true, altKey: true, shiftKey: true }))).toBeNull();
-  });
-});
 
 describe("gitShortcutsFor", () => {
   it("offers Create pull request before a PR, and the PR steps after", () => {

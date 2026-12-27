@@ -83,7 +83,7 @@ describe("Files tab explorer placement", () => {
     const searchSidebar = read("../files-search-sidebar.tsx");
     expect(searchSidebar).toContain('data-testid="files-search-sidebar"');
     expect(searchSidebar).toMatch(
-      /search\.trim\(\)\s*&&\s*\([\s\S]*<WorkspaceFileTree/,
+      /words\s*&&\s*\([\s\S]*<WorkspaceFileTree/,
     );
     expect(searchSidebar).not.toContain("Popover");
     expect(searchSidebar).not.toContain('role="dialog"');

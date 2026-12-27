@@ -93,6 +93,7 @@ import { onWorktreeContentChange, type GitWatcher } from "./git/watch";
 import { createLocalWatchHost, type WatchHostClient } from "./git/watch-host-client";
 import { invalidateWorkspaceChangeProbes } from "./git/workspace-change-probe";
 import { fetchCreatedWorkspaceSubmodules } from "./git/submodules";
+import { savedTool } from "./transport/local-tool-result";
 import { LocalTransport } from "./transport/local";
 import type { Transport, TransportClient } from "./transport/types";
 import {
@@ -777,6 +778,8 @@ const EXPECTED_ENGINE_ERROR_CODES = new Set<string>([
   "REMOTE_PATH_DENIED",
   "REMOTE_OP_NOT_ALLOWED",
   "APPROVAL_DENIED",
+  "FILE_SEARCH_ENDED",
+  "FILE_SEARCH_PATTERN",
 ]);
 
 function engineErrorSeverity(
@@ -7818,12 +7821,16 @@ export class ZerosEngine {
 
   private deliverSessionUpdate(agentId: string, notification: SessionNotification): void {
     const executionId = notification.executionId ?? notification.sessionId;
+    const kind = notification.update.sessionUpdate;
+    const tool = kind === "tool_call" || kind === "tool_call_update";
+    const saved = tool && this.persistSessionUpdate(executionId, notification);
     this.routeSessionScoped(executionId, createMessage({
+      ...(saved && { [savedTool]: saved }),
       type: "AGENT_SESSION_UPDATE", source: "engine", agentId, executionId,
       notification: notification as never,
       ...(this.sessionChat.get(executionId) ? { chatId: this.sessionChat.get(executionId) } : {}),
     }));
-    if (notification.update.sessionUpdate !== "turn_usage_update") this.persistSessionUpdate(executionId, notification);
+    if (!tool && kind !== "turn_usage_update") this.persistSessionUpdate(executionId, notification);
   }
 
   /** Some adapters never echo prompts; persist now and use the shared reducer
@@ -8079,7 +8086,7 @@ export class ZerosEngine {
      *  prior list) — lets persistUserPrompt stamp inline pills/chips onto the
      *  fresh user bubble without touching already-persisted earlier turns. */
     enrichNew?: (m: AgentMessage) => AgentMessage,
-  ): void {
+  ): string | undefined {
     const chatId = this.sessionChat.get(sessionId);
     if (!chatId) return;
     try {
@@ -8118,6 +8125,7 @@ export class ZerosEngine {
       // AGENT_SESSION_UPDATE is dropped (no slot / mid force-respawn) — the
       // "messages don't sync Mac↔web" fix.
       this.scheduleMessagesChanged(chatId);
+      return changed[0]?.id;
     } catch {
       // Persistence must never disturb the live stream.
     }

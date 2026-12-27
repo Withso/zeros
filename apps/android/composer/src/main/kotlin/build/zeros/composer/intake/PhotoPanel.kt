@@ -10,9 +10,11 @@ import androidx.annotation.ChecksSdkIntAtLeast
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.photopicker.embedded.compose.EmbeddedPhotoPicker
 import androidx.photopicker.embedded.compose.rememberEmbeddedPhotoPickerState
+import kotlinx.coroutines.isActive
 
 /** Whether Android can show its photo window as a part of the screen. Without it, there is `IntakeWindows.photos`. */
 @get:ChecksSdkIntAtLeast(api = PANEL_SINCE, extension = Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
@@ -42,6 +44,7 @@ public fun PhotoPanel(
     provider: EmbeddedPhotoPickerProvider? = null,
 ) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE || !hasPhotoPanel) return
+    val here = rememberCoroutineScope()
     val state =
         rememberEmbeddedPhotoPickerState(
             initialExpandedValue = isWhole,
@@ -49,7 +52,8 @@ public fun PhotoPanel(
             onUriPermissionGranted = onChoose,
             onUriPermissionRevoked = onTakeOut,
             onSelectionComplete = onDone,
-            onError = { onFail() },
+            // Android also calls this after the whole screen was closed.
+            onError = { if (here.isActive) onFail() },
         )
     val looks =
         remember {

@@ -34,6 +34,9 @@ public class AboveState {
     /** The message of the session that is in the field again. */
     public var changing: String? by mutableStateOf(null)
 
+    /** The ask whose card stood long enough to be seen. Before that nobody writes an answer to it. */
+    internal var seen: String? by mutableStateOf(null)
+
     /** Something short that was just tried and didn't go as the person wanted. */
     internal var said: Said? by mutableStateOf(null)
 
@@ -56,14 +59,14 @@ public class AboveState {
 
     /**
      * Takes [words] from the message field as what the person says to [front]. [onAnswer] gets the whole answer, once
-     * there is one. False for words that are a message.
+     * there is one. False for words that are a message, as all are that were sent just when the card came.
      */
     public fun take(
         words: String,
         front: WaitingAsk?,
         onAnswer: (Answer) -> Unit,
     ): Boolean =
-        when (val ask = front?.ask) {
+        when (val ask = front?.ask?.takeIf { it.id == seen }) {
             is Question -> {
                 val draft = drafts.of(ask)
                 val page = draft.page

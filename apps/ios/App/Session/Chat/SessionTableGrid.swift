@@ -19,37 +19,110 @@ struct SessionTableGrid: View {
 
     var body: some View {
         let columns = rows.first?.count ?? 0
-        // A long text in a wide table wraps too, or the table would be as long as the text.
-        SessionTableLayout(columns: columns, widest: min(240 * hundred / 100, 300), least: least) {
+        SessionTableLayout(columns: columns, widest: SessionTableCell.widest(hundred), least: least) {
             ForEach(0..<rows.count * columns, id: \.self) { index in
                 cell(row: index / columns, column: index % columns)
             }
         }
     }
 
-    @ViewBuilder private func cell(row: Int, column: Int) -> some View {
-        let staysTop = row == 0 && pinned.head, staysLeft = column == 0 && pinned.column
+    private func cell(row: Int, column: Int) -> some View {
+        let cell = SessionTableCell(words: rows[row][column], isHead: row == 0, column: column, columns: rows[row].count, pinned: pinned)
+        return cell.zIndex(cell.layer)
+    }
+}
+
+/// A table with too many cells to lay them all out at once: only the rows in sight are there. Their widths are worked out
+/// before, from the longest words of each column.
+struct SessionLongTable: View {
+    let rows: [[AttributedString]]
+    let least: CGFloat
+    let pinned: SessionTableGrid.Pinned
+    @State private var own: [CGFloat] = []
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let widths = SessionTableLayout.fitted(own, to: least > own.reduce(0, +) ? least : nil)
+        LazyVStack(alignment: .leading, spacing: 0, pinnedViews: .sectionHeaders) {
+            if let head = rows.first, widths.count == head.count {
+                Section {
+                    ForEach(1..<rows.count, id: \.self) { line($0, widths) }
+                } header: {
+                    // Apple keeps it at the top.
+                    line(0, widths).background(ZerosColor.canvas)
+                }
+            }
+        }
+        .frame(width: max(least, widths.reduce(0, +)), alignment: .leading)
+        .onChange(of: typeSize, initial: true) { own = Self.widths(rows) }
+    }
+
+    private func line(_ row: Int, _ widths: [CGFloat]) -> some View {
+        HStack(alignment: .top, spacing: 0) {
+            ForEach(widths.indices, id: \.self) { column in
+                let cell = SessionTableCell(words: rows[row][column], isHead: row == 0, column: column, columns: widths.count,
+                                            pinned: .init(head: false, column: pinned.column))
+                cell.frame(width: widths[column]).zIndex(cell.layer)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// A few of the longest words are measured, for the longest one by its letters isn't always the widest.
+    static func widths(_ rows: [[AttributedString]]) -> [CGFloat] {
+        let scale = UIFontMetrics(forTextStyle: .subheadline), columns = rows.first?.count ?? 0
+        let fonts = [UIFont.systemFont(ofSize: scale.scaledValue(for: 14), weight: .semibold), UIFont.systemFont(ofSize: scale.scaledValue(for: 15))]
+        let widest = SessionTableCell.widest(scale.scaledValue(for: 100)), sides = SessionTableCell.sides(columns)
+        return (0..<columns).map { column in
+            let words = rows.map { String($0[column].characters) }
+            let longest = words.indices.dropFirst().sorted { words[$0].utf16.count > words[$1].utf16.count }.prefix(8)
+            let wide = ([0] + longest).map { row in
+                (words[row] as NSString).size(withAttributes: [.font: fonts[row == 0 ? 0 : 1]]).width
+            }.max() ?? 0
+            return min(widest, (wide + sides.leading + sides.trailing).rounded(.up) + 1)
+        }
+    }
+}
+
+/// One cell, with what keeps it in its place while the table scrolls.
+struct SessionTableCell: View {
+    let words: AttributedString
+    let isHead: Bool
+    let column: Int
+    let columns: Int
+    let pinned: SessionTableGrid.Pinned
+
+    /// More columns than two stand further apart, so that they read as columns while they scroll.
+    static func sides(_ columns: Int) -> (leading: CGFloat, trailing: CGFloat) { (12, columns > 2 ? 34 : 12) }
+
+    /// A long text in a wide table wraps too, or the table would be as long as the text. `hundred`: what 100 points have
+    /// become with the text size.
+    static func widest(_ hundred: CGFloat) -> CGFloat { min(240 * hundred / 100, 300) }
+
+    private var staysTop: Bool { isHead && pinned.head }
+    private var staysLeft: Bool { column == 0 && pinned.column }
+    /// What stays is over what moves.
+    var layer: Double { staysTop && staysLeft ? 3 : staysTop ? 2 : staysLeft ? 1 : 0 }
+
+    var body: some View {
         if staysTop || staysLeft {
-            words(row: row, column: column)
+            cell
                 // What stays covers what moves under it, also beside the notch when the iPhone is turned.
                 .background { ZerosColor.canvas.padding(.leading, staysLeft ? -80 : 0) }
-                .visualEffect { content, proxy in
-                    let frame = proxy.frame(in: .named(Self.space))
+                .visualEffect { [staysTop, staysLeft] content, proxy in
+                    let frame = proxy.frame(in: .named(SessionTableGrid.space))
                     return content.offset(x: staysLeft ? max(0, -frame.minX) : 0, y: staysTop ? max(0, -frame.minY) : 0)
                 }
-                .zIndex(staysTop && staysLeft ? 3 : staysTop ? 2 : 1)
         } else {
-            words(row: row, column: column)
+            cell
         }
     }
 
-    private func words(row: Int, column: Int) -> some View {
-        let isHead = row == 0
-        let color = isHead || column > 0 ? ZerosColor.secondary : ZerosColor.ink
-        return SessionText(rows[row][column], style: isHead ? .columnTitle : .cell, color: color)
+    private var cell: some View {
+        let sides = Self.sides(columns)
+        return SessionText(words, style: isHead ? .columnTitle : .cell, color: isHead || column > 0 ? ZerosColor.secondary : ZerosColor.ink)
             .padding(.vertical, 9).padding(.top, isHead ? 0 : 0.5)
-            // More columns than two stand further apart, so that they read as columns while they scroll.
-            .padding(.leading, 12).padding(.trailing, rows[row].count > 2 ? 34 : 12)
+            .padding(.leading, sides.leading).padding(.trailing, sides.trailing)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .overlay(alignment: .top) { if !isHead { ZerosColor.ink.opacity(0.08).frame(height: 0.5) } }
             .background(ZerosColor.ink.opacity(isHead ? 0.05 : 0))
