@@ -50,12 +50,35 @@ final class SessionShownTests: SessionCase {
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         shoot(app, "session-154-page-row", settled: row)
         row.tap()
-        XCTAssertTrue(app.webViews.staticTexts["140 ms for each piece"].waitForExistence(timeout: 15), "The page’s own code didn’t run")
+        // The first page after a start waits for WebKit's own processes, half a minute on a busy simulator. Until it is there
+        // the loader stays on the dark sheet.
+        let words = app.webViews.staticTexts["140 ms for each piece"], deadline = Date().addingTimeInterval(90)
+        var lightest = 0.0
+        repeat {
+            for _ in 1...4 { lightest = max(lightest, lightness(app)) }
+        } while !words.exists && Date() < deadline
+        XCTAssertTrue(words.exists, "The page’s own code didn’t run")
+        XCTAssertLessThan(lightest, 0.5, "The page was white before it was drawn")
         shoot(app, "session-154-page")
         // A page's own slider tells the test nothing about its places, so a finger pulls its knob.
         let slider = app.webViews.sliders.firstMatch
         slider.coordinate(withNormalizedOffset: CGVector(dx: 0.26, dy: 0.5))
             .press(forDuration: 0.1, thenDragTo: slider.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)))
-        XCTAssertTrue(app.webViews.staticTexts["140 ms for each piece"].waitForNonExistence(timeout: 5), "The page’s slider did nothing")
+        XCTAssertTrue(words.waitForNonExistence(timeout: 5), "The page’s slider did nothing")
+    }
+
+    /// How light the middle of the screen is, from 0 to 1.
+    @MainActor private func lightness(_ app: XCUIApplication) -> Double {
+        guard let screen = app.screenshot().image.cgImage else { return 0 }
+        let size = CGSize(width: screen.width, height: screen.height)
+        guard let middle = screen.cropping(to: CGRect(origin: .zero, size: size).insetBy(dx: size.width / 4, dy: size.height / 4))
+        else { return 0 }
+        var greys = [UInt8](repeating: 0, count: 16 * 16)
+        greys.withUnsafeMutableBytes { bytes in
+            CGContext(data: bytes.baseAddress, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 16,
+                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)?
+                .draw(middle, in: CGRect(x: 0, y: 0, width: 16, height: 16))
+        }
+        return Double(greys.reduce(0) { $0 + Int($1) }) / Double(greys.count) / 255
     }
 }
