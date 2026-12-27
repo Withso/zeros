@@ -25,6 +25,34 @@ suite("a saved interaction result", () => {
     expect(response.status).toBe(200);
     return response.json();
   }
+  it.each([false, true])("keeps settled steps through legacy updates and reordered replacements, never through removal or reuse (shared=%s)", async shared => {
+    const row = { msgId: "a", kind: "tool", createdAt: 1, payload: JSON.stringify({ toolCallId: "step" }) };
+    const decision = { result: { reason: "answered" as const, replyId: "winner" }, permission: { state: "allowed" as const, scope: "session" as const } };
+    const write = (rows: (typeof row & Partial<typeof decision>)[], replace?: true) =>
+      f.store.writeHistory(f.workspace.id, { messages: { chatId: "chat", rows, replace } });
+    const read = async () => (await post("history", { op: "messages.window", params: { chatId: "chat" } }, shared, feature)).result.messages;
+    const saved = { ...row, ...decision };
+    await write([saved]);
+    await write([row]);
+    expect(await read()).toEqual([saved]);
+    await write([row], true);
+    expect(await read()).toEqual([saved]);
+    const text = { ...row, kind: "text", msgId: "prior", payload: "{}" };
+    const output = { ...row, payload: JSON.stringify({ toolCallId: "step", status: "completed" }) };
+    await write([text, output], true);
+    expect(await read()).toEqual([text, { ...output, ...decision }]);
+    const unrelated = { ...row, payload: JSON.stringify({ toolCallId: "different" }) };
+    await write([unrelated]);
+    expect(await read()).toEqual([text, unrelated]);
+    await write([saved], true);
+    await write([], true);
+    await write([row]);
+    expect(await read()).toEqual([row]);
+    await write([saved]);
+    await write([{ ...row, createdAt: 2 }], true);
+    expect(await read()).toEqual([{ ...row, createdAt: 2 }]);
+  });
+
   it.each([false, true])("keeps a result with its row across window, range, and delta reads (shared=%s)", async shared => {
     const row = { msgId: "q", kind: "tool", createdAt: 1, payload: JSON.stringify({ kind: "tool", toolCallId: "q" }) };
     const result = { reason: "answered" as const, replyId: "winning" };

@@ -2,6 +2,7 @@ import { cp, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { CloudV2ControlFrameSchema } from "@zeros/protocol/cloud-v2-relay";
 import type { QuestionRequest } from "@zeros/protocol/agent-events";
 import type { BridgeMessage } from "@zeros/protocol/messages";
 import { CloudWorker } from "../worker";
@@ -14,13 +15,22 @@ const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of cleanups.splice(0)) await close(); vi.restoreAllMocks(); vi.useRealTimers(); });
 const until = (read: () => unknown) => expect.poll(read, { timeout: 2000, interval: 5 });
 
+const resultConfig = { ...config, agentInteractions: 1, interactionResults: 1 };
+const resultOpen = { t: "open", clientId: CLIENT_A, interactionResults: true };
+it("negotiates interaction results on configuration and on each socket separately", () => {
+  expect(CloudV2ControlFrameSchema.safeParse(resultConfig).success).toBe(true);
+  expect(CloudV2ControlFrameSchema.safeParse(resultOpen).success).toBe(true);
+});
+
 async function fixture(enabled = true, results = false) {
   const directory = await mkdtemp(join(tmpdir(), "zeros-input-")), relay = new FakeRelay(), driver = new FakeDriver();
   let nextDriver = driver;
   const worker = new CloudWorker({ directory, transport: relay, prepareCheckout: async () => {}, drivers: { codex: () => nextDriver } });
   cleanups.push(async () => { await worker.dispose(); await rm(directory, { recursive: true, force: true }); });
-  worker.start(); await relay.receive({ ...config, ...(enabled ? { agentInteractions: 1 } : {}), ...(results ? { interactionResults: 1 } : {}) });
-  await relay.receive({ t: "open", clientId: CLIENT_A, ...(results ? { interactionResults: true } : {}) });
+  worker.start();
+  // Exercise settlement even on the released parser, which only accepts the original frames.
+  await relay.receive(results && CloudV2ControlFrameSchema.safeParse(resultConfig).success ? resultConfig : { ...config, ...(enabled ? { agentInteractions: 1 } : {}) });
+  await relay.receive(results && CloudV2ControlFrameSchema.safeParse(resultOpen).success ? resultOpen : { t: "open", clientId: CLIENT_A });
   const opening = browserFrame("AGENT_NEW_SESSION", { agentId: "codex", chatId: "chat", cwd: config.workspace.checkoutPath });
   await relay.request(CLIENT_A, opening);
   const created = relay.response(opening.id) as Extract<BridgeMessage, { type: "AGENT_SESSION_CREATED" }>;
@@ -53,7 +63,10 @@ it("keeps the winning reply on retry and in saved history, without changing rele
   const receipts = f.relay.bridge("AGENT_QUESTION_SETTLED");
   expect(receipts.filter(r => r.clientId === CLIENT_A)).toMatchObject([{ frame: { result } }, { frame: { result } }]);
   expect(receipts.filter(r => r.clientId === CLIENT_B)).toHaveLength(2);
-  for (const r of receipts.filter(r => r.clientId === CLIENT_B)) expect(r.frame).not.toHaveProperty("result");
+  for (const r of receipts.filter(r => r.clientId === CLIENT_B)) expect(r.frame).toStrictEqual({
+    type: "AGENT_QUESTION_SETTLED", id: expect.any(String), source: "engine", timestamp: expect.any(Number),
+    agentId: "codex", chatId: "chat", questionId: "question", outcome: { outcome: "answered", answers: [{ questionId: "route", selectedOptionIds: ["A"] }] },
+  });
   const saved = await f.history();
   f.driver.complete();
   await until(() => f.relay.bridge("AGENT_PROMPT_COMPLETE").length).toBe(1);
@@ -70,6 +83,7 @@ it.each([
   ["cancel", "reject_always", { state: "denied" }],
 ] as const)("keeps a permission (%s) separate from tool progress on replay", async (optionId, kind, permission) => {
   const f = await fixture(true, true);
+  await f.relay.receive({ t: "open", clientId: CLIENT_B });
   const pending = f.driver.opened!.onPermission!({ sessionId: f.executionId, nativeRequestId: "command",
     toolCall: { toolCallId: "step", title: "Run", kind: "execute" }, options: [{ optionId, name: "Choose", kind }] });
   await until(() => f.relay.bridge("AGENT_PERMISSION_REQUEST").length).toBe(1);
@@ -82,7 +96,12 @@ it.each([
   }));
   await pending;
   const result = { reason: "answered", replyId: expect.any(String) };
-  expect(f.relay.bridge("AGENT_PERMISSION_SETTLED")[0]?.frame).toMatchObject({ result, permission });
+  const settlements = f.relay.bridge("AGENT_PERMISSION_SETTLED");
+  expect(settlements.find(r => r.clientId === CLIENT_A)?.frame).toMatchObject({ result, permission });
+  expect(settlements.find(r => r.clientId === CLIENT_B)?.frame).toStrictEqual({
+    type: "AGENT_PERMISSION_SETTLED", id: expect.any(String), source: "engine", timestamp: expect.any(Number),
+    chatId: "chat", agentId: "codex", permissionId: ask.permissionId, sessionId: f.executionId, executionId: f.executionId,
+  });
   f.driver.emit({ sessionUpdate: "tool_call_update", toolCallId: "step", status: "failed", rawOutput: "later output" });
   f.driver.complete(); // End the turn to flush its streaming tail.
   await until(() => mirrored()?.payload.includes("later output")).toBe(true);
