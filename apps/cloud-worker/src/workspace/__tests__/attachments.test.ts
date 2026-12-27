@@ -122,3 +122,25 @@ it("refuses malformed or mixed requests and keeps the existing transfer cap and 
   expect(await readdir(join(state, "attachment-uploads"))).toHaveLength(3);
   expect(await send({ uploadId: "five" })).toMatchObject({ bytes: 1 });
 });
+
+it("recovers a lost final reply only for the same owner, upload and verified bytes", async () => {
+  const { service, args, root } = await fixture();
+  const send = (userId: string, fields: Record<string, unknown>) =>
+    operationEnvironment.run({ git: {}, zeros: {}, requester: { userId } }, () =>
+      service.handle("attachment.write", { ...args, base64: undefined, ...fields }));
+  const probe = { resume: { sha256, probe: true } };
+  const last = { offset: 2, resume: { sha256, chunk: "Aw==" } };
+  await send("a", { resume: { sha256, chunk: "AQI=" } });
+  const completed = await send("a", last);
+  expect(await send("a", probe)).toEqual(completed);
+  expect(await send("a", last)).toEqual(completed);
+  await expect(send("b", probe)).rejects.toThrow();
+  await expect(send("b", last)).rejects.toThrow();
+  await expect(send("a", { ...probe, attachmentId: "another" })).rejects.toThrow();
+  await expect(send("a", { ...last, resume: { sha256, chunk: "BA==" } })).rejects.toThrow();
+  const path = join(root, ".context/attachments/a/clip.mp4");
+  await writeFile(path, Buffer.from([1, 2, 4]));
+  await expect(send("a", probe)).rejects.toThrow();
+  await expect(send("a", last)).rejects.toThrow();
+  expect(await readFile(path)).toEqual(Buffer.from([1, 2, 4]));
+});
