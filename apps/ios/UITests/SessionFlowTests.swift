@@ -56,7 +56,7 @@ final class SessionFlowTests: SessionAsksCase {
         let line = app.staticTexts["Now with Sonnet 5.6"]
         XCTAssertTrue(line.waitForExistence(timeout: 10))
         XCTAssertEqual(lines.count, 1)
-        XCTAssertLessThan(message(app, "Ready.").frame.maxY, line.frame.midY)
+        XCTAssertLessThan(words(app, "Ready.").frame.maxY, line.frame.midY)
         XCTAssertLessThan(line.frame.midY, message(app, "Build it").frame.minY)
         shoot(app, "session-44-model", settled: line)
     }

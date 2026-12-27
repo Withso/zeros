@@ -173,7 +173,13 @@ struct SessionPageTests {
         let page = Script.page([turn("Plan", "claude-opus-5-5"), .agent("Ready"),
                                 turn("Build", "claude-sonnet-5-6"), fallback, .agent("Done"),
                                 turn("Check", "claude-opus-5-5"), .agent("Checked")])
-        #expect(Script.lines(page) == ["you: Plan", "answer: Ready", "you: Build", "answer: Done", "you: Check", "answer: Checked"])
+        #expect(Script.lines(page) == ["you: Plan", "answer: Ready", "you: Build", "line: Now with Sonnet 5.6",
+                                       "answer: Done", "you: Check", "answer: Checked"])
+        var quiet = fallback
+        quiet.fields["display"] = "quiet"
+        let hidden = Script.page([turn("Plan", "claude-opus-5-5"), .agent("Ready"),
+                                  turn("Build", "claude-sonnet-5-6"), quiet, .agent("Done")])
+        #expect(!Script.lines(hidden).contains { $0.hasPrefix("line:") })
     }
 
     @Test("44: another mode, model or agent") func switches() {
@@ -191,6 +197,7 @@ struct SessionPageTests {
             == "line: Now with Codex, GPT 5.6")
         #expect(harness("Switched to Codex", ["fromAgentId": "claude", "toAgentId": "codex", "toModel": .null, "harnessChanged": true])
             == "line: Now with Codex")
+        #expect(line(.agent("Zeros now uses another model.", ["phase": "commentary", "modelFallback": ["toModel": "claude-haiku-5"]])) == "line: Now with Haiku 5")
         #expect(line(.tool("EnterPlanMode", "other")) == "line: Switched to Plan")
     }
 
