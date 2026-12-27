@@ -63,7 +63,7 @@ private val ReviewVerdict.words
 
 /** Stands for a person. It has the size of a picture, so it doesn't grow with the text. */
 @Composable
-private fun FirstLetter(name: String) {
+internal fun FirstLetter(name: String) {
     if (name.isEmpty()) return
     val size = with(LocalDensity.current) { 10.dp.toSp() }
     Box(

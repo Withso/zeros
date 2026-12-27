@@ -63,6 +63,7 @@ import build.zeros.session.chat.OpenedChat
 import build.zeros.session.chat.noticeOf
 import build.zeros.session.chat.rememberLiveChat
 import build.zeros.session.workspace.Over
+import build.zeros.session.workspace.WorkspaceDesk
 import build.zeros.session.workspace.WorkspaceDeskRequests
 import build.zeros.session.workspace.rememberWorkspaceDesk
 import kotlinx.coroutines.CoroutineScope
@@ -177,7 +178,7 @@ public fun SessionScreen(
             requests.field = field
             requests.openPage = live.phone::open
         }
-        if (field != null) ShowOpened(field.session, live, rooms)
+        if (field != null) ShowOpened(field.session, live, rooms, around)
         front.Follow(live, field?.composer)
         val missing = live.state as? ChatContentState.Nothing
         val isMaking = workspace?.state?.known == WorkspaceState.Creating
@@ -265,6 +266,7 @@ private class SessionInFront {
                     } else {
                         null
                     },
+                attach = fields.composers::attach,
                 goTo = { chatId, messageId -> goal = chatId to messageId },
                 openContext = composer?.let { it::showContext },
                 openTools = composer?.let { it::showTools },
@@ -334,8 +336,9 @@ private fun ShowOpened(
     session: OpenSession,
     chat: OpenedChat,
     rooms: WorkspaceRooms,
+    around: WorkspaceDesk,
 ) {
-    LaunchedEffect(session, chat) {
+    LaunchedEffect(session, chat, around) {
         session.shown.collect { shown ->
             when (shown) {
                 is Shown.Named -> {
@@ -350,7 +353,7 @@ private fun ShowOpened(
                 is Shown.Tile -> {
                     when (val content = shown.content) {
                         is TileContent.Chat -> rooms.show(content.chatId)
-                        is TileContent.Comment -> content.url?.let(chat.phone::open)
+                        is TileContent.Comment -> around.openComment(content)
                         is TileContent.File, is TileContent.PastedText, is TileContent.Quote -> Unit
                     }
                 }

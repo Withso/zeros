@@ -144,7 +144,8 @@ private fun WorkspaceDesk.PullRequest(around: OpenWorkspace) {
                 ?.map { it.path }
                 ?.ifEmpty { null }
         }
-    WhileStarted(page) { page.stayCurrent() }
+    val comments = remember(page, this) { PullCommentActions(this) }
+    WhileStarted(page) { page.stayCurrent { comments.hasRead = true } }
     DisposableEffect(page) {
         // The page is also gone from the screen for a moment when the phone is turned.
         onDispose { if (DeskPage.PullRequest !in opened.pages) page.close() }
@@ -155,12 +156,14 @@ private fun WorkspaceDesk.PullRequest(around: OpenWorkspace) {
     }
     PullRequestPage(
         state = state,
+        comments = comments,
         actions = remember(this, page) { PageActions(this, page) },
         conflictingFiles = conflicts,
         isAgentWorking = isAgentWorking,
         // A job for a workspace that can't work, such as an archived one, would wait where nobody sees it.
         isFixHidden = requests.send == null || rights?.mayWrite != true,
     )
+    comments.Over(state)
 }
 
 private class PageActions(

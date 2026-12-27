@@ -31,6 +31,8 @@ import build.zeros.core.changes.TurnChanges
 import build.zeros.core.changes.TurnChangesReader
 import build.zeros.core.changes.turnPullRequest
 import build.zeros.core.chat.Chat
+import build.zeros.core.chat.ChatAddress
+import build.zeros.core.composer.TileContent
 import build.zeros.core.composer.UnsentDraft
 import build.zeros.core.home.Connection
 import build.zeros.core.home.OpenWorkspace
@@ -66,6 +68,7 @@ public class WorkspaceDeskRequests(
     public val goTo: ((chatId: String, messageId: String) -> Unit)? = null,
     public val openContext: (() -> Unit)? = null,
     public val openTools: (() -> Unit)? = null,
+    public val attach: ((chat: ChatAddress, comment: TileContent.Comment) -> Boolean)? = null,
 )
 
 /**
@@ -78,6 +81,7 @@ public class WorkspaceDesk internal constructor(
     private val workspaceId: String,
     seen: SeenOnDesk,
     internal val opened: OpenedOnDesk,
+    internal val visit: PullVisit,
     internal val notices: SessionNotices,
     private val scope: CoroutineScope,
     private val phone: DeskPhone,
@@ -199,7 +203,7 @@ public class WorkspaceDesk internal constructor(
             files = turn.files,
             pullRequest = if (isLast) workspace?.turnPullRequest(pull()) else null,
             onChanges = { openChanges(turn) },
-            onPullRequest = { open(DeskPage.PullRequest) },
+            onPullRequest = ::openPullRequest,
             modifier = modifier,
         )
     }
@@ -232,7 +236,20 @@ public class WorkspaceDesk internal constructor(
         around?.let { WorkspaceAsleepPage(it.sleep) }
     }
 
-    public fun openPullRequest(): Unit = open(DeskPage.PullRequest)
+    public fun openPullRequest() {
+        visit.begin(sessions.current?.id)
+        open(DeskPage.PullRequest)
+    }
+
+    internal fun openComment(tile: TileContent.Comment) {
+        val source = tile.source
+        if (source == null || around?.pullRequest?.value == null) {
+            tile.url?.takeIf { it.startsWith("https://") }?.let(::browse)
+            return
+        }
+        openPullRequest()
+        visit.target = CommentLink(source.repository, source.number, tile.id, tile.url)
+    }
 
     /** All changes of the branch, or first the ones of one [turn]. */
     public fun openChanges(turn: TurnChanges? = null) {
@@ -259,6 +276,7 @@ public class WorkspaceDesk internal constructor(
     }
 
     internal fun closePage() {
+        if (opened.pages.lastOrNull() == DeskPage.PullRequest) visit.clear()
         opened.pages = opened.pages.dropLast(1)
     }
 
@@ -266,6 +284,7 @@ public class WorkspaceDesk internal constructor(
     internal fun closeAll() {
         opened.menu = null
         opened.sheet = null
+        visit.clear()
         opened.pages = emptyList()
     }
 
@@ -454,6 +473,7 @@ public fun rememberWorkspaceDesk(
     val browser = LocalUriHandler.current
     val scope = rememberCoroutineScope()
     val opened = rememberSaveable(workspaceId, saver = OpenedOnDesk.Saver) { OpenedOnDesk() }
+    val visit = rememberSaveable(workspaceId, saver = PullVisit.Saver) { PullVisit() }
     val textSize = rememberSaveable(saver = FileTextSize.Saver) { FileTextSize() }
     val workspace = remember(home, workspaceId) { home.workspace(workspaceId) }.collectAsState(initial = null)
     val isKnown = workspace.value != null
@@ -483,6 +503,7 @@ public fun rememberWorkspaceDesk(
                 workspaceId = workspaceId,
                 seen = seen,
                 opened = opened,
+                visit = visit,
                 notices = SessionNotices(scope) { noticeTime(context, it) },
                 scope = scope,
                 phone = DeskPhone(context, focus, browser),

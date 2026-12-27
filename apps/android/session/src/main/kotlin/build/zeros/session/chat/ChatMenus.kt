@@ -109,17 +109,34 @@ public fun ChatMenu(
     canBranch: Boolean,
     canChange: Boolean,
 ) {
-    val menu = held.menu
+    FingerMenu(
+        menu = held.menu,
+        name = { stringResource(it.name) },
+        position = { it.finger.copy(x = it.edge ?: it.finger.x) },
+        atStart = { it.item is Said },
+        onClose = held::close,
+    ) { Rows(it, held, actions, canBranch, canChange) }
+}
+
+@Composable
+internal fun <T : Any> FingerMenu(
+    menu: T?,
+    name: @Composable (T) -> String,
+    position: (T) -> Offset,
+    atStart: (T) -> Boolean,
+    onClose: () -> Unit,
+    content: @Composable (T) -> Unit,
+) {
     // While the menu closes, it stays where it was.
     var last by remember { mutableStateOf(menu) }
     if (menu != null) last = menu
     var rows by remember { mutableStateOf(IntSize.Zero) }
     val bars = WindowInsets.safeDrawing
     val direction = LocalLayoutDirection.current
-    val isAnswer = last?.item is Said
+    val isAnswer = last?.let(atStart) == true
     val isAtRight = isAnswer == (direction == LayoutDirection.Rtl)
 
-    if (menu != null) Box(Modifier.fillMaxSize().pointerInput(held) { detectTapGestures { held.close() } })
+    if (menu != null) Box(Modifier.fillMaxSize().pointerInput(onClose) { detectTapGestures { onClose() } })
     Box(
         Modifier
             .fillMaxSize()
@@ -137,8 +154,9 @@ public fun ChatMenu(
                     val corner = coordinates?.positionInRoot() ?: Offset.Zero
                     val wide = rows.width + 2 * ROWS_SIDE.roundToPx()
                     val high = rows.height + 2 * ROWS_ABOVE.roundToPx()
-                    val x = ((shown.edge ?: shown.finger.x) - corner.x).roundToInt()
-                    val y = (shown.finger.y - corner.y).roundToInt()
+                    val focus = position(shown) - corner
+                    val x = focus.x.roundToInt()
+                    val y = focus.y.roundToInt()
                     val left =
                         (if (isAtRight) x - wide else x)
                             .coerceIn(side, maxOf(side, constraints.maxWidth - side - wide))
@@ -155,11 +173,11 @@ public fun ChatMenu(
     ) {
         ZerosMenu(
             page = menu,
-            name = { stringResource(it.name) },
-            onPage = { if (it == null) held.close() },
+            name = name,
+            onPage = { if (it == null) onClose() },
             side = if (isAnswer) Alignment.Start else Alignment.End,
             hasChecks = { false },
-        ) { Column(Modifier.onSizeChanged { rows = it }) { Rows(it, held, actions, canBranch, canChange) } }
+        ) { Column(Modifier.onSizeChanged { rows = it }) { content(it) } }
     }
 }
 
