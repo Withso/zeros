@@ -2,7 +2,9 @@
 import argparse
 import hashlib
 import json
+import time
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -11,11 +13,21 @@ VENDOR = NOISE / 'vendor'
 MANIFEST = json.loads((VENDOR / 'sources.json').read_text())
 
 
+def download(url, waits=(5, 15, 45)):
+    """A busy server answers 5xx for a moment, so ask again before giving up."""
+    for wait in (*waits, None):
+        try:
+            with urlopen(url, timeout=30) as response:
+                return response.read()
+        except HTTPError as error:
+            if error.code < 500 or wait is None:
+                raise
+        time.sleep(wait)
+
+
 def get(name, path):
     source = MANIFEST[name]
-    url = f"https://raw.githubusercontent.com/{source['repository']}/{source['commit']}/{path}"
-    with urlopen(url, timeout=30) as response:
-        data = response.read()
+    data = download(f"https://raw.githubusercontent.com/{source['repository']}/{source['commit']}/{path}")
     if hashlib.sha256(data).hexdigest() != source['sha256'][path]:
         raise ValueError(f"Source digest mismatch: {path}")
     return data.decode('utf-8')
