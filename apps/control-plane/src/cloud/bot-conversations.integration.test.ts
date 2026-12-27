@@ -280,6 +280,22 @@ database("private Bot conversations", () => {
     expect(await parent()).toHaveLength(1);
   });
 
+  it("retries a failed wake with the new model and the original message on the same machine", async () => {
+    const { id, receipt, waiting, revision } = await failedWake();
+    for (const item of waiting) expect((await queue(item, "remove")).status).toBe(200);
+    await pool.query(`UPDATE cloud_agent_organization_connections SET models=ARRAY['grok-4.7']
+      WHERE org_id=$1 AND owner_user_id=$2 AND provider='cursor'`, [f.organizationId, f.creator.id]);
+    expect((await modelChange(revision, { model: "grok-4.7", effort: "high" })).status).toBe(200);
+    expect((await retryWake(receipt.id, revision)).status).toBe(409);
+    expect(await parent()).toMatchObject([{ id, state: "failed" }]);
+    expect((await retryWake(receipt.id, (await profile()).revision)).status).toBe(200);
+    const { worker } = await bootParent(id);
+    const { prompts } = await (await worker("prompts/pull", { waitMs: 0 })).json();
+    expect(prompts).toMatchObject([{ payload: { userMessageId: receipt.id, agentId: "cursor", model: "grok-4.7", effort: "high" } }]);
+    expect(JSON.parse(prompts[0].payload.prompt[0].text).message).toBe("Wake up");
+    expect((await history()).messages).toHaveLength(3);
+  });
+
   it("uses the new model and effort on the next request in the same private chat", async () => {
     const { id, answer, finish, worker } = await running();
     expect((await answer()).status).toBe(200);
