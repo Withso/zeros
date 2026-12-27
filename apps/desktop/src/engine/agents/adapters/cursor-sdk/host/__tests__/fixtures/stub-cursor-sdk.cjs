@@ -18,7 +18,19 @@ class JsonlLocalAgentStore {
     this.instanceId = `store${++nextInstance}`;
     const identity = describe(this);
     this.runs = {
-      get: async () => ({ status: "error", error: identity }),
+      get: async ({ agentId, runId }) => runId === "finished" ? {
+        agentId, runId, status: "finished",
+        startCheckpointRef: agentId === "unchanged" ? { schemaVersion: 1, rootBlobId: "root" } : null,
+        latestCheckpointRef: agentId === "no-ref" ? null : { schemaVersion: 1, rootBlobId: "root" },
+      } : { status: "error", error: identity },
+    };
+    this.agents = {
+      get: async ({ agentId }) => ({ agentId, cwd: "/fixture", status: "idle",
+        activeRunId: agentId === "busy" ? "next" : null,
+        latestCheckpoint: { schemaVersion: 1, rootBlobId: agentId === "stale" ? "old" : "root" } }),
+    };
+    this.checkpoints = {
+      get: async ({ agentId }) => agentId === "missing" ? null : new Uint8Array([1]),
     };
   }
 }

@@ -31,7 +31,7 @@ export function CreateComputerPage({ picker, ...place }: { account: string; mach
         ))}
       </CreateProjectMenu>
       {source.repository && <CloudComputerSourcePicker key={project.selected?.repositoryId} {...menus} placement="computer" source={source.source} own={source.own} waiting={source.waiting} off={source.off}
-        repository={source.repository} value={source.value} onChange={source.onChange} openRequestId={source.request} onOpenRequestHandled={source.onRequestHandled} />}
+        repository={source.repository} value={source.value} onChange={source.onChange} openRequestId={source.request} onOpenRequestHandled={source.onRequestHandled} issueActions={source.issueActions} />}
       {target && <CloudCreateTarget key={`${project.selected?.repositoryId} target`} {...menus} source={source.value} value={target.value} onChange={target.onChange} />}
       {picker}
     </>}>

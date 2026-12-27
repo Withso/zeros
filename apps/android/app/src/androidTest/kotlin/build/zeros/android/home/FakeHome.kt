@@ -22,6 +22,9 @@ internal class FakeHome : HomeActions {
     var connection by mutableStateOf(Connection.Live)
     val done = mutableListOf<String>()
 
+    /** What opens on a tap on a workspace. */
+    var workspace: (@Composable (String, () -> Unit) -> Unit)? by mutableStateOf(null)
+
     /** What a read waits for. */
     var answer = CompletableDeferred(Unit)
 
@@ -48,7 +51,16 @@ internal class FakeHome : HomeActions {
     @Composable
     fun Screens() {
         ZerosTheme {
-            HomeScreens(place, ME, organizations, connection, isSigningOut = false, this, clock = { HomeSamples.NOW })
+            HomeScreens(
+                place = place,
+                person = ME,
+                organizations = organizations,
+                connection = connection,
+                isSigningOut = false,
+                actions = this,
+                clock = { HomeSamples.NOW },
+                workspace = workspace,
+            )
         }
     }
 

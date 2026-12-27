@@ -14,6 +14,7 @@ import build.zeros.core.asks.Delivery
 import build.zeros.core.asks.FollowUp
 import build.zeros.core.chat.Chat
 import build.zeros.core.chat.ChatAddress
+import build.zeros.core.composer.AttachmentPolicy
 import build.zeros.core.home.isAtRest
 import build.zeros.core.home.machineFailed
 import build.zeros.core.known
@@ -111,6 +112,8 @@ public class ChatDesk internal constructor(
     /** What the last turn that was seen runs with. */
     private var latest: SendOptions? = null
 
+    private var owner: String? = null
+
     /** By its wire name, the one whose questions the link has to bring. */
     private val agent = MutableStateFlow<String?>(null)
 
@@ -164,10 +167,15 @@ public class ChatDesk internal constructor(
     /**
      * Keeps all of this up to date until it is cancelled. The app calls it while the session is on screen, beside
      * [Chat.stayCurrent]. [options] is what the composer would send with now, for a message that is sent from here. It
-     * is called on the thread of the account.
+     * is called on the thread of the account. [agent] is whose session it is, as the server writes that, for one whose
+     * messages don't say it.
      */
-    public suspend fun attend(options: () -> SendOptions? = { null }): Nothing =
+    public suspend fun attend(
+        agent: String? = null,
+        options: () -> SendOptions? = { null },
+    ): Nothing =
         withContext(scope.coroutineContext.minusKey(Job)) {
+            owner = agent
             val visit = visit()
             leaving?.cancel()
             composer = options
@@ -225,6 +233,12 @@ public class ChatDesk internal constructor(
         scope.launch {
             sender.state.first { it.isReady }
             asks.followUps.collect { this@ChatDesk.scope.launch { send(it) } }
+        }
+        scope.launch {
+            asks.returned.collect {
+                val text = AttachmentPolicy.withNames(it)
+                mutableEvents.trySend(DeskEvent.Returned(text, hadFiles = text != it))
+            }
         }
         return visit
     }
@@ -312,7 +326,7 @@ public class ChatDesk internal constructor(
             // A second tap was for the same thing.
             if (state.value.trouble != trouble || doing != null || !trouble.offers(action)) return@launch
             when (action) {
-                Action.ChooseModel, Action.SignIn, Action.Show, Action.NewChat -> {
+                Action.ChooseModel, Action.NewChat -> {
                     mutableEvents.send(DeskEvent.Asked(trouble, action))
                 }
 
@@ -320,6 +334,7 @@ public class ChatDesk internal constructor(
                     if (trouble is Trouble.Dismissible) {
                         putAway.change { it.with(trouble, chat.chatId, visit?.turn?.id) }
                     }
+                    if (trouble is Trouble.WorkLost) forgetLostWork()
                 }
 
                 else -> {
@@ -348,6 +363,7 @@ public class ChatDesk internal constructor(
             Action.Start -> start(isRecovery = false) && (messageId == null || sendAgain(messageId, isAsked = false))
             Action.Recover -> start(isRecovery = true) && (messageId == null || sendAgain(messageId, isAsked = false))
             Action.Compact -> messageId != null && makeRoom(messageId)
+            Action.SignIn -> trouble is Trouble.ToolSignIn && openSignIn(trouble.serverId)
             else -> false
         }
     }
@@ -384,7 +400,7 @@ public class ChatDesk internal constructor(
     /** True once the workspace is on its way. */
     private suspend fun start(isRecovery: Boolean): Boolean {
         try {
-            client.start(chat.workspace, isRecovery)
+            client.start(chat.workspace.workspaceId, isRecovery)
         } catch (failure: CloudFailure) {
             // The server did it, and said so in words that only a newer app understands.
             if (failure.reason != CloudFailure.Reason.Unreadable) return false
@@ -393,6 +409,26 @@ public class ChatDesk internal constructor(
         return withTimeoutOrNull(PATIENCE) {
             signs.workspace.first { it != null && !it.isAtRest && !it.machineFailed }
         } != null
+    }
+
+    private suspend fun openSignIn(toolId: String): Boolean {
+        val page =
+            try {
+                client.toolSignIn(chat.workspace.organizationId, toolId)
+            } catch (_: CloudFailure) {
+                return false
+            }
+        mutableEvents.send(DeskEvent.OpenPage(page))
+        return true
+    }
+
+    private suspend fun forgetLostWork() {
+        try {
+            client.dismissLostWork(chat.workspace)
+            signs.askWorkspace()
+        } catch (_: CloudFailure) {
+            // This phone doesn't show it any more, and another device says it once more.
+        }
     }
 
     private suspend fun makeRoom(messageId: String): Boolean {
@@ -452,7 +488,7 @@ public class ChatDesk internal constructor(
         val sending = sender.state.value
         val judged = visit?.judge(sending) ?: Judgement()
         latest = visit?.options ?: latest
-        agent.value = visit?.turn?.agent?.wireName
+        agent.value = visit?.turn?.agent?.wireName ?: owner
             ?: options(null, joinsTurn = false)?.let { ServerValue.Known(it.agent).wireName }
         val asks = shownAsks()
         val asked = asks.waiting.mapTo(HashSet()) { it.ask.id }

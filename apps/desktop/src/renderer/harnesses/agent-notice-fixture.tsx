@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { AgentMessage } from "@zeros/protocol/agent-messages";
+import { PROVIDER_OUTAGE_CODE } from "@zeros/protocol/provider-notice-policy";
 import { AuthenticationNotice } from "../features/agent/authentication-notice";
 import { TurnFailureCard } from "../features/agent/turn-failure-card";
 import { turnFailureForCard } from "../features/agent/turn-failure";
@@ -56,6 +57,31 @@ const setupFailures = [
   events: [], turnId: "setup-prompt", recoveryFailure: { kind, message }, status: "failed",
 })!);
 
+const outages = (["claude", "codex", "cursor"] as const).flatMap((provider) => [
+  { place: "local", provider, folder: "/fixture/app" },
+  { place: "cloud", provider, folder: "cloud://fixture/app" },
+]).map(({ place, provider, folder }) => {
+  const name = { claude: "Claude", codex: "Codex", cursor: "Cursor" }[provider];
+  return {
+    place, provider, folder,
+    failure: turnFailureForCard({
+      events: [{
+        id: `outage-${place}-${provider}`, kind: "error_notice", createdAt: 5, severity: "error", recoverable: false,
+        message: place === "cloud"
+          ? "The provider could not be reached or is temporarily unavailable. Try again later."
+          : `${name} is temporarily unavailable: ${provider === "claude"
+            ? "API Error: 529 Overloaded. If this persists, check https://status.claude.com"
+            : provider === "codex" ? "Selected model is at capacity. Please try a different model." : "Service unavailable"}`,
+        ...(place === "cloud"
+          ? { cloud: { source: "provider", provider, reason: "provider-unavailable" } }
+          : { code: PROVIDER_OUTAGE_CODE }),
+        turnFailure: { turnId: "outage-prompt", kind: place === "local" && provider === "codex" ? "rate-limited" : "transport-closed" },
+      }],
+      turnId: "outage-prompt", provider, status: "failed",
+    })!,
+  };
+});
+
 export function AgentNoticeFixture({ ctx }: { ctx: RendererContext }) {
   const [retries, setRetries] = useState(0);
   const [freshRetries, setFreshRetries] = useState(0);
@@ -102,6 +128,13 @@ export function AgentNoticeFixture({ ctx }: { ctx: RendererContext }) {
           onReconnect={(provider) => setBinarySettings((opened) => [...opened, provider ?? ""])}
         />
         <output id="custom-binary-settings" className="sr-only">{binarySettings.join(",")}</output>
+      </section>
+      <section id="provider-outage-failures" className="mx-auto w-full max-w-3xl">
+        {outages.map(({ place, provider, folder, failure }) => (
+          <div key={`${place}-${provider}`} data-outage={`${place}-${provider}`}>
+            <TurnFailureCard failure={failure} folder={folder} onRetry={() => {}} onRetryNewChat={() => {}} />
+          </div>
+        ))}
       </section>
     </>
   );

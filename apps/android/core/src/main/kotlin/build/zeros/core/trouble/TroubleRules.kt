@@ -8,7 +8,6 @@ import build.zeros.core.WorkspaceState
 import build.zeros.core.chat.Transcript
 import build.zeros.core.home.isAtRest
 import build.zeros.core.home.machineFailed
-import build.zeros.core.home.setupFailed
 import build.zeros.core.known
 import build.zeros.core.live.LiveState
 import build.zeros.core.trouble.Trouble.Action
@@ -26,8 +25,6 @@ public data class TroubleFacts(
     /** `recoverable` of the workspace. */
     val isRecoverable: Boolean = false,
     val lostWork: LostWork? = null,
-    /** `setup.finishedAt` of the workspace. */
-    val setupEndedAt: Instant? = null,
     /** The latest messages that still belong to the chat, as they were sent, and not from before [transcript]. */
     val ends: List<TurnEnd> = emptyList(),
     /** The agents that have a login, as `agent-options` says. */
@@ -71,7 +68,7 @@ private class TroubleRules(
         when {
             facts.isCloudOff -> Trouble.CloudIsOff
             isPutAway -> null
-            else -> didNotStart() ?: workLost() ?: setupFailed() ?: fellAsleep() ?: ofChat()
+            else -> didNotStart() ?: workLost() ?: fellAsleep() ?: ofChat()
         }
 
     /** Whatever its machine says then. */
@@ -108,17 +105,6 @@ private class TroubleRules(
             val key = "lost:${it.stoppedAt}"
             Trouble.WorkLost(it.restored, instant(it.stoppedAt), key, listOf(Action.Dismiss)).unlessDismissed()
         }
-
-    /** It stays failed as long as the machine lives. */
-    private fun setupFailed(): Trouble? {
-        if (workspace?.setupFailed != true) return null
-        val endedAt = facts.setupEndedAt
-        val sentAt = turn?.sentAt
-        if (endedAt != null && sentAt != null && sentAt > endedAt) return null
-        val canShow = workspace.state.known == WorkspaceState.Running
-        val actions = listOfNotNull(Action.Show.takeIf { canShow }, Action.Dismiss)
-        return Trouble.SetupFailed("setup:${endedAt?.toEpochMilli()}", actions).unlessDismissed()
-    }
 
     /** The server names the cause only when the turn is over, which can take until the machine runs again. */
     private fun fellAsleep(): Trouble? {

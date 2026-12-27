@@ -46,6 +46,32 @@ public sealed interface Answer {
     public data object ImplementInNewChat : Answer
 }
 
+/** What the person wrote in the message field for [answer]. Null without words, and without those that are a secret. */
+internal fun Ask.wordsIn(answer: Answer): String? =
+    when (answer) {
+        is Answer.Approve -> {
+            answer.note
+        }
+
+        is Answer.Reject -> {
+            answer.change
+        }
+
+        is Answer.Picks -> {
+            (this as? Question)
+                ?.items
+                .orEmpty()
+                .filterNot { it.isSecret }
+                .mapNotNull { item ->
+                    answer.picks[item.id]?.words?.takeIf { it.isNotBlank() && it != item.suggestion }
+                }.joinToString("\n")
+        }
+
+        is Answer.Values, is Answer.Choose, Answer.Decline, Answer.Dismiss, Answer.ImplementInNewChat -> {
+            null
+        }
+    }?.takeIf { it.isNotBlank() }
+
 /** Whether [answer] is one that this can be answered with. */
 public fun Ask.takes(answer: Answer): Boolean =
     when (this) {
