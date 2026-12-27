@@ -20,6 +20,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.session.chat.ChatSamples.asked
 import build.zeros.android.session.chat.ChatSamples.end
@@ -54,6 +55,9 @@ class ChatPlacesTest {
     private var state: ChatContentState by mutableStateOf(ChatContentState.Loading)
     private var pages = 0
     private var isOffline = false
+
+    /** What the messages leave free below the title. A notice needs more. */
+    private var room by mutableStateOf(4.dp)
     private var next = { page: Int -> page(from = OLDEST - PAGE * (page + 1)) }
 
     /** Has [OLDEST] turns, of which the newest ones are here already. */
@@ -81,7 +85,7 @@ class ChatPlacesTest {
                 // Android redraws a stretched end for as long as a finger holds it, so the screen would never be still.
                 CompositionLocalProvider(LocalOverscrollFactory provides null) {
                     ChatScreens(opened, "A chat", asleep = {}) {
-                        ChatMessages(opened, PaddingValues(), changes = { Text("2 files changed") })
+                        ChatMessages(opened, PaddingValues(top = room), changes = { Text("2 files changed") })
                     }
                 }
             }
@@ -175,6 +179,30 @@ class ChatPlacesTest {
         list.performTouchInput { up() }
         compose.waitForIdle()
         assertEquals(before, top("question ${OLDEST - 1}"), 1f)
+    }
+
+    @Test
+    fun aNoticeMovesOnlyTheBeginning() {
+        show(messages(*turns(PAGE).toTypedArray()))
+        val end = top("question ${PAGE - 1}")
+        room = 48.dp
+        assertEquals("at the end", end, top("question ${PAGE - 1}"), 1f)
+        goTo("question 10")
+        list.performTouchInput {
+            down(center)
+            repeat(2) { moveBy(Offset(0f, 60f)) }
+            advanceEventTime(1_000)
+            up()
+        }
+        val middle = top("question 10")
+        room = 4.dp
+        assertEquals("in the middle, without it", middle, top("question 10"), 1f)
+        room = 48.dp
+        assertEquals("in the middle, with it", middle, top("question 10"), 1f)
+        list.performScrollToIndex(0)
+        val beginning = top("question 0")
+        room = 4.dp
+        assertEquals("at the beginning", beginning - 44, top("question 0"), 1f)
     }
 
     @Test

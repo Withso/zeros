@@ -118,8 +118,9 @@ internal class ReadingPlace private constructor(
     }
 
     /**
-     * The list gets another [size], below a [space] that somebody else fills. The end stays at the lower edge, also
-     * above a keyboard that opens, and other lines stay where they are on the screen.
+     * The list gets another [size], and its lines begin below a [space] for what may stand there. The end stays at the
+     * lower edge, also above a keyboard that opens, and other lines stay where they are on the screen. Only the very
+     * first ones make room.
      */
     fun resize(
         size: IntSize,
@@ -134,7 +135,7 @@ internal class ReadingPlace private constructor(
             if (isFirst || isSame || list.isScrollInProgress) return@withoutReadObservation
             if (isFollowing) {
                 list.requestScrollToItem(list.layoutInfo.totalItemsCount - 1, END)
-            } else if (more != 0) {
+            } else if (more != 0 && list.canScrollBackward) {
                 list.requestScrollToItem(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset + more)
             }
         }
