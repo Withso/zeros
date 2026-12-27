@@ -705,7 +705,7 @@ final class SessionAsksRoom {
             desk.choose(.option(once), for: approval)
         case .send(let words):
             // Only a message that can't be saved stays in the field. Words put there and taken away at once stayed in
-            // Apple's field on iOS 27.
+            // Apple's field.
             if sample.isFull { text = words }
             post(SendContent(text: words))
         case .stop: desk.stop()
