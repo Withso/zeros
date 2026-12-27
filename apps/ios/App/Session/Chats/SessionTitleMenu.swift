@@ -71,6 +71,12 @@ struct SessionTitleLabel: View {
     let repository: String
     let detail: String
     let status: WorkspaceChatStatus
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    /// At iOS' largest text sizes the name stands alone. Asked of the app: a bar keeps those sizes from its own parts.
+    private var isAlone: Bool {
+        typeSize.isAccessibilitySize || UIApplication.shared.preferredContentSizeCategory.isAccessibilityCategory
+    }
 
     var body: some View {
         VStack(spacing: 1) {
@@ -79,13 +85,15 @@ struct SessionTitleLabel: View {
                 Text(verbatim: title).font(.headline).foregroundStyle(ZerosColor.ink)
                 Image("lucide-chevron-down").font(.caption2).foregroundStyle(ZerosColor.secondary)
             }
-            HStack(spacing: 5) {
-                if !repository.isEmpty { Text(verbatim: repository) }
-                // Drawn, not written: the contrast audit judges a written dot.
-                if !repository.isEmpty, !detail.isEmpty { Circle().frame(width: 2.5, height: 2.5) }
-                if !detail.isEmpty { Text(verbatim: detail) }
+            if !isAlone {
+                HStack(spacing: 5) {
+                    if !repository.isEmpty { Text(verbatim: repository) }
+                    // Drawn, not written: the contrast audit judges a written dot.
+                    if !repository.isEmpty, !detail.isEmpty { Circle().frame(width: 2.5, height: 2.5) }
+                    if !detail.isEmpty { Text(verbatim: detail) }
+                }
+                .font(.footnote).foregroundStyle(ZerosColor.secondary)
             }
-            .font(.footnote).foregroundStyle(ZerosColor.secondary)
         }
         .lineLimit(1).truncationMode(.tail)
         // A principal item isn't narrowed by the bar, so a long name would run under back and ⋯.

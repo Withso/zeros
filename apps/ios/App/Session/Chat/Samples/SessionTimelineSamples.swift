@@ -12,7 +12,7 @@ extension SessionSample {
         case "offline-5": SessionSample(messages: finished, online: false, failing: [.messages])
         case "change-27": SessionSample(messages: finished, answers: ["turns.reset": ["applied": [], "conflicts": [], "skipped": []]])
         case "gone-6": SessionSample(messages: finished, failing: [.messages], isDeleted: true)
-        case "new-7": SessionSample(title: "New chat")
+        case "new-7": SessionSample(title: "New chat", chat: ["agentId": nil, "agentName": nil, "model": nil])
         // Longer than the screen: a chat that fits begins with your words.
         case "start-8": SessionSample(messages: answered + reading, chat: ["createdAt": .integer(startOfChat)])
         case "earlier-9": SessionSample(messages: long, slow: [.earlier])
