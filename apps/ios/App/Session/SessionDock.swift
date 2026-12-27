@@ -82,10 +82,11 @@ struct SessionDock: View {
             ForEach(plan.items) { item in
                 view(item.slot)
                     .environment(\.sessionCardForm, item.form)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    .transition(.sessionCard)
             }
         }
         .animation(.snappy(duration: 0.25), value: plan)
+        .modifier(SessionCardsSpoken(desk: model.desk))
     }
 
     @ViewBuilder private func view(_ slot: SessionDockPlan.Slot) -> some View {

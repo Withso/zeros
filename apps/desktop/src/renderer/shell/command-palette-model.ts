@@ -14,7 +14,9 @@ import {
   type SettingsSectionAvailability,
 } from "../features/settings/settings-section-availability";
 import type { Project } from "../state/projects-store";
+import type { OwnSection } from "../state/sidebar-sections";
 import { projectDisplayName } from "../state/project-identity";
+import { shortcutText } from "../state/shortcuts";
 import type { ChatThread } from "../state/store";
 import { folderIsWithinRoot } from "../state/workspace-resolution";
 import { workspaceIsReadOnly } from "../state/workspace-history";
@@ -70,6 +72,7 @@ export type PaletteIcon =
   | "keyboard"
   | "feedback"
   | "sidebar"
+  | "section"
   | "workbench"
   | "terminal"
   | "browser"
@@ -252,7 +255,7 @@ const ACTIONS = [
     label: "Open Settings",
     group: "Navigation",
     icon: "settings",
-    shortcut: "⌘,",
+    shortcut: shortcutText("open-settings"),
   },
   {
     id: "customize",
@@ -267,14 +270,14 @@ const ACTIONS = [
     label: "Keyboard shortcuts",
     group: "Navigation",
     icon: "keyboard",
-    shortcut: "⌥⌘/",
+    shortcut: shortcutText("show-shortcuts"),
   },
   {
     id: "feedback",
     label: "Send feedback",
     group: "Navigation",
     icon: "feedback",
-    shortcut: "⌥⌘F",
+    shortcut: shortcutText("send-feedback"),
     when: "feedback",
   },
   {
@@ -297,7 +300,7 @@ const ACTIONS = [
     label: "Open folder…",
     group: "Projects",
     icon: "folder",
-    shortcut: "⇧⌘O",
+    shortcut: shortcutText("open-folder"),
     when: "localNative",
     keywords: ["add project", "import", "repository"],
   },
@@ -391,7 +394,7 @@ const ACTIONS = [
     label: "Open browser",
     group: "Workspace actions",
     icon: "browser",
-    shortcut: "⇧⌘B",
+    shortcut: shortcutText("open-browser"),
     when: "browser",
   },
   {
@@ -503,6 +506,7 @@ const ACTIONS = [
     label: "Archive workspace",
     group: "Workspace actions",
     icon: "archive",
+    shortcut: "⇧⌘A",
     when: "archive",
     keywords: ["done", "finish", "close"],
   },
@@ -528,7 +532,7 @@ const ACTIONS = [
     label: "Toggle sidebar",
     group: "View",
     icon: "sidebar",
-    shortcut: "⌘B",
+    shortcut: shortcutText("toggle-sidebar"),
     when: "sidebar",
   },
   {
@@ -536,7 +540,7 @@ const ACTIONS = [
     label: "Toggle workbench",
     group: "View",
     icon: "workbench",
-    shortcut: "⌥⌘B",
+    shortcut: shortcutText("toggle-right-panel"),
     when: "workspace",
   },
   {
@@ -544,7 +548,7 @@ const ACTIONS = [
     label: "Toggle sidebar and right panel",
     group: "View",
     icon: "workbench",
-    shortcut: "⌘.",
+    shortcut: shortcutText("toggle-both-sides"),
     when: "workspace",
     keywords: ["both", "sides", "hide", "focus", "zen", "full width"],
   },
@@ -670,7 +674,7 @@ export type PaletteTarget =
   | { type: "settings"; section: PaletteSettingsSection }
   | { type: "theme"; mode: "light" | "dark" | "system" }
   | { type: "open-in"; app: DetectedOpenApp }
-  | { type: "design"; run: () => void };
+  | { type: "design" | "section"; run: () => void };
 
 export interface PaletteEntry {
   id: string;
@@ -1121,6 +1125,29 @@ export function actionPaletteEntries(
     category: "actions",
     target: { type: "action", action: action.id },
   }));
+}
+
+/** The person's own sidebar sections: a new one, where the page has the list to
+ * name it in, and the open workspace into or out of one. */
+export function sectionPaletteEntries({ sections, current, movable, nameable, create, move, remove }: {
+  sections: readonly OwnSection[];
+  /** The section the open workspace is in. */
+  current: OwnSection | null;
+  /** The open workspace can go in a section. */
+  movable: boolean;
+  nameable: boolean;
+  create: () => void;
+  move: (section: OwnSection) => void;
+  remove: (section: OwnSection) => void;
+}): PaletteEntry[] {
+  const entry = (id: string, label: string, run: () => void, extra?: Partial<PaletteEntry>): PaletteEntry =>
+    ({ id: `section:${id}`, category: "actions", group: "Workspace actions", label, icon: "section", keywords: ["sidebar section"], searchOnly: true, target: { type: "section", run }, ...extra });
+  return [
+    ...(nameable ? [entry("new", "New section", create, { group: "View", searchOnly: false, keywords: ["sidebar", "group", "folder", "label"] })] : []),
+    ...(movable ? sections.filter(section => section !== current).map(section =>
+      entry(`move:${section.id}`, `Move workspace to ${section.name}`, () => move(section))) : []),
+    ...(movable && current ? [entry("remove", `Remove workspace from ${current.name}`, () => remove(current))] : []),
+  ];
 }
 
 export function settingsPaletteEntries(

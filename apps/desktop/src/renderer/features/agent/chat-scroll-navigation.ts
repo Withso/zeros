@@ -21,6 +21,14 @@ export function beginChatScrollNavigation(
   element.dispatchEvent(new CustomEvent(CHAT_SCROLL_NAVIGATION_EVENT, { detail: navigation }));
 }
 
+/** Page Up and Page Down from the message box, as far as Chromium moves a
+ * focused scroller. */
+export function scrollChatByPage(element: HTMLElement, direction: -1 | 1): void {
+  // The person's own scroll: whatever yields to it already listens for the wheel.
+  element.dispatchEvent(new Event("wheel"));
+  element.scrollTo({ top: element.scrollTop + direction * Math.floor(element.clientHeight * 0.875), behavior: "instant" });
+}
+
 export function scrollChatToBoundary(element: HTMLElement, boundary: "top" | "bottom"): void {
   beginChatScrollNavigation(element, {
     boundary,

@@ -26,6 +26,7 @@ import { useInternalFeatureActive, useIsInternalUser } from "../settings/interna
 import { settingsOwnerKey } from "../settings/settings-scope";
 import { ControlPlaneError } from "../team/control-plane";
 import { useActiveOrganizationContext, useTeams } from "../team/team-store";
+import { discardPendingSend, forgetPendingSends } from "./bot-send";
 import { botsOffered, fitChoice, missingBotAgent, modelsDiffer } from "./bots-model";
 
 export interface BotsScope {
@@ -73,12 +74,19 @@ const absent = (error: unknown) => {
 };
 
 export function useBotsList(scope: BotsScope | null) {
-  return useRecoveringRead(
+  const key = scope ? scopeKey(scope) : null;
+  const list = useRecoveringRead(
     botsListCache,
-    scope ? scopeKey(scope) : null,
+    key,
     (key) => { const [, org] = parseKey(key); return listBots(org).catch(absent); },
     { maxAgeMs: 15_000 },
   );
+  // Only a successful list for this owner can confirm deletion in another window.
+  useEffect(() => {
+    if (!key || !scope || !list.data || list.readError || botsListCache.owesRead(key)) return;
+    forgetPendingSends(key.slice(0, -1), new Set(list.data.map(bot => botKey(scope, bot.id))));
+  }, [key, scope, list.data, list.readError]);
+  return list;
 }
 
 export function useBotProfile(scope: BotsScope | null, botId: string | null) {
@@ -171,6 +179,18 @@ export function refreshBot(scope: BotsScope, botId: string): void {
   botHistoryCache.invalidate(botKey(scope, botId));
 }
 
+/** Reads a Bot and its conversation now and shows both, after a write whose own
+ * answer doesn't settle what happened. Null when the conversation can't be read. */
+export async function rereadBot(scope: BotsScope, botId: string): Promise<BotHistory | null> {
+  const [history, profile] = await Promise.all([
+    readWholeHistory(scope.organizationId, botId).catch(() => null),
+    getBot(scope.organizationId, botId).catch(() => null),
+  ]);
+  if (history) botHistoryCache.setData(botKey(scope, botId), history);
+  if (profile) publishProfile(scope, profile);
+  return history;
+}
+
 export function refreshBotsList(scope: BotsScope): void {
   botsListCache.invalidate(scopeKey(scope));
 }
@@ -184,6 +204,7 @@ export function publishProfile(scope: BotsScope, profile: BotProfile): void {
     const summary: BotSummary = {
       id: profile.id, name: profile.name, avatar: profile.avatar, revision: profile.revision,
       updatedAt: profile.updatedAt, lifecycle: profile.lifecycle, activity: profile.activity,
+      hasRun: profile.hasRun, failureReason: profile.failureReason,
     };
     const known = list.some((bot) => bot.id === profile.id);
     botsListCache.setData(key, known ? list.map((bot) => (bot.id === profile.id ? summary : bot)) : [summary, ...list]);
@@ -196,6 +217,7 @@ export function forgetBot(scope: BotsScope, botId: string): void {
   const key = scopeKey(scope);
   const list = botsListCache.peekSnapshot(key).data;
   if (list) botsListCache.setData(key, list.filter((bot) => bot.id !== botId));
+  discardPendingSend(botKey(scope, botId));
   botProfileCache.forget(botKey(scope, botId));
   botHistoryCache.forget(botKey(scope, botId));
   botsListCache.invalidate(key);

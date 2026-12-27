@@ -7660,6 +7660,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       if (
         (event.metaKey || event.ctrlKey) &&
         !event.altKey &&
+        !event.shiftKey &&
         event.key.toLowerCase() === "a"
       ) {
         event.preventDefault();

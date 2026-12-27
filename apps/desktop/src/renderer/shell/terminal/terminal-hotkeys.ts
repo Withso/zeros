@@ -1,4 +1,5 @@
 import { matchesShortcutLetter } from "../../shared/lib/shortcut-letter";
+import { isShortcut } from "../../state/shortcuts";
 
 export type TerminalHotkey =
   | { kind: "focus" }
@@ -17,34 +18,31 @@ const PANEL_TAB_SELECTOR = "[data-terminal-id]";
 
 /** The workbench terminal (bottom panel or tab) that owns keyboard focus, by
  * session or panel tab id. Conversation terminal agents are not workbench
- * terminals, so ⌘W and ⌘T keep their tab meanings there. */
+ * terminals, so ⌘W and ⌘T keep their tab meanings there. A find bar over a
+ * terminal is a text field with its own ⌘W, not the terminal. */
 export function workbenchTerminalTarget(target: EventTarget | null): string | null {
-  if (!(target instanceof Element)) return null;
+  if (!(target instanceof Element) || target.closest("[data-find-bar]")) return null;
   const session = target.closest<HTMLElement>(SESSION_SELECTOR);
   if (session) return session.dataset.terminalSession || null;
   return target.closest<HTMLElement>(PANEL_TAB_SELECTOR)?.dataset.terminalId || null;
 }
 
-/** ⌃` focus, ⌘J panel, ⇧⌘1–9 panel tab, and, only inside a terminal, ⌘W close
+/** Focus, the panel, ⇧⌘1–9 panel tab, and, only inside a terminal, ⌘W close
  * and ⌘T new. ⌘W and ⌘T match exactly as the workspace-tab and new-chat
  * handlers they take over from, so one of the two always owns the key. */
 export function resolveTerminalHotkey(
   event: TerminalHotkeyEvent,
   inTerminal: boolean,
 ): TerminalHotkey | null {
-  if (event.isComposing || event.altKey) return null;
-  if (event.ctrlKey) {
-    return !event.metaKey && !event.shiftKey && event.code === "Backquote"
-      ? { kind: "focus" }
-      : null;
-  }
-  if (!event.metaKey) return null;
+  if (event.isComposing) return null;
+  if (isShortcut(event, "focus-terminal")) return { kind: "focus" };
+  if (isShortcut(event, "toggle-terminal-panel")) return { kind: "toggle-panel" };
+  if (!event.metaKey || event.ctrlKey || event.altKey) return null;
   if (event.shiftKey) {
     return /^Digit[1-9]$/.test(event.code)
       ? { kind: "select", index: Number(event.code.slice(-1)) - 1 }
       : null;
   }
-  if (matchesShortcutLetter(event, "j")) return { kind: "toggle-panel" };
   if (!inTerminal) return null;
   if (event.code === "KeyW") return { kind: "close" };
   if (matchesShortcutLetter(event, "t")) return { kind: "new" };

@@ -1,4 +1,5 @@
 import Foundation
+import ZerosCore
 
 // What the card about a trouble says: the title, the line under it, and its one button.
 
@@ -94,6 +95,8 @@ nonisolated extension SessionTrouble {
         let agentName = agent ?? String(localized: "The agent")
         return switch reason {
         case "workspace_start_failed", "workspace_unavailable": String(localized: "The workspace didn’t start")
+        case ChatSendQueue.stoppedEarly: String(localized: "Stopped before it began")
+        case ChatSendQueue.changedTooLate: String(localized: "It went out before your change")
         case "creator_login_required" where !mine: creatorConnects(creator, agent)
         case "agent_login_required", "creator_login_required": String(localized: "\(agentName) isn’t connected")
         case "workspace_creator_required": String(localized: "An admin has to choose a new creator")
@@ -102,7 +105,7 @@ nonisolated extension SessionTrouble {
         case "conversation_deleted": String(localized: "This chat was deleted")
         case "workspace_read_only", "http_403", "http_404", "mismatched_owner":
             String(localized: "You can’t write here any more")
-        case "payload_too_large": String(localized: "Too large to send")
+        case "payload_too_large", "http_413": String(localized: "Too large to send")
         case "prompt_outbox_full", "rate_limited": String(localized: "Too many messages at once")
         default: String(localized: "Couldn’t be sent")
         }

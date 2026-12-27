@@ -56,17 +56,24 @@ export function botIsBusy(activity: BotActivity): boolean {
   return activity === "waking" || activity === "working";
 }
 
+/** The service says that the machine didn't come up for the newest message. */
+export function wakeFailed(state: { failureReason?: string | null } | null | undefined): boolean {
+  return state?.failureReason === "wake_failed";
+}
+
 /** All Bots tile metadata: what the Bot did last, never a status sentence. */
-export function lastActiveLabel(bot: Pick<BotSummary, "activity" | "updatedAt">, now = Date.now()): string {
+export function lastActiveLabel(bot: Pick<BotSummary, "activity" | "updatedAt" | "hasRun">, now = Date.now()): string {
   if (botIsBusy(bot.activity)) return "Active now";
+  // Only a service that knows says so; an older one sends nothing.
+  if (bot.hasRun === false) return "Not started";
   const age = formatCompactAge(Date.parse(bot.updatedAt), now);
   return !age || age === "now" ? "Just now" : `${age} ago`;
 }
 
 /** The sidebar row's trailing word: only states the owner must act on. */
-export function sidebarWord(bot: Pick<BotSummary, "lifecycle" | "activity">): { label: string; tone: "fg3" | "red" } | null {
+export function sidebarWord(bot: Pick<BotSummary, "lifecycle" | "activity" | "failureReason">): { label: string; tone: "fg3" | "red" } | null {
   if (bot.lifecycle === "paused") return { label: "Paused", tone: "fg3" };
-  if (bot.activity === "failed") return { label: "Needs attention", tone: "red" };
+  if (bot.activity === "failed") return { label: wakeFailed(bot) ? "Wake failed" : "Needs attention", tone: "red" };
   return null;
 }
 
@@ -118,16 +125,19 @@ export function recoveryOf(history: unknown): BotRecovery | null {
 /** What sits above the composer, in priority order: one surface at a time.
  * A paused Bot and a lost machine refuse new sends, so nothing may cover
  * Resume or Recover: a message a blocker kept joins that card instead. */
-export type DockKind = "restore" | "blocker" | "recovery" | "queue" | "paused" | null;
+export type DockKind = "restore" | "blocker" | "recovery" | "wake" | "queue" | "paused" | null;
 
 export function dockKind(state: {
   lifecycle: BotLifecycle;
   blocked: boolean;
   recovery: BotRecovery | null;
+  /** The machine didn't come up for the newest message. */
+  wakeFailed?: boolean;
   queueLength: number;
 }): DockKind {
   if (state.lifecycle === "archived") return "restore";
   if (state.lifecycle === "paused") return state.queueLength > 0 || state.blocked ? "queue" : "paused";
+  if (state.wakeFailed && state.recovery !== "replace") return "wake";
   if (state.recovery) return "recovery";
   if (state.blocked) return "blocker";
   if (state.queueLength > 0) return "queue";

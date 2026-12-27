@@ -6,7 +6,7 @@ import { cloudConnectBackoffKey, cloudConnectWaitMs, recordCloudConnectFailure, 
 // Shared desktop/Linux transport. Environment ports carry no workspace authority.
 import type { BridgeMessage } from "./messages";
 import { createMessageId } from "./messages";
-import { PROTOCOL_VERSION } from "@zeros/protocol/version";
+import { BRIDGE_GREETING_VERSION } from "@zeros/protocol/version";
 import { RuntimeConnectionTargetSchema, type CloudRuntimeConnectionTarget,
   type RuntimeConnectionTarget } from "@zeros/protocol/cloud-runtime-connection";
 export type { CloudRuntimeConnectionTarget, RuntimeConnectionTarget };
@@ -42,6 +42,7 @@ export function parseInboundBridgeWebSocketFrame(
 ): BridgeMessage | null {
   if (
     typeof raw !== "string" ||
+    raw.length > MAX_BRIDGE_FRAME_BYTES ||
     new TextEncoder().encode(raw).byteLength > MAX_BRIDGE_FRAME_BYTES
   ) {
     return null;
@@ -98,7 +99,7 @@ const CLOUD_CONTROL_REQUESTS = new Set(["AGENT_CANCEL", "AGENT_STOP_BACKGROUND_T
 const DIAGNOSTIC_REQUEST_TYPES = new Set(["WORKSPACE_REQUEST", "PTY_LIST", "PTY_CREATE", "PTY_WRITE", "PTY_KILL",
   "AGENT_LIST_AGENTS", "AGENT_INIT_AGENT", "AGENT_NEW_SESSION", "AGENT_LOAD_SESSION", "AGENT_PROMPT", ...CLOUD_CONTROL_REQUESTS]);
 const DIAGNOSTIC_OPERATIONS = new Set(["workspace.list", "workspace.get", "workspace.lifecycleStatus",
-  "chats.list", "chats.replaceAll", "messages.window", "messages.windowOlder",
+  "chats.list", "chats.replaceAll", "messages.window", "messages.windowOlder", "messages.rowPart",
   "git.status", "git.diff", "git.log", "file.read", "file.list", "design.status"]);
 type CloudDiagnosticEvent = "close" | "request_failed" | "reconnect" | "connect" | "ready" | "rejection";
 /** Secret-free connection identity attached to cloud bridge diagnostics. */
@@ -931,7 +932,7 @@ export class RuntimeClient {
       type: "CONNECTED",
       source: "browser",
       capabilities: ["element-select"],
-      protocolVersion: PROTOCOL_VERSION,
+      protocolVersion: BRIDGE_GREETING_VERSION,
       ...(authToken ? { authToken } : {}),
     });
 
@@ -1021,6 +1022,12 @@ export class RuntimeClient {
       clearPendingRequest(pending);
       this.pendingRequests.delete(requestId);
       queueMicrotask(() => this.flushQueue());
+      // Non-workspace RPCs have different success envelopes. A transport
+      // failure must reach their caller without becoming an agent event.
+      if (msg.type === "AGENT_ERROR" && msg.code === "RESPONSE_TOO_LARGE") {
+        pending.reject(new Error(msg.message));
+        return;
+      }
       // Resolve correlated errors intact so workspace and agent callers can read structured failure data.
       pending.resolve(msg);
     }

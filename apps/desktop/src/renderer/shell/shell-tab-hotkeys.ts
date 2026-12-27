@@ -33,6 +33,8 @@ export function useShellTabHotkeys(): void {
       if (event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.code === "KeyW") {
         if (target && isEditableHotkeyTarget(target) && target.closest("[data-zeros-native-overlay]")) return;
         if (workbenchTerminalTarget(target)) return;
+        // The find bar closes itself first.
+        if (target?.closest("[data-find-bar]")) return;
         event.preventDefault();
         event.stopPropagation();
         closeActiveShellTab();

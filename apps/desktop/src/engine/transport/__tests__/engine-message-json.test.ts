@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { MAX_BRIDGE_FRAME_BYTES } from "@zeros/protocol/schemas";
+import { createMessage } from "@zeros/protocol/messages";
+import { parseInboundBridgeWebSocketFrame } from "../../../renderer/platform/bridge/runtime-client";
 import { WebSocket } from "ws";
 import { ENGINE_ASCII_MESSAGE_MIN, engineMessageJson, LocalTransport } from "../local";
 import type { EngineMessage } from "../../types";
@@ -42,9 +45,41 @@ describe("engine message JSON", () => {
     expect(engineMessageJson(prose)).toBe(JSON.stringify(prose));
   });
 
+  it("keeps UTF-8 when ASCII escapes alone would put a reply over the limit", () => {
+    const nearLimit = "x".repeat(MAX_BRIDGE_FRAME_BYTES - 5) + "×";
+    expect(engineMessageJson(nearLimit).length).toBeLessThan(MAX_BRIDGE_FRAME_BYTES);
+  });
+
   describe("over the Local transport", () => {
     let transport: LocalTransport | null = null;
     afterEach(async () => { await transport?.stop().catch(() => {}); transport = null; });
+
+    it("answers oversized Git and non-workspace requests and keeps the socket usable", async () => {
+      transport = new LocalTransport({ port: 38_980 });
+      await transport.start();
+      const socket = new WebSocket(`ws://127.0.0.1:${transport.actualPort}/ws`);
+      try {
+        await new Promise<void>((resolve, reject) => { socket.once("open", () => resolve()); socket.once("error", reject); });
+        const send = async (message: EngineMessage) => {
+          const received = new Promise<string>((resolve) => socket.once("message", data => resolve(data.toString())));
+          transport!.broadcast(message);
+          return parseInboundBridgeWebSocketFrame(await received);
+        };
+        const git = createMessage({ type: "WORKSPACE_RESPONSE", source: "engine",
+          requestId: "diff", op: "git.diff", result: { patch: "x".repeat(MAX_BRIDGE_FRAME_BYTES) } });
+        expect(await send(git)).toMatchObject({ type: "WORKSPACE_ERROR", requestId: "diff",
+          op: "git.diff", code: "GIT_OUTPUT_TOO_LARGE", message: "This result is too large. Select a file to view its changes." });
+        const other = createMessage({ type: "AGENT_BINARY_RESOLVED", source: "engine", requestId: "other",
+          agentId: "agent", resolvedVia: "path", path: "文".repeat(Math.ceil(MAX_BRIDGE_FRAME_BYTES / 3)) });
+        expect(await send(other)).toMatchObject({ requestId: "other", code: "RESPONSE_TOO_LARGE" });
+        expect(await send({ ...git, op: "file.read" })).toMatchObject({
+          type: "WORKSPACE_ERROR", op: "file.read", code: "RESPONSE_TOO_LARGE",
+        });
+        expect(await send({ ...git, requestId: "next", result: "ok" })).toMatchObject({ requestId: "next", result: "ok" });
+      } finally {
+        socket.close();
+      }
+    });
 
     it("broadcasts a large reply as ASCII text", async () => {
       transport = new LocalTransport({ port: 38_980 });

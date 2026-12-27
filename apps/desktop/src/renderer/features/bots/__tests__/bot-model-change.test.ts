@@ -7,7 +7,7 @@ const BOT = "22222222-2222-4222-8222-222222222222";
 const ORG = "33333333-3333-4333-8333-333333333333";
 const client = vi.hoisted(() => ({
   getBot: vi.fn(), getBotMessages: vi.fn(), getBotOptions: vi.fn(), listBots: vi.fn(async () => []),
-  changeBotModel: vi.fn(), sendBotMessage: vi.fn(), performBotAction: vi.fn(), updateBotQueue: vi.fn(async () => {}),
+  changeBotModel: vi.fn(), sendBotMessage: vi.fn(), performBotAction: vi.fn(), retryBotWake: vi.fn(), updateBotQueue: vi.fn(async () => {}),
   watchBot: vi.fn(() => () => {}),
 }));
 vi.mock("../../../platform/cloud-bots", () => client);
@@ -216,6 +216,80 @@ describe("changing a Bot's model in the writing field", () => {
     await show();
     expect(pill().textContent).toContain("Opus 5.5 High");
     expect(trigger()!.disabled).toBe(true);
+  });
+
+  describe("a Bot that didn't wake", () => {
+    const REQUEST = "88888888-8888-4888-8888-888888888888";
+    const unanswered = { id: REQUEST, role: "user", text: "Check the refunds", createdAt: profile.updatedAt, status: "failed", failureReason: "wake_failed" };
+    const waiting = { id: "66666666-6666-4666-8666-666666666666", text: "Then taxes", revision: 1, editing: false };
+    const failedWake = (queue: unknown[] = []) =>
+      history({ activity: "failed", failureReason: "wake_failed", recovery: "restart", messages: [unanswered], queue });
+    const card = () => host.querySelector("[data-bot-pending='wake']");
+    const retry = async () => { act(() => { card()!.querySelector<HTMLButtonElement>("[data-bot-pending-action='retry']")!.click(); }); await settle(); };
+    // As the service does: Retry needs the revision the model change made, and names the request it sends.
+    beforeEach(() => {
+      client.getBotMessages.mockResolvedValue(failedWake());
+      client.retryBotWake.mockImplementation(async (_org: string, _id: string, revision: number, messageId: string) => {
+        if (revision !== saved.revision || messageId !== REQUEST) throw new ControlPlaneError(409, "bot_revision_conflict", "This Bot changed. Reload it before continuing.");
+        saved = { ...saved, revision: saved.revision + 1 };
+        client.getBotMessages.mockResolvedValue(history({ activity: "waking", messages: [{ ...unanswered, status: "waking", failureReason: undefined }] }));
+      });
+    });
+
+    it("can get another model, which Retry then uses for the same request", async () => {
+      await show();
+      expect(trigger()!.disabled).toBe(false);
+      await open();
+      await pick("model", "[data-bot-model='claude-haiku-5-5']");
+      expect(pill().textContent).toContain("Haiku 5.5 High");
+      expect(card()!.textContent).toContain("Check the refunds");
+      expect(client.retryBotWake).not.toHaveBeenCalled();
+      await retry();
+      expect(client.retryBotWake.mock.calls).toEqual([[ORG, BOT, 5, REQUEST]]);
+      expect(card()).toBeNull();
+      expect(pill().textContent).toContain("Haiku 5.5 High");
+      expect(client.sendBotMessage).not.toHaveBeenCalled();
+      expect(client.performBotAction).not.toHaveBeenCalled();
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    it("keeps its model while a message waits", async () => {
+      client.getBotMessages.mockResolvedValue(failedWake([waiting]));
+      await show();
+      expect(card()!.textContent).toContain("Then taxes");
+      expect(pill().textContent).toContain("Opus 5.5 High");
+      expect(trigger()!.disabled).toBe(true);
+    });
+
+    it.each([
+      ["waits for a choice still on its way", true],
+      ["doesn't start the Bot with a model that was refused", false],
+    ])("on Retry %s", async (_name, accepted) => {
+      let answer!: () => void;
+      client.changeBotModel.mockImplementationOnce((_org: string, _id: string, change: { expectedRevision: number }) => new Promise((resolve, reject) => {
+        const { expectedRevision, ...choice } = change;
+        answer = () => accepted
+          ? resolve(saved = { ...saved, ...choice, revision: expectedRevision + 1 } as BotProfile)
+          : reject(new ControlPlaneError(422, "bot_model_unavailable", "Choose an available agent and model configuration."));
+      }));
+      await show();
+      await open();
+      await pick("model", "[data-bot-model='claude-haiku-5-5']");
+      await retry();
+      expect(client.retryBotWake).not.toHaveBeenCalled();
+      expect(trigger()!.disabled).toBe(true);
+      await act(async () => answer());
+      await settle();
+      expect(client.retryBotWake.mock.calls).toEqual(accepted ? [[ORG, BOT, 5, REQUEST]] : []);
+      expect(toast.error).toHaveBeenCalledTimes(accepted ? 0 : 1);
+      if (accepted) expect(card()).toBeNull();
+      else {
+        expect(card()!.textContent).toContain("Check the refunds");
+        expect(trigger()!.disabled).toBe(false);
+        await retry();
+        expect(client.retryBotWake.mock.calls).toEqual([[ORG, BOT, 4, REQUEST]]);
+      }
+    });
   });
 
   it("can change before a lost machine is recovered", async () => {

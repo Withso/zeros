@@ -14,11 +14,19 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     instructions: null, agent: "cursor", model: "default", effort: null, fast: false,
   };
   const base = `${root}/bots/${bot.id}`;
+  const bots = [bot];
+  const other = { ...bot, id: randomUUID(), name: "Sprout", activity: "idle" };
+  const otherBase = `${root}/bots/${other.id}`;
+  const sleepResponse = Promise.withResolvers();
+  let sleepReadStarted = false;
   const message = { id: randomUUID(), role: "user", text: "Check checkout.", createdAt: time, status: "working" };
   const pending = { id: randomUUID(), revision: 1, editing: false, text: "Check retries." };
   const queueItems = [pending];
   const writes = [];
   const reads = [];
+  const missingOnce = new Set();
+  const sendKeys = [];
+  let uncertain = false;
   const options = { agents: [{ id: "claude", defaultModel: "opus", models: [
     { id: "opus", label: "Claude Opus 5.5", effortLevels: ["low", "medium", "high"], defaultEffort: "high", supportsFast: false },
   ] }] };
@@ -31,16 +39,26 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     const path = url.pathname;
     if (req.method() === "GET") {
       reads.push(path + url.search);
+      if (missingOnce.delete(path)) return request.fulfill({ status: 404, json: { error: { code: "not_found", message: "Not found" } } });
       if (path === root + "/bots/options") return request.fulfill({ json: options });
       if (path.endsWith("/agent-connections")) return request.fulfill({ json: { credentials: [], connections:
         ["claude", "codex", "cursor"].map(provider => ({ provider, revision: 1, credentialId: null, models: [], connected: connected.includes(provider) })) } });
-      if (path === root + "/bots") return request.fulfill({ json: { bots: [bot] } });
+      if (path === root + "/bots") return request.fulfill({ json: { bots } });
+      if (path === otherBase) return request.fulfill({ json: { bot: other } });
+      if (path === otherBase + "/messages") {
+        if (other.activity === "sleeping") {
+          sleepReadStarted = true;
+          await sleepResponse.promise;
+        }
+        return request.fulfill({ json: { queue: [], messages: [], nextAfter: null, lifecycle: other.lifecycle, activity: other.activity } });
+      }
+      if (path === otherBase + "/events" && !url.search) return request.fulfill({ json: { cursor: "a".repeat(64) } });
       if (path === root + "/cloud-projects") return request.fulfill({ json: { projects: [], personalAllowed: true, canCreateOrganization: true } });
       if (path === base) return request.fulfill({ json: { bot } });
       if (path === base + "/messages") return request.fulfill({ json: {
         queue: queueItems, messages: [message], nextAfter: null, lifecycle: bot.lifecycle, activity: bot.activity, recovery: null,
       } });
-      if (path === base + "/events") {
+      if (path === base + "/events" || path === otherBase + "/events") {
         await closed;
         return request.abort().catch(() => {});
       }
@@ -58,6 +76,11 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
       Object.assign(bot, choice, { revision: expectedRevision + 1 });
       return request.fulfill({ json: { bot } });
     }
+    if (path === base + "/messages" && req.method() === "POST") {
+      sendKeys.push(req.headers()["idempotency-key"]);
+      if (uncertain) return request.fulfill({ status: 503, json: { error: { code: "offline", message: "Offline" } } });
+      return request.fulfill({ status: 409, json: { error: { code: "bot_delivery_unavailable", message: "Unavailable" } } });
+    }
     if (path === base + "/stop" && req.method() === "POST") {
       bot.activity = "idle";
       bot.revision++;
@@ -66,13 +89,19 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     }
     return request.abort();
   };
+  const openBots = async () => {
+    await page.waitForFunction(() => typeof globalThis.appSidebarSeedCloud === "function" && globalThis.appSidebarState);
+    await page.evaluate(() => globalThis.appSidebarSeedCloud());
+    await page.locator("[data-rail-bots]").click();
+  };
   await page.route("https://api.example.test/**", route);
   try {
+    await page.clock.install();
     await page.goto(`${harnessBase}/harness-app-sidebar.html?bots=1`);
-    await page.waitForFunction(() => typeof window.appSidebarSeedCloud === "function" && window.appSidebarState);
+    await page.waitForFunction(() => typeof globalThis.appSidebarSeedCloud === "function" && globalThis.appSidebarState);
     await expect(page.getByRole("button", { name: "Workspaces", exact: true }).first()).toBeVisible();
     await expect(page.locator("[data-rail-bots]")).toHaveCount(0);
-    await page.evaluate(() => window.appSidebarSeedCloud());
+    await page.evaluate(() => globalThis.appSidebarSeedCloud());
     await page.locator("[data-rail-bots]").click();
     const queue = page.locator("[data-bot-queue-row]");
     await expect(page.locator("[data-bot-user-message]")).toHaveText(message.text);
@@ -109,9 +138,7 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     message.status = "failed";
     queueItems.length = 0;
     await page.reload();
-    await page.waitForFunction(() => typeof window.appSidebarSeedCloud === "function" && window.appSidebarState);
-    await page.evaluate(() => window.appSidebarSeedCloud());
-    await page.locator("[data-rail-bots]").click();
+    await openBots();
     await expect(page.locator("[data-bot-turn-retry]")).toBeVisible();
     await expect(page.locator('[data-bot-pending="recovery"]')).toHaveCount(0);
     check("A failed request on a healthy machine offers a retry without replay on load", writes.length === 1);
@@ -130,6 +157,8 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     const optionReads = () => reads.filter(read => read.startsWith(root + "/bots/options"));
     await expect.poll(() => optionReads().at(-1)).toBe(root + "/bots/options");
     const readBefore = optionReads();
+    // Hold the opening poses while Playwright checks the controls. A plush can wake during those checks.
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
     await page.locator("[data-bots-new]").first().click();
     const creator = page.locator("[data-bots-creator]");
     await expect(creator.locator("[data-bot-model-trigger]")).toBeVisible();
@@ -137,7 +166,6 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     await expect(creator.locator("dt")).toHaveText(["Machine", "Model"]);
     await expect(creator).not.toContainText(/project/i);
     await expect(creator.locator("[data-bots-create]")).not.toHaveAttribute("aria-disabled", "true");
-    if (shots) await creator.screenshot({ path: `${shots}/bots-creator.png` });
     expect(optionReads()).toEqual(readBefore);
     expect(new Set(readBefore)).toEqual(new Set([root + "/bots/options"]));
 
@@ -147,7 +175,6 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     const tileCanvases = gallery.locator("[data-slot='avatar-tile'] canvas");
     await expect(tileCanvases).toHaveCount(37);
     await expect(gallery.locator("[data-slot='avatar-tile'] canvas:not([data-ambient])")).toHaveCount(0);
-    const preview = creator.locator("[data-bots-creator-stage] canvas");
     const cogs = new Set(["droid", "mech", "bracket", "cog", "keycap", "key", "hexplate", "diamond", "arch", "chip",
       "trigon", "shield", "mushroom", "cloudlet", "slant", "stepped", "blossom", "card", "capsule", "pentagon"]);
     const sample = () => creator.evaluate((el) => {
@@ -157,7 +184,7 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
       return {
         tiles: radios.map((radio) => {
           const canvas = radio.querySelector("canvas"), box = canvas?.getBoundingClientRect();
-          return [radio.dataset.value, canvas?.dataset.pose, !!box && radio.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))];
+          return [radio.dataset.value, canvas?.dataset.pose, !!box && radio.contains(el.ownerDocument.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))];
         }),
         selected: selected?.dataset.value, selectedPose: selected?.querySelector("canvas")?.dataset.pose,
         follow: stage?.dataset.follow, previewPose: stage?.dataset.pose,
@@ -189,7 +216,10 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     };
     // The gallery opens with all six states: thinking and done wherever it is in view, one sleeping and one blocked plush, never needs you.
     const special = ["thinking", "done"];
-    const openingTiles = (await sample()).tiles, opening = openingTiles.map(([, pose]) => pose);
+    await page.clock.runFor(16); // Let the gallery paint its opening frame before rotation starts.
+    const { tiles: openingTiles, previewPose } = await sample();
+    const opening = openingTiles.map(([, pose]) => pose);
+    expect(previewPose).not.toBe("needs");
     expect(new Set(opening)).toEqual(new Set(["idle", "working", ...special, "sleeping", "failed"]));
     // Which tiles show them is chance, but some tile in view always does.
     for (const state of special) expect(openingTiles.filter(([, , inView]) => inView).map(([, pose]) => pose)).toContain(state);
@@ -197,7 +227,9 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
       expect(openingTiles.filter(([, pose]) => pose === rest)).toHaveLength(1);
       expect(openingTiles.filter(([type, pose]) => pose === rest && cogs.has(type))).toEqual([]);
     }
+    await page.clock.resume();
     expect(await watch(4000)).toBeGreaterThan(5);
+    if (shots) await creator.screenshot({ path: `${shots}/bots-creator.png` });
     await gallery.locator("[role='radio'][aria-checked='false']").nth(3).click();
     expect(await watch(2000)).toBeGreaterThan(0);
     await creator.locator("[data-bots-customize]").click();
@@ -260,10 +292,9 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     await expect(creator.locator("[data-bots-create]")).not.toHaveAttribute("aria-disabled", "true");
     check("New Bot says why no model is there, and keeps the Bot while an agent is connected in Settings", true);
 
+    bots.push(other);
     await page.goto(`${harnessBase}/harness-app-sidebar.html?bots=engineer`);
-    await page.waitForFunction(() => typeof window.appSidebarSeedCloud === "function" && window.appSidebarState);
-    await page.evaluate(() => window.appSidebarSeedCloud());
-    await page.locator("[data-rail-bots]").click();
+    await openBots();
     await expect(page.locator("[data-bot-user-message]")).toContainText(message.text);
     const showBots = on => page.evaluate(async value => {
       const { setInternalFeatureEnabled } = await import("/apps/desktop/src/renderer/features/settings/internal-features.ts");
@@ -281,7 +312,51 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     await expect(page.locator("[data-bot-user-message]")).toContainText(message.text);
     check("An engineer's Internal switch hides Bots and brings them back", true);
 
+    const blocked = page.locator('[data-bot-pending="blocker"]');
+    for (const unknown of [false, true]) {
+      uncertain = unknown;
+      const text = unknown ? "Check this request" : "Keep this request";
+      await page.locator("[data-bot-input]").fill(text);
+      await page.locator("[data-bot-send]").click();
+      await expect(blocked).toContainText(text);
+      const attempted = writes.length;
+      missingOnce.add(base);
+      missingOnce.add(base + "/messages");
+      await page.reload();
+      await openBots();
+      await expect(blocked).toContainText(text);
+      await expect(blocked).toContainText(unknown ? "Delivery unconfirmed" : "Delivery isn’t available");
+      check("Reload restores the " + (unknown ? "unconfirmed" : "refused") + " request after temporary 404s without sending it",
+        !missingOnce.size && writes.length === attempted);
+      if (!unknown) await blocked.locator("[data-bot-queue-delete]").click();
+    }
+    await blocked.getByRole("button", { name: "Check again" }).click();
+    await expect.poll(() => sendKeys.length).toBe(3);
+    check("Check again uses the same key after reload", !!sendKeys[1] && sendKeys[2] === sendKeys[1]);
+
+    const writesBeforeSwitch = writes.length;
+    const select = async id => {
+      await page.locator(`[data-sidebar-bot="${id}"] button`).first().click();
+      await expect(page.locator(`[data-bot-view="${id}"]`)).toBeVisible();
+    };
+    const details = page.locator("[data-bot-details]");
+    await select(other.id);
+    await page.locator("[data-bot-name-pill]").click();
+    await expect(details).toContainText("Cloud · Awake");
+    await page.keyboard.press("Escape");
+    await select(bot.id);
+    other.activity = "sleeping";
+    await select(other.id);
+    await page.locator("[data-bot-name-pill]").click();
+    await expect.poll(() => sleepReadStarted, { timeout: 10_000 }).toBe(true);
+    await expect(details).toContainText("Cloud · Awake");
+    sleepResponse.resolve();
+    await expect(details).toContainText("Cloud · Asleep");
+    check("On return the Bot details update without a message, a click or reopening the details", writes.length === writesBeforeSwitch);
+
     // The model beside the writing field is a name until the service can change it.
+    await page.keyboard.press("Escape");
+    await select(bot.id);
     const model = page.locator("[data-bot-model-pill]");
     await expect(model).toBeVisible();
     await expect(model.locator("[data-bot-model-trigger]")).toHaveCount(0);
@@ -290,11 +365,11 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     options.modelChange = true;
     options.agents[0].models.push({ id: "claude-haiku-5-5", label: "Claude Haiku 5.5", effortLevels: ["low", "medium", "high"], defaultEffort: "medium", supportsFast: false });
     Object.assign(bot, { agent: "claude", model: "opus", effort: "high", activity: "sleeping" });
-    message.status = "completed";
+    message.status = "answered";
     await page.reload();
-    await page.waitForFunction(() => typeof window.appSidebarSeedCloud === "function" && window.appSidebarState);
-    await page.evaluate(() => window.appSidebarSeedCloud());
-    await page.locator("[data-rail-bots]").click();
+    await openBots();
+    await select(bot.id);
+    await expect(page.locator("[data-bot-user-message]").first()).toContainText(message.text);
     const writesBefore = writes.length, revision = bot.revision;
     await page.locator("[data-bot-input]").fill("Then check refunds.");
     await model.locator("[data-bot-model-trigger]").click();
@@ -308,6 +383,7 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     }]);
     check("Another model is saved from the writing field, and nothing is sent", true);
   } finally {
+    sleepResponse.resolve();
     endPoll();
     await page.unroute("https://api.example.test/**", route);
   }

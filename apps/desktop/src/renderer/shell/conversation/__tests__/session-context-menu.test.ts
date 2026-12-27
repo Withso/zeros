@@ -17,8 +17,10 @@ const fixture = vi.hoisted(() => ({
   reader: false,
   forkable: true,
   unread: false,
+  toWorkspace: null as null | { fork: () => void; warm: () => void; disabled: boolean; disabledReason: string | null },
 }));
 const actions = vi.hoisted(() => ({ fork: vi.fn(), markUnread: vi.fn() }));
+vi.mock("../../../features/agent/fork-to-workspace", () => ({ useForkToWorkspace: () => fixture.toWorkspace }));
 vi.mock("../../../features/agent/fork-chat-tab", () => ({
   canForkChat: () => fixture.forkable,
   forkChatFromLatestTurn: actions.fork,
@@ -49,6 +51,8 @@ vi.mock("../../../state/cloud-workspace-link-actions", () => ({
   isCloudChatOfWorkspace: () => fixture.cloudChat,
 }));
 
+import { useWorkspaceStore } from "../../../state/store";
+import { SHORTCUT_CATEGORIES } from "../../../../../shared/shortcut-table";
 import { SessionContextMenu } from "../session-context-menu";
 
 beforeAll(() => {
@@ -69,7 +73,7 @@ let host: HTMLDivElement;
 let root: Root;
 beforeEach(() => {
   vi.clearAllMocks();
-  Object.assign(fixture, { live: [], archived: [], projects: [], localLink: true, cloudLink: true, cloudChat: true, reader: false, forkable: true, unread: false });
+  Object.assign(fixture, { live: [], archived: [], projects: [], localLink: true, cloudLink: true, cloudChat: true, reader: false, forkable: true, unread: false, toWorkspace: null });
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -107,6 +111,29 @@ describe("a session's right-click menu", () => {
     expect(copies.cloud).not.toHaveBeenCalled();
   });
 
+  it("forks to a new workspace where that is offered, or says why not now", () => {
+    fixture.live = [workspace("/repo/w")];
+    const fork = vi.fn(), warm = vi.fn();
+    fixture.toWorkspace = { fork, warm, disabled: false, disabledReason: null };
+    const items = openOn(chat("/repo/w"));
+    expect(items().slice(0, 3)).toEqual(["Mark as unread", "Fork to new tab", "Fork to new workspace"]);
+    const offered = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find((item) => item.textContent === "Fork to new workspace")!;
+    act(() => offered.focus());
+    expect(warm).toHaveBeenCalled();
+    choose("Fork to new workspace");
+    expect(fork).toHaveBeenCalledOnce();
+
+    fixture.toWorkspace = { fork, warm, disabled: false, disabledReason: "Agent is working" };
+    openOn(chat("/repo/w"));
+    const blocked = Array.from(document.querySelectorAll('[role="menuitem"]')).find((item) => item.textContent === "Fork to new workspace")!;
+    expect(blocked.getAttribute("aria-disabled")).toBe("true");
+    choose("Fork to new workspace");
+    expect(fork).toHaveBeenCalledOnce();
+    // Archived history keeps the copy items only.
+    openOn(chat("/repo/w", { archived: true }));
+    expect(items()).not.toContain("Fork to new workspace");
+  });
+
   // A registered plain folder has no managed workspace row; its session links
   // through the folder's own workspace, as the open view resolves it.
   it("copies a Local link for a session in a registered plain folder", () => {
@@ -124,6 +151,19 @@ describe("a session's right-click menu", () => {
     openOn(chat(CLOUD));
     choose("Copy link");
     expect(copies.cloud).toHaveBeenCalledWith(fixture.live[0], "chat-1");
+  });
+
+  it("shows the focused session the keys the shortcuts list gives Copy link and Fork", () => {
+    const listed = (id: string) => SHORTCUT_CATEGORIES.flatMap((category) => category.shortcuts).find((entry) => entry.id === id)!.keys.join("");
+    fixture.live = [workspace("/repo/w")];
+    useWorkspaceStore.setState({ activeChatId: "chat-1" });
+    try {
+      const items = openOn(chat("/repo/w"))();
+      expect(items).toContain(`Copy link${listed("copy-link")}`);
+      expect(items).toContain(`Fork to new tab${listed("fork-chat")}`);
+    } finally {
+      useWorkspaceStore.setState({ activeChatId: null });
+    }
   });
 
   // Archived workspaces and closed chats still copy their transcripts; a link

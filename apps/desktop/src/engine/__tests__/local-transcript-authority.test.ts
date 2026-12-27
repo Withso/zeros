@@ -3,17 +3,19 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as shared from "@zeros/protocol/workspace-client";
 import { threadToRow } from "../../renderer/state/chat-row-wire";
 import { newChatId } from "../../renderer/state/chat-id";
 import { dbReplaceAllChats, windowMessagesSnapshot, windowOlderMessages } from "../../renderer/features/agent/agent-history-client";
 import { setActiveBridge } from "../../renderer/platform/bridge/active-bridge";
-import { bridgeChatSnapshot } from "../../renderer/platform/bridge/workspace-bridge";
+import { canonicalToolContent } from "../agents/adapters/shared/tool-content";
+import { parseInboundBridgeWebSocketFrame } from "../../renderer/platform/bridge/runtime-client";
+import { bridgePreviousMessageId, bridgeMessageWindowOlder, bridgeMessageWindowSnapshot, bridgeChatSnapshot } from "../../renderer/platform/bridge/workspace-bridge";
 import { WorkspaceRuntimeClient } from "../../renderer/platform/bridge/workspace-runtime-client";
 import { openZerosDb, setZerosDbPathForTesting } from "../db";
 import { deleteChat, getChatLocation, setChatWorkspaceResolver } from "../db/chats";
-import { queueStreamingChatMessages, upsertChatMessagesBulk } from "../db/messages";
+import { queueStreamingChatMessages, upsertChatMessagesBulk, type PersistedMessage } from "../db/messages";
 import { zerosDataDir, zerosDbPath } from "../db/paths";
 import { projectForRoot } from "../db/projects";
 import { closeState, getWorkspaceById, insertWorkspace, setStateRootForTesting } from "../git/state";
@@ -252,4 +254,97 @@ it("cannot transfer a chat to a recreated checkout with the same ID, path and br
   expect(desktop.transcriptAccess(chat.id).authority).toBe("legacy");
   expect(desktop.transcriptAccess("fresh").authority).not.toBe("legacy");
   expect((await windowMessagesSnapshot(chat.id, 1)).messages[0]?.id).toBe("original");
+});
+
+const text = (id: string, body: string): PersistedMessage => ({ msgId: id, kind: "text", createdAt: 5,
+  payload: JSON.stringify({ id, createdAt: 5, kind: "text", role: "user", text: body }) });
+
+describe("Local transcript pages across the desktop frame limit", () => {
+  let calls: string[];
+  let change: (() => void) | undefined;
+  beforeEach(async () => {
+    const ws = await checkout();
+    const { client } = connect();
+    await save([{ id: "chat", folder: ws.path }]);
+    calls = [];
+    change = undefined;
+    // Keep the socket fake but enforce the real renderer's frame limit.
+    const incoming = desktop as unknown as { handleIncoming(message: EngineMessage): void };
+    client.send = message => {
+      const raw = JSON.stringify(message);
+      const response = parseInboundBridgeWebSocketFrame(raw);
+      if (!response) throw new Error("Frame rejected at " + Buffer.byteLength(raw) + " bytes");
+      if (response.type === "WORKSPACE_RESPONSE") {
+        calls.push(response.op);
+        if (response.op === "messages.rowPart" && change) { change(); change = undefined; }
+      }
+      incoming.handleIncoming(response as EngineMessage);
+    };
+  });
+
+  async function checkPages(expected: PersistedMessage[], newest: PersistedMessage[]) {
+    const rows = [...newest];
+    for (let page = 0; page <= expected.length; page++) {
+      const older = await bridgeMessageWindowOlder(desktop, "chat", 200, rows[0]!.msgId);
+      if (!older.length) break;
+      rows.unshift(...older);
+    }
+    expect(rows.map(row => row.msgId)).toEqual(expected.map(row => row.msgId));
+    // Keep megabytes of base64 out of assertion diffs.
+    expect(rows.every((row, index) => row.payload === expected[index]!.payload)).toBe(true);
+  }
+
+  it("opens a 30 MB chat once, leaving older pages for scrolling", async () => {
+    const rows = Array.from({ length: 60 }, (_, index) => text(String(index), "a".repeat(500_000)));
+    upsertChatMessagesBulk("chat", rows);
+    const latest = await bridgeMessageWindowSnapshot(desktop, "chat", 200);
+    expect(calls).toEqual(["messages.window"]);
+    expect(latest.messages.length).toBeLessThan(rows.length);
+    expect(latest.messages.at(-1)?.msgId).toBe("59");
+    await checkPages(rows, latest.messages);
+  });
+
+  it("keeps the opening prompt across a turn with 32 inline 400 KiB tool pictures", async () => {
+    const content = canonicalToolContent([{ type: "image", mimeType: "image/png", data: Buffer.alloc(400 * 1024, 1).toString("base64") }]);
+    const rows = [text("prompt", "Inspect these"), ...Array.from({ length: 32 }, (_, index) => ({
+      msgId: String(index), kind: "tool_call", createdAt: 6, payload: JSON.stringify({ id: String(index), kind: "tool_call", content }),
+    }))];
+    upsertChatMessagesBulk("chat", rows);
+    const latest = await bridgeMessageWindowSnapshot(desktop, "chat", 1);
+    expect(latest.turnOpening?.msgId).toBe("prompt");
+    expect(latest.messages[0]?.msgId).not.toBe("prompt");
+    await checkPages(rows, latest.messages);
+  });
+
+  it("restores an oversized opening prompt and a short answer before the chat sees them", async () => {
+    const question = "🟩".repeat(4_300_000);
+    upsertChatMessagesBulk("chat", [text("prompt", question), { ...message("answer"),
+      payload: JSON.stringify({ id: "answer", kind: "text", role: "agent", text: "Here", createdAt: 6 }) }]);
+    const page = await windowMessagesSnapshot("chat", 1);
+    expect(page.messages.map(row => row.id)).toEqual(["answer"]);
+    expect(page.leadingPrompt?.id).toBe("prompt");
+    expect(page.leadingPrompt?.kind === "text" && page.leadingPrompt.text === question).toBe(true);
+    expect(calls).toContain("messages.rowPart");
+  });
+
+  it("reads a single oversize message once in full and restarts when it changes between pieces", async () => {
+    const rows = [text("first", "Hello"), text("big", "a".repeat(17 * 1024 * 1024))];
+    upsertChatMessagesBulk("chat", rows);
+    change = () => {
+      rows[1] = text("big", "b".repeat(17 * 1024 * 1024));
+      upsertChatMessagesBulk("chat", [rows[1]!]);
+    };
+    const latest = await bridgeMessageWindowSnapshot(desktop, "chat", 200);
+    expect(calls.filter(op => op === "messages.window")).toHaveLength(2);
+    expect(latest.messages.map(row => row.msgId)).toEqual(["big"]);
+    await checkPages(rows, latest.messages);
+    rows.push(text("last", "Goodbye"));
+    upsertChatMessagesBulk("chat", [rows.at(-1)!]);
+    const last = await bridgeMessageWindowSnapshot(desktop, "chat", 200);
+    expect(last.messages.map(row => row.msgId)).toEqual(["last"]);
+    calls = [];
+    expect(await bridgePreviousMessageId(desktop, "chat", "last")).toBe("big");
+    expect(calls).toEqual(["messages.windowOlder"]);
+    await checkPages(rows, last.messages);
+  });
 });

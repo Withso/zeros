@@ -1,6 +1,11 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { describe, it, expect } from "vitest";
 
 import { buildPrInstructions, prBubbleDisplayText } from "../pr-instructions";
+import { withRepositoryInstructions } from "../repository-prompt-text";
 
 describe("buildPrInstructions", () => {
   it("scopes cloud commits to intended paths and retains unrelated edits", () => {
@@ -203,6 +208,62 @@ describe("buildPrInstructions", () => {
     expect(out).toContain(
       "gh pr create --repo 'withso/zeros' --base 'release/$next'",
     );
+  });
+});
+
+describe("the repository's pull request template", () => {
+  const brief = (placement?: "local" | "cloud", draft = false) => buildPrInstructions({
+    branch: "feature", baseBranch: "main", repository: "withso/zeros", uncommittedCount: 0, hasUpstream: true, draft, placement,
+  });
+  const step = (text: string) => text.split("\n").find((line) => line.startsWith("- Look for a pull request template"))!;
+
+  it.each([[undefined, false], ["local", false], ["local", true], ["cloud", false], ["cloud", true]] as const)(
+    "is filled in before the PR is created (placement=%s, draft=%s)", (placement, draft) => {
+      const out = brief(placement, draft);
+      expect(step(out)).toContain("root, `docs/` or `.github/`");
+      expect(step(out)).toContain("fill in every section truthfully");
+      expect(step(out)).toContain("If a section does not apply or was not done, say so, or delete it if the template says to.");
+      expect(step(out)).toContain("Tick only checklist items");
+      expect(step(out)).toContain("leave out notes meant for the author");
+      expect(out.indexOf(step(out))).toBeGreaterThan(out.indexOf("- Review the full PR diff"));
+      expect(out.indexOf(step(out))).toBeLessThan(out.indexOf("gh pr create"));
+    });
+
+  it.each(["local", "cloud"] as const)("limits the description to five sentences only without a template (%s)", (placement) => {
+    const out = brief(placement);
+    expect(out).toContain("Without a template, keep the description under five sentences, unless the user instructed you otherwise.");
+    expect(out.match(/five sentences/g)).toHaveLength(1);
+  });
+
+  it.each(["local", "cloud"] as const)("yields to the instructions in Repository settings (%s)", (placement) => {
+    const out = withRepositoryInstructions(brief(placement), "Don't use the template.");
+    expect(step(out)).toContain("this repository's instructions for this action come first");
+    expect(out.endsWith("This repository's instructions for this action:\nDon't use the template.")).toBe(true);
+  });
+
+  it("is looked up in every place and spelling GitHub accepts, and nowhere else", () => {
+    const lookup = /`git (ls-files [^`]+)`/.exec(step(brief()))![1]!;
+    const root = mkdtempSync(join(tmpdir(), "pr-template-"));
+    try {
+      const templates = [
+        ".github/PULL_REQUEST_TEMPLATE/release.md", ".github/pull_request_template.md", "PULL_REQUEST_TEMPLATE.txt",
+        "docs/Pull_Request_Template.md",
+      ];
+      const others = [
+        ".github/ISSUE_TEMPLATE/bug.md", "third_party/lib/.github/PULL_REQUEST_TEMPLATE.md", "src/pull_request_template.ts",
+      ];
+      for (const file of [...templates, ...others]) {
+        mkdirSync(dirname(join(root, file)), { recursive: true });
+        writeFileSync(join(root, file), "");
+      }
+      execFileSync("git", ["init", "--quiet"], { cwd: root });
+      execFileSync("git", ["add", "."], { cwd: root });
+      const found = (cwd: string) => execFileSync("sh", ["-c", `git ${lookup}`], { cwd, encoding: "utf8" }).trim().split("\n");
+      expect(found(root).sort()).toEqual([...templates].sort());
+      expect(found(join(root, "src"))).toHaveLength(templates.length);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 

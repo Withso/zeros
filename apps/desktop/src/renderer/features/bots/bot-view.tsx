@@ -4,11 +4,12 @@
 // and refetch everything they affect.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ServerCrash, Settings } from "lucide-react";
+import { ServerCrash, Settings, TriangleAlert } from "lucide-react";
 
 import {
   getBotFile,
   removeBotQueueItem,
+  retryBotWake,
   sendBotQueueItem,
   updateBotQueue,
   type BotAction,
@@ -28,6 +29,7 @@ import { Tooltip } from "../../shared/ui/primitives/tooltip";
 import { toast } from "../../shared/ui/primitives/elements";
 import { LocalLinkHtml } from "../agent/local-links/text";
 import { renderMarkdown } from "../agent/markdown";
+import { ControlPlaneError } from "../team/control-plane";
 import { BotAvatar } from "./avatar";
 import { PausedLine, PendingCard, RestoreBar, blockerLead, type PendingAction, type PendingRow } from "./bot-dock";
 import { BotComposer } from "./bot-composer";
@@ -48,11 +50,14 @@ import {
   profileModelSummary,
   queueAction,
   queueCountLabel,
+  wakeFailed,
   type SendBlocker,
 } from "./bots-model";
-import { botHistoryCache, botKey, readWholeHistory, refreshBot, useBotHistory, useBotOptions, useBotProfile, useBotProjects, useWatchBot, type BotsScope } from "./bots-data";
+import { botHistoryCache, botKey, botProfileCache, readWholeHistory, refreshBot, rereadBot, useBotHistory, useBotOptions, useBotProfile, useBotProjects, useWatchBot, type BotsScope } from "./bots-data";
 import { botDraft, setBotDraft } from "./bots-nav";
 import { useBotModelChange } from "./use-bot-model-change";
+
+const NO_MESSAGES: BotMessage[] = [];
 
 export interface BotViewProps {
   scope: BotsScope;
@@ -90,12 +95,17 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
   // Lifecycle writes carry the confirmed profile revision, never a guess at a newer one.
   const revision = profile.data?.revision ?? summary.revision;
   const queue = history.data?.queue ?? [];
-  const messages = history.data?.messages ?? [];
+  const messages = history.data?.messages ?? NO_MESSAGES;
   const archived = lifecycle === "archived";
   const recovery = recoveryOf(history.data);
-  // A paused Bot and a lost machine refuse new sends: the draft stays editable until Resume or Recover.
+  // The request the machine didn't come up for. It may still come up; one that is gone needs a new one, so Recover says that instead.
+  const last = messages[messages.length - 1];
+  const unanswered = lifecycle === "active" && recovery !== "replace" && wakeFailed(history.data) &&
+    last?.role === "user" && wakeFailed(last) ? last : null;
+  const didntWake = !!unanswered;
+  // A paused Bot, a lost machine and one that didn't wake refuse new sends: the draft stays editable until Resume, Recover or Retry.
   const refusesSendRef = useRef(false);
-  refusesSendRef.current = lifecycle === "paused" || recovery !== null;
+  refusesSendRef.current = lifecycle === "paused" || recovery !== null || didntWake;
 
   const readError = profile.readError ?? history.readError;
   useEffect(() => {
@@ -131,9 +141,37 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
     }
   }, [id, profile.data?.name, refresh, revision, scope, summary.name]);
 
+  const { choice, change: changeModel, saving: savingModel } = useBotModelChange(scope, profile.data);
+
+  /** The service sends the named request again, once; this window never sends it. */
+  const retryingRef = useRef(false);
+  const retryWake = useCallback(async (messageId: string) => {
+    if (retryingRef.current) return;
+    retryingRef.current = true;
+    setBusy("recover");
+    // A model chosen just before counts for this request too. Its save moved the revision on; if it's refused, nothing starts.
+    if (savingModel.current && !await savingModel.current) {
+      retryingRef.current = false;
+      setBusy(null);
+      return;
+    }
+    const current = botProfileCache.peekSnapshot(key).data?.revision ?? revision;
+    const failed = await retryBotWake(scope.organizationId, id, current, messageId).then(() => null, (error: unknown) => ({ error }));
+    // Read what happened before anything is offered again: an answer may be lost, or another window was first.
+    const fresh = await rereadBot(scope, id);
+    if (!fresh) refresh();
+    if (failed && (!fresh || wakeFailed(fresh))) {
+      const botName = profile.data?.name ?? summary.name;
+      // A service that doesn't know this Retry answers 400, in words for developers.
+      const error = failed.error instanceof ControlPlaneError && failed.error.status === 400 ? null : failed.error;
+      toast.error(lifecycleErrorText(error, botName, `Couldn’t wake ${botName}`));
+    }
+    retryingRef.current = false;
+    setBusy(null);
+  }, [id, key, profile.data?.name, refresh, revision, savingModel, scope, summary.name]);
+
   const draftRef = useRef(draft);
   draftRef.current = draft;
-  const { choice, change: changeModel, saving: savingModel } = useBotModelChange(scope, profile.data);
   const waitingToSend = useRef(false);
   const send = useCallback(async (text: string, retry?: "same-key" | "new-key", options: { keepDraft?: boolean } = {}) => {
     if (refusesSendRef.current || waitingToSend.current) return;
@@ -263,7 +301,8 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
   const name = profile.data?.name ?? summary.name;
   const avatar = profile.data?.avatar ?? summary.avatar;
   const modelText = choice ? profileModelSummary(choice.agent, choice.model, choice.effort, choice.fast) : "";
-  // The model changes between requests, within the Bot's agent, and only where the service can do it.
+  // The model changes between requests, within the Bot's agent, and only where the service can do it. That includes
+  // a Bot that didn't wake: Retry then uses the new one. The service refuses it while a message waits.
   const options = useBotOptions(archived ? null : scope).data;
   const agentOptions = useMemo(() => {
     const own = options?.modelChange ? options.agents.filter((entry) => entry.id === profile.data?.agent) : [];
@@ -273,13 +312,13 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
     options: agentOptions,
     choice,
     onChange: changeModel,
-    disabled: lifecycle !== "active" || botIsBusy(activity) || queue.length > 0 ||
+    disabled: lifecycle !== "active" || busy !== null || botIsBusy(activity) || queue.length > 0 ||
       (!!pending && pending.state !== "blocked"),
   } : null;
 
   // ── Dock: one surface above the composer (bots-model dockKind) ──
   const blocked = pending?.state === "blocked" && pending.blocker ? pending : null;
-  const kind = dockKind({ lifecycle, blocked: !!blocked, recovery, queueLength: queue.length });
+  const kind = dockKind({ lifecycle, blocked: !!blocked, recovery, wakeFailed: didntWake, queueLength: queue.length });
   const action = queueAction(queue, lifecycle, activity);
   const editingReason = editing ? "Finish editing first" : undefined;
   // Only the read profile confirms scope: undefined until then. A legacy project-scoped Bot names its
@@ -317,6 +356,8 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
     },
     onDelete: (rowId: string) => (rowId === "held" ? discardPendingSend(key) : removeItem(rowId)),
   };
+  // It stands in the card, not in the conversation. The service can neither change nor delete it.
+  const shownMessages = useMemo(() => (unanswered ? messages.slice(0, -1) : messages), [messages, unanswered]);
   let dock: ReactNode = null;
   if (kind === "restore") {
     dock = <RestoreBar name={name} busy={busy === "restore"} onRestore={() => void runAction("restore")} />;
@@ -333,6 +374,24 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
           reconnect: onReconnect,
           review: onOpenGeneral,
         })}
+        {...keptRowHandlers}
+      />
+    );
+  } else if (kind === "wake" && unanswered) {
+    dock = (
+      <PendingCard
+        kind="wake"
+        title={`${name} didn’t wake`}
+        lead={<TriangleAlert className="text-red-text size-3.5" strokeWidth={1.5} aria-hidden="true" />}
+        rows={[{ id: unanswered.id, text: unanswered.text, editable: false }, ...keptRows]}
+        // A machine that can't be started again leaves nothing to offer here.
+        action={recovery ? {
+          label: "Retry",
+          icon: "retry",
+          busy: busy === "recover",
+          disabledReason: editingReason,
+          onClick: () => void retryWake(unanswered.id),
+        } : null}
         {...keptRowHandlers}
       />
     );
@@ -396,9 +455,10 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
 
   // A turn that ended without an answer on a healthy machine: its outcome note
   // in the thread carries Retry, which sends the request again as a new send.
-  const retry = retryableTurn(messages, { lifecycle, activity, queueLength: queue.length, recovery, pending: !!pending });
+  const retry = retryableTurn(messages, { lifecycle, activity, queueLength: queue.length, recovery, pending: !!pending || didntWake });
 
-  const recoverHint = recovery ? "Recover to send" : undefined;
+  const recoverHint = recovery && !didntWake ? "Recover to send" : undefined;
+  const wakeReason = didntWake ? `${name} didn’t wake.${recovery ? " Retry to send." : ""}` : undefined;
   const firstLoad = history.data === undefined;
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col" data-bot-view={id} data-bot-lifecycle={lifecycle}>
@@ -426,7 +486,7 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
         <BotThread
           name={name}
           avatar={avatar}
-          messages={messages}
+          messages={shownMessages}
           pending={pending}
           live={live}
           emptyHint={archived ? undefined : `What should ${name} look into?`}
@@ -459,7 +519,7 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
             onArrowUpEmpty={queue.length ? () => setSelectedRow(queue[queue.length - 1]!.id) : undefined}
             disabledReason={editing ? undefined
               : lifecycle === "paused" ? `${name} is paused. Resume to send.`
-                : recoverHint ?? (blocked?.blocker?.kind === "unconfirmed" ? "Check the pending message first" : undefined)}
+                : recoverHint ?? wakeReason ?? (blocked?.blocker?.kind === "unconfirmed" ? "Check the pending message first" : undefined)}
             hint={recoverHint}
           />
         )}

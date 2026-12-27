@@ -524,7 +524,7 @@ function TabPill({
   );
   if (tab.type === "files" && !tab.fixed && tab.filePath && !tab.skillSource && !tab.fileGroup) {
     return (
-      <FileItemContextMenu key={JSON.stringify([folderKey, tab.filePath])} cwd={folderKey} path={tab.filePath}>
+      <FileItemContextMenu key={JSON.stringify([folderKey, tab.filePath])} cwd={folderKey} path={tab.filePath} deleted={fileStatus === "deleted"}>
         {pill}
       </FileItemContextMenu>
     );

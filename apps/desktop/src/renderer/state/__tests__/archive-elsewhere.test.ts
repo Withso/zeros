@@ -257,7 +257,7 @@ it("asks with their name before it stops somebody else's work, and archives afte
   buttons(toast.info.mock.lastCall!).Archive!();
   await vi.waitFor(() => expect(toast.info.mock.lastCall![0]).toBe("Archive workspace with unsaved work in library and 4 more?"));
   buttons(toast.info.mock.lastCall!)["Archive anyway"]!();
-  await vi.waitFor(() => expect(toast.info.mock.lastCall).toEqual(["Archive workspace with unpushed commits?", expect.objectContaining({ description: "This branch has unpushed commits. The archive keeps a recovery snapshot on that computer." })]));
+  await vi.waitFor(() => expect(toast.info.mock.lastCall).toEqual(["Archive workspace with unpushed commits?", expect.objectContaining({ description: '"Fix the login" has unpushed commits. The archive keeps a recovery snapshot on that computer.' })]));
   expect(Object.keys(buttons(toast.info.mock.lastCall!))).toEqual(["Archive and keep branch", "Archive and delete branch"]);
   buttons(toast.info.mock.lastCall!)["Archive and delete branch"]!();
   await vi.waitFor(() => expect(c.listed().archived).toEqual(["Fix the login"]));
