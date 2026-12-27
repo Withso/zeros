@@ -80,6 +80,17 @@ final class SessionComposerTests: SessionCase {
         shoot(app, "composer-07-a-draft", settled: composer(app))
     }
 
+    /// Counting is easy to guess, so a guess of the keyboard's among the words would show here.
+    @MainActor func testWordsTypedRightAfterTheTapAllStay() {
+        let app = open(1)
+        XCTAssertTrue(closed(app).waitForExistence(timeout: 5))
+        let count = "one two three four five six seven eight nine ten"
+        closed(app).tap()
+        app.typeText(count)
+        waitFor("every word stands in the field") { words(app) == count }
+        shoot(app, "composer-03-typed-at-once", settled: composer(app))
+    }
+
     @MainActor func testAMessageLeavesTheField() {
         let app = open(1)
         closed(app).tap()

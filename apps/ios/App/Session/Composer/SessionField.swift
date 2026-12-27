@@ -50,6 +50,13 @@ final class SessionField {
     /// As high as the chat. Not measured on the field itself: that moves while it grows, and would grow on.
     var tall: CGFloat { max(200, room.bottom - gap(room.safeBottom) - room.top - Self.edge) }
 
+    /// How high the field and everything right above it stand while it grows to the whole chat and back, from 0 to 1. Nil
+    /// leaves it to what they hold. Growing has a height from its very first moment: without one the field would be as
+    /// high as the chat for that moment, and SwiftUI would then bring its words back from as far below.
+    func height(grown: CGFloat) -> CGFloat? {
+        isFull || grown > 0 ? small + (tall - small) * min(max(grown, 0), 1) : nil
+    }
+
     /// Between the title and a field that is as high as the chat.
     static let edge: CGFloat = 4
     /// Between the open field's words and its buttons, and below those.

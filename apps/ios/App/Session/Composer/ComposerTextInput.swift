@@ -15,6 +15,8 @@ final class ComposerTextInput: UITextView {
     private var isPlacing = false
     private var measured: (width: CGFloat, height: CGFloat)?
     private var isOver = false
+    /// How high it was when it was last laid out.
+    private var lastHeight: CGFloat = 0
 
     private let hint = UILabel()
     private let touch = ComposerPillTouch()
@@ -35,6 +37,8 @@ final class ComposerTextInput: UITextView {
         // Else a pasted picture would land among the words.
         allowsEditingTextAttributes = false
         allowedWritingToolsResultOptions = .plainText
+        // The keyboard's grey guess at the next word would stand among those you wrote.
+        inlinePredictionType = .no
         accessibilityIdentifier = "composer-text"
         hint.numberOfLines = 0
         hint.isAccessibilityElement = false
@@ -261,8 +265,11 @@ final class ComposerTextInput: UITextView {
         // While it still grows it doesn't scroll: UIKit would move the words up for the new line, and down again once
         // the field has grown.
         let scrolls = words > bounds.height + 0.5
-        if scrolls != isScrollEnabled {
+        let isLower = bounds.height < lastHeight - 0.5
+        lastHeight = bounds.height
+        if scrolls != isScrollEnabled || isLower {
             isScrollEnabled = scrolls
+            // UIKit keeps the first line it shows, and the cursor would be below the last one.
             if scrolls { scrollRangeToVisible(selectedRange) }
         }
         // The selection's handles stand out above the first line.

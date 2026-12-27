@@ -23,7 +23,7 @@ struct SessionComposer: View {
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { field.frame = $0 }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if !field.isFull { field.small = $0 } }
-        .modifier(Growing(full: field.isFull ? 1 : 0, small: field.small, tall: field.tall))
+        .modifier(Growing(grown: field.isFull ? 1 : 0, field: field))
         .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: model.fieldIsOpen)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.35), value: composer.items.isEmpty)
         .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: field.isFull)
@@ -59,17 +59,16 @@ struct SessionComposer: View {
 
     /// SwiftUI moves where a view is but jumps to its new height, so the buttons would leave the screen and come back.
     private struct Growing: ViewModifier, Animatable {
-        var full: CGFloat
-        let small: CGFloat
-        let tall: CGFloat
+        var grown: CGFloat
+        let field: SessionField
 
         var animatableData: CGFloat {
-            get { full }
-            set { full = newValue }
+            get { grown }
+            set { grown = newValue }
         }
 
         func body(content: Content) -> some View {
-            content.frame(height: full > 0 ? small + (tall - small) * min(full, 1) : nil, alignment: .bottom)
+            content.frame(height: field.height(grown: grown), alignment: .bottom)
         }
     }
 

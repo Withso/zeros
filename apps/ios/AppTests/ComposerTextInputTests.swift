@@ -238,6 +238,22 @@ struct ComposerTextInputTests {
         #expect(page.input.frame.height == 6 * line && page.input.isScrollEnabled)
     }
 
+    @Test(arguments: [0, 38]) func theCursorsLineStaysInSightWhenItGetsLower(cursor: Int) throws {
+        let page = try Page(ComposerText((1...16).map(String.init).joined(separator: "\n")))
+        let input = page.input, line = input.style.line
+        page.selection.location = cursor
+        page.update()
+        // As high as all of them, and as high as most of them.
+        for lines in [20, 13] {
+            input.frame.size.height = CGFloat(lines) * line
+            input.layoutIfNeeded()
+            page.layOut()
+            let place = input.caretRect(for: try #require(input.selectedTextRange).end)
+            #expect(input.frame.height == 6 * line)
+            #expect(place.minY > input.bounds.minY - 1 && place.maxY < input.bounds.maxY + 1, "\(lines) lines")
+        }
+    }
+
     @Test func moreThanSixLinesAreTold() async throws {
         let page = try Page(ComposerText(String(repeating: "a\n", count: 7)))
         for _ in 0..<100 where !page.isOver { try await Task.sleep(for: .milliseconds(10)) }
