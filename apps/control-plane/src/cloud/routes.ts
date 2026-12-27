@@ -32,6 +32,7 @@ import type { CloudV2Capabilities } from "./contract.js";
 import type { CloudV2InstalledRepository, CloudV2Store, CloudV2Workspace } from "./store.js";
 import { cloudV2RetentionListSignal } from "./store.js";
 import { CloudV2DraftSchema, CloudV2RecipeSchema, type CloudV2Computers } from "./computer.js";
+import { wantsChatClosedAt } from "./chat-edits.js";
 import { readCloudV2History } from "./history.js";
 import { CLOUD_V2_BRIDGE_PROTOCOL } from "./relay.js";
 import { createCloudV2PromptRoutes } from "./prompt-routes.js";
@@ -340,7 +341,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     const chat = await chatEdits.apply({ organizationId: workspace.organizationId, userId: user.id }, id.data, chatId.data, patch, async tx => {
       if (user.authentication && !await securityStreamAuthority(tx, user))
         throw new HttpError(401, "session_revoked", "Authentication is no longer current");
-    });
+    }, wantsChatClosedAt(c.req.header("X-Zeros-Client-Features")));
     await personActivity(id.data);
     return c.json({ chat });
   });
@@ -530,7 +531,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     const workspace = await deps.store.get(id.data, c.get("user").id);
     const tailRange = deps.historyTailRange === true && !!deps.store.messageTail;
     const result = await readCloudV2History(deps.store, workspace.id, await c.req.json().catch(() => null), {
-      tailRange, desktop: () => {
+      tailRange, includeClosedAt: wantsChatClosedAt(c.req.header("X-Zeros-Client-Features")), desktop: () => {
         const device = localDeviceHeaders(c, true);
         return device && { device, user: c.get("user") };
       },

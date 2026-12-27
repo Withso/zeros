@@ -3041,11 +3041,13 @@ export class CloudV2Store {
       if (input.chatEditAcks?.some(ack => !ids.has(ack.chatId)))
         throw new HttpError(400, "invalid_request", "A chat edit acknowledgement requires its row in the same history batch");
       const chats = await overlayCloudChatEdits(tx, workspaceId, input.chats ?? []);
+      // Only the control plane saw the close. A worker may be replaying an old archive days later.
       for (const chat of chats) {
         await tx.query(
-          `INSERT INTO cloud_v2_chats (workspace_id, chat_id, row) VALUES ($1, $2, $3::jsonb - 'historyState')
+          `INSERT INTO cloud_v2_chats (workspace_id, chat_id, row) VALUES ($1, $2, $3::jsonb - 'historyState' - 'closedAt')
            ON CONFLICT (workspace_id, chat_id) DO UPDATE SET row = EXCLUDED.row ||
              CASE WHEN cloud_v2_chats.row ? 'historyState' THEN jsonb_build_object('historyState', cloud_v2_chats.row->'historyState') ELSE '{}'::jsonb END,
+             closed_at = CASE WHEN EXCLUDED.row->'archived'='true'::jsonb THEN cloud_v2_chats.closed_at END,
              deleted_at = NULL, updated_at = clock_timestamp()`,
           [workspaceId, chat.id, JSON.stringify(chat)],
         );
@@ -3062,7 +3064,7 @@ export class CloudV2Store {
         await tx.query(`DELETE FROM cloud_v2_messages WHERE workspace_id = $1 AND chat_id = $2`, [workspaceId, chatId]);
         await tx.query(
           `INSERT INTO cloud_v2_chats (workspace_id, chat_id, row, deleted_at) VALUES ($1, $2, jsonb_build_object('id', $2::text), clock_timestamp())
-           ON CONFLICT (workspace_id, chat_id) DO UPDATE SET deleted_at = clock_timestamp(), updated_at = clock_timestamp()`,
+           ON CONFLICT (workspace_id, chat_id) DO UPDATE SET closed_at = NULL, deleted_at = clock_timestamp(), updated_at = clock_timestamp()`,
           [workspaceId, chatId],
         );
       }
@@ -3089,9 +3091,13 @@ export class CloudV2Store {
       await acknowledgeCloudChatEdits(tx, workspaceId, input.chatEditAcks ?? []);
   }
 
-  async listChats(workspaceId: string, includeActor = false, includeCache = false, desktop?: HistoryDesktop) {
+  async listChats(workspaceId: string, includeActor = false, includeCache = false, desktop?: HistoryDesktop, includeClosedAt = false) {
+    const chat = includeClosedAt ? `(h.row-'actingUser'-'closedAt') ||
+      CASE WHEN h.closed_at IS NOT NULL AND h.row->'archived'='true'::jsonb
+        THEN jsonb_build_object('closedAt',floor(extract(epoch FROM h.closed_at)*1000)::bigint) ELSE '{}'::jsonb END`
+      : "h.row-'actingUser'-'closedAt'";
     const query = includeActor
-      ? `SELECT h.chat_id,h.deleted_at,h.updated_at,(h.row-'actingUser') || CASE WHEN w.execution_mode='active' THEN
+      ? `SELECT h.chat_id,h.deleted_at,h.updated_at,(${chat}) || CASE WHEN w.execution_mode='active' THEN
           jsonb_build_object('actingUser',CASE WHEN c.state='active' AND c.expires_at>clock_timestamp() THEN
             jsonb_build_object('userId',c.user_id,'generation',c.generation::text,'userMessageId',c.user_message_id) ELSE NULL END)
           ELSE '{}'::jsonb END AS row
@@ -3099,7 +3105,7 @@ export class CloudV2Store {
         LEFT JOIN cloud_v2_prompt_chats p ON p.workspace_id=h.workspace_id AND p.chat_id=h.chat_id
         LEFT JOIN cloud_v2_execution_contexts c ON c.workspace_id=h.workspace_id AND c.id=p.active_context_id
         WHERE h.workspace_id=$1 ORDER BY h.updated_at DESC LIMIT 1000`
-      : "SELECT chat_id,row-'actingUser' AS row,deleted_at,updated_at FROM cloud_v2_chats WHERE workspace_id=$1 ORDER BY updated_at DESC LIMIT 1000";
+      : `SELECT chat_id,${chat} AS row,deleted_at,updated_at FROM cloud_v2_chats h WHERE workspace_id=$1 ORDER BY updated_at DESC LIMIT 1000`;
     const cached = `WITH chats AS (${query}) SELECT h.*,coalesce(s.revision,0)::text AS revision,
       coalesce(s.message_count,(SELECT count(*) FROM cloud_v2_messages m WHERE m.workspace_id=$1 AND m.chat_id=h.chat_id))::text AS message_count
       FROM chats h LEFT JOIN LATERAL (SELECT c.revision,c.message_count FROM cloud_v2_history_cache c

@@ -171,9 +171,9 @@ export type HistoryStore = Pick<CloudV2Store, "listChats" | "messageWindow" | "s
   & Partial<Pick<CloudV2Store, "messageTail" | "promptIndex">>;
 /** `tailRange` (CLOUD_V2_HISTORY_TAIL_RANGE): messages.range also answers `{ chatId, tail }`. Off, that shape is an
  * invalid range, as on older control planes, which desktops treat as "fill with a probe and a page". */
-type HistoryOptions = { includeSenders?: boolean; tailRange?: boolean; desktop?: () => HistoryDesktop | undefined };
+type HistoryOptions = { includeSenders?: boolean; includeClosedAt?: boolean; tailRange?: boolean; desktop?: () => HistoryDesktop | undefined };
 export async function readCloudV2SharingHistory(store: HistoryStore & Pick<CloudV2Store, "messageSenders">,
-  workspaceId: string, request: unknown, options: Pick<HistoryOptions, "tailRange" | "desktop"> = {}): Promise<unknown> {
+  workspaceId: string, request: unknown, options: Pick<HistoryOptions, "tailRange" | "desktop" | "includeClosedAt"> = {}): Promise<unknown> {
   const parsed = SharingHistorySchema.safeParse(request);
   if (!parsed.success) throw new HttpError(400, "invalid_request", "Unsupported history read");
   const { op, params } = parsed.data;
@@ -200,9 +200,8 @@ export async function readCloudV2History(store: HistoryStore,
     }
   }
   if (op === "chats.list") {
-    const binding = params.transcript === true && desktop?.();
-    return binding ? store.listChats(workspaceId, !!options.includeSenders, true, binding)
-      : store.listChats(workspaceId, !!options.includeSenders, true);
+    const binding = params.transcript === true ? desktop?.() : undefined;
+    return store.listChats(workspaceId, !!options.includeSenders, true, binding, options.includeClosedAt);
   }
   if (op === "messages.range") {
     const tail = options.tailRange && store.messageTail ? TailSchema.safeParse(params) : undefined;
