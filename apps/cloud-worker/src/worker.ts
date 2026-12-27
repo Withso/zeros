@@ -143,7 +143,7 @@ interface WorkerOptions {
   onSync?: (line: string) => void;
 }
 /** passive (Order 3): a syncing Mac; never activity, never in the census, sync reads only. */
-interface Client extends AppClient { rejected: boolean; passive?: boolean; device?: string; served?: number;
+interface Client extends AppClient { setupRerun?: boolean; rejected: boolean; passive?: boolean; device?: string; served?: number;
   /** sync-repositories-v1: the one repository a syncing client's grant names (inbound bridge). */
   repository?: SyncRepositoryClaim;
   /** direct-terminals-v1: a Mac's direct terminal socket; `PTY_*` frames only. */
@@ -766,7 +766,7 @@ export class CloudWorker {
           this.clients.delete(message.clientId);
         });
       }
-      const client: Client = { id: message.clientId, rejected: false, ...(message.passive ? { passive: true } : {}), ...(message.terminal ? { terminal: true } : {}), ...(message.reader ? { reader: true } : {}),
+      const client: Client = { id: message.clientId, setupRerun: message.setupRerun === true, rejected: false, ...(message.passive ? { passive: true } : {}), ...(message.terminal ? { terminal: true } : {}), ...(message.reader ? { reader: true } : {}),
         ...(message.passive && message.device ? { device: message.device } : {}),
         ...(message.passive && message.repository ? { repository: message.repository } : {}),
         ...(message.link ? { link: { id: message.link.id, role: message.link.role, paths: new Set(message.link.paths), folders: new Set(message.link.folders), each: message.link.v === 2, reads: 0, writes: 0,
@@ -847,10 +847,14 @@ export class CloudWorker {
       }
     }
     if (frame.type === "WORKSPACE_REQUEST") {
-      const mutation = frame.op === "file.write" || frame.op === "settings.write" || frame.op === "workspace.prepareGithub" ||
+      const mutation = frame.op === "workspace.rerunSetup" || frame.op === "file.write" || frame.op === "settings.write" || frame.op === "workspace.prepareGithub" ||
         ["codeReview.create", "codeReview.reply", "codeReview.setResolved", "codeReview.deleteComment", "codeReview.editComment", "turns.reset", "turns.undoReset", "messages.truncateFrom"].includes(frame.op) || isGitMutation(frame.op, frame.params ?? {});
       let activeMutation = false;
       try {
+        if (frame.op === "workspace.rerunSetup") {
+          if (!client.setupRerun || this.parentBinding) return unsupported();
+          if (typeof frame.params?.repository !== "string") throw new WorkspaceError("VALIDATION_FAILED", "Choose a repository for setup.");
+        }
         if (mutation || frame.op === "attachment.write") await this.touchCheckout();
         if (mutation) {
           this.activeMutations++;
@@ -1595,6 +1599,22 @@ export class CloudWorker {
   }
 
   private async handleRepositoryGit(service: WorkspaceService, setup: WorkspaceSetup | undefined, op: string, params: Record<string, unknown>) {
+    if (op === "workspace.rerunSetup") {
+      service.scope.assertId(params.workspaceId);
+      if (!setup) return unsupported();
+      const context = operationEnvironment.getStore()?.zeros.ZEROS_EXECUTION_CONTEXT;
+      return setup.rerun(params.expectedStartedAt, {
+        check: () => {
+          if (this.acting && (!context || !this.contexts?.live(context)))
+            throw new WorkspaceError("SETUP_UNAVAILABLE", "Reconnect before running setup.");
+          if (this.disposed || this.stopping || this.turnsHeld)
+            throw new WorkspaceError("SETUP_BUSY", "Wait for the workspace to finish starting or stopping.");
+          if (this.terminals?.runBusy(this.runFolder(service)))
+            throw new WorkspaceError("SETUP_BUSY", "Stop this repository's Run action before running setup again.");
+        },
+        onRevoke: cancel => context && this.contexts ? this.contexts.onEnd(context, cancel) : () => {},
+      });
+    }
     if (op === "workspace.setupInfo") {
       service.scope.assertId(params.workspaceId);
       return setup ? setup.info({ statusOnly: params.statusOnly === true, omitLog: params.omitLog === true })

@@ -271,7 +271,7 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
     waiting: WaitingAcceptedSchema.optional(),
   }).strict(),
   z.object({ t: z.literal("prompts") }).strict(),
-  z.object({ t: z.literal("open"), clientId, userId: z.uuid().optional(), contextId: z.uuid().optional() }).strict(),
+  z.object({ t: z.literal("open"), clientId, setupRerun: z.literal(true).optional(), userId: z.uuid().optional(), contextId: z.uuid().optional() }).strict(),
   z.object({ t: z.literal("revoke-context"), contextId: z.uuid(), reason: CloudV2ContextReasonSchema }).strict(),
   z.object({ t: z.literal("close"), clientId }).strict(),
   z.object({ t: z.literal("frame"), clientId, frame }).strict(),
@@ -548,7 +548,7 @@ export type CloudV2TerminalLease = z.infer<typeof CloudV2TerminalLeaseSchema>;
 export const CLOUD_V2_CLIENT_OPERATIONS = ["git.status", "git.prepareGithub", "git.stage", "git.unstage", "git.discard", "git.clean", "git.commit", "git.push",
   "git.pull", "git.rebase", "git.fetch", "git.stashSave", "git.stashPop", "git.stashApply", "git.stashDrop", "git.checkoutBranch", "git.createBranch",
   "git.renameBranch", "git.changeTarget", "git.merge", "git.cherryPick", "git.revert", "git.continue", "git.abort", "git.deleteBranch",
-  "git.tagCreate", "git.tagDelete", "workspace.prepareGithub", "file.write", "attachment.write", "git.reset", "git.restore",
+  "git.tagCreate", "git.tagDelete", "workspace.prepareGithub", "workspace.rerunSetup", "file.write", "attachment.write", "git.reset", "git.restore",
   "git.repoBranchCatalog", "codeReview.create", "codeReview.reply", "codeReview.setResolved", "codeReview.deleteComment", "turns.reset", "turns.undoReset",
   "messages.truncateFrom", "codeReview.editComment"] as const;
 export const CloudV2ClientOperationSchema = z.enum(CLOUD_V2_CLIENT_OPERATIONS);

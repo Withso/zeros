@@ -43,6 +43,7 @@ export const workerSupportsHistoryCadence = (socket: WebSocket): boolean => peer
 export const workerSupportsHistoryGzip = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has(HISTORY_GZIP_FEATURE) ?? false;
 export const workerSupportsHistoryDigests = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("history-digest-v1") ?? false;
 export const workerSupportsHistoryBatch = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("history-batch-v1") ?? false;
+export const workerSupportsSetupRerun = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("setup-rerun-v1") ?? false;
 export const workerSupportsLiveWaiting = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("live-waiting-v1") ?? false;
 export const workerSupportsTurnEvents = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("turn-events-v1") ?? false;
 export const workerSupportsGitIdentity = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("git-identity-v1") ?? false;

@@ -338,7 +338,7 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
   }).strict(),
   z.object({ t: z.literal("prompts") }).strict(),
   /** passive (Order 3): a syncing Mac; never activity, never in the census, sync reads only. */
-  z.object({ t: z.literal("open"), clientId, passive: z.literal(true).optional(),
+  z.object({ t: z.literal("open"), clientId, setupRerun: z.literal(true).optional(), passive: z.literal(true).optional(),
     /** The worker's own inbound bridge only: the syncing Mac's device id (never from the control plane). */
     device: z.string().uuid().optional(),
     /** The worker's own inbound bridge only: a Mac's direct terminal socket, limited to `PTY_*` frames. */
@@ -657,7 +657,7 @@ export type CloudV2TerminalLease = z.infer<typeof CloudV2TerminalLeaseSchema>;
 export const CLOUD_V2_CLIENT_OPERATIONS = ["git.status", "git.prepareGithub", "git.stage", "git.unstage", "git.discard", "git.clean", "git.commit", "git.push",
   "git.pull", "git.rebase", "git.fetch", "git.stashSave", "git.stashPop", "git.stashApply", "git.stashDrop", "git.checkoutBranch", "git.createBranch",
   "git.renameBranch", "git.changeTarget", "git.merge", "git.cherryPick", "git.revert", "git.continue", "git.abort", "git.deleteBranch",
-  "git.tagCreate", "git.tagDelete", "workspace.prepareGithub", "file.write", "attachment.write", "git.reset", "git.restore",
+  "git.tagCreate", "git.tagDelete", "workspace.prepareGithub", "workspace.rerunSetup", "file.write", "attachment.write", "git.reset", "git.restore",
   "git.repoBranchCatalog", "codeReview.create", "codeReview.reply", "codeReview.setResolved", "codeReview.deleteComment", "turns.reset", "turns.undoReset",
   "messages.truncateFrom", "codeReview.editComment"] as const;
 export const CloudV2ClientOperationSchema = z.enum(CLOUD_V2_CLIENT_OPERATIONS);

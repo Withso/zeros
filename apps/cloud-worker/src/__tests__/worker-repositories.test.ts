@@ -99,7 +99,7 @@ async function fixture(options: { rerun?: boolean; setup?: boolean; unborn?: boo
   };
   const open = { t: "open", clientId: CLIENT_A, setupRerun: true };
   await relay.receive(options.rerun && CloudV2ControlFrameSchema.safeParse(open).success ? open : { t: "open", clientId: CLIENT_A });
-  return { root, workspace, relay, prepareCheckout, cloneCheckout, setupRunner, request };
+  return { root, workspace, relay, prepareCheckout, cloneCheckout, setupRunner, request, worker };
 }
 const changed = (reply: { type: string; result?: unknown }) => JSON.stringify(reply.result);
 
@@ -438,4 +438,16 @@ it.each([false, true])("routes a deliberate setup rerun only to the named reposi
   expect(await send(params)).toMatchObject({ result: { startedAt } });
   expect(f.setupRunner.mock.calls.map(call => call[2].cwd)).toEqual([join(f.root, "web"), join(f.root, "web")]);
   expect(f.relay.reportSetup).not.toHaveBeenCalled();
+});
+
+it("refuses a setup rerun while that repository still has a Run action", async () => {
+  const f = await fixture({ setup: true, rerun: true });
+  const report = () => f.relay.reportRepositorySetup.mock.calls.at(-1)?.[1] as { state: string; startedAt: number } | undefined;
+  await expect.poll(() => report()?.state).toBe("succeeded");
+  const busy = vi.spyOn(f.worker["terminals"]!, "runBusy").mockReturnValue(true);
+  const params = { repository: "withso/web", expectedStartedAt: report()!.startedAt };
+  expect(await f.request("workspace.rerunSetup", params)).toMatchObject({ type: "WORKSPACE_ERROR", code: "SETUP_BUSY",
+    message: expect.stringContaining("Stop this repository's Run action") });
+  expect(busy).toHaveBeenCalledWith(join(f.root, "web"));
+  expect(f.setupRunner).toHaveBeenCalledTimes(1);
 });
