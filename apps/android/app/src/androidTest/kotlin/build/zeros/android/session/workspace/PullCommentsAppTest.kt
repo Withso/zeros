@@ -49,6 +49,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -493,9 +494,9 @@ class PullCommentsAppTest {
         )
     }
 
-    private fun openEditedComment() {
+    private fun openEditedComment(restore: StateRestorationTester? = null) {
         comments()
-        open()
+        open(restoration = restore)
         addFromHold()
         app.waitUntil { tile.isDisplayed() }
         val row = pull.threads.first()
@@ -503,22 +504,26 @@ class PullCommentsAppTest {
         val edited = JsonObject(messages.first().jsonObject + ("body" to JsonPrimitive("the newer words")))
         pull.threads[0] = JsonObject(row + ("comments" to JsonArray(listOf(edited) + messages.drop(1))))
         tile.performClick()
-        waitFor("the newer words")
-        compose.onNodeWithText("Update in chat").assertIsDisplayed()
+        waitFor(LAST)
+        compose.onNodeWithText("use the shared timing from Easing, not a number of its own").assertIsDisplayed()
     }
 
     @Test
     fun reviewExplicitUpdate() {
         openEditedComment()
-        tap("Update in chat")
-        waitFor("Added to chat")
         compose.pressBack()
+        waitFor("the newer words")
+        addFromHold()
         assertTrue("the newer words" in sendOne())
     }
 
     @Test
     fun reviewEditedAfterAttach() {
-        openEditedComment()
+        val restore = StateRestorationTester(compose)
+        openEditedComment(restore)
+        restore.emulateSavedInstanceStateRestore()
+        waitFor(LAST)
+        compose.onNodeWithText("use the shared timing from Easing, not a number of its own").assertIsDisplayed()
         compose.pressBack()
         waitFor("Comments")
         compose.pressBack()
@@ -533,7 +538,7 @@ class PullCommentsAppTest {
             "ActivityLead.swift",
             42,
             null to
-                "<details><summary>Fix this</summary>See below</details>\n\n```suggestion\n<!-- keep -->\n<img src=\"example.png\">\n```",
+                "<!-- private -->\n<details><summary>Fix this</summary>See below</details>\n\n```suggestion\n<!-- keep -->\n<img src=\"example.png\">\n```",
         )
         open()
         tap(PLACE)
@@ -544,7 +549,37 @@ class PullCommentsAppTest {
         tap("Add to chat")
         waitFor("Added to chat")
         compose.pressBack()
-        assertTrue("<!-- keep -->\n<img src=\"example.png\">" in sendOne())
+        val sent = sendOne()
+        assertTrue("<!-- keep -->\n<img src=\"example.png\">" in sent)
+        assertFalse("private" in sent)
+    }
+
+    @Test
+    fun readOnlyRefusalHidesCommentsWithoutAnError() {
+        comments()
+        open()
+        val get = app.cloud.routes.getValue(GITHUB)
+        app.cloud.routes[GITHUB] = {
+            if (it.body.text("op") == "gh.prInlineReview") throw SampleRefusal(409, "workspace_read_only")
+            get(it)
+        }
+        compose.mainClock.advanceTimeBy(61_000)
+        waitFor("Only people who can edit this workspace see its checks and reviews")
+        compose.onNodeWithText("Comments").assertDoesNotExist()
+        compose.onNodeWithText("Try again").assertDoesNotExist()
+    }
+
+    @Test
+    fun disconnectClosesTheReaderAndDropsLoadedComments() {
+        comments()
+        open()
+        tap(PLACE)
+        waitFor(LAST)
+        app.cloud.github.isConnected = false
+        compose.mainClock.advanceTimeBy(61_000)
+        app.waitUntil { !compose.onNodeWithText(LAST).isDisplayed() }
+        compose.onNodeWithText("Comments").assertDoesNotExist()
+        compose.onNodeWithText(NOTE).assertDoesNotExist()
     }
 
     @Test

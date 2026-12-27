@@ -26,6 +26,7 @@ import build.zeros.composer.share.ShareScreen
 import build.zeros.composer.share.SharedLook
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.composer.ChatPicker
+import build.zeros.core.composer.TileContent
 import build.zeros.core.composer.WritableChats
 import build.zeros.core.pulls.PullComment
 import build.zeros.core.pulls.PullRequestFailure
@@ -37,22 +38,16 @@ import build.zeros.design.ZerosPill
 import build.zeros.design.withShortWords
 import build.zeros.session.R
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import build.zeros.composer.R as ComposerR
-
-// Save a version in the visit without putting the whole attached thread into Android saved state.
-internal fun String.commentVersion(): String =
-    java.util.Base64.getEncoder().encodeToString(
-        java.security.MessageDigest
-            .getInstance("SHA-256")
-            .digest(encodeToByteArray()),
-    )
 
 internal class CommentLink(
     val repository: String,
     val number: Int,
     val id: String,
     val url: String?,
-    val attached: String? = null,
+    val attached: Boolean = false,
+    val tile: TileContent.Comment? = null,
 )
 
 /** The destination belongs to the visit, even if the chat behind it changes. */
@@ -110,7 +105,7 @@ internal class PullVisit {
                                     saved["number"] as Int,
                                     saved["id"] as String,
                                     saved["url"] as String?,
-                                    saved["attached"] as String?,
+                                    saved["attached"] == true,
                                 )
                             }
                     }
@@ -173,7 +168,7 @@ public class PullCommentActions internal constructor(
         visit.notice = PullVisit.Notice(R.string.workspace_pull_added.takeIf { added })
     }
 
-    private fun reopen(
+    private suspend fun reopen(
         link: CommentLink,
         state: PullRequestPageState,
     ) {
@@ -181,8 +176,23 @@ public class PullCommentActions internal constructor(
         val same = pull?.number == link.number && pull.repository.equals(link.repository, ignoreCase = true)
         val row = pull?.comments?.items?.find { same && it.id == link.id }
         if (row != null) {
+            val attached =
+                if (link.attached) {
+                    // Android saves only the identity. The draft holds the text across rotation and process death.
+                    link.tile ?: desk.drafts
+                        .first()[desk.visit.chatId]
+                        ?.tiles
+                        ?.filterIsInstance<TileContent.Comment>()
+                        ?.find {
+                            it.id == link.id && it.source?.number == link.number &&
+                                it.source?.repository.equals(link.repository, ignoreCase = true)
+                        }
+                } else {
+                    null
+                }
+            if (target !== link) return
             desk.visit.target = null
-            reading.show(state, row, attached = link.attached)
+            reading.show(state, attached?.let(row::attached) ?: row, attached = attached != null)
             return
         }
         // A missing endpoint or a failed read says nothing about whether the comment still exists.
@@ -202,10 +212,17 @@ public class PullCommentActions internal constructor(
     @Composable
     internal fun Over(state: PullRequestPageState) {
         val link = target
-        LaunchedEffect(link, state) {
+        val loaded = desk.requests.attach != null
+        LaunchedEffect(link, state, loaded) {
             if (state.isViewOnly) {
                 desk.visit.clear()
-            } else if (link != null && !state.isLoading && target === link) {
+                choosing = null
+            } else if (state.failure == PullRequestFailure.NoConnection ||
+                state.failure == PullRequestFailure.NoAccess
+            ) {
+                reading.close()
+                choosing = null
+            } else if (link != null && (!link.attached || loaded) && !state.isLoading && target === link) {
                 reopen(link, state)
             }
         }

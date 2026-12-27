@@ -1,5 +1,6 @@
 package build.zeros.core.composer
 
+import build.zeros.core.markdown.visibleReview
 import java.net.URI
 import java.net.URISyntaxException
 import java.time.Instant
@@ -16,7 +17,7 @@ internal fun TileContent.Quote.fileName(now: LocalDateTime): String = "chat-sele
 /** Who said it, where, and the comment itself. */
 internal val TileContent.Comment.document: String
     get() {
-        source?.let { return it.document }
+        source?.let { return if (it.bodyStart == null) visibleReview(it.document) else it.document }
         val pull = url?.let(::pullRequest)
         val heading =
             when {

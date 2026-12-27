@@ -99,6 +99,4 @@
     <string name="workspace_pull_failure_no_connection">Not merged. Connect GitHub again in Zeros on your Mac.</string>
     <string name="workspace_pull_failure_not_merged">That didn’t work. Nothing was merged.</string>
     <string name="workspace_pull_failure_unknown">No answer came, so it may be merged. Refresh before you try again.</string>
-    <string name="workspace_pull_update">Update in chat</string>
-    <string name="workspace_pull_edited">This conversation changed on GitHub. Your draft still has the earlier version.</string>
 </resources>

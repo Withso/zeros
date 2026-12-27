@@ -147,6 +147,7 @@ public data class CommentSource(
     val document: String,
     /** Boundaries in the original document, since a comment can itself contain Markdown that looks like a reply. */
     val replyStarts: List<Int> = emptyList(),
+    val bodyStart: Int? = null,
 )
 
 /** How far a tile is. Only files and pasted text travel; everything else is ready at once. */

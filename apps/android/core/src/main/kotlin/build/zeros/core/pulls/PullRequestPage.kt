@@ -227,7 +227,7 @@ public class PullRequestPage internal constructor(
             val round = answer.value
             val refusal = answer.refusal
             when {
-                refusal?.code == VIEW_ONLY -> onlyShow()
+                refusal != null && lostAccess(refusal) -> Unit
                 refusal?.code == GONE -> forget()
                 round != null -> take(round)
                 refusal != null -> publish(refusal.shown, isMissed = pull != null)
@@ -267,7 +267,28 @@ public class PullRequestPage internal constructor(
         if (pull?.result?.isOver != true) local?.read()
     }
 
+    /** An access refusal on any of the parallel reads takes priority over the others' cached results. */
+    private fun lostAccess(failure: CloudFailure): Boolean {
+        when {
+            failure.code == VIEW_ONLY -> {
+                onlyShow()
+            }
+
+            failure.needsConnection || failure.hasNoAccess -> {
+                clearComments()
+                publish(failure.shown, isMissed = pull != null)
+            }
+
+            else -> {
+                return false
+            }
+        }
+        return true
+    }
+
     private fun take(round: Round) {
+        val failures = listOfNotNull(round.reviews.failure, round.inline?.failure, round.checks.failure)
+        if (failures.any { lostAccess(it) }) return
         val isPullMissed = round.pull.failure != null && pull != null
         round.pull.value?.let(::accept)
         val areChecksMissed = round.checks.failure != null && checks != null
@@ -314,6 +335,7 @@ public class PullRequestPage internal constructor(
         val answer = ask { github.checks(number) }
         if (before != merges to rounds.value) return
         count(answer.failure)
+        if (answer.failure?.let(::lostAccess) == true) return
         answer.value?.let { checks = it }
         publish(state.value.failure, isMissed = answer.failure != null)
     }
@@ -354,7 +376,7 @@ public class PullRequestPage internal constructor(
                     gap = null,
                     fix = null,
                 )
-            it.copy(pull = pull, isViewOnly = true, isMissed = false)
+            it.copy(pull = pull, isViewOnly = true, isMissed = false, failure = null)
         }
     }
 

@@ -87,12 +87,16 @@ class PullCommentsTest {
             val draft = Draft(tiles = listOf(Tile("one", comment.tile())))
             val restored = WireJson.decodeFromString<Draft>(WireJson.encodeToString(draft))
             val tile = restored.tiles.single().content as TileContent.Comment
+            val snapshot = comment.attached(tile)
+            assertEquals(long.substringAfter('\n'), snapshot.first.body)
+            assertEquals("yes\n\nno", snapshot.replies.single().body)
+            assertSame(tile, snapshot.tile())
             assertEquals("Change this", tile.text)
             assertEquals("pr412-Some-File.swift-L42.md", tile.fileName)
             assertEquals(
                 "# GitHub PR withso/zeros#412 thread comment by check (bot)\n\n" +
                     "File: `ios/Some File.swift:39–42` (removed side)\nStatus: unresolved\nLink: $url\n\n" +
-                    "$long\n\n## Replies\n\n**Deleted account**:\n> yes\n>\n> no\n",
+                    "${long.substringAfter('\n')}\n\n## Replies\n\n**Deleted account**:\n> yes\n>\n> no\n",
                 tile.document,
             )
         }
@@ -185,7 +189,8 @@ class PullCommentsTest {
             assertFalse("hidden" in text || "https" in text)
             assertTrue(row.preview.any { it.text == "x" && it.isCode })
             assertTrue(row.first.blocks().none { it is Block.Picture })
-            assertTrue(body in row.tile().document)
+            assertTrue(body.substringAfter('\n') in row.tile().document)
+            assertFalse("hidden" in row.tile().document)
         }
 
     @Test
@@ -195,5 +200,65 @@ class PullCommentsTest {
             val message = CommentMessage("name", "$fence\n$literal\n${fence.take(3)}")
             assertEquals(literal, (message.blocks().single() as Block.Code).text)
         }
+    }
+
+    @Test
+    fun hiddenCommentsStayOutOfTheDocumentExceptInCode() =
+        runTest {
+            val body = "Start<!-- private -->end\n\n`<!-- literal -->`\n\n~~~html\n<!-- sample -->\n~~~"
+            github.inline = thread(body).replace("yes", "yes<!-- secret -->")
+            val page = github.page(backgroundScope)
+            page.refresh()
+            val sent =
+                checkNotNull(page.comments)
+                    .items
+                    .single()
+                    .tile()
+                    .document
+            assertFalse("private" in sent || "secret" in sent)
+            assertTrue("<!-- literal -->" in sent && "<!-- sample -->" in sent)
+        }
+
+    @Test
+    fun aReadOnlyRefusalOnTheInlineRequestDropsCommentsQuietly() =
+        runTest {
+            github.inline = thread()
+            val page = github.page(backgroundScope)
+            page.refresh()
+            assertTrue(page.comments?.items?.isNotEmpty() == true)
+            github.refuse("gh.prInlineReview", 409, "workspace_read_only")
+            page.refresh()
+            assertNull(page.comments)
+            assertNull(page.state.value.failure)
+            assertTrue(page.state.value.isViewOnly)
+        }
+
+    @Test
+    fun losingTheConnectionRemovesLoadedComments() =
+        runTest {
+            github.inline = thread()
+            val page = github.page(backgroundScope)
+            for (read in listOf("gh.prGet", "gh.prInlineReview", "gh.prReviews")) {
+                page.refresh()
+                assertTrue(page.comments?.items?.isNotEmpty() == true)
+                github.refuse(read, 409, "github_connection_required")
+                page.refresh()
+                assertNull(page.comments)
+            }
+        }
+
+    @Test
+    fun oneLongLinkCannotMultiplyIntoMillionsOfCharacters() {
+        val text = "[a][b] ".repeat(500) + "\n\n[b]: https://example.org/" + "x".repeat(55_000)
+        val paragraphs = CommentMessage("name", text).blocks().filterIsInstance<Block.Paragraph>()
+        assertTrue(paragraphs.flatMap { it.words }.none { it.target != null })
+        assertTrue(
+            paragraphs
+                .first()
+                .words
+                .first()
+                .text
+                .startsWith("[a][b]"),
+        )
     }
 }

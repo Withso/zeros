@@ -6,6 +6,7 @@ import build.zeros.core.known
 import build.zeros.core.markdown.Block
 import build.zeros.core.markdown.Span
 import build.zeros.core.markdown.reviewBlocks
+import build.zeros.core.markdown.visibleReview
 
 public class PullComments internal constructor(
     public val items: List<PullComment>,
@@ -17,7 +18,9 @@ public class CommentMessage internal constructor(
     public val author: String,
     public val body: String,
 ) {
-    public fun blocks(): List<Block> = commentBlocks(body)
+    internal val visible by lazy { visibleReview(body) }
+
+    public fun blocks(): List<Block> = commentBlocks(visible)
 }
 
 /** A snapshot of the conversation, including its destination even if the branch moves on. */
@@ -36,15 +39,50 @@ public class PullComment internal constructor(
     private val removed: Boolean = false,
     public val replies: List<CommentMessage> = emptyList(),
     public val commentsTruncated: Boolean = false,
+    private val picked: TileContent.Comment? = null,
 ) {
     /** Only visible rows parse Markdown, and replies are read only in the sheet. */
     public val preview: List<Span> by lazy {
-        val visible = first.body.afterMarkers()
+        val visible = first.visible.trimStart('\n', '\r')
         val text = visible.take(PREVIEW_LIMIT).dropLastWhile { it.isHighSurrogate() }
         commentBlocks(text).readingText().ifEmpty { listOf(Span("Comment")) }
     }
 
+    /** Reopen the saved text. Only the page behind it follows edits on GitHub. */
+    public fun attached(tile: TileContent.Comment): PullComment {
+        val source = checkNotNull(tile.source)
+        val document = source.document
+        val starts = source.replyStarts
+        val end = starts.firstOrNull()?.minus(REPLIES.length) ?: document.length
+        val body = document.substring(source.bodyStart ?: 0, end).removeSuffix("\n")
+        val replies =
+            starts.mapIndexed { index, from ->
+                val part = document.substring(from, starts.getOrNull(index + 1) ?: document.length)
+                val author = part.removePrefix("\n**").substringBefore("**:\n")
+                val text =
+                    part.substringAfter("**:\n").removeSuffix("\n").lineSequence().joinToString("\n") {
+                        it.removePrefix(">").removePrefix(" ")
+                    }
+                CommentMessage(author, text)
+            }
+        return PullComment(
+            tile.id,
+            source.repository,
+            source.number,
+            CommentMessage(tile.author, body),
+            tile.url,
+            createdAt,
+            bot,
+            canonical,
+            tile.path,
+            tile.line,
+            replies = replies,
+            picked = tile,
+        )
+    }
+
     public fun tile(): TileContent.Comment {
+        picked?.let { return it }
         val lineOfText =
             preview
                 .joinToString("") { it.text }
@@ -57,6 +95,7 @@ public class PullComment internal constructor(
             }
         val starts = mutableListOf<Int>()
         val document = document(starts)
+        val bodyStart = starts.removeAt(0)
         return TileContent.Comment(
             id,
             first.author,
@@ -64,7 +103,7 @@ public class PullComment internal constructor(
             path,
             line,
             url,
-            CommentSource(repository, number, document, starts),
+            CommentSource(repository, number, document, starts, bodyStart),
         )
     }
 
@@ -88,12 +127,14 @@ public class PullComment internal constructor(
                 append("\nStatus: unresolved\n")
             }
             if (url != null) append("Link: $url\n")
-            append('\n').append(first.body.trim()).append('\n')
-            if (replies.isNotEmpty()) append("\n## Replies\n")
+            append('\n')
+            starts += length
+            append(first.visible.trim()).append('\n')
+            if (replies.isNotEmpty()) append(REPLIES)
             for (reply in replies) {
                 starts += length
                 append("\n**${reply.author}**:\n")
-                for (line in reply.body.trim().splitToSequence('\n')) {
+                for (line in reply.visible.trim().splitToSequence('\n')) {
                     append('>')
                     if (line.isNotEmpty()) append(' ').append(line)
                     append('\n')
@@ -162,6 +203,7 @@ internal fun comments(
 
 private fun GithubComment.message() = CommentMessage(author.login, body)
 
+private const val REPLIES = "\n## Replies\n"
 private const val PREVIEW_LIMIT = 2_000
 private val spaces = Regex("""\s+""")
 private val hidden = Regex("<!--[\\s\\S]*?(?:-->|\\z)")
@@ -172,7 +214,7 @@ private fun String.withoutHiddenText(): String = if ("<!--" in this) replace(hid
 
 private fun commentBlocks(body: String): List<Block> =
     reviewBlocks(body) { html ->
-        html.withoutHiddenText().replace(image) {
+        html.replace(image) {
             description
                 .find(it.value)
                 ?.groupValues
@@ -234,15 +276,3 @@ private fun List<Block>.readingText(): List<Span> =
         }
         words(this@readingText)
     }.map { Span(it.text, isCode = it.isCode) }
-
-private fun String.afterMarkers(): String {
-    var offset = 0
-    while (true) {
-        val begin = offset
-        while (offset < length && this[offset].isWhitespace()) offset++
-        if (!startsWith("<!--", offset)) return substring(begin)
-        val end = indexOf("-->", offset + 4)
-        if (end == -1) return ""
-        offset = end + 3
-    }
-}

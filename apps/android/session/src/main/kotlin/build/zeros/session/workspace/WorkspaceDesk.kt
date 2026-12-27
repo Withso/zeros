@@ -252,7 +252,7 @@ public class WorkspaceDesk internal constructor(
         }
         openPullRequestFor(source.repository)
         visit.target =
-            CommentLink(source.repository, source.number, tile.id, tile.url, source.document.commentVersion())
+            CommentLink(source.repository, source.number, tile.id, tile.url, attached = true, tile = tile)
     }
 
     /** All changes of the branch, or first the ones of one [turn]. */
