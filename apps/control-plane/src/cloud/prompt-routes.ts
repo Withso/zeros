@@ -7,9 +7,6 @@ import type { CloudV2PromptOutbox } from "./prompt-outbox.js";
 import { CLOUD_V2_MAX_PROMPT_BYTES, CloudV2PromptLastStopSchema, CloudV2PromptSchema, CloudV2PromptStopSchema } from "./prompt-contract.js";
 import { promptStatusFields, promptStatusQuery } from "./prompt-status-query.js";
 
-/** A message carries its small attachments and has its own ceiling, which applies after sign-in. */
-export const isCloudV2PromptPath = (path: string) => /^\/v1\/cloud-v2\/workspaces\/[0-9a-f-]{36}\/prompts$/i.test(path);
-
 /** Admission precedes durable enqueue; returning a receipt never waits for
  * the worker to connect or execute the message. */
 /** executionActive: the request's memoized mode read (routes.ts), shared with the team-sharing middleware, so one

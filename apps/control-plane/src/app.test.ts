@@ -847,19 +847,6 @@ describe("app assembly — request body limits", () => {
     expect(statuses).toEqual([401, 401, 401, 401, 401, 429]);
   });
 
-  it("leaves a cloud message to its own ceiling, after sign-in", async () => {
-    const path = "/v1/cloud-v2/workspaces/11111111-1111-4111-8111-111111111111/prompts";
-    const post = async (to: string, bytes: number) => (await app.request(to, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ prompt: "x".repeat(bytes) }),
-    })).status;
-    // The default 256 KiB limiter refused every message with a photo in it.
-    expect(await post(path, 300 * 1024)).toBe(401);
-    expect(await post(path, 9 * 1024 * 1024)).toBe(401);
-    expect(await post(`${path}/stop`, 300 * 1024)).toBe(413);
-  });
-
   it("keeps the 256 KiB ceiling on ordinary API routes", async () => {
     const response = await app.request("/v1/teams", {
       method: "POST",

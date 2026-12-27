@@ -83,7 +83,6 @@ import { cloudAgentCredentialKeys } from "./agent-credentials/agent-credentials.
 import { createCloudApiRoutes, type CloudApiDependencies } from "./cloud/api/routes.js";
 import { createCloudApiManagementRoutes } from "./cloud/api/management-routes.js";
 import { isLocalCommandResultPath } from "./cloud/local-commands/routes.js";
-import { isCloudV2PromptPath } from "./cloud/prompt-routes.js";
 import { AgentLoginRequired } from "./cloud/execution/errors.js";
 import { PREVIEW_LEASE_HEADER, PREVIEW_ROUTER_CHALLENGE_HEADER, previewLeaseAccepted, previewRouterAnswer } from "./development-environment.js";
 
@@ -472,8 +471,7 @@ export function createApp(
   const feedbackBodyLimit = bodyLimit({ maxSize: 2 * 1024 * 1024 });
   app.use("/v1/*", async (c, next) => {
     if (c.req.path.startsWith("/v1/ios/push/")) return pushBodyLimit(c, next);
-    if (feedbackRoutes.some(({ path }) => c.req.path === path) ||
-      (c.req.method === "POST" && (isLocalCommandResultPath(c.req.path) || isCloudV2PromptPath(c.req.path)))) {
+    if (feedbackRoutes.some(({ path }) => c.req.path === path) || (c.req.method === "POST" && isLocalCommandResultPath(c.req.path))) {
       await next();
       return;
     }
