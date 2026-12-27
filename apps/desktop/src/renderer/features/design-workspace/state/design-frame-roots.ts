@@ -1,7 +1,8 @@
 import { useCallback, useSyncExternalStore } from "react";
 import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
 
-import { designFrameRuntime, waitForDesignFrameRuntime } from "../../../platform/bridge/design-frame-runtime";
+import { designFrameRuntime, waitForDesignFrameRuntime, type DesignFrameRuntimeConnection } from "../../../platform/bridge/design-frame-runtime";
+import type { DesignCanvasFrameWire } from "../../../platform/git";
 import { designFramePreparationProblem, designFrameViews, isPreparedDesignFrame } from "./design-frame-view";
 import { designRuntimeFrameState } from "./design-runtime-store";
 import { designWorkspaceSnapshotCache, hasPendingDesignEdits } from "./design-workspace-cache";
@@ -24,7 +25,12 @@ function open(workspaceId: string, file: string): () => void {
     for (const listener of listeners) listener();
   };
   publish([...readOpening(workspaceId), file]);
-  return () => publish(readOpening(workspaceId).filter((other) => other !== file));
+  return () => {
+    // Another reader may still need the same frame.
+    const files = [...readOpening(workspaceId)];
+    files.splice(files.indexOf(file), 1);
+    publish(files);
+  };
 }
 
 const subscribe = (listener: () => void) => {
@@ -32,7 +38,7 @@ const subscribe = (listener: () => void) => {
   return () => { listeners.delete(listener); };
 };
 
-/** The frames the canvas runs for a moment only to read their root. */
+/** The frames the canvas runs for a moment only to read from them. */
 export function useDesignFramesToRead(workspaceId: string | null): readonly string[] {
   const read = useCallback(() => workspaceId ? readOpening(workspaceId) : NONE, [workspaceId]);
   return useSyncExternalStore(subscribe, read, read);
@@ -62,23 +68,44 @@ const changed = (workspaceId: string, signal: AbortSignal, ms: number) => new Pr
   signal.addEventListener("abort", settle, { once: true });
 });
 
+/** Waits until an open frame runs its newest source. Null when it can't. */
+async function running(workspaceId: string, file: string, isCurrent: () => boolean, signal: AbortSignal): Promise<{ frame: DesignCanvasFrameWire; runtime: DesignFrameRuntimeConnection } | null> {
+  let until = performance.now() + OPEN_MS;
+  while (!signal.aborted && isCurrent() && performance.now() < until) {
+    // No frame gets ready while an edit is being saved.
+    if (hasPendingDesignEdits(workspaceId)) until = performance.now() + OPEN_MS;
+    const { frame, gone } = frameView(workspaceId, file);
+    if (gone) return null;
+    if (!frame) await changed(workspaceId, signal, LOOK_AGAIN_MS);
+    else {
+      // The source can change while it opens.
+      const runtime = await waitForDesignFrameRuntime(workspaceId, file, LOOK_AGAIN_MS, { sourceVersion: frame.sourceVersion, signal });
+      if (runtime) return { frame, runtime };
+    }
+  }
+  throw new Error("The frames didn’t open in time.");
+}
+
 async function openRoot(workspaceId: string, file: string, isCurrent: () => boolean, signal: AbortSignal): Promise<DesignRuntimeNodeDetails | null> {
   const close = open(workspaceId, file);
-  let until = performance.now() + OPEN_MS;
   try {
-    while (!signal.aborted && isCurrent() && performance.now() < until) {
-      // No frame gets ready while an edit is being saved.
-      if (hasPendingDesignEdits(workspaceId)) until = performance.now() + OPEN_MS;
-      const { frame, gone } = frameView(workspaceId, file);
-      if (gone) return null;
-      if (!frame) await changed(workspaceId, signal, LOOK_AGAIN_MS);
-      else {
-        // The source can change while it opens.
-        const runtime = await waitForDesignFrameRuntime(workspaceId, file, LOOK_AGAIN_MS, { sourceVersion: frame.sourceVersion, signal });
-        if (runtime) return (await runtime.getSnapshot(signal)).frame;
-      }
-    }
-    throw new Error("The frames didn’t open in time.");
+    const opened = await running(workspaceId, file, isCurrent, signal);
+    return opened && (await opened.runtime.getSnapshot(signal)).frame;
+  } finally {
+    close();
+  }
+}
+
+/** Opens a frame that only shows its picture, for as long as `read` reads from
+ * it. Null when the frame can't open or `isCurrent` ended meanwhile. */
+export async function readOpenedDesignFrame<T>(workspaceId: string, file: string, isCurrent: () => boolean, read: (frame: DesignCanvasFrameWire) => Promise<T>): Promise<T | null> {
+  const close = open(workspaceId, file);
+  try {
+    const opened = await running(workspaceId, file, isCurrent, new AbortController().signal).catch((error: unknown) => {
+      if (isCurrent()) throw error;
+      return null;
+    });
+    return opened && isCurrent() ? await read(opened.frame) : null;
   } finally {
     close();
   }
