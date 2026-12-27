@@ -107,6 +107,46 @@ import ZerosCore
         #expect(restored.waiting.map(\.id) == ["p:later"])
     }
 
+    @Test func aRuleCannotCrossAccountsChatsOrAgents() async throws {
+        let key = SessionTestServer.key
+        let connection = connection(), run = try await listen(connection)
+        let first = try await approval(connection, .approval("first"))
+        connection.allowForChat(first)
+        try await sessionWait { worker.answers.count == 1 }
+        let rule = try #require(ChatAllowances.Rule(first, agent: "claude"))
+        let other = OrganizationKey(account: .init(environment: "fixture", accountID: "someone-else"),
+                                    organizationID: SessionTestServer.owner.organizationID)
+        let sameName = ChatCacheKey(workspace: other.workspace(key.workspace.workspaceID), chatID: key.chatID)
+        #expect(connection.allowances.contains(rule, in: key))
+        #expect(!connection.allowances.contains(rule, in: sameName))
+        #expect(!connection.allowances.contains(rule, in: ChatCacheKey(workspace: key.workspace, chatID: "another")))
+        #expect(ChatAllowances.Rule(first, agent: "codex") == nil)
+        #expect(ChatAllowances.Rule(first, agent: "another") != rule)
+        run.cancel()
+    }
+
+    @Test func neitherAnOfflinePhoneNorAReaderUsesTheRuleAndSignOutForgetsIt() async throws {
+        let key = SessionTestServer.key
+        let chats = ChatRegistry(owner: SessionTestServer.owner, cache: GRDBChatCache.inMemory(), transport: server, metadata: { _ in nil })
+        let connection = try #require(chats.store(for: key)?.asks)
+        let run = try await listen(connection)
+        let first = try await approval(connection, .approval("first"))
+        connection.allowForChat(first)
+        try await sessionWait { worker.answers.count == 1 }
+        worker.take("first")
+        chats.connection.network(online: false)
+        _ = try await approval(connection, .approval("offline"))
+        chats.mayAllow = { _ in false }
+        chats.connection.network(online: true)
+        _ = try await approval(connection, .approval("read-only"))
+        await sessionSettle()
+        #expect(connection.waiting.count == 2 && worker.answers.count == 1)
+        chats.invalidate()
+        await run.value
+        let rule = try #require(ChatAllowances.Rule(first, agent: "claude"))
+        #expect(!chats.allowances.contains(rule, in: key))
+    }
+
     @Test func aChoiceMadeAfterDisconnectionCannotAllowTheNextCall() async throws {
         let connection = connection(), run = try await listen(connection)
         let original = try await approval(connection, .approval("first"))

@@ -52,6 +52,7 @@ final class WorkspaceStore {
     private var removals: UInt64 = 0
     /// Saves that access to a removed workspace was confirmed again, before its row shows.
     @ObservationIgnored var accessConfirmed: @MainActor (ChatCacheKey.Workspace) async -> Void = { _ in }
+    @ObservationIgnored var writingEnded: @MainActor (ChatCacheKey.Workspace) -> Void = { _ in }
     private var unread = WorkspaceUnread()
     /// The read of what an earlier launch kept as unread, until it ends.
     @ObservationIgnored private var unreadRead: Task<Void, Never>?
@@ -292,6 +293,7 @@ final class WorkspaceStore {
 
     private func confirm(_ row: CloudWorkspaceDocument, _ order: UInt64) {
         guard confirmed[row.id].map({ $0.order <= order }) ?? true else { return }
+        if row.archivedAt != nil || !row.access(for: owner.account.accountID).allowsExecution { writingEnded(owner.workspace(row.id)) }
         let creation = CloudWorkspaceDocument.instant(row.createdAt) ?? .distantPast
         confirmed[row.id] = Record(order: order, document: row, activity: CloudWorkspaceDocument.instant(row.activeAt) ?? creation,
                                    creation: creation)

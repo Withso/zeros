@@ -35,9 +35,8 @@ final class LiveAskConnection {
     @ObservationIgnored private var over: Set<String> = []
     /// The last answer to each ask, for "Try again": the same one goes out, never another.
     @ObservationIgnored private var last: [String: BridgeClientFrame] = [:]
-    /// "Allow for this chat", as on the Mac kept by the phone: the workspace itself remembers nothing. It lasts while the
-    /// chat stays open in the app.
-    @ObservationIgnored private var allowances: Set<LiveAllowance> = []
+    @ObservationIgnored var allowances = ChatAllowances()
+    @ObservationIgnored private var chat: ChatCacheKey?
     /// Asks an earlier "Allow for this chat" answers: no card for them unless that answer doesn't arrive.
     private var quiet: Set<String> = []
     /// The next message for an answer the agent didn't wait on, until the workspace takes the answer.
@@ -91,9 +90,19 @@ final class LiveAskConnection {
 
     /// Answers this approval and every later call of the same tool in this chat, without a card.
     func allowForChat(_ approval: LiveApproval) {
-        guard mayAnswer(.approval(approval)), let rule = LiveAllowance(approval), let option = rule.option(for: approval) else { return }
-        allowances.insert(rule)
-        answer(.approve(approval, optionId: option.id))
+        guard let (chat, rule, option) = choice(for: approval) else { return }
+        quiet.remove(LiveAsk.approval(approval).id)
+        post(.approve(approval, optionId: option.id), allowing: chat, remember: rule)
+    }
+
+    private func choice(for approval: LiveApproval) -> (ChatCacheKey, ChatAllowances.Rule, LiveApproval.Option)? {
+        let ask = LiveAsk.approval(approval)
+        guard mayAnswer(ask), let chat, chat.chatID == approval.chatId, let session, session.ready, socket != nil,
+              session.executionId == nil || session.executionId == approval.executionId,
+              session.asks.contains(ask), state(of: ask) != .expired, state(of: ask) != .sending,
+              allowances.mayUse(chat), let rule = ChatAllowances.Rule(approval, agent: session.agentId),
+              let option = rule.allowance.option(for: approval) else { return nil }
+        return (chat, rule, option)
     }
 
     /// Sends the last answer to this ask once more: the workspace takes a repeat of the same answer as the first.
@@ -142,6 +151,7 @@ final class LiveAskConnection {
                 opened = socket
                 guard !Task.isCancelled, owner == run else { break }
                 self.socket = socket
+                chat = key
                 session = LiveAskSession(chatId: key.chatID, agentId: agentId, interrupted: interrupted)
                 // A socket's receive doesn't end on cancel by itself: closing it does.
                 try await withTaskCancellationHandler {
@@ -249,10 +259,10 @@ final class LiveAskConnection {
     private func allowQuietly(_ approval: LiveApproval) {
         let ask = LiveAsk.approval(approval)
         // One you answered yourself keeps your answer, also when it didn't arrive: a No is never turned into a yes.
-        guard mayAnswer(ask), asks.contains(ask), last[ask.id] == nil || quiet.contains(ask.id),
-              let option = allowances.lazy.compactMap({ $0.option(for: approval) }).first else { return }
+        guard last[ask.id] == nil || quiet.contains(ask.id), let (chat, rule, option) = choice(for: approval),
+              allowances.contains(rule, in: chat) else { return }
         quiet.insert(ask.id)
-        post(.approve(approval, optionId: option.id))
+        post(.approve(approval, optionId: option.id), allowing: chat)
     }
 
     /// Sends one answer. Nothing leaves while an earlier answer to the same ask is on its way. The deadline starts
@@ -263,7 +273,7 @@ final class LiveAskConnection {
         post(frame)
     }
 
-    private func post(_ frame: BridgeClientFrame) {
+    private func post(_ frame: BridgeClientFrame, allowing: ChatCacheKey? = nil, remember: ChatAllowances.Rule? = nil) {
         let requestId = nextID()
         guard let socket, let ask = frame.ask, mayAnswer(ask), asks.contains(ask),
               let outgoing = session?.send(frame, requestId: requestId) else { return }
@@ -280,6 +290,10 @@ final class LiveAskConnection {
         Task {
             do {
                 guard self.socket === socket, mayAnswer(ask), asks.contains(ask) else { throw CancellationError() }
+                if let allowing {
+                    guard chat == allowing, allowances.mayUse(allowing) else { throw CancellationError() }
+                    if let remember { allowances.remember(remember, in: allowing) }
+                }
                 try await socket.send(text)
                 writing.remove(requestId)
             } catch {
@@ -309,7 +323,8 @@ final class LiveAskConnection {
         kept = [:]
         over = []
         last = [:]
-        allowances = []
+        if let chat { allowances.forget(chat) }
+        chat = nil
         quiet = []
         followUps = [:]
         interrupted = []

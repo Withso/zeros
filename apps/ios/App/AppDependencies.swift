@@ -303,6 +303,7 @@ final class SessionStore {
         // was only saved can be older than what was saved after it.
         let answered = !request.failed && native?.unverified != true && !outdated
         if answered, let me = request.value {
+            if let scope, scope.organization()?.viewOnly != false || scope.isCloudOff { scope.chats.allowances.forgetAll() }
             let cache = cache, at = now()
             identitySaves.enqueue { await SavedIdentity.save(me, cache, current, at: at) }
         }
@@ -415,6 +416,11 @@ final class OrganizationStores {
         let bridges = chats.bridges
         workspaces.ask = { try await bridges[$0].request($1, $2, timeout: .seconds(20)) }
         chats.machineStopped = { [weak workspaces] in workspaces?.stoppedSince($0) ?? false }
+        chats.mayAllow = { [weak self] chat in
+            guard let self, organization() != nil, authorizes(.chat(chat)) else { return false }
+            return mayWrite(in: chat.workspace) && !self.workspaces.isClosed(chat)
+        }
+        workspaces.writingEnded = { [weak chats] in chats?.allowances.forget($0) }
         // A list read sent after a removal that names the workspace again confirms access: its saved data reopens,
         // empty, before the row shows.
         workspaces.accessConfirmed = { [weak self] workspace in await self?.changeAccess { try await $0.activate(workspace) }.value }
