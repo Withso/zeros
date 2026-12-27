@@ -326,6 +326,15 @@ final class SessionTimelineTests: SessionCase {
         }
     }
 
+    /// Bringing the chat to its place once counted as a scroll that stopped at its end, so the next time it opened there.
+    @MainActor func testALongChatYouOnlyLookedAtKeepsItsPlace() {
+        let app = launch("long-9")
+        wait(text(app, "Row 250 now"), "The chat didn’t open at its end")
+        guard let (read, place) = leaveAndReturn(app, .fast, "The first time") else { return }
+        let words = String(read.label.prefix(25))
+        for round in 1...3 { _ = comesBack(app, words, place, "Only looked at, round \(round)") }
+    }
+
     /// A long chat once showed none of its rows after a short pull had closed the message field, and again when the field
     /// opened. Asking for its rows brings them back, so only the picture is looked at, and touches go by place.
     @MainActor func testALongChatShowsItsRowsAfterAPullClosedTheField() {
@@ -382,7 +391,12 @@ final class SessionTimelineTests: SessionCase {
             XCTFail("\(round): no words are in sight")
             return nil
         }
-        let words = String(read.label.prefix(25)), place = read.frame.minY
+        let place = read.frame.minY
+        return (comesBack(app, String(read.label.prefix(25)), place, round), place)
+    }
+
+    /// Leaves the chat, opens it again, and looks whether its words stand at `place`.
+    @MainActor private func comesBack(_ app: XCUIApplication, _ words: String, _ place: CGFloat, _ round: String) -> XCUIElement {
         app.navigationBars.buttons.firstMatch.tap()
         let start = Date()
         openFromHome(app)
@@ -395,7 +409,7 @@ final class SessionTimelineTests: SessionCase {
         // The bar over the chat can take its room later, and the chat once went up by as much.
         RunLoop.current.run(until: Date().addingTimeInterval(1.5))
         XCTAssertEqual(again.frame.minY, place, accuracy: 2, "\(round), \(words): it didn’t stay where you left it")
-        return (again, place)
+        return again
     }
 
     @MainActor func testTheLargestText() {

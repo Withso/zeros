@@ -39,6 +39,8 @@ struct SessionShownPageSheet: View {
     @State private var guards: WKContentRuleList?
     @State private var failure: SessionFileFailure?
     @State private var isBroken = false
+    @State private var isDrawn = false
+    @State private var starts = 0
     @State private var tries = 0
     @State private var since = Date()
 
@@ -50,16 +52,33 @@ struct SessionShownPageSheet: View {
     }
 
     @ViewBuilder private var shown: some View {
-        if let html, let guards {
-            SessionWebPage(html: html, guards: guards).ignoresSafeArea(edges: .bottom)
-                .accessibilityIdentifier("session-page-web")
-        } else if isBroken {
+        if isBroken {
             SessionQuietWords("This page can’t be shown")
         } else if let failure {
             SessionFileTrouble(failure: failure, words: failure.words, model: model) { tries += 1 }
         } else {
-            RunStream(phase: 0, since: since).accessibilityElement(children: .ignore).accessibilityLabel("Loading")
+            ZStack {
+                if let html, let guards {
+                    SessionWebPage(html: html, guards: guards, drawn: { isDrawn = true }, ended: startAgain)
+                        .ignoresSafeArea(edges: .bottom)
+                        .accessibilityIdentifier("session-page-web")
+                        .id(starts)
+                        .opacity(isDrawn ? 1 : 0)
+                }
+                // A web view is white until it has drawn something, which takes seconds for the first page after a start.
+                if !isDrawn {
+                    RunStream(phase: 0, since: since).accessibilityElement(children: .ignore).accessibilityLabel("Loading")
+                }
+            }
         }
+    }
+
+    /// iOS ends the process of a page to get its memory, often while the app is in the background. One that ends again and
+    /// again can't be shown.
+    private func startAgain() {
+        starts += 1
+        isDrawn = false
+        isBroken = starts > 2
     }
 
     private func load() async {
@@ -100,6 +119,10 @@ extension SessionWebGuards {
 private struct SessionWebPage: UIViewRepresentable {
     let html: String
     let guards: WKContentRuleList
+    /// It can be seen now.
+    let drawn: () -> Void
+    /// Its process is gone, and the page with it.
+    let ended: () -> Void
 
     func makeUIView(context: Context) -> WKWebView {
         let settings = WKWebViewConfiguration()
@@ -117,16 +140,37 @@ private struct SessionWebPage: UIViewRepresentable {
 
     func updateUIView(_ view: WKWebView, context: Context) {}
 
-    func makeCoordinator() -> Once { Once() }
+    func makeCoordinator() -> Once { Once(drawn: drawn, ended: ended) }
 
     /// The page itself is all that loads: a link or a script that leads somewhere else does nothing.
     final class Once: NSObject, WKNavigationDelegate {
+        private let drawn: () -> Void
+        private let ended: () -> Void
         private var hasLoaded = false
+        private var hasEnded = false
+
+        init(drawn: @escaping () -> Void, ended: @escaping () -> Void) {
+            self.drawn = drawn
+            self.ended = ended
+        }
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
             guard !hasLoaded, action.navigationType == .other, action.targetFrame?.isMainFrame == true else { return .cancel }
             hasLoaded = true
             return .allow
+        }
+
+        /// Its first picture comes a moment after it has loaded.
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            Task {
+                _ = try? await webView.callAsyncJavaScript(SessionWebGuards.picture, contentWorld: .defaultClient)
+                if !hasEnded { drawn() }
+            }
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            hasEnded = true
+            ended()
         }
     }
 }

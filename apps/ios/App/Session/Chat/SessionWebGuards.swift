@@ -16,6 +16,11 @@ nonisolated enum SessionWebGuards {
     {"trigger":{"url-filter":"^ftp:"},"action":{"type":"block"}},{"trigger":{"url-filter":"^file:"},"action":{"type":"block"}}]
     """
 
+    /// Waits until the page has drawn a picture, a second at most.
+    static let picture = """
+    await new Promise(done => { requestAnimationFrame(() => requestAnimationFrame(done)); setTimeout(done, 1000) })
+    """
+
     /// Calls from one device to another go past both rules.
     static let silent = """
     for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection", "RTCDataChannel", "WebTransport"]) {
