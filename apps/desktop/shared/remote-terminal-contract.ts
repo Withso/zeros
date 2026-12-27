@@ -5,7 +5,11 @@ const selected = z.strictObject({ terminalId });
 const size = z.strictObject({ cols: z.int().min(2).max(500), rows: z.int().min(2).max(200) });
 export const terminalChanges = {
   PTY_CREATE: size,
-  PTY_WRITE: selected.extend({ data: z.string().min(1).max(8192).refine(s => !/[\uD800-\uDFFF]/u.test(s)) }),
+  PTY_WRITE: z.union([
+    selected.extend({ data: z.string().min(1).max(8192).refine(s => !/[\uD800-\uDFFF]/u.test(s)) }),
+    /** Forget the output before this position. A host that doesn't know it refuses and changes nothing. */
+    selected.extend({ clear: z.int().nonnegative() }),
+  ]),
   PTY_RESIZE: selected.extend(size.shape),
   PTY_KILL: selected,
 };

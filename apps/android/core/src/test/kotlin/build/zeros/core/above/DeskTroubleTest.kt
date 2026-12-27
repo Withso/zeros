@@ -326,6 +326,64 @@ class DeskTroubleTest {
         }
 
     @Test
+    fun `a workspace that fell asleep again under someone's message needs a start`() =
+        desk { phone ->
+            phone.workspace = phone.workspace?.copy(state = ServerValue.Known(WorkspaceState.Stopped))
+            phone.begins { prompt("u1") }
+            // The list says that the workspace changed at 14:00.
+            phone.chat.prompts
+                .others("u2")
+                .acceptedAt = "2026-12-26T13:50:00.000Z"
+            val screen = phone.opens()
+            phone.pass(10.seconds)
+            assertEquals(emptyList(), screen.state.send.ends)
+            screen.desk.sender.readEnds()
+            phone.pass()
+            assertEquals(Trouble.DidNotStart(true, null, listOf(Action.Start)), screen.trouble)
+        }
+
+    @Test
+    fun `whoever signs in on the Mac can try again here`() =
+        desk { phone ->
+            phone.logins = setOf("codex")
+            phone.begins {
+                prompt("u1", status = "failed")
+                failure("u1", cloud = """{"source":"provider","provider":"claude","reason":"auth-required"}""")
+            }
+            val screen = phone.opens()
+            phone.pass(1.minutes)
+            assertEquals(emptyList(), assertIs<Trouble.SignedOut>(screen.trouble).actions)
+            phone.logins = setOf("codex", "claude")
+            phone.pass(30.seconds)
+            assertEquals(listOf(Action.TryAgain), screen.trouble?.actions)
+            // Then nobody asks any more.
+            val asked = phone.loginsAsked
+            phone.pass(5.minutes)
+            assertEquals(asked, phone.loginsAsked)
+            screen.desk.act(assertNotNull(screen.trouble), Action.TryAgain)
+            phone.pass()
+            assertEquals(listOf("Fix the tests"), phone.chat.prompts.texts)
+        }
+
+    @Test
+    fun `nobody asks for a login while the agent has one, or without a screen`() =
+        desk { phone ->
+            phone.begins(FAILED)
+            val screen = phone.opens()
+            phone.pass(5.minutes)
+            assertEquals(0, phone.loginsAsked)
+            phone.shows {
+                prompt("u1", status = "failed")
+                failure("u1", cloud = """{"source":"provider","provider":"claude","reason":"auth-required"}""")
+            }
+            phone.pass()
+            assertEquals(1, phone.loginsAsked)
+            screen.leaves()
+            phone.pass(5.minutes)
+            assertEquals(1, phone.loginsAsked)
+        }
+
+    @Test
     fun `the agent reconnects`() =
         desk { phone ->
             phone.start()

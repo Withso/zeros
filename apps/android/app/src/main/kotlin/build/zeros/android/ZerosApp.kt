@@ -1,28 +1,37 @@
 package build.zeros.android
 
 import android.app.Application
+import android.app.UiModeManager
+import build.zeros.android.share.ShareIn
 import build.zeros.cloud.AccountStore
 import build.zeros.cloud.GitHubPictures
 import build.zeros.cloud.KeystoreAuthVault
 import build.zeros.cloud.OkHttpTransport
 import build.zeros.cloud.isOnline
+import build.zeros.composer.Composers
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.auth.AuthConfig
 import build.zeros.core.auth.AuthSession
 import build.zeros.core.auth.Channel
 import build.zeros.core.auth.SignInState
 import build.zeros.core.home.AccountHome
+import build.zeros.core.home.AccountPlace
+import build.zeros.core.send.asDraft
+import build.zeros.core.send.unsent
+import build.zeros.session.SessionFields
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transformLatest
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.supervisorScope
 
@@ -45,9 +54,24 @@ class ZerosApp : Application() {
         )
     }
 
-    /** What the signed-in account sees. It ends with the sign-in. */
+    override fun onCreate() {
+        super.onCreate()
+        // Zeros is dark on every phone, and so is what Android itself shows in it, as the bar over selected words.
+        getSystemService(UiModeManager::class.java).setApplicationNightMode(UiModeManager.MODE_NIGHT_YES)
+    }
+
+    /** What the signed-in account sees, and what it writes. */
+    class Account(
+        val home: AccountHome,
+        fields: () -> SessionFields,
+    ) {
+        /** Made on the main thread with the first session that is opened. */
+        val fields: SessionFields by lazy(LazyThreadSafetyMode.NONE, fields)
+    }
+
+    /** It ends with the sign-in. */
     @OptIn(ExperimentalCoroutinesApi::class)
-    val home: StateFlow<AccountHome?> by lazy {
+    val account: StateFlow<Account?> by lazy {
         session.state
             .map { state -> (state as? SignInState.SignedIn)?.let { AccountKey(config.environment, it.me.user.id) } }
             .distinctUntilChanged()
@@ -56,7 +80,8 @@ class ZerosApp : Application() {
                     emit(null)
                 } else {
                     supervisorScope {
-                        emit(home(account, this + Dispatchers.Default.limitedParallelism(1)))
+                        val home = home(account, this + Dispatchers.Default.limitedParallelism(1))
+                        emit(Account(home) { fields(account, home.place, this + Dispatchers.Main.immediate) })
                         awaitCancellation()
                     }
                 }
@@ -75,10 +100,36 @@ class ZerosApp : Application() {
         saved = accounts,
         savedChats = accounts,
         savedSends = accounts,
-        sends = false,
+        sends = BuildConfig.SENDS,
         isOnline = isOnline(this),
         scope = scope,
     )
+
+    private fun fields(
+        account: AccountKey,
+        place: Flow<AccountPlace>,
+        scope: CoroutineScope,
+    ) = SessionFields(
+        Composers(
+            context = this,
+            account = account,
+            folder = accounts.files(account),
+            savedDrafts = accounts,
+            savedReads = accounts,
+            scope = scope,
+            waiting = { accounts.unsent(account)?.map { it.asDraft } },
+        ),
+        place,
+        scope,
+    )
+
+    /** What other apps share with this one. Made on the main thread, once a build opens sessions. */
+    val share: ShareIn by lazy(LazyThreadSafetyMode.NONE) {
+        val main = scope + Dispatchers.Main.immediate
+        ShareIn(this, main).also {
+            main.launch { it.keepWindow(session.state, account.map { open -> open?.home }) }
+        }
+    }
 
     private val pictures by lazy { GitHubPictures() }
 

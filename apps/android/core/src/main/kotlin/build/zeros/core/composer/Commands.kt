@@ -120,6 +120,7 @@ private val MAC_ONLY =
                 "terminal-setup",
                 "add-dir",
                 "fast",
+                "restart",
             ),
         CODEX to setOf("goal"),
         CURSOR to setOf("compact"),

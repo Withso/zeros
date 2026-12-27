@@ -1,0 +1,227 @@
+package build.zeros.composer
+
+import android.net.Uri
+import build.zeros.composer.intake.Intake
+import build.zeros.composer.intake.Received
+import build.zeros.composer.intake.Source
+import build.zeros.core.chat.ChatAddress
+import build.zeros.core.composer.Placed
+import build.zeros.core.composer.Tile
+import build.zeros.core.composer.TileContent
+import build.zeros.core.composer.TileState
+import build.zeros.core.composer.add
+import build.zeros.core.composer.find
+import build.zeros.core.composer.move
+import build.zeros.core.composer.pastedTile
+import build.zeros.core.composer.putBack
+import build.zeros.core.composer.remove
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.time.LocalTime
+import java.util.UUID
+import kotlin.time.Duration.Companion.seconds
+
+/** Brings things into the tiles of a draft and takes them out. A copy goes on in [work] when the chat is left. */
+internal class Attaching(
+    private val draft: OpenDraft,
+    private val intake: Intake,
+    private val work: CoroutineScope,
+    /** For each chat, because something can be shared with it before its field opens. */
+    private val allLeftOut: MutableStateFlow<Map<ChatAddress, Int>>,
+) {
+    private val mutableNotice = MutableStateFlow<ComposerNotice?>(null)
+    private val mutablePhotos = MutableStateFlow<Map<String, Uri>>(emptyMap())
+
+    /** How many didn't fit into the message the last time. */
+    val leftOut: Int get() = allLeftOut.value[draft.chat] ?: 0
+    val notice: StateFlow<ComposerNotice?> = mutableNotice.asStateFlow()
+
+    /** The photo of the panel behind a tile. The tile may be gone by now. */
+    val photos: StateFlow<Map<String, Uri>> = mutablePhotos.asStateFlow()
+
+    /** One of the three is another one. */
+    val news: Flow<Unit> = combine(allLeftOut, notice, photos) { _, _, _ -> }
+
+    private var fading: Job? = null
+    private val order = Mutex()
+
+    /** The last one, which can come back. */
+    private var removed: Placed? = null
+
+    /** By tile, until its copy is erased. */
+    private val leaving = mutableMapOf<String, Job>()
+
+    /** Taken out of the message that is being changed. It may still stay as it was. */
+    private val takenOut = mutableSetOf<String>()
+
+    fun add(sources: List<Source>) {
+        val held = intake.hold(sources)
+        work.launch { bring(sources) }.invokeOnCompletion { held.close() }
+    }
+
+    fun take(
+        received: Received,
+        /** Words that are too few for a tile. */
+        onWords: (String) -> Unit,
+    ) {
+        val held = received.heldBy(intake)
+        work
+            .launch {
+                held.text?.let { text ->
+                    val tile = pastedTile(text, newId(), LocalTime.now())
+                    if (tile == null) onWords(text) else attach(listOf(tile))
+                }
+                bring(held.files)
+            }
+            // Also when the account is gone before this begins.
+            .invokeOnCompletion { held.close() }
+    }
+
+    fun attach(contents: Iterable<TileContent>) {
+        attach(contents.filter { new -> draft.now.tiles.none { it.content == new } }.map { Tile(newId(), it) })
+    }
+
+    /** The ids of those that didn't fit any more. */
+    private fun attach(tiles: List<Tile>): List<String> {
+        if (tiles.isEmpty()) return emptyList()
+        val leftOut = draft.now.add(tiles).leftOut
+        allLeftOut.update { it + (draft.chat to leftOut) }
+        draft.change { it.add(tiles).draft }
+        return tiles.takeLast(leftOut).map { it.id }
+    }
+
+    private suspend fun bring(sources: List<Source>) {
+        val fitting =
+            order.withLock {
+                val found = intake.look(sources)
+                val leftOut = attach(found.map { it.tile }).toSet()
+                found.filter { it.tile.id in leftOut }.forEach { intake.leaveOut(it) }
+                mutablePhotos.value += found.filter { it.source.isInPanel }.associate { it.tile.id to it.source.uri }
+                found.filter { it.tile.id !in leftOut }
+            }
+        coroutineScope {
+            for (one in fitting) launch { intake.bring(one, ::arrive) }
+        }
+    }
+
+    /** One that was taken away in the meantime can still come back, and then as it is now. */
+    private fun arrive(tile: Tile) {
+        removed = removed?.let { if (it.tile.id == tile.id) it.copy(tile = tile) else it }
+        draft.replace(tile.id, listOf(tile))
+    }
+
+    fun takeOut(uris: List<Uri>) {
+        work.launch {
+            // A second tap can be faster than the first one was looked at.
+            val tapped = order.withLock { photos.value.filterValues(uris::contains).keys }
+            for (id in tapped) {
+                // Android also tells this of a photo that was taken away in the field, and that one can come back.
+                if (draft.now.find(id) == null) continue
+                draft.change { it.remove(id) }
+                letGo(id)
+            }
+        }
+    }
+
+    /** Its copy stays until it can't come back any more. */
+    fun remove(id: String) {
+        val placed = draft.now.find(id) ?: return
+        draft.change { it.remove(id) }
+        removed = placed
+        show(ComposerNotice.Removed)
+        leaving.remove(id)?.cancel()
+        leaving[id] =
+            work.launch {
+                delay(UNDO)
+                leaving -= id
+                if (removed?.tile?.id == id) removed = null
+                if (draft.find(id) == null) letGo(id)
+            }
+    }
+
+    private fun letGo(id: String) {
+        if (draft.changing.value == null) work.launch { intake.forget(id) } else takenOut += id
+    }
+
+    /** Another message comes into the field, so nothing that was taken out can come back. */
+    fun settle(
+        /** The message before it stays as it was, with everything. */
+        isUnchanged: Boolean = false,
+    ) {
+        if (notice.value == ComposerNotice.Removed) show(null)
+        removed = null
+        leaving.values.forEach { it.cancel() }
+        val gone = (leaving.keys + takenOut).filter { draft.find(it) == null }
+        leaving.clear()
+        takenOut.clear()
+        if (!isUnchanged) for (id in gone) work.launch { intake.forget(id) }
+    }
+
+    fun undoRemove() {
+        val placed = removed ?: return
+        removed = null
+        leaving.remove(placed.tile.id)?.cancel()
+        draft.change { it.putBack(placed) }
+        show(null)
+    }
+
+    fun move(
+        id: String,
+        index: Int,
+    ): Unit = draft.change { it.move(id, index) }
+
+    fun useAsPictures(id: String) {
+        val film = draft.find(id)?.tile ?: return
+        work.launch {
+            val pictures = intake.pictures(film)
+            if (pictures.isEmpty()) return@launch show(ComposerNotice.NotFound)
+            draft.replace(id, pictures)
+            letGo(id)
+        }
+    }
+
+    fun explain(tile: Tile) {
+        show(
+            when (tile.state) {
+                TileState.TooLarge -> ComposerNotice.TooLarge
+                TileState.NotAllowed -> ComposerNotice.NotAllowed
+                TileState.NotFound -> ComposerNotice.NotFound
+                else -> return
+            },
+        )
+    }
+
+    fun closeProblem() {
+        allLeftOut.update { it - draft.chat }
+    }
+
+    /** It goes by itself. */
+    fun show(notice: ComposerNotice?) {
+        fading?.cancel()
+        mutableNotice.value = notice
+        if (notice == null) return
+        fading =
+            work.launch {
+                delay(if (notice == ComposerNotice.Removed) UNDO else READ)
+                mutableNotice.value = null
+            }
+    }
+
+    private fun newId() = "${UUID.randomUUID()}"
+
+    private companion object {
+        val UNDO = 10.seconds
+        val READ = 4.seconds
+    }
+}

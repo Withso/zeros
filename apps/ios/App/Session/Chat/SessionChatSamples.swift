@@ -4,9 +4,7 @@ import ZerosCore
 
 extension SessionSample {
     nonisolated static func chat(_ name: String) -> SessionSample? {
-        switch name {
-        default: nil
-        }
+        timeline(name) ?? text(name) ?? steps(name) ?? helpers(name) ?? media(name) ?? shown(name)
     }
 }
 #endif

@@ -25,6 +25,7 @@ internal class SampleContent(
             state = WorkspaceState.Running,
             createdAt = ago(days = 9),
             pullRequest = 412,
+            files = mapOf(RULES to RULES_TEXT),
             chats =
                 listOf(
                     chat(1, "Working rows", ago(minutes = 20), redesign()),
@@ -174,8 +175,24 @@ internal class SampleContent(
             agent("It is two sentences now, and the button says what happens next."),
         )
 
-    private companion object {
-        const val GLYPH = "/workspace/ios/App/PuzzleGlyph.swift"
-        const val LEAD = "/workspace/ios/App/ActivityLead.swift"
+    companion object {
+        /** A file that an answer can link to. */
+        const val RULES = "docs/menu-rules.md"
+        val RULES_TEXT =
+            """
+            # Rules for menus
+
+            - A row is 44 high
+            - The check stands on the right
+            - No blue when something is on
+            - Long names end with three dots
+
+            ## Where they open
+
+            Right under the button that was tapped. A choice behind the arrow takes the place of the menu.
+            """.trimIndent()
+
+        private const val GLYPH = "/workspace/ios/App/PuzzleGlyph.swift"
+        private const val LEAD = "/workspace/ios/App/ActivityLead.swift"
     }
 }

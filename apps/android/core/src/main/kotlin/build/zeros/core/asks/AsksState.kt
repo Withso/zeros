@@ -9,6 +9,8 @@ public data class AsksState(
     val notice: AskNotice? = null,
     /** The Codex plans that were put aside here. Nothing else remembers that, so the app gives them back next time. */
     val hiddenPlans: Set<String> = emptySet(),
+    /** Nothing else waits. Until the workspace has told all of it, what isn't in [waiting] can still wait. */
+    val isComplete: Boolean = false,
 )
 
 public data class WaitingAsk(

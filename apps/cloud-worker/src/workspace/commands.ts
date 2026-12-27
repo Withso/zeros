@@ -13,6 +13,7 @@ export interface CommandOptions {
   allowExitCodes?: number[];
   /** Keep stdout as bytes (`bytes`), for a blob that is not text. */
   binary?: boolean;
+  signal?: AbortSignal;
 }
 export interface CommandResult { stdout: string; code: number; bytes?: Buffer }
 export type CommandRunner = (program: "git" | "gh", args: string[], options?: CommandOptions) => Promise<CommandResult>;
@@ -63,7 +64,7 @@ export function gitCommandError(stderr: string, error: { killed?: boolean; signa
 export function commandRunner(cwd: string, wiring: NodeJS.ProcessEnv = {}): CommandRunner {
   return (program, args, options = {}) => new Promise((resolve, reject) => {
     const env = commandEnvironment(wiring, options.readOnly);
-    const child = execFile(program, args, { cwd, env, encoding: "buffer", timeout: options.timeout ?? 30_000,
+    const child = execFile(program, args, { cwd, env, encoding: "buffer", timeout: options.timeout ?? 30_000, signal: options.signal,
       maxBuffer: options.maxBuffer ?? 8 * 1024 * 1024 }, (error, output, errorOutput) => {
       const code = error && typeof error.code === "number" ? error.code : error ? -1 : 0;
       const stdout = options.binary ? "" : output.toString("utf8"), stderr = errorOutput.toString("utf8");
@@ -79,7 +80,7 @@ export function commandRunner(cwd: string, wiring: NodeJS.ProcessEnv = {}): Comm
   });
 }
 
-function commandEnvironment(wiring: NodeJS.ProcessEnv, readOnly?: boolean): NodeJS.ProcessEnv {
+export function commandEnvironment(wiring: NodeJS.ProcessEnv, readOnly?: boolean): NodeJS.ProcessEnv {
   const operation = operationEnvironment.getStore();
   const env = operation ? workerChildEnvironment(undefined, mergeGitEnvironment(wiring, operation.git), {}, operation.zeros) : workerChildEnvironment(undefined, wiring);
   env.GIT_TERMINAL_PROMPT = "0"; env.GIT_EDITOR = "true";

@@ -1,4 +1,4 @@
-import { matchesShortcutLetter } from "../../shared/lib/shortcut-letter";
+import { CLEARABLE_TERMINAL, isShortcut } from "../../state/shortcuts";
 
 export type TerminalHotkey =
   | { kind: "focus" }
@@ -9,7 +9,7 @@ export type TerminalHotkey =
 
 type TerminalHotkeyEvent = Pick<
   KeyboardEvent,
-  "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "isComposing"
+  "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "isComposing"
 >;
 
 const SESSION_SELECTOR = "[data-terminal-session]";
@@ -26,30 +26,25 @@ export function workbenchTerminalTarget(target: EventTarget | null): string | nu
   return target.closest<HTMLElement>(PANEL_TAB_SELECTOR)?.dataset.terminalId || null;
 }
 
-/** ⌃` focus, ⌘J panel, ⇧⌘1–9 panel tab, and, only inside a terminal, ⌘W close
- * and ⌘T new. ⌘W and ⌘T match exactly as the workspace-tab and new-chat
- * handlers they take over from, so one of the two always owns the key. */
-export function resolveTerminalHotkey(
-  event: TerminalHotkeyEvent,
-  inTerminal: boolean,
-): TerminalHotkey | null {
-  if (event.isComposing || event.altKey) return null;
-  if (event.ctrlKey) {
-    return !event.metaKey && !event.shiftKey && event.code === "Backquote"
-      ? { kind: "focus" }
-      : null;
-  }
-  if (!event.metaKey) return null;
-  if (event.shiftKey) {
-    return /^Digit[1-9]$/.test(event.code)
-      ? { kind: "select", index: Number(event.code.slice(-1)) - 1 }
-      : null;
-  }
-  if (matchesShortcutLetter(event, "j")) return { kind: "toggle-panel" };
-  if (!inTerminal) return null;
-  if (event.code === "KeyW") return { kind: "close" };
-  if (matchesShortcutLetter(event, "t")) return { kind: "new" };
-  return null;
+/** Dialogs and menus keep their keys. */
+export function terminalKeysAllowed(event: Pick<KeyboardEvent, "target">): boolean {
+  return !(event.target instanceof Element && event.target.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]'));
+}
+
+/** ⌘W and ⌘T are the terminal's only while it has the keyboard. */
+export function inWorkbenchTerminal(event: Pick<KeyboardEvent, "target">): boolean {
+  return terminalKeysAllowed(event) && workbenchTerminalTarget(event.target) !== null;
+}
+
+/** ⇧⌘1–9 picks a tab of the terminal panel. */
+export function terminalPanelTabIndex(event: TerminalHotkeyEvent): number | null {
+  if (event.isComposing || !event.metaKey || !event.shiftKey || event.ctrlKey || event.altKey) return null;
+  return /^Digit[1-9]$/.test(event.code) ? Number(event.code.slice(-1)) - 1 : null;
+}
+
+/** The focused terminal takes this key, so the command palette leaves it. */
+export function clearsFocusedTerminal(event: KeyboardEvent): boolean {
+  return isShortcut(event, "clear-terminal") && event.target instanceof Element && event.target.closest(CLEARABLE_TERMINAL) !== null;
 }
 
 /** Ids of the bottom panel's tabs in strip order: Setup, Run, then shells. */

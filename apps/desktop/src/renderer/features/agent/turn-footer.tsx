@@ -64,7 +64,7 @@ import { useCachedRead } from "@/renderer/state/use-cached-read";
 import { FileTypeIcon } from "./composer-editor/file-type-icon";
 import { partitionTurn } from "./turn-partition";
 import { AgentNoticeText } from "./agent-notice";
-import { TurnFailureCard } from "./turn-failure-card";
+import { LimitAwareFailureCard } from "./limit-aware-failure-card";
 import { ContextFullCard } from "./context-full-card";
 import { turnFailureForCard, turnFailureRecovered, WORKSPACE_START_FAILED, type TurnFailure } from "./turn-failure";
 import { openCodeCommandCompletionLabel } from "./transcript-notices";
@@ -869,7 +869,8 @@ export const TurnFooter = memo(function TurnFooter({
   const footer = (
     <>
       {settledFailure.card && !contextFull && (
-        <TurnFailureCard
+        <LimitAwareFailureCard
+          resumeChatId={isLastTurn ? chatId : undefined}
           failure={settledFailure.card}
           providerName={providerName}
           folder={folder}

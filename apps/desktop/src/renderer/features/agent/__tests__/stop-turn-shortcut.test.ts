@@ -8,33 +8,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ComposerKeymap } from "../composer-editor/keymap";
 import { claimShortcutPriority } from "../shortcut-priority";
-import {
-  isStopTurnShortcut,
-  listenForStopTurnShortcut,
-  STOP_TURN_SHORTCUT,
-} from "../stop-turn-shortcut";
-import { SHORTCUT_CATEGORIES } from "../../../shell/shortcuts-catalog";
+import { listenForStopTurnShortcut } from "../stop-turn-shortcut";
 
-const chord = { key: "Backspace", shiftKey: true, metaKey: true, ctrlKey: false, altKey: false, isComposing: false };
-
-describe("isStopTurnShortcut", () => {
-  it("matches Shift+Command+Backspace and the Control alias", () => {
-    expect(isStopTurnShortcut(chord)).toBe(true);
-    expect(isStopTurnShortcut({ ...chord, metaKey: false, ctrlKey: true })).toBe(true);
-  });
-
-  it.each([
-    ["plain Backspace", { shiftKey: false, metaKey: false }],
-    ["Command+Backspace (delete to line start)", { shiftKey: false }],
-    ["Shift+Backspace", { metaKey: false }],
-    ["Option added", { altKey: true }],
-    ["Command and Control together", { ctrlKey: true }],
-    ["forward Delete", { key: "Delete" }],
-    ["IME composition", { isComposing: true }],
-  ])("ignores %s", (_name, patch) => {
-    expect(isStopTurnShortcut({ ...chord, ...patch })).toBe(false);
-  });
-});
+const chord = { key: "Backspace", code: "Backspace", shiftKey: true, metaKey: true };
 
 describe("listenForStopTurnShortcut", () => {
   let pane: HTMLElement;
@@ -154,14 +130,5 @@ describe("listenForStopTurnShortcut", () => {
     release();
     press(editor.view.dom);
     expect(stop).not.toHaveBeenCalled();
-  });
-});
-
-describe("Stop shortcut discovery", () => {
-  it("lists the chord in the shortcuts palette", () => {
-    const entry = SHORTCUT_CATEGORIES.find(category => category.id === "chats")
-      ?.shortcuts.find(shortcut => shortcut.id === "stop-agent");
-    expect(STOP_TURN_SHORTCUT).toBe("⇧⌘⌫");
-    expect(entry).toMatchObject({ label: "Stop agent", keys: [STOP_TURN_SHORTCUT] });
   });
 });

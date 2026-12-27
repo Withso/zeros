@@ -1,0 +1,99 @@
+package build.zeros.android.session.above
+
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import build.zeros.android.cloud.SampleApp
+import build.zeros.android.cloud.SampleScenes
+import build.zeros.android.cloud.SampleWorkspace
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import org.junit.After
+import org.junit.Before
+import org.junit.Rule
+import org.junit.rules.RuleChain
+import org.junit.rules.TestRule
+
+/** A session on screen, with the real core and a server in memory. */
+abstract class AboveFlow {
+    internal val compose = createAndroidComposeRule<ComponentActivity>()
+    internal val app = SampleApp(compose)
+
+    @get:Rule
+    val rules: TestRule = RuleChain.outerRule(compose).around(app)
+
+    internal val workspace = app.cloud.running
+    internal val chat = workspace.chats.first()
+    protected val field = compose.onNode(hasSetTextAction())
+    internal val prompts get() = app.cloud.prompts.sent
+    private val scope = MainScope()
+    private val scenes = SampleScenes(app.cloud, scope)
+
+    @Before
+    fun openHome() {
+        app.start()
+        waitFor(hasText(workspace.name))
+    }
+
+    @After
+    fun end() = scope.cancel()
+
+    protected fun waitFor(what: SemanticsMatcher) {
+        app.waitUntil { compose.onAllNodes(what).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    protected fun waitUntilGone(what: SemanticsMatcher) {
+        app.waitUntil { compose.onAllNodes(what).fetchSemanticsNodes().isEmpty() }
+    }
+
+    internal fun open(workspace: SampleWorkspace = this.workspace) {
+        compose.onNodeWithText(workspace.name).performClick()
+        waitFor(hasText(workspace.repository.substringAfter('/') + " · ", substring = true))
+        waitFor(hasSetTextAction())
+    }
+
+    protected fun write(words: String) {
+        field.performClick()
+        field.performTextInput(words)
+        compose.waitForIdle()
+    }
+
+    protected fun send(words: String) {
+        write(words)
+        press("Send")
+    }
+
+    /** An icon by its name, or a button by its word. A card takes a tap only when it stood for a moment. */
+    protected fun press(name: String) {
+        val button = (hasContentDescription(name) or hasText(name)) and hasClickAction()
+        waitFor(button)
+        compose.mainClock.advanceTimeBy(600)
+        compose.onNode(button).performClick()
+        compose.waitForIdle()
+    }
+
+    /** The button [name] that stands in the same row as [words]. */
+    protected fun pressIn(
+        words: String,
+        name: String,
+    ) {
+        val button = hasContentDescription(name) and hasClickAction()
+        val row = compose.onNodeWithText(words).fetchSemanticsNode().boundsInRoot
+        val all = compose.onAllNodes(button)
+        val index = all.fetchSemanticsNodes().indexOfFirst { it.boundsInRoot.center.y in row.top..row.bottom }
+        all[index].performClick()
+        compose.waitForIdle()
+    }
+
+    protected fun play(scene: String) {
+        app.waitUntil { app.cloud.isConnected(workspace) }
+        compose.runOnIdle { scenes.play(scene) }
+    }
+}

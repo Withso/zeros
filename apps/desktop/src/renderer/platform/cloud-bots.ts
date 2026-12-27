@@ -13,7 +13,7 @@ const avatar = z.object({
   version: z.literal(1), type: shape, color, shading: shape, eyeShape: shape.optional(), blush: z.boolean().optional(),
   hat: shape.optional(), accessory: color.optional(), glasses: shape.optional(), frame: color.optional(), glowColor: color.optional(),
 });
-// Whether the Bot ever ran, and why it failed ("wake_failed"). An older service sends
+// Whether the Bot ever ran, and why it failed to start or wake. An older service sends
 // neither, and a reason this version doesn't know must not make the Bot unreadable.
 const outcome = { hasRun: z.boolean().optional(), failureReason: z.string().max(64).nullish() };
 const summary = z.object({
@@ -38,7 +38,7 @@ const message = z.object({
   id: z.string().min(1).max(128), role: z.enum(["user", "bot"]), text: z.string().max(32_768), createdAt: time,
   status: z.enum(["working", "waking", "answered", "failed", "interrupted", "cancelled"]).optional(),
   replyWithheld: z.boolean().optional(),
-  failureReason: outcome.failureReason,
+  failureReason: outcome.failureReason, stopPending: z.boolean().optional(),
   file: file.optional(), results: z.array(result).max(10).optional(),
 });
 const queueItem = z.object({ id: uuid, text: z.string().max(32_768), revision, editing: z.boolean() });
@@ -126,7 +126,7 @@ export async function performBotAction(org: string, id: string, operation: BotAc
   if (operation === "delete") await cloudAccountRequest(url, ok, write({ expectedRevision }, "DELETE"), { signal });
   else await cloudAccountRequest(url + "/" + action.parse(operation), ok, write({ expectedRevision }), { signal });
 }
-/** Starts the machine again and has the service send the request it didn't wake for, once.
+/** Retries the named, unstarted message once on the recovered or newly provisioned machine.
  * Plain Recover cancels that request; a service that doesn't know this refuses it. */
 export async function retryBotWake(org: string, id: string, expectedRevision: number, messageId: string) {
   await cloudAccountRequest(path(org, id) + "/recover", ok, write({ expectedRevision, retryMessageId: uuid.parse(messageId) }));

@@ -346,6 +346,30 @@ class SuggestionsTest {
         }
 
     @Test
+    fun `what is known of the workspace later counts for the open list`() =
+        runTest {
+            val phone = Phone(this)
+            val place = phone.lists.place
+            phone.lists.place = place.copy(checkoutPath = null)
+            phone.lists.agent = "claude"
+            phone.skills = null
+            phone.type("/zer")
+            // The answer to what was asked before belongs to the old place.
+            phone.lists.place = place
+            val answer =
+                """{"skills":[{"id":"zeros-ui","name":"zeros-ui","description":"","body":"x",
+                   "path":"/home/user/zeros/.claude/skills/zeros-ui/SKILL.md"}]}"""
+            phone.answer(answer)
+            assertEquals(SuggestionList.Loading, phone.list)
+            phone.answer(answer)
+            val skill = phone.rows.single() as Suggestion.Command
+            assertEquals(".claude/skills/zeros-ui/SKILL.md", skill.command.path)
+            assertEquals(2, phone.asked.size)
+            phone.lists.place = place.copy()
+            assertEquals(2, phone.asked.size, "nothing is new")
+        }
+
+    @Test
     fun `a slash lists the commands at once and the skills when they come`() =
         runTest {
             val phone = Phone(this)

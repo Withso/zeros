@@ -18,6 +18,11 @@ class JsonlLocalAgentStore {
     this.instanceId = `store${++nextInstance}`;
     const identity = describe(this);
     this.runs = {
+      list: async ({ filter }) => {
+        const agentId = filter.agentIds[0];
+        const run = await this.runs.get({ agentId, runId: "finished" });
+        return { items: agentId === "newer" ? [run, { ...run, runId: "other" }] : [run] };
+      },
       get: async ({ agentId, runId }) => runId === "finished" ? {
         agentId, runId, status: "finished",
         startCheckpointRef: agentId === "unchanged" ? { schemaVersion: 1, rootBlobId: "root" } : null,

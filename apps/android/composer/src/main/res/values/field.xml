@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- What the empty field says. -->
+    <string name="composer_hint_new">Plan, ask, build…</string>
+    <string name="composer_hint_follow_up">Send follow up</string>
+    <string name="composer_hint_answer">Your answer</string>
+    <string name="composer_hint_plan">What should the agent plan?</string>
+
+    <string name="composer_add">Add photos or files</string>
+    <string name="composer_dictate">Dictate</string>
+    <string name="composer_changing">Editing queued message</string>
+    <string name="composer_changing_sent">Editing your message</string>
+    <string name="composer_changing_stop">Stop changing</string>
+    <string name="composer_grow">Open the field</string>
+    <string name="composer_shrink">Make the field small</string>
+    <string name="composer_send">Send</string>
+    <string name="composer_save">Save</string>
+    <string name="composer_send_waits">Waits for the upload</string>
+    <string name="composer_stop">Stop the agent</string>
+    <string name="composer_stopping">Stopping</string>
+    <string name="composer_close">Close</string>
+    <string name="composer_back">Back</string>
+    <string name="composer_try_again">Try again</string>
+
+    <!-- In Android's list of the keys of a real keyboard. -->
+    <string name="composer_keys">Message</string>
+    <string name="composer_keys_line">New line</string>
+    <string name="composer_keys_pick">Pick from the list</string>
+    <string name="composer_keys_close">Close the list</string>
+
+    <!-- A photo, a file or a text that goes along with the message. The first line is its name. -->
+    <string name="composer_tile_pasted">Pasted text</string>
+    <plurals name="composer_tile_characters">
+        <item quantity="one">%1$s character</item>
+        <item quantity="other">%1$s characters</item>
+    </plurals>
+    <string name="composer_tile_chat">Chat</string>
+    <string name="composer_tile_quoted">“%1$s”</string>
+    <string name="composer_tile_quote">Quote from this chat</string>
+    <string name="composer_tile_said">%1$s: %2$s</string>
+    <string name="composer_tile_comment">Comment</string>
+    <string name="composer_tile_line">%1$s, line %2$d</string>
+    <string name="composer_tile_percent">%1$d%%</string>
+    <string name="composer_tile_megabytes">%1$d of %2$d MB</string>
+    <string name="composer_tile_failed">Couldn’t upload</string>
+    <string name="composer_tile_too_large">Too large</string>
+    <string name="composer_tile_not_allowed">Not allowed</string>
+    <string name="composer_tile_not_found">Not found</string>
+    <string name="composer_tile_waits_connection">Waits for connection</string>
+    <string name="composer_tile_waits_workspace">Waits for the workspace</string>
+    <string name="composer_size_bytes">%1$d B</string>
+    <string name="composer_size_kilobytes">%1$d KB</string>
+    <string name="composer_size_megabytes">%1$s MB</string>
+
+    <!-- Only read aloud. -->
+    <string name="composer_tile_waits">%1$s, waits for its upload</string>
+    <string name="composer_tile_remove">Remove %1$s</string>
+    <string name="composer_tile_earlier">Move to the front</string>
+    <string name="composer_tile_later">Move to the back</string>
+</resources>

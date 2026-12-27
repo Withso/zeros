@@ -4,7 +4,7 @@ import { parseCloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
 import { NO_CREATOR } from "./no-creator";
 import { isLocalMainWorkspace } from "./local-main-workspace";
 import { pinnedWorkspaceIds, subscribePinnedWorkspaces, usePinnedWorkspaceIds } from "./pinned-workspaces";
-import { ownSectionLookup, useOwnSections, type OwnSection, type OwnSectionId } from "./sidebar-sections";
+import { ownSectionLookup, type OwnSection, type OwnSectionId } from "./sidebar-sections";
 import { cloudWorkspaceDocument, getCloudWorkspaceDocuments, subscribeCloudWorkspaces } from "./cloud-workspace-catalog";
 
 /** A row's current Creator: null for a Local row (always this account's), ""
@@ -66,10 +66,9 @@ export function useSharingOwners(me: string | null) {
   return useMemo(() => sharingOwnerLookup(documents, me), [documents, me]);
 }
 
-export function useSidebarSections(me: string | null, owner: string) {
+export function useSidebarSections(me: string | null, own: readonly OwnSection[]) {
   const documents = useSyncExternalStore(subscribeCloudWorkspaces, getCloudWorkspaceDocuments, getCloudWorkspaceDocuments);
   const pinnedIds = usePinnedWorkspaceIds();
-  const own = useOwnSections(owner);
   return useMemo(() => sidebarSectionLookup(documents, me, pinnedIds, own), [documents, me, pinnedIds, own]);
 }
 

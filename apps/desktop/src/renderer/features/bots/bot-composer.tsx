@@ -1,5 +1,5 @@
 // A Bot's composer: the chat composer's surface and controls with text only.
-// Enter sends, Shift+Enter breaks the line; while a turn runs Send queues the
+// The send key sends, Shift+Enter breaks the line; while a turn runs Send queues the
 // message and Stop ends only the current request. The model pill names the
 // Bot's agent, model, effort and Fast; it changes only through a new Bot.
 
@@ -19,6 +19,7 @@ import { Button } from "../../shared/ui/primitives/button";
 import { Tooltip } from "../../shared/ui/primitives/tooltip";
 import { AgentIcon } from "../agent/agent-icon";
 import { COMPOSER_SEND_CLS, COMPOSER_SURFACE_CLS, COMPOSER_SURFACE_RADIUS } from "../agent/composer-shell";
+import { enterSends } from "../settings/send-key";
 
 export interface BotComposerProps {
   name: string;
@@ -31,7 +32,7 @@ export interface BotComposerProps {
   running: boolean;
   stopping: boolean;
   onStop: () => void;
-  /** Editing a queued message: Enter saves it, Escape cancels. */
+  /** Editing a queued message: the send key saves it, Escape cancels. */
   editing: boolean;
   onCancelEdit: () => void;
   /** ArrowUp in an empty composer selects the newest queued message. */
@@ -47,7 +48,7 @@ export const BotComposer = forwardRef<HTMLTextAreaElement, BotComposerProps>(fun
   const hint = editing ? "Edit queued message" : props.hint ?? `Message ${props.name}`;
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing) return;
-    if (event.key === "Enter" && !event.shiftKey) {
+    if (event.key === "Enter" && !event.shiftKey && enterSends(event)) {
       event.preventDefault();
       if (canSubmit) props.onSubmit();
       return;

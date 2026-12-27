@@ -5,7 +5,7 @@ import { localMainWorkspaceId } from "../local-main-workspace";
 import { adoptLocalSidebarOwnerPreferences, pruneSidebarOwnerPreferences, resetSidebarListPreferencesForTests, sidebarRepositoryFilterOwner } from "../sidebar-list-preferences";
 import {
   createOwnSection, deleteOwnSection, forgetSectionWorkspaces, ownSectionLookup, ownSections, placeInOwnSection, renameOwnSection, resetOwnSectionsForTests,
-  restoreOwnSection, SECTION_LIMIT, SECTION_NAME_LIMIT, sectionWorkspaceId, setOwnSectionCollapsed, setOwnSectionView, subscribeOwnSections, type OwnSection,
+  restoreOwnSection, SECTION_LIMIT, SECTION_NAME_LIMIT, sectionWorkspaceId, setOwnSectionCollapsed, setOwnSectionView, type OwnSection,
 } from "../sidebar-sections";
 
 const KEY = "zeros-sidebar-own-sections-v1";
@@ -35,14 +35,13 @@ const make = (name: string, workspaceId?: string, owner = "local"): OwnSection =
 const listed = (owner = "local") => Object.fromEntries(ownSections(owner).map(section => [section.name, section.workspaceIds]));
 
 describe("own sections", () => {
-  it("survive a relaunch with their order, rows and fold, and tell the sidebar once", () => {
-    const seen = vi.fn();
-    subscribeOwnSections(seen);
+  it("survive a relaunch with their order, rows and fold, and save only what changed", () => {
+    const saved = vi.spyOn(localStorage, "setItem");
     const week = make("  This week ", "ws_a");
     make("Waiting", "ws_b");
     setOwnSectionCollapsed("local", week.id, true);
     setOwnSectionCollapsed("local", week.id, true);
-    expect(seen).toHaveBeenCalledTimes(3);
+    expect(saved).toHaveBeenCalledTimes(3);
     reopen();
     expect(ownSections("local")).toEqual([
       { id: week.id, name: "This week", workspaceIds: ["ws_a"], collapsed: true },
@@ -60,6 +59,24 @@ describe("own sections", () => {
     expect(listed()).toEqual({ "This week": [], Waiting: [] });
     deleteOwnSection("local", waiting.id);
     expect(placeInOwnSection("local", "ws_a", waiting.id)).toBe(false);
+  });
+
+  it("moves several at once in one save, from wherever each one is", () => {
+    const week = make("This week", "ws_a");
+    make("Waiting", "ws_b");
+    const saves = vi.spyOn(localStorage, "setItem");
+    expect(placeInOwnSection("local", ["ws_b", "ws_c", "ws_a", "ws_c"], week.id)).toBe(true);
+    expect(listed()).toEqual({ "This week": ["ws_a", "ws_b", "ws_c"], Waiting: [] });
+    expect(saves).toHaveBeenCalledOnce();
+    // Nothing to change is no save, and one bad id moves nothing.
+    expect(placeInOwnSection("local", ["ws_a", "ws_c"], week.id)).toBe(true);
+    expect(placeInOwnSection("local", ["ws_d", ""], week.id)).toBe(false);
+    expect(saves).toHaveBeenCalledOnce();
+    expect(placeInOwnSection("local", ["ws_a", "ws_b", "ws_d"], null)).toBe(true);
+    expect(listed()).toEqual({ "This week": ["ws_c"], Waiting: [] });
+    full = true;
+    expect(placeInOwnSection("local", ["ws_a", "ws_b"], week.id)).toBe(false);
+    expect(listed()).toEqual({ "This week": ["ws_c"], Waiting: [] });
   });
 
   it("refuses a name that is taken, in any capitals, and Zeros' own names", () => {
@@ -208,10 +225,9 @@ describe("whose sections they are", () => {
 
     it("tell the sidebar only about a change, and stay as they were when it can't be saved", () => {
       const week = make("This week");
-      const seen = vi.fn();
-      subscribeOwnSections(seen);
+      const before = ownSections("local");
       setOwnSectionView("local", week.id, { sort: null });
-      expect(seen).not.toHaveBeenCalled();
+      expect(ownSections("local")).toBe(before);
       full = true;
       expect(setOwnSectionView("local", week.id, { sort: "name" })).toBe(false);
       expect(view()).toBeUndefined();

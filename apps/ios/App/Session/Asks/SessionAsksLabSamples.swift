@@ -544,7 +544,7 @@ final class SessionAsksRoom {
     /// The words in the field, as the desk reads them.
     var text: String {
         get { desk.words }
-        set { desk.store.draft = newValue }
+        set { desk.store.composer.text = ComposerText(newValue) }
     }
     /// The field has the keyboard.
     var isFocused = false {
@@ -704,8 +704,9 @@ final class SessionAsksRoom {
             guard case .approval(let approval) = try await asked(), let once = approval.allowOnce else { return }
             desk.choose(.option(once), for: approval)
         case .send(let words):
-            text = words
-            send()
+            // Only a message that can't be saved stays in the field.
+            if sample.isFull { text = words }
+            post(SendContent(text: words))
         case .stop: desk.stop()
         case .edit(let index):
             desk.act(.edit(desk.messages[index].id))
@@ -903,10 +904,9 @@ nonisolated extension SessionAsksSample {
 
     /// The row of the call that changes three files: Codex puts the lines only there.
     private static var changes: String {
-        let lead = patch(["style: waiting ? .stream : .agent,", "side: 20"],
-                         ["style: on ? .stream : .agent,", "side: side,", "since: since", ")", ".accessibilityHidden(true)",
-                          ".padding(.trailing, 2)"],
-                         after: "seed: seed, working: on,", at: 58)
+        let lead = ["@@ -58,5 +58,9 @@", " seed: seed, working: on,", "-style: waiting ? .stream : .agent,", "+style: on ? .stream : .agent,",
+                    " since: since,", "-side: 20", "+side: side,", "+pace: pace", " )", "+.accessibilityHidden(true)",
+                    "+.padding(.trailing, 2)", "+.animation(nil, value: on)"].joined(separator: "\n")
         let glyph = patch((1...4).map { "case .agent\($0): 0" }, (1...9).map { "case .stream\($0): \($0 * 120)" },
                           after: "switch frame {", at: 112)
         let vectors = patch((1...96).map { #"{"at": \#($0 * 125), "tiles": [0, 2]},"# },

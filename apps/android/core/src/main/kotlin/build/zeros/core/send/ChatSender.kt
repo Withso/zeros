@@ -39,6 +39,8 @@ internal class SendSigns(
     val isOnline: StateFlow<Boolean>,
     /** Reads the session and says whether it has the message. Null without an answer. */
     val isInChat: suspend (message: QueuedMessage) -> Boolean?,
+    /** Opens the session if it is closed, and says whether it had to. Throws [CloudFailure] if it stays closed. */
+    val open: suspend () -> Boolean = { false },
 )
 
 /**
@@ -63,6 +65,8 @@ public class ChatSender internal constructor(
     private val clock: Clock,
     /** The server has it now. */
     private val onArrived: (QueuedMessage) -> Unit = {},
+    /** It is in the session for good, or nobody will send it any more. */
+    private val onGone: (QueuedMessage) -> Unit = {},
     private val newId: () -> String = { UUID.randomUUID().toString() },
 ) {
     private val mutableState = MutableStateFlow(SendState())
@@ -103,6 +107,12 @@ public class ChatSender internal constructor(
     private var isPhoneFull = false
     private var deleted: Deleted? = null
 
+    /** The person is closing the session. */
+    private var isHeld = false
+
+    /** What wasn't in the queue, or on its way, when that was cleared. It doesn't wait here again. */
+    private var cleared = emptySet<String>()
+
     /** How often the person wanted to change something. */
     private var edits = 0
 
@@ -113,7 +123,7 @@ public class ChatSender internal constructor(
     private var isArchived = false
     private var stop = StopState.Idle
 
-    /** How often someone stopped the session while the app was open. */
+    /** How often someone stopped or closed the session while the app was open. */
     private var stops = 0
     private var stopNotice: StopNotice? = null
 
@@ -263,7 +273,7 @@ public class ChatSender internal constructor(
             val own = (if (queue[id]?.state == State.Delivered) takeBack(id) else id) ?: return@here false
             var last: Deleted? = null
             val isSaved =
-                change { now ->
+                change(isLast = false) { now ->
                     // It can have left while something else was being saved.
                     last =
                         now[own]?.takeIf { it.isHere }?.let { message ->
@@ -273,6 +283,7 @@ public class ChatSender internal constructor(
                 }
             if (!isSaved || last == null) return@here false
             stopPreparing(own)
+            deleted?.let { onGone(it.message) }
             deleted = last
             publish()
             true
@@ -290,6 +301,7 @@ public class ChatSender internal constructor(
     /** It can't come back any more. */
     public suspend fun forgetDeleted() {
         here {
+            deleted?.let { onGone(it.message) }
             deleted = null
             publish()
         }
@@ -303,10 +315,68 @@ public class ChatSender internal constructor(
         here { change { it.moved(id, other) } }
     }
 
-    /** What waited after a Stop goes on. */
+    /** What waited after a Stop, or in a closed session, goes on. */
     public suspend fun resume() {
         here { change { it.resumed() } }
     }
+
+    /**
+     * The person closed the session, so what waits in it needs them, as after a Stop. Unlike [hold] this is saved.
+     * False if [resume] shouldn't follow when they think better of it: it was so already, or nothing would have gone.
+     */
+    public suspend fun pause(): Boolean =
+        here {
+            var isNew = false
+            stops++
+            preparing?.job?.cancel()
+            change(mustSave = false) {
+                // What the server has can come back after a Stop, and would go again.
+                isNew = !it.isPaused && (it.waiting.any() || it.goesOn == true)
+                it.shut()
+            }
+            isNew
+        } ?: false
+
+    /**
+     * While the person can still undo closing the session, nothing leaves. This isn't saved: if the app ends meanwhile,
+     * the session was never closed and goes on.
+     */
+    public suspend fun hold(isHeld: Boolean) {
+        here {
+            this.isHeld = isHeld
+            if (isHeld) preparing?.job?.cancel() else cleared = emptySet()
+            look()
+        }
+    }
+
+    /** Deletes for good what waits here, because its session is closed. What is written after that goes as always. */
+    public suspend fun clear(): Cleared =
+        here {
+            val wasHeld = isHeld
+            isHeld = true
+            preparing?.job?.cancel()
+            // The answer to what is on its way says whether the server has it.
+            withTimeoutOrNull(SETTLING) { news.first { queue.messages.none { it.state == State.Sending } } }
+            val before = cleared
+            val isSaved =
+                change {
+                    val others = it.messages.filterNot(QueuedMessage::isHere) + listOfNotNull(deleted?.message)
+                    cleared = before + others.map(QueuedMessage::id)
+                    it.cleared()
+                }
+            if (!isSaved) cleared = before
+            isHeld = wasHeld && !isSaved
+            if (isSaved) {
+                deleted?.let { onGone(it.message) }
+                deleted = null
+            }
+            look()
+            when {
+                !isSaved -> Cleared.NotSaved
+                queue.messages.any() -> Cleared.NotAll
+                else -> Cleared.All
+            }
+        } ?: Cleared.All
 
     /** Tries one again that didn't go. A workspace that didn't start is started first. */
     public suspend fun retry(id: String) {
@@ -397,6 +467,11 @@ public class ChatSender internal constructor(
     /** After [end], returns when nothing is written any more. */
     internal suspend fun lastSaved(): Unit = saves.withLock {}
 
+    /** Returns when [state] has what an earlier start of the app left. */
+    internal suspend fun restored() {
+        isRead.first { it }
+    }
+
     /** Asks how the last messages of the session ended, for what the session itself doesn't say. */
     internal suspend fun readEnds() {
         here { observe() }
@@ -438,20 +513,28 @@ public class ChatSender internal constructor(
      */
     private suspend fun change(
         mustSave: Boolean = true,
+        /** What leaves the queue doesn't come back. */
+        isLast: Boolean = true,
         change: (SendQueue) -> SendQueue,
     ): Boolean =
         saves.withLock {
-            val next = change(queue)
+            val next = change(queue).without(cleared)
             if (hasEnded) return@withLock false
             val isSaved = next == kept || saved.save(account, chat, next.changeFrom(kept))
             if (isSaved) kept = next
             isPhoneFull = !isSaved
             val isNew = next != queue && (isSaved || !mustSave)
+            val before = queue.messages
             if (isNew) queue = next
+            if (isLast) (before - queue.messages.toSet()).filterNot(::isStillHere).forEach(onGone)
             // Only news makes it look again at what is next.
             if (isNew) look() else publish()
             isSaved
         }
+
+    /** Also under another name, because the server had it once. */
+    private fun isStillHere(message: QueuedMessage) =
+        queue.messages.any { it.id == message.id || it.content == message.content }
 
     private fun look() {
         news.value += 1
@@ -496,7 +579,7 @@ public class ChatSender internal constructor(
                 deleted = deleted?.message?.id,
                 stop = stop,
                 stopNotice = stopNotice,
-                canStop = sends && (isBusy || queue.messages.any { !it.isHere }),
+                canStop = sends && isBusy,
                 stoppedTurns = queue.stoppedTurns.toSet(),
                 ends = ends,
                 hasUnreadable = queue.unreadable.any(),
@@ -528,7 +611,7 @@ public class ChatSender internal constructor(
     /** Does the one thing that is next. There is news when that is done, and when there may be something else. */
     private suspend fun step() {
         if (hasEnded || !signs.isOnline.value || trying.isOn || stop == StopState.Stopping) return
-        val next = queue.next(isBusy)
+        val next = queue.next(isBusy).takeUnless { isHeld }
         val slipped = queue.slipped
         when {
             queue.stop != null -> if (!asking.isOn) settleStop()
@@ -559,6 +642,13 @@ public class ChatSender internal constructor(
         if (workspace.archivedAt != null) {
             isArchived = signs.workspace.value == null
             return publish()
+        }
+        if (isHeld) return
+        try {
+            // That took a while, so something else can be next.
+            if (signs.open()) return look()
+        } catch (failure: CloudFailure) {
+            return if (failure.passes) hold(failure.hold) else fail(message, SendProblem.Refused)
         }
         if (message.content.waitsForFiles || message.mustReplace) prepare(message, workspace) else post(message)
     }
@@ -595,7 +685,7 @@ public class ChatSender internal constructor(
         // Nothing leaves that isn't on the disk as leaving, or that isn't what is next any more.
         val isSaved =
             change {
-                val isNext = stop != StopState.Stopping && it.next(isBusy) == message
+                val isNext = stop != StopState.Stopping && !isHeld && it.next(isBusy) == message
                 if (isNext) it.sending(message.id, body) else it
             }
         if (!isSaved) {
@@ -603,8 +693,8 @@ public class ChatSender internal constructor(
             return hold(Hold.Busy, SAVE_AGAIN)
         }
         if (queue[message.id]?.state != State.Sending) return
-        // The person tapped Stop while that was saved, or someone put the workspace away.
-        if (stop == StopState.Stopping || signs.workspace.value?.archivedAt != null) {
+        // The person tapped Stop or closed the session while that was saved, or someone put the workspace away.
+        if (stops != stopsBefore || isHeld || signs.workspace.value?.archivedAt != null) {
             return notNow(message, stopsBefore)
         }
         val before = signs.workspace.value
@@ -652,8 +742,11 @@ public class ChatSender internal constructor(
 
     private fun settling() = scope.launch { delay(SETTLING) }
 
+    /** Another ID for a message that waits again. */
+    private fun again(id: String): String = newId().also { if (id in cleared) cleared += it }
+
     private suspend fun taken(id: String) {
-        change(mustSave = false) { it.renamed(id, newId(), SendProblem.EarlierVersionArrived) }
+        change(mustSave = false) { it.renamed(id, again(id), SendProblem.EarlierVersionArrived) }
     }
 
     private suspend fun arrived(
@@ -735,8 +828,8 @@ public class ChatSender internal constructor(
         val open = queue.delivered.filter { !it.hasBegun }
         val begun = open.filter { isInChat(it) ?: throw CloudFailure(CloudFailure.Reason.Unreachable) }.map { it.id }
         if (!change { it.cut(begun) }) return hold(Hold.Busy, SAVE_AGAIN)
-        // The person tapped Stop or changed it meanwhile.
-        if (stop == StopState.Stopping || queue.next(isBusy) != message) return
+        // The person tapped Stop, closed the session or changed it meanwhile.
+        if (stop == StopState.Stopping || isHeld || queue.next(isBusy) != message) return
         // What runs ends with it, and that isn't someone's Stop.
         isStopKnown = true
         var isAnswered = false
@@ -886,7 +979,10 @@ public class ChatSender internal constructor(
         val unread = over.filter { (message, status) -> message.id !in begun && !message.hasBegun && !status.isDone }
         // Only one that no agent ever had goes back into the queue.
         val neverBegun = unread.filter { (message) -> !(isInChat(message) ?: return) }
-        val names = neverBegun.associate { (message, status) -> message.id to (newId() to problem(message, status)) }
+        val names =
+            neverBegun.associate { (message, status) ->
+                message.id to (again(message.id) to problem(message, status))
+            }
         val lastOver = items.firstOrNull { it.state.known?.isOver != true } ?: items.lastOrNull()
         change(mustSave = false) { now ->
             // Meanwhile the person may have taken one back.
@@ -1093,7 +1189,7 @@ public class ChatSender internal constructor(
         takenBack = id
         try {
             if (!isCancelled(message)) return null
-            val again = newId()
+            val again = again(id)
             change(mustSave = false) { it.renamed(id, again, problem = null) }
             return again
         } finally {

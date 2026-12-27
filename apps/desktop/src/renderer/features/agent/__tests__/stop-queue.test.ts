@@ -5,7 +5,6 @@ import { describe, expect, it, vi } from "vitest";
 import { cancelledQueuedMessageAction } from "../session-reload-lifecycle";
 import { SendQueue } from "../send-queue";
 import { composerSubmitState } from "../composer-submit-action";
-import { STOP_TURN_SHORTCUT } from "../stop-turn-shortcut";
 
 const agentChat = readFileSync(new URL("../agent-chat.tsx", import.meta.url), "utf8");
 const keyboard = readFileSync(new URL("../use-composer-keyboard.ts", import.meta.url), "utf8");
@@ -133,9 +132,8 @@ describe("running composer submit controls", () => {
       .filter((property): property is ts.JsxAttribute => ts.isJsxAttribute(property))
       .map(property => [property.name.getText(chatBoxAst), property.initializer?.getText(chatBoxAst)]));
     // A place that can't stop the turn from here now says why instead.
-    expect(attributes).toEqual({ label: '{place.stopBlocked ?? "Stop"}', shortcut: "{place.stopBlocked ? undefined : STOP_TURN_SHORTCUT}" });
-    expect(STOP_TURN_SHORTCUT).toBe("⇧⌘⌫");
-    expect(stop.getText(chatBoxAst)).toContain("aria-keyshortcuts={STOP_TURN_ARIA_KEYSHORTCUTS}");
+    expect(attributes).toEqual({ label: '{place.stopBlocked ?? "Stop"}', shortcut: "{place.stopBlocked ? undefined : stopKeys}" });
+    expect(stop.getText(chatBoxAst)).toContain("aria-keyshortcuts={stopAriaKeys}");
     expect(stop.getText(chatBoxAst)).toContain('size="compact"');
     expect(send.getText(chatBoxAst)).not.toContain("Stop agent");
     expect(send.getText(chatBoxAst)).not.toContain("<Square");
@@ -179,7 +177,7 @@ describe("running composer submit controls", () => {
 
   it("binds ⇧⌘⌫ to Stop's own cancel, only while Stop shows in the visible composer", () => {
     const stop = jsxElement("IconButton", 'label="Stop agent"');
-    expect(stop.getText(chatBoxAst)).toContain("aria-keyshortcuts={STOP_TURN_ARIA_KEYSHORTCUTS}");
+    expect(stop.getText(chatBoxAst)).toContain("aria-keyshortcuts={stopAriaKeys}");
     expect(agentChat).toContain(
       "const stopShortcutLive = interactive && !askCollapsed && composerReplacement == null && composerSubmit.stop;",
     );

@@ -12,12 +12,14 @@ import {
   FolderGit2,
   GitPullRequest,
   Layers,
+  LayoutList,
   ListFilter,
   ListTree,
   Mail,
   MessageCircleQuestion,
   Minus,
   Pencil,
+  Plus,
   Rows2,
   Rows3,
   User,
@@ -43,6 +45,7 @@ import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
+  DropdownMenuItem,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
@@ -112,7 +115,25 @@ export interface SidebarWorkspaceMenuGroups {
   hidden: readonly string[];
 }
 
-/** The sidebar's view menu: Sort, Filter, Group and Show, plus the row
+/** View > Sections: every section in painted order, My workspaces last. */
+export interface SidebarWorkspaceMenuSections {
+  items: readonly SidebarGroupOrderItem[];
+  hidden: readonly string[];
+  /** How many of them the person made. */
+  own: number;
+  off: boolean;
+  /** The order, an eye or Show sections differs from the start. */
+  applied: boolean;
+  /** Why no other section can be made, once the limit is reached. */
+  full: string | null;
+  onReorder: (keys: string[], moved: string) => void;
+  onToggleHidden: (key: string, hidden: boolean) => void;
+  onOffChange: (off: boolean) => void;
+  onCreate: () => void;
+  onReset: () => void;
+}
+
+/** The sidebar's view menu: Sort, Filter, Group, Sections and Show, plus the row
  * switches. Defaults read neutral; only what the user changed turns blue. The
  * trigger carries no indicator. It opens beside the sidebar, so the list stays
  * in view while it changes, and choosing never closes it: a click outside,
@@ -127,6 +148,7 @@ export function SidebarWorkspaceMenu({
   sharing,
   counts,
   groups: groupList,
+  sections,
   onGroupingChange,
   onSortChange,
   onRepositoryIdsChange,
@@ -144,6 +166,7 @@ export function SidebarWorkspaceMenu({
   counts?: SidebarFilterCounts;
   /** The current grouping's groups to reorder and hide; null for None. */
   groups?: SidebarWorkspaceMenuGroups | null;
+  sections: SidebarWorkspaceMenuSections;
   onGroupingChange: (value: SidebarWorkspaceListFilter) => void;
   onSortChange: (value: SidebarWorkspaceSort) => void;
   onRepositoryIdsChange: (value: readonly string[]) => void;
@@ -152,6 +175,8 @@ export function SidebarWorkspaceMenu({
   onHiddenPlacementsChange?: (value: readonly ("local" | "cloud")[]) => void;
 }) {
   const [open, setOpen] = useState(false);
+  // New section waits for the menu to close and give up focus to the name field.
+  const creating = useRef(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   // Beside the sidebar, not over it: 8px past its right edge, top-aligned
   // with the trigger. Measured on open; Radix flips it if the window is narrow.
@@ -185,7 +210,7 @@ export function SidebarWorkspaceMenu({
   const groupOrderApplied = !!groupList && ((view.groupOrder[groupList.grouping]?.length ?? 0) > 0 || groupList.hidden.length > 0);
   const groupApplied = groupValue !== "grouped" || differs(view, "thenBy") || differs(view, "hideEmptyGroups") || groupOrderApplied;
   const showApplied = view.showProjectName && !view.compact;
-  const anyApplied = sortApplied || filterCount > 0 || groupApplied || showApplied ||
+  const anyApplied = sortApplied || filterCount > 0 || groupApplied || sections.applied || showApplied ||
     view.compact || view.expandChildren || view.showArchived;
 
   const resetSort = () => {
@@ -206,6 +231,7 @@ export function SidebarWorkspaceMenu({
     onGroupingChange("grouped");
     onRepositoryIdsChange([]);
     onHiddenPlacementsChange?.([]);
+    if (sections.applied) sections.onReset();
     resetSidebarView(VIEW_KEYS);
   };
   const setGroup = (value: GroupValue) => {
@@ -236,7 +262,14 @@ export function SidebarWorkspaceMenu({
           </IconButton>
         </DropdownMenuTrigger>
       </Tooltip>
-      <DropdownMenuContent side="right" align="start" sideOffset={sideOffset} className="w-60" aria-label="Workspace display options">
+      <DropdownMenuContent side="right" align="start" sideOffset={sideOffset} className="w-60" aria-label="Workspace display options"
+        onCloseAutoFocus={(event) => {
+          if (!creating.current) return;
+          creating.current = false;
+          event.preventDefault();
+          sections.onCreate();
+        }}
+      >
         <MenuHeader label="View" onReset={anyApplied ? resetAll : null} />
         <DropdownMenuSub>
           <SubTrigger icon={ArrowUpDown} label="Sort" value={sortLabel} applied={sortApplied} />
@@ -394,6 +427,29 @@ export function SidebarWorkspaceMenu({
             )}
             <SwitchRow icon={EyeOff} label="Hide empty groups" checked={view.hideEmptyGroups} applied={view.hideEmptyGroups}
               onChange={(hideEmptyGroups) => setSidebarView({ hideEmptyGroups })} />
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
+
+        <DropdownMenuSub>
+          <SubTrigger icon={LayoutList} label="Sections" value={sections.off ? "Off" : sections.own || undefined} applied={sections.applied} />
+          <DropdownMenuSubContent className="w-60 overflow-y-auto" aria-label="Sections">
+            <MenuHeader label="Sections" onReset={sections.applied ? sections.onReset : null} />
+            <SidebarGroupOrderList
+              label="Sections"
+              items={sections.items}
+              hidden={sections.hidden}
+              onReorder={sections.onReorder}
+              onToggleHidden={sections.onToggleHidden}
+            />
+            <DropdownMenuSeparator />
+            <DropdownMenuItem disabledReason={sections.full} onSelect={() => { creating.current = true; }}>
+              <Plus strokeWidth={1.5} className={ICON_CLS} />
+              <span className="min-w-0 flex-1 truncate">New section…</span>
+            </DropdownMenuItem>
+            {sections.own > 0 && (
+              <SwitchRow icon={LayoutList} label="Show sections" checked={!sections.off} applied={sections.off}
+                onChange={(on) => sections.onOffChange(!on)} />
+            )}
           </DropdownMenuSubContent>
         </DropdownMenuSub>
 

@@ -1,0 +1,188 @@
+package build.zeros.android.session.above
+
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import build.zeros.android.Screenshots
+import build.zeros.android.cloud.SampleMessages.agent
+import build.zeros.android.cloud.SampleMessages.retrying
+import build.zeros.android.cloud.SampleMessages.running
+import build.zeros.core.composer.Draft
+import build.zeros.core.composer.Tile
+import build.zeros.core.composer.TileContent
+import build.zeros.core.composer.TileState
+import build.zeros.core.composer.Words
+import build.zeros.core.home.AccountPlace
+import build.zeros.core.live.LiveState
+import kotlinx.coroutines.awaitCancellation
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** The chat, the cards and the message field together, at the moments that only the whole screen can show. */
+@RunWith(AndroidJUnit4::class)
+class WholeScreenTest : AboveFlow() {
+    private fun save(name: String) {
+        compose.mainClock.advanceTimeBy(600)
+        val screen = compose.onAllNodes(isRoot()).onFirst()
+        Screenshots.save(screen.captureToImage().asAndroidBitmap(), name)
+    }
+
+    /** From now on, no answer comes back for [route]. */
+    private fun hold(route: String) {
+        app.cloud.routes[route] = { awaitCancellation() }
+    }
+
+    @Test
+    fun aQuestionThatIsAnsweredOnAnotherDevice() {
+        open()
+        play("question")
+        waitFor(hasText("Which loader should a working row show?"))
+        compose.runOnIdle { app.cloud.answerElsewhere(chat) }
+        waitFor(hasText("Answered on another device"))
+        save("session-065-screen")
+        waitUntilGone(hasText("Send answer"))
+        waitUntilGone(hasText("Answered on another device"))
+        // What was asked and answered stays in the chat.
+        compose.onNodeWithText("Which loader should a working row show?").assertIsDisplayed()
+        compose.onNodeWithText("Run stream").assertIsDisplayed()
+    }
+
+    @Test
+    fun answersStayInTheChat() {
+        open()
+        play("question")
+        press("Agent puzzle")
+        press("Send answer")
+        waitUntilGone(hasText("Send answer"))
+        waitFor(hasText("Which loader should a working row show?"))
+        compose.onNodeWithText("Agent puzzle").assertIsDisplayed()
+        compose.runOnIdle { app.cloud.status(chat, LiveState.Idle) }
+        app.closeKeyboard()
+        save("session-067-screen")
+    }
+
+    @Test
+    fun aPlanStaysInTheChatAndOpens() {
+        open()
+        play("plan")
+        press("Reject")
+        waitFor(hasText("Plan rejected"))
+        play("plan")
+        press("Approve")
+        waitFor(hasText("Plan approved"))
+        waitUntilGone(hasText("Plan ready for review"))
+        app.closeKeyboard()
+        save("session-061-screen")
+        compose.onNodeWithText("Plan approved").performClick()
+        waitFor(hasText("Compare both phones", substring = true))
+        compose.onNodeWithText("Approve").assertDoesNotExist()
+        save("session-061-open")
+        press("Back")
+        waitUntilGone(hasText("Compare both phones", substring = true))
+    }
+
+    @Test
+    fun theChatSaysWhoStoppedIt() {
+        open()
+        send("use run stream for the working rows, and match the desktop easing")
+        app.closeKeyboard()
+        app.waitUntil { chat.state == LiveState.Working }
+        compose.runOnIdle { app.cloud.say(chat, running("pnpm test:ios", "Running the iOS tests", "")) }
+        press("Stop the agent")
+        waitFor(hasText("Stopped by you"))
+        save("session-102-screen")
+        send("go on")
+        app.waitUntil { chat.state == LiveState.Working }
+        compose.runOnIdle { app.cloud.prompts.stop(chat) }
+        waitFor(hasText("Stopped on another device"))
+        app.closeKeyboard()
+        save("session-104-screen")
+    }
+
+    @Test
+    fun theAgentReconnects() {
+        open()
+        send("use run stream for the working rows, and match the desktop easing")
+        app.closeKeyboard()
+        app.waitUntil { chat.state == LiveState.Working }
+        waitFor(hasContentDescription("Stop the agent"))
+        compose.runOnIdle { app.cloud.say(chat, retrying()) }
+        waitFor(hasText("Reconnecting the agent…"))
+        save("session-149-screen")
+        compose.runOnIdle { app.cloud.say(chat, agent("I’ll switch the rows.")) }
+        waitUntilGone(hasText("Reconnecting the agent…"))
+    }
+
+    @Test
+    fun aMessageOnItsWay() {
+        open()
+        hold("POST /v1/cloud-v2/workspaces/{id}/prompts")
+        send("Run the parity tests again and fix what fails")
+        app.closeKeyboard()
+        waitFor(hasText("Run the parity tests again and fix what fails") and !hasSetTextAction())
+        save("session-086-screen")
+        assertEquals(0, prompts.size)
+    }
+
+    @Test
+    fun stopStaysBesideSend() {
+        open()
+        send("use run stream for the working rows, and match the desktop easing")
+        app.waitUntil { chat.state == LiveState.Working }
+        compose.runOnIdle { app.cloud.say(chat, running("pnpm test:ios", "Running the iOS tests", "")) }
+        write("also update the design gallery")
+        waitFor(hasContentDescription("Send"))
+        waitFor(hasContentDescription("Stop the agent"))
+        save("session-100-screen")
+    }
+
+    @Test
+    fun stoppingTakesAMoment() {
+        open()
+        send("use run stream for the working rows, and match the desktop easing")
+        app.closeKeyboard()
+        app.waitUntil { chat.state == LiveState.Working }
+        hold("POST /v1/cloud-v2/workspaces/{id}/prompts/stop")
+        press("Stop the agent")
+        waitFor(hasText("Stopping…"))
+        save("session-101-screen")
+    }
+
+    @Test
+    fun severalThingsWhileYouWrite() {
+        open()
+        send("merge it when both dry runs pass")
+        app.waitUntil { chat.state == LiveState.Working }
+        send("also update the gallery")
+        send("then close the old one")
+        play("approval")
+        waitFor(hasText("Do you want to run this command?"))
+        write("and write the note for the release")
+        waitFor(hasText("Answer"))
+        compose.onNodeWithText("2 queued messages").assertIsDisplayed()
+        save("composer-086-screen")
+    }
+
+    @Test
+    fun aPictureInTheAnswer() {
+        open()
+        play("question")
+        waitFor(hasText("Which loader should a working row show?"))
+        val picture = TileContent.File("Screenshot.png", "image/png", 1_000, place = "")
+        val tile = Tile("one", picture, TileState.Ready(".context/local/attachments/one/Screenshot.png"))
+        val home = (app.home.place.value as AccountPlace.Inside).home
+        val address = home.chats.open(workspace.id, chat.id).address
+        compose.runOnIdle { app.drafts.change(address) { Draft(Words(), listOf(tile)) } }
+        write("Like this, with the mark on the left")
+        save("composer-087-screen")
+    }
+}

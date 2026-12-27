@@ -1,4 +1,5 @@
 import { expect } from "@playwright/test";
+import { expectLinkRowHintReadable, expectListRowTextReadable } from "./ui-smoke-link-row-hint.mjs";
 
 const HARNESS = "/apps/desktop/src/renderer/harnesses/harness-customize.html?servers=redesign";
 const SHOTS = process.env.CUSTOMIZE_SMOKE_SHOTS || "";
@@ -235,6 +236,63 @@ async function chooseView(page, name) {
   await expect(page.getByRole("button", { name: new RegExp(`^Install MCPs for ${name}`) })).toBeVisible();
 }
 
+/** Every kind of server and skill row, read on the fill behind it. */
+async function runRowTextSmoke(parent, check) {
+  const pairs = {};
+  const visit = async (role, run) => {
+    const context = await parent.context().browser().newContext({ viewport: { width: 1440, height: 900 } });
+    try {
+      const page = await context.newPage();
+      const cloud = await installCloudFixture(page, { role });
+      await openMcpList(page, new URL(`${HARNESS}&account=signed-in`, parent.url()).href);
+      await cloud.selectOrganization();
+      await run(page, cloud);
+    } finally {
+      await context.close();
+    }
+  };
+  const opening = (page, target) => async () => { await target.click(); await expect(page.getByRole("dialog")).toBeVisible(); };
+  await Promise.all([
+    visit("owner", async (page) => {
+      pairs.server = await expectListRowTextReadable(page, row(page, "docs"), { open: opening(page, row(page, "docs")) });
+      await chooseView(page, "Acme");
+      pairs.add = await expectListRowTextReadable(page, page.locator("[data-customize-add-row]"), { opens: false, dim: true });
+      await chooseView(page, "Myself");
+      await page.evaluate(() => {
+        Object.defineProperty(navigator, "onLine", { configurable: true, get: () => false });
+        window.dispatchEvent(new Event("offline"));
+      });
+      const saved = row(page, "my-tracker");
+      await expect(saved).toContainText("Offline · using saved settings");
+      pairs.offline = await expectListRowTextReadable(page, saved, { open: opening(page, saved), dim: true });
+    }),
+    visit("member", async (page, cloud) => {
+      await page.getByRole("tab", { name: "Skills", exact: true }).click();
+      const skill = row(page, "review-changes");
+      pairs.skill = await expectListRowTextReadable(page, skill, { open: opening(page, skill) });
+      await page.getByRole("tab", { name: "MCP servers", exact: true }).click();
+      await chooseView(page, "Acme");
+      // An admin removes the server a member has open: its row stays, greyed, until its details close.
+      await opening(page, row(page, "shared-docs"))();
+      cloud.state.rows = cloud.state.rows.filter((entry) => entry.config.name !== "shared-docs");
+      await page.evaluate(async () => (await import("/apps/desktop/src/renderer/features/agent-extensions/mcp-cloud-api.ts")).cloudMcpCache.invalidateAll());
+      const removed = page.locator("[data-customize-removed-row]");
+      await expect(removed).toContainText("Removed by an admin");
+      pairs.removed = await expectListRowTextReadable(page, removed, {});
+      // Without the computer's engine the skills it last listed are greyed too.
+      await page.evaluate(async () => {
+        const { RuntimeClient } = await import("/apps/desktop/src/renderer/platform/bridge/ws-client.ts");
+        Object.defineProperty(RuntimeClient.prototype, "status", { configurable: true, get: () => "disconnected" });
+      });
+      await page.keyboard.press("Escape");
+      await page.getByRole("tab", { name: "Skills", exact: true }).click();
+      await expect(page.getByText("Can’t reach the engine on this computer")).toBeVisible();
+      pairs["offline skill"] = await expectListRowTextReadable(page, skill, { open: opening(page, skill), dim: true });
+    }),
+  ]);
+  check("Server and skill rows stay readable under the pointer and while open, in both themes", true, JSON.stringify(pairs));
+}
+
 /** The dev-channel Customize page: views, the server drawer and Add. */
 export async function runCustomizeRedesignSmoke({ page: parent, check }) {
   const context = await parent.context().browser().newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
@@ -420,6 +478,7 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     await expect(pick).toContainText("Adds to This computer: only on this computer, in every organization.");
     await settled(pick);
     await shot(page, "add-drawer");
+    for (const name of [/^Custom server/, /^Import from other tools/]) await expectLinkRowHintReadable(page, pick.getByRole("button", { name }));
     // Import is a step of the same drawer, with Back (Cust-MCP-Add-flows #4).
     await pick.getByRole("button", { name: /^Import from other tools/ }).click();
     const importing = page.getByRole("dialog", { name: "Import from other tools", exact: true });
@@ -436,6 +495,8 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     await expect(pick).toContainText("Pasting JSON or TOML from another tool lists every server it holds, ready to import.");
     await expect(pick.getByRole("button", { name: /^Custom server/ })).toHaveCount(0);
     await expect(pick).not.toContainText("Adds to");
+    await expectLinkRowHintReadable(page, pick.getByRole("button", { name: /^Add as a custom server/ }));
+    check("The small text of a row that opens something stays readable under the pointer, in both themes", true);
     await pick.getByRole("button", { name: /^Add as a custom server/ }).click();
     const add = page.getByRole("dialog", { name: "Custom server", exact: true });
     await expect(add.getByLabel("Name", { exact: true })).toHaveValue("shared");
@@ -521,6 +582,7 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     check("A gateway that can't start pauses its servers under one warning with Retry", true);
 
     await runSkillsTabSmoke(page, check, new URL(HARNESS, parent.url()).href);
+    await runRowTextSmoke(parent, check);
 
     // The legacy page stays reachable with the flag pinned off.
     await page.goto(new URL(`${HARNESS}&feature-off=customize-redesign`, parent.url()).href);

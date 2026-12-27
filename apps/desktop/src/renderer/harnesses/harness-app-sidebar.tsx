@@ -161,6 +161,24 @@ if (hoverCards) {
 }
 const runningIds = new Set(["ws-boston"]);
 const requests: { op: string; params?: Record<string, unknown> }[] = [];
+/** `?palette`: the files ⌘P and ⇧⌘F find. */
+const textFiles: Record<string, string> | null = !params.has("palette") ? null : {
+  "docs/sign-in.md": "# Sign in\n\nThe callback saves the session and sets the cookie.\nThe cookie lasts thirty days.\n",
+  "src/auth/callback.ts": "// Safari drops a cookie that arrives after a redirect.\nconst cookie = serializeSession(session);\nresponse.headers.append(\"Set-Cookie\", cookie);\n",
+  "src/auth/session.ts": `export const COOKIE_NAME = "session";\n${"\n".repeat(118)}export function serializeSession(session: Session) {\n  return COOKIE_NAME;\n}\n`,
+};
+/** A cloud workspace of several repositories has these files in each of their folders. */
+const readTextFile = (path: string) => {
+  const content = textFiles?.[path] ?? textFiles?.[path.slice(path.indexOf("/") + 1)] ?? "";
+  return { kind: "text", path, content, bytes: content.length };
+};
+function searchTextFiles({ query, matchCase, regex }: Record<string, unknown>) {
+  const find = new RegExp(regex ? String(query) : String(query).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), matchCase ? "g" : "gi");
+  return { files: Object.entries(textFiles ?? {}).map(([path, content]) => ({ path, hits: content.split("\n").flatMap((text, index) => {
+    const ranges = [...text.matchAll(find)].map((match) => [match.index, match.index + match[0].length]);
+    return ranges.length ? [{ line: index + 1, column: ranges[0]![0]! + 1, text, ranges }] : [];
+  }) })).filter(({ hits }) => hits.length) };
+}
 let deferChangeLines = false;
 const pendingChangeLines: (() => void)[] = [];
 let deferDashboardArchives = params.has("defer-dashboard-archives");
@@ -168,6 +186,11 @@ let deferDashboardArchives = params.has("defer-dashboard-archives");
 // refuse it as the engine does with the given context, and, like the
 // engine's lifecycle single-flight, a restore during it is refused.
 const archiveFlow = params.has("archive-flow");
+// ?create: Create makes a Local workspace, which stays in preparation until
+// appSidebarFinishCreate answers for it, with or without a failure.
+const createFlow = params.has("create");
+const heldCreates: Array<(failure?: string) => void> = [];
+let createdCount = 0;
 const pendingArchives = new Map<string, (refusal?: Record<string, unknown>) => void>();
 let failDashboardArchives = false;
 let holdStatuses = false;
@@ -343,9 +366,9 @@ Object.assign(window, {
     Object.assign(window, { appSidebarSelectOwner: (id: string | null) => {
       setActiveOrganizationSelection(id, id === null);
       landOwnerPage();
-    }, appSidebarSetCloudStatus: (key: string, status: string) => {
+    }, appSidebarSetCloudStatus: (key: string, status: string, more?: Partial<CloudWorkspaceDocument>) => {
       const prior = cloudWorkspaceDocument(parseCloudWorkspaceKey(key)!)!;
-      acceptCloudWorkspaceDocument({ ...prior, status, version: prior.version + 1, updatedAt: new Date().toISOString(),
+      acceptCloudWorkspaceDocument({ ...prior, ...more, status, version: prior.version + 1, updatedAt: new Date().toISOString(),
         generation: { ...prior.generation, observedState: status } } as CloudWorkspaceDocument);
     } });
     return { organizationId, otherOrganizationId, keys: fixtures.map(fixture => `cloud://${fixture.organizationId}/${fixture.id}`),
@@ -363,6 +386,7 @@ Object.assign(window, {
     on: () => () => {},
     invoke: async (op: string, invokeParams?: Record<string, unknown>) => {
       requests.push({ op, params: invokeParams });
+      if (textFiles && op === "read_file") return readTextFile(String(invokeParams?.path));
       if (params.has("bots")) {
         if (op === "auth_get_access_token") return { access_token: "synthetic-bots-session" };
         if (op === "auth_get_session_user") {
@@ -370,6 +394,8 @@ Object.assign(window, {
           return { sub: userId, accountId: userId, email: "fixture@example.test", name: "Fixture", provider: "workos" };
         }
       }
+      if (createFlow && op === "workspace_inspect_folder")
+        return { isRepo: true, isWorktree: false, hasCommits: true, originUrl: projects.find(project => project.repoRoot === invokeParams?.path)?.originUrl ?? null };
       if (op === "process_metrics_snapshot") return structuredClone(resourceSnapshot);
       if (op === "process_diagnostics_report")
         return {
@@ -397,7 +423,9 @@ const fixtureBridge = {
     if (shortcutHarness && message.op === "git.status") {
       result = { staged: [], unstaged: [], untracked: [], conflicted: [], conflictState: null };
     }
-    if (shortcutHarness && message.op === "file.tree") result = { files: [] };
+    if (shortcutHarness && message.op === "file.tree") result = { files: Object.keys(textFiles ?? {}) };
+    if (message.op === "file.search") result = searchTextFiles(message.params ?? {});
+    if (textFiles && message.op === "file.read") result = readTextFile(String(message.params?.path));
     if (shortcutHarness && message.op === "git.diff") result = { diff: "" };
     if (shortcutHarness && message.op === "git.log") result = { commits: [] };
     if (shortcutHarness && message.op === "design.listDirectories") {
@@ -426,6 +454,19 @@ const fixtureBridge = {
           [...rows, ...shortcutCloudRows()].filter((row) => (!slug || row.repoSlug === slug) &&
             (message.params?.archived === true ? row.archivedAt != null : row.archivedAt == null)),
       };
+    }
+    if (createFlow && message.op === "workspace.prepareCreate") {
+      const number = ++createdCount, repoSlug = String(message.params?.repoSlug);
+      result = { workspaceId: `ws-created-${number}`, path: `/fixture/workspaces/created-${number}`, repoSlug, branch: `zeros/created-${number}`, number };
+    }
+    if (createFlow && message.op === "workspace.create") {
+      const failure = await new Promise<string | undefined>(resolve => heldCreates.push(resolve));
+      if (failure) return { type: "WORKSPACE_ERROR", op: message.op, code: "VALIDATION_FAILED", message: failure };
+      const { preparedId, preparedBranch, repoRoot, repoSlug } = message.params as Record<string, string>;
+      const row = { ...rows[0], id: preparedId, branch: preparedBranch, repoRoot, repoSlug, title: null, createdAt: Date.now(), lastActiveAt: null,
+        path: `/fixture/workspaces/${preparedId.replace("ws-", "")}` } as Workspace;
+      rows.push(row);
+      result = { ...row, status: "created" };
     }
     if (archiveFlow && ["workspace.archive", "workspace.restore"].includes(message.op)) {
       const id = String(message.params?.workspaceId);
@@ -514,7 +555,7 @@ setActiveBridge(fixtureBridge);
 // as the request singleton. Give those scenarios the connected Local transport.
 const { BridgeProvider } = await import("../platform/bridge/use-bridge");
 const { Fragment, useCallback, useState } = await import("react");
-const withBridge = hoverCards || params.has("dashboard");
+const withBridge = hoverCards || createFlow || params.has("dashboard");
 const FixtureBridgeProvider = withBridge ? BridgeProvider : Fragment;
 if (withBridge) {
   const { RuntimeClient: FixtureRuntimeClient } = await import("../platform/bridge/ws-client");
@@ -522,6 +563,15 @@ if (withBridge) {
     (this as unknown as { setStatus(status: string): void }).setStatus("connected");
   };
   FixtureRuntimeClient.prototype.request = fixtureBridge.request;
+}
+if (textFiles) {
+  // A cloud workspace has no machine here: its files come from the same stand-in.
+  const { WorkspaceRuntimeClient } = await import("../platform/bridge/workspace-runtime-client");
+  const client = WorkspaceRuntimeClient.prototype, request = client.request;
+  client.request = function (this: typeof client, ...given: Parameters<typeof request>) {
+    const { op } = given[0] as { op?: string };
+    return (op === "file.search" || op === "file.read" ? fixtureBridge.request : request).apply(this, given);
+  } as typeof request;
 }
 
 const { useWorkspaceStore } = await import("../state/store");
@@ -545,6 +595,8 @@ const { selectWorkbench } = await import("../state/workspace-store");
 const { ShortcutsPalette } = await import("../shell/shortcuts-palette");
 const { CommandPaletteController } = await import("../shell/command-palette-controller");
 const { useCommandPaletteHotkey } = await import("../shell/use-command-palette-hotkey");
+const { FileSearch } = await import("../shell/file-search/file-search");
+const { useFileSearchRequest } = await import("../shell/file-search/use-file-search-request");
 const { useShortcutsHotkey } = await import("../shell/use-shortcuts-hotkey");
 const { useArchiveWorkspaceHotkey } = await import("../shell/use-archive-workspace-hotkey");
 const { DispatcherPage } = await import("../shell/dispatcher/dispatcher-modal");
@@ -793,6 +845,7 @@ Object.assign(window, {
     const { finishPendingCreate } = await import("../state/pending-workspaces");
     finishPendingCreate(token);
   },
+  appSidebarFinishCreate: (failure?: string) => heldCreates.shift()!(failure),
   appSidebarArchivePending: (id: string) => pendingArchives.has(id),
   appSidebarFinishArchive: (id: string, refusal?: Record<string, unknown>) => pendingArchives.get(id)?.(refusal),
   appSidebarUpdateWorkspace: (id: string, patch: Partial<Workspace>) => {
@@ -895,12 +948,16 @@ function ShortcutReference() {
   return <ShortcutsPalette open={open} onOpenChange={setOpen} />;
 }
 
-/** `?palette`: ⌘K over the sidebar, mounted as in AppShell. */
+/** `?palette`: ⌘K, ⌘P and ⇧⌘F over the sidebar, mounted as in AppShell. */
 function CommandReference({ revealWorkbench, toggleWorkbench }: { revealWorkbench: () => void; toggleWorkbench: () => void }) {
-  const [open, setOpen] = useState(false);
-  const toggle = useCallback(() => setOpen(value => !value), []);
-  useCommandPaletteHotkey(toggle, toggle);
-  return open && <CommandPaletteController onDismiss={() => setOpen(false)} onShowShortcuts={() => {}}
+  const [open, setOpen] = useState<"commands" | "files" | "text" | null>(null);
+  const toggle = (palette: "commands" | "files") => setOpen(value => value && value !== "text" ? null : palette);
+  useCommandPaletteHotkey(() => toggle("commands"), () => toggle("files"));
+  const textSearch = useFileSearchRequest(open === "text", useCallback(() => setOpen("text"), []));
+  if (open === "text") return <FileSearch request={textSearch} revealWorkbench={revealWorkbench}
+    onDismiss={() => setOpen(value => value === "text" ? null : value)} />;
+  return open && <CommandPaletteController initialCategory={open === "files" ? "files" : "all"} onShowShortcuts={() => {}}
+    onDismiss={() => setOpen(value => value === "text" ? value : null)}
     revealWorkbench={revealWorkbench} toggleWorkbench={toggleWorkbench} />;
 }
 

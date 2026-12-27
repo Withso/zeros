@@ -86,8 +86,9 @@ public data class Form(
             val words = (value as? FieldValue.Words)?.words.orEmpty().trim()
             return when {
                 words.isEmpty() -> empty
-                !NUMBER.matches(words) -> Read.Wrong(Problem.NotANumber)
-                else -> Read.Right(Reply(id, emptyList(), words))
+                NUMBER.matches(words) -> Read.Right(Reply(id, emptyList(), words))
+                WITH_COMMA.matches(words) -> Read.Right(Reply(id, emptyList(), words.replace(',', '.')))
+                else -> Read.Wrong(Problem.NotANumber)
             }
         }
 
@@ -167,6 +168,9 @@ public data class Form(
         const val YES = "boolean:true"
         const val NO = "boolean:false"
         private val NUMBER = Regex("""[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?""")
+
+        /** Many keyboards have only that. Before three digits it can also stand for thousands, so that isn't one. */
+        private val WITH_COMMA = Regex("""[+-]?(0?,\d+|\d+,(?!\d{3}$)\d+)""")
 
         fun yes(isOn: Boolean): String = if (isOn) YES else NO
     }

@@ -54,7 +54,7 @@
 //      selection, and routes the repository actions (+, settings, ⋯). Its Go
 //      back / Go forward retrace sidebar destinations; on Settings they step
 //      through the Settings pages. sidebar-sections covers the sections a
-//      person makes themselves.
+//      person makes themselves, and sidebar-add-workspaces filling them.
 //
 // Usage: pnpm test:ui-smoke [--shard=k/3]
 //        pnpm test:ui-smoke --scenario=<id> [--scenario=<id> ...]

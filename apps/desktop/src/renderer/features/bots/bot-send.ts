@@ -147,8 +147,8 @@ export function takePendingSend(botKey: string): string | null {
   return held.text;
 }
 
-export function forgetPendingSends(prefix: string): void {
+export function forgetPendingSends(prefix: string, keep?: ReadonlySet<string>): void {
   let changed = false;
-  for (const key of [...pending.keys()]) if (key.startsWith(prefix)) { pending.delete(key); changed = true; }
+  for (const key of [...pending.keys()]) if (key.startsWith(prefix) && !keep?.has(key)) { pending.delete(key); changed = true; }
   if (changed) { saveCards(); emit(); }
 }

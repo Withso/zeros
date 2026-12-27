@@ -34,6 +34,7 @@ import type { BotSummary } from "../platform/cloud-bots";
 import type { Workspace } from "../platform/git";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import { setupFailureShown, useSetupFailureAcknowledged } from "../state/setup-failure-acknowledgements";
+import { useShortcutAriaKeys } from "../state/shortcuts";
 import { useWorkspaceStore } from "../state/store";
 import { isRemoteDestinationValue } from "../state/remote-destination";
 import { remoteRowIsUnnamed, useProjects, useWorkspaceRowsFor } from "../state/use-projects";
@@ -198,6 +199,7 @@ function tabRepositoryProjectId(tab: ShellTab): string | null {
 }
 
 export function ShellTabStrip() {
+  const newTabAriaKeys = useShortcutAriaKeys("create-workspace");
   useShellTabHotkeys();
   const { tabs, activeId } = useShellTabs();
   const workspaces = useShellTabsWorkspaces();
@@ -366,7 +368,7 @@ export function ShellTabStrip() {
           type="button"
           size="dense"
           label="New tab"
-          aria-keyshortcuts="Meta+N"
+          aria-keyshortcuts={newTabAriaKeys}
           className={STRIP_BUTTON_CLS}
           onClick={newTab}
         >

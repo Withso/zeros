@@ -731,8 +731,11 @@ describe("Zeros native browser surface", () => {
   });
 
   it("gives ⌘B, ⌥⌘B and ⌘. to the page first, and to Zeros while an agent has the page's keys locked", () => {
-    const press = { actor: "user" as const, agentDispatched: false, held: false };
+    const press = { actor: "user" as const, agentDispatched: false, held: false, inMenuBar: true };
     expect(browserSideKeyDisposition(press)).toBe("pass");
+    // Nobody would run what the page leaves.
+    expect(browserSideKeyDisposition({ ...press, inMenuBar: false })).toBe("toggle");
+    expect(browserSideKeyDisposition({ ...press, inMenuBar: false, held: true })).toBe("ignore");
     expect(browserSideKeyDisposition({ ...press, actor: "agent" })).toBe("toggle");
     // The agent's own key belongs to the page.
     expect(browserSideKeyDisposition({ ...press, actor: "agent", agentDispatched: true })).toBe("pass");
