@@ -3951,8 +3951,21 @@ export const DesignInspector = React.memo(function DesignInspector({
   const componentSign = componentHeader ? "instance"
     : optionsTarget?.kind === "main" ? shownVariant ? "variant" : "main"
     : missingComponent ? "main" : null;
+  // The small card leaves the frame's findings to the full panel and ⌘K.
+  const findings = !playing && !card && frame && workspaceId && folder ? (
+    <DesignFrameLintBadge
+      title={frame.title}
+      icon={panelForm}
+      violations={frameFindings}
+      onSelectLayer={(nodeId) => {
+        void selectDesignNode({ workspaceId, folder, frame, nodeId, owner: captureDesignPageOwner(workspaceId) }).catch((selectionError) => {
+          toast.error("Couldn’t select that design layer", { description: errorMessage(selectionError) });
+        });
+      }}
+    />
+  ) : null;
   const inspectorSelectionHeader = (
-    <section className={cn("shrink-0", !panelForm && "border-border1 border-b")}>
+    <section className={cn("relative shrink-0", !panelForm && "border-border1 border-b")}>
       <DesignSelectionHeader type={selectionName}
         component={componentHeader ? componentHeader.slot !== null ? "slot" : componentHeader.part ? "part" : "instance" : undefined}>
         {playing ? (
@@ -4043,21 +4056,9 @@ export const DesignInspector = React.memo(function DesignInspector({
             </Tooltip>
           ) : null}
         </>}
-        {panelForm ? <DesignPanelClose workspaceId={workspaceId} /> : null}
+        {panelForm ? <div className="flex shrink-0 items-center gap-0.5">{findings}<DesignPanelClose workspaceId={workspaceId} /></div> : null}
       </DesignSelectionHeader>
-      {/* The frame's findings: one quiet row, not a chip beside the name. The
-       * small card leaves them to the full panel and ⌘K. */}
-      {!playing && !card && frame && workspaceId && folder ? (
-        <DesignFrameLintBadge
-          title={frame.title}
-          violations={frameFindings}
-          onSelectLayer={(nodeId) => {
-            void selectDesignNode({ workspaceId, folder, frame, nodeId, owner: captureDesignPageOwner(workspaceId) }).catch((selectionError) => {
-              toast.error("Couldn’t select that design layer", { description: errorMessage(selectionError) });
-            });
-          }}
-        />
-      ) : null}
+      {panelForm ? null : findings}
       {missingComponent ? (
         <MessageRow
           tone="error"
