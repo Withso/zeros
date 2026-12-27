@@ -5,6 +5,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { parseFindQuery } from "@/renderer/shared/lib/find-query";
 import { TooltipProvider } from "@/renderer/shared/ui/primitives/tooltip";
 import type { RendererContext } from "../renderers/types";
 import { groupMessagesIntoTurns } from "../turn-grouping";
@@ -12,7 +13,7 @@ import { TurnDisclosureProvider } from "../turn-disclosures";
 import type { AgentMessage, AgentToolMessage } from "../use-agent-session";
 import { createFindFolds, FindFoldsContext } from "../find/find-folds";
 import { createFindReader } from "../find/find-rows";
-import { collectRowText, FIND_BREAK, FIND_ROW, findMatches, parseFindQuery } from "../find/find-text";
+import { collectRowText, FIND_BREAK, FIND_ROW, findMatches } from "../find/find-text";
 
 vi.mock("@xterm/xterm", () => ({ Terminal: class {} }));
 const { EventStripe } = await import("../renderers/event-stripe");

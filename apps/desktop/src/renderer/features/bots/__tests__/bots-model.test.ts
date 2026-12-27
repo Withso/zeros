@@ -86,6 +86,21 @@ describe("lists", () => {
     expect(sidebarWord(bot("a", { activity: "failed" }))).toEqual({ label: "Needs attention", tone: "red" });
   });
 
+  it("says that the wake failed only when the service names it", () => {
+    expect(sidebarWord(bot("a", { activity: "failed", failureReason: "wake_failed" }))).toEqual({ label: "Wake failed", tone: "red" });
+    expect(sidebarWord(bot("a", { activity: "failed", failureReason: null }))?.label).toBe("Needs attention");
+    expect(sidebarWord(bot("a", { activity: "failed", failureReason: "something_newer" }))?.label).toBe("Needs attention");
+    expect(sidebarWord(bot("a", { lifecycle: "paused", activity: "failed", failureReason: "wake_failed" }))?.label).toBe("Paused");
+  });
+
+  it("says Not started only for a Bot the service knows never ran", () => {
+    expect(lastActiveLabel(bot("a", { hasRun: false }))).toBe("Not started");
+    expect(lastActiveLabel(bot("a", { hasRun: false, activity: "waking" }))).toBe("Active now");
+    expect(lastActiveLabel(bot("a", { hasRun: true, updatedAt: new Date(Date.now() - 3_600_000).toISOString() }))).toBe("1h ago");
+    // An older service doesn't say: the age stays.
+    expect(lastActiveLabel(bot("a", { updatedAt: new Date(Date.now() - 3_600_000).toISOString() }))).toBe("1h ago");
+  });
+
   it("labels tiles with when the Bot was last active", () => {
     const now = Date.parse("2026-12-18T11:00:00.000Z");
     expect(lastActiveLabel(bot("a", { activity: "working" }), now)).toBe("Active now");
@@ -246,6 +261,11 @@ describe("recovery and retry", () => {
     expect(dockKind({ ...base, blocked: true, recovery: "replace" })).toBe("recovery");
     // Recover shows with a queue, and the card keeps the queued messages.
     expect(dockKind({ ...base, recovery: "restart", queueLength: 2 })).toBe("recovery");
+    // A failed wake says so and offers the same machine again; a machine that is gone still needs a new one.
+    expect(dockKind({ ...base, wakeFailed: true, recovery: "restart", blocked: true, queueLength: 1 })).toBe("wake");
+    expect(dockKind({ ...base, wakeFailed: true })).toBe("wake");
+    expect(dockKind({ ...base, wakeFailed: true, recovery: "replace" })).toBe("recovery");
+    expect(dockKind({ ...base, wakeFailed: true, lifecycle: "paused" })).toBe("paused");
     expect(dockKind({ ...base, queueLength: 2, lifecycle: "paused" })).toBe("queue");
     expect(dockKind({ ...base, lifecycle: "paused" })).toBe("paused");
     // Paused: nothing replaces Resume. A held send joins the queue under it.

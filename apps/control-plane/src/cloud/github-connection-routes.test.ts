@@ -21,6 +21,8 @@ const status = {
   },
 };
 
+const issue = { number: 128, title: "Login fails", url: "https://github.com/owner/project/issues/128", state: "open", author: "mira", createdAt: "2026-12-20T10:00:00Z",
+  labels: ["bug"], body: "On Safari.", comments: [], omittedComments: 0 };
 function fixture(chooser?: DevGithubChooser) {
   const userId = randomUUID();
   const service = {
@@ -44,6 +46,8 @@ function fixture(chooser?: DevGithubChooser) {
       ? { branches: [{ name: "main", isDefault: true, sha: "secret-projection-canary" }] }
       : { pullRequests: [{ number: 3, title: "Change", url: "https://github.com/owner/project/pull/3", isDraft: false,
         headBranch: "feature", baseBranch: "main", headRepository: null, body: "secret-projection-canary" }] }),
+    issues: vi.fn(async (_scope: unknown, _repository: string, look: { number?: number }): Promise<unknown> => look.number
+      ? { ...issue, node_id: "secret-projection-canary" } : { issues: [{ number: 128, title: "Login fails", createdAt: issue.createdAt, body: "secret-projection-canary" }] }),
     connectPat: vi.fn(async () => {}),
     select: vi.fn(async () => {}),
     store: {
@@ -362,16 +366,38 @@ describe("cloud source lists for a create's picker", () => {
     expect(service.sources.mock.calls).toEqual([[scope, "owner/project", "branches"], [scope, "owner/project", "pulls"]]);
   });
 
+  it("reads a repository's open issues, a search in them and one of them whole", async () => {
+    const { app, service, scope } = fixture();
+    const list = await app.request(`${base}/issues`);
+    expect(list.headers.get("cache-control")).toBe("no-store");
+    expect(await list.json()).toEqual({ issues: [{ number: 128, title: "Login fails", createdAt: issue.createdAt }] });
+    expect((await app.request(`${base}/issues?search=login+%23128`)).status).toBe(200);
+    const one = await app.request(`${base}/issues/128`);
+    expect(one.headers.get("cache-control")).toBe("no-store");
+    expect(await one.json()).toEqual(issue);
+    expect(service.issues.mock.calls).toEqual([[scope, "owner/project", { search: undefined }], [scope, "owner/project", { search: "login #128" }], [scope, "owner/project", { number: 128 }]]);
+  });
+
   it("rejects a malformed organization, repository or state before reading", async () => {
     const { app, service } = fixture();
     for (const path of ["/v1/cloud-v2/organizations/not-a-uuid/github/repositories/owner/project/branches",
       `/v1/cloud-v2/organizations/${organizationId}/github/repositories/owner/../branches`,
       `/v1/cloud-v2/organizations/${organizationId}/github/repositories/ow%20ner/project/branches`,
-      `${base}/pulls?state=closed`]) {
+      `${base}/pulls?state=closed`, `${base}/issues/0`, `${base}/issues/12x`, `${base}/issues/99999999999`, `${base}/issues?search=${"x".repeat(201)}`]) {
       const response = await app.request(path);
       expect([404, 422]).toContain(response.status);
     }
     expect(service.sources).not.toHaveBeenCalled();
+    expect(service.issues).not.toHaveBeenCalled();
+  });
+
+  it("says apart that issues can't be read there, and that one is gone", async () => {
+    const { app, service } = fixture();
+    for (const [status, code] of [[403, "github_issues_unavailable"], [404, "github_issue_unavailable"]] as const) {
+      service.issues.mockRejectedValueOnce(new HttpError(status, code, "No."));
+      const response = await app.request(`${base}/issues/128`);
+      expect([response.status, await response.json()]).toEqual([status, { error: { code, message: "No." } }]);
+    }
   });
 
   it.each([
@@ -406,6 +432,7 @@ describe("cloud source lists for a create's picker", () => {
     const chooser = { status: vi.fn(), repositories: vi.fn() } as unknown as DevGithubChooser;
     const { app, service } = fixture(chooser);
     expect((await app.request(`${base}/branches`)).status).toBe(404);
+    expect((await app.request(`${base}/issues`)).status).toBe(404);
     expect(service.sources).not.toHaveBeenCalled();
   });
 });

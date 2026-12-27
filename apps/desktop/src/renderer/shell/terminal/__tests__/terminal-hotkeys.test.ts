@@ -106,6 +106,21 @@ describe("workbenchTerminalTarget", () => {
     expect(workbenchTerminalTarget(document.getElementById("composer"))).toBeNull();
     expect(workbenchTerminalTarget(null)).toBeNull();
   });
+
+  it("is not the find bar over a terminal, so ⌘T opens no terminal and ⌘W closes the bar", () => {
+    document.body.innerHTML = `
+      <div data-terminal-session="pty-1">
+        <div class="xterm"><textarea class="xterm-helper-textarea"></textarea></div>
+        <div data-find-bar=""><input /><button>Close find</button></div>
+      </div>`;
+    for (const selector of ["input", "button"]) {
+      const target = workbenchTerminalTarget(document.querySelector(selector));
+      expect(target).toBeNull();
+      expect(resolveTerminalHotkey(key({ key: "t", code: "KeyT" }), target !== null)).toBeNull();
+      expect(resolveTerminalHotkey(key({ key: "w", code: "KeyW" }), target !== null)).toBeNull();
+    }
+    expect(workbenchTerminalTarget(document.querySelector("textarea"))).toBe("pty-1");
+  });
 });
 
 describe("terminalPanelStripIds", () => {

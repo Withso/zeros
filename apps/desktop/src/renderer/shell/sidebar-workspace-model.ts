@@ -33,6 +33,7 @@ import type { SidebarWorkspaceSort } from "../state/sidebar-list-preferences";
 import { selectLiveVisible } from "../state/live-workspace-selectors";
 import { findProjectForFolder } from "../state/workspace-resolution";
 import { projectDisplayName } from "../state/project-identity";
+import type { OwnSectionView } from "../state/sidebar-section-view";
 import { isOwnSectionId, type OwnSectionId } from "../state/sidebar-sections";
 import { repositoryCollapseKey } from "./sidebar-collapsed-repositories";
 import {
@@ -621,18 +622,31 @@ export interface SidebarSection {
   id: SidebarSectionId | null;
   label: string;
   entries: SidebarWorkspaceEntry[];
+  /** An own section's workspaces that the list's filters leave, before its own. */
+  workspaces?: readonly Workspace[];
+  /** The rows of an own section that a filter hides, the list's or its own. */
+  hidden?: readonly Workspace[];
 }
 const SECTION_LABELS: Record<BuiltInSectionId, string> = { pinned: "Pinned", mine: "My workspaces", following: "Following" };
 
-/** Child workspaces nobody placed that this grouping lists under a placed
- * parent, with that parent's section: they go there with it instead of
- * surfacing as rows of their own. */
+type SidebarEntriesArgs = Parameters<typeof buildSidebarWorkspaceEntries>[0];
+/** What an own section's Group, Sort and Filter change inside it. */
+export interface OwnSectionProjection {
+  args: Partial<Pick<SidebarEntriesArgs, "filter" | "extraGroup" | "subGroup" | "compare">>;
+  /** The rows its own filter leaves. */
+  shown: (workspaces: readonly Workspace[]) => readonly Workspace[];
+}
+
+/** Child workspaces nobody placed that the parent's section lists under a
+ * placed parent, by the grouping used inside that section: they go there with
+ * it instead of surfacing as rows of their own. */
 function childrenOfPlaced(
   placed: ReadonlyMap<string, SidebarSectionId>,
-  { workspaces, projects, filter, projectGroupOf, extraGroup, subGroup }: Parameters<typeof buildSidebarWorkspaceEntries>[0],
+  { workspaces, projects, projectGroupOf }: SidebarEntriesArgs,
+  groupingIn: (section: SidebarSectionId) => Pick<SidebarEntriesArgs, "filter" | "extraGroup" | "subGroup">,
 ): Map<string, SidebarSectionId> {
   const byId = new Map(workspaces.map(workspace => [workspace.id, workspace]));
-  const groupOf = (workspace: Workspace) => {
+  const groupOf = (workspace: Workspace, { filter, extraGroup, subGroup }: ReturnType<typeof groupingIn>) => {
     const project = findProjectForFolder(workspace.repoRoot, projects);
     if (!project) return null;
     const item = workspaceItem(project, workspace);
@@ -641,15 +655,16 @@ function childrenOfPlaced(
   };
   const found = new Map<string, SidebarSectionId>();
   for (const workspace of workspaces) {
-    const line = new Set<string>();
+    const line = new Set<Workspace>();
     let row: Workspace | undefined = workspace;
-    while (row && !placed.has(row.id) && !line.has(row.id)) {
-      line.add(row.id);
-      const parent: Workspace | undefined = row.parentWorkspaceId ? byId.get(row.parentWorkspaceId) : undefined;
-      row = parent && groupOf(parent) === groupOf(row) ? parent : undefined;
+    while (row && !placed.has(row.id) && !line.has(row)) {
+      line.add(row);
+      row = row.parentWorkspaceId ? byId.get(row.parentWorkspaceId) : undefined;
     }
-    const section = row && placed.get(row.id);
-    if (section) for (const id of line) found.set(id, section);
+    const parent = row, section = parent && placed.get(parent.id);
+    if (!section || line.size === 0) continue;
+    const grouping = groupingIn(section), group = groupOf(parent, grouping);
+    if ([...line].every(child => groupOf(child, grouping) === group)) for (const { id } of line) found.set(id, section);
   }
   return found;
 }
@@ -661,26 +676,45 @@ function childrenOfPlaced(
  * the viewer's own. Only My workspaces keeps empty repositories and plain
  * folders; Pinned and Following show only when they have rows, an own section
  * always. A place the person gave outranks a group hidden from the Group menu,
- * and a placed child keeps its own row even under a placed parent. Keys are
- * prefixed per section so React and the DOM see each entry once. */
-export function buildSidebarSections(args: Parameters<typeof buildSidebarWorkspaceEntries>[0] & {
+ * and a placed child keeps its own row even under a placed parent. A row that
+ * an own section's filter hides stays in that section. Keys are prefixed per
+ * section so React and the DOM see each entry once. */
+export function buildSidebarSections(args: SidebarEntriesArgs & {
   sectionOf: (workspace: Workspace) => SidebarSectionId | null;
   /** The person's own sections, in painted order. */
-  ownSections?: readonly { id: OwnSectionId; name: string }[];
+  ownSections?: readonly { id: OwnSectionId; name: string; view?: OwnSectionView }[];
+  projectOwnSection?: (view: OwnSectionView) => OwnSectionProjection;
+  /** `workspaces` before the list's filters, for the rows that own sections hide. */
+  allWorkspaces?: readonly Workspace[];
   /** The owner shares: My workspaces is one section of several, not the whole list. */
   sharing: boolean;
 }): SidebarSection[] {
-  const { sectionOf, sharing, ownSections = [], ...base } = args;
+  const { sectionOf, sharing, ownSections = [], projectOwnSection, allWorkspaces = args.workspaces, ...base } = args;
+  const projections = new Map<SidebarSectionId, OwnSectionProjection>(projectOwnSection
+    ? ownSections.flatMap(({ id, view }) => view ? [[id, projectOwnSection(view)] as const] : []) : []);
   const placedByHand = (section: SidebarSectionId | null): section is SidebarSectionId => section === "pinned" || isOwnSectionId(section);
-  const sectionById = new Map(base.workspaces.map(workspace => {
-    const section = sectionOf(workspace);
-    return [workspace.id, sharing || placedByHand(section) ? section : "mine"];
-  }));
-  const placed = new Map([...sectionById].flatMap(([id, section]) => placedByHand(section) ? [[id, section] as const] : []));
-  // Only listed rows: a teammate's workspace nobody here follows stays on Home even under a placed parent.
-  const listed = base.workspaces.filter(workspace => sectionById.get(workspace.id));
-  if (placed.size) for (const [id, section] of childrenOfPlaced(placed, { ...base, workspaces: listed })) sectionById.set(id, section);
-  const topLevelWorkspaceIds = new Set(placed.keys());
+  const placeAll = (workspaces: readonly Workspace[]) => {
+    const sectionById = new Map(workspaces.map(workspace => {
+      const section = sectionOf(workspace);
+      return [workspace.id, sharing || placedByHand(section) ? section : "mine"];
+    }));
+    const placed = new Map([...sectionById].flatMap(([id, section]) => placedByHand(section) ? [[id, section] as const] : []));
+    // Only listed rows: a teammate's workspace nobody here follows stays on Home even under a placed parent.
+    const listed = workspaces.filter(workspace => sectionById.get(workspace.id));
+    if (placed.size) for (const [id, section] of childrenOfPlaced(placed, { ...base, workspaces: listed }, section => ({ ...base, ...projections.get(section)?.args })))
+      sectionById.set(id, section);
+    return { sectionById, placed };
+  };
+  const { sectionById, placed } = placeAll(base.workspaces);
+
+  const projectIds = new Set(base.projects.map(project => project.id));
+  const selectedIds = sidebarSelectedProjectIds(base.repositoryIds ?? [], base.projectGroupOf);
+  const projectIdOf = (workspace: Workspace) => findProjectForFolder(workspace.repoRoot, base.projects)?.id ?? "";
+  const listedIds = new Set(ownSections.length
+    ? base.workspaces.flatMap(workspace => (selectedIds.size ? selectedIds : projectIds).has(projectIdOf(workspace)) ? [workspace.id] : []) : []);
+  const unfiltered = ownSections.length && allWorkspaces.length !== base.workspaces.length ? placeAll(allWorkspaces) : { sectionById, placed };
+  const topLevelWorkspaceIds = new Set(unfiltered.placed.keys());
+
   const order = [
     { id: "pinned" as const, label: SECTION_LABELS.pinned },
     ...ownSections.map(({ id, name }) => ({ id, label: name })),
@@ -693,10 +727,21 @@ export function buildSidebarSections(args: Parameters<typeof buildSidebarWorkspa
       const entries = buildSidebarWorkspaceEntries({ ...base, workspaces });
       return [sharing ? { id, label, entries: withSection(id, entries) } : { id: null, label, entries }];
     }
-    const entries = buildSidebarWorkspaceEntries({ ...base, workspaces, pending: [], machines: [],
-      ...(placedByHand(id) ? { topLevelWorkspaceIds, hiddenGroups: [] } : {}) })
-      .filter(entry => entry.kind !== "folder" && (entry.kind === "row" || entry.items.length > 0));
-    return entries.length || isOwnSectionId(id) ? [{ id, label, entries: withSection(id, entries) }] : [];
+    const build = (rows: readonly Workspace[], repositoryIds = base.repositoryIds) => withSection(id, buildSidebarWorkspaceEntries({ ...base, workspaces: rows, repositoryIds, pending: [], machines: [],
+      ...(placedByHand(id) ? { topLevelWorkspaceIds, hiddenGroups: [] } : {}), ...projections.get(id)?.args })
+      .filter(entry => entry.kind !== "folder" && (entry.kind === "row" || entry.items.length > 0)));
+    if (!isOwnSectionId(id)) {
+      const entries = build(workspaces);
+      return entries.length ? [{ id, label, entries }] : [];
+    }
+    const own = workspaces.filter(workspace => listedIds.has(workspace.id));
+    const shown = projections.get(id)?.shown(own) ?? own;
+    const all = allWorkspaces.filter(workspace => unfiltered.sectionById.get(workspace.id) === id);
+    // Not the rows shown here, or for now in another section. A child folded under its parent is no row at all.
+    const drawnIds = new Set([...shown.map(workspace => workspace.id), ...[...listedIds].filter(row => sectionById.get(row) !== id)]);
+    const hidden = all.length === shown.length ? [] : sidebarWorkspaceItems(build(all, []))
+      .flatMap(item => item.kind === "workspace" && !drawnIds.has(item.workspace.id) ? [item.workspace] : []);
+    return [{ id, label, entries: build(shown), workspaces: own, hidden }];
   });
 }
 

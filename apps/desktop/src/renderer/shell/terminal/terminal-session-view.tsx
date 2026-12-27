@@ -38,6 +38,7 @@ import { startLocalTerminalOutput } from "./local-terminal-output";
 import { trackTerminalOutput } from "./terminal-chat-output";
 import { addTerminalSelectionToChat } from "./terminal-chat-attach";
 import { TerminalAddToChat } from "./terminal-add-to-chat";
+import { useTerminalFind } from "./terminal-find";
 import { WheelLineAccumulator } from "./wheel-scroll";
 import {
   TERMINAL_FONT_FAMILY,
@@ -220,6 +221,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
   const [readPending, setReadPending] = useState(false);
   const [hasScrollback, setHasScrollback] = useState(false);
   const [linkDestination, setLinkDestination] = useState<string | null>(null);
+  const find = useTerminalFind(xtermRef, visible);
   const managed = useWorkbenchStatusSource(
     {
       error: readFailure,
@@ -1188,7 +1190,8 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
   return (
     <div className="relative size-full min-h-0 min-w-0" onMouseLeave={() => setLinkDestination(null)}>
       <div ref={hostRef} data-clearable-terminal={clearable ? "" : undefined} className="size-full overflow-hidden" />
-      <TerminalAddToChat term={chatTerm} sessionId={sessionId} active={visible} />
+      {find.bar}
+      <TerminalAddToChat term={chatTerm} sessionId={sessionId} active={visible && !find.open} />
       {visible && linkDestination && (
         <div
           role="status"

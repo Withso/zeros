@@ -6,6 +6,7 @@ import { cn } from "../../shared/ui/cn";
 import { useAppThemeRevision } from "../../shared/theme/use-theme-variant";
 import { isUsableTerminalDimensions } from "./terminal-dimensions";
 import { createTerminalResizeScheduler } from "./terminal-resize-scheduler";
+import { useTerminalFind } from "./terminal-find";
 
 /** Resolve a CSS token to a concrete color (xterm can't read CSS vars). Returns
  *  undefined when unavailable so xterm falls back to its built-in default. */
@@ -32,6 +33,7 @@ export const LogTerminal = forwardRef<LogTerminalHandle, { visible: boolean; sho
   const xtermRef = useRef<XTerm | null>(null);
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
+  const find = useTerminalFind(xtermRef, visible, !shown);
   const resizeSchedulerRef = useRef<ReturnType<typeof createTerminalResizeScheduler> | null>(null);
   // The exact rendered prefix: a hidden rerun can replace the full log
   // without this view ever seeing the empty one in between.
@@ -148,17 +150,17 @@ export const LogTerminal = forwardRef<LogTerminalHandle, { visible: boolean; sho
   }, [themeRevision]);
 
   return (
-    <div
-      className={cn(
-        // FitAddon reads width/height from xterm's immediate parent but only
-        // subtracts padding from xterm's own element. Under the app-wide
-        // border-box sizing, host padding is included in those dimensions,
-        // so it lives here and the measured child is the exact content area.
-        "size-full min-h-0 min-w-0 overflow-hidden px-2 py-1",
-        shown ? "opacity-100" : "opacity-0",
-      )}
-    >
-      <div ref={hostRef} className="size-full min-h-0 min-w-0 overflow-hidden" />
+    // FitAddon reads width/height from xterm's immediate parent but only
+    // subtracts padding from xterm's own element. Under the app-wide
+    // border-box sizing, host padding is included in those dimensions,
+    // so it lives here and the measured child is the exact content area.
+    <div className="size-full min-h-0 min-w-0 overflow-hidden px-2 py-1">
+      <div className="relative size-full min-h-0 min-w-0">
+        <div className={cn("size-full min-h-0 min-w-0", !shown && "opacity-0")}>
+          <div ref={hostRef} className="size-full min-h-0 min-w-0 overflow-hidden" />
+        </div>
+        {find.bar}
+      </div>
     </div>
   );
 });

@@ -24,6 +24,7 @@ struct SessionEditing: Equatable {
     let message: Message
     /// What stood in the field before. It comes back when you stop editing.
     let before: String
+    var filesBefore: [DraftAttachment] = []
 }
 
 /// What the parts of one open session share. Each part reads the store by itself; only what two parts need stands here.
@@ -35,7 +36,7 @@ final class SessionModel {
     @ObservationIgnored let showStatus: () -> Void
 
     /// The message field has the keyboard.
-    var fieldFocused = false
+    var fieldFocused = false { didSet { if fieldFocused { showsCards = false } } }
     var dictating = false
     private(set) var editing: SessionEditing?
     /// A picture or file is being dragged over the chat.
@@ -48,6 +49,11 @@ final class SessionModel {
     var sheet: SessionDestination?
     var pushed: SessionDestination?
 
+    /// A small card asked for its whole self: your words stay in the field, and the cards are whole until you write on.
+    private var showsCards = false
+    /// The cards above the field, and what their buttons do.
+    @ObservationIgnored private(set) lazy var desk = SessionDesk(self)
+
     private(set) var said: SessionNotice?
     @ObservationIgnored private var saying: Task<Void, Never>?
 
@@ -57,6 +63,8 @@ final class SessionModel {
         self.scope = scope
         self.showStatus = showStatus
         self.select = select
+        // You left the chat while you changed a waiting message: the queue still waits for you, and so do your words.
+        editing = store.sender.editing.map { SessionEditing(message: .queued(id: $0), before: "") }
     }
 
     var key: ChatCacheKey { store.key }
@@ -80,13 +88,15 @@ final class SessionModel {
     var isWorking: Bool { store.sender.atWork }
 
     /// The cards above the field fold while this is true.
-    var isWriting: Bool { fieldFocused || !store.draft.isEmpty || !store.attachments.isEmpty }
+    var isWriting: Bool { fieldFocused || !showsCards && (!store.draft.isEmpty || !store.attachments.isEmpty) }
 
     /// The agent to listen to for live questions, while a turn runs or the chat ends in one.
-    var listensTo: String? {
-        guard canWrite, let agent = store.savedAgent else { return nil }
-        let running = store.sender.shownLive == .working || store.sender.shownLive == .waiting
-        return running || page?.asksQuestion == true ? agent : nil
+    var listensTo: String? { desk.listening }
+
+    /// Shows the cards whole while words stay in the field.
+    func showCards() {
+        fieldFocused = false
+        showsCards = true
     }
 
     // MARK: The message field
@@ -97,9 +107,12 @@ final class SessionModel {
         if !attachments.isEmpty { store.restore(attachments) }
     }
 
-    func edit(_ message: SessionEditing.Message, text: String) {
-        editing = SessionEditing(message: message, before: editing?.before ?? store.draft)
+    func edit(_ message: SessionEditing.Message, text: String, attachments: [PromptAttachment] = []) {
+        editing = SessionEditing(message: message, before: editing?.before ?? store.draft,
+                                 filesBefore: editing?.filesBefore ?? store.attachments)
         store.draft = text
+        store.attachments = []
+        if !attachments.isEmpty { store.restore(attachments) }
         fieldFocused = true
     }
 
@@ -108,6 +121,7 @@ final class SessionModel {
         guard let editing else { return }
         self.editing = nil
         store.draft = editing.before
+        store.attachments = editing.filesBefore
     }
 
     // MARK: Moving

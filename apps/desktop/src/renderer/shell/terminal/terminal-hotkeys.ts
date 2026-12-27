@@ -17,9 +17,10 @@ const PANEL_TAB_SELECTOR = "[data-terminal-id]";
 
 /** The workbench terminal (bottom panel or tab) that owns keyboard focus, by
  * session or panel tab id. Conversation terminal agents are not workbench
- * terminals, so ⌘W and ⌘T keep their tab meanings there. */
+ * terminals, so ⌘W and ⌘T keep their tab meanings there. A find bar over a
+ * terminal is a text field with its own ⌘W, not the terminal. */
 export function workbenchTerminalTarget(target: EventTarget | null): string | null {
-  if (!(target instanceof Element)) return null;
+  if (!(target instanceof Element) || target.closest("[data-find-bar]")) return null;
   const session = target.closest<HTMLElement>(SESSION_SELECTOR);
   if (session) return session.dataset.terminalSession || null;
   return target.closest<HTMLElement>(PANEL_TAB_SELECTOR)?.dataset.terminalId || null;
