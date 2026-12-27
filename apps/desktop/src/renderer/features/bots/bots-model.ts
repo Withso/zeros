@@ -247,6 +247,14 @@ export const sameModel = (a: ModelChoice, b: ModelChoice): boolean => a.agent ==
 /** The service holds this message: its model is gone, and Send may give it another one. */
 export const lostItsModel = (item: BotQueueItem | undefined): boolean => item?.blockedReason === "model_unavailable";
 
+/** Whether a held message's own model is what it lost: its agent is there without it. When the Bot's own agent is
+ * missing, a line on the page says why; no line speaks for another agent. Until the options are read, the service's word stands. */
+export function isReallyGone(options: BotOptions | undefined, choice: Pick<ModelChoice, "agent" | "model">, own: ModelChoice["agent"] | undefined): boolean {
+  if (!options) return true;
+  if (modelOf(options, choice.agent, choice.model)) return false;
+  return choice.agent !== own || options.agents.some((entry) => entry.id === choice.agent);
+}
+
 /** What the next message can go out with: the models of the Bot's own agent, or every agent's where
  * the service can change that too. Null where it can't change, or isn't known to. */
 export function changeableOptions(options: BotOptions | undefined, agent: ModelChoice["agent"] | undefined): BotOptions | null {

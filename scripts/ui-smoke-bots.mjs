@@ -488,11 +488,13 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     connected = [];
     Object.assign(bot, { activity: "idle" });
     later.at(-1).status = "answered";
+    queueItems.push({ id: randomUUID(), text: "Also check taxes.", revision: 1, editing: false, choice: haiku, blockedReason: "model_unavailable" });
     await page.reload();
     await openBots();
     await select(bot.id);
     const off = page.locator("[data-bot-retry]").filter({ hasText: "Claude is disconnected" });
     await expect(off).toBeVisible();
+    await expect(page.locator("[data-bot-pending-title]")).toHaveText("1 queued message");
     await page.locator("[data-bot-input]").fill("Then check payouts.");
     await expect(page.locator("[data-bot-send]")).toBeDisabled();
     if (shots) await page.screenshot({ path: `${shots}/bots-agent-disconnected.png` });

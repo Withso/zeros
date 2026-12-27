@@ -51,8 +51,10 @@ import {
   fieldChoice,
   isModelGone,
   isOffered,
+  isReallyGone,
   lostItsModel,
   modelName,
+  modelOf,
   recoveryOf,
   retryableTurn,
   botIsBusy,
@@ -72,7 +74,7 @@ import {
   type ModelChoice,
   type SendBlocker,
 } from "./bots-model";
-import { botHistoryCache, botKey, botProfileCache, publishTaken, readWholeHistory, refreshBot, refreshBotOptions, rereadBot, useBotHistory, useBotModels, useBotProfile, useBotProjects, useOnline, useWatchBot, type BotsScope } from "./bots-data";
+import { botHistoryCache, botKey, botProfileCache, publishTaken, readWholeHistory, refreshBot, refreshBotOptions, rereadBot, rereadBotOptions, useBotHistory, useBotModels, useBotProfile, useBotProjects, useOnline, useWatchBot, type BotsScope } from "./bots-data";
 import { botDraft, botPick, setBotDraft, setBotPick, useBotPick } from "./bots-nav";
 
 const NO_MESSAGES: BotMessage[] = [];
@@ -321,10 +323,11 @@ export function BotView({ scope, summary, active, needsPro = false, onOpenGenera
         pickSent(choice);
       }
     } catch (error) {
-      if (isModelGone(error)) refreshBotOptions(scope);
-      // The card itself says that its model is gone, unless it already did.
-      const fresh = isModelGone(error) && !choice ? await rereadBot(scope, id) : null;
-      if (!lostItsModel(fresh?.queue.find((entry) => entry.id === item.id))) toast.error(errorText(error, "Couldn’t send"));
+      const reread = isModelGone(error) ? rereadBotOptions(scope) : null;
+      // The page itself says that the model or its agent is gone, unless it already did.
+      const [fresh, offered] = reread && !choice ? await Promise.all([rereadBot(scope, id), reread]) : [null, null];
+      const held = fresh?.queue.find((entry) => entry.id === item.id), wanted = held?.choice ?? own;
+      if (!lostItsModel(held) || !offered || !wanted || modelOf(offered, wanted.agent, wanted.model)) toast.error(errorText(error, "Couldn’t send"));
     } finally {
       refresh();
       setBusy(null);
@@ -588,7 +591,8 @@ export function BotView({ scope, summary, active, needsPro = false, onOpenGenera
   } else if (kind === "queue") {
     const first = queue[0]!;
     const lost = !withoutPro && lifecycle === "active" && lostItsModel(first);
-    const lostModel = lost ? first.choice ?? own : null;
+    const wanted = lost ? first.choice ?? own : null;
+    const goneModel = wanted && isReallyGone(options, wanted, own?.agent) ? wanted : null;
     const pendingAction: PendingAction | null = withoutPro ? null : action === "resume" || lifecycle === "paused"
       ? { label: "Resume", icon: "resume", busy: busy === "resume", onClick: () => void runAction("resume") }
       : action === "send"
@@ -604,8 +608,8 @@ export function BotView({ scope, summary, active, needsPro = false, onOpenGenera
     dock = (
       <PendingCard
         kind="queue"
-        title={lostModel ? `${modelName(options, lostModel)} isn’t available any more` : queueCountLabel(keptRows.length)}
-        lead={lost ? <TriangleAlert className="text-red-text size-3.5" strokeWidth={1.5} aria-hidden="true" /> : undefined}
+        title={goneModel ? `${modelName(options, goneModel)} isn’t available any more` : queueCountLabel(keptRows.length)}
+        lead={goneModel ? <TriangleAlert className="text-red-text size-3.5" strokeWidth={1.5} aria-hidden="true" /> : undefined}
         rows={keptRows}
         action={pendingAction}
         {...keptRowHandlers}

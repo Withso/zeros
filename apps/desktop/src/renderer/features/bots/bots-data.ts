@@ -227,6 +227,12 @@ export function refreshBotOptions(scope: BotsScope): void {
   cloudOrganizationConnectionsCache.invalidate(settingsOwnerKey(scope.userId, scope.organizationId));
 }
 
+/** The same, and what the choices are now. Null when they can't be read. */
+export function rereadBotOptions(scope: BotsScope): Promise<BotOptions | null> {
+  refreshBotOptions(scope);
+  return optionsCache.load(scopeKey(scope), () => getBotOptions(scope.organizationId)).catch(() => null);
+}
+
 export function useBotProjects(scope: BotsScope | null, enabled = true) {
   return useRecoveringRead(
     projectsCache,

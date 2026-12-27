@@ -210,6 +210,8 @@ const input = () => host.querySelector<HTMLTextAreaElement>("[data-bot-input]")!
 const sendButton = () => host.querySelector<HTMLButtonElement>("[data-bot-send]")!;
 const card = () => host.querySelector<HTMLElement>("[data-bot-pending]");
 const title = () => card()?.querySelector("[data-bot-pending-title]")?.textContent;
+/** The red triangle before the card's title. */
+const isRed = () => !!card()?.querySelector(".text-red-text");
 const cardAction = () => card()!.querySelector<HTMLButtonElement>("[data-bot-pending-action]");
 const row = (id: string) => host.querySelector<HTMLElement>(`[data-bot-queue-row='${id}']`)!;
 const mark = (id: string) => words(row(id).querySelector("[data-bot-queue-model]"));
@@ -643,6 +645,7 @@ describe("a waiting message", () => {
     server.queue = [waits(1, OPUS, { blockedReason: "model_unavailable" }), waits(2, HAIKU)];
     await show();
     expect(title()).toBe("Opus 5.5 isn’t available any more");
+    expect(isRed()).toBe(true);
     expect(cardAction()!.textContent).toBe("Send");
     expect(mark(uid(1))).toBeNull();
     expect(row(uid(1)).querySelector("[data-bot-queue-edit]")).not.toBeNull();
@@ -674,6 +677,7 @@ describe("a waiting message", () => {
     client.getBotOptions.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
     server.queue = [waits(1, OPUS, { blockedReason: "model_unavailable" })];
     await show();
+    expect(title()).toBe("Opus 5.5 isn’t available any more");
     expect(cardAction()!.getAttribute("aria-description")).toBe("Loading models");
     await click(cardAction());
     expect(client.sendBotQueueItem).not.toHaveBeenCalled();
@@ -683,6 +687,46 @@ describe("a waiting message", () => {
     expect(field()).toBe("Sonnet 5.5 High");
     await click(cardAction());
     expect(client.sendBotQueueItem.mock.lastCall).toEqual([ORG, BOT, uid(1), 1, SONNET]);
+  });
+
+  it("whose model is offered again is an ordinary one, and Send still names the model in the field", async () => {
+    server.queue = [waits(1, HAIKU, { blockedReason: "model_unavailable" })];
+    await show();
+    expect(title()).toBe("1 queued message");
+    expect(isRed()).toBe(false);
+    // It goes out with the field's model, so it doesn't claim to go with its own.
+    expect(mark(uid(1))).toBeNull();
+    expect(field()).toBe("Opus 5.5 High");
+    await click(cardAction());
+    expect(client.sendBotQueueItem.mock.calls).toEqual([[ORG, BOT, uid(1), 1, OPUS]]);
+  });
+
+  it("of another agent that is gone says so: nothing else on the page does", async () => {
+    server.options = { modelChange: true, agentChange: true, agents: [claude] };
+    server.queue = [waits(1, AUTO, { blockedReason: "model_unavailable" })];
+    await show();
+    expect(title()).toBe("Auto isn’t available any more");
+    expect(isRed()).toBe(true);
+    expect(host.querySelector("[data-bot-retry]")).toBeNull();
+  });
+
+  it.each([
+    ["the model is still offered, only not with its effort", () => {
+      const [opus, sonnet, haiku] = claude.models;
+      server.options = { modelChange: true, agents: [{ ...claude, models: [opus!, sonnet!, { ...haiku!, effortLevels: ["low"] }] }] };
+    }],
+    ["the models can't be read again", () => {
+      server.options = { modelChange: true, agents: [without("claude-haiku-5-5")] };
+      client.getBotOptions.mockRejectedValue(refused(500, "internal"));
+    }],
+  ])("is never refused in silence: %s", async (_name, change) => {
+    server.queue = [waits(1, HAIKU)];
+    await show();
+    change();
+    await click(cardAction());
+    expect(title()).toBe("1 queued message");
+    expect(card()!.textContent).toContain("Waiting 1");
+    expect(toast.error).toHaveBeenCalledTimes(1);
   });
 
   it("held for a reason this version doesn't know stays readable, and takes no other model", async () => {
@@ -709,6 +753,8 @@ describe("an agent without a model left", () => {
     expect(sendButton().getAttribute("aria-description")).toBe(reason);
     expect(host.querySelector("[data-bot-retry]")!.textContent).toContain(reason);
     expect(cardAction()!.getAttribute("aria-description")).toBe(reason);
+    expect(title()).toBe("1 queued message");
+    expect(isRed()).toBe(false);
     await click(cardAction());
     expect(client.sendBotMessage).not.toHaveBeenCalled();
     expect(client.sendBotQueueItem).not.toHaveBeenCalled();
@@ -800,6 +846,11 @@ describe("a disconnected agent", () => {
     expect(reasonOf(sendButton())).toBe(reason);
     expect(sendButton().disabled).toBe(true);
     expect(reasonOf(cardAction())).toBe(reason);
+    // One reason on the page: the card is an ordinary one.
+    expect(title()).toBe("1 queued message");
+    expect(isRed()).toBe(false);
+    expect(host.textContent!.split("disconnected")).toHaveLength(2);
+    expect(host.textContent).not.toContain("available");
     await click(cardAction());
     expect(client.sendBotMessage).not.toHaveBeenCalled();
     expect(client.sendBotQueueItem).not.toHaveBeenCalled();
@@ -823,6 +874,8 @@ describe("a disconnected agent", () => {
     expect(line()).toBeNull();
     expect(sendButton().disabled).toBe(false);
     expect(input().value).toBe("Check the refunds");
+    expect(title()).toBe("1 queued message");
+    expect(isRed()).toBe(false);
     await click(cardAction());
     expect(client.sendBotQueueItem.mock.calls).toEqual([[ORG, BOT, uid(1), 1, OPUS]]);
     await press(input(), "Enter");
@@ -946,6 +999,21 @@ describe("a disconnected agent", () => {
     await click(cardAction());
     expect(sends()).toMatchObject([{ choice: OPUS }, { text: "Check the refunds", choice: OPUS }]);
     expect(card()).toBeNull();
+  });
+
+  it("is noticed when a waiting message is refused: the line says it, not a notice too", async () => {
+    server.queue = [waits(1, OPUS)];
+    await show();
+    offers("cursor");
+    await click(cardAction());
+    expect(line()!.textContent).toBe("Claude is disconnectedReconnect");
+    expect(title()).toBe("1 queued message");
+    expect(isRed()).toBe(false);
+    expect(toast.error).not.toHaveBeenCalled();
+    await inSettings("claude", "cursor");
+    await click(cardAction());
+    expect(client.sendBotQueueItem.mock.lastCall).toEqual([ORG, BOT, uid(1), 1, OPUS]);
+    expect(server.queue).toEqual([]);
   });
 
   it("keeps a message that didn't wake the Bot, and says why Retry is off", async () => {
