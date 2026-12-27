@@ -93,6 +93,113 @@ import ZerosCore
         }
     }
 
+    @Test func aReaderHearsTheQuestionAndSeesItsAnswerWithoutLeaving() async throws {
+        let app = AppDependencies(transport: FixtureTransport(viewerQuestion: true), credentials: { FixtureTransport.account },
+                                  cache: GRDBChatCache.inMemory(), now: Date.init, uuid: UUID.init)
+        await app.session.open()
+        let scope = try #require(app.session.scope)
+        let workspace = scope.key.workspace("44444444-4444-4444-8444-444444444444")
+        await scope.workspaces.openWorkspace(workspace)
+        let store = try #require(scope.chats.store(for: ChatCacheKey(workspace: workspace, chatID: "chat-7")))
+        let model = SessionModel(store: store, scope: scope)
+        let before = model.desk.heard
+        let reading = Task { await model.chat.follow(model) }
+        defer { reading.cancel() }
+        await store.shown()
+        await store.open()
+        try await sessionWait { model.desk.readOnlyAsk != nil }
+        let heard = model.desk.heard
+        #expect(model.desk.spoken(from: before, to: heard) == "Which runner should the parity tests use?")
+        #expect(model.desk.spoken(from: heard, to: heard) == nil)
+        await store.noticed(revision: 2)
+        try await sessionWait { !model.desk.hasAsk }
+        #expect(model.chat.page?.items.filter { if case .answered = $0 { true } else { false } }.count == 1)
+        #expect(model.status(of: model.key.chatID) != .needsYou)
+    }
+
+    @Test func aReaderGetsTheSameFirstApprovalAndCounter() async throws {
+        let model = try await open("view-only") {
+            $0.messages = [.user("Check"), .raw("question", ["questions": [["prompt": "Which runner?"]]]),
+                           .tool("Bash", kind: "other", status: "pending", ["nativeToolCallId": "first"]),
+                           .tool("Edit", kind: "other", status: "pending", ["nativeToolCallId": "second"])]
+        }
+        let reading = Task { await model.chat.follow(model) }
+        defer { reading.cancel() }
+        try await sessionWait { model.chat.page != nil }
+        #expect(model.desk.place == SessionQuestionWords.counter(0, of: 3))
+        guard case .approval(let row)? = model.desk.readOnlyAsk else { throw SessionTestError.noAsk }
+        #expect(row.title == "Bash" && model.chat.page?.items.count == 1)
+    }
+
+    @Test(arguments: ["completed", "failed", "cancelled", "missing"])
+    func noRequestWithoutAnOpenTurn(_ status: String) async throws {
+        let model = try await open("view-only") {
+            $0.messages = [status == "missing" ? .user("Steer", ["steeredTurnId": "older"])
+                : .user("Check", ["turnSummary": ["status": .string(status)]]),
+                .raw("question", ["questions": [["prompt": "Which runner?"]]])]
+        }
+        let reading = Task { await model.chat.follow(model) }
+        defer { reading.cancel() }
+        try await sessionWait { model.chat.page != nil }
+        #expect(!model.desk.hasAsk && model.status(of: model.key.chatID) != .needsYou)
+    }
+
+    @Test(arguments: ["WebFetch", "Run: ls -l"])
+    func nativePermissionsAreDifferentFromOrdinaryTools(_ title: String) async throws {
+        let web = title == "WebFetch"
+        let input: [String: CloudJSONValue] = web ? ["url": "https://example.com", "prompt": "Read it"]
+            : ["command": "ls -l", "argv": ["ls", "-l"]]
+        for status in ["pending", "in_progress"] {
+            let model = try await open("view-only") {
+                $0.messages = [.user("Check"), .tool(title, kind: web ? "other" : "execute", input: input, status: status,
+                                                      ["nativeToolCallId": "native"])]
+            }
+            let reading = Task { await model.chat.follow(model) }
+            defer { reading.cancel() }
+            try await sessionWait { model.chat.page != nil }
+            #expect(model.desk.hasAsk == (status == "pending"))
+        }
+    }
+
+    @Test func aMarkedCodexPlanCanBeReadUntilSuperseded() async throws {
+        for newer in [false, true] {
+            let model = try await open("view-only") {
+                $0.messages = [.user("Plan"), .agent("Build this", ["codexPlanReady": true])]
+                if newer { $0.messages.append(.user("Continue")) }
+            }
+            let reading = Task { await model.chat.follow(model) }
+            defer { reading.cancel() }
+            try await sessionWait { model.chat.page != nil }
+            #expect(model.desk.front == nil && model.desk.hasAsk == !newer)
+        }
+    }
+
+    @Test func aPlanDotDoesNotMakeClosingOrArchivingStopAnAgent() async throws {
+        let model = try await open("chats-idle") {
+            $0.messages = [.user("Plan"), .agent("Build this", ["codexPlanReady": true])]
+        }
+        #expect(model.status(of: model.key.chatID) == .needsYou)
+        #expect(!model.hasAgentAtWork(model.listedChat) && !model.hasAgentAtWork)
+    }
+
+    @Test(arguments: ["unknown", "someone", FixtureTransport.account.accountID])
+    func aSharedReviewBelongsToTheSenderOfItsTurn(_ actor: String) async throws {
+        let model = try await open("chats-idle") {
+            $0.workspace["teamWriting"] = 1
+            $0.workspace["canExecute"] = true
+            if actor != "unknown" { $0.senders = ["opening": actor] }
+            $0.messages = [.user("Plan", id: "opening"), .tool("ExitPlanMode", kind: "switch_mode", input: ["plan": "Build"],
+                output: ["zerosPlanReview": "99999999-9999-4999-8999-999999999999"], status: "pending")]
+        }
+        let reading = Task { await model.chat.follow(model) }
+        defer { reading.cancel() }
+        try await sessionWait { model.chat.page != nil }
+        let mine = actor == FixtureTransport.account.accountID
+        if mine { try await sessionWait { model.desk.front != nil } }
+        await sessionSettle()
+        #expect(model.desk.hasAsk && (model.desk.front != nil) == mine)
+    }
+
     /// A workspace that needs a newer app opens on its chat, to read.
     @Test func aWorkspaceForANewerAppCanBeRead() async throws {
         let app = AppDependencies(transport: FixtureTransport(), credentials: { FixtureTransport.account },

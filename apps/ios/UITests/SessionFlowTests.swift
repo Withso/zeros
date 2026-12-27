@@ -119,6 +119,23 @@ final class SessionFlowTests: SessionAsksCase {
         XCTAssertFalse(allow.exists || send.exists)
     }
 
+    @MainActor func testOnlyTheActingUserCanAnswerTheSharedQuestion() throws {
+        var app = try open("Needs you", in: Self.own, "-fixture-their-turn")
+        let card = element(app, "ask-question")
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Which runner should the parity tests use?"].exists)
+        XCTAssertEqual(card.buttons.count, 0)
+        XCTAssertFalse(app.buttons["ask-send"].exists)
+        shoot(app, "shared-question-reading", settled: card)
+        app.terminate()
+
+        app = try open("Needs you", in: Self.own, "-fixture-my-turn")
+        let send = app.buttons["ask-send"]
+        XCTAssertTrue(send.waitForExistence(timeout: 10))
+        press(send)
+        goes(app, "ask-question", within: 10)
+    }
+
     // MARK: Reading
 
     @MainActor func testViewerReadsTheQuestionThenItsAnswer() throws {

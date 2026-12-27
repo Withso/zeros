@@ -91,6 +91,10 @@ actor FixtureTransport: ShellTransport {
         var revisited = template
         revisited["id"] = Self.writableID
         revisited["readOnly"] = false
+        if Self.sharedActor != nil {
+            revisited["teamWriting"] = 1
+            revisited["canExecute"] = true
+        }
         // Awake, as the chat boards draw it; `-fixture-asleep` shows the Send board's sleeping workspace.
         revisited["state"] = Self.asleep ? "stopped" : "running"
         revisited["name"] = "Recently revisited"
@@ -102,7 +106,7 @@ actor FixtureTransport: ShellTransport {
         archived["createdAt"] = "2025-11-01T00:00:00.000Z"
         archived["archivedAt"] = sample.createdAt
         var viewer = template
-        if Self.viewerAsk { viewer["state"] = "running" }
+        if viewerAsk { viewer["state"] = "running" }
         return [viewer, shared, archived] + (Self.gone.withLock { $0 } ? [] : [revisited]) + created + (Self.lists ? try Self.listRows(sample) : [])
     }
 
@@ -111,6 +115,11 @@ actor FixtureTransport: ShellTransport {
     /// one is idle.
     static let lists = ProcessInfo.processInfo.arguments.contains("-fixture-lists")
     static let asleep = ProcessInfo.processInfo.arguments.contains("-fixture-asleep")
+    static var sharedActor: String? {
+        if slow.contains("-fixture-my-turn") { return account.accountID }
+        if slow.contains("-fixture-their-turn") { return "99999999-9999-4999-8999-999999999999" }
+        return nil
+    }
     /// `-fixture-slow-create`: a new workspace stays on its way until the app ends, as on the New workspace board's
     /// Creating frame, so that frame can't finish before it is drawn.
     static let slowCreate = ProcessInfo.processInfo.arguments.contains("-fixture-slow-create")
@@ -317,7 +326,11 @@ actor FixtureTransport: ShellTransport {
     }
 
     private static let viewerApproval = ProcessInfo.processInfo.arguments.contains("-fixture-viewer-approval")
-    private static let viewerAsk = viewerApproval || ProcessInfo.processInfo.arguments.contains("-fixture-viewer-question")
+    private let viewerAsk: Bool
+
+    init(viewerQuestion: Bool = ProcessInfo.processInfo.arguments.contains("-fixture-viewer-question")) {
+        viewerAsk = Self.viewerApproval || viewerQuestion
+    }
 
     /// The viewer gets the question and its later answer at the same index, without a bridge frame.
     private func viewerRow(answered: Bool) throws -> [String: Any] {
@@ -364,7 +377,7 @@ actor FixtureTransport: ShellTransport {
             ?? "FixtureTranscript")
         let own = written.filter { $0.workspace == key.workspace.workspaceID && $0.chat == key.chatID }
         func row(_ index: Int) throws -> [String: Any] {
-            if Self.viewerAsk, key.workspace.workspaceID == workspaceID, key.chatID == "chat-7", index == 2 {
+            if viewerAsk, key.workspace.workspaceID == workspaceID, key.chatID == "chat-7", index == 2 {
                 return try viewerRow(answered: false)
             }
             let place = index - (history.messageCount - own.count)
@@ -399,7 +412,7 @@ actor FixtureTransport: ShellTransport {
 
     func since(_ key: ChatCacheKey, revision: Int) throws -> CloudHistoryReply<CloudMessageDeltaResult> {
         let history = try history(key)
-        if Self.viewerAsk, !Self.viewerApproval, key.workspace.workspaceID == workspaceID, key.chatID == "chat-7" {
+        if viewerAsk, !Self.viewerApproval, key.workspace.workspaceID == workspaceID, key.chatID == "chat-7" {
             return try decode(["result": ["resync": false, "fromRevision": revision, "revision": 2,
                                           "messageCount": 3, "rows": revision == 1 ? [try viewerRow(answered: true)] : []]])
         }
@@ -538,6 +551,15 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
         let chat = frame["chatId"] as? String ?? ""
         switch type {
         case "AGENT_LOAD_SESSION" where chat == "chat-7":
+            if let actor = FixtureTransport.sharedActor {
+                push(["type": "AGENT_SESSION_LOADED", "agentId": "claude", "sessionId": "exec-7",
+                      "executionId": "exec-7", "promptActive": true])
+                if !answered.contains("q:runner-question") { push(Self.question) }
+                push(["type": "AGENT_SESSION_UPDATE", "agentId": "claude", "chatId": chat, "executionId": "exec-7",
+                      "notification": ["sessionId": "exec-7", "update": ["sessionUpdate": "turn_state", "turnId": "turn",
+                                                                         "state": "running", "startedAt": 1, "actingUserId": actor]]])
+                return
+            }
             if !answered.contains("q:runner-question") { push(Self.question) }
             if !answered.contains("p:delete-runner") { push(Self.approval) }
         case "AGENT_QUESTION_RESPONSE", "AGENT_PERMISSION_RESPONSE":
