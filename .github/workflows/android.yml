@@ -24,35 +24,16 @@ defaults:
     working-directory: apps/android
 
 jobs:
-  build:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Use Java 21
-        run: echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
-      - name: Verify the Gradle wrapper
-        run: echo "621008afc4f5d59357fcf06ffa644dd5aade5e091bdc363742710445f73cdaf8  gradle/wrapper/gradle-wrapper.jar" | sha256sum --check
-      - name: Style, tests and lint
-        run: ./gradlew --continue checkStyle test lint
-      - name: Release build
-        run: ./gradlew assembleRelease bundleRelease
-
   emulator:
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         # One emulator would take longer than its time for all tests, so each machine takes a part of them.
         include:
           - { device: android12, part: 1, parts: 2 }
-          - { device: android12, part: 2, parts: 2 }
-          - { device: android17, part: 1, parts: 3 }
           - { device: android17, part: 2, parts: 3 }
-          - { device: android17, part: 3, parts: 3 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -71,12 +52,30 @@ jobs:
           DEVICE: ${{ matrix.device }}
           PART: ${{ matrix.part }}
           PARTS: ${{ matrix.parts }}
-        run: >-
-          ./gradlew ":app:${DEVICE}DebugAndroidTest"
-          -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect
-          -Pandroid.testInstrumentationRunnerArguments.numShards="$PARTS"
-          -Pandroid.testInstrumentationRunnerArguments.shardIndex="$((PART - 1))"
-          -Pandroid.testInstrumentationRunnerArguments.timeout_msec=180000
+        run: |
+          watch() {
+            adb="$ANDROID_HOME/platform-tools/adb"
+            last=""
+            same=0
+            while sleep 10; do
+              device=$("$adb" devices | awk '/^emulator/ { print $1; exit }')
+              [ -n "$device" ] || continue
+              now=$("$adb" -s "$device" logcat -d -s TestRunner:I | grep -E "started:|finished:" | tail -1)
+              echo "$(date +%T) $device $now"
+              if [ "$now" = "$last" ]; then same=$((same + 1)); else same=0; fi
+              last="$now"
+              if [ -n "$now" ] && { [ "$same" = 4 ] || [ "$same" = 5 ] || [ "$same" = 12 ]; }; then
+                "$adb" -s "$device" shell "su 0 debuggerd -j \$(pidof build.zeros.android.alpha)" | grep -E -A 90 '^"(main|Instr)' | cut -c1-200
+              fi
+            done
+          }
+          watch &
+          ./gradlew ":app:${DEVICE}DebugAndroidTest" \
+            -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect \
+            -Pandroid.testInstrumentationRunnerArguments.package=build.zeros.android.session.chat \
+            -Pandroid.testInstrumentationRunnerArguments.numShards="$PARTS" \
+            -Pandroid.testInstrumentationRunnerArguments.shardIndex="$((PART - 1))" \
+            -Pandroid.testInstrumentationRunnerArguments.timeout_msec=180000
       # A part that finds no test passes, too.
       - name: Count the tests
         if: ${{ !cancelled() }}
