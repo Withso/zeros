@@ -114,6 +114,23 @@ suite("durable cloud prompt delivery", () => {
     expect((await send(prompt())).status).toBe(201);
   });
 
+  it.each([undefined, false])("replays accepted Fast messages when wake support is %s on a cold server", async ready => {
+    const input = prompt(undefined, { speed: "fast" });
+    const send = (api: Hono, change = {}) => api.request(`/v1/cloud-v2/workspaces/${workspace.id}/prompts`, {
+      method: "POST", headers: { "content-type": "application/json", "X-Zeros-Client-Features": "prompt-speed-v1" },
+      body: JSON.stringify({ ...input, ...change }),
+    });
+    const first = await send(app());
+    expect(first.status).toBe(201);
+    const cold = app(creator, true, async () => ready);
+    const replay = await send(cold);
+    expect(replay.status).toBe(200);
+    expect(await replay.json()).toEqual(await first.json());
+    expect((await send(cold, { speed: "off" })).status).toBe(409);
+    expect((await send(cold, { userMessageId: randomUUID() })).status).toBe(503);
+    expect((await (await status()).json()).items).toHaveLength(1);
+  });
+
   it.each(["fast", "off"])("freezes %s with the message, including replay and the first chat read", async speed => {
     const input = prompt(undefined, { speed }), path = `/v1/cloud-v2/workspaces/${workspace.id}/prompts`;
     const features = "prompt-cancel-cause-v1, prompt-speed-v1";

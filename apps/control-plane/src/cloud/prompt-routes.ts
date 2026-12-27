@@ -32,10 +32,10 @@ export function createCloudV2PromptRoutes(outbox: CloudV2PromptOutbox, authorize
     if (!parsed.success || !lastStop.success || parsed.data.speed !== undefined &&
         (parsed.data.planReview || !promptStatusFields(c.req.header("X-Zeros-Client-Features")).features?.has(CLOUD_PROMPT_SPEED_FEATURE)))
       throw new HttpError(400, "invalid_request", "Invalid cloud prompt");
-    if (parsed.data.speed !== undefined && !await promptSpeedReady?.())
-      throw new HttpError(503, "prompt_speed_unavailable", "Speed selection is unavailable. Try again after the worker update.");
+    // Fetch runtime metadata outside the workspace lock. Only a new send needs a capable boot.
+    const speedReady = parsed.data.speed !== undefined && await promptSpeedReady?.() === true;
     const { receipt, replay } = await outbox.enqueue(id(c.req.param("id")), c.get("user").id, parsed.data, c.get("user"), { device: localDeviceHeaders(c, true),
-      lastStop: lastStop.data === "none" ? null : lastStop.data });
+      speedReady, lastStop: lastStop.data === "none" ? null : lastStop.data });
     return c.json({ receipt }, replay ? 200 : 201);
   });
   app.get(path, async c => {

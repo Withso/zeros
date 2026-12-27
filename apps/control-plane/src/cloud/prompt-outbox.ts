@@ -177,7 +177,7 @@ export class CloudV2PromptOutbox {
     options?: { tx?: Tx | undefined; botParent?: true; botContinuation?: boolean; requestHash?: string; apiSession?: boolean; sessionName?: string | undefined;
       createdBySessionId?: string | null | undefined; device?: LocalDeviceBinding | undefined;
       /** The app sends this message by itself. The last Stop by a person that it knew of: null for none. */
-      lastStop?: string | null | undefined;
+      lastStop?: string | null | undefined; speedReady?: boolean;
       senderCredential?: CloudApiPrompt["senderCredential"]; handedOver?: HandedOver | undefined; over?: CloudApiPrompt["over"]; executionAdmission?: PromptExecutionAdmission; authorize?: ((tx: Tx) => Promise<void>) | undefined }): Promise<{ receipt: CloudV2PromptReceipt; replay: boolean; createdBySessionId: string | null; steer: boolean }> {
     const parsed = prompts.CloudV2PromptSchema.safeParse(raw);
     if (!parsed.success) throw new HttpError(400, "invalid_request", "Invalid cloud prompt");
@@ -222,6 +222,8 @@ export class CloudV2PromptOutbox {
         if (previous.creator_user_id !== userId || previous.payload_hash !== hash) throw conflict();
         return { receipt: previous.receipt, replay: true, createdBySessionId: previous.created_by_session_id, steer: previous.payload?.mode === "steer" };
       }
+      if (payload.speed !== undefined && !options?.speedReady)
+        throw new HttpError(503, "prompt_speed_unavailable", "Speed selection is unavailable. Try again after the worker update.");
       // The workspace lock orders this with a Stop from any device.
       if (options?.lastStop !== undefined && options.lastStop !== (workspace.person_stopped_at?.toISOString() ?? null))
         throw new HttpError(409, "workspace_stopped", "This workspace was stopped after this message was planned");
