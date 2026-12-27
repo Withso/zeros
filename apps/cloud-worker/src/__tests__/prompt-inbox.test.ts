@@ -184,7 +184,7 @@ it.each(["npm run dev -- --port 3000", "pnpm test src/server/router.test.ts", "p
     call.body.userMessageId === followUp.payload.userMessageId && call.body.state === "completed")).toBe(true);
 });
 
-it.each(["settings", "plan", "workflow"] as const)("keeps the FIFO behind a dev server when %s would prevent safe reuse", async reason => {
+it.each(["settings", "speed", "plan", "workflow"] as const)("keeps the FIFO behind a dev server when %s would prevent safe reuse", async reason => {
   const drivers: FakeDriver[] = [];
   const f = await setup({ agent: "claude", interactions: true, createDriver: () => {
     const driver = new FakeDriver(); drivers.push(driver); return driver;
@@ -193,6 +193,7 @@ it.each(["settings", "plan", "workflow"] as const)("keeps the FIFO behind a dev 
   const followUp = delivery(randomUUID(), "chat", "0", "2", "claude");
   const later = delivery(randomUUID(), "chat", "0", "3", "claude");
   const payload = { ...followUp.payload,
+    ...(reason === "speed" ? { speed: "fast" as const } : {}),
     ...(reason === "settings" ? { model: "claude-opus-4-7", effort: "max" } : {}),
     ...(reason === "plan" ? { permissionMode: "plan" as const } : {}),
   };
@@ -221,6 +222,7 @@ it.each(["settings", "plan", "workflow"] as const)("keeps the FIFO behind a dev 
   await until(() => drivers.reduce((sum, current) => sum + current.prompts.length, 0)).toBe(2);
   expect(f.relay.calls.filter(call => call.op === "begin").at(-1)?.body.userMessageId).toBe(followUp.payload.userMessageId);
   const nextDriver = drivers.at(-1)!;
+  if (reason === "speed") expect(nextDriver.opened).toMatchObject({ speed: "fast", fast: true });
   if (reason === "settings") expect(nextDriver.opened).toMatchObject({ model: payload.model, effort: payload.effort });
   if (reason === "plan") expect(nextDriver.modes).toContain("plan");
   nextDriver.complete();
@@ -332,6 +334,85 @@ it("requires a fresh delivery ACK after restart before any acknowledged queued i
     const recovered = await setup({ directory: copy, relay });
     await until(() => recovered.driver.prompts.length).toBe(1); recovered.driver.complete();
   } finally { ready.resolve(); }
+});
+
+it("persists speed across restart without changing the old worker's strict outbox record and fences replay", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "zeros-outbox-speed-")); directories.push(directory);
+  const store = await SessionStore.open(directory, WORKSPACE_KEY), item = delivery();
+  await store.selectAgent({ id: "chat", folder: directory, agentId: "codex", agentName: "Codex", executionId: "run" }, () => {});
+  const first = { ...item, payload: { ...item.payload, speed: "fast" as const } };
+  const queued = await store.receiveOutbox(first, () => {});
+  await store.acknowledgeOutbox("chat", queued.requestId, "inboxed");
+  const reopened = await SessionStore.open(directory, WORKSPACE_KEY);
+  const saved = reopened.outboxEntries("chat")[0]!.entry;
+  expect(saved).toMatchObject({ speed: "fast", outbox: { acknowledged: false } });
+  expect(saved.outbox).not.toHaveProperty("speed");
+  await expect(reopened.receiveOutbox({ ...item, payload: { ...item.payload, speed: "off" } }, () => {})).rejects.toThrow("different content");
+  await expect(reopened.receiveOutbox(item, () => {})).rejects.toThrow("different content");
+  await reopened.receiveOutbox({ ...first, deliveryId: randomUUID() }, () => {});
+  expect(reopened.outboxEntries("chat")).toHaveLength(1);
+});
+
+it("saves an explicit Off even if the earlier message omitted speed", async () => {
+  const f = await setup(), next = delivery(randomUUID(), "chat", "0", "2");
+  Object.assign(next.payload, { speed: "off" });
+  f.relay.enqueue({ prompts: [delivery()], stops: [] });
+  await until(() => f.driver.prompts.length).toBe(1);
+  f.driver.complete();
+  f.relay.enqueue({ prompts: [next], stops: [] });
+  await until(() => f.driver.prompts.length).toBe(2);
+  expect((await persisted(f.directory))[0].chat).toMatchObject({ fast: false, speed: "off" });
+  f.driver.complete();
+});
+
+it("rechecks speed when steering approval arrives after a live settings change", async () => {
+  const relay = new PullRelay(), first = delivery(), next = delivery(randomUUID(), "chat", "0", "2"), gate = defer<unknown>();
+  Object.assign(first.payload, { speed: "fast" });
+  Object.assign(next.payload, { speed: "fast", mode: "steer" });
+  const drivers = [new FakeDriver(), new FakeDriver()]; let opens = 0;
+  const f = await setup({ relay, createDriver: () => drivers[opens++]! });
+  relay.enqueue({ prompts: [first], stops: [] });
+  await until(() => drivers[0]!.prompts.length).toBe(1);
+  relay.onBegin = () => gate.promise;
+  try {
+    relay.enqueue({ prompts: [next], stops: [] });
+    await until(() => relay.calls.filter(call => call.op === "begin").length).toBe(2);
+    const frame = browserFrame("AGENT_UPDATE_CONFIG", { agentId: "codex", chatId: "chat", sessionId: drivers[0]!.opened!.sessionId,
+      env: { ZEROS_FAST_MODE: "0", ZEROS_THINKING_EFFORT: "low" } });
+    const agents = (f.worker as unknown as { agents: Agents }).agents;
+    await agents.handle({ id: CLIENT_A, send: async () => {} }, frame as Parameters<Agents["handle"]>[1]);
+    await until(async () => (await persisted(f.directory))[0].chat.speed).toBe("off");
+    gate.resolve({ dispatch: true, state: "dispatching" });
+    await until(async () => (await persisted(f.directory))[0].inbox[1].outbox.steerDeclined).toBe(true);
+    expect(drivers[0]!.steers).toHaveLength(0);
+    drivers[0]!.complete();
+    await until(() => drivers[1]!.prompts.length).toBe(1);
+    expect(drivers[1]!.opened).toMatchObject({ speed: "fast", fast: true });
+    drivers[1]!.complete();
+  } finally { gate.resolve({ dispatch: true, state: "dispatching" }); }
+});
+
+it("steers only at the running speed and runs the queued Off choice on the next turn", async () => {
+  const drivers = [new FakeDriver(), new FakeDriver()]; let opens = 0;
+  const f = await setup({ createDriver: () => drivers[opens++]! });
+  const first = delivery(), same = delivery(randomUUID(), "chat", "0", "2"), changed = delivery(randomUUID(), "chat", "0", "3");
+  Object.assign(first.payload, { speed: "fast" });
+  Object.assign(same.payload, { mode: "steer", speed: "fast" });
+  Object.assign(changed.payload, { mode: "steer", speed: "off" });
+  f.relay.enqueue({ prompts: [first], stops: [] });
+  await until(() => drivers[0]!.prompts.length).toBe(1);
+  expect(drivers[0]!.opened).toMatchObject({ fast: true, speed: "fast" });
+  f.relay.enqueue({ prompts: [same], stops: [] });
+  await until(() => drivers[0]!.steers.length).toBe(1);
+  f.relay.enqueue({ prompts: [changed], stops: [] });
+  await until(async () => (await persisted(f.directory))[0].inbox[2]?.outbox?.acknowledged).toBe(true);
+  expect((await persisted(f.directory))[0].chat).toMatchObject({ fast: true, speed: "fast" });
+  drivers[0]!.complete();
+  await until(() => drivers[1]!.prompts.length).toBe(1);
+  expect(drivers[0]!.steers).toHaveLength(1);
+  expect(drivers[1]!.opened).toMatchObject({ fast: false, speed: "off" });
+  expect((await persisted(f.directory))[0].chat).toMatchObject({ fast: false, speed: "off" });
+  drivers[1]!.complete();
 });
 
 it("honors the saved model and effort of each message in FIFO order", async () => {

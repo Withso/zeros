@@ -5,7 +5,7 @@ import { CLAUDE_OUTPUT_STYLE_ENV_VAR, DEFAULT_CLAUDE_OUTPUT_STYLE, isClaudeOutpu
 import { claudeAutoCompactWindowFromEnv, type ClaudeAutoCompactWindow } from "@zeros/protocol/context-usage";
 import { cursorCommitCreditFromEnv } from "@zeros/protocol/cursor-commit-credit";
 import type { SessionToolQuery, SessionToolsInventorySnapshot } from "@zeros/protocol/agent-extensions";
-import { codexSpeedFromEnv, type ChatSpeed } from "@zeros/protocol/codex-service-tiers";
+import { chatSpeed, codexSpeedFromEnv, type ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 import { cleanTurnRun } from "@zeros/protocol/turns";
 import { AgentInteractions } from "./interactions";
 import { INPUT_CANCELLED, INPUT_STOPPED, INPUT_TIMEOUT } from "./sessions/interaction-history";
@@ -74,7 +74,7 @@ interface Runtime {
    * conversation to it (resumedFresh), once, on the load reply or the next binding update. */
   resumedFresh?: boolean;
   cancelling?: Promise<"succeeded" | "failed" | "cancelled">;
-  active?: InboxEntry; nativeRunning?: boolean; background?: BackgroundTasksUpdate;
+  active?: InboxEntry; activeSpeed?: ChatSpeed; nativeRunning?: boolean; background?: BackgroundTasksUpdate;
   workflowRunning?: boolean;
   /** A user's Compact now, from the provider's acceptance until it settles. Holds turns and keeps the machine awake. */
   compacting?: Promise<void>;
@@ -104,7 +104,7 @@ interface Runtime {
   workspaceTools?: WorkspaceToolGrant;
   botTools?: BotParentTools;
   /** Team sharing (activated): the person this turn runs as, from its lease. The driver lives only as long as it. */
-  context?: { id: string; lease: CloudV2TurnLease; env?: { directory: string; variables: Record<string, string>; unexported?: Unexported }; ended?: CloudV2ContextReason; backgroundHeld?: true };
+  context?: { id: string; lease: CloudV2TurnLease; speed?: InboxEntry["speed"]; env?: { directory: string; variables: Record<string, string>; unexported?: Unexported }; ended?: CloudV2ContextReason; backgroundHeld?: true };
   contextRetirement?: Promise<void>;
   /** Non-activated Codex: when the route last needed its driver (idleCodexDriver), and whether an idle close parked it. */
   usedAt?: number; idleClosed?: boolean;
@@ -116,6 +116,7 @@ interface Runtime {
 /** lease: begin-lease-v1, the new turn's lease from the begin reply (used once, instead of a turn-lease request). */
 export interface OutboxAssignment { actingUser: CloudV2Actor; contextId: string; mode: "prompt" | "steer" | "follow-up"; lease?: CloudV2TurnLease }
 type OutboxDispatch = (entry: InboxEntry, reuseContextId?: string) => Promise<boolean | OutboxAssignment>;
+const matchesSpeed = (route: Runtime, entry: InboxEntry) => entry.speed === undefined || entry.speed === chatSpeed(route.speed, route.fast);
 const contextCode = (error: unknown) => error && typeof error === "object" && "contextCode" in error ? error.contextCode : undefined;
 
 const VERSIONS = { codex: "0.180.0", claude: "0.3.356", cursor: "1.7.0" };
@@ -481,13 +482,13 @@ export class Agents {
 
   private async admitOutbox(item: CloudV2PromptDelivery, signal?: AbortSignal): Promise<InboxEntry> {
     const { payload } = item;
-    if (this.config.botParent && (!this.botParent || payload.planReview || payload.bubble?.attachments?.length ||
+    if (this.config.botParent && (!this.botParent || payload.planReview || payload.speed !== undefined || payload.bubble?.attachments?.length ||
         !validBotPrompt(this.config, payload.chatId, payload.agentId, payload.prompt, payload)))
       throw new WorkspaceError("invalid-params", "Invalid Bot parent delivery.");
     const reviewer = this.acting ? item.senderUserId : undefined;
     if (payload.planReview) {
       if (this.config.agentInteractions !== 1 || payload.agentId !== "claude" || payload.mode !== "prompt" ||
-          payload.permissionMode !== undefined || payload.model !== undefined || payload.effort !== undefined ||
+          payload.permissionMode !== undefined || payload.model !== undefined || payload.effort !== undefined || payload.speed !== undefined ||
           payload.prompt.length !== 1 || payload.prompt[0]?.type !== "text")
         throw new WorkspaceError("invalid-params", "Invalid Cloud plan review action.");
       if (this.acting && !reviewer) throw new WorkspaceError("session-expired", "This plan is no longer waiting for your review.");
@@ -506,6 +507,7 @@ export class Agents {
     await this.open({ id: "outbox", send: async () => {} }, createMessage({ type: "AGENT_NEW_SESSION", source: "browser",
       chatId: payload.chatId, agentId: payload.agentId, cwd: this.scope.root, workspaceId: this.scope.workspace.id,
       env: { ...(this.config.botParent ? { ZEROS_PERMISSION_MODE: "plan", ZEROS_FAST_MODE: this.config.botParent.fast ? "1" : "0" } : {}),
+        ...(payload.speed !== undefined ? { ZEROS_FAST_MODE: payload.speed === "fast" ? "1" : "0" } : {}),
         ...(payload.model ? { [MODEL_ENV[payload.agentId]]: payload.model } : {}), ...(payload.effort ? { ZEROS_THINKING_EFFORT: payload.effort } : {}) },
     }), true, signal, { ...(item.sessionName?.trim() ? { title: item.sessionName.trim() } : {}) });
     const route = this.chats.get(payload.chatId)!;
@@ -532,10 +534,11 @@ export class Agents {
     }
     if (!route || route.closed || route.cancelling || route.stopInFlight || route.outboxSteering) return;
     const next = this.store.outboxEntries(chatId).find(({ entry }) => entry.state === "queued" && entry.outbox?.acknowledged)?.entry;
-    const matchesActiveMode = () => next?.outbox?.permissionMode === undefined || next.outbox.permissionMode === route.activePermissionMode;
+    const matchesActiveSettings = () => !!next?.outbox && next.outbox.model === route.model && next.outbox.effort === route.effort &&
+      (next.speed === undefined || next.speed === route.activeSpeed && matchesSpeed(route, next)) &&
+      (next.outbox.permissionMode === undefined || next.outbox.permissionMode === route.activePermissionMode);
     if (!this.config.botParent && route.active && route.nativeRunning && next?.outbox?.mode === "steer" && !next.outbox.steerDeclined &&
-        next.outbox.model === route.model && next.outbox.effort === route.effort &&
-        matchesActiveMode() && !route.interactions?.blocking) {
+        matchesActiveSettings() && !route.interactions?.blocking) {
       const active = route.active, stopping = route.stopping;
       route.outboxSteering = (async () => {
         const content = await preparePromptFiles(this.scope, next.prompt);
@@ -554,7 +557,7 @@ export class Agents {
         if (assigned) {
           const joined = !this.acting || await this.leaseSteer(route, entry, assigned);
           if (route.closed || stopping !== route.stopping) outcome = "interrupted";
-          else if (!joined || route.active !== active || !route.nativeRunning || !matchesActiveMode() || route.interactions?.blocking) outcome = "queued";
+          else if (!joined || route.active !== active || !route.nativeRunning || !matchesActiveSettings() || route.interactions?.blocking) outcome = "queued";
           else outcome = await route.driver!.steer(this.withSender(entry, expandVisualize(content)));
         }
         await this.store.finishOutboxSteer(chatId, entry.requestId, outcome, active.userMessageId, revoked);
@@ -1386,7 +1389,7 @@ export class Agents {
       return;
     }
     if (route.context) throw tagged(new WorkspaceError("session-expired", "The preceding turn is still retiring."), "context_not_live");
-    const context: NonNullable<Runtime["context"]> = { id: assigned.contextId, lease: await this.lease(route, entry, assigned) };
+    const context: NonNullable<Runtime["context"]> = { id: assigned.contextId, lease: await this.lease(route, entry, assigned), speed: entry.speed };
     route.context = context;
     // Revoked, refused at renewal or expired: the person's turn stops now; the settled turn then retires the context.
     this.contexts?.onEnd(context.id, reason => {
@@ -1579,15 +1582,22 @@ export class Agents {
         try {
           // Hold the background lease through begin. A drain during admission must not replace its driver.
           if (route.context && !this.hasBackgroundOrPending(route)) await this.retireContext(route);
-          if (this.config.botParent && (entry.planReview || !validBotPrompt(this.config, route.chatId, route.agentId, entry.prompt, entry.outbox)))
+          if (this.config.botParent && (entry.planReview || entry.speed !== undefined || !validBotPrompt(this.config, route.chatId, route.agentId, entry.prompt, entry.outbox)))
             throw new WorkspaceError("invalid-params", "Invalid persisted Bot turn.");
           const review = entry.planReview;
           const requestId = entry.requestId;
           if (review) this.store.parkedPlanText(route.chatId, review.id, entry.reviewerUserId);
           const content = entry.outbox && !review ? await preparePromptFiles(this.scope, entry.prompt) : entry.prompt;
-          if (!review && entry.outbox && (route.model !== entry.outbox.model || route.effort !== entry.outbox.effort)) {
-            route.model = entry.outbox.model; route.effort = entry.outbox.effort; route.login = undefined;
-            await this.store.update(route.chatId, draft => { draft.chat!.model = route.model ?? null; draft.chat!.effort = route.effort ?? ""; });
+          if (!review && entry.outbox && (route.model !== entry.outbox.model || route.effort !== entry.outbox.effort ||
+              entry.speed !== undefined && entry.speed !== route.speed)) {
+            if (route.model !== entry.outbox.model || route.effort !== entry.outbox.effort || !matchesSpeed(route, entry)) route.login = undefined;
+            route.model = entry.outbox.model; route.effort = entry.outbox.effort;
+            const speed = entry.speed;
+            if (speed !== undefined) { route.speed = speed; route.fast = speed === "fast"; }
+            await this.store.update(route.chatId, draft => {
+              draft.chat!.model = route.model ?? null; draft.chat!.effort = route.effort ?? "";
+              if (speed !== undefined) { draft.chat!.speed = speed; draft.chat!.fast = speed === "fast"; }
+            });
           }
           if (!review && entry.outbox?.permissionMode !== undefined) {
             const mode = entry.outbox.permissionMode;
@@ -1708,7 +1718,7 @@ export class Agents {
                           completion = driver.prompt(this.withEnvNotice(route, prompt));
                           void completion.catch(() => {});
                           route.permissionMode = mode;
-                          route.nativeRunning = true; route.activePermissionMode = mode;
+                          route.nativeRunning = true; route.activePermissionMode = mode; route.activeSpeed = chatSpeed(route.speed, route.fast);
                         });
                       } catch (error) {
                         if (priorModeId !== effective && route.driver === driver && !route.closed)
@@ -1724,7 +1734,8 @@ export class Agents {
                   if (route.closed || stopping !== route.stopping || reusedContext && (route.context !== reusedContext ||
                       route.driver !== reusedDriver || route.modeRevision !== modeRevision || !this.canReuseTurnContext(route, admittedEntry)))
                     return { completion: Promise.resolve<PromptResponse>({ stopReason: "cancelled" }) };
-                  route.nativeRunning = true; route.activePermissionMode = route.permissionMode ?? "bypass";
+                  if (!matchesSpeed(route, admittedEntry)) throw new WorkspaceError("invalid-params", "The chat speed changed before this message could run.");
+                  route.nativeRunning = true; route.activePermissionMode = route.permissionMode ?? "bypass"; route.activeSpeed = chatSpeed(route.speed, route.fast);
                   const completion = route.driver!.prompt(this.config.botParent ? content : this.withEnvNotice(route, this.withSender(admittedEntry, content))); void completion.catch(() => {});
                   // Release mode admission immediately; a live turn still accepts mode controls.
                   return { completion };
@@ -1990,6 +2001,7 @@ export class Agents {
         route.workflowRunning || route.background?.activity && route.background.activity.state !== "idle") return false;
     return !entry || !!entry.outbox && !entry.planReview && entry.senderUserId === context.lease.userId &&
       entry.outbox.model === route.model && entry.outbox.effort === route.effort &&
+      (entry.speed === undefined || entry.speed === context.speed && matchesSpeed(route, entry)) &&
       (entry.outbox.permissionMode === undefined || entry.outbox.permissionMode === (route.permissionMode ?? "bypass"));
   }
 
@@ -2002,7 +2014,7 @@ export class Agents {
       (background.tasks.length > 0 && (
         route.driver?.promptRequiresRestart === true ||
         (!!entry?.outbox && (
-          entry.outbox.model !== route.model || entry.outbox.effort !== route.effort ||
+          entry.outbox.model !== route.model || entry.outbox.effort !== route.effort || !matchesSpeed(route, entry) ||
           (entry.outbox.permissionMode !== undefined && entry.outbox.permissionMode !== (route.permissionMode ?? "bypass"))
         ))
       ))

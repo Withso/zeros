@@ -85,7 +85,7 @@ database("begin-time actors through the real desktop and worker routes", () => {
     expect(actor).toEqual({ acting_user_id: f.creator.id, acting_generation: "1" });
   });
 
-  it.each(["same", "same batched", "steer", "failed", "cancelled", "different", "legacy"] as const)("fences retained background leases for a %s follow-up", async placement => {
+  it.each(["same", "same batched", "steer", "failed", "cancelled", "different", "speed", "legacy"] as const)("fences retained background leases for a %s follow-up", async placement => {
     const creator = await f.login(f.creator), viewer = await f.login(f.viewer);
     await f.activate();
     const features = placement === "legacy" ? f.features : `${f.features},begin-lease-v1,shared-turn-follow-ups-v1${placement === "same batched" ? ",history-batch-v1,turn-events-v1" : ""}`;
@@ -108,8 +108,11 @@ database("begin-time actors through the real desktop and worker routes", () => {
     }
 
     const input = f.prompt(undefined, placement === "steer" ? { mode: "steer" } : {});
-    expect((await f.send(input, placement === "different" ? f.viewer : f.creator)).status).toBe(201);
-    const { prompts } = await (await f.worker("prompts/pull", { waitMs: 0 })).json();
+    const sent = placement === "speed" ? await f.call(`/v1/cloud-v2/workspaces/${f.workspace.id}/prompts`, "POST",
+      { ...input, speed: "fast" }, f.creator, { "X-Zeros-Client-Features": "prompt-speed-v1" }) :
+      await f.send(input, placement === "different" ? f.viewer : f.creator);
+    expect(sent.status).toBe(201);
+    const { prompts } = await (await f.worker("prompts/pull", { waitMs: 0 }, { features: `${features},prompt-speed-v1` })).json();
     const deliveryId = prompts[0].deliveryId;
     expect((await f.worker("prompts/ack", { userMessageId: input.userMessageId, deliveryId })).status).toBe(200);
     const begin = { userMessageId: input.userMessageId, deliveryId, dispatchId: randomUUID() };
@@ -117,7 +120,7 @@ database("begin-time actors through the real desktop and worker routes", () => {
     expect((await f.worker("prompts/begin", begin)).status).toBe(409);
     const attempted = await f.worker("prompts/begin", begin, withReuse);
 
-    const followsUp = placement !== "different" && placement !== "legacy";
+    const followsUp = placement !== "different" && placement !== "speed" && placement !== "legacy";
     if (followsUp) {
       expect(attempted.status, attempted.ok ? undefined : (await attempted.clone().json()).error?.code).toBe(200);
       const reused = await attempted.json();

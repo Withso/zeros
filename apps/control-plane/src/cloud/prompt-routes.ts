@@ -4,7 +4,7 @@ import { z } from "zod";
 import { HttpError } from "../authz.js";
 import { localDeviceHeaders } from "./local-commands/routes.js";
 import type { CloudV2PromptOutbox } from "./prompt-outbox.js";
-import { CLOUD_V2_MAX_PROMPT_BYTES, CloudV2PromptLastStopSchema, CloudV2PromptSchema, CloudV2PromptStopSchema } from "./prompt-contract.js";
+import { CLOUD_PROMPT_SPEED_FEATURE, CLOUD_V2_MAX_PROMPT_BYTES, CloudV2PromptLastStopSchema, CloudV2PromptSchema, CloudV2PromptStopSchema } from "./prompt-contract.js";
 import { promptStatusFields, promptStatusQuery } from "./prompt-status-query.js";
 
 /** Admission precedes durable enqueue; returning a receipt never waits for
@@ -29,7 +29,9 @@ export function createCloudV2PromptRoutes(outbox: CloudV2PromptOutbox, authorize
   });
   app.post(path, body, async c => {
     const parsed = CloudV2PromptSchema.safeParse(await c.req.json().catch(() => null)), lastStop = CloudV2PromptLastStopSchema.safeParse(c.req.query("lastStop"));
-    if (!parsed.success || !lastStop.success) throw new HttpError(400, "invalid_request", "Invalid cloud prompt");
+    if (!parsed.success || !lastStop.success || parsed.data.speed !== undefined &&
+        (parsed.data.planReview || !promptStatusFields(c.req.header("X-Zeros-Client-Features")).features?.has(CLOUD_PROMPT_SPEED_FEATURE)))
+      throw new HttpError(400, "invalid_request", "Invalid cloud prompt");
     const { receipt, replay } = await outbox.enqueue(id(c.req.param("id")), c.get("user").id, parsed.data, c.get("user"), { device: localDeviceHeaders(c, true),
       lastStop: lastStop.data === "none" ? null : lastStop.data });
     return c.json({ receipt }, replay ? 200 : 201);

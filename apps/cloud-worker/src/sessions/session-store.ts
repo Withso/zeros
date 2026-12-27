@@ -43,6 +43,8 @@ export interface PromptInput {
   bubble?: AgentPromptBubble;
   startedAt: number;
   promptId?: string;
+  // Keep speed beside outbox. The previous runtime rejects unknown keys inside outbox on restart.
+  speed?: CloudV2Prompt["speed"];
   planReview?: CloudV2Prompt["planReview"];
   reviewerUserId?: string;
   senderUserId?: string;
@@ -501,7 +503,8 @@ export class SessionStore {
           (value.appliedChatEdit !== undefined && !CloudV2PromptCounterSchema.safeParse(value.appliedChatEdit).success) ||
           (value.resets !== undefined && (!Array.isArray(value.resets) || value.resets.length > 5 || value.resets.some(reset =>
             !reset || typeof reset.resetId !== "string" || !Array.isArray(reset.paths) || !Array.isArray(reset.rows) || !Array.isArray(reset.turns)))) ||
-          value.inbox.some(entry => !entry || entry.outbox !== undefined && !outboxInputSchema.safeParse(entry.outbox).success) ||
+          value.inbox.some(entry => !entry || entry.outbox !== undefined && !outboxInputSchema.safeParse(entry.outbox).success ||
+            entry.speed !== undefined && (!entry.outbox || entry.speed !== "off" && entry.speed !== "fast")) ||
           value.steers.some(entry => !entry) ||
           (value.chat !== null && (!coerceChat(value.chat) || value.chat.id !== value.chatId)) ||
           (value.pendingInteractions !== undefined && (!Array.isArray(value.pendingInteractions) || value.pendingInteractions.some(item =>
@@ -1225,7 +1228,7 @@ export class SessionStore {
       if (existing) {
         if (JSON.stringify(existing.prompt) !== JSON.stringify(input.prompt) || JSON.stringify(existing.bubble) !== JSON.stringify(input.bubble) ||
             existing.planReview?.id !== input.planReview?.id || existing.planReview?.decision !== input.planReview?.decision ||
-            existing.reviewerUserId !== input.reviewerUserId ||
+            existing.reviewerUserId !== input.reviewerUserId || existing.speed !== input.speed ||
             existing.senderUserId !== undefined && input.senderUserId !== undefined && existing.senderUserId !== input.senderUserId)
           throw new Error("That message was already submitted with different content.");
         if (!input.planReview && input.outbox) this.numbered(draft, input.outbox.epoch);
@@ -1299,6 +1302,7 @@ export class SessionStore {
       ...(item.senderUserId ? { senderUserId: item.senderUserId } : {}),
       ...(item.senderUserId && item.senderName ? { senderName: item.senderName } : {}),
       ...(payload.planReview ? { planReview: payload.planReview, reviewerUserId } : {}),
+      ...(payload.speed !== undefined ? { speed: payload.speed } : {}),
       outbox: { deliveryId, epoch: receipt.epoch, sequence: receipt.sequence, model: payload.model, effort: payload.effort, mode: payload.mode, permissionMode: payload.permissionMode, acknowledged: false } }, admit);
     return entry;
   }
