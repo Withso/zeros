@@ -5,7 +5,7 @@ export type MessageNavigation = "previous" | "next" | "first" | "last";
 
 export type NavigationShortcut =
   | { kind: "workspace-number"; index: number }
-  | { kind: "workspace" | "chat-tab" | "side-tab" | "parent-session"; direction: NavigationDirection }
+  | { kind: "workspace" | "chat-tab" | "parent-session"; direction: NavigationDirection }
   | { kind: "create-workspace" | "create-workspace-from-source" }
   | { kind: "next-chat-needs-you" }
   | { kind: "agent-panel-scroll"; direction: "top" | "bottom" }
@@ -49,9 +49,6 @@ export function resolveNavigationShortcut(event: NavigationKey): NavigationShort
   if (event.altKey) {
     if (event.key === "ArrowUp" || event.key === "ArrowDown") {
       return { kind: "workspace", direction: event.key === "ArrowUp" ? -1 : 1 };
-    }
-    if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-      return { kind: "side-tab", direction: event.key === "ArrowLeft" ? -1 : 1 };
     }
     return null;
   }

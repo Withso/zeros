@@ -7,9 +7,11 @@ import build.zeros.core.chat.ChatAddress
 import build.zeros.core.link.LinkState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -224,6 +226,60 @@ class DraftsTest {
         }
 
     @Test
+    fun `a file that is still being copied waits`() =
+        runTest {
+            val phone = Phone(this)
+            val workspace = FakeWorkspace(backgroundScope)
+            val files = FakeFiles()
+            val coming = MutableStateFlow(setOf("film"))
+            phone.drafts.change(rows) { it.add(files.tile("film", size = 4), files.tile("page", size = 4)).draft }
+            val uploads = phone.uploads(workspace, files)
+            backgroundScope.launch { phone.drafts.upload(rows.workspace, uploads, coming) }
+            advanceTimeBy(1.minutes)
+            assertEquals(listOf("page 0+4"), workspace.asked)
+            assertEquals(SendState.Waiting, phone.drafts[rows].sendState)
+
+            coming.value = emptySet()
+            advanceTimeBy(1.minutes)
+            assertEquals(SendState.Ready, phone.drafts[rows].sendState)
+        }
+
+    @Test
+    fun `an upload that a person stops isn't started again by its draft`() =
+        runTest {
+            val phone = Phone(this)
+            val workspace = FakeWorkspace(backgroundScope)
+            val files = FakeFiles()
+            phone.drafts.change(rows) { it.add(files.tile("film", size = 12)).draft }
+            val uploads = phone.uploads(workspace, files)
+            workspace.answers = CompletableDeferred()
+            // As on the phone, where everything runs on one thread and hears of a change at once.
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                phone.drafts.upload(rows.workspace, uploads)
+            }
+            runCurrent()
+            assertEquals(1, workspace.asked.size)
+
+            uploads.stop("film")
+            workspace.answers.complete(Unit)
+            advanceTimeBy(1.minutes)
+            assertEquals(1, workspace.asked.size)
+            assertEquals(SendState.Blocked, phone.drafts[rows].sendState)
+        }
+
+    @Test
+    fun `half an emoji doesn't take the draft with it`() =
+        runTest {
+            val phone = Phone(this)
+            phone.drafts.change(rows) { Draft(Words("cut here \uD83D"), listOf(page)) }
+            phone.drafts.settled()
+
+            val kept = phone.restarted()[rows]
+            assertEquals("cut here ?", kept.words.text)
+            assertEquals(listOf(page), kept.tiles)
+        }
+
+    @Test
     fun `the files of every draft in the workspace go up and the drafts say how far they are`() =
         runTest {
             val phone = Phone(this)
@@ -237,15 +293,7 @@ class DraftsTest {
             phone.drafts.change(rows) { it.add(film, page).draft }
             phone.drafts.change(other) { it.add(sketch).draft }
             phone.drafts.change(elsewhere) { it.add(foreign).draft }
-            val uploads =
-                Uploads(
-                    FakeWorkspace.WORKSPACE,
-                    workspace,
-                    files,
-                    backgroundScope,
-                    StandardTestDispatcher(testScheduler),
-                    chunkBytes = 4,
-                )
+            val uploads = phone.uploads(workspace, files)
             val capitals = rows.workspace.copy(workspaceId = "WORKSPACE-1")
             workspace.answers = CompletableDeferred()
             backgroundScope.launch { phone.drafts.upload(capitals, uploads) }
@@ -295,9 +343,15 @@ class DraftsTest {
         private val test: TestScope,
     ) {
         val saved = FakeSavedDrafts()
+        private val encoding = StandardTestDispatcher(test.testScheduler)
         val drafts = launched()
 
-        fun launched() = Drafts(AccountKey("alpha", "me"), saved, test.backgroundScope)
+        fun launched() = Drafts(AccountKey("alpha", "me"), saved, test.backgroundScope, encoding)
+
+        fun uploads(
+            workspace: FakeWorkspace,
+            files: FakeFiles,
+        ) = Uploads(FakeWorkspace.WORKSPACE, workspace, files, test.backgroundScope, encoding, chunkBytes = 4)
 
         suspend fun restarted(): Drafts = launched().also { it.restored() }
 

@@ -55,6 +55,23 @@ class TilesTest {
     }
 
     @Test
+    fun `others take the place of a tile as far as there is room`() {
+        val pictures = List(3) { file("film-$it.jpg") }
+        val draft = Draft().add(page, film, chat).draft.replace("film.mp4", pictures)
+        assertEquals(
+            listOf("page.png", "film-0.jpg", "film-1.jpg", "film-2.jpg", "chat"),
+            draft.tiles.map { it.id },
+        )
+        assertSame(draft, draft.replace("film.mp4", pictures))
+
+        val full = Draft().add(List(99) { file("$it.txt") } + film).draft
+        assertEquals(
+            full.tiles.dropLast(1) + pictures.first(),
+            full.replace("film.mp4", pictures).tiles,
+        )
+    }
+
+    @Test
     fun `a tile moves to another place`() {
         val draft = Draft().add(page, film, chat).draft
 

@@ -120,7 +120,8 @@ final class SessionDesk {
         var shown: Set<SessionDockPlan.Slot> = []
         if front != nil { shown.insert(.ask) }
         if asksAboutStop || trouble != nil { shown.insert(.error) }
-        if queue != nil { shown.insert(.queue) }
+        // Nothing goes while you change a waiting message; the field is all there is of the queue then.
+        if queue != nil, sender.editing == nil { shown.insert(.queue) }
         return shown
     }
 
@@ -167,6 +168,9 @@ final class SessionDesk {
     }
 
     var state: LiveAskSession.AnswerState? { asks.waiting.first.flatMap(asks.state) }
+
+    /// While you write the front card is small, also when its answer is on its way. One that didn't arrive needs all of it.
+    var mayFold: Bool { state == nil || state == .sending }
 
     static func front(_ ask: LiveAsk) -> Front {
         switch ask {
