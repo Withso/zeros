@@ -95,7 +95,7 @@ async function mirrorMessagePage(tx: Tx, workspaceId: string, chatId: string, bo
       AND (ord,msg_id)<=(SELECT ord,msg_id FROM k ORDER BY ord DESC,msg_id DESC LIMIT 1)
     ORDER BY ord,msg_id`, [workspaceId, chatId, backward ? messageCount - toIndex : fromIndex, toIndex - fromIndex])).rows;
   if (rows.length !== toIndex - fromIndex) throw historyCountMismatch();
-  const first = rows[0], opening = first && !isUserMessage(first) ? await mirrorTurnOpening(tx, workspaceId, chatId, first.ord) : undefined;
+  const first = rows[0], opening = first && !isUserMessage(first, true) ? await mirrorTurnOpening(tx, workspaceId, chatId, first.ord) : undefined;
   const messages = rows.map((row, index) => indexed(row, fromIndex + index));
   const ids = [...messages, ...(opening ? [opening] : [])].filter(row => isUserMessage(row)).map(row => row.msgId);
   return { revision, messageCount, fromIndex, toIndex, rows: messages,
