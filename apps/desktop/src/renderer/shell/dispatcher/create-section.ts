@@ -20,6 +20,10 @@ let requests = 0;
 let opening = false;
 /** The draft key of the prompt on screen. */
 let shown: string | null = null;
+/** Its box had words and is empty now. */
+let emptied = false;
+/** Words that moved while Create was opening, before their prompt could show: from where, and to where. */
+let movedEarly: readonly [from: string, to: string] | null = null;
 /** The sections of the prompts that wait in Create, by draft key. */
 const waiting = new Map<string, OwnSectionId>();
 const listeners = new Set<() => void>();
@@ -41,8 +45,11 @@ function keepShown(): void {
 }
 
 function show(prompt: string): void {
+  if (movedEarly?.[0] === prompt) prompt = movedEarly[1];
+  movedEarly = null;
   const opened = opening, unsent = Boolean(createComposerDrafts.get(prompt));
   opening = false;
+  if (opened || prompt !== shown) emptied = false;
   if (!opened && prompt !== shown) {
     keepShown();
     // A project picked in Create, or a step back: the prompt that waits there has its own.
@@ -72,8 +79,15 @@ export function chooseCreateSection(id: OwnSectionId | null): void {
 createComposerDrafts.onMove((from, to) => {
   const id = from === shown ? sectionFor(from) : waiting.get(from) ?? null;
   waiting.delete(from);
-  if (id !== null) waiting.set(to, id);
+  if (to === shown && emptied) {
+    // The section on screen was for the words that stood here before.
+    chosen = undefined;
+    setWaiting(to, id);
+  } else if (id !== null) waiting.set(to, id);
+  if (shown === null) movedEarly = [from, to];
+  publish();
 });
+createComposerDrafts.subscribe(prompt => { if (prompt === shown) emptied = !createComposerDrafts.get(prompt); });
 
 /** The prompt's workspace is made. `ended`: Create isn't on screen for the next one yet. */
 export function settleCreateSection(prompt: string | null, ended = true): void {
@@ -121,6 +135,8 @@ export function resetCreateSectionForTests(): void {
   chosen = undefined;
   opening = false;
   shown = null;
+  emptied = false;
+  movedEarly = null;
   waiting.clear();
   publish();
 }

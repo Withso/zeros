@@ -678,3 +678,40 @@ it("comes back to the last unsent prompt with its section, or with the one whose
   await reopen();
   expect([...shown(), app.createComposerDrafts.keysFor("local", "local").map(key => app.parseCreateComposerDraftKey(key)?.project)]).toEqual(["Later", "For one", ["/code/two"]]);
 });
+
+it("keeps the section whose + was pressed when the prompt's project is gone by then", async () => {
+  const { openCreateSection, week, later, shown } = await withSections();
+  const { reopenCreateDraft } = await import("../../../state/create-draft-target");
+  s.settings.set("create:placement:v1", "cloud");
+  for (const [before, pressed, after] of [[null, week, "This week"], [later, week, "This week"], [later, undefined, "Later"]] as const) {
+    s.repositories = [web, api];
+    openCreateSection(before);
+    await show(null);
+    await write("For web");
+    leave();
+    s.repositories = [api];
+    await act(async () => { reopenCreateDraft(); openCreateSection(pressed); await show(null); });
+    expect(shown()).toEqual([after, "For web"]);
+    await act(async () => { box().editor.commands.clearContent(true); });
+    leave();
+    app.createComposerDrafts.prune(() => true);
+  }
+});
+
+it("gives a text that comes back to an emptied box its own section", async () => {
+  const { openCreateSection, week, later, shown } = await withSections();
+  for (const [own, name] of [[later, "Later"], [null, "None"]] as const) {
+    openCreateSection(own);
+    await show("one");
+    await write("For one");
+    openCreateSection(week);
+    await show("two");
+    await write("For two");
+    await act(async () => app.createComposerDrafts.removeLocalProject(root => root === "/code/one"));
+    expect(shown()).toEqual(["This week", "For two"]);
+    await act(async () => { box().editor.commands.clearContent(true); });
+    expect(shown()).toEqual([name, "For one"]);
+    leave();
+    app.createComposerDrafts.prune(() => true);
+  }
+});
