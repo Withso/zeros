@@ -36,7 +36,9 @@ extension FixtureTransport {
         case .checks:
             var check: [String: CloudJSONValue] = ["name": "Tests", "conclusion": "failure", "status": "completed"]
             if scenario != "unknown" { check["required"] = .bool(scenario == "required") }
-            return ["checks": [.object(check)], "total": 1, "failed": 1, "pending": 0, "passed": 0]
+            var result: [String: CloudJSONValue] = ["checks": [.object(check)], "total": 1, "failed": 1, "pending": 0, "passed": 0]
+            if scenario == "partial" { result["partial"] = ["refused": ["statuses"], "unseen": []] }
+            return .object(result)
         case .merge: return nil
         }
     }

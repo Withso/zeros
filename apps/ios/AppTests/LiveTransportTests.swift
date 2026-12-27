@@ -41,6 +41,7 @@ private final class CloudProtocol: URLProtocol, @unchecked Sendable {
                 // the app knows of how one can end; every other request names one feature.
                 let extra = switch (request.httpMethod, url.lastPathComponent) {
                 case (_, "connect"): ", workspace-repositories-v1"
+                case ("POST", "github"): ", partial-checks-v1"
                 case ("GET", "prompts"): ", prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1"
                 default: ""
                 }
@@ -286,6 +287,14 @@ struct LiveTransportTests {
         CloudProtocol.expect(path, Data(body.replacingOccurrences(of: ws, with: "55555555-5555-4555-8555-555555555555").utf8))
         await #expect(throws: ShellError.mismatchedOwner) { _ = try await transport.agentOptions(key) }
         #expect(native.auth?.diagnostics.screenCounts["Send"] == 3)
+    }
+
+    @Test func theChecksReadAsksForPartialResults() async throws {
+        defer { CloudProtocol.finish() }
+        let (_, _, transport, stores) = try await login()
+        let reply = #"{"authority":{"repositoryId":"1"},"result":{"checks":[],"partial":{"refused":["statuses"],"unseen":[]}}}"#
+        CloudProtocol.expect(list + "/" + ws + "/github", Data(reply.utf8))
+        let _: CloudGithubReply<CloudPullRequestChecks> = try await transport.github(stores.key.workspace(ws), .checks(12))
     }
 
     @Test func bridgeTicketNeverWakesTheWorkspaceAndOnlyOpensASecureSocket() async throws {

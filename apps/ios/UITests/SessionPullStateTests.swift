@@ -39,6 +39,10 @@ final class SessionPullStateTests: SessionCase {
 
     @MainActor func testUnknownRequirementKeepsGitHubsVerdict() { check("unknown", "Ready to merge", "Merge", "1 check failed") }
 
+    @MainActor func testPartialResultsKeepTheFailureAndTheMissingChecksWarning() {
+        check("partial", "Ready to merge", "Merge", "1 optional check failed · some checks may be missing")
+    }
+
     @MainActor func testRequiredFailureAndConflicts() {
         check("required", "1 check failed", "Fix checks")
         check("conflicts", "Merge conflicts", "Resolve")

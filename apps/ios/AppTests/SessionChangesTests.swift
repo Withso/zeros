@@ -201,6 +201,38 @@ nonisolated private func value<Value: Decodable>(_ json: CloudJSONValue) throws 
         #expect(work.pull?.headSha == "ccc" && work.checks == nil)
     }
 
+    @Test(arguments: ["head", "base", "refused", "older server"])
+    func aPushDuringChecksReadsThePairAgain(_ reason: String) async throws {
+        let old = pull(["mergeableState": "unstable"])
+        let current = pull(["headSha": "ccc", "baseSha": "ddd", "mergeableState": "blocked"])
+        var stale: [String: CloudJSONValue] = ["checks": [["name": "Old", "conclusion": "failure", "required": false]]]
+        switch reason {
+        case "head": stale.merge(["headSha": "ccc", "baseSha": "bbb"]) { $1 }
+        case "base": stale.merge(["headSha": "aaa", "baseSha": "ddd"]) { $1 }
+        case "refused": stale = ["changed": true]
+        default: break
+        }
+        let correct: CloudJSONValue = ["headSha": "ccc", "baseSha": "ddd", "checks": [["name": "New", "conclusion": "success"]]]
+        let server = GithubScript(["gh.prSync": [old], "gh.prGet": [old, current], "gh.prChecks": [.object(stale), correct]])
+        let work = work(server)
+        await work.read()
+        #expect(work.stage == .blocked && work.pull?.headSha == "ccc")
+        #expect(work.checks?.checks.map(\.name) == ["New"])
+        #expect(await server.count("gh.prChecks") == 2)
+    }
+
+    @Test func twoPushesLeaveNoWarningOrMergeButton() async throws {
+        let failed: CloudJSONValue = ["headSha": "aaa", "baseSha": "bbb", "checks": [["name": "Old", "conclusion": "failure", "required": false]]]
+        let server = GithubScript(["gh.prSync": [pull()], "gh.prGet": [pull()], "gh.prChecks": [failed]])
+        let work = work(server)
+        await work.read()
+        #expect(work.stage == .ready(allowed: true))
+        await server.refuse("gh.prChecks", CloudRefusal(status: 409, code: "github_pr_changed"))
+        await work.read()
+        #expect(work.checks == nil && work.stage != .ready(allowed: true) && work.missed)
+        #expect(await server.count("gh.prChecks") == 3)
+    }
+
     @Test func aClosedOneThatOpensAgain() async throws {
         let server = GithubScript(["gh.prSync": [pull(["state": "closed"]), pull()], "gh.prGet": [pull()], "gh.prChecks": [["checks": []]]])
         let work = work(server)
@@ -481,6 +513,76 @@ nonisolated private func value<Value: Decodable>(_ json: CloudJSONValue) throws 
         #expect(face.step == (state == "later" || state == "uncommitted" ? .create : .archive))
     }
 
+    @Test(arguments: ["fast forward", "merge target", "rebase"])
+    func noNewRequestForTheTargetsOwnCommits(_ history: String) async throws {
+        var sample = try #require(SessionSample.changes("pull-merged"))
+        sample.workspace["github"] = ["repositoryId": "1", "branch": "topic", "baseBranch": "release", "prNumber": 1598, "prState": "merged"]
+        let model = try await opened(sample)
+        let head = String(repeating: "1", count: 40)
+        var compared = false
+        model.workspaces.ask = { _, op, params in
+            switch op {
+            case "git.log":
+                let parents: [CloudJSONValue] = history == "merge target" ? [.string(head), "other"] : [.string(head)]
+                return ["commits": [["sha": "new", "parents": .array(parents)]]]
+            case "git.changeCounts": return ["all": 4, "uncommitted": 0]
+            case "git.status": return ["untracked": []]
+            case "git.diff":
+                // The general Changes list can still compare against the branch's creation point.
+                if params["mode"] == "worktree-vs-base" { return ["hunks": [], "files": [["path": "old", "status": "modified"]]] }
+                compared = true
+                #expect(params["base"] == "release" || params["base"] == "origin/release")
+                return ["hunks": []]
+            default: throw ShellError.missingFixture
+            }
+        }
+        await read(model)
+        #expect(compared && model.pullRequestFace?.step == .archive)
+    }
+
+    @Test func anUndoneEditCannotSendATask() async throws {
+        let model = try await opened("pull-merged")
+        var dirty = true
+        var counts = 0
+        model.workspaces.ask = { _, op, _ in
+            switch op {
+            case "git.changeCounts":
+                counts += 1
+                return ["all": 1, "uncommitted": dirty ? 1 : 0]
+            case "git.status": return ["untracked": dirty ? ["draft"] : []]
+            case "git.log": return ["commits": []]
+            case "git.diff": return ["hunks": []]
+            default: throw ShellError.missingFixture
+            }
+        }
+        await read(model)
+        let pull = try #require(model.work.pull)
+        #expect(model.pullRequestFace?.step == .create)
+        await pull.read()
+        #expect(counts == 1)
+        dirty = false
+        model.takeNextStep()
+        while pull.giving, model.store.sender.queue.delivered == nil { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(model.store.sender.queue.delivered == nil && model.store.sender.queue.entries.isEmpty)
+        #expect(model.pullRequestFace?.step == .archive)
+        #expect(counts == 2)
+    }
+
+    @Test(arguments: [true, false]) func partialChecksUseGitHubsVerdictAndKeepUnknownRequirements(_ visible: Bool) async throws {
+        var sample = try #require(SessionSample.changes("pull-ready"))
+        guard case .object(var pull) = sample.answers["gh.prGet"] else { Issue.record("Missing pull request"); return }
+        pull["mergeableState"] = "unstable"
+        sample.answers["gh.prGet"] = .object(pull)
+        let rows: [CloudJSONValue] = visible ? [["name": "Tests", "status": "completed", "conclusion": "failure"]] : []
+        sample.answers["gh.prChecks"] = ["checks": .array(rows), "failed": visible ? 1 : 0, "pending": 0, "total": visible ? 1 : 0,
+                                          "partial": ["refused": ["statuses"], "unseen": []]]
+        let model = try await opened(sample)
+        await read(model)
+        let face = try #require(model.pullRequestFace)
+        #expect(face.step == .merge && face.tone == .good)
+        #expect(face.words == (visible ? "Ready to merge · 1 check failed · some checks may be missing" : "Ready to merge · a check hasn't passed"))
+    }
+
     @Test func onlyTheRepositoryWithNewWorkGetsTheTask() async throws {
         var sample = try #require(SessionSample.changes("pull-merged"))
         sample.workspace["repositories"] = [
@@ -646,6 +748,7 @@ private actor GithubScript: ShellTransport {
         if let refusal = refusals[op] { throw refusal }
         guard let next = answers[op]?.first else { throw ShellError.missingFixture }
         if answers[op]!.count > 1 { answers[op]!.removeFirst() }
+        if next.objectValue?["changed"] == true { throw CloudRefusal(status: 409, code: "github_pr_changed") }
         return CloudGithubReply(authority: try value(["repositoryId": "1"]), result: try value(next))
     }
 
