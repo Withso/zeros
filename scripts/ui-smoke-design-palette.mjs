@@ -97,9 +97,27 @@ export async function runDesignPaletteSmoke({ page, check }) {
   await ask("flip horizontal");
   await expect(rows().first()).toContainText("Flip horizontal");
   await page.keyboard.press("Enter");
-  await expect.poll(() => page.frameLocator('[data-design-frame="pricing.html"] iframe[data-design-document-buffer="displayed"]')
-    .locator('[data-oid="pricing-custom-price"]').evaluate((element) => getComputedStyle(element).transform + getComputedStyle(element).scale)).toMatch(/-1/);
+  const price = () => page.frameLocator('[data-design-frame="pricing.html"] iframe[data-design-document-buffer="displayed"]')
+    .locator('[data-oid="pricing-custom-price"]').evaluate((element) => getComputedStyle(element).transform + getComputedStyle(element).scale);
+  await expect.poll(price).toMatch(/-1/);
   check("what the panel arranges can be asked for too, also while it is closed", !(await view()).panel);
+  // Faster than any hand: in the very moment the layer is selected.
+  await page.evaluate(async () => {
+    const state = "/apps/desktop/src/renderer/features/design-workspace/state";
+    const { selectDesignTargets } = await import(`${state}/design-selection.ts`);
+    const { readDesignPalette } = await import(`${state}/design-palette-source.ts`);
+    const { useDesignRuntimeStore } = await import(`${state}/design-runtime-store.ts`);
+    const { ui } = window.__zerosHarnessDesignSurface, workspaceId = "ws_design_harness", { folder } = useDesignRuntimeStore.getState().byWorkspace[workspaceId];
+    const select = (nodeId) => selectDesignTargets({ workspaceId, folder, targets: [{ frame: "pricing.html", ...(nodeId && { nodeId }) }] });
+    await select();
+    await new Promise((resolve) => { setTimeout(resolve, 500); });
+    const command = readDesignPalette().entries.find(({ id }) => id === "design:arrange-flip-vertical");
+    void select("pricing-custom-price");
+    do await new Promise((resolve) => { setTimeout(resolve); }); while (ui.getState().byWorkspace[workspaceId].selectedNodeId !== "pricing-custom-price");
+    command.run();
+  });
+  await expect.poll(price).toBe("none-1");
+  check("a command chosen while the panel turns to a new layer still runs", true);
   await page.evaluate(async () => {
     const { selectDesignTargets } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-selection.ts");
     await selectDesignTargets({ workspaceId: "ws_design_harness", folder: "/fixture", targets: [{ frame: "home.html" }, { frame: "pricing.html" }] });

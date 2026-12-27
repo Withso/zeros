@@ -235,7 +235,7 @@ function paletteOf({ workspaceId, folder, viewport, zoomActions, main, showCode,
     keywords: ["tokens", "fonts", "components", "colors"], run: openDesignSystem });
   for (const percent of [50, 200]) entries.push({ id: `design:zoom-${percent}`, group: "This page", label: `Zoom to ${percent}%`, icon: "command", first: false,
     keywords: ["half", "double", "size"], run: onCanvas(() => zoomActions.current?.zoomTo(percent / 100)) });
-  for (const { id, label, keywords, selection, run } of offeredDesignCommands()) entries.push({
+  for (const { id, label, keywords, selection, run } of offeredDesignCommands(() => JSON.stringify(designWorkspaceView(workspaceId).selectedTargets.map(({ frame, nodeId }) => [frame, nodeId])))) entries.push({
     id: `design:${id}`, group: selection && selected ? selected : "This page", label, icon: "command", first: false, keywords, run: onCanvas(run) });
   const onPage = new Set((pages.find(({ id }) => id === view.activePageId)?.frameFiles) ?? byFile.keys());
   const warnings = (snapshot?.lint?.violations ?? []).filter(({ file }) => onPage.has(file)), warningsShown = designWarningsShown(workspaceId);
