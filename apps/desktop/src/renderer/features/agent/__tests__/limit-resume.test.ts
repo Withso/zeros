@@ -68,7 +68,7 @@ beforeEach(async () => {
   vi.resetModules();
   module = await import("../limit-resume");
   blank = (await import("../sessions-store")).BLANK;
-});
+}, 30_000); // The first import loads the whole chat store, slow on a busy machine.
 afterEach(() => vi.unstubAllGlobals());
 
 describe.each(Object.keys(PLACES) as Place[])("a chat that stopped at a usage limit (%s)", (place) => {
