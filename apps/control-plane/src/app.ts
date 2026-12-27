@@ -117,7 +117,7 @@ const cloudTokenBucket = createPrivateRateLimitKey();
 // upstream or request data. Diagnostics admit only known causes.
 const CLOUD_DIAGNOSTIC_CODES = new Set([
   "agent_credentials_unavailable",
-  "auth_unavailable", "authentication_temporarily_unavailable", "boat_credit_limit",
+  "auth_unavailable", "authentication_temporarily_unavailable", "boat_credit_limit", "bot_source_unverified",
   "cloud_agent_credential_busy", "cloud_github_unavailable", "configuration_changing",
   "github_bad_response", "github_cloud_not_configured", "github_invalid_response", "github_not_configured",
   "github_oauth_failed", "github_refresh_pending", "github_refresh_uncertain", "github_repository_invalid",
@@ -577,6 +577,8 @@ export function createApp(
         console.error("[cloud-v2] request failed", { code: CLOUD_DIAGNOSTIC_CODES.has(err.code) ? err.code : "unclassified", status: err.status });
         if (err.status === 503 && err.code === "agent_credentials_unavailable")
           return c.json({ error: { code: "agent_credentials_unavailable", message: "Execution credentials are temporarily unavailable" } }, 503);
+        if (err.status === 503 && err.code === "bot_source_unverified")
+          return c.json({ error: { code: "bot_source_unverified", message: "Couldn’t verify repository access. Try again." } }, 503);
         return c.json({ error: { code: "cloud_workspace_unavailable", message: "The cloud workspace is temporarily unavailable" } }, err.status);
       }
       return c.json(
