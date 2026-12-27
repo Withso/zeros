@@ -252,8 +252,9 @@ public class ChatSender internal constructor(
             if (isSaved && queue[id] != null) SendResult.Saved(id) else SendResult.NotSaved
         } ?: SendResult.NotSaved
 
-    public suspend fun leaveEdit() {
-        here { change(mustSave = false) { it.copy(editing = null) } }
+    /** With [ofId] only if that is the message being changed: the person can have gone on to another one. */
+    public suspend fun leaveEdit(ofId: String? = null) {
+        here { change(mustSave = false) { if (ofId == null || it.editing == ofId) it.copy(editing = null) else it } }
     }
 
     /** False if it can't be deleted any more, or that couldn't be saved. */

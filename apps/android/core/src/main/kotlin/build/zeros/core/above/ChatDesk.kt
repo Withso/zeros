@@ -14,6 +14,7 @@ import build.zeros.core.asks.Delivery
 import build.zeros.core.asks.FollowUp
 import build.zeros.core.chat.Chat
 import build.zeros.core.chat.ChatAddress
+import build.zeros.core.composer.AttachmentPolicy
 import build.zeros.core.home.isAtRest
 import build.zeros.core.home.machineFailed
 import build.zeros.core.known
@@ -232,6 +233,12 @@ public class ChatDesk internal constructor(
         scope.launch {
             sender.state.first { it.isReady }
             asks.followUps.collect { this@ChatDesk.scope.launch { send(it) } }
+        }
+        scope.launch {
+            asks.returned.collect {
+                val text = AttachmentPolicy.withNames(it)
+                mutableEvents.trySend(DeskEvent.Returned(text, hadFiles = text != it))
+            }
         }
         return visit
     }
