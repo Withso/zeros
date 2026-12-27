@@ -223,7 +223,7 @@ database("private Bot conversations", () => {
     const batch = () => f.worker("history/batch", { bootId: boot.boot, sequence: 1, frames: [],
       events: [{ t: "outcome", outcome: { userMessageId: delivery.userMessageId, dispatchId, state: "completed" } }] },
     { token: boot.token, boot: boot.boot, features: f.features + ",bot-parent-v1,agent-interactions-v1,history-batch-v1,turn-events-v1" });
-    return { ...boot, answer, finish, batch };
+    return { ...boot, answer, finish, batch, delivery };
   }
 
   const normal = { agent: "cursor", model: "default", effort: null, fast: true };
@@ -321,6 +321,153 @@ database("private Bot conversations", () => {
     expect(page.messages[0]).not.toHaveProperty("stopPending");
     expect((await pool.query("SELECT state FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 AND user_message_id<>$2", [id, receipt.id])).rows[0].state)
       .toBe("cancelled");
+  });
+
+  const haiku = { agent: "claude", model: "claude-haiku-5-5", effort: null, fast: false };
+  async function allowTrial() {
+    const { id } = await f.login(f.creator, "claude");
+    await f.vault.setOrganizationConnection(f.creator.id, f.organizationId, "claude", { expectedRevision: 1, credentialId: id,
+      credentialRevision: 1, models: [haiku.model], consent: "zeros-managed" });
+    Object.assign(f.cp.routes.bots!, { trialHandoff: true });
+  }
+
+  async function completeStop(id: string) {
+    expect(await parent()).toMatchObject([{ id, state: "stopping" }]);
+    await f.cp.store.transition(id, ["stopping"], "stopped", { revoke: true });
+    await new CloudV2PromptOutbox(pool).wakePending();
+    expect(await parent()).toMatchObject([{ id, state: "starting" }]);
+  }
+
+  it("keeps switching closed without the trial and never advertises it", async () => {
+    expect((await chosen("No", haiku)).status).toBe(422);
+    await allowTrial();
+    expect(await (await f.call(root().split("/bots/")[0] + "/bots/options")).json()).not.toHaveProperty("agentChange");
+    expect(await parent()).toEqual([]);
+  });
+
+  it("hands a queued conversation there and back on one machine with private fresh sessions", async () => {
+    await allowTrial();
+    const { id, worker, finish, answer, config, delivery, boot, token } = await running();
+    const first = (await (await chosen("Second", haiku)).json()).queued;
+    const back = (await (await chosen("Third", normal)).json()).queued;
+    expect(first.choice).toEqual(haiku);
+    expect((await worker("bot-reply", { ...delivery, chatId: config.botParent.chatId, text: "Verified",
+      file: { name: "plan.md", markdown: "Private body" } })).status).toBe(200);
+    expect((await finish()).status).toBe(200);
+    expect((await finish()).ok).toBe(true);
+    const oldConfig = await f.worker("config", undefined, { boot, token, method: "GET",
+      features: f.features + ",bot-parent-v1,agent-interactions-v1,prompt-activity-v1" });
+    expect(oldConfig.ok).toBe(false);
+    await completeStop(id);
+    expect((await answer()).ok).toBe(false);
+    const chats = new Set([config.botParent.chatId]);
+    for (const [item, choice, prior] of [[first, haiku, "Cursor"], [back, normal, "Claude"]] as const) {
+      const fresh = await bootParent(id);
+      expect(Object.keys(fresh.config.agents)).toEqual([choice.agent]);
+      const { chatId } = fresh.config.botParent;
+      expect(chats.has(chatId)).toBe(false);
+      chats.add(chatId);
+      const { prompts } = await (await fresh.worker("prompts/pull", { waitMs: 0 })).json();
+      expect(prompts).toMatchObject([{ payload: { chatId, agentId: choice.agent, userMessageId: item.id } }]);
+      const prompt = JSON.parse(prompts[0].payload.prompt[0].text);
+      expect(prompt.message).toContain(`<context_handoff from="${prior}">`);
+      expect(prompt.message).toContain('{"user":"Check the timeout","bot":"Verified","file":"plan.md"}');
+      expect(prompt.message).not.toContain("Private body");
+      expect(prompt.message.endsWith("User message:\n" + item.text)).toBe(true);
+      if (item === back) expect(prompt.message).toContain('{"user":"Second","bot":"Reply"}');
+      const info = { deliveryId: prompts[0].deliveryId, userMessageId: item.id }, dispatchId = randomUUID();
+      await fresh.worker("prompts/ack", info);
+      expect((await fresh.worker("prompts/begin", { ...info, dispatchId })).status).toBe(200);
+      expect((await fresh.worker("bot-reply", { ...info, chatId, text: "Reply" })).status).toBe(200);
+      expect((await fresh.worker("prompts/outcome", { userMessageId: item.id, dispatchId, state: "completed" })).status).toBe(200);
+      if (item === first) await completeStop(id);
+    }
+    const page = await history();
+    expect(page.messages.map((m: { text: string }) => m.text)).toEqual([text, "Verified", "Second", "Reply", "Third", "Reply"]);
+    expect(page.queue).toEqual([]);
+    expect(JSON.stringify(page)).not.toContain("context_handoff");
+    expect(await (await f.call(path + "/" + delivery.userMessageId + "/file")).json()).toMatchObject({ name: "plan.md", markdown: "Private body" });
+    expect((await pool.query("SELECT 1 FROM cloud_v2_bot_turns WHERE handoff IS NOT NULL")).rowCount).toBe(0);
+  });
+
+  it("rechecks access, keeps the original handoff on a failed wake and ignores repeated sends", async () => {
+    await allowTrial();
+    const { id, answer, finish } = await running();
+    await answer();
+    await finish();
+    const key = randomUUID();
+    const { receipt } = await (await chosen("Second", haiku, key)).json();
+    expect(receipt.id).toBeTruthy();
+    const saved = async () => (await pool.query("SELECT handoff FROM cloud_v2_bot_turns WHERE id=$1", [receipt.id])).rows[0].handoff;
+    const original = await saved();
+    expect(original).toBeTruthy();
+    await completeStop(id);
+    await failWake(id);
+    const revision = (await profile()).revision;
+    const auth = vi.spyOn(f.cp.routes.bots!, "authorize").mockRejectedValueOnce(new HttpError(403, "access_denied", "Access denied"));
+    expect((await retryWake(receipt.id, revision)).status).toBe(403);
+    expect(await saved()).toBe(original);
+    expect((await retryWake(receipt.id, revision)).status).toBe(200);
+    expect(await saved()).toBe(original);
+    expect((await (await chosen("Second", haiku, key)).json()).receipt.id).toBe(receipt.id);
+    const { worker } = await bootParent(id);
+    auth.mockRejectedValueOnce(new HttpError(503, "github_unavailable", "Try again"));
+    expect((await worker("prompts/pull", { waitMs: 0 })).status).toBe(503);
+    const { prompts } = await (await worker("prompts/pull", { waitMs: 0, held: [] })).json();
+    expect(prompts).toHaveLength(1);
+    expect(JSON.parse(prompts[0].payload.prompt[0].text).message).toContain('{"user":"Check the timeout","bot":"Verified"}');
+  });
+
+  it("builds a held handoff only after the preceding answer arrives", async () => {
+    await allowTrial();
+    const { id, answer, finish } = await running();
+    const { queued } = await (await chosen("Next", haiku)).json();
+    expect((await control("pause")).status).toBe(200);
+    await answer();
+    await finish();
+    expect((await control("resume")).status).toBe(200);
+    const verify = vi.spyOn(f.cp.routes.bots!, "authorize");
+    verify.mockRejectedValueOnce(new HttpError(403, "access_denied", "Access denied"));
+    expect((await queue(queued, "send")).status).toBe(403);
+    expect(await profile()).toMatchObject(normal);
+    expect((await history()).queue).toEqual([queued]);
+    expect((await queue(queued, "send")).status).toBe(200);
+    const stored = (await pool.query(`SELECT t.handoff,p.payload FROM cloud_v2_bot_turns t JOIN cloud_v2_prompt_outbox p
+      ON p.workspace_id=t.workspace_id AND p.user_message_id=t.id::text WHERE t.id=$1`, [queued.id])).rows[0];
+    expect(JSON.stringify(stored)).not.toMatch(/Verified|context_handoff/);
+    await completeStop(id);
+    const { worker } = await bootParent(id);
+    const { prompts } = await (await worker("prompts/pull", { waitMs: 0 })).json();
+    expect(JSON.parse(prompts[0].payload.prompt[0].text).message).toContain('{"user":"Check the timeout","bot":"Verified"}');
+  });
+
+  it("refuses to retry a changed handoff without consuming the failed delivery", async () => {
+    await allowTrial();
+    const { id, answer, finish } = await running();
+    await answer();
+    await finish();
+    const { receipt } = await (await chosen("Question", haiku)).json();
+    await completeStop(id);
+    await failWake(id);
+    const revision = (await profile()).revision;
+    await pool.query("UPDATE cloud_v2_bot_turns SET reply='Different' WHERE workspace_id=$1 AND ordinal=1", [id]);
+    expect((await retryWake(receipt.id, revision)).status).toBe(409);
+    expect(await history()).toMatchObject({ failureReason: "wake_failed" });
+    await pool.query("UPDATE cloud_v2_bot_turns SET reply='Verified' WHERE workspace_id=$1 AND ordinal=1", [id]);
+    expect((await retryWake(receipt.id, revision)).status).toBe(200);
+  });
+
+  it("can redirect an unstarted delivery to another agent without including it twice", async () => {
+    await allowTrial();
+    const { id, receipt, revision, waiting } = await failedWake();
+    const retry = () => f.call(root() + "/recover", "POST", { retryMessageId: receipt.id, expectedRevision: revision, choice: haiku });
+    expect((await retry()).status).toBe(200);
+    expect((await retry()).status).toBe(409);
+    const { worker } = await bootParent(id);
+    const { prompts } = await (await worker("prompts/pull", { waitMs: 0 })).json();
+    expect(prompts).toMatchObject([{ payload: { agentId: "claude", userMessageId: receipt.id } }]);
+    expect(JSON.parse(prompts[0].payload.prompt[0].text).message.match(/Wake up/g)).toHaveLength(1);
+    expect((await history()).queue).toEqual(waiting);
   });
 
   it("locks two windows in order, saves their choices and replays the original receipt", async () => {

@@ -713,6 +713,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(projects && projectRoutes ? { projects, resolveMemberRepository, projectRoutes, projectAccess: github.projectAccess } : {}),
     ...(botEvents ? { bots: {
       store: new CloudBots(pool),
+      // The menu stays closed. Only an isolated Dev preview can exercise the wire contract.
+      trialHandoff: !!verifiedPreview,
       listProjects: (org, user) => projects ? projects.list(org, user) : Promise.resolve([]),
       readSource: async (bot, target, query, revision, check) => {
         if (!projects) noBotProject();
@@ -733,7 +735,9 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       },
       getProject: (org: string, user: string, id: string) => projects ? projects.get(org, user, id) : noBotProject(),
       authorize: (org: string, user: string, targets: readonly CloudSourceTarget[]) =>
-        projects ? github.source.targets(org, user, targets, true, { nameDenied: true, parallel: true }) : noBotProject(),
+        !projects ? noBotProject() : verifiedPreview
+          ? github.source.viewer(org, user, targets, false, 0, true).then(() => undefined)
+          : github.source.targets(org, user, targets, true, { nameDenied: true, parallel: true }),
       options: (org, user, existing) => readBotAgents(pool, org, user, claude56Ready, existing),
       // Synthetic Dev preview owners hold no staff role.
       ...(config.deploymentChannel !== "development" ? { internalOnly: true } : {}),
