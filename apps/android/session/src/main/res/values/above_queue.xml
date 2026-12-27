@@ -42,6 +42,7 @@
     <string name="above_queue_send_anyway">Send anyway</string>
 
     <string name="above_queue_send_now">Send now</string>
+    <string name="above_queue_more">More for this message</string>
     <string name="above_queue_edit">Edit</string>
     <string name="above_queue_delete">Delete</string>
     <string name="above_queue_move_up">Move up</string>

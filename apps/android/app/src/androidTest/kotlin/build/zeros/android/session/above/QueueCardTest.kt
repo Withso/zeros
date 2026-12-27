@@ -172,7 +172,7 @@ class QueueCardTest {
             .map { it.second }
 
     private fun openMenu(row: Int = 0) {
-        icons("More")[row].performClick()
+        icons("More for this message")[row].performClick()
         compose.waitForIdle()
     }
 

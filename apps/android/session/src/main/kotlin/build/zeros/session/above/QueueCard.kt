@@ -148,7 +148,15 @@ private fun FilledCard(
         Box(Modifier.animateContentSize(tween(FOLD))) {
             if (only != null) {
                 val more = actions.choices(only, state.editing)
-                val end = @Composable { if (more.isNotEmpty()) MoreButton(more, menu) }
+                val end = @Composable {
+                    if (more.isNotEmpty()) {
+                        MoreButton(
+                            more,
+                            menu,
+                            stringResource(R.string.above_queue_more),
+                        )
+                    }
+                }
                 val words = only.message.content.words()
                 if (isLow) LowLine(words, content = end) else ReasonLine(words, reason, only, actions, content = end)
             } else {

@@ -276,7 +276,7 @@ private fun rememberRowMenu(
     menu: AboveMenu,
     choices: List<AboveChoice>,
 ): MenuPage {
-    val name = stringResource(R.string.session_more)
+    val name = stringResource(R.string.above_queue_more)
     val shown = rememberUpdatedState(choices)
     val page = remember(name) { MenuPage(name, shown, ZerosMenuAnchor(MENU_GAP)) }
     DisposableEffect(menu, page) { onDispose { if (menu.page === page) menu.page = null } }
