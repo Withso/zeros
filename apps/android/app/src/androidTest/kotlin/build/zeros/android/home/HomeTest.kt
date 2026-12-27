@@ -249,8 +249,9 @@ class HomeTest {
                 rows.flatMap { y -> (0..<28.dp.roundToPx()).map { x -> screen[x, y].toArgb() } }
             }
         }
+        // Until the logo is decoded, its letter stands there.
+        compose.waitUntil(5_000) { Color.WHITE in side() }
         val before = side()
-        assertTrue(before.distinct().size > 1)
         press("Search")
         assertNotEquals(before, side())
         compose.swipeBack(1f)
