@@ -52,10 +52,10 @@ public class ComposerState(
 
     internal val focus = FocusRequester()
     internal val plusMenu = ZerosMenuAnchor()
-    internal val agentMenu = ZerosMenuAnchor()
-    internal val modeMenu = ZerosMenuAnchor()
-    internal val tileMenu = ZerosMenuAnchor()
-    internal val pillMenu = ZerosMenuAnchor()
+    internal val agentMenu = ZerosMenuAnchor(MENU_GAP)
+    internal val modeMenu = ZerosMenuAnchor(MENU_GAP)
+    internal val tileMenu = ZerosMenuAnchor(20.dp)
+    internal val pillMenu = ZerosMenuAnchor(MENU_GAP)
 
     /** The cursor goes into the field, and the keyboard comes. */
     public fun write() {
@@ -118,3 +118,5 @@ internal sealed interface Over {
 }
 
 internal enum class AgentPage { Models, Agents, Efforts }
+
+private val MENU_GAP = 32.dp

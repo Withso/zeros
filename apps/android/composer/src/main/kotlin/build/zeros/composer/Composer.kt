@@ -294,6 +294,7 @@ public class Composer internal constructor(
         val words = state.words.words
         if (words == known || isEarly) return
         known = words
+        if (attaching.leftOut > 0) attaching.closeProblem()
         draft.change { it.copy(words = words) }
     }
 
