@@ -384,6 +384,15 @@ export function createCloudGithubServices(
     identities,
     metadata,
     service,
+    mergedPulls: async (id: string, userId: string, repository?: string, before?: number) => {
+      const { context, access } = await open(id, userId, { checkout: true }, repository);
+      return withSystemTx(pool, async tx => {
+        await access.assertCurrent(tx);
+        const result = await metadata.mergedPulls(tx, context, before);
+        await access.assertCurrent(tx);
+        return result;
+      });
+    },
     documents,
     source,
     authorizeSource,

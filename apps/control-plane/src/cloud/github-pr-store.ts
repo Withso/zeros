@@ -343,6 +343,17 @@ export class CloudGithubPrStore {
         input.headSha, keep, keepPr, input.upstreamSha ?? null, input.upstreamSha !== undefined]);
   }
 
+  async mergedPulls(tx: Tx, context: CloudGithubPrContext, before?: number) {
+    const { rows } = await tx.query<{ repository: string; number: number; merged_at: Date; head_sha: string }>(
+      `SELECT repository, pr_number AS number, merged_at, head_sha FROM cloud_v2_merged_pulls
+       WHERE workspace_id=$1 AND repository_id=$2 AND pr_number < $3::bigint
+       ORDER BY pr_number DESC LIMIT 101`, [context.workspaceId, context.repositoryId, before ?? 2_147_483_648]);
+    const items = rows.slice(0, 100).map(row => ({
+      repository: row.repository, number: row.number, mergedAt: row.merged_at.getTime(), headSha: row.head_sha,
+    }));
+    return { items, nextBefore: rows.length > 100 ? items[99]!.number : null };
+  }
+
   recordPr(
     context: CloudGithubPrContext,
     pr: CloudGithubPullRequest | null,
@@ -351,6 +362,12 @@ export class CloudGithubPrStore {
   ): Promise<void> {
     const write = async (tx: Tx) => {
       await this.assertContext(tx, context);
+      // A branch name can be reused. Only a verified merge of this checkout's head belongs in its history.
+      if (context.repositoryId && pr?.state === "merged" && pr.mergedAt !== null && pr.headRepository && pr.headSha === context.headSha) {
+        await tx.query(`INSERT INTO cloud_v2_merged_pulls(workspace_id,repository_id,repository,pr_number,merged_at,head_sha)
+          VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`,
+          [context.workspaceId, context.repositoryId, pr.headRepository, pr.number, new Date(pr.mergedAt), pr.headSha]);
+      }
       if (context.other) {
         await tx.query(`INSERT INTO cloud_v2_github_workspace_repositories(workspace_id,repository_id,canonical_repository,pr_number,pr_state,pr_url,pr_connection_generation,pr_title)
           VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(workspace_id,repository_id) DO UPDATE SET pr_number=EXCLUDED.pr_number,pr_state=EXCLUDED.pr_state,

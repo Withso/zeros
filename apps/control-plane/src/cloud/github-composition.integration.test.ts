@@ -197,6 +197,24 @@ database("cloud GitHub composition", () => {
     expect((await history(workspace.id)).status).toBe(404);
   });
 
+  it("omits a reused branch's unrelated merge and pages by number inside the verified repository", async () => {
+    const { workspace } = await fixture();
+    fetcher.mockImplementation(async (value, init) => new URL(String(value)).pathname.endsWith("/pulls/7")
+      ? Response.json({ ...pull(), state: "closed", merged_at: "2026-02-02T01:02:03Z", head: { ...pull().head, sha: "d".repeat(40) } })
+      : defaultFetch(value, init));
+    await services.service.execute(workspace.id, userId, { op: "gh.prGet", params: { prNumber: 7 } });
+    expect((await services.mergedPulls(workspace.id, userId)).items).toEqual([]);
+    await pool.query(`INSERT INTO cloud_v2_merged_pulls(workspace_id, repository_id, repository, pr_number, merged_at, head_sha)
+      SELECT $1::uuid, 42, 'current/project', n, now(), $2 FROM generate_series(1,101) n
+      UNION ALL SELECT $1, 43, 'other/project', 102, now(), $2`, [workspace.id, head]);
+    const first = await services.mergedPulls(workspace.id, userId, "former/project");
+    expect(first.items).toHaveLength(100);
+    expect(first.items[0]?.number).toBe(101);
+    expect(first.nextBefore).toBe(2);
+    const second = await services.mergedPulls(workspace.id, userId, undefined, first.nextBefore!);
+    expect(second).toEqual({ items: [expect.objectContaining({ number: 1 })], nextBefore: null });
+  });
+
   it("keeps the merge reply and records only a confirmed merge of the requested head", async () => {
     const { workspace } = await fixture();
     const app = githubRoutes();

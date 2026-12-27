@@ -191,7 +191,11 @@ export type CloudV2RouteDeps = {
   bridgeBaseUrl: string;
   /** Default branch names start with this, e.g. "zeros/". */
   branchPrefix?: string;
-  github?: { service: Pick<CloudGithubPrService, "execute">; documents(workspaces: readonly CloudV2Workspace[], viewerUserId: string): Promise<CloudGithubWorkspaceDocument[]> };
+  github?: { service: Pick<CloudGithubPrService, "execute">;
+    mergedPulls?(id: string, userId: string, repository?: string, before?: number): Promise<{
+      items: { repository: string; number: number; mergedAt: number; headSha: string }[]; nextBefore: number | null;
+    }>;
+    documents(workspaces: readonly CloudV2Workspace[], viewerUserId: string): Promise<CloudGithubWorkspaceDocument[]> };
   githubConnections?: CloudGithubConnections;
   environments?: CloudEnvironments;
   repositoryBehavior?: Hono;
@@ -345,6 +349,17 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     return c.json({ chat });
   });
 
+  const mergedPulls = (c: Context) => c.req.header("X-Zeros-Client-Features")?.split(",").some(value => value.trim() === "merged-pulls-v1") === true;
+  app.get("/v1/cloud-v2/workspaces/:id/github/merged-pulls", async c => {
+    c.header("Cache-Control", "no-store");
+    const id = uuid.safeParse(c.req.param("id"));
+    if (!id.success || !mergedPulls(c) || !deps.github?.mergedPulls) throw new HttpError(404, "not_found", "Merge history is not available.");
+    const query = z.object({ repository: CloudWorkspaceRepositoryCreateSchema.shape.repository.optional(),
+      before: z.coerce.number().int().positive().max(2_147_483_647).optional() }).strict().safeParse(c.req.query());
+    if (!query.success) throw new HttpError(422, "invalid_input", "Invalid merge history request.");
+    return c.json(await deps.github.mergedPulls(id.data, c.get("user").id, query.data.repository, query.data.before));
+  });
+
   app.post("/v1/cloud-v2/workspaces/:id/github", bodyLimit({ maxSize: 72 * 1024 }), async c => {
     const id = uuid.safeParse(c.req.param("id"));
     if (!id.success || !deps.github) throw new HttpError(404, "not_found", "Cloud pull requests are not available.");
@@ -354,7 +369,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     labelRequestOperation(body?.op, CLOUD_GITHUB_PR_OPERATIONS);
     const userId = c.get("user").id;
     const partialChecks = c.req.header("X-Zeros-Client-Features")?.split(",").some(value => value.trim() === PARTIAL_CHECKS_FEATURE) === true;
-    const result = await deps.devFixturePr?.(id.data, userId, body) ?? await deps.github.service.execute(id.data, userId, body, { partialChecks });
+    const result = await deps.devFixturePr?.(id.data, userId, body) ?? await deps.github.service.execute(id.data, userId, body, { partialChecks, ...(mergedPulls(c) ? { mergedPulls: true } : {}) });
     // A person's pull request write is activity, and may happen while the workspace sleeps; reads and syncs are not.
     if (GITHUB_WRITES.has((body as { op?: unknown } | null)?.op as string)) await personActivity(id.data);
     return c.json(result);
