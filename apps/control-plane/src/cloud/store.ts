@@ -121,6 +121,16 @@ const IDLE_STOP_UNBLOCKED = sql`
   AND ${NO_ACTIVE_BOOTSTRAP}`;
 /** Names an automatic stop's cause to the prompt fence (0317) for the rest of this transaction. */
 const PROMPT_CANCEL_CAUSE = "SELECT set_config('app.prompt_cancel_cause',$1,true)";
+/** A person stops a workspace that is asleep or already on its way there. The fence runs only on a move to stopping, so
+ * what was sent since, and would wake it afterwards, ends here. */
+async function cancelWakingPrompts(tx: Tx, id: string): Promise<void> {
+  const waiting = "workspace_id=$1 AND state IN ('queued','inboxed') AND NOT cancel_requested";
+  await tx.query(`UPDATE cloud_v2_prompt_chats SET epoch=epoch+1 WHERE workspace_id=$1
+    AND chat_id IN (SELECT chat_id FROM cloud_v2_prompt_outbox WHERE ${waiting})`, [id]);
+  const ended = await tx.query(`UPDATE cloud_v2_prompt_outbox SET state='cancelled',cancel_requested=true,wake_after_stop=false,cancel_cause='user',
+    terminal_at=clock_timestamp(),updated_at=clock_timestamp() WHERE ${waiting}`, [id]);
+  if (ended.rowCount) await tx.query("SELECT pg_notify('zeros_cloud_v2_prompts',$1)", [id]);
+}
 /** Running workspaces due for either stop deadline: the machine-person cap, or idle since `before`. */
 const idleRunning = (before: SqlFragment) => sql`state='running' AND (${MACHINE_PERSON_CAP_REACHED_SQL} OR
   coalesce(active_at, updated_at) < ${before} AND ${IDLE_STOP_UNBLOCKED})`;
@@ -1332,6 +1342,7 @@ export class CloudV2Store {
         : state === "stopping" && action === "start" && priorRestart === intent.stop_generation ? priorRestart : null;
       // Kept to the millisecond, as documents and the apps carry it.
       const personStop = options.cause === "user" && (action === "stop" || action === "archive");
+      if (personStop && !moved && (state === "stopping" || state === "stopped")) await cancelWakingPrompts(tx, id);
       if (!moved && archived === (current.archived_at !== null) && restart === priorRestart) {
         if (!personStop) return { workspace: workspace(current), moved };
         // It was asleep or already on its way there. The person's Stop still counts.

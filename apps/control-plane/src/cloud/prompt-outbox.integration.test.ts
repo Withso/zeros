@@ -164,6 +164,22 @@ suite("durable cloud prompt delivery", () => {
       await refused(await planned(first));
     });
 
+    // A message sent while the workspace stops would wake it afterwards. A person's Stop that comes later ends that too.
+    it.each([
+      ["goes to sleep", "stop"], ["goes to sleep", "archive"], ["restarts", "stop"], ["is asleep", "archive"], ["goes to sleep", null], ["restarts", null],
+    ] as const)("sent while the workspace %s: %s decides whether it still runs", async (when, action) => {
+      if (when === "restarts") await lifecycle("restart");
+      else await store.transition(workspace.id, ["running"], "stopping");
+      for (const sent of [await planned(null), await submit()]) expect(sent.status).toBe(201);
+      if (when === "is asleep") await finishStop();
+      if (action) expect((await lifecycle(action)).status).toBe(200);
+      if (when !== "is asleep") await finishStop();
+      await store.prompts.wakePending();
+      const states = (await (await status()).json()).items.map((item: { state: string }) => item.state);
+      expect(await current()).toMatchObject(action ? { state: "stopped", archivedAt: action === "archive" ? expect.any(String) : null } : { state: "starting" });
+      expect(states).toEqual(action ? ["cancelled", "cancelled"] : ["queued", "queued"]);
+    });
+
     it("keeps its place through a Restart, and an ordinary message never asks", async () => {
       expect((await lifecycle("restart")).status).toBe(202); expect((await current()).personStoppedAt).toBeNull();
       expect((await planned(null)).status).toBe(201);

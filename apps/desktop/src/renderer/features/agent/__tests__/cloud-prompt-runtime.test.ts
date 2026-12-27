@@ -18,7 +18,8 @@ vi.mock("../../../state/cloud-workspace-catalog", () => ({ cloudCatalogGeneratio
 vi.mock("../../../state/workspace-store", () => ({ useWorkspaceStore: { getState: () => f.workspace, subscribe: () => () => {} } }));
 import { eraseCloudPrompts } from "../../../platform/cloud-prompt-erasure";
 import { cloudPromptView, projectCloudPromptSession, cloudPromptTurnActivity } from "../cloud-prompt-presentation";
-import { agentActivity } from "../agent-activity";
+import { agentActivity, chatAgentActivity } from "../agent-activity";
+import { finishedChats } from "../chat-unread";
 import { groupMessagesIntoTurns } from "../turn-grouping";
 import { CloudPromptRuntime } from "../use-cloud-prompt-outbox";
 import { BLANK, useSessionsStore } from "../sessions-store";
@@ -807,6 +808,35 @@ describe("a resume that the server refuses because someone stopped the workspace
     expect(f.api.enqueue).toHaveBeenLastCalledWith(expect.objectContaining({ userMessageId: "resume-1-limited" }), STOPPED);
     expect(ids(entries)).toEqual(["limited", "resume-1-limited"]);
   });
+  it.each(["at once", "after the network came back"])("puts the chat back as it was, %s, without calling it finished", async (when) => {
+    const { runtime } = await limited(), slot = () => useSessionsStore.getState().sessions[chatId]!;
+    const shown = () => { const { status, activeTurnStartedAt, cloudSendWait, cloudTurnPresentations, lastStopReason, error, failure } = slot();
+      return { status, activeTurnStartedAt, cloudSendWait, cloudTurnPresentations, lastStopReason, error, failure, activity: chatAgentActivity(slot(), useSessionsStore.getState().pendingLocalTurns[chatId]) }; };
+    const before = shown(), finished: string[] = [], seen: unknown[] = [];
+    const stop = useSessionsStore.subscribe((next, prev) => { finished.push(...finishedChats(prev, next)); seen.push(next.sessions[chatId]?.status); });
+    if (when !== "at once") f.api.enqueue.mockImplementationOnce(async () => { throw new Error("offline"); });
+    refuse();
+    await runtime.recover(chatId, "limited", true, { id: "resume-1-limited", lastStop: null });
+    if (when !== "at once") {
+      await vi.advanceTimersByTimeAsync(10);
+      f.doc = { ...f.doc, status: "stopped" };
+      for (const listener of f.listeners) listener();
+    }
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    stop();
+    expect(f.api.enqueue).toHaveBeenCalledTimes(when === "at once" ? 1 : 2);
+    expect(seen).toContain("streaming");
+    expect(shown()).toEqual(before);
+    expect(useSessionsStore.getState().pendingLocalTurns).toEqual({});
+    expect(finished).toEqual([]);
+    // The next message runs and ends as usual.
+    f.doc = { ...f.doc, status: "ready" };
+    await runtime.send(chatId, { text: "And this" }, { id: "new" }); await vi.advanceTimersByTimeAsync(10);
+    expect(slot()).toMatchObject({ status: "streaming", foregroundTurnId: "new" });
+    (await f.api.list()).items.at(-1).state = "completed";
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(slot().status).toBe("ready");
+  });
   it("still names the Stop it knew of when it goes out after a restart", async () => {
     const { runtime, entries } = await limited();
     f.api.enqueue.mockImplementation(async () => { throw new Error("offline"); });
@@ -816,6 +846,18 @@ describe("a resume that the server refuses because someone stopped the workspace
     await vi.advanceTimersByTimeAsync(5 * 60_000);
     expect(new Set(f.api.enqueue.mock.calls.map(([payload, lastStop]: [CloudV2Prompt, unknown]) => `${payload.userMessageId} ${lastStop}`))).toEqual(new Set([`resume-1-limited ${STOPPED}`]));
     expect(ids(entries)).toEqual(["limited"]);
+  });
+  it("isn't sent any more when the app was closed for more than a day before it could go out", async () => {
+    const { runtime, entries } = await limited();
+    f.api.enqueue.mockImplementation(async () => { throw new Error("offline"); });
+    await runtime.recover(chatId, "limited", true, { id: "resume-1-limited", lastStop: null });
+    await runtime.send(chatId, { text: "And this" }, { id: "own" }); await vi.advanceTimersByTimeAsync(10);
+    expect(ids(entries)).toEqual(["limited", "resume-1-limited", "own"]);
+    f.api.enqueue.mockClear(); f.generation++; vi.setSystemTime(Date.now() + 25 * 60 * 60_000);
+    const reopened = new CloudPromptRuntime(); cleanup = reopened.start();
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(new Set(f.api.enqueue.mock.calls.map(([payload]: [CloudV2Prompt]) => payload.userMessageId))).toEqual(new Set(["own"]));
+    expect(ids(entries)).toEqual(["limited", "own"]);
   });
   it("never asks about a message that the person sends", async () => {
     const { runtime } = await limited();

@@ -22,6 +22,7 @@ import { getSetting, setSetting } from "../../platform/settings";
 import { useWorkspaceStore } from "../../state/workspace-store";
 import { chatAgentActivity } from "./agent-activity";
 import { promptTerminal } from "./cloud-prompt-channel";
+import { cloudPromptWithdrawn } from "./cloud-prompt-presentation";
 import { useSessionsStore } from "./sessions-store";
 import type { AgentSessionState } from "./use-agent-session";
 
@@ -202,6 +203,7 @@ export function finishedChats(
     if (chatAgentActivity(before, prev.pendingLocalTurns[id]) === null && !cloudReceiptFinished) continue;
     if (
       after.lastStopReason === "cancelled" ||
+      cloudPromptWithdrawn(before, after.cloudOutbox) ||
       prev.cancellingChats.has(id) ||
       next.cancellingChats.has(id)
     )

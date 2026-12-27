@@ -12,7 +12,7 @@ import { hasCloudWorkspaceAccountAccess } from "../team/cloud-workspace-account-
 import { CloudPromptCoordinator } from "./cloud-prompt-coordinator";
 import { createCloudPromptJournal } from "./cloud-prompt-journal";
 import { promptTerminal, promptOwnerKey, type CloudPromptChannel, type CloudPromptOwner, type PromptJournalRecord } from "./cloud-prompt-channel";
-import { cloudPromptView, cloudPromptSessionPatch, cloudPromptHasLegacyActivity } from "./cloud-prompt-presentation";
+import { cloudPromptView, cloudPromptSessionPatch, cloudPromptHasLegacyActivity, cloudPromptWithdrawn } from "./cloud-prompt-presentation";
 import { cloudTurnEnding, cloudTurnStart } from "./cloud-turn-presentation";
 import { BLANK, useSessionsStore } from "./sessions-store";
 import type { QueuedEditPayload } from "./sessions-context";
@@ -155,7 +155,8 @@ export class CloudPromptRuntime {
     const pendingId = view.pendingId && !cloudTurnEnding({ ...slot, ...patch }, view.pendingId) ? view.pendingId : null;
     // One publication owns both the saved bubble and its first-frame pending
     // turn. Never consume a legacy sender's independent pending owner.
-    const ownsPending = !state.pendingLocalTurns[chatId] || view.rows.some(row => row.id === state.pendingLocalTurns[chatId]);
+    const localTurn = state.pendingLocalTurns[chatId];
+    const ownsPending = !localTurn || view.rows.some(row => row.id === localTurn) || localTurn === slot.foregroundTurnId && cloudPromptWithdrawn(slot, view);
     state.patchSession(chatId, patch, ownsPending ? pendingId : undefined);
     const channel = this.channels.get(promptOwnerKey(record.owner));
     if (channel) for (const [id, value] of Object.entries(patch.cloudTurnPresentations ?? {})) {

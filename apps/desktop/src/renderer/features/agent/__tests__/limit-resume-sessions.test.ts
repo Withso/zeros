@@ -117,3 +117,39 @@ it("resumes the chat on screen", async () => {
   await pass(RESET - START + 3 * LIMIT_RESUME_TICK_MS);
   expect(agent()).toEqual(RESUMED);
 });
+
+it("ends the wait when the person stops the chat, also after a restart", async () => {
+  useSessionsStore.setState({ sessions: { chat: live } });
+  await mount();
+  expect(getLimitResumes()!.wait("chat")).toBe(true);
+  await act(async () => actions.cancel("chat"));
+  expect(saved()).toMatchObject({ waits: {}, cancelled: ["turn"] });
+  await close();
+  useSessionsStore.getState().clearAll();
+  vi.setSystemTime(RESET + 60_000);
+  await mount();
+  await pass(3 * LIMIT_RESUME_TICK_MS);
+  expect(agent()).toEqual([]);
+});
+
+it("sends nothing when the person stops the chat while its agent starts for the resume", async () => {
+  useSessionsStore.setState({ sessions: { chat: live } });
+  await mount();
+  expect(getLimitResumes()!.wait("chat")).toBe(true);
+  await close();
+  useSessionsStore.getState().clearAll();
+  vi.setSystemTime(RESET + 60_000);
+  const answer = vi.mocked(RuntimeClient.prototype.request).getMockImplementation()!;
+  let started!: () => void;
+  vi.mocked(RuntimeClient.prototype.request).mockImplementation(async (message, ...rest) => {
+    if ((message as unknown as Request).type === "AGENT_LOAD_SESSION") await new Promise<void>((resolve) => { started = resolve; });
+    return answer(message, ...rest);
+  });
+  await mount();
+  await pass(3 * LIMIT_RESUME_TICK_MS);
+  expect(started).toBeTypeOf("function");
+  await act(async () => { void actions.cancel("chat"); });
+  await act(async () => started());
+  await pass(10 * LIMIT_RESUME_TICK_MS);
+  expect(agent().filter((entry) => !entry.startsWith("load"))).toEqual([]);
+});

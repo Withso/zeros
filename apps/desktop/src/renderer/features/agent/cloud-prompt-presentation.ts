@@ -170,12 +170,20 @@ export function projectCloudPromptSession(slot: AgentSessionState): AgentSession
   projected.set(original, value); return value;
 }
 
+/** Zeros sent this turn's message by itself and the server refused it, because a person had stopped the workspace: it
+ * left the outbox without a receipt, so no ending will ever come. `view` replaces the slot's own. */
+export function cloudPromptWithdrawn(slot: AgentSessionState | undefined, view = slot?.cloudOutbox): boolean {
+  const id = slot?.foregroundTurnId, before = slot?.cloudOutbox;
+  return !!id && !!before && !!view && before !== view && Object.hasOwn(before.states, id) && !Object.hasOwn(before.epochs ?? {}, id) &&
+    !Object.hasOwn(view.states, id);
+}
+
 /** Capability rollout can overlap a turn sent by an older bridge path. Only
  * a receipt for its exact id allows outbox status to retire that native work. */
 export function cloudPromptHasLegacyActivity(slot?: AgentSessionState, view = slot?.cloudOutbox): boolean {
   return !!slot && isCloudWorkspace(slot.cwd) && (slot.status === "streaming" || slot.activeTurnStartedAt != null ||
     !!slot.cloudPromptPending || hasBackgroundAgentWork(slot)) &&
-    (!slot.foregroundTurnId || !Object.hasOwn(view?.states ?? {}, slot.foregroundTurnId));
+    (!slot.foregroundTurnId || !Object.hasOwn(view?.states ?? {}, slot.foregroundTurnId) && !cloudPromptWithdrawn(slot, view));
 }
 
 export function cloudPromptSessionPatch(slot: AgentSessionState, view: CloudPromptView): Partial<AgentSessionState> {
@@ -187,6 +195,11 @@ export function cloudPromptSessionPatch(slot: AgentSessionState, view: CloudProm
   let cloudTurnPresentations = slot.cloudTurnPresentations;
   for (const [id, presentation] of Object.entries(view.presentations ?? {}))
     cloudTurnPresentations = withCloudTurnPresentation(cloudTurnPresentations, id, presentation);
+  const withdrawn = cloudPromptWithdrawn(slot, view);
+  if (withdrawn && cloudTurnPresentations?.[foreground!]) {
+    const { [foreground!]: _withdrawn, ...kept } = cloudTurnPresentations;
+    cloudTurnPresentations = kept;
+  }
   const terminal = promptTerminal(state) || !!(foreground && (cloudTurnPresentations?.[foreground]?.endedAt !== undefined ||
     slot.transcriptHistoryState?.beforeEpoch && view.epochs?.[foreground] && BigInt(view.epochs[foreground]!) < BigInt(slot.transcriptHistoryState.beforeEpoch)));
   const active = view.activeId && cloudTurnPresentations?.[view.activeId]?.endedAt === undefined ? view.activeId : view.pendingId;
@@ -203,11 +216,11 @@ export function cloudPromptSessionPatch(slot: AgentSessionState, view: CloudProm
       : slot.cloudStop?.preparing ? slot.cloudStop : undefined,
     ...(active && !view.stopId && !nativeSettled ? { status: "streaming", foregroundTurnId: active, activeTurnStartedAt: cloudTurnPresentations?.[active]?.startedAt ?? row?.createdAt ?? null,
       error: null, failure: null, lastStopReason: null } : {}),
-    ...(!active && (ownsActivity && terminal || slot.cloudStop && !view.stopId && !cloudPromptHasLegacyActivity(slot)) ? {
+    ...(!active && (withdrawn || ownsActivity && terminal || slot.cloudStop && !view.stopId && !cloudPromptHasLegacyActivity(slot)) ? {
       status: nativeFailure ? slot.status === "auth-required" ? "auth-required" : "failed" : "ready", activeTurnStartedAt: null,
       error: nativeFailure ? slot.error : null, failure: nativeFailure ? slot.failure : null,
       pendingPermission: null, pendingPermissions: [], pendingQuestions: [],
-      ...(ending ? { lastStopReason: ending.stopReason ?? null } : state === "cancelled" || slot.cloudStop ? { lastStopReason: "cancelled" } : {}),
+      ...(withdrawn ? { foregroundTurnId: null } : ending ? { lastStopReason: ending.stopReason ?? null } : state === "cancelled" || slot.cloudStop ? { lastStopReason: "cancelled" } : {}),
     } : {}),
   };
 }

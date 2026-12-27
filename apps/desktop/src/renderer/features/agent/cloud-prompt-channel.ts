@@ -62,6 +62,8 @@ export interface CloudPromptApi {
 }
 const httpStatus = (error: unknown) => Number(error && typeof error === "object" && "status" in error ? error.status : 0);
 const definitive = (error: unknown) => httpStatus(error) >= 400 && httpStatus(error) < 500 && ![408, 425, 429].includes(httpStatus(error));
+/** How long a message that Zeros sends by itself may wait for a connection. */
+const RESUME_EXPIRES_MS = 24 * 60 * 60_000;
 const stoppedSince = (error: unknown) => httpStatus(error) === 409 && (error as { code?: unknown }).code === "workspace_stopped";
 const refusal = (error: unknown) => [401, 403].includes(httpStatus(error))
   ? "This message wasn't sent. Check your cloud access and retry."
@@ -231,6 +233,9 @@ export class CloudPromptChannel {
         (!fence || value.order < fence.before));
       if (entry) {
         const id = entry.payload.userMessageId;
+        const withdraw = () => this.edit(record => ({ ...record, entries: record.entries.filter(value => value.payload.userMessageId !== id || value.receipt) }));
+        // Sent by Zeros itself, and offline since: after this long nobody expects it to start work any more.
+        if (entry.lastStop !== undefined && !entry.receipt && Date.now() - entry.payload.startedAt > RESUME_EXPIRES_MS) { await withdraw(); continue; }
         // A crash after this fsync retries the exact payload, including if the
         // control plane committed it before the response was lost.
         await this.edit(record => ({ ...record, entries: record.entries.map(value => value.payload.userMessageId === id
@@ -243,10 +248,7 @@ export class CloudPromptChannel {
         } catch (error) {
           if (!this.current()) return;
           // A person stopped the workspace. The message was never theirs, so nothing of it stays, and they can resume later.
-          if (stoppedSince(error)) {
-            await this.edit(record => ({ ...record, entries: record.entries.filter(value => value.payload.userMessageId !== id || value.receipt) }));
-            continue;
-          }
+          if (stoppedSince(error)) { await withdraw(); continue; }
           await this.edit(record => ({ ...record, entries: record.entries.map(value => value.payload.userMessageId === id && !value.receipt
             ? { ...value, phase: definitive(error) ? "refused" : "uncertain", failure: ownAccountRefusal(error)
               ? refusalCopy(ownAccountRefusal(error)!) : definitive(error) ? refusal(error)
