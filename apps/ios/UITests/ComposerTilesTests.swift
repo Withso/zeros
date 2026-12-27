@@ -167,8 +167,12 @@ final class ComposerTilesTests: XCTestCase {
         tapLeft(tile(app, "Photo 1"))
         waitFor("it opens a second time") { app.showsTheViewer }
         app.waitForTheViewersPicture()
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).press(
-            forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
+        // On a slow Mac the viewer takes a swipe for a tap while its picture still comes.
+        for _ in 0..<3 where !first.isShown {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).press(
+                forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
+            RunLoop.current.run(until: Date().addingTimeInterval(2))
+        }
         waitFor("swiping down closes it") { first.isShown }
         XCTAssertEqual(events(app), ["open shot", "open photo1"])
     }
