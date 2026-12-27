@@ -134,7 +134,7 @@ internal class Visit(
         transcript = next
         turn = next?.let(TurnRecord::latest)
         options = next?.let(::options)
-        asks.read(next?.messages.orEmpty())
+        asks.read(next?.messages.orEmpty(), next?.opening?.id)
         onNews()
     }
 

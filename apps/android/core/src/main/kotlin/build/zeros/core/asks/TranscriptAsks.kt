@@ -27,10 +27,13 @@ internal class TranscriptAsks(
     var changes: Map<String, List<FileChange>> = emptyMap()
         private set
 
-    fun read(messages: List<Message>) {
+    fun read(
+        messages: List<Message>,
+        openingId: String? = null,
+    ) {
         val last = rows
         val newest = mutableListOf<Row>()
-        turn = null
+        turn = openingId
         for (message in messages.asReversed()) {
             val row = last[message.id]?.takeIf { it.message == message } ?: Row(message)
             if (row.isFromPerson) {

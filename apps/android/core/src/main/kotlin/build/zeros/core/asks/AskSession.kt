@@ -234,9 +234,12 @@ public class AskSession(
     internal fun takeOver(undelivered: List<Entry>): Unit = undelivered.forEach { left[it.ask.id] = it }
 
     /** The newest messages of the session, whenever they change. Some asks are nowhere else. */
-    public fun read(messages: List<Message>) {
+    public fun read(
+        messages: List<Message>,
+        openingId: String? = null,
+    ) {
         scope.launch {
-            transcript.read(messages)
+            transcript.read(messages, openingId)
             transcript.changes.forEach(::remember)
             list()
         }
@@ -558,6 +561,18 @@ public class AskSession(
     private val Entry.isLive: Boolean get() = route != null || ask is Unknown
 
     private fun publish() {
+        val unconfirmed =
+            buildMap {
+                for ((id, entry) in this@AskSession.entries) {
+                    val answer =
+                        when (val delivery = entry.delivery) {
+                            is Delivery.Answering -> delivery.answer
+                            is Delivery.NotDelivered -> delivery.answer
+                            Delivery.Waiting -> continue
+                        }
+                    entry.ask.wordsIn(answer)?.let { put(id, it) }
+                }
+            }
         val (live, listed) = entries.values.filterNot { it.isSettled }.partition { it.isLive }
         parkedTurn.value = transcript.turn.takeIf { listed.isNotEmpty() }
         val shown = (live + listed).filter { it.mayAnswer }
@@ -568,7 +583,7 @@ public class AskSession(
             first?.wasInFront = true
         }
         val waiting = shown.map { WaitingAsk(it.ask, it.delivery, frontSince.takeIf { _ -> it === first }) }
-        mutableState.update { it.copy(waiting = waiting) }
+        mutableState.update { it.copy(waiting = waiting, unconfirmed = unconfirmed) }
     }
 
     private companion object {

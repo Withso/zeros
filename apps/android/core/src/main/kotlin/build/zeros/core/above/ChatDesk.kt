@@ -13,7 +13,6 @@ import build.zeros.core.asks.AskSession
 import build.zeros.core.asks.AsksState
 import build.zeros.core.asks.Delivery
 import build.zeros.core.asks.FollowUp
-import build.zeros.core.asks.wordsIn
 import build.zeros.core.chat.Chat
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.chat.Writers
@@ -284,13 +283,10 @@ public class ChatDesk internal constructor(
             val queued =
                 sender.state.value.decisions
                     .mapTo(HashSet()) { it.decision.askId }
-            return state.value.asks.waiting.filterNot { it.ask.id in queued }.mapNotNull {
-                when (val delivery = it.delivery) {
-                    is Delivery.Answering -> it.ask.wordsIn(delivery.answer)
-                    is Delivery.NotDelivered -> it.ask.wordsIn(delivery.answer)
-                    Delivery.Waiting -> null
-                }?.let(AttachmentPolicy::withNames)
-            }
+            return state.value.asks.unconfirmed
+                .filterKeys { it !in queued }
+                .values
+                .map(AttachmentPolicy::withNames)
         }
 
     /** Null when nobody knows. */
