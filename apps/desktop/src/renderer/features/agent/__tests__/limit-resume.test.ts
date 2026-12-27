@@ -6,6 +6,8 @@ import type { AgentSessionState } from "../use-agent-session";
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE;
 const START = Date.parse("2026-12-26T02:00:00Z"), RESET = START + 2 * HOUR;
+/** The last time anyone had stopped the workspace before the message was sent. */
+const STOPPED = "2026-12-25T18:00:00.000Z", LATER = "2026-12-26T03:59:00.000Z";
 const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
 const PLACES = {
   Local: { chatId: "chat", folder: "/repo" },
@@ -28,10 +30,10 @@ let now = START, module: typeof import("../limit-resume"), blank: AgentSessionSt
 /** One window: its chats, its clock and what it sent. Storage is shared between windows and stays over a restart. */
 function window_(options: { on?: boolean } = {}) {
   const w = {
-    on: options.on ?? false, reachable: true, account: "person" as string | undefined, busy: new Set<string>(), closed: new Set<string>(),
+    on: options.on ?? false, reachable: true, account: "person" as string | undefined, lastStop: STOPPED as string | null | undefined, busy: new Set<string>(), closed: new Set<string>(),
     chats: new Map<string, ChatThread>(), sessions: {} as Record<string, AgentSessionState>, sent: [] as Array<{ chatId: string; turnId: string; as: string; at: number }>,
     prepare: vi.fn(async (_chat: ChatThread, _turnId: string) => true),
-    retry: vi.fn(async (chatId: string, stop: { prompt: AgentTextMessage }, as: string) => { w.sent.push({ chatId, turnId: stop.prompt.id, as, at: now }); }),
+    retry: vi.fn(async (chatId: string, stop: { prompt: AgentTextMessage }, as: { id: string; lastStop?: string | null }) => { w.sent.push({ chatId, turnId: stop.prompt.id, as: as.id, at: now }); }),
     resumes: undefined as unknown as InstanceType<typeof module.LimitResumes>,
     /** The chat stopped at a usage limit. */
     stop(place: Place, turnId = "turn", resetsAt: number | undefined = RESET, at = now, id: string = PLACES[place].chatId) {
@@ -52,7 +54,7 @@ function window_(options: { on?: boolean } = {}) {
   };
   w.resumes = new module.LimitResumes({
     now: () => now, settingOn: () => w.on, chat: (id) => w.chats.get(id), session: (id) => w.sessions[id], sessions: () => w.sessions,
-    idle: (id) => !w.busy.has(id), closed: (chat) => !!chat.archived || w.closed.has(chat.folder), account: () => w.account, reachable: () => w.reachable,
+    idle: (id) => !w.busy.has(id), closed: (chat) => !!chat.archived || w.closed.has(chat.folder), account: () => w.account, lastStop: () => w.lastStop, reachable: () => w.reachable,
     prepare: w.prepare, retry: w.retry as never,
   }, 3_000);
   w.resumes.settingChanged();
@@ -92,7 +94,7 @@ describe.each(Object.keys(PLACES) as Place[])("a chat that stopped at a usage li
     expect(off.sent).toEqual([]);
     expect(off.resumes.wait(id)).toBe(false);
     const on = window_({ on: true });
-    module.noteCloudMessageSent(id, "later");
+    module.noteCloudMessageSent(id, "later", STOPPED);
     on.stop(place, "later", 0);
     expect(on.resumes.wait(id)).toBe(false);
     await on.until(RESET + 3 * HOUR);
@@ -102,13 +104,13 @@ describe.each(Object.keys(PLACES) as Place[])("a chat that stopped at a usage li
   it("waits by itself with the setting on, but not after Cancel", async () => {
     const w = window_({ on: true });
     now += MINUTE;
-    module.noteCloudMessageSent(PLACES[place].chatId, "turn");
+    module.noteCloudMessageSent(PLACES[place].chatId, "turn", STOPPED);
     const id = w.stop(place);
     expect(saved().waits?.[id]).toMatchObject({ by: "setting", turnId: "turn", resetsAt: RESET });
     w.resumes.cancel(id);
     await w.until(RESET + HOUR);
     expect(w.sent).toEqual([]);
-    module.noteCloudMessageSent(id, "next");
+    module.noteCloudMessageSent(id, "next", STOPPED);
     const next = RESET + 6 * HOUR;
     w.stop(place, "next", next);
     await w.until(next + MINUTE);
@@ -117,11 +119,11 @@ describe.each(Object.keys(PLACES) as Place[])("a chat that stopped at a usage li
 
   it("leaves chats alone that stopped before the setting was turned on, and drops its own waits when it is turned off", async () => {
     const w = window_(), id = w.stop(place);
-    module.noteCloudMessageSent(id, "turn");
+    module.noteCloudMessageSent(id, "turn", STOPPED);
     now += MINUTE; w.on = true; w.resumes.settingChanged();
     await w.until(now + 5 * MINUTE);
     expect(waits()).toEqual([]);
-    module.noteCloudMessageSent(id, "newer");
+    module.noteCloudMessageSent(id, "newer", STOPPED);
     w.stop(place, "newer");
     expect(waits()).toEqual([id]);
     w.on = false; w.resumes.settingChanged();
@@ -285,7 +287,7 @@ it("starts chats that were due together one after another", async () => {
   const w = window_(), ids = ["a", "b", "c"].map((id) => w.stop("Local", `turn-${id}`, RESET, START, id));
   for (const id of ids) expect(w.resumes.wait(id)).toBe(true);
   // A Local turn ends much later; the next chat doesn't wait for it.
-  w.retry.mockImplementation((chatId, stop, as) => { w.sent.push({ chatId, turnId: stop.prompt.id, as, at: now }); return new Promise(() => {}); });
+  w.retry.mockImplementation((chatId, stop, as) => { w.sent.push({ chatId, turnId: stop.prompt.id, as: as.id, at: now }); return new Promise(() => {}); });
   await w.until(RESET + 5 * MINUTE);
   expect(w.sent.map((sent) => sent.chatId).sort()).toEqual(ids);
   const times = w.sent.map((sent) => sent.at);
@@ -330,7 +332,7 @@ describe("a cloud chat", () => {
     const w = window_({ on: true }), id = PLACES.Cloud.chatId;
     w.stop("Cloud", "from-the-phone");
     expect(waits()).toEqual([]);
-    module.noteCloudMessageSent(id, "from-here");
+    module.noteCloudMessageSent(id, "from-here", STOPPED);
     w.stop("Cloud", "from-here");
     expect(waits()).toEqual([id]);
   });
@@ -350,12 +352,12 @@ describe("a cloud chat", () => {
   });
 });
 
-describe("stopping a cloud workspace", () => {
+describe("a person stopping the cloud workspace, on any device", () => {
   const id = PLACES.Cloud.chatId;
   /** A click, or the setting. */
   const waiting = (how: string) => {
     const w = window_({ on: how === "the setting" });
-    module.noteCloudMessageSent(id, "turn");
+    module.noteCloudMessageSent(id, "turn", STOPPED);
     w.stop("Cloud");
     if (how === "a click") w.resumes.wait(id);
     expect(waits()).toEqual([id]);
@@ -364,39 +366,57 @@ describe("stopping a cloud workspace", () => {
   it.each(["a click", "the setting"])("ends a wait started by %s, also for the window opened after it", async (how) => {
     const w = waiting(how);
     await w.until(RESET - 1_000);
-    module.noteCloudWorkspaceStopped(target);
+    w.lastStop = LATER; w.resumes.workspacesChanged();
     expect(waits()).toEqual([]);
     await w.until(RESET + HOUR);
-    const later = window_({ on: w.on });
+    const later = window_({ on: w.on }); later.lastStop = LATER;
     later.stop("Cloud", "turn", RESET, START);
     await later.until(RESET + 2 * HOUR);
     expect([w.sent, later.sent, waits()]).toEqual([[], [], []]);
   });
   it.each(["a click", "the setting"])("ends one that is getting ready (%s)", async (how) => {
     const w = waiting(how);
-    w.prepare.mockImplementationOnce(async () => { module.noteCloudWorkspaceStopped(target); return true; });
+    w.prepare.mockImplementationOnce(async () => { w.lastStop = LATER; return true; });
     await w.until(RESET + HOUR);
     expect(w.prepare).toHaveBeenCalledOnce();
     expect([w.sent, waits()]).toEqual([[], []]);
   });
-  it("leaves other workspaces and Local alone, and waits again for a message sent afterwards", async () => {
+  it("names the Stop it knew of with the message, and none for Local", async () => {
+    const w = waiting("a click"); w.stop("Local"); w.resumes.wait(PLACES.Local.chatId);
+    await w.until(RESET + 2 * MINUTE);
+    expect(new Map(w.retry.mock.calls.map(([chatId, , message]) => [chatId, message]))).toEqual(new Map<string, unknown>([
+      [id, { id: "resume-1-turn", lastStop: STOPPED }], [PLACES.Local.chatId, { id: "resume-1-turn" }]]));
+  });
+  it("leaves Local alone, and waits again for a message sent afterwards", async () => {
     const w = window_({ on: true });
     w.stop("Local");
-    module.noteCloudMessageSent(id, "turn"); w.stop("Cloud");
-    module.noteCloudWorkspaceStopped({ ...target, workspaceId: "33333333-3333-4333-8333-333333333333" });
-    expect(waits().sort()).toEqual([PLACES.Local.chatId, id].sort());
-    module.noteCloudWorkspaceStopped(target);
+    module.noteCloudMessageSent(id, "turn", STOPPED); w.stop("Cloud");
+    w.lastStop = LATER; w.resumes.workspacesChanged();
     expect(waits()).toEqual([PLACES.Local.chatId]);
-    module.noteCloudMessageSent(id, "new"); w.stop("Cloud", "new");
+    module.noteCloudMessageSent(id, "new", LATER); w.stop("Cloud", "new");
     expect(waits()).toContain(id);
     await w.until(RESET + 2 * MINUTE);
     expect(w.sent.map((sent) => sent.turnId).sort()).toEqual(["new", "turn"]);
   });
   it("still lets the person ask for a resume afterwards", async () => {
     const w = waiting("a click");
-    module.noteCloudWorkspaceStopped(target);
+    w.lastStop = LATER; w.resumes.workspacesChanged();
     expect(w.resumes.wait(id)).toBe(true);
     await w.until(RESET + 2 * MINUTE);
+    expect(w.sent).toHaveLength(1);
+  });
+  it("never waits where the server doesn't say when that was, and holds a wait back until it says it again", async () => {
+    const w = window_({ on: true });
+    w.lastStop = undefined;
+    module.noteCloudMessageSent(id, "turn", undefined); w.stop("Cloud");
+    expect([waits(), w.resumes.wait(id)]).toEqual([[], false]);
+    w.lastStop = null;
+    expect(w.resumes.wait(id)).toBe(true);
+    w.lastStop = undefined;
+    await w.until(RESET + HOUR);
+    expect([w.sent, waits()]).toEqual([[], [id]]);
+    w.lastStop = null;
+    await w.until(now + 2 * MINUTE);
     expect(w.sent).toHaveLength(1);
   });
 });

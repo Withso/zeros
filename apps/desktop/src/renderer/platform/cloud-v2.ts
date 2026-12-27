@@ -57,6 +57,8 @@ export const CloudV2WorkspaceSchema = z.object({
   errorCode: z.string().nullable(),
   /** Set while an archived workspace is stopped; starting it clears the mark. */
   archivedAt: z.string().nullable().optional(),
+  /** When a person last stopped or archived it, from any device; null for never. Older control planes omit it. */
+  personStoppedAt: z.string().datetime().nullable().optional().catch(undefined),
   createdAt: z.string(),
   updatedAt: z.string(),
   version: z.literal(2),
@@ -188,6 +190,7 @@ export function cloudV2Document(workspace: CloudV2Workspace): CloudWorkspaceDocu
     ...topLevel("unrestoredSubmodules", CloudUnrestoredSubmodulesSchema, (workspace as Record<string, unknown>).unrestoredSubmodules),
     ...topLevel("preparing", z.literal("computer"), (workspace as Record<string, unknown>).preparing),
     ...retentionOf(workspace as Record<string, unknown>),
+    ...(workspace.personStoppedAt !== undefined ? { personStoppedAt: workspace.personStoppedAt } : {}),
     generation: {
       number: 1,
       architecture: "linux/amd64",

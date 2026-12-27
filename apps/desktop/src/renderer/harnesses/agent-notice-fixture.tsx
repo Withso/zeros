@@ -111,7 +111,7 @@ function UsageLimitFixture() {
       cloudOutbox: { rows: [], states: { "limit-prompt": "failed" }, pendingCount: 0, waiting: false },
     });
     const resumes = new LimitResumes({
-      now: Date.now, settingOn: () => false, account: () => "person", reachable: () => true, idle: () => true, closed: () => false,
+      now: Date.now, settingOn: () => false, account: () => "person", lastStop: () => null, reachable: () => true, idle: () => true, closed: () => false,
       chat: (id) => {
         const chat = limited.find((candidate) => candidate.chatId === id);
         return chat && { id, folder: chat.folder, agentId: chat.provider, agentName: null, model: null, effort: "high", permissionMode: "tool-approval",
@@ -119,7 +119,7 @@ function UsageLimitFixture() {
       },
       session: (id) => useSessionsStore.getState().sessions[id], sessions: () => useSessionsStore.getState().sessions,
       prepare: async () => true,
-      retry: async (chatId, _stop, messageId) => { setSent((all) => [...all, `${chatId}:${messageId}`]); },
+      retry: async (chatId, _stop, message) => { setSent((all) => [...all, `${chatId}:${message.id}`]); },
     }, 0);
     setLimitResumes(resumes);
     const timer = setInterval(() => void resumes.tick(), LIMIT_RESUME_TICK_MS);

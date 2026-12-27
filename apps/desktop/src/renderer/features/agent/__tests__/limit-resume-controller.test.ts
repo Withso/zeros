@@ -58,7 +58,7 @@ it("resumes a stopped chat without any view of it, and sends it only once", asyn
   await vi.advanceTimersByTimeAsync(RESET - START);
   await vi.advanceTimersByTimeAsync(3 * LIMIT_RESUME_TICK_MS);
   expect(f.retry).toHaveBeenCalledOnce();
-  expect(f.retry.mock.calls[0]![0]).toMatchObject({ chatId: "chat", prompt: { id: "turn" }, newChat: false, resumeAs: "resume-1-turn" });
+  expect(f.retry.mock.calls[0]![0]).toMatchObject({ chatId: "chat", prompt: { id: "turn" }, newChat: false, resumeAs: { id: "resume-1-turn" } });
   await vi.advanceTimersByTimeAsync(60 * 60_000);
   expect(f.retry).toHaveBeenCalledOnce();
   expect(f.sessions.ensureSession).not.toHaveBeenCalled();
@@ -125,15 +125,20 @@ describe("in a cloud workspace", () => {
   const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
   const id = cloudScopedId(target, "chat"), folder = cloudWorkspaceKey(target);
   let version = 0;
-  const document = (status: string) => ({ id: target.workspaceId, organizationId: target.organizationId, teamId: target.organizationId, name: "Cloud", placement: "cloud", ownerUserId: target.organizationId,
+  let lastStop: string | null = null;
+  const document = (status: string) => ({ personStoppedAt: lastStop, id: target.workspaceId, organizationId: target.organizationId, teamId: target.organizationId, name: "Cloud", placement: "cloud", ownerUserId: target.organizationId,
     createdBy: target.organizationId, status, version: ++version, error: null, createdAt: "2026-12-26T00:00:00Z", updatedAt: "2026-12-26T00:00:00Z", deletedAt: null,
     capabilities: { promptOutbox: 1, canWrite: true, canEdit: true, canManage: true, canStart: true, startUnavailableReason: null },
     repository: { forge: "github.com", owner: "example", name: "app", revision: "main" },
     generation: { number: 1, architecture: "linux/amd64", resources: { cpuMillicores: 1, memoryMiB: 1, storageMiB: 1 }, observedState: "running", lastObservedAt: "2026-12-26T00:00:00Z" } }) as unknown as CloudWorkspaceDocument;
   const machine = (status: string) => act(async () => { acceptCloudWorkspaceDocument(document(status)); });
   const press = (operation: "stop" | "restart" | "archive") => act(async () => { await manageCloudWorkspace(target, operation); });
+  /** The person presses Stop here, or this app only sees in its list that the workspace was stopped. */
+  const stopFrom = (where: string) => where === "here" ? press("stop")
+    : act(async () => { lastStop = new Date().toISOString(); acceptCloudWorkspaceDocument(document("stopping")); });
+  const EVERY_STOP = ["a click", "the setting"].flatMap((how) => ["here", "on another device"].map((where) => [how, where] as const));
   const limit = (turnId: string) => act(async () => {
-    noteCloudMessageSent(id, turnId);
+    noteCloudMessageSent(id, turnId, lastStop);
     useSessionsStore.getState().patchSession(id, { status: "ready", messages: stopped(turnId), cloudOutbox: { rows: [], states: { [turnId]: "failed" }, pendingCount: 0, waiting: false } } as never);
     await vi.advanceTimersByTimeAsync(300);
   });
@@ -148,29 +153,33 @@ describe("in a cloud workspace", () => {
 
   beforeEach(() => {
     version = 0; clearCloudWorkspaceCatalog();
-    f.lifecycle.mockImplementation(async (_target: unknown, operation: string) => document(({ stop: "stopping", restart: "stopping", archive: "archiving" } as Record<string, string>)[operation]!));
+    lastStop = null;
+    f.lifecycle.mockImplementation(async (_target: unknown, operation: string) => {
+      if (operation !== "restart") lastStop = new Date().toISOString();
+      return document(({ stop: "stopping", restart: "stopping", archive: "archiving" } as Record<string, string>)[operation]!);
+    });
     useWorkspaceStore.setState({ chats: [{ ...chat, id, folder }] as never });
     useSessionsStore.setState({ sessions: { [id]: { ...BLANK, agentId: "claude", cwd: folder, status: "streaming", transcriptState: "resident", messages: [] } } });
   });
   afterEach(() => { unmount(); clearCloudWorkspaceCatalog(); });
 
-  it.each(["a click", "the setting"])("Stop just before the reset ends the resume for good (%s)", async (how) => {
+  it.each(EVERY_STOP)("Stop just before the reset ends the resume for good (%s, stopped %s)", async (how, where) => {
     await wait(how);
     await vi.advanceTimersByTimeAsync(RESET - START - 2_000);
-    await press("stop"); await machine("stopped");
+    await stopFrom(where); await machine("stopped");
     await pastReset();
     // Opening the workspace again brings nothing back.
     await machine("waking"); await machine("ready");
     await vi.advanceTimersByTimeAsync(60 * 60_000);
     expect(f.sessions.recoverCloudPrompt).not.toHaveBeenCalled(); expect(f.retry).not.toHaveBeenCalled();
   });
-  it.each(["a click", "the setting"])("Stop while the message's receipt is being read ends it too (%s)", async (how) => {
+  it.each(EVERY_STOP)("Stop while the message's receipt is being read ends it too (%s, stopped %s)", async (how, where) => {
     await wait(how);
     let answer!: (sent: boolean) => void;
     f.sessions.recoverCloudPrompt.mockImplementationOnce(() => new Promise<boolean>((resolve) => { answer = resolve; }));
     await pastReset();
     expect(f.sessions.recoverCloudPrompt).toHaveBeenCalledOnce();
-    await press("stop"); answer(false);
+    await stopFrom(where); answer(false);
     await machine("stopped"); await machine("ready");
     await vi.advanceTimersByTimeAsync(60 * 60_000);
     expect(f.retry).not.toHaveBeenCalled();
@@ -180,6 +189,8 @@ describe("in a cloud workspace", () => {
     await machine("stopping"); await machine("stopped");
     await pastReset();
     expect(f.retry).toHaveBeenCalledOnce();
+    // The server refuses it if someone has stopped the workspace and this app hasn't heard of it yet.
+    expect(f.retry.mock.calls[0]![0]).toMatchObject({ resumeAs: { id: "resume-1-turn", lastStop: null } });
   });
   it("Restart keeps the resume, and Archive ends it", async () => {
     await wait("a click"); await press("restart"); await machine("ready"); await pastReset();

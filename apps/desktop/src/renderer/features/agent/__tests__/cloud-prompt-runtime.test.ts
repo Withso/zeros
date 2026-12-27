@@ -21,7 +21,6 @@ import { cloudPromptView, projectCloudPromptSession, cloudPromptTurnActivity } f
 import { agentActivity } from "../agent-activity";
 import { groupMessagesIntoTurns } from "../turn-grouping";
 import { CloudPromptRuntime } from "../use-cloud-prompt-outbox";
-import { cloudWorkspaceStoppedSince, noteCloudWorkspaceStopped } from "../limit-resume";
 import { BLANK, useSessionsStore } from "../sessions-store";
 import { cloudScopedId, cloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
 import { accountPresentationOwner, bindAccountPresentationOwner } from "../../../platform/account-presentation-cache";
@@ -761,8 +760,8 @@ it("leaves one message on the server when two devices resume the same turn in th
   // Both have read that nothing follows the stopped message before either sends.
   expect(await first.runtime.recover(chatId, "limited", false)).toBe(false);
   expect(await second.runtime.recover(chatId, "limited", false)).toBe(false);
-  await Promise.all([first.runtime.recover(chatId, "limited", true, "resume-1-limited"),
-    vi.advanceTimersByTimeAsync(5).then(() => second.runtime.recover(chatId, "limited", true, "resume-1-limited"))]);
+  await Promise.all([first.runtime.recover(chatId, "limited", true, { id: "resume-1-limited", lastStop: null }),
+    vi.advanceTimersByTimeAsync(5).then(() => second.runtime.recover(chatId, "limited", true, { id: "resume-1-limited", lastStop: null }))]);
   await vi.advanceTimersByTimeAsync(1_000);
   expect(page.items.map((item: CloudV2PromptStatus) => item.receipt.userMessageId)).toEqual(["limited", "resume-1-limited"]);
   for (const { entries } of [first, second])
@@ -776,7 +775,7 @@ it("ends a resume when any later message exists, but still lets the person retry
   // Already answered: a device that never saw it keeps no copy of it, only how far it has read.
   page.items[1].state = "completed";
   f.api.enqueue.mockClear();
-  expect(await runtime.recover(chatId, "limited", true, "resume-1-limited")).toBe(true);
+  expect(await runtime.recover(chatId, "limited", true, { id: "resume-1-limited", lastStop: null })).toBe(true);
   await vi.advanceTimersByTimeAsync(1_000);
   expect(f.api.enqueue).not.toHaveBeenCalled();
   expect(await runtime.recover(chatId, "limited", true)).toBe(true);
@@ -784,47 +783,44 @@ it("ends a resume when any later message exists, but still lets the person retry
   expect(f.api.enqueue).toHaveBeenCalledOnce();
   expect(f.api.enqueue.mock.calls[0]![0].userMessageId).not.toMatch(/^resume-/);
 });
-describe("the person stops the workspace while Zeros resumes a message in it", () => {
-  const values = new Map<string, string>();
-  beforeEach(() => {
-    values.clear();
-    vi.stubGlobal("localStorage", { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value); }, removeItem: (key: string) => { values.delete(key); } });
-  });
+describe("a resume that the server refuses because someone stopped the workspace", () => {
+  const STOPPED = "2026-12-26T01:00:00.000Z";
+  const refuse = () => f.api.enqueue.mockImplementationOnce(async () => { throw Object.assign(new Error("stopped"), { status: 409, code: "workspace_stopped" }); });
   const limited = async () => {
     const here = device();
     await here.runtime.send(chatId, { text: "Build it" }, { id: "limited" });
     (await f.api.list()).items[0].state = "failed";
     await vi.advanceTimersByTimeAsync(5_000);
-    f.api.enqueue.mockClear(); f.api.list.mockClear();
+    f.api.enqueue.mockClear();
     return here;
   };
-  it("queues nothing when Stop comes while the receipts are read, and still sends the person's own Retry", async () => {
-    const { runtime, entries } = await limited(), read = f.api.list.getMockImplementation()!;
-    f.api.list.mockImplementationOnce(async () => { await vi.advanceTimersByTimeAsync(5); noteCloudWorkspaceStopped(target); return read(); });
-    expect(await runtime.recover(chatId, "limited", true, "resume-1-limited")).toBe(true);
-    expect(cloudWorkspaceStoppedSince(target, 1)).toBe(true);
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(f.api.enqueue).not.toHaveBeenCalled();
-    expect(entries().map(entry => entry.payload.userMessageId)).toEqual(["limited"]);
-    await runtime.recover(chatId, "limited", true); await vi.advanceTimersByTimeAsync(1_000);
-    expect(f.api.enqueue).toHaveBeenCalledOnce();
+  const ids = (entries: () => PromptJournalRecord["entries"]) => entries().map(entry => entry.payload.userMessageId);
+  it("leaves nothing behind, asks once, and lets the person resume or write afterwards", async () => {
+    const { runtime, entries } = await limited(); refuse();
+    await runtime.recover(chatId, "limited", true, { id: "resume-1-limited", lastStop: null });
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(f.api.enqueue.mock.calls).toEqual([[expect.objectContaining({ userMessageId: "resume-1-limited" }), null]]);
+    expect(ids(entries)).toEqual(["limited"]);
+    expect(projectCloudPromptSession(useSessionsStore.getState().sessions[chatId]!).messages.map(message => message.id)).toEqual(["limited"]);
+    await runtime.recover(chatId, "limited", true, { id: "resume-1-limited", lastStop: STOPPED });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(f.api.enqueue).toHaveBeenLastCalledWith(expect.objectContaining({ userMessageId: "resume-1-limited" }), STOPPED);
+    expect(ids(entries)).toEqual(["limited", "resume-1-limited"]);
   });
-  it("doesn't deliver a resume that was saved but not sent yet, also after a restart", async () => {
-    const { runtime, entries } = await limited(), accept = f.api.enqueue.getMockImplementation()!;
+  it("still names the Stop it knew of when it goes out after a restart", async () => {
+    const { runtime, entries } = await limited();
     f.api.enqueue.mockImplementation(async () => { throw new Error("offline"); });
-    await runtime.recover(chatId, "limited", true, "resume-1-limited"); await vi.advanceTimersByTimeAsync(10);
-    noteCloudWorkspaceStopped(target); f.api.enqueue.mockClear();
+    await runtime.recover(chatId, "limited", true, { id: "resume-1-limited", lastStop: STOPPED }); await vi.advanceTimersByTimeAsync(10);
+    f.api.enqueue.mockReset(); f.api.enqueue.mockImplementation(async () => { throw Object.assign(new Error("stopped"), { status: 409, code: "workspace_stopped" }); });
     const reopened = new CloudPromptRuntime(); cleanup = reopened.start();
     await vi.advanceTimersByTimeAsync(5 * 60_000);
-    expect(f.api.enqueue).not.toHaveBeenCalled();
-    expect(entries().at(-1)).toMatchObject({ payload: { userMessageId: "resume-1-limited" }, state: "cancelled" });
-    // What never reached the server doesn't hold back the resume of a later message.
-    expect(f.api.stop).toHaveBeenCalled();
-    const read = f.api.list.getMockImplementation()!; f.api.list.mockImplementation(async () => ({ ...await read(), epoch: "1" }));
-    f.api.enqueue.mockReset(); f.api.enqueue.mockImplementation(accept);
-    await reopened.send(chatId, { text: "And this" }, { id: "new" }); await vi.advanceTimersByTimeAsync(5_000);
-    (await f.api.list()).items.at(-1).state = "failed"; await vi.advanceTimersByTimeAsync(5_000);
-    await reopened.recover(chatId, "new", true, "resume-1-new"); await vi.advanceTimersByTimeAsync(5_000);
-    expect(f.api.enqueue.mock.calls.map(([payload]: [CloudV2Prompt]) => payload.userMessageId)).toEqual(["new", "resume-1-new"]);
+    expect(new Set(f.api.enqueue.mock.calls.map(([payload, lastStop]: [CloudV2Prompt, unknown]) => `${payload.userMessageId} ${lastStop}`))).toEqual(new Set([`resume-1-limited ${STOPPED}`]));
+    expect(ids(entries)).toEqual(["limited"]);
+  });
+  it("never asks about a message that the person sends", async () => {
+    const { runtime } = await limited();
+    await runtime.recover(chatId, "limited", true); await vi.advanceTimersByTimeAsync(1_000);
+    await runtime.send(chatId, { text: "And this" }, { id: "new" }); await vi.advanceTimersByTimeAsync(1_000);
+    expect(f.api.enqueue.mock.calls.map((call: unknown[]) => call.length)).toEqual([1, 1]);
   });
 });

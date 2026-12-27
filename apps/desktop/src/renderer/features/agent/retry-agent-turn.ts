@@ -14,6 +14,7 @@ import { envForChat } from "./model-catalog";
 import type { ComposerAttachment } from "./composer-attachments";
 import { lastUserPrompt } from "./auth-prompt-recovery";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
+import type { ResumedMessage } from "./limit-resume";
 
 // Shared across retained surfaces/remounts; entries live only during a retry.
 const pending = new Set<string>();
@@ -62,7 +63,7 @@ export interface RetryAgentTurnRequest {
   newChat: boolean;
   /** Zeros sends the message again by itself, under this id in a cloud workspace. Only what the outbox can check
    * against other devices is sent there. */
-  resumeAs?: string;
+  resumeAs?: ResumedMessage;
 }
 
 interface RetryDependencies {

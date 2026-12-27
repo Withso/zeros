@@ -58,7 +58,6 @@ import type {
   WorkspaceResponseMessage,
 } from "../../platform/bridge/messages";
 import { publishLocalQueue, replayLocalQueues } from "./local-queue-presence";
-import { cloudWorkspaceStoppedSince } from "./limit-resume";
 import { useBridge } from "../../platform/bridge/use-bridge";
 import { getActiveBridge } from "../../platform/bridge/active-bridge";
 import { refreshAgentModelCatalog } from "./refresh-agent-model-catalog";
@@ -4688,11 +4687,10 @@ export function AgentSessionsProvider({
 
   const recoverCloudPrompt = useCallback<SessionsActions["recoverCloudPrompt"]>(async (chatId, turnId, retry = false, resumeAs) => {
     if (resumeAs) {
-      const since = Date.now(), workspace = parseCloudScopedId(chatId);
       // A teammate's later message isn't among this person's receipts, so read the conversation again too.
       await reconcileChatMessagesRef.current(chatId);
       const slot = getStore().sessions[chatId];
-      if (!workspace || cloudWorkspaceStoppedSince(workspace, since) || !cloudPrompts.available(chatId) || !slot || (lastUserPrompt(slot.messages) ?? slot.leadingPrompt)?.id !== turnId) return true;
+      if (!cloudPrompts.available(chatId) || !slot || (lastUserPrompt(slot.messages) ?? slot.leadingPrompt)?.id !== turnId) return true;
     }
     if (cloudPrompts.available(chatId)) return cloudPrompts.recover(chatId, turnId, retry, resumeAs);
     const original = getStore().sessions[chatId];

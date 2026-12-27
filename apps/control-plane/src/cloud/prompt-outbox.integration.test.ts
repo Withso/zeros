@@ -119,6 +119,83 @@ suite("durable cloud prompt delivery", () => {
     expect(woke.state).toBe("starting"); expect(woke.archivedAt).toBeNull();
   });
 
+  describe("a message that the app sends by itself", () => {
+    const planned = (lastStop: string | null, input = prompt()) => app().request(
+      `/v1/cloud-v2/workspaces/${workspace.id}/prompts?lastStop=${encodeURIComponent(lastStop ?? "none")}`,
+      { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input) });
+    const lifecycle = (action: "start" | "stop" | "archive" | "restart") =>
+      app().request(`/v1/cloud-v2/workspaces/${workspace.id}/${action}`, { method: "POST" });
+    const current = () => store.get(workspace.id, creator);
+    const finishStop = () => store.transition(workspace.id, ["stopping"], "stopped");
+    const refused = async (response: Response) => {
+      expect(response.status).toBe(409); expect(await response.json()).toMatchObject({ error: { code: "workspace_stopped" } });
+      expect((await (await status()).json()).items).toEqual([]);
+    };
+
+    it("is refused after a Stop from any device, also while it is still stopping, and leaves the workspace stopped", async () => {
+      const { personStoppedAt: before } = await current(); expect(before).toBeNull();
+      const stopped = await lifecycle("stop"); expect(stopped.status).toBe(202);
+      expect((await stopped.json()).workspace.personStoppedAt).toMatch(/Z$/);
+      await refused(await planned(before));
+      expect((await current()).state).toBe("stopping");
+      await finishStop();
+      await refused(await planned(before));
+      expect((await current()).state).toBe("stopped");
+      // A message that the person sends still starts it, and a resume planned after the Stop does too.
+      const { personStoppedAt: after } = await current();
+      expect((await planned(after)).status).toBe(201); expect((await current()).state).toBe("starting");
+    });
+
+    it("starts a workspace that went to sleep by itself", async () => {
+      await pool.query("UPDATE cloud_v2_workspaces SET active_at=now()-interval '1 hour' WHERE id=$1", [workspace.id]);
+      await store.stopIdle(workspace.id, new Date(Date.now() - 20 * 60_000)); expect((await current()).state).toBe("stopping");
+      await finishStop();
+      expect(await current()).toMatchObject({ state: "stopped", personStoppedAt: null });
+      expect((await planned(null)).status).toBe(201); expect((await current()).state).toBe("starting");
+    });
+
+    it("counts a person's Stop or Archive of a workspace that is already asleep or on its way there", async () => {
+      await store.transition(workspace.id, ["running"], "stopping");
+      expect((await lifecycle("stop")).status).toBe(200); const { personStoppedAt: first } = await current();
+      expect(first).not.toBeNull(); await refused(await planned(null));
+      await finishStop(); expect((await current()).personStoppedAt).toBe(first);
+      await new Promise(resolve => setTimeout(resolve, 5));
+      expect((await lifecycle("archive")).status).toBe(200); expect((await current()).personStoppedAt).not.toBe(first);
+      await refused(await planned(first));
+    });
+
+    it("keeps its place through a Restart, and an ordinary message never asks", async () => {
+      expect((await lifecycle("restart")).status).toBe(202); expect((await current()).personStoppedAt).toBeNull();
+      expect((await planned(null)).status).toBe(201);
+      await lifecycle("stop"); await finishStop();
+      expect((await submit()).status).toBe(201); expect((await current()).state).toBe("starting");
+    });
+
+    it("returns the saved receipt when its reply was lost, though a Stop came since, and that Stop cancelled it", async () => {
+      const input = prompt(); const sent = await planned(null, input); expect(sent.status).toBe(201);
+      await lifecycle("stop"); await finishStop();
+      const again = await planned(null, input); expect(again.status).toBe(200); expect(await again.json()).toEqual(await sent.json());
+      expect((await (await status()).json()).items).toMatchObject([{ state: "cancelled" }]);
+      expect((await current()).state).toBe("stopped");
+    });
+
+    it("never outlives a Stop that arrives at the same time", async () => {
+      for (let round = 0; round < 8; round++) {
+        const { personStoppedAt: known } = await current();
+        await Promise.all(round % 2 ? [planned(known), lifecycle("stop")] : [lifecycle("stop"), planned(known)]);
+        await finishStop(); await store.prompts.wakePending();
+        expect((await current()).state).toBe("stopped");
+        expect((await (await status()).json()).items.filter((item: { state: string }) => item.state !== "cancelled")).toEqual([]);
+        await store.transition(workspace.id, ["stopped"], "running");
+      }
+    });
+
+    it("refuses a last Stop that isn't a time", async () => {
+      for (const value of ["", "yesterday", "NONE"]) expect((await app().request(`/v1/cloud-v2/workspaces/${workspace.id}/prompts?lastStop=${value}`,
+        { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(prompt()) })).status).toBe(400);
+    });
+  });
+
   it("saves without a socket or VM, owns one explicit wake, and passive status never wakes", async () => {
     await store.transition(workspace.id, ["running"], "stopped");
     expect((await status()).status).toBe(200);

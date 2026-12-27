@@ -48,7 +48,7 @@ const PENDING = "('queued','inboxed','dispatching','accepted')";
 export const CLOUD_V2_PROMPT_LIMITS = { pending: 128, bytes: 32 * 1024 * 1024, chats: 10_000, leaseMs: 30_000, readBytes: 14 * 1024 * 1024 };
 type Limits = typeof CLOUD_V2_PROMPT_LIMITS;
 type ReceiptCache = { userId: string; queueRevision?: number | undefined };
-type Workspace = { id: string; org_id?: string; repository: string; state: CloudV2PromptReceipt["workspaceState"]; archived_at: Date | null;
+type Workspace = { id: string; org_id?: string; repository: string; state: CloudV2PromptReceipt["workspaceState"]; archived_at: Date | null; person_stopped_at?: Date | null;
   access_epoch: string; worker_boot_id: string | null; execution_mode: string; checkout_path?: string | null; folder?: string | null; previous?: Row };
 type Row = { user_message_id: string; chat_id: string; creator_user_id: string; sequence: string; epoch: string; access_epoch: string;
   payload_hash: string; payload: CloudV2Prompt | null; receipt: CloudV2PromptReceipt; state: CloudV2PromptState;
@@ -94,7 +94,7 @@ export class CloudV2PromptOutbox {
   }
 
   private async owned(tx: Tx, id: string, userId: string, lock: boolean, messageId?: string, parentChatId?: string): Promise<Workspace> {
-    const { rows } = await tx.query<Workspace>(`SELECT id, org_id, repository, state, archived_at, access_epoch::text, worker_boot_id, execution_mode, checkout_path, folder
+    const { rows } = await tx.query<Workspace>(`SELECT id, org_id, repository, state, archived_at, person_stopped_at, access_epoch::text, worker_boot_id, execution_mode, checkout_path, folder
       FROM cloud_v2_workspaces w WHERE id=$1 AND ${cloudV2PromptAccessSql("$2", !!parentChatId)} ${lock ? "FOR UPDATE OF w" : ""}`, parentChatId ? [id, userId, parentChatId] : [id, userId]);
     if (!rows[0]) throw notFound();
     // READ COMMITTED can wait on the workspace row after evaluating a member
@@ -172,6 +172,8 @@ export class CloudV2PromptOutbox {
   async enqueue(id: string, userId: string, raw: CloudV2Prompt, authority?: AuthedUser,
     options?: { tx?: Tx | undefined; botParent?: true; botContinuation?: boolean; requestHash?: string; apiSession?: boolean; sessionName?: string | undefined;
       createdBySessionId?: string | null | undefined; device?: LocalDeviceBinding | undefined;
+      /** The app sends this message by itself. The last Stop by a person that it knew of: null for none. */
+      lastStop?: string | null | undefined;
       senderCredential?: CloudApiPrompt["senderCredential"]; handedOver?: HandedOver | undefined; over?: CloudApiPrompt["over"]; executionAdmission?: PromptExecutionAdmission; authorize?: ((tx: Tx) => Promise<void>) | undefined }): Promise<{ receipt: CloudV2PromptReceipt; replay: boolean; createdBySessionId: string | null; steer: boolean }> {
     const parsed = CloudV2PromptSchema.safeParse(raw);
     if (!parsed.success) throw new HttpError(400, "invalid_request", "Invalid cloud prompt");
@@ -216,6 +218,9 @@ export class CloudV2PromptOutbox {
         if (previous.creator_user_id !== userId || previous.payload_hash !== hash) throw conflict();
         return { receipt: previous.receipt, replay: true, createdBySessionId: previous.created_by_session_id, steer: previous.payload?.mode === "steer" };
       }
+      // The workspace lock orders this with a Stop from any device.
+      if (options?.lastStop !== undefined && options.lastStop !== (workspace.person_stopped_at?.toISOString() ?? null))
+        throw new HttpError(409, "workspace_stopped", "This workspace was stopped after this message was planned");
       if (workspace.state === "failed") throw new HttpError(409, "workspace_unavailable", "This cloud workspace is unavailable");
       const chat = await this.ensureChat(tx, id, payload.chatId), token = options?.senderCredential?.kind === "workspace_token", fromAgent = token || !!options?.handedOver || !!options?.over;
       if (fromAgent && chat.stopped_by_person)

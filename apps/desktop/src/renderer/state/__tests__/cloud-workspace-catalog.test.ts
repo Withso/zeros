@@ -46,7 +46,6 @@ import {
   refreshCloudWorkspace,
   cloudWorkspaceDetails,
   subscribeCloudWorkspaces,
-  subscribeCloudWorkspaceStops,
   subscribeCloudWorkspaceRows,
   subscribeCloudWorkspaceLifecycleRequests,
 } from "../cloud-workspace-catalog";
@@ -686,26 +685,6 @@ describe("cloud workspace catalog ownership", () => {
     const other = { ...target, workspaceId: "33333333-3333-4333-8333-333333333333" };
     expect(cloudWorkspaceStopVersion(other)).toBe(0);
     clearCloudWorkspaceCatalog(); expect(cloudWorkspaceStopVersion(target)).toBe(0);
-  });
-  it("tells about Stop, Archive and Delete before the request leaves, never about Restart, a wake or a machine that stopped by itself", async () => {
-    acceptCloudWorkspaceDocument(doc(1));
-    const stopped = vi.fn(() => expect(api.lifecycle).not.toHaveBeenCalled()), off = subscribeCloudWorkspaceStops(stopped);
-    acceptCloudWorkspaceDocument(doc(2, "stopping")); acceptCloudWorkspaceDocument(doc(3, "stopped"));
-    for (const [operation, status, told] of [["wake", "ready", 0], ["restart", "ready", 0], ["stop", "stopped", 1], ["archive", "archived", 1], ["delete", "deleted", 1]] as const) {
-      stopped.mockClear(); api.lifecycle.mockClear();
-      api.lifecycle.mockResolvedValueOnce(doc(4, status));
-      await manageCloudWorkspace(target, operation);
-      expect(stopped, operation).toHaveBeenCalledTimes(told);
-      if (told) expect(stopped).toHaveBeenCalledWith(target);
-    }
-    // A second press counts too, although it joins the first one's request.
-    let finish!: (document: CloudWorkspaceDocument) => void;
-    off(); api.lifecycle.mockClear(); api.lifecycle.mockReturnValueOnce(new Promise<CloudWorkspaceDocument>(done => { finish = done; }));
-    const again = vi.fn(), offAgain = subscribeCloudWorkspaceStops(again);
-    const both = [manageCloudWorkspace(target, "stop"), manageCloudWorkspace(target, "stop")];
-    expect([again.mock.calls.length, api.lifecycle.mock.calls.length]).toEqual([2, 1]);
-    finish(doc(5, "stopped")); await Promise.all(both);
-    offAgain();
   });
   it("a waiting Stop joins an in-flight non-waiting Stop and still waits for the final checkpoint", async () => {
     vi.useFakeTimers();

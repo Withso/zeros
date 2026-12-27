@@ -142,6 +142,8 @@ export const CloudWorkspaceDocumentSchema = z.object({
   sharing: lenient(CloudWorkspaceSharingSchema),
   /** This person's own pin where nobody shares (`sharing` has its own); absent from a server that keeps none. */
   pinned: lenient(z.boolean()),
+  /** When a person last stopped or archived it, from any device; null for never. Absent from a server that doesn't say. */
+  personStoppedAt: lenient(z.string().datetime().nullable()),
   version: z.number().int().nonnegative(),
   error: z.object({ code: z.string(), message: z.string() }).nullable(),
   createdAt: z.string().datetime(),

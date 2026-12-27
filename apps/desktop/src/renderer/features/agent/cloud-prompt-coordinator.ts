@@ -1,4 +1,4 @@
-import type { CloudPromptReceiptFrame, CloudV2Prompt } from "@zeros/protocol/cloud-v2-prompts";
+import type { CloudPromptReceiptFrame } from "@zeros/protocol/cloud-v2-prompts";
 import { CloudPromptChannel, promptOwnerKey, type CloudPromptApi, type CloudPromptJournal, type CloudPromptOwner,
   type PromptJournalRecord } from "./cloud-prompt-channel";
 import { cloudPromptSyncMetrics, type CloudPromptReadCause, type CloudPromptRepairCause, type CloudPromptSyncMetrics } from "./cloud-prompt-sync-metrics";
@@ -49,9 +49,7 @@ export class CloudPromptCoordinator {
     private readonly metrics: CloudPromptSyncMetrics = cloudPromptSyncMetrics,
     private readonly stream: (owner: CloudPromptOwner) => number | undefined = () => undefined,
     /** The conversation is open on this Mac. Only a cancellation's cause read waits for it; delivery and Stop never do. */
-    private readonly open: (owner: CloudPromptOwner) => boolean = () => true,
-    /** Zeros was about to send this message by itself, and the person stopped its workspace meanwhile. */
-    private readonly withdrawn: (owner: CloudPromptOwner, payload: CloudV2Prompt) => boolean = () => false) {}
+    private readonly open: (owner: CloudPromptOwner) => boolean = () => true) {}
   private parked(job: Job): boolean { return !job.channel.needsDelivery && this.waiting(job.channel.owner); }
   /** A plain status poll (nothing requested it) waits longer while the live connection is up. Checked at each tick,
    * so a dropped connection returns to the short interval at once. A Send or Stop still to deliver keeps the short
@@ -80,8 +78,7 @@ export class CloudPromptCoordinator {
     }
     const job: Job = { waiters: [], retired: false, running: false, refreshing: false, committing: false, due: 0, recover: false, requested: false, readStartedAt: -Infinity, retryMs: 0,
       current: () => !this.closed && !job.retired && current(),
-      channel: new CloudPromptChannel(owner, this.journal, api, () => job.current(), changed, this.metrics,
-        payload => this.withdrawn(owner, payload)),
+      channel: new CloudPromptChannel(owner, this.journal, api, () => job.current(), changed, this.metrics),
     };
     this.jobs.set(key, job); return job.channel;
   }

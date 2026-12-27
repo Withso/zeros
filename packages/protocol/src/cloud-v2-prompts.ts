@@ -60,6 +60,9 @@ export const CloudV2PromptSchema = z.object({
   }).strict().optional(),
 }).strict();
 export type CloudV2Prompt = z.infer<typeof CloudV2PromptSchema>;
+/** `?lastStop=` on a message that the app sends by itself: the workspace's `personStoppedAt` when that was planned, or "none".
+ * 409 workspace_stopped when a person has stopped the workspace since, from any device. */
+export const CloudV2PromptLastStopSchema = z.union([z.literal("none"), z.string().datetime()]).optional();
 export const CloudV2PromptReceiptSchema = z.object({
   workspaceId: z.string().uuid(), chatId: CloudV2PromptIdSchema, userMessageId: CloudV2PromptIdSchema,
   sequence: CloudV2PromptCounterSchema, epoch: CloudV2PromptCounterSchema, acceptedAt: z.string().datetime(),

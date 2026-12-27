@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { legacyProviderBinding } from "@zeros/protocol/identities";
 import { getActiveBridge } from "../../platform/bridge/active-bridge";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
-import { canReadCloudWorkspace, cloudWorkspaceDocument, subscribeCloudWorkspaceStops } from "../../state/cloud-workspace-catalog";
+import { canReadCloudWorkspace, cloudWorkspaceDocument, subscribeCloudWorkspaces } from "../../state/cloud-workspace-catalog";
 import { useCloudReaderLookup } from "../../state/cloud-workspace-creators";
 import type { ChatThread } from "../../state/store";
 import { useArchivedWorkspaceRows, useLiveWorkspaces, useProjects } from "../../state/use-projects";
@@ -10,7 +10,7 @@ import { readOnlyWorkspaceForFolder } from "../../state/workspace-history";
 import { useWorkspaceDispatch, useWorkspaceStore } from "../../state/workspace-store";
 import { getTeamStoreState } from "../team/team-store";
 import { getResumeAtLimitReset, subscribeResumeAtLimitReset } from "../settings/resume-at-limit-reset";
-import { LIMIT_RESUME_TICK_MS, LimitResumes, noteCloudWorkspaceStopped, setLimitResumes } from "./limit-resume";
+import { LIMIT_RESUME_TICK_MS, LimitResumes, setLimitResumes } from "./limit-resume";
 import { envForChat } from "./model-catalog";
 import { isRemoteSession } from "./remote-session";
 import { retryAgentTurn } from "./retry-agent-turn";
@@ -46,6 +46,10 @@ export function LimitResumeController() {
       },
       closed,
       account: () => getTeamStoreState().me?.user.id,
+      lastStop: (chat) => {
+        const target = parseCloudWorkspaceKey(chat.folder);
+        return target ? cloudWorkspaceDocument(target)?.personStoppedAt : undefined;
+      },
       reachable: (chat) => {
         if (navigator.onLine === false) return false;
         const target = parseCloudWorkspaceKey(chat.folder);
@@ -95,7 +99,7 @@ export function LimitResumeController() {
     const note = (chatId: string) => { changed.add(chatId); flush ??= setTimeout(check, 250); };
     const stops = [
       subscribeResumeAtLimitReset(() => resumes.settingChanged()),
-      subscribeCloudWorkspaceStops(noteCloudWorkspaceStopped),
+      subscribeCloudWorkspaces(() => resumes.workspacesChanged()),
       useSessionsStore.subscribe((state, previous) => {
         if (state.sessions === previous.sessions) return;
         for (const id in state.sessions) {

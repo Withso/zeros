@@ -23,11 +23,12 @@ export function cloudPromptApi(target: CloudWorkspaceTarget, chatId: string) {
     return receipt;
   };
   return {
-    async enqueue(payload: CloudV2Prompt) {
+    async enqueue(payload: CloudV2Prompt, lastStop?: string | null) {
       if (payload.chatId !== chatId) throw new Error("This message belongs to another conversation.");
       // A message from this Mac makes it the chat's local-command target.
       const device = await localCommandDevice();
-      const { receipt } = await cloudAccountRequest(path, z.object({ receipt: CloudV2PromptReceiptSchema }),
+      const query = lastStop === undefined ? "" : `?${new URLSearchParams({ lastStop: lastStop ?? "none" })}`;
+      const { receipt } = await cloudAccountRequest(`${path}${query}`, z.object({ receipt: CloudV2PromptReceiptSchema }),
         { body: payload, idempotencyKey: payload.userMessageId }, { ...sharingFor(target.workspaceId), ...(device ? { deviceHeaders: device.headers } : {}) });
       if (receipt.userMessageId !== payload.userMessageId) throw new Error("Cloud receipt changed message identity.");
       return check(receipt);

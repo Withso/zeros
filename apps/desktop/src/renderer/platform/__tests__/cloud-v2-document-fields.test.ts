@@ -36,6 +36,13 @@ describe("a v2 reply becomes the popup's document", () => {
     expect(parse(lostWork).lostWork).toEqual(lostWork);
     expect(parse({ restored: "earlier" })).not.toHaveProperty("lostWork");
   });
+  it("carries when a person last stopped it, and tells never apart from a server that doesn't say", () => {
+    const parse = (extra: object) => CloudWorkspaceDocumentSchema.parse(cloudV2Document(CloudV2WorkspaceSchema.parse({ ...reply, ...extra })));
+    expect(parse({ personStoppedAt: "2026-12-26T01:00:00.000Z" }).personStoppedAt).toBe("2026-12-26T01:00:00.000Z");
+    expect(parse({ personStoppedAt: null }).personStoppedAt).toBeNull();
+    for (const unknown of [{}, { personStoppedAt: "yesterday" }]) expect(parse(unknown)).not.toHaveProperty("personStoppedAt", expect.anything());
+    expect(parse({}).personStoppedAt).toBeUndefined(); expect(parse({ personStoppedAt: 5 }).personStoppedAt).toBeUndefined();
+  });
   it("carries the submodules a restore could not put back, drops a malformed list, and an older desktop ignores it", () => {
     const unrestored = [{ path: "/home/user/proj/app/lib", reason: "repository_unavailable", since: "2026-11-23T08:00:00.000Z" }];
     const parse = (value: unknown) => CloudWorkspaceDocumentSchema.parse(cloudV2Document(CloudV2WorkspaceSchema.parse({ ...reply, unrestoredSubmodules: value })));
