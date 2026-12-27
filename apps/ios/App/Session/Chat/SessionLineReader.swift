@@ -3,6 +3,40 @@ import ZerosCore
 
 /// The thin lines of a chat: what changed about the agent, and when room was made.
 nonisolated enum SessionLineReader {
+    /// Compare only adjacent answered turns. An unknown or interrupted turn breaks the comparison.
+    struct Switches {
+        private var previous: (agent: String, model: String?, answer: Int)?
+
+        mutating func line(for stretch: SessionStretch, answer: Int?, turn: SessionTurn?, in rows: SessionRowIndex) -> SessionLine? {
+            let before = previous
+            previous = nil
+            guard let id = stretch.turn, let answer, let turn, let agent = turn.agent, !agent.isEmpty,
+                  !rows.fallbackTurns.contains(id) else { return nil }
+            let opening = rows.top[stretch.rows.lowerBound]
+            let status = opening.fields["turnSummary"]?.objectValue?["status"]?.text
+            guard !opening.isHidden, status == "completed" || (status == nil && turn.endedAt != nil) else { return nil }
+            let model = turn.model.flatMap { $0.isEmpty ? nil : AgentNames.model(id: $0) }
+            previous = (agent, model, answer)
+            guard let before else { return nil }
+            let name: String
+            if agent != before.agent {
+                let product = AgentNames.product(agentID: agent, name: agent)
+                name = model.map { "\(product), \($0)" } ?? product
+            } else {
+                guard let model, let old = before.model, model != old else { return nil }
+                name = model
+            }
+            // A Mac switch can sit on either side of the next user message.
+            for row in rows.top[(before.answer + 1)..<answer] where row.kind == "tool" {
+                guard row.toolKind == "model_switch" || row.toolKind == "harness_switch", row.input["toModeId"]?.text == nil else { continue }
+                if let to = row.input.words("toAgentId"), to != agent { continue }
+                if let to = row.input.words("toModel"), let model, AgentNames.model(id: to) != model { continue }
+                return nil
+            }
+            return SessionLine(id: "switch-" + id, text: SessionLineReader.now(name))
+        }
+    }
+
     /// Nil for a row that is no such line. `working`: the turn it stands in runs now.
     static func text(_ row: SessionRow) -> String? {
         if row.kind == "mode_switch" { return row.fields["to"]?.text.map { switched(to: $0) } }
