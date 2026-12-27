@@ -14,10 +14,15 @@ public data class Asked(
     val text: String,
     val at: Long,
     val attachments: List<Attachment> = emptyList(),
-    /** Somebody else than the person who reads. */
+    /** Somebody else than the person who reads, or another chat whose agent wrote it. */
     val author: Author? = null,
     /** The agent doesn't have it yet. */
     val isOnItsWay: Boolean = false,
+    /**
+     * If the person can say it in another way, and the chat goes on from there. False for what Zeros or the agent of
+     * another chat wrote, and for what joined a turn that was running.
+     */
+    val canChange: Boolean = true,
 ) : ChatItem
 
 public data class Author(
@@ -104,6 +109,9 @@ public data class Turning(
         public data class Merged(
             val number: Int,
         ) : Change
+
+        /** Work that the agent had handed to another chat is over, and this chat goes on by itself. */
+        public data object ChatFinished : Change
     }
 
     public enum class Mode { FullAccess, Plan }

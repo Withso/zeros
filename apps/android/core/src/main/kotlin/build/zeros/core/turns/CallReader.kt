@@ -209,7 +209,14 @@ internal class CallReader(
             )
         }
         val given = service.input.fields ?: JsonObject(emptyMap())
+        val presenting = service.presenting
         return when {
+            presenting != null -> {
+                // What it was given and what it gave back is the whole chart, and no person reads that.
+                val reason = if (state == State.Failed) answer() else emptyList()
+                step(Kind.Tool, title = inTense(presenting, isRunning), boxes = reason)
+            }
+
             service.isOwn && service.tool == "RunLocalCommand" -> {
                 localCommand(given)
             }

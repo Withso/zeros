@@ -33,6 +33,10 @@ kotlin {
     }
 }
 
+composeCompiler {
+    stabilityConfigurationFiles.add(layout.projectDirectory.file("stable-types.conf"))
+}
+
 dependencies {
     api(project(":core"))
     implementation(project(":design"))

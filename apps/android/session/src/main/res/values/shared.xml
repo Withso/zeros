@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Words of both the chat and the cards above the message field. -->
+    <string name="chat_copy">Copy</string>
+    <!-- One of several pictures or questions, or how many tasks are done. -->
+    <string name="chat_number_of">%1$d of %2$d</string>
+    <string name="chat_text_close">Close</string>
+    <string name="chat_text_open_picture">Open</string>
+    <string name="chat_text_open_wide">Open wide</string>
+</resources>

@@ -22,6 +22,9 @@ internal class Row(
     /** The same while more words come. */
     val growingBlocks: List<Block> by lazy(NONE) { blocksOf(words, isBeingWritten = true) }
 
+    /** What the agent showed with this call. */
+    val presented: Said? by lazy(NONE) { (entry as? Entry.Call)?.presented() }
+
     /** The words of a message, the report of a helper, or why it failed. */
     val words: String by lazy(NONE) {
         when (entry) {

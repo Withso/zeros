@@ -33,6 +33,31 @@ public sealed interface Block {
         val rows: List<List<List<Span>>>,
     ) : Block
 
+    /** Numbers that are drawn. [toTable] has the same numbers in words. */
+    public data class Chart(
+        val title: String,
+        val unit: String?,
+        val kind: Kind,
+        /** What [labels] are, for example "Build". */
+        val axis: String,
+        /** From the left to the right. */
+        val labels: List<String>,
+        /** At most [MOST_SERIES], so that each one has a color of its own. */
+        val series: List<Series>,
+    ) : Block {
+        public enum class Kind { Line, Area, Bar, Stacked }
+
+        public data class Series(
+            val name: String,
+            /** One for each label. Null leaves a gap. */
+            val numbers: List<Double?>,
+        )
+
+        public companion object {
+            public const val MOST_SERIES: Int = 8
+        }
+    }
+
     /** A picture that stands on its own line. */
     public data class Picture(
         /** On the web, a `data:` address, or the path of a file of the workspace. */

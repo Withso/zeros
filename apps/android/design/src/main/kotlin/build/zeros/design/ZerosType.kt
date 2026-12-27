@@ -25,7 +25,11 @@ public object ZerosType {
 
     /** For code only. The licence of the typeface lies in this part's assets, so every copy of the app carries it. */
     public val mono: FontFamily = FontFamily(Font(R.font.geist_mono))
-    public val code: TextStyle = style(size = 12.5, line = 20).copy(fontFamily = mono)
+    public val code: TextStyle =
+        style(size = 12.5, line = 20).copy(fontFamily = mono, fontFeatureSettings = EACH_LETTER)
+
+    /** Without it `==` and `->` become one sign. */
+    public const val EACH_LETTER: String = "\"liga\" 0, \"calt\" 0"
 
     /** Every line has its full height, the first and the last too, as in the drawings. */
     private fun style(

@@ -61,7 +61,7 @@ class UnfinishedTextTest {
                 is Block.Items -> block.items.joinToString("\n") { wordsOf(it.blocks) }
                 is Block.Quote -> wordsOf(block.blocks)
                 is Block.Table -> (listOf(block.head) + block.rows).flatten().flatten().joinToString("|") { it.text }
-                is Block.Code, is Block.Picture, Block.Line -> ""
+                is Block.Code, is Block.Chart, is Block.Picture, Block.Line -> ""
             }
         }
 

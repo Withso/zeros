@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- What a tap on a chart does. -->
+    <string name="chat_chart_open">Show the numbers</string>
+
+    <!-- What a screen reader says of a chart. First its title, then for example "1.9 s at 998, 0.8 s at 1007". -->
+    <string name="chat_chart_first_last">%1$s. Chart, %2$s at %3$s, %4$s at %5$s</string>
+    <string name="chat_chart_low_high">%1$s. Chart, lowest %2$s, highest %3$s</string>
+    <!-- The same for several lines or groups of bars. The second one is their names. -->
+    <string name="chat_chart_series_low_high">%1$s. Chart of %2$s, lowest %3$s, highest %4$s</string>
+</resources>

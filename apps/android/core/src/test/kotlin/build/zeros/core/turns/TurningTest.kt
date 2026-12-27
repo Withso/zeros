@@ -91,6 +91,58 @@ class TurningTest {
         assertEquals(both, story.sketch())
     }
 
+    /** The row as the server writes it. */
+    private fun Story.hearsOfWork(
+        vararg chats: String,
+        hasChanges: Boolean = false,
+    ) {
+        val report = "[Zeros] Work you handed on is over:" + chats.joinToString("") { "\\n- $it: completed" }
+        val row =
+            """
+            {"id":"over","kind":"text","role":"user","createdAt":1,"text":"Chat finished","retryText":"$report",
+             "autoAction":"handover-result"}
+            """
+        val id = asks("over", id = "over", hasChanges = hasChanges)
+        val saved = entryOf(SavedRows.message(row, id)) as Entry.Person
+        change<Entry.Person>(id) { saved.copy(at = it.at, summary = it.summary) }
+    }
+
+    @Test
+    fun `a chat that finished its work is a line that begins a turn`() {
+        val story =
+            Story().apply {
+                asks("give it to two others")
+                says("I wait for both.")
+                hearsOfWork("cloud:one", "cloud:two")
+                reads("a.kt")
+                says("Both are done.")
+            }
+        assertEquals(
+            listOf(
+                "> give it to two others",
+                "answer: I wait for both.",
+                "end",
+                "-- ChatFinished",
+                "[Explored 1]",
+                "answer: Both are done.",
+                "end",
+            ),
+            story.sketch(),
+        )
+        val ends = story.page().items.filterIsInstance<TurnEnd>()
+        assertEquals(listOf("ask-give it to two others", "over"), ends.map { it.turn })
+    }
+
+    @Test
+    fun `the end of a turn that such a line began stands below it`() =
+        assertEquals(
+            listOf("-- ChatFinished", "end", "-- ToMode(mode=Plan)"),
+            line {
+                hearsOfWork("cloud:one", hasChanges = true)
+                switches("plan")
+            },
+        )
+
     @Test
     fun `a chat whose mode, plan and model changed says so between the turns`() {
         val story =
