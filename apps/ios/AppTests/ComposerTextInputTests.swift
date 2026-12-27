@@ -224,6 +224,34 @@ struct ComposerTextInputTests {
         #expect(pill.height == page.input.style.line)
     }
 
+    @Test func aLongFileNameEndsBetweenWords() throws {
+        let long = ComposerPill(kind: .file, value: "ComposerAttachmentUploadAndRetryTests.swift")
+        let cut = ComposerPill(kind: .file, value: "ComposerAttachment…Tests.swift")
+        let page = try Page(ComposerText("look at \(mark) first", pills: [long]), width: 370)
+        let pill = try #require(page.input.frame(ofPillAt: 8))
+        let style = page.input.style
+        #expect(abs(pill.width - style.width(of: cut)) < 1, "\(pill.width) instead of \(style.width(of: cut))")
+        #expect(style.shortened(long.label, to: pill.width - 34) == cut.label)
+        #expect(page.input.held.pills == [long])
+    }
+
+    @Test func aPartialWordDoesNotFillTheSpaceBeforeTheEllipsis() {
+        let categories: [UIContentSizeCategory] = [.extraSmall, .small, .medium, .large, .extraLarge, .extraExtraLarge,
+            .extraExtraExtraLarge, .accessibilityMedium, .accessibilityLarge, .accessibilityExtraLarge,
+            .accessibilityExtraExtraLarge, .accessibilityExtraExtraExtraLarge]
+        let name = "ComposerAttachmentUploadAndRetryTests.swift"
+        for size in categories {
+            let style = ComposerTextStyle(UITraitCollection(preferredContentSizeCategory: size))
+            func width(_ label: String) -> CGFloat {
+                style.width(of: ComposerPill(kind: .file, value: label)) - 34 * style.line / 24
+            }
+            #expect(style.shortened(name, to: width("ComposerAttachmentUp…Tests.swift")) == "ComposerAttachment…Tests.swift",
+                    "\(size.rawValue)")
+            #expect(style.shortened(name, to: width("ComposerAttachmentUpload…Tests.swift")) == "ComposerAttachmentUpload…Tests.swift")
+            #expect(style.shortened(name, to: width(name)) == name)
+        }
+    }
+
     // MARK: Its height
 
     @Test func itGrowsToSixLinesAndThenScrolls() throws {

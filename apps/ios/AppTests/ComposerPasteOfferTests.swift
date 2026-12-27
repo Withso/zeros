@@ -70,6 +70,18 @@ import Testing
         #expect(offer.isShown)
     }
 
+    @Test func aReplacementWhileLeavingDoesNotInheritTheOffer() async {
+        let offer = offer()
+        await offer.look().value
+        clipboard.copy(picture: true)
+        await offer.look().value
+        #expect(offer.isShown)
+        clipboard.copy(picture: false)
+        await offer.leave().value
+        await offer.look().value
+        #expect(!offer.isShown)
+    }
+
     @Test func aCountThatGoesUpWhileYouAreHereIsNothingNew() async {
         let offer = offer()
         await offer.look().value
