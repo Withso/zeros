@@ -1525,7 +1525,7 @@ async function selectFrameBodyAt(
   // The layers around an instance know its host, not its parts.
   const selectedNodeId = selectedId ? designComponentPartHost(selectedId) : null;
   const labeledFrame = frame.kind !== "text";
-  const selectFrame = async () => {
+  const selectFrame = async (shown: DesignFrameView = frame) => {
     if (input.layersOnly) return null;
     // Empty-space Shift-click must not replace an existing group of layers.
     if (input.additive && current.selectedFrame === frame.file && current.selectedNodeIds.length > 0) return null;
@@ -1536,7 +1536,7 @@ async function selectFrameBodyAt(
     );
     // A click on the frame is a user gesture: bring its Layers row into view,
     // even when the frame was already the selection.
-    await selectDesignFrame(workspaceId, frame, { selected: input.additive ? true : selected, additive: input.additive, reveal: selected, owner });
+    await selectDesignFrame(workspaceId, shown, { selected: input.additive ? true : selected, additive: input.additive, reveal: selected, owner });
     return null;
   };
   if (labeledFrame && input.intent === "plain" && !selectedNodeId) {
@@ -1550,7 +1550,15 @@ async function selectFrameBodyAt(
   if ((!runtime || input.reading) && input.intent === "deepest" && input.open) {
     if (!retries) return null;
     const wanted = () => selectionPageOwnerIsCurrent(owner) && selectionGenerationByWorkspace.get(workspaceId) === generation;
-    return input.open(wanted, (opened) => selectFrameBodyAt({ ...input, owner, frame: opened, reading: false }, retries - 1));
+    let found = false;
+    const details = await input.open(wanted, (opened) => {
+      found = true;
+      return selectFrameBodyAt({ ...input, owner, frame: opened, reading: false }, retries - 1);
+    });
+    if (found || !wanted()) return details;
+    // One whose file has an error can't open.
+    const shown = designFrameViews(readSelectionSnapshot(workspaceId)).find(({ file }) => file === frame.file);
+    return shown ? selectFrame(shown) : null;
   }
   if (!runtime) return selectFrame();
   const isCurrent = () => {

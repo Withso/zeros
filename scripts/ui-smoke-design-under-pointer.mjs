@@ -54,15 +54,15 @@ export async function runDesignUnderPointerSmoke({ page: parent, check }) {
       expect(await selected()).toEqual([]);
       check(`${tab}: a click beside the frames ends the search`, true);
 
-      const readAgain = (whole) => page.evaluate(async (whole) => {
+      const readAgain = (whole, errors = {}) => page.evaluate(async ([whole, errors]) => {
         const state = "/apps/desktop/src/renderer/features/design-workspace/state";
         const { designWorkspaceSnapshotCache: cache } = await import(`${state}/design-workspace-cache.ts`);
         const { normalizeDesignPagesSnapshot } = await import("/packages/protocol/src/design-pages.ts");
         const { preparation: _, ...data } = cache.peekSnapshot("ws_design_harness").data;
-        cache.setData("ws_design_harness", whole ? data : { ...data, preparation: { revision: "r".repeat(64), epoch: 2, errors: {},
+        cache.setData("ws_design_harness", whole ? data : { ...data, preparation: { revision: "r".repeat(64), epoch: 2, errors,
           current: data.frames.filter(({ file }) => file !== "home.html").map(({ file }) => file),
           descriptions: normalizeDesignPagesSnapshot(data).frames.map(({ sourceVersion: _s, nodeCount: _n, layerCount: _l, modifiedAt: _m, instances: _i, ...rest }) => ({ ...rest, preparation: "unprepared" })) } });
-      }, whole);
+      }, [whole, errors]);
       await open("home-action");
       await readAgain(false);
       await expect(page.locator('[data-design-frame="home.html"][data-design-preparing]')).toHaveCount(1);
@@ -72,6 +72,13 @@ export async function runDesignUnderPointerSmoke({ page: parent, check }) {
       await readAgain(true);
       await expect.poll(selected).toEqual(["home-heading"]);
       check(`${tab}: the same while the frame's file is read again`, true);
+
+      await open("home-action");
+      await readAgain(false, { "home.html": "It has an error." });
+      await expect(page.locator('[data-design-frame="home.html"][data-design-preparing]')).toHaveCount(1);
+      await press(heading, "Meta");
+      await expect.poll(selected).toEqual(["home.html"]);
+      check(`${tab}: a frame that can't open, because its file has an error, is selected itself`, true);
     } finally { await close(); }
   }
 }

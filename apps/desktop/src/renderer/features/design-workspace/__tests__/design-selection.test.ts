@@ -538,6 +538,25 @@ describe("design selection workflows", () => {
     expect(designWorkspaceView(workspaceId)).toMatchObject({ selectedFrame: FRAME.file, frameSelected: true });
   });
 
+  it("selects a frame that can't open at a deep press, unless it is gone or something else was picked", async () => {
+    const workspaceId = "workspace-a", { sourceVersion: _source, ...broken } = FRAME;
+    const view = { ...broken, preparation: "unprepared" as const, previous: FRAME };
+    let snapshot = { frames: [], preparation: { revision: "r".repeat(64), epoch: 2, current: [], errors: { [FRAME.file]: "It has an error." }, descriptions: [view] } };
+    const press = { workspaceId, folder: "/design/a", frame: FRAME, reading: true, x: 10, y: 10, intent: "deepest" as const };
+    mocks.designFrameRuntime.mockReturnValue(null);
+    setDesignSelectionSnapshotReader(() => snapshot as never);
+    try {
+      expect(await selectDesignFrameBodyAtLocation({ ...press, open: async () => null })).toBeNull();
+      expect(designWorkspaceView(workspaceId)).toMatchObject({ selectedFrame: FRAME.file, selectedNodeId: null, frameSelected: true });
+      await selectDesignFrame(workspaceId, null);
+      await selectDesignFrameBodyAtLocation({ ...press, open: async () => { await selectDesignFrame(workspaceId, null); return null; } });
+      expect(designWorkspaceView(workspaceId).selectedFrame).toBeNull();
+      snapshot = { ...snapshot, preparation: { ...snapshot.preparation, descriptions: [] } };
+      await selectDesignFrameBodyAtLocation({ ...press, open: async () => null });
+      expect(designWorkspaceView(workspaceId).selectedFrame).toBeNull();
+    } finally { setDesignSelectionSnapshotReader(() => undefined); }
+  });
+
   it("hydrates the pasted group without retiring the next Ungroup command", async () => {
     const workspaceId = "workspace-a";
     useDesignWorkspaceUiStore.getState().setSelection(workspaceId, FRAME.file, "copy-group");
