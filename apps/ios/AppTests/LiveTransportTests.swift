@@ -37,10 +37,10 @@ private final class CloudProtocol: URLProtocol, @unchecked Sendable {
             if url.path.hasPrefix("/v1/") {
                 #expect(url.host == "api-alpha.zeros.build")
                 #expect(request.value(forHTTPHeaderField: "X-Zeros-Team-Sharing") == "1")
-                // Connecting to a workspace also names multi-repository support, and reading the messages' states what
-                // the app knows of how one can end; every other request names one feature.
+                // Only the routes that use a feature opt in to it.
                 let extra = switch (request.httpMethod, url.lastPathComponent) {
                 case (_, "connect"): ", workspace-repositories-v1"
+                case ("POST", "history"): ", interaction-result-v1"
                 case ("GET", "prompts"): ", prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1"
                 default: ""
                 }

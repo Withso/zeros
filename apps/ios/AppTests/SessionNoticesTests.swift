@@ -144,6 +144,20 @@ import ZerosCore
         #expect(!model.desk.hasAsk && model.status(of: model.key.chatID) != .needsYou)
     }
 
+    @Test func anAmbiguousToolNeedsTheWorkersPermissionMark() async throws {
+        let maker = SessionPageMaker()
+        let opening = try SessionTestRow.message(.said("Check"), at: 0)
+        for (index, state) in ["", "waiting", "allowed", "denied"].enumerated() {
+            var fields: [String: Any] = ["index": 1, "msgId": "tool", "kind": "tool", "createdAt": opening.createdAt + 1,
+                "payload": #"{"toolCallId":"t","title":"Inspect","toolKind":"other","status":"pending"}"#]
+            if !state.isEmpty { fields["permission"] = ["state": state] }
+            let tool = try JSONDecoder().decode(CloudIndexedMessage.self, from: JSONSerialization.data(withJSONObject: fields))
+            let snapshot = TranscriptSnapshot(revision: index + 1, messageCount: 2, rows: [0: opening, 1: tool], historyState: nil)
+            let page = await maker.make(snapshot, SessionPageInputs())
+            #expect((page.pendingAsk != nil) == (state == "waiting"))
+        }
+    }
+
     @Test(arguments: ["WebFetch", "Run: ls -l"])
     func nativePermissionsAreDifferentFromOrdinaryTools(_ title: String) async throws {
         let web = title == "WebFetch"
