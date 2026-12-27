@@ -1025,9 +1025,9 @@ export class Agents {
     if (unavailable) throw Object.assign(new Error(cloudFailureMessage(unavailable)), { cloud: unavailable });
     if (route.opening) return route.opening;
     const login = config.agents[route.agentId];
-    // Personal MCP sign-in changes readiness without changing the shared
-    // server definition. Reopen between turns after that pushed revision.
-    const shared = [login, this.config.mcpServers ?? [], this.config.mcpServers?.length ? this.config.loginRevision : undefined, this.config.agentInteractions, this.config.codeReview];
+    // Usage callbacks pin the opening revision. Personal MCP readiness can also change without changing the login.
+    const pinRevision = route.agentId === "claude" || route.agentId === "codex" || this.config.mcpServers?.length;
+    const shared = [login, this.config.mcpServers ?? [], pinRevision ? config.loginRevision : undefined, this.config.agentInteractions, this.config.codeReview];
     const key = JSON.stringify(context ? [...shared, context.id] : shared);
     if (!this.config.botParent && route.driver && route.login === key && !route.driver.closed) return;
     if (!login) throw new WorkspaceError("auth-required", "Connect this agent before sending a message.");

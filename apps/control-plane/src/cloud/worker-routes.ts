@@ -871,7 +871,8 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       if (!workspace) return privateActivity(token, bootId);
       credentialVerified(c);
       const loginRevision = workspace.executionMode === "active" ? await refreshLogins?.(workspace) : null;
-      return c.json({ loginRevision: loginRevision ?? workspace.loginRevision, state: workspace.state, ...(waiting ? { waiting: waiting.seq } : {}) });
+      return c.json({ loginRevision: loginRevision ?? workspace.loginRevision, state: workspace.state,
+        ...(readings ? { prompts: workspace.promptsPending } : {}), ...(waiting ? { waiting: waiting.seq } : {}) });
     }
     const auth = await session(c, deps), { idle } = await body(c, CloudV2WorkerActivitySchema);
     if (!idle) await deps.store.markActive(auth.workspace.id);

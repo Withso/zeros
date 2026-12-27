@@ -181,7 +181,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("private plan usage through work
   it("evicts at capacity and preserves unknown windows on a plan-only update", async () => {
     await select("codex"); await select("claude");
     const loginRevision = await hello();
-    const cache = new CloudPlanUsage(1);
+    const cache = new CloudPlanUsage(f.keys, 1);
     const worker = (await f.cp.store.workerSession(f.token, f.boot))!;
     const readCache = () => withSystemTx(pool, tx => cache.read(tx, f.workspace.id, f.creator.id));
     const observedAt = Date.now();

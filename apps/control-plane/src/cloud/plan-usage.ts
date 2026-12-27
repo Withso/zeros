@@ -1,4 +1,5 @@
-import { createHash } from "node:crypto";
+import { createHmac, createSecretKey, hkdfSync, type KeyObject } from "node:crypto";
+import type { CloudAgentCredentialKeys } from "../agent-credentials/agent-credential-envelope.js";
 import { z } from "zod";
 import type { Tx } from "../db.js";
 import type { CloudPlanObservation } from "./contract.js";
@@ -19,7 +20,7 @@ type Window = NonNullable<Usage["windows"]>[number];
 type Provider = CloudPlanObservation["provider"];
 type Connection = {
   provider: Provider; kind: string; credential_id: string; credential_revision: string; connection_revision: string;
-  login_revision: string; worker_boot_id: string; active: boolean; context_id: string | null;
+  binding_sha256: Buffer | null; login_revision: string; worker_boot_id: string; active: boolean; context_id: string | null;
 };
 type Entry = {
   observedAt: number;
@@ -33,17 +34,28 @@ const cacheKey = (workspaceId: string, payer: string, row: Connection) => JSON.s
   workspaceId, row.worker_boot_id, row.login_revision, payer, row.provider, row.credential_id, row.credential_revision, row.connection_revision,
 ]);
 
-/** The same account and reset should suppress a second hint across workspaces and control-plane restarts. */
-function cycleId(payer: string, row: Connection, id: string, reset: number | null): string | null {
-  if (reset === null) return null;
-  const cycle = [payer, row.credential_id, row.credential_revision, row.provider, id, reset];
-  return "w_" + createHash("sha256").update(JSON.stringify(cycle)).digest("base64url").slice(0, 22);
-}
-
 export class CloudPlanUsage {
   private readonly entries = new Map<string, Entry>();
   private cleanup?: NodeJS.Timeout;
-  constructor(private readonly capacity = 1024) {}
+  private readonly cycleKey?: KeyObject;
+
+  constructor(keys?: CloudAgentCredentialKeys, private readonly capacity = 1024) {
+    const encoded = keys?.keys[keys.currentKeyVersion];
+    if (!encoded) return;
+    const root = Buffer.from(encoded, "base64url");
+    try {
+      this.cycleKey = createSecretKey(Buffer.from(hkdfSync("sha256", root, Buffer.alloc(0), "zeros/cloud/plan-usage/cycle/v1", 32)));
+    } finally { root.fill(0); }
+  }
+
+  /** A Codex reconnect keeps its verified binding. Claude setup tokens expose no comparable account identity. */
+  private cycleId(payer: string, row: Connection, id: string, reset: number | null): string | null {
+    if (reset === null || !this.cycleKey) return null;
+    const account = row.provider === "codex" ? row.binding_sha256?.toString("hex") : [row.credential_id, row.credential_revision];
+    if (!account) return null;
+    const cycle = JSON.stringify([payer, row.provider, account, id, reset]);
+    return "w_" + createHmac("sha256", this.cycleKey).update(cycle).digest("base64url").slice(0, 22);
+  }
 
   private scheduleCleanup() {
     if (this.cleanup || !this.entries.size) return;
@@ -64,11 +76,12 @@ export class CloudPlanUsage {
   private async connections(tx: Tx, workspaceId: string, payer: string, contexts: string[] = []) {
     return (await tx.query<Connection>(`
       SELECT c.provider,k.kind,k.id AS credential_id,k.revision::text AS credential_revision,c.revision::text AS connection_revision,
-        w.login_revision::text,w.worker_boot_id,w.execution_mode='active' AS active,e.id AS context_id
+        a.binding_sha256,w.login_revision::text,w.worker_boot_id,w.execution_mode='active' AS active,e.id AS context_id
       FROM cloud_v2_workspaces w
       JOIN cloud_agent_organization_connections c ON c.org_id=w.org_id AND c.owner_user_id=w.creator_user_id
       JOIN cloud_agent_credentials k ON k.id=c.credential_id AND k.owner_user_id=c.owner_user_id AND k.revision=c.credential_revision
       JOIN cloud_agent_credential_versions v ON v.credential_id=k.id AND v.version=k.current_version
+      LEFT JOIN cloud_codex_auth_caches a ON a.credential_id=k.id AND a.credential_revision=k.revision AND a.material_version=k.current_version
       LEFT JOIN cloud_v2_execution_contexts e ON e.id=ANY($3::uuid[]) AND e.workspace_id=w.id AND e.worker_boot_id=w.worker_boot_id
         AND e.kind='turn' AND e.agent=c.provider AND e.credential_id=k.id AND e.selection->>'source'='personal'
         AND e.selection->>'version'='2' AND e.selection#>>'{payer,userId}'=w.creator_user_id::text
@@ -100,7 +113,7 @@ export class CloudPlanUsage {
           const prior = entry.windows.get(window.id);
           if (prior && prior.observedAt > observedAt) continue;
           if (!prior && entry.windows.size >= 8) continue;
-          entry.windows.set(window.id, { ...window, observedAt, cycleId: cycleId(payer, row, window.id, window.resetsAt) });
+          entry.windows.set(window.id, { ...window, observedAt, cycleId: this.cycleId(payer, row, window.id, window.resetsAt) });
         }
       }
       entry.observedAt = Math.max(observedAt, entry.observedAt);

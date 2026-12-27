@@ -3428,6 +3428,9 @@
               "deleted"
             ]
           },
+          "prompts": {
+            "type": "boolean"
+          },
           "waiting": {
             "type": "integer",
             "minimum": 0,

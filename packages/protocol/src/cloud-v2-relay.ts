@@ -585,6 +585,7 @@ export const CloudV2WorkerActivitySchema = z.object({ idle: z.boolean(), waiting
 export const CloudV2WorkerActivityReplySchema = z.object({
   loginRevision: z.string().regex(/^(0|[1-9][0-9]{0,19})$/),
   state: z.enum(["creating", "starting", "running", "stopping", "stopped", "failed", "deleting", "deleted"]),
+  prompts: z.boolean().optional(),
   waiting: WaitingAcceptedSchema.optional(),
 }).strict();
 

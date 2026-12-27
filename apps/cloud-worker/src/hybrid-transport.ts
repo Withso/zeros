@@ -816,25 +816,28 @@ export class HybridTransport implements Transport {
         if (!idle) this.lastBusy = Date.now();
         const waiting = this.waitingDue() ? { seq: this.waitingSeq, chats: this.waiting } : undefined;
         if (waiting) this.waitingSent = waiting.seq;
-        const { pushed, reply } = await (async () => {
-          // Keep observations on the authenticated HTTP activity route, even while a relay is attached.
-          const readings = [...this.planUsage.values()];
-          this.planUsage.clear();
-          const pushed = readings.length ? null : await this.listener.activity(idle, waiting);
-          if (pushed) return { pushed, reply: pushed };
+        const reply = await (async () => {
+          // Only the private HTTP route carries readings. Keep them until its reply confirms this exact batch.
+          const pending = [...this.planUsage];
+          if (!pending.length) {
+            const pushed = await this.listener.activity(idle, waiting);
+            if (pushed) return pushed;
+          }
           let response;
-          try { response = await this.request("activity", activityBody(idle, waiting, readings)); }
+          try { response = await this.request("activity", activityBody(idle, waiting, pending.map(([, reading]) => reading))); }
           catch (error) {
-            if (!readings.length || !(error instanceof HttpFailure) || error.status !== 400) throw error;
+            if (!pending.length || !(error instanceof HttpFailure) || error.status !== 400) throw error;
             this.planUsageEnabled = false;
             this.planUsage.clear();
             response = await this.request("activity", activityBody(idle, waiting));
           }
-          return { pushed, reply: CloudV2WorkerActivityReplySchema.parse(response) };
+          const reply = CloudV2WorkerActivityReplySchema.parse(response);
+          for (const [key, reading] of pending) if (this.planUsage.get(key) === reading) this.planUsage.delete(key);
+          return reply;
         })().catch(error => { if (!idle) this.lastBusy = reported; throw error; });
         if (waiting && reply.waiting === waiting.seq) this.waitingConfirmed = waiting.seq;
         if (this.pendingCompletionAt === completedAt) this.pendingCompletionAt = undefined;
-        if (pushed?.prompts) await this.handlers!.frame({ t: "prompts" });
+        if (reply.prompts) await this.handlers!.frame({ t: "prompts" });
         if (["stopped", "failed", "deleting", "deleted"].includes(reply.state)) { this.options.onStatus?.("stopped"); return; }
         // Even when the configuration read below fails, a new revision has been seen (github-token-hold-v2).
         this.handlers!.loginRevision?.(reply.loginRevision);

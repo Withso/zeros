@@ -760,8 +760,9 @@ function markActiveIn(tx: Tx, id: string) {
   return tx.query(`UPDATE cloud_v2_workspaces SET active_at = clock_timestamp() WHERE id = $1 AND state='running'`, [id]);
 }
 type SessionRow = Row & { execution_mode: "legacy" | "prepared" | "active"; execution_transition_id: string | null; recovery_attempt_id: string | null; access_epoch: string; login_revision: string };
-function workerSessionStatement(token: string, bootId: string): SqlFragment {
-  return sql`SELECT ${WORKSPACE_COLUMNS_SQL}, execution_mode, execution_transition_id, recovery_attempt_id, access_epoch::text, login_revision::text FROM cloud_v2_workspaces w
+function workerSessionStatement(token: string, bootId: string, pending = false): SqlFragment {
+  return sql`SELECT ${WORKSPACE_COLUMNS_SQL}, execution_mode, execution_transition_id, recovery_attempt_id, access_epoch::text, login_revision::text
+    ${pending ? sql`, ${PENDING_WORKER_PROMPTS_SQL} AS prompts_pending` : sql``} FROM cloud_v2_workspaces w
     WHERE worker_token_hash=decode(${SqlFragment.text(hashCloudV2Token(token).toString("hex"), /^[0-9a-f]{64}$/)}, 'hex')
       AND worker_boot_id=${SqlFragment.uuid(bootId.toLowerCase())}
       AND state NOT IN ('deleting','deleted') AND ${CLOUD_V2_LIVE_ACCESS_SQL}`;
@@ -863,12 +864,13 @@ function relayProof(binding: CloudV2WorkerBinding): SqlFragment {
 }
 
 export class CloudV2Store {
-  readonly planUsage = new CloudPlanUsage();
+  readonly planUsage: CloudPlanUsage;
   readonly prompts: CloudV2PromptOutbox;
   readonly api: CloudApiReads;
   readonly chatEdits: CloudV2ChatEdits;
   constructor(private readonly pool: pg.Pool, private readonly environmentKeys?: CloudAgentCredentialKeys,
     private readonly devChatWrites?: Pick<DevChatWriteProbe, "previewKey">) {
+    this.planUsage = new CloudPlanUsage(environmentKeys);
     this.prompts = new CloudV2PromptOutbox(pool);
     this.api = new CloudApiReads(pool);
     this.chatEdits = new CloudV2ChatEdits(pool);
@@ -1766,8 +1768,10 @@ export class CloudV2Store {
   }
 
   /** The same session read as workerSession, as the first statement of a caller's transaction. */
-  async workerSessionIn(tx: Tx, token: string, bootId: string): Promise<CloudV2WorkerSession | null> {
-    return workerSessionFrom((await tx.query<SessionRow>(workerSessionStatement(token, bootId).text)).rows[0]);
+  async workerSessionIn(tx: Tx, token: string, bootId: string, pending = false): Promise<(CloudV2WorkerSession & { promptsPending?: boolean }) | null> {
+    const row = (await tx.query<SessionRow & { prompts_pending?: boolean }>(workerSessionStatement(token, bootId, pending).text)).rows[0];
+    const session = workerSessionFrom(row);
+    return session && row?.prompts_pending !== undefined ? { ...session, promptsPending: row.prompts_pending } : session;
   }
 
   async reportWorkerSetup(token: string, bootId: string, value: CloudV2SetupStatus,
@@ -1949,9 +1953,9 @@ export class CloudV2Store {
 
   /** A worker's activity report: its session read and the active mark in one transaction. The login refresh stays a
    * separate serializable transaction after this one commits (an outage must never undo the active mark). */
-  async workerActivity(token: string, bootId: string, idle: boolean, waiting?: CloudV2WaitingReport, readings?: CloudPlanObservation[]): Promise<CloudV2WorkerSession | null> {
+  async workerActivity(token: string, bootId: string, idle: boolean, waiting?: CloudV2WaitingReport, readings?: CloudPlanObservation[]): Promise<(CloudV2WorkerSession & { promptsPending?: boolean }) | null> {
     return withSystemTx(this.pool, async tx => {
-      const session = await this.workerSessionIn(tx, token, bootId);
+      const session = await this.workerSessionIn(tx, token, bootId, !!readings);
       if (session && !idle) await markActiveIn(tx, session.id);
       // D87: an idle worker runs no turn that keeps a server its creator's choices left out. A turn waiting for a person
       // still may (D94): live-waiting-v1 names its chat once per change, so a report without the set (the pulse, a repeat)
