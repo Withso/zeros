@@ -51,6 +51,24 @@ suite("the day a cloud chat closed", () => {
     expect((await f.store.get(f.workspace.id, f.creator.id)).state).toBe("stopped");
   });
 
+  it.each([false, true])("invalidates the date when an older server reopens and recloses before replay (shared=%s)", async shared => {
+    const id = f.workspace.id;
+    const legacy = (archived: boolean) => pool.query("UPDATE cloud_v2_chats SET row=row || $3::jsonb WHERE workspace_id=$1 AND chat_id=$2 RETURNING row",
+      [id, chat.id, JSON.stringify({ archived })]);
+    const closed = await edit({ archived: true }, shared);
+    await legacy(true);
+    expect((await list(shared))[0].closedAt).toBe(closed.closedAt);
+    await legacy(false);
+    await legacy(true);
+    expect((await list(shared))[0]).not.toHaveProperty("closedAt");
+    expect(await edit({ archived: true }, shared)).not.toHaveProperty("closedAt");
+    await legacy(false);
+    expect((await edit({ archived: true }, shared)).closedAt).toBeGreaterThan(closed.closedAt);
+    await pool.query("UPDATE cloud_v2_chats SET deleted_at=clock_timestamp() WHERE workspace_id=$1 AND chat_id=$2", [id, chat.id]);
+    await pool.query("UPDATE cloud_v2_chats SET deleted_at=NULL WHERE workspace_id=$1 AND chat_id=$2", [id, chat.id]);
+    expect((await list(shared))[0]).not.toHaveProperty("closedAt");
+  });
+
   it("keeps a closure through a stale mirror and an old worker's acknowledgements, then drops it on deletion", async () => {
     const id = f.workspace.id;
     await f.store.transition(id, ["stopped"], "starting");
