@@ -135,7 +135,7 @@ struct SessionWordsMenu: View {
         model.present("select-text") {
             SessionSelectText(text: text, add: model.canWrite ? { words in
                 model.sheet = nil
-                model.composer.addQuote(words)
+                model.composer.addQuote(words, answer: isInChat ? self.words.id : nil)
             } : nil)
         }
     }

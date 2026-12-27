@@ -49,6 +49,20 @@ import ZerosCore
 
     // MARK: Kept
 
+    @Test func equalQuotesKeepTheirOwnAnswersAfterRelaunch() async throws {
+        let first = model()
+        await first.load()
+        first.addQuote("same", answer: "earlier")
+        first.addQuote("same", answer: "later")
+        first.addQuote("old")
+        await until("All three quotes have files") { first.items.count == 3 && first.items.allSatisfy { $0.file != nil } }
+        await first.settled()
+        let second = model()
+        await second.load()
+        #expect(second.items.map { $0.quotedAnswer(in: "chat") } == ["earlier", "later", nil])
+        #expect(second.items.allSatisfy { $0.quotedAnswer(in: "other") == nil })
+    }
+
     @Test func wordsPillsAndTilesAreThereAgain() async throws {
         let first = model()
         await first.load()

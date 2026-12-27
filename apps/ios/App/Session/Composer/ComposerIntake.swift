@@ -276,24 +276,29 @@ extension ComposerModel {
     }
 
     /// Words of an answer that you marked.
-    func addQuote(_ words: String, at date: Date = .now) {
+    func addQuote(_ words: String, answer: String? = nil, at date: Date = .now) {
         let line = words.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         let stamp = date.formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day()
             .time(includingFractionalSeconds: false)).replacing(":", with: "-").replacing("T", with: "_")
         addText(words, kind: .quote, name: "chat-selection-\(stamp).txt", label: "“\(line.prefix(120))”",
-                detail: String(localized: "Quote from this chat"))
+                detail: String(localized: "Quote from this chat"),
+                quote: answer.map { ComposerItem.Quote(chatID: key.chatID, answerID: $0) })
     }
 
     func addText(_ words: String, kind: ComposerItem.Kind, name: String, label: String? = nil, detail: String,
-                 mimeType: String = "text/plain") {
+                 mimeType: String = "text/plain", quote: ComposerItem.Quote? = nil) {
         let id = ComposerIntake.newID()
-        guard hold(ComposerItem(id: id, kind: kind, name: name, label: label, detail: detail, mimeType: mimeType, size: 0)) else {
+        var tile = ComposerItem(id: id, kind: kind, name: name, label: label, detail: detail, mimeType: mimeType, size: 0)
+        tile.quote = quote
+        guard hold(tile) else {
             note = .leftOut(1)
             return
         }
         Task {
-            place(await ComposerIntake.read(Data(words.utf8), id: id, kind: kind, name: name, label: label, detail: detail,
-                                            mimeType: mimeType, into: files, of: key))
+            var item = await ComposerIntake.read(Data(words.utf8), id: id, kind: kind, name: name, label: label, detail: detail,
+                                                 mimeType: mimeType, into: files, of: key)
+            item.quote = quote
+            place(item)
         }
     }
 
