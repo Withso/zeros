@@ -153,6 +153,7 @@ public fun SessionScreen(
                         isOffline = connection == Connection.Offline,
                         isWorking = room.state == RoomState.Working,
                         isAskingPerson = room.state == RoomState.NeedsYou,
+                        showsInBetween = around.showsInBetween,
                         outgoing = remember(sending.outgoing) { sending.outgoing.map { it.asked } },
                         replaced = sending.outgoing.firstNotNullOfOrNull { it.replaces },
                         authors = authors(writers),
@@ -210,7 +211,7 @@ public fun SessionScreen(
                     notice = field?.notice ?: noticeOf(live) ?: deskNotice,
                     above = {
                         // It gets what the others and the field leave.
-                        around.Cards(Modifier.weight(1f, fill = false))
+                        around.Cards(Modifier.weight(1f, fill = false), isAsking = known.asks.waiting.isNotEmpty())
                         ChatBackground(live)
                         field?.Above()
                     },
