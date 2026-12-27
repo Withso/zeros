@@ -169,7 +169,7 @@ final class ComposerTilesTests: XCTestCase {
         app.waitForTheViewersPicture()
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).press(
             forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
-        waitFor("swiping down closes it") { first.isShown }
+        waitFor("swiping down closes it") { !app.showsTheViewer && first.isShown }
         XCTAssertEqual(events(app), ["open shot", "open photo1"])
     }
 
@@ -318,8 +318,9 @@ extension XCUIApplication {
         RunLoop.current.run(until: Date().addingTimeInterval(1.5))
     }
 
-    /// Its bars are there: they come with it, and go after a while or with a tap. The chat behind it has a bar too.
-    @MainActor var showsTheViewer: Bool { cross.exists }
+    /// Its view, or its ×. The bars go after a while or with a tap, and on a busy Mac it can open without them. The chat
+    /// behind it has a bar too.
+    @MainActor var showsTheViewer: Bool { otherElements["QLPreviewControllerView"].exists || cross.exists }
 
     @MainActor private var cross: XCUIElement { buttons["QLOverlayDoneButtonAccessibilityIdentifier"].firstMatch }
 
