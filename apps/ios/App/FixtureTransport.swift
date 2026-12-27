@@ -4,7 +4,7 @@ import Synchronization
 import ZerosCore
 
 actor FixtureTransport: ShellTransport {
-    static let account = ChatCacheKey.Account(environment: "fixture", accountID: "11111111-1111-4111-8111-111111111111")
+    static let account = ChatCacheKey.Account(environment: countEnvironment, accountID: "11111111-1111-4111-8111-111111111111")
     private let organizationID = "22222222-2222-4222-8222-222222222222"
     private let emptyID = "33333333-3333-4333-8333-333333333333"
     /// An organization with cloud workspaces turned off.

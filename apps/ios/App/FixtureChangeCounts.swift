@@ -4,6 +4,12 @@ import Foundation
 extension FixtureTransport {
     static let changeCount = ProcessInfo.processInfo.arguments.contains("-fixture-change-count")
 
+    /// Two launches share a disk cache only within their own screen test.
+    static var countEnvironment: String {
+        guard changeCount, let run = ProcessInfo.processInfo.environment["FIXTURE_COUNT_RUN"] else { return "fixture" }
+        return "fixture-" + run
+    }
+
     static func editRow(_ index: Int) -> [String: Any] {
         let edit = SessionSample.Message.tool("Edit", kind: "edit", input: ["file_path": "notebook.md"], id: "plan-5")
         return ["index": index, "msgId": edit.id, "kind": edit.kind, "payload": edit.payload, "createdAt": 1_700_000_000_004]

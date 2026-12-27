@@ -10,6 +10,7 @@ final class ChangesWork {
     @ObservationIgnored private let ask: @MainActor (String, [String: CloudJSONValue]) async throws -> CloudJSONValue
     @ObservationIgnored private let document: () -> CloudWorkspaceDocument?
     @ObservationIgnored private let saved: SavedCopy?
+    @ObservationIgnored private let saves: SerialSaves
     @ObservationIgnored private var listed: SavedChangeCounts.Comparison?
     private(set) var list = Resource<WorkspaceChanges>()
     private var last: SavedChangeCounts?
@@ -17,8 +18,9 @@ final class ChangesWork {
     var comparison: SavedChangeCounts.Comparison? { document().map(SavedChangeCounts.Comparison.init) }
 
     var counts: SavedChangeCounts? {
-        guard let last, last.comparison == comparison, list.value != nil || document()?.state == .known(.stopped) else { return nil }
-        return last
+        guard let last, last.comparison == comparison else { return nil }
+        if document()?.state == .known(.stopped) { return last.comparison.attached ? last : nil }
+        return list.value == nil ? nil : last
     }
 
     /// What each file's page shows, by path.
@@ -31,25 +33,13 @@ final class ChangesWork {
     /// The last request found the workspace asleep.
     private(set) var asleep = false
 
-    init(workspaceID: String, saved: SavedCopy? = nil, document: @escaping () -> CloudWorkspaceDocument?,
+    init(workspaceID: String, saved: SavedCopy? = nil, saves: SerialSaves = SerialSaves(), document: @escaping () -> CloudWorkspaceDocument?,
          ask: @escaping @MainActor (String, [String: CloudJSONValue]) async throws -> CloudJSONValue) {
         self.workspaceID = workspaceID
         self.saved = saved
+        self.saves = saves
         self.document = document
         self.ask = ask
-    }
-
-    private struct Checkout {
-        let base: String
-        /// The repository and its folder, only in a workspace with several.
-        let repository: String?
-        let folder: String?
-    }
-
-    private var checkouts: [Checkout] {
-        guard let row = document() else { return [] }
-        guard let all = row.repositories, all.count > 1 else { return [Checkout(base: row.baseBranch, repository: nil, folder: nil)] }
-        return all.map { Checkout(base: $0.baseBranch, repository: $0.repository, folder: $0.checkoutPath.split(separator: "/").last.map(String.init)) }
     }
 
     func load(again: Bool = false) async {
@@ -65,7 +55,7 @@ final class ChangesWork {
         listed = key
         if row.state == .known(.stopped) {
             asleep = true
-            guard counts == nil, let copy = await saved?.changeCounts(workspaceID), copy.comparison == key,
+            guard key.attached, counts == nil, let copy = await saved?.changeCounts(workspaceID), copy.comparison == key,
                   comparison == key, document()?.state == .known(.stopped), counts == nil else { return }
             last = copy
             return
@@ -74,24 +64,31 @@ final class ChangesWork {
         await list.load { [self] in
             try await noticingSleep {
                 var files: [ChangedFile] = []
+                let all = row.repositories ?? []
+                let checkouts: [CloudWorkspaceRepository?] = all.count > 1 ? all : [nil]
                 for checkout in checkouts {
+                    let repository = checkout?.repository
+                    let folder = checkout?.checkoutPath.split(separator: "/").last.map(String.init)
+                    guard let base = key.base(of: repository) else { throw CancellationError() }
                     var common: [String: CloudJSONValue] = ["workspaceId": .string(workspaceID)]
-                    if let repository = checkout.repository { common["repository"] = .string(repository) }
+                    if let repository { common["repository"] = .string(repository) }
                     let diff = try await ask("git.diff", common.merging(
-                        ["mode": .string("worktree-vs-base"), "base": .string(checkout.base), "summaryLimit": .integer(0)]) { $1 })
+                        ["mode": .string("worktree-vs-base"), "base": .string(base), "summaryLimit": .integer(0)]) { $1 })
                     // Files git doesn't know yet are only in its status.
                     let status = try await ask("git.status", common)
-                    files += try WorkspaceChangeAnswers.files(diff: diff, status: status, repository: checkout.repository, prefix: checkout.folder)
+                    files += try WorkspaceChangeAnswers.files(diff: diff, status: status, repository: repository, prefix: folder)
                 }
+                let (changes, counts) = await SavedChangeCounts.count(files, for: key)
                 try Task.checkCancellation()
                 guard comparison == key else { throw CancellationError() }
-                let changes = WorkspaceChanges(files)
-                let counts = SavedChangeCounts(changes, for: key)
                 last = counts
                 fresh = []
                 round += 1
                 cameAt = .now
-                await saved?.save(counts, of: workspaceID, at: Date())
+                if let saved, key.attached {
+                    let at = Date()
+                    saves.enqueue { [workspaceID] in await saved.save(counts, of: workspaceID, at: at) }
+                }
                 return changes
             }
         }
@@ -118,7 +115,7 @@ final class ChangesWork {
                     params["path"] = .string(file.repositoryPath)
                     return try FileChange(file: await ask("file.read", params))
                 }
-                let base = checkouts.first { $0.repository == file.repository }?.base ?? document()?.baseBranch ?? "main"
+                guard let base = comparison?.base(of: file.repository) else { throw CancellationError() }
                 params.merge(["mode": .string("worktree-vs-base"), "base": .string(base), "filePath": .string(file.repositoryPath),
                               "summaryLimit": .integer(1)]) { $1 }
                 if let old = file.oldPath { params["oldFilePath"] = .string(old) }

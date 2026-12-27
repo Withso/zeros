@@ -26,7 +26,7 @@ final class WorkspaceWork {
     /// The computer is being started from here.
     var starting = false
 
-    init(workspace: ChatCacheKey.Workspace, transport: any ShellTransport, now: @escaping () -> Date, saved: SavedCopy? = nil,
+    init(workspace: ChatCacheKey.Workspace, transport: any ShellTransport, now: @escaping () -> Date, saved: SavedCopy?, saves: SerialSaves,
          document: @escaping () -> CloudWorkspaceDocument?, ask: @escaping @MainActor (String, [String: CloudJSONValue]) async throws -> CloudJSONValue) {
         self.workspace = workspace
         let all = document()?.repositories ?? []
@@ -38,7 +38,7 @@ final class WorkspaceWork {
                 return row.repositories?.first { $0.repository == name }?.github
             }
         }
-        changes = ChangesWork(workspaceID: workspace.workspaceID, saved: saved, document: document, ask: ask)
+        changes = ChangesWork(workspaceID: workspace.workspaceID, saved: saved, saves: saves, document: document, ask: ask)
         setup = SetupWork(workspaceID: workspace.workspaceID, document: document, ask: ask)
     }
 

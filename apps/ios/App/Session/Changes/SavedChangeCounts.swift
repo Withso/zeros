@@ -7,30 +7,39 @@ nonisolated struct SavedChangeCounts: Codable, Sendable {
         struct Checkout: Codable, Equatable, Sendable {
             let repository: String
             let id: String?
-            let branch: String
-            let base: String
-            let currentBranch: String
-            let currentBase: String
+            let branch: String?
+            let baseBranch: String
 
             init(_ repository: String, _ branch: String, _ base: String, _ github: CloudGithubRepositoryState?) {
                 self.repository = repository
                 id = github?.repositoryId
-                self.branch = branch
-                self.base = base
-                currentBranch = github?.branch ?? branch
-                currentBase = github?.baseBranch ?? base
+                // Only an absent report falls back to the provisioned branch. A reported nil means detached HEAD.
+                self.branch = if let github { github.branch } else { branch }
+                baseBranch = github?.baseBranch ?? base
             }
         }
 
         let build: String?
         let primary: Checkout
-        let repositories: [Checkout]
+        let repositories: [String: Checkout]
 
         init(_ row: CloudWorkspaceDocument) {
             build = row.computerBuildId
-            primary = Checkout(row.repository, row.branch, row.baseBranch, row.github)
-            repositories = (row.repositories ?? []).map { Checkout($0.repository, $0.branch, $0.baseBranch, $0.github) }
-                .sorted { $0.repository < $1.repository }
+            let all = row.repositories ?? []
+            let first = all.first { $0.repository == row.repository }
+            primary = Checkout(row.repository, row.branch, row.baseBranch, row.github ?? first?.github)
+            var others: [String: Checkout] = [:]
+            for repo in all where repo.repository != row.repository {
+                others[repo.repository] = Checkout(repo.repository, repo.branch, repo.baseBranch, repo.github)
+            }
+            repositories = others
+        }
+
+        var attached: Bool { primary.branch != nil && repositories.values.allSatisfy { $0.branch != nil } }
+
+        func base(of repository: String?) -> String? {
+            guard let repository, repository != primary.repository else { return primary.baseBranch }
+            return repositories[repository]?.baseBranch
         }
     }
 
@@ -38,9 +47,14 @@ nonisolated struct SavedChangeCounts: Codable, Sendable {
     let files: [String: Int]
     var total: Int { files.values.reduce(0, +) }
 
-    init(_ changes: WorkspaceChanges, for comparison: Comparison) {
-        self.comparison = comparison
-        files = Dictionary(grouping: changes.files) { $0.repository ?? comparison.primary.repository }.mapValues(\.count)
+    /// Deduplicate, group and sort once, away from the screen. Count those same files without another flat list.
+    @concurrent static func count(_ files: [ChangedFile], for comparison: Comparison) async -> (WorkspaceChanges, Self) {
+        let list = WorkspaceChanges(files)
+        var totals: [String: Int] = [:]
+        for folder in list.folders {
+            for file in folder.files { totals[file.repository ?? comparison.primary.repository, default: 0] += 1 }
+        }
+        return (list, Self(comparison: comparison, files: totals))
     }
 }
 

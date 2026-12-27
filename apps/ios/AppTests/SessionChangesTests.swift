@@ -290,7 +290,7 @@ nonisolated private func value<Value: Decodable>(_ json: CloudJSONValue) throws 
     }
 
     private func document(_ more: [String: CloudJSONValue] = [:]) async throws -> CloudWorkspaceDocument {
-        let fields: [String: CloudJSONValue] = ["baseBranch": "develop"]
+        let fields: [String: CloudJSONValue] = ["baseBranch": "develop", "github": nil]
         return try await SessionSampleTransport(SessionSample(workspace: fields.merging(more) { $1 }), base: FixtureTransport()).detail(place).workspace
     }
 
