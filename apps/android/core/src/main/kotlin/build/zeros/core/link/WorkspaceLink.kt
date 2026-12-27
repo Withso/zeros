@@ -17,7 +17,7 @@ public enum class LinkState {
     Opening,
     Open,
 
-    /** The workspace doesn't run. The link never starts it, and opens when it runs. */
+    /** The workspace doesn't run, also after a failure. The link never starts it, and opens when it runs. */
     Asleep,
 
     /** The server or the workspace turned it down, and asking again wouldn't change that. */
@@ -29,8 +29,20 @@ public data class LinkFrame(
     val type: String,
     val fields: JsonObject,
 ) {
+    /** What an agent reported about its session, and which kind of report it is. */
+    internal val update: JsonObject?
+        get() = if (type == LinkProtocol.UPDATE) fields.child("notification")?.child("update") else null
+
     /** Without the content, which is the person's. */
     override fun toString(): String = type
+
+    public companion object {
+        /**
+         * The workspace couldn't load the session with this "chatId", and "code" says why. The workspace itself sends it
+         * as a common error, which doesn't say what it was about.
+         */
+        public const val NOT_LOADED: String = "AGENT_SESSION_NOT_LOADED"
+    }
 }
 
 /** The one live connection to a workspace that runs. */
@@ -39,9 +51,9 @@ public interface WorkspaceLink {
 
     /**
      * Every message of the workspace that answers nothing asked here. Each new collector first gets what is still true of
-     * the ones before it: that the workspace is ready, the sessions that were loaded, and the questions and approvals that
-     * are open. "ENGINE_READY" always starts anew: what was open before it and doesn't follow is open no more. The same
-     * question can come twice.
+     * the ones before it: that the workspace is ready, which sessions were loaded or couldn't be, what their agents can
+     * do, and the questions and approvals that are open. "ENGINE_READY" always starts anew: what was open before it and doesn't follow is open no
+     * more. The same question can come twice.
      */
     public val frames: Flow<LinkFrame>
 

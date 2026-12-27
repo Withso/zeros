@@ -2,6 +2,7 @@ package build.zeros.core.home
 
 import build.zeros.core.ArchivedFilter
 import build.zeros.core.CloudClient
+import build.zeros.core.CloudFailure
 import build.zeros.core.OrderedSaves
 import build.zeros.core.SavedReadOwner
 import build.zeros.core.SavedReads
@@ -14,9 +15,12 @@ import build.zeros.core.WorkspaceListsState
 import build.zeros.core.above.ChatDesk
 import build.zeros.core.above.ChatDesks
 import build.zeros.core.auth.AccountKey
+import build.zeros.core.chat.Chat
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.chat.Chats
 import build.zeros.core.chat.KeptChats
+import build.zeros.core.chat.Writer
+import build.zeros.core.chat.Writers
 import build.zeros.core.composer.ComposerLink
 import build.zeros.core.link.WorkspaceLinks
 import build.zeros.core.link.takeOut
@@ -26,6 +30,8 @@ import build.zeros.core.rooms.Rooms
 import build.zeros.core.send.ChatSenders
 import build.zeros.core.send.SavedSends
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,10 +41,13 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 import java.time.Clock
 import java.time.Instant
@@ -95,15 +104,32 @@ public class OrganizationHome internal constructor(
     private val gone = mutableSetOf<String>()
     private val open = MutableStateFlow<String?>(null)
 
+    /** The account whose home it is. */
+    public val viewerId: String get() = account.accountId
+
     public val icons: RepositoryIcons =
         RepositoryIcons(account, organizationId, client, accountPictures, saved, saves, scope, clock)
 
     public val chats: Chats = Chats(organizationId, client, keptChats, scope, clock)
 
+    private val writers = Writers(organizationId, account.accountId, client, scope)
+
     public val links: WorkspaceLinks = WorkspaceLinks(client, streams, scope, clock)
 
     public val rooms: Rooms =
         Rooms(account, organizationId, client, saved, ::workspace, ::agents, scope, clock)
+
+    /**
+     * Lets the machine of a workspace run, which a message to its agent does by itself. The lists show how it goes.
+     * Throws [CloudFailure].
+     */
+    public suspend fun start(workspaceId: String) {
+        withContext(scope.coroutineContext.minusKey(Job)) {
+            val workspace = lists.state.value.find(workspaceId) ?: return@withContext
+            client.start(workspace)
+            lists.changed(workspaceId)
+        }
+    }
 
     /** For the message field. */
     public fun composerLink(workspaceId: String): ComposerLink {
@@ -168,6 +194,14 @@ public class OrganizationHome internal constructor(
     /** One workspace as it was read last. Null while no list has it. */
     public fun workspace(id: String): Flow<Workspace?> = lists.state.map { it.find(id) }.distinctUntilChanged()
 
+    /** The other people who wrote in [chat], by the id of the message. Nobody else does where nothing is shared. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    public fun writers(chat: Chat): Flow<Map<String, Writer>> =
+        workspace(chat.address.workspace.workspaceId)
+            .map { it?.following != null }
+            .distinctUntilChanged()
+            .flatMapLatest { isShared -> if (isShared) writers.of(chat) else flowOf(emptyMap()) }
+
     /** The workspaces whose agents the live connection should tell about, the open one first. */
     internal val followed: Flow<List<String>> =
         combine(lists.state, open) { lists, open ->
@@ -209,6 +243,15 @@ public class OrganizationHome internal constructor(
                 .distinctUntilChanged()
                 .collect(links::heard)
         }
+        scope.launch {
+            // The open one can be archived while the phone hears nothing. The next list only leaves it out.
+            combine(
+                lists.state,
+                open,
+            ) { lists, id -> id.takeIf { lists.active.isRead && lists.find(id ?: "") == null } }
+                .distinctUntilChanged()
+                .collect { missing -> missing?.let(lists::changed) }
+        }
     }
 
     /** Where the person deals with one session. Always the same one for that. */
@@ -248,12 +291,23 @@ public class OrganizationHome internal constructor(
         scope.launch { preferences.change(change) }
     }
 
-    /** The workspace on screen, or null when it is left. Opening one reads what its agent finished. */
-    public fun show(workspaceId: String?) {
+    /** The workspace is on screen until [leave]. */
+    public fun show(workspaceId: String) {
         scope.launch {
-            val id = workspaceId?.lowercase()
-            open.value = id
-            if (id == null) return@launch
+            open.value = workspaceId.lowercase()
+            read(workspaceId)
+        }
+    }
+
+    /** Another one can be on screen by then. */
+    public fun leave(workspaceId: String) {
+        scope.launch { open.compareAndSet(workspaceId.lowercase(), null) }
+    }
+
+    /** Opened means seen: what its agent finished is no longer news. */
+    public fun read(workspaceId: String) {
+        scope.launch {
+            val id = workspaceId.lowercase()
             note(unread.value.read(id))
             if (preferences.view.value.opened
                     .firstOrNull() != id
@@ -375,7 +429,7 @@ public class OrganizationHome internal constructor(
 
     private val WorkspaceListsState.known get() = active.workspaces.orEmpty() + archived.workspaces.orEmpty()
 
-    private fun WorkspaceListsState.find(id: String) = known.firstOrNull { it.id.equals(id, ignoreCase = true) }
+    private val WorkspaceList.isRead: Boolean get() = workspaces != null && !isSaved
 
     private val WorkspaceList.hasOwned: Boolean get() = workspaces.orEmpty().any { it.owner != null }
 

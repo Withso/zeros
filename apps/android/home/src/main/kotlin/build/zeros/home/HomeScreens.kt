@@ -26,6 +26,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -43,8 +45,10 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import build.zeros.core.AccountUser
 import build.zeros.core.Organization
+import build.zeros.core.WorkspaceAddress
 import build.zeros.core.home.Connection
 import build.zeros.core.home.HomeMenu
 import build.zeros.core.home.HomeState
@@ -61,6 +65,8 @@ import build.zeros.design.ZerosMenuRole
 import build.zeros.design.ZerosPill
 import build.zeros.design.ZerosQuiet
 import build.zeros.design.ZerosTopBar
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZonedDateTime
@@ -127,22 +133,24 @@ public fun HomeScreens(
     modifier: Modifier = Modifier,
     /** Gives the ages of the rows, in the time zone of the phone. */
     clock: () -> ZonedDateTime = ZonedDateTime::now,
+    /** Workspaces that something outside of these screens opens. */
+    visits: Flow<WorkspaceAddress> = emptyFlow(),
     /** An open workspace, by its ID, with the way back. Null as long as the app can't open one. */
     workspace: (@Composable (id: String, onBack: () -> Unit) -> Unit)? = null,
 ) {
     var page by rememberSaveable { mutableStateOf(Page.Home) }
     var isInSettings by rememberSaveable { mutableStateOf(false) }
-    var opened by rememberSaveable { mutableStateOf<String?>(null) }
+    var opened by rememberSaveable(stateSaver = Opened.Saver) { mutableStateOf(null) }
     var viewMenu by rememberSaveable { mutableStateOf<HomeMenu?>(null) }
     var showsOrganizations by rememberSaveable { mutableStateOf(false) }
     val kept = rememberSaveableStateHolder()
     val isMenuOpen = viewMenu != null || showsOrganizations
     val focus = LocalFocusManager.current
     val letter = (person.displayName?.trim()?.ifEmpty { null } ?: person.email).letter
-    val organization = (place as? HomePlace.Inside)?.organization?.name
+    val organization = (place as? HomePlace.Inside)?.organization
     val profile =
-        remember(letter, organization) {
-            Profile(letter, organization) {
+        remember(letter, organization?.name) {
+            Profile(letter, organization?.name) {
                 // The keyboard would stand over the menu.
                 focus.clearFocus()
                 showsOrganizations = true
@@ -155,15 +163,33 @@ public fun HomeScreens(
         page = Page.Home
         opened = null
     }
+    LaunchedEffect(organization?.id) {
+        if (organization != null && opened?.organizationId != organization.id) opened = null
+    }
 
+    // The person came from another app. As long as they stay, a swipe back leads there again.
+    var isVisit by remember { mutableStateOf(false) }
     val back = {
         isInSettings = false
         opened = null
+        isVisit = false
     }
+    val currentActions by rememberUpdatedState(actions)
+    LaunchedEffect(visits) {
+        visits.collect { address ->
+            viewMenu = null
+            showsOrganizations = false
+            isInSettings = false
+            opened = Opened(address.organizationId, address.workspaceId)
+            isVisit = true
+            currentActions.open(address.workspaceId)
+        }
+    }
+    LifecycleStartEffect(Unit) { onStopOrDispose { isVisit = false } }
     val front =
         when {
             isInSettings -> Front.Settings
-            else -> opened?.takeIf { workspace != null && !isOutside }?.let(Front::Workspace) ?: Front.Lists
+            else -> opened?.takeIf { workspace != null && !isOutside && it.isIn(organization) } ?: Front.Lists
         }
 
     Box(
@@ -178,14 +204,15 @@ public fun HomeScreens(
                 current = front,
                 behind = Front.Lists.takeIf { front != Front.Lists },
                 onBack = back,
-                isEnabled = !isMenuOpen,
+                isEnabled = !isMenuOpen && !(isVisit && front is Opened),
+                isMoving = true,
             ) { shown ->
                 when {
                     shown == Front.Settings -> {
                         SettingsScreen(person.email, isSigningOut, back, actions::signOut)
                     }
 
-                    shown is Front.Workspace -> {
+                    shown is Opened -> {
                         kept.SaveableStateProvider(shown.id) { workspace?.invoke(shown.id, back) }
                     }
 
@@ -201,7 +228,9 @@ public fun HomeScreens(
                                 clock = clock,
                                 profile = profile,
                                 onViewMenu = { viewMenu = HomeMenu.All },
-                                onOpen = if (workspace == null) null else { id -> opened = id },
+                                onOpen =
+                                    { id: String -> opened = Opened(place.organization.id, id) }
+                                        .takeIf { workspace != null },
                             )
                         }
                     }
@@ -263,10 +292,23 @@ private sealed interface Front {
     data object Lists : Front
 
     data object Settings : Front
+}
 
-    data class Workspace(
-        val id: String,
-    ) : Front
+/** A workspace belongs to one organization, so it isn't there any more in another one. */
+private data class Opened(
+    val organizationId: String,
+    val id: String,
+) : Front {
+    /** Null while the person is on the way in. */
+    fun isIn(organization: Organization?): Boolean = organization == null || organization.id == organizationId
+
+    companion object {
+        val Saver =
+            listSaver<Opened?, String>(
+                save = { it?.run { listOf(organizationId, id) }.orEmpty() },
+                restore = { if (it.isEmpty()) null else Opened(it[0], it[1]) },
+            )
+    }
 }
 
 @Composable

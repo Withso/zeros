@@ -105,9 +105,14 @@ internal class LinkSocket(
         val isAnswer = request in asked
         asked[request]?.complete(fields)
         return when {
-            loaded == null -> LinkFrame(type, fields).takeUnless { isAnswer }
-            type == LinkProtocol.LOADED -> LinkFrame(type, JsonObject(fields + ("chatId" to JsonPrimitive(loaded))))
-            else -> null
+            loaded == null -> {
+                LinkFrame(type, fields).takeUnless { isAnswer }
+            }
+
+            else -> {
+                val name = if (type == LinkProtocol.LOADED) type else LinkFrame.NOT_LOADED
+                LinkFrame(name, JsonObject(fields + ("chatId" to JsonPrimitive(loaded))))
+            }
         }
     }
 
