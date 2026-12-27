@@ -5,22 +5,37 @@ import ZerosCore
 extension FixtureTransport {
     static let reviews = ProcessInfo.processInfo.arguments.contains("-fixture-review-comments")
 
+    /// Confirm the first thread's upload only if the original Markdown and both replies reached the workspace.
+    nonisolated static func reviewUpload(_ params: [String: Any]) throws -> [String: Any] {
+        guard let name = params["filename"] as? String, let id = params["attachmentId"] as? String,
+              let encoded = params["base64"] as? String else { throw ShellError.missingFixture }
+        if encoded.isEmpty { return ["pending": true] }
+        if name == "pr12-ActivityLead.swift-L42.md" {
+            guard let data = Data(base64Encoded: encoded), let file = String(data: data, encoding: .utf8),
+                  file.contains("<!-- note -->\nuse the shared timing from `Easing`"),
+                  file.contains("**Jonas**:\n> it is 40 ms slower there, is that fine?"),
+                  file.hasSuffix("**Maya**:\n> yes, the Mac has the same\n") else { throw ShellError.missingFixture }
+        }
+        let path = AttachmentPolicy.path(id: id, name: name)
+        return ["relativePath": path, "absolutePath": "/workspace/" + path]
+    }
+
     func reviewAnswer(_ key: ChatCacheKey.Workspace, _ call: CloudGithubCall) throws -> CloudJSONValue? {
         guard Self.reviews, key.workspaceID == Self.writableID, call.repository == nil else { return nil }
         let url = "https://github.com/example/project/pull/12"
         let head = String(repeating: "a", count: 40), base = String(repeating: "b", count: 40)
         let result: CloudJSONValue
-        switch call.op.rawValue {
-        case "gh.prSync", "gh.prGet":
+        switch call.op {
+        case .sync, .get:
             result = ["number": 12, "state": "ready", "title": "Use the Run stream for working rows", "url": .string(url),
                       "headSha": .string(head), "baseSha": .string(base), "mergeableState": "clean", "additions": 149, "deletions": 105]
-        case "gh.prChecks":
+        case .checks:
             result = ["total": 3, "failed": 0, "pending": 0, "checks": [
                 ["name": "Build", "status": "completed", "conclusion": "success", "startedAt": 1, "completedAt": 360001],
                 ["name": "Tests", "status": "completed", "conclusion": "success", "startedAt": 1, "completedAt": 660001],
                 ["name": "Secret scan", "status": "completed", "conclusion": "success", "startedAt": 1, "completedAt": 20001],
             ]]
-        case "gh.prReviews":
+        case .reviews:
             let reviewOnly = ProcessInfo.processInfo.arguments.contains("-fixture-threads-unavailable")
             result = [
                 ["kind": "comment", "id": 5, "author": "Jonas", "authorAvatarUrl": nil, "state": "commented", "createdAt": 6,
@@ -28,7 +43,7 @@ extension FixtureTransport {
                 ["kind": "review", "id": 8, "author": "Maya", "authorAvatarUrl": nil, "state": "approved", "createdAt": 7,
                  "body": reviewOnly ? "Keep the timing consistent" : "", "url": .string(url + "#pullrequestreview-8")],
             ]
-        case "gh.prInlineReview":
+        case .inlineReview:
             if ProcessInfo.processInfo.arguments.contains("-fixture-threads-unavailable") {
                 throw CloudRefusal(status: 403, code: "github_connection_required")
             }

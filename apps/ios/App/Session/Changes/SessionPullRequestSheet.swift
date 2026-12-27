@@ -12,8 +12,8 @@ struct SessionPullRequestSheet: View {
         SessionSheet(title: pulls.count > 1 ? String(localized: "Pull requests") : String(localized: "Pull request")) {
             content(pulls)
                 .navigationSubtitle(pulls.count == 1 ? pulls[0].number.map { Text(verbatim: "#\($0)") } ?? Text(verbatim: "") : Text(verbatim: ""))
-                .task { await read(pulls) }
         }
+        .task { await read(pulls) }
         .sessionQuestions(model, inSheet: true)
     }
 
@@ -36,7 +36,12 @@ struct SessionPullRequestSheet: View {
 
     private func read(_ pulls: [PullRequestWork]) async {
         await withTaskGroup(of: Void.self) { group in
-            for pull in pulls { group.addTask { await pull.read() } }
+            for pull in pulls {
+                group.addTask { [model] in
+                    await pull.read()
+                    await model.work.reviews.read(pull, transport: model.store.transport)
+                }
+            }
         }
     }
 
@@ -96,6 +101,7 @@ private struct SessionPullRequestParts: View {
                 .textCase(nil)
                 .listRowInsets(EdgeInsets(top: 6, leading: 6, bottom: 12, trailing: 6))
             }
+            SessionReviewComments(model: model, pull: pull)
             if let url = pull.url {
                 Section {
                     SessionCardButton(title: Text("Open on GitHub"), id: "pull-request-github") { openURL(url) }.bareRow()

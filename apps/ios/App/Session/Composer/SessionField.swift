@@ -109,7 +109,11 @@ extension SessionModel {
         let composer = composer, field = field
         return ComposerTiles(items: composer.items, waits: composer.waits, thumbnails: composer.thumbnails,
                              flying: composer.flying, actions: ComposerTileActions(
-                                open: { field.viewing = $0 },
+                                open: { [weak self] id in
+                                    if let review = composer.items.first(where: { $0.id == id })?.review {
+                                        self?.openReview(review)
+                                    } else { field.viewing = id }
+                                },
                                 remove: { [weak self] in self?.remove(tile: $0) },
                                 retry: { composer.retry($0) },
                                 move: { composer.move($0, to: $1) },

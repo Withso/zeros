@@ -6235,6 +6235,241 @@
         ],
         "type": "object"
       }
+    },
+    {
+      "body": {
+        "op": "gh.prInlineReview",
+        "params": {
+          "prNumber": 7
+        },
+        "repository": "{repository}"
+      },
+      "headers": {
+        "X-Zeros-Client": "ios/alpha/0.1.0",
+        "X-Zeros-Client-Features": "workspace-title-code-points",
+        "X-Zeros-Team-Sharing": "1"
+      },
+      "id": "gh.prInlineReview",
+      "method": "POST",
+      "path": "/v1/cloud-v2/workspaces/{workspaceId}/github",
+      "response": {
+        "properties": {
+          "authority": {
+            "properties": {},
+            "required": [],
+            "type": "object"
+          },
+          "result": {
+            "properties": {
+              "baseSha": {
+                "type": "string"
+              },
+              "headSha": {
+                "type": "string"
+              },
+              "threads": {
+                "items": {
+                  "properties": {
+                    "comments": {
+                      "items": {
+                        "properties": {
+                          "author": {
+                            "properties": {
+                              "kind": {
+                                "type": "string"
+                              },
+                              "login": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "login"
+                            ],
+                            "type": "object"
+                          },
+                          "body": {
+                            "type": "string"
+                          },
+                          "createdAt": {
+                            "type": "number"
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "url": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "author",
+                          "body",
+                          "createdAt",
+                          "id"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "commentsTruncated": {
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "isOutdated": {
+                      "type": "boolean"
+                    },
+                    "isResolved": {
+                      "type": "boolean"
+                    },
+                    "line": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "originalStartLine": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "side": {
+                      "type": "string"
+                    },
+                    "startLine": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "comments",
+                    "commentsTruncated",
+                    "id",
+                    "isOutdated",
+                    "isResolved",
+                    "path",
+                    "side"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "threadsTruncated": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "baseSha",
+              "headSha",
+              "threads",
+              "threadsTruncated"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "authority",
+          "result"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "body": {
+        "op": "gh.prReviews",
+        "params": {
+          "prNumber": 7
+        },
+        "repository": "{repository}"
+      },
+      "headers": {
+        "X-Zeros-Client": "ios/alpha/0.1.0",
+        "X-Zeros-Client-Features": "workspace-title-code-points",
+        "X-Zeros-Team-Sharing": "1"
+      },
+      "id": "gh.prReviews",
+      "method": "POST",
+      "path": "/v1/cloud-v2/workspaces/{workspaceId}/github",
+      "response": {
+        "properties": {
+          "authority": {
+            "properties": {},
+            "required": [],
+            "type": "object"
+          },
+          "result": {
+            "items": {
+              "properties": {
+                "author": {
+                  "type": "string"
+                },
+                "body": {
+                  "type": "string"
+                },
+                "createdAt": {
+                  "type": "number"
+                },
+                "id": {
+                  "type": "integer"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "url": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "author",
+                "body",
+                "createdAt",
+                "id",
+                "kind"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "authority",
+          "result"
+        ],
+        "type": "object"
+      }
     }
   ],
   "version": 1

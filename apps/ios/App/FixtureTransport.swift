@@ -491,10 +491,8 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
         let chat = frame["chatId"] as? String ?? ""
         switch type {
         case "WORKSPACE_REQUEST" where FixtureTransport.reviews && frame["op"] as? String == "attachment.write":
-            guard let params = frame["params"] as? [String: Any], let name = params["filename"] as? String else { return }
-            let path = ".context/attachments/" + name
-            let answer: [String: Any] = params["base64"] as? String == "" ? ["pending": true]
-                : ["relativePath": path, "absolutePath": "/workspace/" + path]
+            guard let params = frame["params"] as? [String: Any] else { throw ShellError.missingFixture }
+            let answer = try FixtureTransport.reviewUpload(params)
             push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "attachment.write", "result": answer])
         case "AGENT_LOAD_SESSION" where chat == "chat-7":
             if !answered.contains("q:runner-question") { push(Self.question) }

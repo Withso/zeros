@@ -94,6 +94,12 @@ import ZerosCore
                 _ = try await transport.repositoryPrompts(owner, repository: "example/project")
             },
             entry("organization.members", CloudMembers.self) { _ = try await transport.members(owner) },
+            entry("gh.prInlineReview", CloudGithubReply<CloudReviewThreads>.self) {
+                let _: CloudGithubReply<CloudReviewThreads> = try await transport.github(key, .inlineReview(7, repository: "example/project"))
+            },
+            entry("gh.prReviews", CloudGithubReply<[CloudReviewEvent]>.self) {
+                let _: CloudGithubReply<[CloudReviewEvent]> = try await transport.github(key, .reviews(7, repository: "example/project"))
+            },
         ]
     }
 

@@ -12,6 +12,7 @@ final class WorkspaceWork {
     /// One per repository, in the workspace's own order.
     private(set) var pulls: [PullRequestWork]
     let changes: ChangesWork
+    let reviews = ReviewWork()
     let setup: SetupWork
 
     /// A chat that was just closed, for "Undo".

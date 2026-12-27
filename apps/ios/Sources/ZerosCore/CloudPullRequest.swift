@@ -5,6 +5,7 @@ import Foundation
 public struct CloudGithubCall: Encodable, Equatable, Sendable {
     public enum Op: String, Encodable, Sendable {
         case sync = "gh.prSync", get = "gh.prGet", checks = "gh.prChecks", merge = "gh.prMerge"
+        case inlineReview = "gh.prInlineReview", reviews = "gh.prReviews"
     }
 
     public enum MergeMethod: String, Codable, Sendable { case squash, rebase, merge }
@@ -31,6 +32,14 @@ public struct CloudGithubCall: Encodable, Equatable, Sendable {
 
     public static func checks(_ number: Int, repository: String? = nil) -> Self {
         Self(op: .checks, params: Params(prNumber: number), expected: nil, repository: repository)
+    }
+
+    public static func inlineReview(_ number: Int, repository: String? = nil) -> Self {
+        Self(op: .inlineReview, params: Params(prNumber: number), expected: nil, repository: repository)
+    }
+
+    public static func reviews(_ number: Int, repository: String? = nil) -> Self {
+        Self(op: .reviews, params: Params(prNumber: number), expected: nil, repository: repository)
     }
 
     public static func merge(_ pull: CloudPullRequest, method: MergeMethod, expected: CloudGithubAuthority, repository: String? = nil) -> Self? {

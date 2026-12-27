@@ -297,6 +297,30 @@ extension ComposerModel {
         }
     }
 
+    /// Reserve the tile before making its file. A second tap, even during the write, is the same comment.
+    func addReview(_ comment: ReviewComment, reference: ReviewComment.Reference, label: String, detail: String) {
+        guard !items.contains(where: {
+            $0.review?.id == reference.id && $0.review?.number == reference.number && $0.review?.repository == reference.repository
+        }) else { return }
+        var tile = ComposerItem(id: ComposerIntake.newID(), kind: .comment, name: comment.fileName(number: reference.number),
+                                label: label, detail: detail, mimeType: "text/markdown", size: 0)
+        tile.review = reference
+        guard hold(tile) else {
+            note = .leftOut(1)
+            return
+        }
+        Task { place(await Self.reviewFile(comment, reference, tile, files, key)) }
+    }
+
+    @concurrent private nonisolated static func reviewFile(_ comment: ReviewComment, _ reference: ReviewComment.Reference,
+                                                           _ tile: ComposerItem, _ files: AttachmentFiles, _ key: ChatCacheKey) async -> ComposerItem {
+        let words = comment.document(repository: reference.repository, number: reference.number)
+        var item = await ComposerIntake.read(Data(words.utf8), id: tile.id, kind: .comment, name: tile.name, label: tile.label,
+                                             detail: tile.detail, mimeType: tile.mimeType, into: files, of: key)
+        item.review = reference
+        return item
+    }
+
     /// Another chat: what was said in it, read from the server. `page` asks for one part of it.
     func addChat(_ id: String, title: String?, firstPrompt: String?, folder: String?, messageCount: Int?,
                  page: @escaping @Sendable (CloudHistoryRequest) async throws -> TranscriptRange) {

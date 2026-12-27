@@ -6,12 +6,13 @@ nonisolated extension SessionBlock {
     /// inside a line (bold, links, code) is read by `inline`, Apple's parser.
     static func parse(_ source: String) -> [SessionBlock] { parse(source, inline: SessionInline.read) }
 
-    static func parse(_ source: String, inline: (String) -> AttributedString) -> [SessionBlock] {
+    static func parse(_ source: String, picturesAsText: Bool = false, inline: (String) -> AttributedString) -> [SessionBlock] {
         guard source.utf8.count <= 1_000_000 else { return [.text(AttributedString(source))] }
         var lines = source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(SessionMarkdownLine.init)
         let addresses = SessionLinkNames(&lines)
         return withoutActuallyEscaping(inline) { inline in
             var reader = SessionMarkdownReader { inline(addresses.filled($0)) }
+            reader.picturesAsText = picturesAsText
             return reader.blocks(lines, level: 0)
         }
     }
@@ -144,6 +145,7 @@ private nonisolated struct SessionInnerLines {
 
 nonisolated struct SessionMarkdownReader {
     let inline: (String) -> AttributedString
+    var picturesAsText = false
     private var pictures = 0
 
     init(inline: @escaping (String) -> AttributedString) { self.inline = inline }
@@ -336,6 +338,7 @@ nonisolated struct SessionMarkdownReader {
             switch part {
             case .words(let words): return .text(inline(words))
             case .picture(let name, let source):
+                if picturesAsText { return .text(AttributedString(name.isEmpty ? String(localized: "Image") : name)) }
                 pictures += 1
                 // A web address or a path tells pictures of two messages apart; a picture's own bytes are too long for that.
                 let place: String = switch source {
