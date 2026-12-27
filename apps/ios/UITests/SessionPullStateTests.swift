@@ -56,7 +56,7 @@ final class SessionPullStateTests: SessionCase {
         let question = app.alerts.firstMatch
         XCTAssertTrue(question.waitForExistence(timeout: 5))
         question.buttons["Cancel"].tap()
-        app.buttons["Create PR"].firstMatch.tap()
+        app.collectionViews.buttons["Create PR"].firstMatch.tap()
         let sent = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'message-text' AND label CONTAINS 'Create a PR'")).firstMatch
         XCTAssertTrue(sent.waitForExistence(timeout: 10))
     }
