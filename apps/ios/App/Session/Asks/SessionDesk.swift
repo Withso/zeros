@@ -9,7 +9,8 @@ final class SessionDesk {
     /// What the screen around it does for the cards.
     struct Hooks {
         var canWrite: (@MainActor () -> Bool)?
-        var pendingAsk: @MainActor () -> SessionStoredAsk? = { nil }
+        var page: @MainActor () -> SessionPage? = { nil }
+        var ownsPlan: @MainActor (String) -> Bool = { _ in false }
         /// A short notice at the top.
         var say: @MainActor (String) -> Void = { _ in }
         /// Puts words and files back into the message field.
@@ -60,6 +61,7 @@ final class SessionDesk {
             }
         }
         store.asks.ended = { [weak self] in self?.ended($0) }
+        store.asks.mayAnswer = { [weak self] in self?.canAnswer($0) == true }
     }
 
     var key: ChatCacheKey.Workspace { store.key.workspace }
@@ -156,26 +158,61 @@ final class SessionDesk {
         case plan(Plan)
     }
 
-    /// Readers have history alone. Writers get their card and its actions together from the live connection.
-    var readOnlyAsk: SessionStoredAsk? { canAct ? nil : hooks.pendingAsk() }
+    private var sharedTurn: Bool { workspaces.document(key)?.teamWriting == 1 }
+
+    private func canAnswer(_ ask: LiveAsk) -> Bool {
+        guard canAct else { return false }
+        guard sharedTurn else { return true }
+        guard let session = asks.session, session.actingUserId == key.account.accountID else { return false }
+        switch ask {
+        case .question(let question): return session.executionId == question.executionId
+        case .approval(let approval): return session.executionId == approval.executionId
+        }
+    }
+
+    private func canReview(_ plan: Plan) -> Bool {
+        guard canAct else { return false }
+        switch plan.source {
+        case .live(let approval): return canAnswer(.approval(approval))
+        case .parked(let id), .written(let id): return !sharedTurn || hooks.ownsPlan(id)
+        }
+    }
+
+    /// A shared writer gets the same request over the socket, sometimes before knowing whose turn it is.
+    var readOnlyAsk: SessionStoredAsk? {
+        if canAct {
+            if let ask = asks.waiting.first { return canAnswer(ask) ? nil : SessionStoredAsk(ask) }
+        } else if let stored = hooks.page()?.pendingAsk { return stored }
+        guard let plan = setAside, !canReview(plan) else { return nil }
+        return .plan(plan.plan)
+    }
 
     var hasAsk: Bool { front != nil || readOnlyAsk != nil }
+
+    var announcedAsk: Front? {
+        if canAct, let ask = asks.waiting.first { return Self.front(ask) }
+        if !canAct, hooks.page()?.pendingAsk != nil { return nil }
+        return setAside.map(Front.plan)
+    }
 
     /// The one you can answer now.
     var front: Front? {
         guard canAct else { return nil }
-        if let ask = asks.waiting.first { return Self.front(ask) }
-        return setAside.map(Front.plan)
+        if let ask = asks.waiting.first { return canAnswer(ask) ? Self.front(ask) : nil }
+        guard let plan = setAside, canReview(plan) else { return nil }
+        return .plan(plan)
     }
 
     /// "1 of 2", when more wait.
     var place: String? {
-        guard canAct else { return nil }
-        let count = asks.waiting.count
+        let count = canAct ? asks.waiting.count : hooks.page()?.pendingCount ?? 0
         return count > 1 ? SessionQuestionWords.counter(0, of: count) : nil
     }
 
-    var state: LiveAskSession.AnswerState? { canAct ? asks.waiting.first.flatMap(asks.state) : nil }
+    var state: LiveAskSession.AnswerState? {
+        guard let ask = asks.waiting.first, canAnswer(ask) else { return nil }
+        return asks.state(of: ask)
+    }
 
     /// While you write the front card is small, also when its answer is on its way. One that didn't arrive needs all of it.
     var mayFold: Bool { state == nil || state == .sending }
@@ -221,7 +258,7 @@ final class SessionDesk {
     }
 
     func open(_ option: LiveQuestion.Option, at page: URL, of question: LiveQuestion) {
-        guard canAct else { return }
+        guard canAnswer(.question(question)) else { return }
         hooks.open(page)
         guard let item = question.items.first else { return }
         send([LiveAnswer(questionId: item.id, selectedOptionIds: [option.id])], to: question)
@@ -337,7 +374,7 @@ final class SessionDesk {
     var newChat: ((Plan) -> Void)? {
         guard let start = hooks.newChat else { return nil }
         return { [weak self] plan in
-            guard let self, canAct else { return }
+            guard let self, front == .plan(plan) else { return }
             start(plan.plan.handoff(), working.flatMap { SendOptions($0) } ?? options ?? SendOptions(continuing: store.metadata))
             if case .written(let id) = plan.source { closePlan(id) }
         }

@@ -119,11 +119,18 @@ nonisolated struct SessionPageBuilder {
             if scope.isHelper, row.words == scope.prompt { return }
             return feed.add(.message(SessionTurnReader.message(row)))
         }
-        if !scope.isHelper, place.stretch == scope.stretches.last,
-           let ask = SessionStoredAsk(row, endedAt: place.stretch.turn.flatMap { page.turns[$0]?.endedAt }),
-           !isPast(index, of: scope) {
-            if page.pendingAsk == nil { page.pendingAsk = ask }
-            return
+        if !scope.isHelper, place.stretch == scope.stretches.last, let turn = place.stretch.turn {
+            if row.isAgentText, row.fields["codexPlanReady"] == .bool(true) { page.planTurns[row.id] = turn }
+            if let review = row.output.words("zerosPlanReview"), row.plan != nil { page.planTurns[review] = turn }
+            if let ask = SessionStoredAsk(row, opening: scope.rows[place.stretch.rows.lowerBound]) {
+                // Like LiveAsk.rank, approvals (including plans) first, oldest first within a kind.
+                if page.pendingAsk == nil || (page.pendingAsk?.isQuestion == true && !ask.isQuestion) {
+                    page.pendingAsk = ask
+                    page.pendingID = row.id
+                }
+                page.pendingCount += 1
+                return
+            }
         }
         if let line = SessionLineReader.text(row) { return feed.add(.line(SessionLine(id: row.id, text: line))) }
         if SessionLineReader.isCompaction(row) {

@@ -306,13 +306,14 @@ private struct SessionQuestionRows: View {
 /// A reader can see every prompt and option, including those after the first question in a form.
 struct SessionReadOnlyQuestion: View {
     let items: [LiveQuestion.Item]
+    let place: Text?
     let maxHeight: CGFloat
 
     var body: some View {
         SessionCard {
             SessionCardFit(maxHeight: maxHeight) {
-                ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                    SessionCardTitle(title: Text(verbatim: SessionQuestionWords.title(item))) {}
+                ForEach(Array(items.enumerated()), id: \.offset) { index, item in
+                    SessionCardTitle(title: Text(verbatim: SessionQuestionWords.title(item))) { if index == 0 { place } }
                     if !item.options.isEmpty {
                         SessionCardRows {
                             ForEach(Array(item.options.enumerated()), id: \.offset) { _, option in

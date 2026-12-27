@@ -9,7 +9,11 @@ extension SessionDesk {
             guard let model else { return false }
             return model.canWrite && model.workspaces.hasConfirmedSession(model.key)
         }
-        hooks.pendingAsk = { [weak model] in model?.chat.page?.pendingAsk }
+        hooks.page = { [weak model] in model?.chat.page }
+        hooks.ownsPlan = { [weak model] id in
+            guard let chat = model?.chat, let turn = chat.page?.planTurns[id] else { return false }
+            return chat.mine.contains(turn)
+        }
         hooks.say = { [weak model] in model?.say(SessionNotice(id: $0, words: $0)) }
         hooks.restore = { [weak model] in model?.restore($0, $1) }
         hooks.clear = { [weak model] in model?.composer.clear() }

@@ -32,7 +32,7 @@ struct SessionPlanSheet: View {
     }
 
     @ViewBuilder private var buttons: some View {
-        if let answer, model?.desk.canAct != false {
+        if let answer, canAnswer {
             SessionPlanButtons(plan: plan, newChat: newChat.map { start in { dismiss(); start() } }) { choice in
                 dismiss()
                 answer(choice)
@@ -40,6 +40,12 @@ struct SessionPlanSheet: View {
             .padding(.horizontal, 16).padding(.vertical, 12)
             .background(Color(uiColor: .systemBackground))
         }
+    }
+
+    private var canAnswer: Bool {
+        guard let model else { return true }
+        guard case .plan(let current) = model.desk.front else { return false }
+        return current.plan == plan
     }
 
     /// The title, then quieter what the plan is about, then what it does. A plan often writes its headings as large as its

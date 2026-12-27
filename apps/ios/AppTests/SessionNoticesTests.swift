@@ -158,11 +158,14 @@ import ZerosCore
         }
     }
 
-    @Test(arguments: ["WebFetch", "Run: ls -l"])
+    @Test(arguments: ["WebFetch", "Run: ls -l", "Run: git status", "Running git status"])
     func nativePermissionsAreDifferentFromOrdinaryTools(_ title: String) async throws {
         let web = title == "WebFetch"
-        let input: [String: CloudJSONValue] = web ? ["url": "https://example.com", "prompt": "Read it"]
-            : ["command": "ls -l", "argv": ["ls", "-l"]]
+        let input: [String: CloudJSONValue] = switch title {
+        case "WebFetch": ["url": "https://example.com", "prompt": "Read it"]
+        case "Run: ls -l": ["command": "ls -l", "argv": ["ls", "-l"]]
+        default: ["command": "git status"]
+        }
         for status in ["pending", "in_progress"] {
             let model = try await open("view-only") {
                 $0.messages = [.user("Check"), .tool(title, kind: web ? "other" : "execute", input: input, status: status,
@@ -171,7 +174,7 @@ import ZerosCore
             let reading = Task { await model.chat.follow(model) }
             defer { reading.cancel() }
             try await sessionWait { model.chat.page != nil }
-            #expect(model.desk.hasAsk == (status == "pending"))
+            #expect(model.desk.hasAsk == (status == "pending" && title != "Running git status"))
         }
     }
 

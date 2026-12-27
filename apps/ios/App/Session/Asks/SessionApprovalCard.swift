@@ -45,13 +45,13 @@ struct SessionApprovalCard: View {
 
 extension SessionApprovalCard {
     /// Reuse the live card's words for the stored call. History carries no execution or answer options.
-    init(reading row: SessionRow, chat: String, workspace: String?, maxHeight: CGFloat) {
+    init(reading row: SessionRow, chat: String, workspace: String?, place: Text?, maxHeight: CGFloat) {
         let call = LiveApproval.Call(id: row.callID, title: row.title, kind: row.toolKind, input: row.input)
         let command = row.input["command"]?.text
         let approval = LiveApproval(id: row.callID, chatId: chat, executionId: "", title: row.title,
                                     detail: command, isCommand: command != nil, summary: row.input.words("description"),
                                     options: [], call: call)
-        self.init(approval: approval, state: nil, place: nil, workspace: workspace, row: row.fields,
+        self.init(approval: approval, state: nil, place: place, workspace: workspace, row: row.fields,
                   maxHeight: maxHeight, choose: nil, again: nil)
     }
 }

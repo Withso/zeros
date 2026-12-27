@@ -6,21 +6,23 @@ nonisolated struct SessionRow: Identifiable, Equatable, Sendable {
     let id: String
     let kind: String
     let fields: [String: CloudJSONValue]
+    let permission: String?
     /// When it was stored, in milliseconds since 1970.
     let createdAt: Int?
     private let payload: String
 
     /// Nil when the payload isn't an object: a newer kind of message, or a broken one.
-    init(id: String, kind: String, payload: String, createdAt: Int?) {
+    init(id: String, kind: String, payload: String, createdAt: Int?, permission: String? = nil) {
         self.id = id
         self.kind = kind
         self.payload = payload
+        self.permission = permission
         self.createdAt = createdAt
         fields = (try? JSONDecoder().decode([String: CloudJSONValue].self, from: Data(payload.utf8))) ?? [:]
     }
 
     static func == (left: Self, right: Self) -> Bool {
-        left.id == right.id && left.kind == right.kind && left.payload == right.payload
+        left.id == right.id && left.kind == right.kind && left.payload == right.payload && left.permission == right.permission
     }
 }
 
@@ -192,6 +194,10 @@ nonisolated struct SessionPage: Equatable, Sendable {
     var items: [SessionItem] = []
     /// The request still open in stored history, for readers without a live connection.
     var pendingAsk: SessionStoredAsk?
+    var pendingID: String?
+    var pendingCount = 0
+    /// For a shared review, the opening message whose sender owns it, keyed by review or written plan id.
+    var planTurns: [String: String] = [:]
     /// What the agent does now; nil when it doesn't work.
     var live: SessionLive?
     /// By your message's id.
