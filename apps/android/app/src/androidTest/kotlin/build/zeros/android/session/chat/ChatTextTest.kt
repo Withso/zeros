@@ -1,9 +1,11 @@
 package build.zeros.android.session.chat
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionState
 import androidx.compose.foundation.verticalScroll
@@ -431,6 +433,25 @@ class ChatTextTest {
         assertEquals(listOf("save Second", "share Second"), done)
         button("Close").performClick()
         assertEquals("close", done.last())
+    }
+
+    @Test
+    fun codeKeepsItsGroundOnItsLine() {
+        var width by mutableStateOf(0.dp)
+        val spans = listOf(Span("If it looks too fast, "), Span("beat", isCode = true), Span(" is the only number."))
+        show {
+            Box(Modifier.width(width)) {
+                AnswerText(listOf(Block.Paragraph(spans)), AnswerActions(done::add, done::add, done::add, pictures))
+            }
+        }
+        val words = compose.onNodeWithText("is the only number", substring = true)
+        for (step in 0..200) {
+            compose.runOnIdle { width = 120.dp + 1.dp * step }
+            val layout = layout(words)
+            val text = layout.layoutInput.text.text
+            val ground = text.indexOf("fast, ") + "fast, ".length..<text.indexOf(" is the")
+            assertEquals("$width", 1, ground.map(layout::getLineForOffset).distinct().size)
+        }
     }
 
     @Test
