@@ -778,6 +778,8 @@ const EXPECTED_ENGINE_ERROR_CODES = new Set<string>([
   "REMOTE_PATH_DENIED",
   "REMOTE_OP_NOT_ALLOWED",
   "APPROVAL_DENIED",
+  "FILE_SEARCH_ENDED",
+  "FILE_SEARCH_PATTERN",
 ]);
 
 function engineErrorSeverity(

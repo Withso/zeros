@@ -11,6 +11,7 @@ import {
   paletteCapabilities,
   paletteWorkspacesForOwner,
   selectPaletteEntries,
+  searchTextPaletteEntries,
   settingsPaletteEntries,
   unopenedMachineWorkspaces,
   workspacePaletteEntries,
@@ -232,6 +233,27 @@ describe("supported command availability", () => {
     expect(ids).toContain("action:new-chat");
     expect(ids).not.toContain("action:new-terminal-agent");
     expect(ids).not.toContain("action:feedback");
+  });
+
+  it("offers to search the text of the files where that works", () => {
+    const row = (input: Partial<typeof capabilityInput>) =>
+      actionPaletteEntries(paletteCapabilities({ ...capabilityInput, ...input })).find((entry) => entry.id === "action:search-text");
+    expect(row({})).toMatchObject({ label: "Search text in files", group: "Workspace actions", shortcut: "⇧⌘F" });
+    const remote = "remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+    for (const input of [
+      { onWorkspacePage: false },
+      { loading: true },
+      { workspace: cloud, folder: cloud.path, localOwner: false, cloudStatus: "ready" as const },
+      { workspace: workspace(remote, { path: remote, repoRoot: remote }), folder: remote },
+    ]) expect(row(input)).toBeUndefined();
+  });
+
+  it("passes the words on below the files, and says so when no file has the name", () => {
+    expect(searchTextPaletteEntries(" cookie ", true)).toMatchObject([
+      { category: "files", group: "Files", label: "Search text in files for “cookie”", shortcut: "⇧⌘F", target: { type: "search-text", words: "cookie" } },
+    ]);
+    expect(searchTextPaletteEntries("cookie", false)[0]!.group).toBe("No file has this name");
+    expect(searchTextPaletteEntries("  ", false)).toEqual([]);
   });
 
   it("names another computer's workspace by that computer, and offers only what works there", async () => {

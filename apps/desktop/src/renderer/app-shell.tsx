@@ -76,7 +76,10 @@ import { CommandPaletteController } from "./shell/command-palette-controller";
 import { useCommandPaletteHotkey } from "./shell/use-command-palette-hotkey";
 import { FeedbackDialog } from "./shell/dialogs/feedback-dialog";
 import { onFeedbackDialogRequest } from "./shell/feedback-controller";
-import { onAppPaletteRequest } from "./shell/palette-requests";
+import { onAppPaletteRequest, requestTextSearch } from "./shell/palette-requests";
+import { FileSearch } from "./shell/file-search/file-search";
+import { selectedWords } from "./shell/file-search/selected-words";
+import { useFileSearchRequest } from "./shell/file-search/use-file-search-request";
 import { openChangelog } from "./features/update/changelog";
 import {
   nextWorkbenchColumnState,
@@ -728,6 +731,7 @@ function ShellRouter() {
     toggleSidebar,
     toggleRightPanel: toggleWorkbench,
     toggleBothSides,
+    searchText: () => requestTextSearch(selectedWords()),
   });
 
   // Git keys (⇧⌘P, ⇧⌘K, ⌥⌘L, ⇧⌘M, ⇧⌘X, ⇧⌘G, ⇧⌘C) act on the repository the
@@ -764,7 +768,7 @@ function ShellRouter() {
   );
   useShortcut("send-feedback", () => setFeedbackOpen(true), { when: isFeedbackConfigured });
 
-  const [palette, setPalette] = React.useState<"commands" | "files" | "shortcuts" | null>(null);
+  const [palette, setPalette] = React.useState<"commands" | "files" | "text" | "shortcuts" | null>(null);
   const toggleShortcuts = React.useCallback(
     () => setPalette((prev) => prev === "shortcuts" ? null : "shortcuts"),
     [],
@@ -780,6 +784,7 @@ function ShellRouter() {
     [],
   );
   useCommandPaletteHotkey(toggleCommands, toggleFileSearch);
+  const textSearch = useFileSearchRequest(palette === "text", React.useCallback(() => setPalette("text"), []));
   // The sidebar's Search and Help buttons, and the menu bar's Help menu.
   React.useEffect(() => onAppPaletteRequest(setPalette), []);
   React.useEffect(() => {
@@ -834,6 +839,11 @@ function ShellRouter() {
           onShowShortcuts={() => setPalette("shortcuts")}
           revealWorkbench={revealWorkbench}
           toggleWorkbench={toggleWorkbench}
+        />}
+        {palette === "text" && <FileSearch
+          request={textSearch}
+          onDismiss={() => setPalette(current => current === "text" ? null : current)}
+          revealWorkbench={revealWorkbench}
         />}
       </AddProjectProvider>
       <ShortcutsPalette open={palette === "shortcuts"} onOpenChange={open => setPalette(current => open ? "shortcuts" : current === "shortcuts" ? null : current)} />

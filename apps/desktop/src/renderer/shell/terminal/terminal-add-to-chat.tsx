@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Terminal } from "@xterm/xterm";
 import { useShortcut } from "../../state/shortcuts";
+import { offerTerminalSelection } from "../file-search/selected-words";
 import { AddToChatPopover, offScreenRect } from "../workbench/tabs/add-to-chat-popup";
 import { addTerminalSelectionToChat } from "./terminal-chat-attach";
 
@@ -57,6 +58,10 @@ export function TerminalAddToChat({ term, sessionId, active, finding }: {
       document.removeEventListener("pointerup", up, true);
     };
   }, [term, active, finding]);
+
+  useEffect(() => {
+    if (term?.element) return offerTerminalSelection(term.element, () => term.getSelection());
+  }, [term]);
 
   const anchorRect = useCallback(() => (term && terminalSelectionRect(term)) ?? offScreenRect(), [term]);
   const add = useCallback(() => {

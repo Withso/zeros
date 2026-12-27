@@ -2,6 +2,7 @@ import type { BrowserWindow } from "electron";
 import { emitEvent } from "./ipc/events";
 import { waitsForShortcut, watchShortcutRecording } from "./shortcut-recording";
 import { sideKey } from "./side-key";
+import { runWindowCommand } from "./window-command";
 
 /**
  * The presses the window must not get. Chromium reload shortcuts remain active even without menu items, so the window
@@ -11,7 +12,13 @@ export function guardWindowKeys(win: BrowserWindow): void {
   watchShortcutRecording(win);
   win.webContents.on("before-input-event", (event, input) => {
     if (input.type !== "keyDown") return;
-    if (sideKey(input)?.held) return event.preventDefault();
+    const side = sideKey(input);
+    if (side?.held) return event.preventDefault();
+    // The page of a Browser tab is part of the window and keeps its presses. This one has no menu item that runs it.
+    if (side && !side.inMenuBar && !waitsForShortcut(win) && inPage(win)) {
+      event.preventDefault();
+      return runWindowCommand(side.command);
+    }
     const reloadKey = input.key.toLowerCase() === "r" && (input.meta || input.control);
     if (!reloadKey && input.key !== "F5") return;
     event.preventDefault();
@@ -23,3 +30,5 @@ export function guardWindowKeys(win: BrowserWindow): void {
     emitEvent("shortcut-pressed", { key, code, control, alt, shift, meta });
   });
 }
+
+const inPage = ({ webContents }: BrowserWindow) => !!webContents.focusedFrame && webContents.focusedFrame !== webContents.mainFrame;

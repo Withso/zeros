@@ -43,6 +43,15 @@ describe("sideKey", () => {
     expect(sideKey({ ...press, key: "s", code: "KeyS", control: true }, "darwin", states)).toEqual({ command: "toggle-both-sides", held: false, inMenuBar: true });
   });
 
+  it("knows the key that searches the files, which the menu bar never runs", () => {
+    const search = { ...press, key: "F", code: "KeyF", shift: true };
+    expect(sideKey(search, "darwin")).toEqual({ command: "search-text", held: false, inMenuBar: false });
+    expect(command({ ...search, shift: false, key: "f" })).toBeNull();
+    const states = resolveShortcuts({ "search-text": { keys: "⌃⌘F", code: "KeyF" } });
+    expect(sideKey({ ...search, key: "f", shift: false, control: true }, "darwin", states)).toEqual({ command: "search-text", held: false, inMenuBar: false });
+    expect(sideKey(search, "darwin", states)).toBeNull();
+  });
+
   it("follows the person's keys, and none while a side has none", () => {
     const own = (input: typeof press) => sideKey(input, "darwin", changed)?.command ?? null;
     expect(own({ ...press, key: "s", code: "KeyS", control: true })).toBe("toggle-sidebar");

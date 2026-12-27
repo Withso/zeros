@@ -62,6 +62,7 @@ const originalOrder = [
   "overlay-positioning",
   "draft-indicators",
   "app-sidebar",
+  "file-search",
   "sidebar-sections",
   "sidebar-add-workspaces",
   "bots",

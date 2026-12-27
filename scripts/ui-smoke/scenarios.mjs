@@ -143,6 +143,7 @@ export const scenarioRegistry = [
   ),
   fresh("draft-indicators", "draft-indicators", "runDraftIndicatorsSmoke"),
   fresh("app-sidebar", "app-sidebar", "runAppSidebarSmoke", 1280, 800),
+  fresh("file-search", "file-search", "runFileSearchSmoke", 1440, 900, "app-sidebar"),
   fresh("sidebar-sections", "sidebar-sections", "runSidebarSectionsSmoke", 1280, 800, "app-sidebar"),
   fresh("sidebar-add-workspaces", "sidebar-add-workspaces", "runSidebarAddWorkspacesSmoke", 1280, 800, "app-sidebar"),
   fresh("bots", "bots", "runBotsSmoke", 1280, 800),

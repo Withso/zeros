@@ -17,6 +17,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { execFileSync } from "node:child_process";
 import { runSessionId } from "@zeros/protocol/run-actions";
+import { FileSearchPageSchema } from "@zeros/protocol/file-search";
 import { DESIGN_SELECTION_NODE_LIMIT } from "@zeros/protocol/design-runtime";
 import { DESIGN_OPTIONS_SHOW_NOTHING_PARAM } from "@zeros/protocol/design-catalog";
 import { createDesignWebDocumentState } from "@zeros/design-web";
@@ -4636,6 +4637,32 @@ describe("WorkspaceService", () => {
     };
     expect(Array.isArray(r.files)).toBe(true);
     expect(r.files).toContain("hello.txt");
+  });
+
+  it("searches the text of files in pages, for the desktop app only", async () => {
+    fs.writeFileSync(path.join(dir, "many.txt"), "needle\n".repeat(600));
+    fs.writeFileSync(path.join(dir, ".env"), "KEY=needle\n");
+    const params = { workspaceId: LOCAL_MAIN_WORKSPACE_ID, query: "needle", searcher: "window" };
+    const pages = [FileSearchPageSchema.parse(await svc.handle("file.search", params))];
+    while (pages.at(-1)!.cursor)
+      pages.push(FileSearchPageSchema.parse(await svc.handle("file.search", { ...params, cursor: pages.at(-1)!.cursor })));
+    expect(new Set(pages.flatMap((page) => page.files.map((file) => file.path)))).toEqual(new Set(["many.txt"]));
+    expect(pages.flatMap((page) => page.files.flatMap((file) => file.hits.map((hit) => hit.line)))).toEqual(Array.from({ length: 600 }, (_, index) => index + 1));
+
+    await expect(svc.handle("file.search", params, { remote: true })).rejects.toMatchObject({ code: "REMOTE_RESTRICTED" });
+    expect(svc.isRemoteAllowed("file.search")).toBe(false);
+  });
+
+  it("names why a file search was refused", async () => {
+    const params = { workspaceId: LOCAL_MAIN_WORKSPACE_ID, query: "hi", searcher: "window" };
+    const refusal = (more: Record<string, unknown>) =>
+      svc.handle("file.search", { ...params, ...more }).then(() => null, (error: unknown) => git.isGitError(error) && error.code);
+    expect(await refusal({ query: "" })).toBe("VALIDATION_FAILED");
+    expect(await refusal({ query: "two\nlines" })).toBe("VALIDATION_FAILED");
+    expect(await refusal({ folder: dir })).toBe("VALIDATION_FAILED");
+    expect(await refusal({ workspaceId: "unknown" })).toBe("WORKSPACE_NOT_FOUND");
+    expect(await refusal({ query: "(", regex: true })).toBe("FILE_SEARCH_PATTERN");
+    expect(await refusal({ cursor: "gone:0" })).toBe("FILE_SEARCH_ENDED");
   });
 
   it("searches ignored mention paths locally while keeping the remote file-tree boundary", async () => {

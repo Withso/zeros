@@ -9,7 +9,7 @@ import { readPersistedAppZoom } from "../app-zoom";
 const mocks = vi.hoisted(() => ({
   buildFromTemplate: vi.fn((items: MenuItemConstructorOptions[]) => items),
   emitEvent: vi.fn(),
-  contents: { zoom: 1, getZoomFactor: () => mocks.contents.zoom, setZoomFactor: vi.fn(), send: vi.fn() },
+  contents: { zoom: 1, getZoomFactor: () => mocks.contents.zoom, setZoomFactor: vi.fn(), send: vi.fn(), focus: vi.fn() },
   userData: "",
 }));
 vi.mock("electron", () => ({
@@ -120,6 +120,17 @@ describe("app menu commands", () => {
       ["menu-app-command", { command: "toggle-right-panel" }],
       ["menu-app-command", { command: "toggle-both-sides" }],
     ]);
+  });
+
+  it("searches the files from the Edit menu, with the keyboard in the window", async () => {
+    const item = (await submenu("Edit")).find((entry) => entry.label === "Search Text in Files…");
+    // macOS would run a key here before the window has seen the press.
+    expect(item).not.toHaveProperty("accelerator");
+    mocks.contents.focus.mockClear();
+    click(item);
+    expect(mocks.emitEvent.mock.calls).toEqual([["menu-app-command", { command: "search-text" }]]);
+    // The window reads what was selected before it takes the keyboard from a page.
+    expect(mocks.contents.focus.mock.invocationCallOrder[0]).toBeGreaterThan(mocks.emitEvent.mock.invocationCallOrder[0]!);
   });
 
   it("leaves the panel keys to the window where Electron allows it", async () => {

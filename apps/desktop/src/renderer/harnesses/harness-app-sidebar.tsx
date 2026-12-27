@@ -161,6 +161,20 @@ if (hoverCards) {
 }
 const runningIds = new Set(["ws-boston"]);
 const requests: { op: string; params?: Record<string, unknown> }[] = [];
+/** `?palette`: the files ⌘P and ⇧⌘F find. */
+const textFiles: Record<string, string> | null = !params.has("palette") ? null : {
+  "docs/sign-in.md": "# Sign in\n\nThe callback saves the session and sets the cookie.\nThe cookie lasts thirty days.\n",
+  "src/auth/callback.ts": "// Safari drops a cookie that arrives after a redirect.\nconst cookie = serializeSession(session);\nresponse.headers.append(\"Set-Cookie\", cookie);\n",
+  "src/auth/session.ts": `export const COOKIE_NAME = "session";\n${"\n".repeat(118)}export function serializeSession(session: Session) {\n  return COOKIE_NAME;\n}\n`,
+};
+const readTextFile = (path: string) => ({ kind: "text", path, content: textFiles?.[path] ?? "", bytes: textFiles?.[path]?.length ?? 0 });
+function searchTextFiles({ query, matchCase, regex }: Record<string, unknown>) {
+  const find = new RegExp(regex ? String(query) : String(query).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), matchCase ? "g" : "gi");
+  return { files: Object.entries(textFiles ?? {}).map(([path, content]) => ({ path, hits: content.split("\n").flatMap((text, index) => {
+    const ranges = [...text.matchAll(find)].map((match) => [match.index, match.index + match[0].length]);
+    return ranges.length ? [{ line: index + 1, column: ranges[0]![0]! + 1, text, ranges }] : [];
+  }) })).filter(({ hits }) => hits.length) };
+}
 let deferChangeLines = false;
 const pendingChangeLines: (() => void)[] = [];
 let deferDashboardArchives = params.has("defer-dashboard-archives");
@@ -368,6 +382,7 @@ Object.assign(window, {
     on: () => () => {},
     invoke: async (op: string, invokeParams?: Record<string, unknown>) => {
       requests.push({ op, params: invokeParams });
+      if (textFiles && op === "read_file") return readTextFile(String(invokeParams?.path));
       if (params.has("bots")) {
         if (op === "auth_get_access_token") return { access_token: "synthetic-bots-session" };
         if (op === "auth_get_session_user") {
@@ -404,7 +419,8 @@ const fixtureBridge = {
     if (shortcutHarness && message.op === "git.status") {
       result = { staged: [], unstaged: [], untracked: [], conflicted: [], conflictState: null };
     }
-    if (shortcutHarness && message.op === "file.tree") result = { files: [] };
+    if (shortcutHarness && message.op === "file.tree") result = { files: Object.keys(textFiles ?? {}) };
+    if (message.op === "file.search") result = searchTextFiles(message.params ?? {});
     if (shortcutHarness && message.op === "git.diff") result = { diff: "" };
     if (shortcutHarness && message.op === "git.log") result = { commits: [] };
     if (shortcutHarness && message.op === "design.listDirectories") {
@@ -565,6 +581,8 @@ const { selectWorkbench } = await import("../state/workspace-store");
 const { ShortcutsPalette } = await import("../shell/shortcuts-palette");
 const { CommandPaletteController } = await import("../shell/command-palette-controller");
 const { useCommandPaletteHotkey } = await import("../shell/use-command-palette-hotkey");
+const { FileSearch } = await import("../shell/file-search/file-search");
+const { useFileSearchRequest } = await import("../shell/file-search/use-file-search-request");
 const { useShortcutsHotkey } = await import("../shell/use-shortcuts-hotkey");
 const { useArchiveWorkspaceHotkey } = await import("../shell/use-archive-workspace-hotkey");
 const { DispatcherPage } = await import("../shell/dispatcher/dispatcher-modal");
@@ -916,12 +934,16 @@ function ShortcutReference() {
   return <ShortcutsPalette open={open} onOpenChange={setOpen} />;
 }
 
-/** `?palette`: ⌘K over the sidebar, mounted as in AppShell. */
+/** `?palette`: ⌘K, ⌘P and ⇧⌘F over the sidebar, mounted as in AppShell. */
 function CommandReference({ revealWorkbench, toggleWorkbench }: { revealWorkbench: () => void; toggleWorkbench: () => void }) {
-  const [open, setOpen] = useState(false);
-  const toggle = useCallback(() => setOpen(value => !value), []);
-  useCommandPaletteHotkey(toggle, toggle);
-  return open && <CommandPaletteController onDismiss={() => setOpen(false)} onShowShortcuts={() => {}}
+  const [open, setOpen] = useState<"commands" | "files" | "text" | null>(null);
+  const toggle = (palette: "commands" | "files") => setOpen(value => value && value !== "text" ? null : palette);
+  useCommandPaletteHotkey(() => toggle("commands"), () => toggle("files"));
+  const textSearch = useFileSearchRequest(open === "text", useCallback(() => setOpen("text"), []));
+  if (open === "text") return <FileSearch request={textSearch} revealWorkbench={revealWorkbench}
+    onDismiss={() => setOpen(value => value === "text" ? null : value)} />;
+  return open && <CommandPaletteController initialCategory={open === "files" ? "files" : "all"} onShowShortcuts={() => {}}
+    onDismiss={() => setOpen(value => value === "text" ? value : null)}
     revealWorkbench={revealWorkbench} toggleWorkbench={toggleWorkbench} />;
 }
 
