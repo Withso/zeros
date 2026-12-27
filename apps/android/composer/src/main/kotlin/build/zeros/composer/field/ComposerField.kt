@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imeAnimationTarget
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -63,12 +64,14 @@ import build.zeros.composer.voice.VoiceBar
 import build.zeros.composer.voice.rememberMicrophone
 import build.zeros.core.composer.SuggestionList
 import build.zeros.core.composer.label
+import build.zeros.design.ZerosBackBeforeKeyboard
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosIconButton
 import build.zeros.design.ZerosMotion
 import build.zeros.design.ZerosType
 import build.zeros.design.zerosMenuButton
 import build.zeros.design.zerosMenuClears
+import build.zeros.design.zerosMenuGetsBack
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.dropWhile
 import build.zeros.design.R as DesignR
@@ -116,7 +119,7 @@ private fun Field(
     }
     val isOpen = state.isFocused || state.isWanted || state.hasPhotos || look.tiles.isNotEmpty() || look.isChanging
     CloseWithTheKeyboard(state)
-    CloseBeforeTheChat(state)
+    CloseBeforeTheChat(state, look.list != null, actions)
     LaunchedEffect(state.isWanted) {
         if (state.isWanted) {
             state.focus.requestFocus()
@@ -225,12 +228,24 @@ private fun CloseWithTheKeyboard(state: ComposerState) {
 
 /**
  * The keyboard closes itself when a person goes back. While it is still on its way, or stands on a desk, the swipe would
- * leave the chat.
+ * leave the chat. Beside one on a desk, Android 17 opens its own without any height, and that would take the first swipe.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CloseBeforeTheChat(state: ComposerState) {
+private fun CloseBeforeTheChat(
+    state: ComposerState,
+    hasList: Boolean,
+    actions: ComposerActions,
+) {
     val focus = LocalFocusManager.current
-    BackHandler(state.isFocused && state.over == null) { focus.clearFocus() }
+    val insets = WindowInsets.imeAnimationTarget
+    val density = LocalDensity.current
+    val isFlat by remember(insets, density) { derivedStateOf { insets.getBottom(density) == 0 } }
+    val isWriting = state.isFocused && state.over == null
+    BackHandler(isWriting) { focus.clearFocus() }
+    ZerosBackBeforeKeyboard(isWriting && isFlat && WindowInsets.isImeVisible) {
+        if (hasList) actions.closeList() else focus.clearFocus()
+    }
 }
 
 @Composable
@@ -275,7 +290,8 @@ private fun WordsPlace(
             fieldModifier =
                 Modifier
                     .focusRequester(state.focus)
-                    .onFocusChanged { state.isFocused = it.isFocused },
+                    .onFocusChanged { state.isFocused = it.isFocused }
+                    .zerosMenuGetsBack { state.isCovered },
         )
         if (state.over is Over.OnPill) {
             Box(
