@@ -504,6 +504,10 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             push(question ? ["type": "AGENT_QUESTION_SETTLED", "chatId": chat, "questionId": id, "outcome": "answered"]
                           : ["type": "AGENT_PERMISSION_SETTLED", "chatId": chat, "permissionId": id, "outcome": "selected"])
         case "WORKSPACE_REQUEST" where FixtureTransport.changeCount:
+            if frame["op"] as? String == "file.read" {
+                FixtureTransport.allowCountSave.continuation.finish()
+                for await _ in FixtureTransport.countSaved.stream {}
+            }
             if let answer = Self.changeAnswer(frame) { push(answer) }
         default: break
         }

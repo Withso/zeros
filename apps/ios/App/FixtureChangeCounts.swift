@@ -4,6 +4,10 @@ import Foundation
 extension FixtureTransport {
     static let changeCount = ProcessInfo.processInfo.arguments.contains("-fixture-change-count")
 
+    /// The first launch's disk write stays pending until the test opens the untracked file.
+    static let allowCountSave = AsyncStream<Void>.makeStream()
+    static let countSaved = AsyncStream<Void>.makeStream()
+
     /// Two launches share a disk cache only within their own screen test.
     static var countEnvironment: String {
         guard changeCount, let run = ProcessInfo.processInfo.environment["FIXTURE_COUNT_RUN"] else { return "fixture" }
@@ -24,6 +28,7 @@ extension FixtureBridge {
         case "git.diff":
             result = ["hunks": [], "summary": true, "files": [["path": "notebook.md", "status": "modified"],
                                                                ["path": "tests.md", "status": "added"]]]
+        case "file.read": result = ["kind": "text", "content": "New notes\n"]
         case "git.status": result = ["staged": [], "unstaged": [], "untracked": ["notes.md"], "conflicted": []]
         default: return nil
         }

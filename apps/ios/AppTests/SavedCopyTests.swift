@@ -293,7 +293,7 @@ struct SavedCopyTests {
 }
 
 /// The fixture's answers, or none: no connection, a refusal, or a server error.
-private actor SwitchTransport: ShellTransport {
+actor SwitchTransport: ShellTransport {
     enum Answer { case reachable, unreachable, refusing, failing }
     private var answer = Answer.reachable
     private let fixture = FixtureTransport()

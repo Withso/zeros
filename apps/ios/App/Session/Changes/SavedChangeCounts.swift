@@ -68,6 +68,12 @@ extension SavedCopy {
     @concurrent func save(_ counts: SavedChangeCounts, of id: String, at date: Date) async {
         let scope = SavedReadScope.workspace(organizationID: owner.organizationID, workspaceID: id)
         guard let value = try? JSONEncoder().encode(counts) else { return }
+        #if DEBUG
+        if FixtureTransport.changeCount { for await _ in FixtureTransport.allowCountSave.stream {} }
+        #endif
         try? await journal.save([SavedReadChange("changeCounts", in: scope, value: value)], of: owner.account, at: date)
+        #if DEBUG
+        if FixtureTransport.changeCount { FixtureTransport.countSaved.continuation.finish() }
+        #endif
     }
 }
