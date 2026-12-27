@@ -3022,6 +3022,7 @@ export class CloudV2Store {
       await tx.query(`UPDATE cloud_v2_workspaces SET worker_token_hash = NULL, worker_boot_id = NULL WHERE id = $1`, [id]);
       await tx.query(`DELETE FROM cloud_v2_tokens WHERE workspace_id = $1`, [id]);
       if (!history) return;
+      await tx.query(`DELETE FROM cloud_v2_merged_pulls WHERE workspace_id = $1`, [id]);
       await tx.query(`DELETE FROM cloud_v2_prompt_chats WHERE workspace_id = $1`, [id]);
       await tx.query(`DELETE FROM cloud_v2_messages WHERE workspace_id = $1`, [id]);
       await tx.query(`DELETE FROM cloud_v2_chats WHERE workspace_id = $1`, [id]);

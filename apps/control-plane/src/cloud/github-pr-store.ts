@@ -344,12 +344,12 @@ export class CloudGithubPrStore {
   }
 
   async mergedPulls(tx: Tx, context: CloudGithubPrContext, before?: number) {
-    const { rows } = await tx.query<{ repository: string; number: number; merged_at: Date; head_sha: string }>(
-      `SELECT repository, pr_number AS number, merged_at, head_sha FROM cloud_v2_merged_pulls
+    const { rows } = await tx.query<{ number: number; merged_at: Date; head_sha: string }>(
+      `SELECT pr_number AS number, merged_at, head_sha FROM cloud_v2_merged_pulls
        WHERE workspace_id=$1 AND repository_id=$2 AND pr_number < $3::bigint
        ORDER BY pr_number DESC LIMIT 101`, [context.workspaceId, context.repositoryId, before ?? 2_147_483_648]);
     const items = rows.slice(0, 100).map(row => ({
-      repository: row.repository, number: row.number, mergedAt: row.merged_at.getTime(), headSha: row.head_sha,
+      repository: context.repository, number: row.number, mergedAt: row.merged_at.getTime(), headSha: row.head_sha,
     }));
     return { items, nextBefore: rows.length > 100 ? items[99]!.number : null };
   }
