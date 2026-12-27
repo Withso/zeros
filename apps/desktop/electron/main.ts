@@ -21,6 +21,7 @@ import { hydrateShellPath } from "./shell-path";
 import { pathToFileURL } from "node:url";
 import { appDocumentPolicy, installAppDocumentPermissions } from "./app-document-security";
 import { onWindowClosed } from "./window-closed";
+import { runWindowCommand } from "./window-command";
 import { rendererProcessOwners } from "./renderer-process-owners";
 import { logChildProcessGone, logMainWindowLifecycle, reviveMainWindow, type MainWindowOrigin } from "./main-window-lifecycle";
 import { registerDesignCaptureSheetPrivileges, startElectronDesignCapture } from "./design-capture";
@@ -157,6 +158,7 @@ import { remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal, remote
 import { cloudCacheStoredRevision } from "./ipc/commands/cloud-chat-cache";
 import { lockVisualZoom } from "./visual-zoom-lock";
 import { readPersistedAppZoom } from "./app-zoom";
+import { guardWindowKeys } from "./window-keys";
 import { accountStreamOffer, accountStreamResumed, accountStreamSessionChanged, accountStreamTopic, installAccountStream } from "./cloud-account-stream/install";
 import { controlPlaneBaseUrl } from "./workos-desktop-account";
 import { WorkOSDesktopSecurityMonitor } from "./auth-security-monitor";
@@ -1001,27 +1003,7 @@ function createMainWindow(origin: MainWindowOrigin): BrowserWindow {
   // old block did buy and how to re-gate Production deliberately if wanted.
   installDevToolsGuard(win);
 
-  // Chromium reload shortcuts remain active even without menu items. Suppress
-  // them here; the unmodified primary R chord emits run-shortcut instead.
-  win.webContents.on("before-input-event", (event, input) => {
-    if (input.type !== "keyDown") return;
-    const key = input.key.toLowerCase();
-    const reloadKey = key === "r" && (input.meta || input.control);
-    const f5Key = input.key === "F5";
-    if (reloadKey || f5Key) {
-      event.preventDefault();
-      // Only the platform's PRIMARY chord runs (⌘R on macOS, Ctrl+R
-      // elsewhere) — on a Mac, Ctrl+R is a common in-terminal keystroke
-      // (shell reverse-i-search) and must stay merely swallowed.
-      const primary =
-        process.platform === "darwin"
-          ? input.meta && !input.control
-          : input.control && !input.meta;
-      if (reloadKey && primary && !input.shift && !input.alt) {
-        emitEvent("run-shortcut", {});
-      }
-    }
-  });
+  guardWindowKeys(win);
 
   if (isDev) {
     // Vite restarts can strand a navigation on ERR_CONNECTION_REFUSED; reload
@@ -1355,6 +1337,7 @@ app.whenReady().then(async () => {
     // Settles the provider's pending Browser approval, as the Browser tab's
     // own Stop does.
     onUserStoppedAgent: (stop) => emitEvent("browser-agent-stopped", stop),
+    onSideKey: runWindowCommand,
     onConfirmationRequest: (request) => {
       const confirmationWindow = getMainWindow();
       const confirmationEpoch = browserRendererEpoch;

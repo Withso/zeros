@@ -1,13 +1,14 @@
 import { parseRemoteScopedId, parseRemoteWorkspaceKey, remoteScopedId, remoteWorkspaceKey, type RemoteDestination, type RemoteWorkspaceTarget } from "@zeros/protocol/remote-host";
-import { terminalResults, type TerminalChange, type TerminalQuery } from "../../../../shared/remote-terminal-contract";
+import { TerminalLimitError, terminalResults, type TerminalChange, type TerminalQuery } from "../../../../shared/remote-terminal-contract";
 import { notifyRemoteRouter, type RemoteTerminalPort, type RemoteWireRecord } from "./remote-router";
 import type { RemoteHostAgents, TerminalAgent } from "./remote-host-agents";
 import { RemoteRefusedError, remoteUnavailableError, remoteUnsupportedError } from "./remote-unavailable";
 
 type Size = { cols: number; rows: number };
-type Change = { ok: boolean; reason?: string; result?: unknown };
+type Change = { ok: boolean; reason?: string; error?: { code: string }; result?: unknown };
 type Page = { terminalId: string; output: string; next: number; gap: boolean };
 interface Host {
+  host(hostId: string): { name: string } | undefined;
   terminal(key: string, params: TerminalQuery): Promise<Page | { terminals: { terminalId: string }[] }>;
   operate(destination: RemoteDestination, operation: string, params: Record<string, unknown>): Promise<Change>;
   connected(value: unknown): boolean;
@@ -39,7 +40,7 @@ interface Session {
   closed: boolean;
   opening?: Promise<RemoteWireRecord>;
   /** Sent one at a time: two writes in flight could arrive the other way round. */
-  waiting: ({ data: string } | { size: Size })[];
+  waiting: ({ data: string } | { size: Size } | { clear: number })[];
   sending: boolean;
   reading: boolean;
   delay: number;
@@ -149,6 +150,14 @@ export class RemoteTerminals implements RemoteTerminalPort {
     void this.send(session);
   }
 
+  /** The view was cleared: the host forgets what it had shown, so opening it again doesn't bring that back. */
+  clear(sessionId: string): void {
+    const session = this.live(sessionId);
+    if (session.signsIn || session.opening) return;
+    session.waiting.push({ clear: session.next });
+    void this.send(session);
+  }
+
   resize(sessionId: string, size: Size): void {
     const session = this.live(sessionId);
     if ("size" in (session.waiting.at(-1) ?? {})) session.waiting.pop();
@@ -240,8 +249,12 @@ export class RemoteTerminals implements RemoteTerminalPort {
   private async change(session: Pick<Session, "target" | "signsIn">, change: TerminalChange): Promise<unknown> {
     if (session.signsIn) return this.changeSignIn(session.target.hostId, session.signsIn, change);
     const { operation, params } = change;
-    const { ok, reason, result } = await this.host.operate({ kind: "workspace", ...session.target }, operation, params);
+    const { ok, reason, result, error } = await this.host.operate({ kind: "workspace", ...session.target }, operation, params);
     if (ok) return result;
+    if (operation === "PTY_CREATE" && reason === "failed" &&
+      (error?.code === "workspace-terminal-limit" || error?.code === "host-terminal-limit")) {
+      throw new TerminalLimitError(error.code, this.host.host(session.target.hostId)?.name);
+    }
     if (reason === "unsupported") throw remoteUnsupportedError(operation);
     throw new RemoteRefusedError(reason ?? "refused");
   }
@@ -250,7 +263,7 @@ export class RemoteTerminals implements RemoteTerminalPort {
     const { hostAgents } = this.host;
     switch (operation) {
       case "PTY_CREATE": return hostAgents.openTerminal(hostId, provider, params);
-      case "PTY_WRITE": return hostAgents.write(hostId, params.terminalId, params.data);
+      case "PTY_WRITE": return "data" in params ? hostAgents.write(hostId, params.terminalId, params.data) : Promise.resolve();
       case "PTY_RESIZE": return hostAgents.resize(hostId, params.terminalId, params);
       case "PTY_KILL": return hostAgents.cancel(hostId, params);
     }
@@ -270,6 +283,12 @@ export class RemoteTerminals implements RemoteTerminalPort {
         if ("size" in next) {
           session.waiting.shift();
           await this.change(session, { operation: "PTY_RESIZE", params: { terminalId, ...next.size } });
+          continue;
+        }
+        if ("clear" in next) {
+          session.waiting.shift();
+          // An older host refuses this and keeps its copy. What was typed after it still goes.
+          await this.change(session, { operation: "PTY_WRITE", params: { terminalId, clear: next.clear } }).catch(() => {});
           continue;
         }
         const data = firstPart(next.data);

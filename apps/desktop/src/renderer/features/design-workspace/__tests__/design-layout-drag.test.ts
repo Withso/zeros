@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
 import {
   createDesignLayoutDropResolver,
+  designDrawnPlace,
   designLayoutDrop,
   designLayoutDropSourceStyles,
 } from "../design-layout-drag";
@@ -50,6 +51,42 @@ const root = node("root", null, 0, 0, 600, 400, "flex");
 const a = node("a", "root", 0, 0);
 const b = node("b", "root", 110, 0);
 const c = node("c", "root", 220, 0);
+describe("where a drawn layer lands", () => {
+  const drawn = (parent: DesignRuntimeNodeDetails, targets: DesignRuntimeNodeDetails[], x: number, y = 20) =>
+    designDrawnPlace({ supports: () => true, getLayoutTargets: async () => [parent, ...targets] }, parent, { x, y });
+  it("joins a row beside the layer it was drawn at, before it or after it", async () => {
+    expect(await drawn(root, [a, b, c], 10)).toEqual({ beforeId: "a", order: 0 });
+    expect(await drawn(root, [a, b, c], 105)).toEqual({ beforeId: "b", order: 0 });
+    expect(await drawn(root, [a, b, c], 205)).toEqual({ beforeId: "c", order: 0 });
+    expect(await drawn(root, [a, b, c], 500)).toEqual({ beforeId: null, order: 0 });
+  });
+  it("reads a column from top to bottom and passes free and hidden layers", async () => {
+    const column = { ...root, styles: { ...root.styles, flexDirection: "column" } };
+    const top = node("top", "root", 0, 0), end = node("end", "root", 0, 100);
+    const free = { ...node("free", "root", 0, 50), styles: { ...top.styles, position: "absolute" } };
+    const hidden = { ...node("hidden", "root", 0, 50), visible: false };
+    expect(await drawn(column, [top, free, hidden, end], 300, 95)).toEqual({ beforeId: "end", order: 0 });
+  });
+  it("takes the order of the layer it stands beside", async () => {
+    const first = { ...c, styles: { ...c.styles, order: "-1" } };
+    expect(await drawn(root, [a, b, { ...first, rect: { ...first.rect, x: -110 } }], -90)).toEqual({ beforeId: "c", order: -1 });
+  });
+  it("lands between two layers that stand in another order in the source", async () => {
+    const ordered = (child: DesignRuntimeNodeDetails, order: string, x: number) =>
+      ({ ...child, rect: { ...child.rect, x }, styles: { ...child.styles, order } });
+    const row = [ordered(a, "3", 240), ordered(b, "1", 0), ordered(c, "2", 120)];
+    expect(await drawn(root, row, 105)).toEqual({ beforeId: null, order: 1 });
+    expect(await drawn(root, row, 125)).toEqual({ beforeId: "c", order: 2 });
+    expect(await drawn(root, row, 215)).toEqual({ beforeId: null, order: 2 });
+    expect(await drawn(root, row, 245)).toEqual({ beforeId: "a", order: 3 });
+  });
+  it("keeps its exact place in a frame without auto layout, and goes last where nothing can be measured", async () => {
+    expect(await drawn(node("root", null, 0, 0, 600, 400, "block"), [a, b], 10)).toBeNull();
+    expect(await drawn(root, [], 10)).toBeNull();
+    expect(await designDrawnPlace({ getLayoutTargets: async () => [a] }, root, { x: 0, y: 0 })).toBeNull();
+    expect(await designDrawnPlace({ supports: () => true, getLayoutTargets: () => Promise.reject(new Error("gone")) }, root, { x: 0, y: 0 })).toBeNull();
+  });
+});
 describe("canvas layout drop intent", () => {
   it.each(["flex", "block"])("keeps an intrinsic label's axes when dropped into %s", display => {
     const parent = node("container", null, 0, 0, 400, 200, display);

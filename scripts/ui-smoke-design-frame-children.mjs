@@ -1,3 +1,4 @@
+import { expect } from "@playwright/test";
 import { designFrameElementBox, designLayoutMenuState, editLayer, openLayersDrawer, showPropertiesTab, waitForDesignInspectorSelection } from "./ui-smoke-design-helpers.mjs";
 
 // An empty authored frame exercises the real creation path, unlike the seeded
@@ -308,4 +309,59 @@ export async function runDesignFrameChildrenSmoke({ page, waitFor, check }) {
     "the new top-level frame's Layers row is selected",
     (await page.locator(`[data-design-frame-row="${topLevel.created}"][aria-selected="true"]`).count()) === 1,
   );
+  await drawnInFlow({ page, check, origin });
+}
+
+/** A rectangle drawn into a row or column joins it where it was drawn. */
+async function drawnInFlow({ page, check, origin }) {
+  await page.goto(
+    `${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?layoutGestures`,
+    { waitUntil: "networkidle" },
+  );
+  await openLayersDrawer(page);
+  const frame = page.locator('[data-design-frame="home.html"]');
+  const shown = frame.locator('iframe[data-design-document-buffer="displayed"][data-design-document-ready]').contentFrame();
+  const order = () => shown.locator('[data-oid="home-hero"]')
+    .evaluate((hero) => [...hero.children].map((child) => child.dataset.oid.replace(/-.{36}$/, "")));
+  const layer = (id) => page.locator(`[data-design-sidebar-panel] [data-design-layer-id^="${id}"]`);
+  const draw = async (from) => {
+    await page.getByRole("button", { name: "Rectangle tool", exact: true }).click();
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(from.x + 50, from.y + 20, { steps: 6 });
+    await expect.poll(order).toContain("rectangle");
+    const during = await order();
+    await page.mouse.up();
+    await expect(layer("rectangle-")).toHaveAttribute("aria-selected", "true");
+    return during;
+  };
+  await shown.locator('[data-oid="home-action"]').waitFor();
+  const last = await shown.locator('[data-oid="home-action"]').boundingBox();
+  const between = ["home-heading", "home-copy", "rectangle", "home-action"];
+  const during = await draw({ x: last.x - 2, y: last.y + 6 });
+  check("a rectangle drawn before a row's last layer is there from the first picture on",
+    JSON.stringify(during) === JSON.stringify(between), JSON.stringify(during));
+  await expect.poll(order).toEqual(between);
+  check("a drawn rectangle is called Rectangle", /^Rectangle/.test((await layer("rectangle-").innerText()).trim()));
+  const history = async (key, wanted) => {
+    await page.locator("[data-design-canvas-viewport]").focus();
+    await page.keyboard.press(key);
+    await expect.poll(order).toEqual(wanted);
+  };
+  await history("ControlOrMeta+z", ["home-heading", "home-copy", "home-action"]);
+  await history("ControlOrMeta+Shift+z", between);
+  await history("ControlOrMeta+z", ["home-heading", "home-copy", "home-action"]);
+  // Until an Undo has landed, a drawing shows as an outline and joins on release.
+  await expect.poll(() => page.evaluate(async () => {
+    const { designHistoryRunning } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts");
+    return Boolean(designHistoryRunning("ws_design_harness"));
+  })).toBe(false);
+  check("Undo takes a drawn rectangle away and Redo puts it back in its place", true);
+  // The edge of what is selected is no handle for a drawing tool.
+  await layer("home-action").click();
+  await expect(page.locator('[data-design-element-overlay="home-action"]')).toBeVisible();
+  await draw({ x: last.x - 1, y: last.y + 20 });
+  await expect.poll(order).toEqual(between);
+  check("a rectangle can begin on the edge of the selected layer",
+    await shown.locator('[data-oid="home-action"]').evaluate((el) => el.style.width) === "100px");
 }

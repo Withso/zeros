@@ -61,7 +61,7 @@ export function DesignFramesInspector({ workspaceId, frames, disabled, form }: {
       <aside data-design-inspector="" data-design-frames-inspector="" data-design-inspector-view={form || undefined}
         className="bg-bg1 relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         {form === "card" ? (
-          <PanelHeader size="panel" divider={false} data-design-inspector-header="">
+          <PanelHeader size="panel" divider={false} data-design-card-head="" data-design-inspector-header="">
             <PanelHeaderTitle data-design-inspector-title="">{title}</PanelHeaderTitle>
           </PanelHeader>
         ) : (

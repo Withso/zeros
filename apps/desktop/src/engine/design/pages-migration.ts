@@ -32,7 +32,7 @@ import {
 import { upgradedDesignRules } from "./design-rules";
 import {
   assertDesignFilesNotIgnored,
-  designGitignoreSource,
+  plannedDesignGitignore,
 } from "./gitignore";
 import { TOKENS_SEED } from "./document-seeds";
 import { assertDesignWriteAuthorized } from "./write-authority";
@@ -677,10 +677,10 @@ function admitPlan(
       );
     assertSafeDesignStoragePath(workspace, change.file);
   }
-  const ignoreBefore = read(workspace, ".gitignore");
-  const ignoreAfter = designGitignoreSource(
-    ignoreBefore,
+  const { before: ignoreBefore, after: ignoreAfter } = plannedDesignGitignore(
+    workspace,
     options.directories ?? [directory],
+    changes.filter((change) => change.after !== null).map((change) => change.file),
   );
   if (ignoreBefore !== ignoreAfter)
     changes.unshift({
@@ -689,13 +689,6 @@ function admitPlan(
       before: ignoreBefore,
       after: ignoreAfter,
     });
-  assertDesignFilesNotIgnored(
-    workspace,
-    changes
-      .filter((change) => change.after !== null)
-      .map((change) => change.file),
-    ignoreAfter,
-  );
   // Abandoned preparation has never modified authored source. Only our own
   // validated, unadmitted private payload directories are removable.
   if (existsSync(privateRoot))

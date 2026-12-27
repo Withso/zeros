@@ -145,6 +145,7 @@ import {
   snapshotWorkingTree,
   restoreWorktreeFromSnapshot,
   deleteArchiveSnapshotRef,
+  deleteForkSnapshotRef,
   type SnapshotTimings,
 } from "./turns-git";
 import { listTurnsForWorkspace } from "../db/turns";
@@ -222,7 +223,7 @@ function isAdoptedWorkspace(workspaceId: string): boolean {
  *  `git add -A` skips it (it's gitignored), it never enters the checkpoint,
  *  and `git worktree remove` destroys it. What we seeded is a fact about this
  *  workspace, so it is stored as one. */
-function addProvisionPaths(workspaceId: string, rels: string[]): void {
+export function addProvisionPaths(workspaceId: string, rels: string[]): void {
   if (rels.length === 0) return;
   try {
     const merged = [...new Set([...readProvisionPaths(workspaceId), ...rels])];
@@ -253,6 +254,67 @@ function readProvisionPaths(workspaceId: string): string[] {
     // files-to-copy are still resolved below and cover the normal UI path.
     return [];
   }
+}
+
+/** The workspace's own files that Files to copy covers: what its patterns match
+ * in its folder today. */
+export async function workspaceFilesToCopy(
+  ws: Pick<Workspace, "path" | "repoRoot">,
+): Promise<string[]> {
+  // Enumerate this checkout, not the main checkout. A user may create a
+  // configured ignored file (for example `.env.workspace`) only in this
+  // worktree after creation; scanning main would omit it and silently lose it
+  // on archive.
+  //
+  // Both PATTERN SETS apply, unioned. `.worktreeinclude` is a committed,
+  // per-branch file, so a workspace branched before a pattern was added
+  // (or one whose branch narrows the list) carries a different list from the
+  // main checkout that SEEDED it. Scanning with the worktree's patterns
+  // alone left every file seeded under a main-only pattern out of the
+  // checkpoint — and `git worktree remove` then destroyed it with no way
+  // back.
+  //
+  // The second scan is skipped when both checkouts resolve to the same
+  // pattern list, which is the overwhelmingly common case (nobody edits
+  // `.worktreeinclude` on a feature branch); the comparison is two file
+  // reads against one more tree walk.
+  const patternsDiffer =
+    path.resolve(ws.repoRoot) !== path.resolve(ws.path) &&
+    JSON.stringify(
+      resolvePatternSource(ws.path, ws.repoRoot).patterns.map((p) => p.raw),
+    ) !==
+      JSON.stringify(
+        resolvePatternSource(ws.repoRoot).patterns.map((p) => p.raw),
+      );
+  const scans = await Promise.all([
+    resolveFilesToCopy(ws.path, {
+      timeoutMs: 0,
+      mainRepoRoot: ws.repoRoot,
+      noSecondChance: true,
+    }),
+    ...(patternsDiffer
+      ? [
+          resolveFilesToCopy(ws.path, {
+            timeoutMs: 0,
+            mainRepoRoot: ws.repoRoot,
+            patternRoot: ws.repoRoot,
+            noSecondChance: true,
+          }),
+        ]
+      : []),
+  ]);
+  for (const warning of scans.flatMap((s) => s.warnings)) {
+    console.warn(`[worktree] ${warning}`);
+  }
+  if (scans.some((s) => !s.complete)) {
+    throw new GitError({
+      code: "STASH_FAILED",
+      message: `Couldn't enumerate configured files-to-copy for ${ws.path}`,
+      remediation:
+        "The workspace is unchanged and still live. Repair the repository's Git metadata, then retry.",
+    });
+  }
+  return [...new Set(scans.flatMap((s) => [...s.paths, ...s.deferredPaths]))];
 }
 
 type WorkspaceLifecycleFlight = {
@@ -488,11 +550,11 @@ async function resolveWorktreeBase(
     ) {
       throw new GitError({
         code: "VALIDATION_FAILED",
-        message: "Cloud workspace copy Git base is unavailable locally",
+        message: "The commit to start from isn't in this repository",
       });
     }
     // A mutable branch could advance between export and materialization.
-    return { baseRef: commit, baseBranch: commit };
+    return { baseRef: commit, baseBranch: internal.baseBranch ?? commit };
   }
   if (input.basePullRequest) {
     return resolvePullRequestBase(
@@ -895,18 +957,28 @@ export interface CreateWorkspaceInput extends CreateWorkspaceOptions {
 
 export type InternalWorkspaceProvisionContext = {
   workspaceId: string;
-  canonicalId: string;
+  canonicalId: string | null;
   repoRoot: string;
   workspacePath: string;
   baseCommit: string | null;
 };
 
-/** Engine-internal extension used by crash-safe cloud→local copies. It is a
- * second function argument, so WorkspaceService's JSON operation cannot
- * forward a callback or select a canonical identity/base commit. */
+/** Engine-internal extension used by crash-safe copies: cloud→local, and a fork
+ * of a Local workspace. It is a second function argument, so WorkspaceService's
+ * JSON operation cannot forward a callback or select a canonical identity/base
+ * commit. */
 export type InternalCreateWorkspaceOptions = {
-  canonicalId: string;
+  canonicalId?: string;
   exactBaseCommit?: string;
+  /** What Changes and pull requests compare with. Absent: the exact commit. */
+  baseBranch?: string;
+  /** The commit the copied branch itself began at. The new branch's reflog begins there too: forkPoint()
+   * reads that once the base has absorbed the work. */
+  branchOrigin?: string;
+  /** `provision` lays out Files to copy itself, so the main checkout's are not used. */
+  ownFilesToCopy?: boolean;
+  /** Runs first inside the journaled create, before any branch or folder exists. */
+  capture?: (context: InternalWorkspaceProvisionContext) => Promise<void>;
   provision?: (context: InternalWorkspaceProvisionContext) => Promise<void>;
   beforePublish?: (context: InternalWorkspaceProvisionContext) => void;
 };
@@ -1476,6 +1548,20 @@ export async function createOwnedWorkspaceBranch(args: {
   setWorkspaceMeta(args.workspaceId, "owned_branch", args.branch);
 }
 
+/** Move a branch this create owns, and its ownership proof with it, so rollback still recognizes the branch. */
+async function advanceOwnedWorkspaceBranch(args: {
+  repoRoot: string;
+  workspaceId: string;
+  branch: string;
+  from: string;
+  to: string;
+}): Promise<void> {
+  const refs = [`refs/heads/${args.branch}`, workspaceBranchOwnershipRef("create", args.workspaceId)];
+  await runGit(args.repoRoot, ["update-ref", "-m", "branch: Forked from another workspace", "--stdin"], {
+    input: ["start", ...refs.map((ref) => `update ${ref} ${args.to} ${args.from}`), "prepare", "commit", ""].join("\n"),
+  });
+}
+
 function createOwnedRestoreBranch(args: {
   repoRoot: string;
   workspaceId: string;
@@ -1714,7 +1800,7 @@ async function createWorkspaceInner(
         "createWorkspace: preparedId and preparedBranch must be supplied together",
     });
   }
-  const canonicalId = internal?.canonicalId.toLowerCase() ?? null;
+  const canonicalId = internal?.canonicalId?.toLowerCase() ?? null;
   if (
     canonicalId !== null &&
     (canonicalId !== internal!.canonicalId ||
@@ -1950,7 +2036,7 @@ async function createWorkspaceInner(
     payload: {
       copyPaths: input.copyPaths ?? [],
       symlinkPaths: input.symlinkPaths ?? [],
-      seedFiles: input.runRepoScripts !== false && baseRef !== null,
+      seedFiles: input.runRepoScripts !== false && baseRef !== null && !internal?.ownFilesToCopy,
       ...(kind === "code" && input.optimisticChatId
         ? { optimisticChatId: input.optimisticChatId }
         : {}),
@@ -1989,15 +2075,28 @@ async function createWorkspaceInner(
   // failure would destroy the other process's branch. `--no-track` keeps a
   // remote start point from becoming the workspace branch's upstream.
   let branchCreated = false;
+  const provisionContext: InternalWorkspaceProvisionContext | null = internal
+    ? {
+        workspaceId,
+        canonicalId,
+        repoRoot: input.repoRoot,
+        workspacePath,
+        baseCommit: internal.exactBaseCommit ?? null,
+      }
+    : null;
   try {
+    await internal?.capture?.(provisionContext!);
     if (baseRef !== null) {
+      const origin = internal?.branchOrigin;
       await createOwnedWorkspaceBranch({
         repoRoot: input.repoRoot,
         workspaceId,
         branch,
-        startPoint: baseRef,
+        startPoint: origin ?? baseRef,
       });
       branchCreated = true;
+      if (origin && origin !== baseRef)
+        await advanceOwnedWorkspaceBranch({ repoRoot: input.repoRoot, workspaceId, branch, from: origin, to: baseRef });
       if (pushTarget) await setWorkspacePushTarget(input.repoRoot, branch, pushTarget);
       updateWorkspaceLifecyclePhase(workspaceId, "branch-created");
     }
@@ -2076,15 +2175,6 @@ async function createWorkspaceInner(
     // the branch checkout, or a vanished source) is simply one more entry for
     // `git add -f`, which no-ops when the file isn't there.
     addProvisionPaths(workspaceId, seedPaths);
-    const provisionContext: InternalWorkspaceProvisionContext | null = internal
-      ? {
-          workspaceId,
-          canonicalId: canonicalId!,
-          repoRoot: input.repoRoot,
-          workspacePath,
-          baseCommit: internal.exactBaseCommit ?? null,
-        }
-      : null;
     if (internal?.provision) {
       await internal.provision(provisionContext!);
     }
@@ -2424,7 +2514,7 @@ export async function pruneOrphanArchiveSnapshots(
   return 0;
 }
 
-/** Drop stale branch-ownership proofs for this instance's Local workspaces.
+/** Drop stale branch-ownership proofs, and a finished fork's saved files, for this instance's Local workspaces.
  * Shared repositories may contain another instance's in-progress proofs: an
  * absent row is never permission to remove one. */
 export async function pruneOrphanWorkspaceBranchOwnershipRefs(
@@ -2445,7 +2535,7 @@ export async function pruneOrphanWorkspaceBranchOwnershipRefs(
     try {
       const { stdout } = await runGit(repoRoot, [
         "for-each-ref", "--format=%(refname) %(objectname)",
-        "refs/zeros/create/", "refs/zeros/restore/",
+        "refs/zeros/create/", "refs/zeros/restore/", "refs/zeros/fork/",
       ], { readOnly: true, timeoutMs: 10_000, signal: options.signal });
       refs = stdout.split("\n");
     } catch {
@@ -2453,7 +2543,7 @@ export async function pruneOrphanWorkspaceBranchOwnershipRefs(
     }
     for (const line of refs) {
       if (options.signal?.aborted) break;
-      const match = /^(refs\/zeros\/(?:create|restore)\/(.+)) ([0-9a-f]{40,64})$/.exec(line.trim());
+      const match = /^(refs\/zeros\/(?:create|restore|fork)\/(.+)) ([0-9a-f]{40,64})$/.exec(line.trim());
       if (!match) continue;
       const [, ref, workspaceId, objectId] = match;
       const current = getWorkspaceById(workspaceId);
@@ -2620,6 +2710,8 @@ async function safeRollback(
       }
     }
   }
+  // Before the row: nothing else may delete the ref of a workspace this instance doesn't know.
+  await deleteForkSnapshotRef(repoRoot, workspaceId);
   try {
     deleteWorkspaceRow(workspaceId);
   } catch {
@@ -3322,60 +3414,8 @@ async function archiveWorkspaceInner(
     } catch {
       /* restore falls back to origin/base/HEAD */
     }
-    // Enumerate the checkout being archived, not the main checkout. A user may
-    // create a configured ignored file (for example `.env.workspace`) only in
-    // this worktree after creation; scanning main would omit it from the forced
-    // snapshot paths and silently lose it on archive.
-    //
-    // Both PATTERN SETS apply, unioned. `.worktreeinclude` is a committed,
-    // per-branch file, so a workspace branched before a pattern was added
-    // (or one whose branch narrows the list) carries a different list from the
-    // main checkout that SEEDED it. Scanning with the worktree's patterns
-    // alone left every file seeded under a main-only pattern out of the
-    // checkpoint — and `git worktree remove` then destroyed it with no way
-    // back.
-    //
-    // The second scan is skipped when both checkouts resolve to the same
-    // pattern list, which is the overwhelmingly common case (nobody edits
-    // `.worktreeinclude` on a feature branch); the comparison is two file
-    // reads against one more tree walk.
     const scanStartedAt = Date.now();
-    const patternsDiffer =
-      path.resolve(ws.repoRoot) !== path.resolve(ws.path) &&
-      JSON.stringify(
-        resolvePatternSource(ws.path, ws.repoRoot).patterns.map((p) => p.raw),
-      ) !==
-        JSON.stringify(
-          resolvePatternSource(ws.repoRoot).patterns.map((p) => p.raw),
-        );
-    const scans = await Promise.all([
-      resolveFilesToCopy(ws.path, {
-        timeoutMs: 0,
-        mainRepoRoot: ws.repoRoot,
-        noSecondChance: true,
-      }),
-      ...(patternsDiffer
-        ? [
-            resolveFilesToCopy(ws.path, {
-              timeoutMs: 0,
-              mainRepoRoot: ws.repoRoot,
-              patternRoot: ws.repoRoot,
-              noSecondChance: true,
-            }),
-          ]
-        : []),
-    ]);
-    for (const warning of scans.flatMap((s) => s.warnings)) {
-      console.warn(`[archive] ${warning}`);
-    }
-    if (scans.some((s) => !s.complete)) {
-      throw new GitError({
-        code: "STASH_FAILED",
-        message: `Couldn't enumerate configured files-to-copy for ${ws.path}`,
-        remediation:
-          "The workspace is unchanged and still live. Repair the repository's Git metadata, then retry.",
-      });
-    }
+    const filesToCopy = await workspaceFilesToCopy(ws);
     scanMs += Date.now() - scanStartedAt;
     const designStartedAt = Date.now();
     await recoverDesignStorageForArchive(ws.path);
@@ -3385,10 +3425,10 @@ async function archiveWorkspaceInner(
       ...new Set([
         ...DESIGN_METADATA_PROTECTED_PATHS,
         ...registeredDesignDirectories(ws.path),
-        ...scans.flatMap((s) => [...s.paths, ...s.deferredPaths]),
-        // Explicit create-time copy/symlink paths can be outside today's repo
-        // settings. Keep them durable for the workspace's whole lifetime so a
-        // later archive never drops an ignored provisioned file.
+        ...filesToCopy,
+        // Files given at create can be outside today's repo settings. Keep them
+        // durable for the workspace's whole lifetime so archive never drops an
+        // ignored provisioned file. A fork follows today's settings instead.
         ...readProvisionPaths(ws.id),
         // The context graph survives archive — a workspace's attachments and
         // shared docs are part of its durable record: force-add the owned

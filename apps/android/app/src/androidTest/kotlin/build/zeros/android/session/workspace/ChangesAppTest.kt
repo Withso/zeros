@@ -1,0 +1,590 @@
+package build.zeros.android.session.workspace
+
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.semantics.SemanticsProperties.Selected
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasStateDescription
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performFirstLinkClick
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import build.zeros.android.Screenshots
+import build.zeros.android.cloud.SampleApp
+import build.zeros.android.cloud.SampleChange
+import build.zeros.android.cloud.SampleChanges
+import build.zeros.android.cloud.SampleChat
+import build.zeros.android.cloud.SampleContent
+import build.zeros.android.cloud.SampleMessages
+import build.zeros.android.cloud.SampleWorkspace
+import build.zeros.android.pressBack
+import build.zeros.android.session.above.assertNoWordIsHuge
+import build.zeros.core.WorkspaceState
+import build.zeros.core.live.LiveState
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.RuleChain
+import org.junit.rules.TestRule
+import org.junit.runner.RunWith
+
+private const val LEAD = "ActivityLead.swift"
+private const val BRANCH = "5 files · +149 −105"
+
+/** What a person does with the changes of a workspace, from Home and back, in the whole app on a server in memory. */
+@RunWith(AndroidJUnit4::class)
+class ChangesAppTest {
+    private val compose = createAndroidComposeRule<ComponentActivity>()
+    private val app = SampleApp(compose)
+
+    @get:Rule
+    val rules: TestRule = RuleChain.outerRule(compose).around(app)
+
+    private val running = app.cloud.running
+    private val asleep = app.cloud.asleep
+    private val sent get() = app.cloud.prompts.sent
+
+    // The way of a person.
+
+    private fun open(
+        workspace: SampleWorkspace = running,
+        place: String = "${workspace.repository.substringAfter('/')} · ${workspace.chats.first().title}",
+    ) {
+        app.start()
+        waitForHome()
+        tap(workspace.name)
+        waitForSession(place)
+    }
+
+    private fun waitForHome() = app.waitUntil { app.cloud.workspaces.all { isThere(it.name) } }
+
+    /** All of the bar's title is one element for a screen reader. */
+    private fun waitForSession(place: String = "zeros · Working rows") =
+        app.waitUntil { compose.onNodeWithText(place).isDisplayed() }
+
+    private fun openChanges(row: String = "Changes, 5") {
+        button("More").performClick()
+        waitFor(row)
+        tap(row)
+        app.waitUntil { compose.onNodeWithText("Changes").isDisplayed() && !isThere("Details") }
+    }
+
+    private fun text(text: String): SemanticsNodeInteraction = compose.onNodeWithText(text)
+
+    private fun line(text: String): SemanticsNodeInteraction = compose.onNodeWithText(text, substring = true)
+
+    private fun button(name: String): SemanticsNodeInteraction = compose.onNodeWithContentDescription(name)
+
+    private fun isThere(
+        text: String,
+        isPart: Boolean = false,
+    ) = compose.onAllNodes(hasText(text, substring = isPart)).fetchSemanticsNodes().isNotEmpty()
+
+    private fun waitFor(text: String) = app.waitUntil { isThere(text) }
+
+    private fun waitForLine(text: String) = app.waitUntil { isThere(text, isPart = true) }
+
+    private fun waitWithout(text: String) = app.waitUntil { !isThere(text) }
+
+    private fun tap(text: String) {
+        text(text).performClick()
+    }
+
+    private fun isStartAsked() = app.cloud.requests.any { it.path.endsWith("/start") }
+
+    private fun save(name: String) {
+        compose.waitForIdle()
+        val picture = compose.onAllNodes(isRoot())[0].captureToImage().asAndroidBitmap()
+        Screenshots.save(picture, "app-changes-$name")
+    }
+
+    // Looking.
+
+    @Test
+    fun moreCountsTheFilesAndLeadsToThem() {
+        open()
+        button("More").performClick()
+        waitFor("Changes, 5")
+        save("more")
+        tap("Changes, 5")
+        waitFor(BRANCH)
+        waitWithout("Changes, 5")
+        text("Whole branch").assertIsSelected()
+        text("This turn").assertDoesNotExist()
+        text("zeros · Working rows").assertDoesNotExist()
+        save("list")
+
+        compose.pressBack()
+        waitForSession()
+        text(BRANCH).assertDoesNotExist()
+        compose.pressBack()
+        waitForHome()
+    }
+
+    @Test
+    fun backLeadsFromAFileToTheListAndToTheSession() {
+        open()
+        openChanges()
+        tap(LEAD)
+        waitForLine("easing: .desktop,")
+        text("1 of 5 · +6 −2").assertIsDisplayed()
+        compose.onNode(hasText("a.seed == b.seed", substring = true) and hasStateDescription("Removed")).assertExists()
+        text(BRANCH).assertDoesNotExist()
+        save("file")
+        button("The next file").performClick()
+        waitForLine("enum Easing: CaseIterable {")
+        text("2 of 5 · +41 −0").assertIsDisplayed()
+
+        compose.pressBack()
+        text(BRANCH).assertIsDisplayed()
+        compose.pressBack()
+        waitForSession()
+
+        openChanges()
+        tap(LEAD)
+        waitForLine("easing: .desktop,")
+        button("Back").performClick()
+        text(BRANCH).assertIsDisplayed()
+        button("Back").performClick()
+        waitForSession()
+        button("Back").performClick()
+        waitForHome()
+    }
+
+    @Test
+    fun whatTheAgentWritesAppearsInTheOpenList() {
+        open()
+        openChanges()
+        waitFor(BRANCH)
+        app.cloud.git.write(
+            running,
+            SampleChange.new("$IOS/README.md", "# Working rows\n\nThey **move** as on the Mac.\n"),
+        )
+        app.cloud.git.write(running, SampleChange.new("$IOS/rows.png", "PNG"))
+        waitFor("README.md")
+        waitFor("7 files · +152 −105")
+        save("news")
+
+        tap("README.md")
+        waitForLine("They **move** as on the Mac.")
+        compose.onNode(hasText("# Working rows", substring = true) and hasStateDescription("Added")).assertExists()
+        save("markdown")
+        button("The next file").performClick()
+        waitFor("Binary file — preview not available")
+        text("rows.png").assertIsDisplayed()
+        save("picture")
+    }
+
+    @Test
+    fun aRefreshEndsWhileFilesKeepChanging() {
+        open()
+        openChanges()
+        waitFor(BRANCH)
+        // As a build does that writes one file after the other: each read finds that something is new again.
+        val status = app.cloud.operations.getValue("git.status")
+        var count = 0
+        app.cloud.operations["git.status"] = { workspace, asked ->
+            count++
+            status(workspace, asked).also {
+                app.cloud.git.write(workspace, SampleChange.new("build/part.txt", "part\n".repeat(count)))
+            }
+        }
+        button("More").performClick()
+        tap("Refresh")
+        waitWithout("Refresh")
+        app.waitUntil { count > 3 }
+        app.waitUntil { compose.onAllNodes(hasContentDescription("Refreshing")).fetchSemanticsNodes().isEmpty() }
+        waitForLine("6 files")
+        val before = count
+        app.waitUntil { count > before }
+    }
+
+    @Test
+    fun aFileInOneLineIsShown() {
+        val line = "a,b;".repeat(75_000)
+        app.cloud.git.write(running, SampleChange.new("web/app.min.js", line))
+        app.cloud.git.write(
+            running,
+            SampleChange("web/old.min.js", "modified", listOf("@@ -1 +1 @@", "-$line", "+c$line")),
+        )
+        open()
+        openChanges("Changes, 7")
+        for ((file, sign) in listOf("app.min.js" to "+", "old.min.js" to "−")) {
+            tap(file)
+            waitForLine("$sign a,b;a,b;")
+            save(file.substringBefore('.') + "-in-one-line")
+            compose.assertNoWordIsHuge()
+            compose.pressBack()
+            waitForLine("7 files")
+        }
+    }
+
+    @Test
+    fun onlyWhatIsInNoCommitIsNotSavedYet() {
+        open()
+        openChanges()
+        tap("Not saved yet")
+        waitFor("2 files · +15 −6")
+        text("Easing.swift").assertDoesNotExist()
+        app.cloud.git.commit(running)
+        waitFor("No changes")
+        tap("Whole branch")
+        waitFor(BRANCH)
+    }
+
+    @Test
+    fun filesInConflictAreFollowedAfterALookAtTheChanges() {
+        val inConflict = mutableListOf("web/first.ts", "web/second.ts")
+        app.cloud.github
+            .of(running)
+            .hasConflicts = true
+        app.cloud.operations["git.status"] = { _, _ -> conflicts(inConflict) }
+        open()
+        waitForLine("#412")
+        line("#412").performClick()
+        waitForLine("first.ts and second.ts were changed on both sides.")
+        tap("5 files changed")
+        waitFor("Whole branch")
+        compose.pressBack()
+        waitWithout("Whole branch")
+        waitForLine("first.ts and second.ts were changed on both sides.")
+
+        // The agent repairs one of them.
+        inConflict -= "web/first.ts"
+        app.cloud.git.write(running, SampleChange.new("web/notes.txt", "Done"))
+        waitForLine("second.ts was changed on both sides.")
+
+        // Nobody sees them any more.
+        compose.pressBack()
+        waitForSession()
+        val asked = app.cloud.frames.count { "git.status" in "$it" }
+        app.cloud.git.write(running, SampleChange.new("web/more.txt", "Done"))
+        compose.mainClock.advanceTimeBy(5_000)
+        compose.waitForIdle()
+        assertEquals(asked, app.cloud.frames.count { "git.status" in "$it" })
+    }
+
+    private fun conflicts(paths: List<String>) =
+        buildJsonObject {
+            putJsonArray("staged") { }
+            putJsonArray("unstaged") { }
+            putJsonArray("untracked") { }
+            putJsonArray("conflicted") {
+                for (path in paths) {
+                    addJsonObject {
+                        put("path", path)
+                        put("status", "conflicted")
+                    }
+                }
+            }
+            put("conflictState", "merge")
+        }
+
+    // Asleep, or without a network.
+
+    @Test
+    fun startWakesTheWorkspaceAndItsChangesAppear() {
+        open(asleep, place = "0colors · Asleep")
+        openChanges(row = "Changes")
+        text("The workspace is asleep").assertIsDisplayed()
+        assertFalse(isStartAsked())
+        save("asleep")
+
+        tap("Start")
+        waitFor("Starting workspace…")
+        assertTrue(isStartAsked())
+        save("starting")
+        waitFor("4 files · +1 −12")
+        assertEquals(WorkspaceState.Running, asleep.state)
+
+        // What was read stays, but nobody knows the lines.
+        app.cloud.sleep(asleep)
+        tap("index.md")
+        waitFor("The workspace is asleep")
+        save("file-asleep")
+        tap("Start")
+        waitForLine("[The old menu](old-menu.md)")
+        compose.pressBack()
+        compose.pressBack()
+        waitForSession("0colors · Docs cleanup")
+    }
+
+    @Test
+    fun aWorkspaceThatFailedIsStartedFromItsChanges() {
+        app.cloud.fail(asleep)
+        open(asleep)
+        openChanges(row = "Changes")
+        waitFor("Couldn’t start the workspace")
+        save("failed")
+        tap("Try again")
+        waitFor("Starting workspace…")
+        assertTrue(isStartAsked())
+        waitFor("4 files · +1 −12")
+        assertEquals(WorkspaceState.Running, asleep.state)
+    }
+
+    @Test
+    fun withoutANetworkWhatWasReadStaysAndTheRestComesLater() {
+        open()
+        openChanges()
+        waitFor(BRANCH)
+        app.cloud.isOnline = false
+        tap(LEAD)
+        compose.mainClock.advanceTimeBy(PATIENCE)
+        waitFor("Couldn’t load the file")
+        save("offline")
+        app.cloud.isOnline = true
+        waitForLine("easing: .desktop,")
+
+        compose.pressBack()
+        text(BRANCH).assertIsDisplayed()
+    }
+
+    @Test
+    fun aListThatNeverCameSaysSoAndComesOnceThereIsANetwork() {
+        open()
+        app.waitUntil { app.cloud.isConnected(running) }
+        app.cloud.isOnline = false
+        openChanges(row = "Changes")
+        compose.mainClock.advanceTimeBy(PATIENCE)
+        waitFor("Couldn’t load the changes")
+        app.cloud.isOnline = true
+        waitFor(BRANCH)
+    }
+
+    @Test
+    fun whoOnlyWatchesIsNotOfferedTheChanges() {
+        open(app.cloud.viewOnly)
+        button("More").performClick()
+        waitFor("Workspace details")
+        line("Changes").assertDoesNotExist()
+        save("view-only")
+        compose.pressBack()
+        waitForSession("zeros · Onboarding copy")
+    }
+
+    // A file of the chat.
+
+    @Test
+    fun aFileOfTheChatComesOnceTheWorkspaceIsStarted() {
+        app.cloud.say(running.chats.first(), SampleMessages.agent("See [menu-rules.md](${SampleContent.RULES})."))
+        app.cloud.sleep(running)
+        open(place = "zeros · Asleep")
+        waitFor("See menu-rules.md.")
+        text("See menu-rules.md.").performFirstLinkClick()
+        waitFor("The workspace is asleep")
+        text("menu-rules.md").assertIsDisplayed()
+        assertFalse(isStartAsked())
+        save("chat-asleep")
+
+        tap("Start")
+        waitFor("Starting workspace…")
+        assertTrue(isStartAsked())
+        waitForLine("A row is 44 high")
+        text("Starting workspace…").assertDoesNotExist()
+        save("chat-awake")
+        compose.pressBack()
+        waitForSession()
+        text("See menu-rules.md.").assertIsDisplayed()
+    }
+
+    // The pull request.
+
+    /** The one of a branch that has none yet. */
+    private fun allowPullRequest(workspace: SampleWorkspace) {
+        val capabilities = workspace.document().getValue("capabilities").jsonObject
+        workspace.fields["capabilities"] = JsonObject(capabilities + ("githubPullRequests" to JsonPrimitive(1)))
+        workspace.fields["github"] = JsonNull
+    }
+
+    @Test
+    fun noPullRequestIsOfferedWhileNothingCanBeSent() {
+        app.canSend = false
+        allowPullRequest(running)
+        open()
+        openChanges()
+        waitFor(BRANCH)
+        text("Create PR").assertDoesNotExist()
+    }
+
+    @Test
+    fun thePullRequestIsAMessageOfTheSessionOnScreen() {
+        val chat = running.chats[2]
+        allowPullRequest(running)
+        app.cloud.github.isConnected = false
+        open()
+        tapSession(chat)
+        openChanges()
+        waitFor("Create PR")
+        save("create")
+        tap("Create PR")
+        waitFor("Connect GitHub to create this pull request")
+        assertEquals(0, sent.size)
+
+        app.cloud.github.isConnected = true
+        tap("Create PR")
+        waitForSession("zeros · ${chat.title}")
+        waitFor("Create a PR")
+        app.waitUntil { sent.isNotEmpty() && chat.state == LiveState.Working }
+        waitWithout(BRANCH)
+        text("Create a PR").assertIsDisplayed()
+        save("created")
+        val message = sent.single()
+        assertEquals(chat.id, message.chat.id)
+        assertTrue(message.text, "There are 2 uncommitted changes." in message.text)
+        // Only the agent needs to read all of it.
+        line("There are 2 uncommitted changes.").assertDoesNotExist()
+    }
+
+    @Test
+    fun theMessageGoesToTheSessionThatAskedWhereverThePersonIsByThen() {
+        val (asks, other) = running.chats
+        allowPullRequest(running)
+        val answer = CompletableDeferred<Unit>()
+        val github = app.cloud.routes.getValue(GITHUB)
+        app.cloud.routes[GITHUB] = { request -> github(request).also { answer.await() } }
+        open()
+        openChanges()
+        waitFor("Create PR")
+        tap("Create PR")
+        app.waitUntil { app.cloud.requests.any { it.path.endsWith("/github") } }
+        compose.pressBack()
+        waitWithout(BRANCH)
+        tapSession(other)
+        button("More").performClick()
+        waitFor("Changes, 5")
+
+        answer.complete(Unit)
+        app.waitUntil { sent.isNotEmpty() }
+        assertEquals(asks.id, sent.single().chat.id)
+        text("Changes, 5").assertIsDisplayed()
+        compose.pressBack()
+        waitWithout("Changes, 5")
+        text("Create a PR").assertDoesNotExist()
+        tapSession(asks)
+        waitFor("Create a PR")
+    }
+
+    private fun tapSession(chat: SampleChat) {
+        tap(running.name)
+        waitFor("All chats")
+        compose.onNode(hasText(chat.title) and SemanticsMatcher.keyIsDefined(Selected)).performClick()
+        waitWithout("All chats")
+        waitForSession("zeros · ${chat.title}")
+    }
+
+    // The end of a turn.
+
+    @Test
+    fun theBoxOfATurnLeadsToItsOwnChanges() {
+        val chat = running.chats.first()
+        open()
+        waitForLine("5 files changed")
+        line("#412").assertIsDisplayed()
+        save("turn-in-chat")
+        line("5 files changed").performClick()
+        waitFor(BRANCH)
+        text("This turn").assertIsSelected()
+        save("turn")
+        compose.pressBack()
+        waitForSession()
+
+        app.cloud.say(
+            chat,
+            SampleMessages.person("and what do the tests say?"),
+            SampleMessages.agent("One was missing."),
+        )
+        app.cloud.git.endTurn(chat, listOf(SampleChanges.redesign.last()))
+        waitForLine("1 file changed")
+        // Only below the last one, because it is about the whole branch.
+        line("#412").assertIsDisplayed()
+        save("turns-in-chat")
+        line("1 file changed").performClick()
+        waitFor("1 file · +0 −3")
+        text("This turn").assertIsSelected()
+        tap("OldEasingTests.swift")
+        waitForLine("final class OldEasingTests")
+        assertTrue(app.cloud.frames.any { "turns.diff" in "$it" })
+        compose.pressBack()
+        tap("Whole branch")
+        waitFor(BRANCH)
+        compose.pressBack()
+        waitForSession()
+
+        openChanges()
+        text("This turn").assertDoesNotExist()
+        text("Whole branch").assertIsSelected()
+    }
+
+    @Test
+    fun theRowBelowTheBoxOpensThePullRequest() {
+        open()
+        waitForLine("#412")
+        line("#412").performClick()
+        waitFor("run-stream into main")
+        text("zeros · Working rows").assertDoesNotExist()
+        compose.pressBack()
+        waitForSession()
+        line("#412").assertIsDisplayed()
+    }
+
+    @Test
+    fun aTurnWithThousandsOfFilesHasItsBoxAsWell() {
+        val files =
+            List(
+                3_000,
+            ) { SampleChange("web/part-${it % 50}/file-$it.ts", "modified", listOf("@@ -1 +1 @@", "-a", "+b")) }
+        app.cloud.git.endTurn(running.chats.first(), files)
+        open()
+        waitForLine("3000 files changed")
+        line("3000 files changed").performClick()
+        waitForLine("3000 files · +3000")
+        text("This turn").assertIsSelected()
+    }
+
+    @Test
+    fun theTurnOfAColleagueShowsItsFilesAndNoMore() {
+        app.cloud.git.endTurn(
+            app.cloud.viewOnly.chats
+                .first(),
+            SampleChanges.redesign,
+        )
+        open(app.cloud.viewOnly)
+        waitForLine("5 files changed")
+        line("5 files changed").performClick()
+        waitFor(BRANCH)
+        text("This turn").assertIsSelected()
+        text("Whole branch").assertDoesNotExist()
+        save("view-only-turn")
+        compose.pressBack()
+        waitForSession("zeros · Onboarding copy")
+    }
+
+    private companion object {
+        const val GITHUB = "POST /v1/cloud-v2/workspaces/{id}/github"
+
+        /** In milliseconds, longer than the app waits for a connection. */
+        const val PATIENCE = 11_000L
+    }
+}

@@ -93,19 +93,26 @@ internal class FollowedWorkspaces {
         live: Boolean? = null,
     ): String = WireJson.encodeToString(Request(type, "${++requests}", ids, live))
 
-    fun answer(frame: StreamFrame.Subscribed) {
+    /** Returns how far the sessions it names are. */
+    fun answer(frame: StreamFrame.Subscribed): List<LiveNotice.ChatsChanged> {
+        val notices = mutableListOf<LiveNotice.ChatsChanged>()
         for (answer in frame.workspaces) {
             val workspace = workspaces[answer.workspaceId.lowercase()]?.takeIf { it.request == frame.id } ?: continue
+            if (answer.history) {
+                val revisions = answer.chats?.associate { it.chatId to it.revision }
+                notices += LiveNotice.ChatsChanged(answer.workspaceId, revisions)
+            }
             workspace.isNamed = true
             val chats = answer.chats.takeIf { answer.receipts }
             if (chats == null) workspace.isUnnamed = true
             for (chat in chats.orEmpty()) chat.live?.let { workspace.add(chat.chatId, it.revision, it.state) }
         }
-        if (frame.more) return
+        if (frame.more) return notices
         for (workspace in workspaces.values) {
             if (workspace.request == frame.id) workspace.isComplete = workspace.isNamed && !workspace.isUnnamed
         }
         frame.refused.forEach(::remove)
+        return notices
     }
 
     fun live(frame: StreamFrame.Live) {

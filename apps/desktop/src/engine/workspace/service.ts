@@ -1,3 +1,4 @@
+import { TranscriptPage, readRowPart } from "./transcript-page";
 import { saveLocalChats, type LocalTranscriptWriter } from "./local-chat-binding";
 import type { McpServerLogEntry } from "../agents/gateway/server-logs";
 import type { OrganizationMcpStatus } from "../agents/gateway/organization-runtime";
@@ -64,6 +65,7 @@ import {
   prThreadResolveSchema,
   prApproveSchema,
 } from "@zeros/protocol/github-review";
+import { GithubIssueNumberSchema, GithubIssueSearchSchema } from "@zeros/protocol/github-issues";
 
 import {
   sessionToolQuerySchema,
@@ -173,6 +175,8 @@ import {
   getRepositoryOwnerAvatar,
   getWorkspaceRepoAccess,
   createWorkspace,
+  checkWorkspaceFork,
+  forkWorkspace,
   prepareWorkspaceCreate,
   enterDesignMode,
   exitDesignMode,
@@ -220,6 +224,8 @@ import {
   type DiffMode,
   type SetupInfo,
   type SetupTarget,
+  type CreateWorkspaceInput,
+  type WorkspaceForkRequest,
 } from "../git";
 import { resolveRepoScript, resolveRunActions } from "../settings/repo-scripts";
 import { isRunSessionId, runActionOneShot } from "@zeros/protocol/run-actions";
@@ -266,6 +272,8 @@ import {
   createWorkspaceFromBranch,
   getCreateWorkspaceFromBranchStatus,
   proposeBranchRename,
+  getIssue,
+  listIssues,
   listPrs,
   listRepositoryBranches,
   listUserRepositories,
@@ -286,6 +294,7 @@ import {
 } from "../git/worktree";
 import { readWorkspaceFile, isSensitiveRepoPath } from "../files/read-file";
 import { readWorkspaceMediaRange } from "../files/file-media";
+import { searchFiles } from "../files/file-search";
 import { writeWorkspaceFile } from "../files/write-file";
 import { transferContextAttachment } from "../files/attachment-transfer";
 import {
@@ -352,6 +361,8 @@ import { withWorkspaceGitMutation } from "../git/mutation-lock";
 import { reconcileGithubRepository } from "../git/github-repository";
 import { answerGithubHttpsOffer } from "../git/github-https-fallback";
 import { parseWorkspaceDisplayName } from "@zeros/protocol/workspace-display-name";
+import { FILE_SEARCH_ENDED_CODE, FileSearchParamsSchema } from "@zeros/protocol/file-search";
+import { FileSearches } from "@zeros/protocol/file-search-pages";
 import { unfenceDesignDirectory } from "../design/workspace-lock";
 
 import { forgetDesignScreenshots } from "../design/screenshots";
@@ -402,6 +413,8 @@ import {
   WINDOW_MAX_ROWS,
   windowChatMessagesPage,
   windowOlderChatMessages,
+  previousMessageHeader,
+  windowToolMessage,
   listChatPromptIndex,
   upsertChatMessagesBulk,
   searchMessages,
@@ -1453,6 +1466,18 @@ function localCreatePullRequest(value: unknown) {
     ...(headRepository !== undefined ? { headRepository } : {}),
   };
 }
+
+/** A fork names only the workspace it copies. The engine finds the commit, the base branch and the files itself. */
+function localCreateFork(params: Params): WorkspaceForkRequest | undefined {
+  if (params.fork === undefined) return undefined;
+  const own = ["baseBranch", "basePullRequest", "continueSource", "targetBranch", "setupScript", "copyPaths", "symlinkPaths"];
+  if (!params.fork || typeof params.fork !== "object" || Array.isArray(params.fork) ||
+      own.some((name) => params[name] !== undefined) || workspaceKind(params) === "design") {
+    throw new GitError({ code: "VALIDATION_FAILED", message: "Invalid workspace fork" });
+  }
+  const fork = params.fork as Params;
+  return { workspaceId: reqStr(fork, "workspaceId"), leaveBehind: optStrArr(fork, "leaveBehind") ?? [] };
+}
 const strArr = (p: Params, k: string): string[] =>
   Array.isArray(p[k])
     ? (p[k] as unknown[]).filter((x): x is string => typeof x === "string")
@@ -1466,6 +1491,8 @@ interface DesignTerritoryTransitionTarget {
 export class WorkspaceService {
   private readonly catalogReader = new DesignCatalogReader();
   private readonly previewJobs = new DesignPreviewJobs();
+  private readonly fileSearches = new FileSearches(async (request, push, signal) =>
+    searchFiles(this.resolveReadCwd(request.workspaceId, false), request, push, signal));
   private readonly designRouteHost: DesignWorkspaceRouteHost = {
     readDesignNavigation: (workspaceId, remote, hostLocalResources, options) =>
       this.withDesignReadWorkspace(workspaceId, remote, async ({ workspace, root, designDirectory }) => {
@@ -2020,6 +2047,8 @@ export class WorkspaceService {
    * archive/delete drains before snapshot/removal. Rowless local-main targets
    * are returned too but harmless: no workspace lifecycle ever reaps them. */
   lifecycleMutationWorkspaceId(op: string, params: Params = {}): string | null {
+    // A fork reads the whole checkout it copies, which must not be archived meanwhile.
+    if (op === "workspace.create") return optStr((params.fork ?? {}) as Params, "workspaceId") ?? null;
     if (!LIFECYCLE_GATED_WORKSPACE_OPS.has(op)) return null;
     if (
       op === "turns.reset" ||
@@ -3022,6 +3051,9 @@ export class WorkspaceService {
                 "That repository isn't open in Zeros — open the folder first, then create a workspace.",
             });
           }
+          if (params.fork !== undefined) {
+            throw new GitError({ code: "REMOTE_RESTRICTED", message: "Workspaces can only be forked on their own computer." });
+          }
           const created = await createWorkspace({
             repoRoot,
             repoSlug: optStr(params, "repoSlug"),
@@ -3033,7 +3065,8 @@ export class WorkspaceService {
           });
           return created;
         }
-        const created = await createWorkspace({
+        const fork = localCreateFork(params);
+        const input: CreateWorkspaceInput = {
           repoRoot,
           kind: workspaceKind(params),
           organizationId: optStr(params, "organizationId"),
@@ -3059,8 +3092,18 @@ export class WorkspaceService {
           // remote branch above never sets this, so a remote client can't make a
           // repo-resident script run.
           allowAutoSetup: true,
-        });
-        return created;
+        };
+        return fork ? forkWorkspace(input, fork) : createWorkspace(input);
+      }
+
+      // LOCAL-ONLY, like the fork it precedes: what the person should know first.
+      case "workspace.forkCheck": {
+        if (remote) {
+          throw new GitError({ code: "REMOTE_RESTRICTED", message: "Workspaces can only be forked on their own computer." });
+        }
+        const workspaceId = reqStr(params, "workspaceId");
+        const { repositories } = params.agentsOnly === true ? { repositories: [] } : await checkWorkspaceFork(workspaceId);
+        return { repositories, agentsWorking: this.agentsAtWork?.(workspaceId) ?? false };
       }
 
       // LOCAL-ONLY ownership repair after a confirmed organization leave or
@@ -4479,57 +4522,39 @@ export class WorkspaceService {
         return titled.length > 0 ? { ok: true, workspaceIds: titled } : { ok: true };
       }
       // ── Transcript reads; the engine persists on emit. ──
-      case "messages.window": {
-        // Clamp a caller-controlled limit so a remote `limit:1e9` can't
-        // materialize a whole transcript into memory. WINDOW_MAX_ROWS is also
-        // the ceiling windowChatMessages honours when it extends a tail window
-        // back to a turn boundary, so the two stay one number.
-        const chatId = reqStr(params, "chatId");
-        const limit = Math.min(optNum(params, "limit") ?? 200, WINDOW_MAX_ROWS);
-        const before = optNum(params, "before");
-        const page = windowChatMessagesPage(chatId, limit, before);
-        // A Local turn longer than the row budget reports its opening prompt
-        // beside the contiguous window. Cloud workers keep their existing
-        // wire shape: their history carries its own projection contract.
-        const opening = page.turnOpening;
-        const rows = opening ? [opening, ...page.messages] : page.messages;
-        const needsImageMigration = rows.some((row) =>
-          payloadNeedsLegacyImageMigration(row.payload),
-        );
-        const folder = needsImageMigration
-          ? this.legacyImageMigrationCwd(chatId)
-          : null;
-        const migrated = folder
-          ? await externalizeLegacyMessageImages({ cwd: folder, chatId, rows })
-          : rows;
-        return opening
-          ? { messages: migrated.slice(1), turnOpening: migrated[0] }
-          : { messages: migrated };
-      }
+      case "messages.rowPart":
+        return readRowPart(reqStr(params, "chatId"), reqStr(params, "msgId"), reqStr(params, "epoch"),
+          reqNum(params, "after"), reqNum(params, "offset"));
+      case "messages.window":
       case "messages.windowOlder": {
         const chatId = reqStr(params, "chatId");
         const limit = Math.min(optNum(params, "limit") ?? 200, WINDOW_MAX_ROWS);
-        const beforeMsgId = reqStr(params, "beforeMsgId");
-        const messages = windowOlderChatMessages(
-          chatId,
-          limit,
-          beforeMsgId,
-        );
-        const needsImageMigration = messages.some((row) =>
-          payloadNeedsLegacyImageMigration(row.payload),
-        );
-        const folder = needsImageMigration
-          ? this.legacyImageMigrationCwd(chatId)
-          : null;
-        return {
-          messages: folder
-            ? await externalizeLegacyMessageImages({
-                cwd: folder,
-                chatId,
-                rows: messages,
-              })
-            : messages,
-        };
+        if (op === "messages.windowOlder" && params.probe === true) {
+          const header = previousMessageHeader(chatId, reqStr(params, "beforeMsgId"));
+          return { messages: header ? [header] : [] };
+        }
+        const budget = new TranscriptPage();
+        if (op === "messages.window" && params.localToolId !== undefined && opts.hostLocalResources && !opts.remote) {
+          const row = windowToolMessage(chatId, reqStr(params, "localToolId"));
+          if (!row) return { messages: [] };
+          budget.include(row);
+          return budget.finish([row]);
+        }
+        const page = op === "messages.window"
+          ? windowChatMessagesPage(chatId, limit, optNum(params, "before"), budget.include)
+          : { messages: windowOlderChatMessages(chatId, limit, reqStr(params, "beforeMsgId"), budget.include) };
+        const opening = page.turnOpening;
+        const rows = opening ? [opening, ...page.messages] : page.messages;
+        const bounded = budget.finish(page.messages, opening);
+        // Keep the original projection of a row being fetched in pieces.
+        // Other rows retain the existing legacy attachment migration.
+        if (bounded.at || !rows.some(row => payloadNeedsLegacyImageMigration(row.payload))) return bounded;
+        const folder = this.legacyImageMigrationCwd(chatId);
+        if (!folder) return bounded;
+        const migrated = await externalizeLegacyMessageImages({ cwd: folder, chatId, rows });
+        return opening
+          ? { messages: migrated.slice(1), turnOpening: migrated[0] }
+          : { messages: migrated };
       }
       // The checkpoint rail's index of every prompt (id, time, opening text).
       case "messages.prompts":
@@ -4678,6 +4703,25 @@ export class WorkspaceService {
               }
             : {}),
         };
+      }
+      case "file.search": {
+        if (remote)
+          throw new GitError({
+            code: "REMOTE_RESTRICTED",
+            message: "Files can only be searched from the desktop app.",
+          });
+        const request = FileSearchParamsSchema.safeParse(params);
+        if (!request.success)
+          throw new GitError({
+            code: "VALIDATION_FAILED",
+            message: `Invalid file search: ${request.error.issues[0]?.message}`,
+          });
+        try {
+          return await this.fileSearches.page(request.data);
+        } catch (error) {
+          if ((error as { code?: unknown }).code !== FILE_SEARCH_ENDED_CODE) throw error;
+          throw new GitError({ code: FILE_SEARCH_ENDED_CODE, message: (error as Error).message });
+        }
       }
       // ── Files tab: the .gitignore'd entries file.tree deliberately omits.
       // Separate from the inclusive mention search: the tree expands ignored
@@ -4951,6 +4995,7 @@ export class WorkspaceService {
           base: optStr(params, "base"),
           head: optStr(params, "head"),
           rawPatch: params.rawPatch === true,
+          patchOnly: params.patchOnly === true,
           fullContext: params.fullContext === true,
           ignoreWhitespace: params.ignoreWhitespace === true,
           summaryLimit: optNum(params, "summaryLimit"),
@@ -5184,6 +5229,13 @@ export class WorkspaceService {
       case "gh.repoList":
         // Local only: the Mac's GitHub account. Absent from REMOTE_READABLE, so a remote client is refused.
         return listUserRepositories();
+      case "gh.issueList":
+      case "gh.issueGet": {
+        // Local only, like gh.repoList: Create reads them before a workspace exists. Cloud and Remote ask Zeros.
+        const { owner, repo } = parseGitHubRemote(reqStr(params, "originUrl"));
+        if (op === "gh.issueList") return listIssues({ owner, repo, search: GithubIssueSearchSchema.optional().parse(params.search) });
+        return getIssue({ owner, repo, number: GithubIssueNumberSchema.parse(params.number) });
+      }
       case "gh.repoOwnerAvatar": {
         // Automatic repository-icon fallback. Resolve the origin from the
         // already-open checkout instead of trusting an arbitrary owner/repo

@@ -13,6 +13,7 @@ import { chipLink, chipLinkInScope, localLinkSpans, mayContainChipLinks } from "
 import { LocalLinkPill } from "./pill";
 import { canOpenPathLocally } from "@/renderer/platform/app";
 import { chatMarkdownPathTarget } from "../chat-markdown-path";
+import { MarkdownTable } from "../renderers/markdown-table";
 import { WorkspaceMarkdownImage } from "../renderers/workspace-markdown-image";
 import { isCloudWorkspace } from "@/renderer/platform/bridge/cloud-workspace-key";
 import { useBridgeStatus } from "@/renderer/platform/bridge/use-bridge";
@@ -106,6 +107,7 @@ const VERBATIM = new Set([
   "select",
   "textarea",
 ]);
+const BOOLEAN = new Set(["checked", "disabled", "readonly", "open", "reversed", "hidden", "controls"]);
 const ATTR_NAMES: Record<string, string> = {
   class: "className",
   for: "htmlFor",
@@ -134,6 +136,16 @@ function reactStyle(value: string): CSSProperties | undefined {
   return result;
 }
 
+const tableSource = (node: HtmlNode) =>
+  "attrs" in node ? node.attrs.find((attr) => attr.name === "data-table-source")?.value : undefined;
+
+/** The table a text ends in: the only one that can still be growing. */
+function tailTable(nodes: readonly HtmlNode[]): HtmlNode | undefined {
+  const last = nodes.filter((node) => !("value" in node) || node.value.trim()).at(-1);
+  if (!last || !("tagName" in last)) return undefined;
+  return tableSource(last) === undefined ? tailTable(last.childNodes) : last;
+}
+
 /** Input is already sanitized by markdown.ts. Transform only the rendered
  * prose; fenced/nested pre blocks and raw tool output keep their exact code.
  * No query or scheme is ever promoted into an executable URL. */
@@ -144,6 +156,8 @@ export const LocalLinkHtml = memo(function LocalLinkHtml({
   workspaceCwd,
   workspaceActive = true,
   openImages = false,
+  links = true,
+  writing = false,
 }: {
   html: string;
   className?: string;
@@ -152,17 +166,24 @@ export const LocalLinkHtml = memo(function LocalLinkHtml({
   workspaceActive?: boolean;
   /** The container delegates `data-file-path` activation (chat replies). */
   openImages?: boolean;
+  /** Links to chats and workspaces become chips. */
+  links?: boolean;
+  /** More of this text may still arrive at its end. */
+  writing?: boolean;
 }) {
   const { enabled, cloud: cloudLinks, computers, scheme } = useLocalLinks();
   const cloud = isCloudWorkspace(workspaceCwd);
   const cloudConnected = useBridgeStatus(cloud ? workspaceCwd : null) === "connected";
   const content = useMemo(() => {
     const scope = { enabled, cloud: cloudLinks, computers };
-    const hasLocalLinks = mayContainChipLinks(html, scheme, scope);
+    const hasLocalLinks = links && mayContainChipLinks(html, scheme, scope);
     const hasWorkspaceImages = html.includes("data-workspace-image=");
     const gateFileLinks = workspaceCwd !== undefined && !canOpenPathLocally(workspaceCwd) &&
       (html.includes('data-file-path="/') || html.includes('data-file-path="~/'));
-    if (!hasLocalLinks && !hasWorkspaceImages && !gateFileLinks) return null;
+    const transformed = hasLocalLinks || hasWorkspaceImages || gateFileLinks;
+    if (!transformed && !html.includes("data-table-source=")) return null;
+    const nodes = parseFragment(html).childNodes;
+    const growing = writing ? tailTable(nodes) : undefined;
     const render = (node: HtmlNode, key: number, verbatim = false): ReactNode => {
       if (node.nodeName === "#text")
         return hasLocalLinks && !verbatim ? (
@@ -185,12 +206,7 @@ export const LocalLinkHtml = memo(function LocalLinkHtml({
       for (const [name, value] of Object.entries(attrs)) {
         if (name.startsWith("on")) continue;
         if (name === "style") props.style = reactStyle(value);
-        else if (
-          name === "checked" ||
-          name === "disabled" ||
-          name === "readonly"
-        )
-          props[ATTR_NAMES[name] ?? name] = true;
+        else if (BOOLEAN.has(name)) props[ATTR_NAMES[name] ?? name] = true;
         else props[ATTR_NAMES[name] ?? name] = value;
       }
       const file = attrs["data-file-path"];
@@ -211,6 +227,13 @@ export const LocalLinkHtml = memo(function LocalLinkHtml({
           return <WorkspaceMarkdownImage {...props} key={key} cwd={workspaceCwd} reference={reference} openable={openImages} />;
         return null;
       }
+      const source = tableSource(node);
+      if (source !== undefined && !verbatim) {
+        const table = transformed
+          ? { children: node.childNodes.map((child, index) => render(child, index)) }
+          : { dangerouslySetInnerHTML: { __html: serialize(node) } };
+        return <MarkdownTable key={key} source={source} growing={node === growing} {...table} />;
+      }
       if (VOID.has(node.tagName)) return createElement(node.tagName, { ...props, key });
       // Sanitized HTML controls and foreign anchors must not gain a nested button.
       if (
@@ -224,8 +247,8 @@ export const LocalLinkHtml = memo(function LocalLinkHtml({
       return createElement(node.tagName, { ...props, key },
         node.childNodes.map((child, index) => render(child, index, verbatim || VERBATIM.has(node.tagName))));
     };
-    return parseFragment(html).childNodes.map((node, index) => render(node, index));
-  }, [enabled, cloudLinks, computers, scheme, html, workspaceCwd, workspaceActive, openImages, cloud, cloudConnected]);
+    return nodes.map((node, index) => render(node, index));
+  }, [enabled, cloudLinks, computers, scheme, html, workspaceCwd, workspaceActive, openImages, links, writing, cloud, cloudConnected]);
   return content === null ? (
     <div
       id={id}

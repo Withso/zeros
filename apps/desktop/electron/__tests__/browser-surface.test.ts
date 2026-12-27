@@ -9,6 +9,7 @@ import {
   browserAgentNavigationDisposition,
   browserInputDisposition,
   browserInputStopsAgent,
+  browserSideKeyDisposition,
   browserControlBarDisposition,
   browserAgentGlowPhase,
   normalizeBrowserAgentColor,
@@ -727,6 +728,20 @@ describe("Zeros native browser surface", () => {
     for (const modifier of ["meta", "control", "alt"] as const) {
       expect(browserInputStopsAgent({ ...esc, [modifier]: true })).toBe(false);
     }
+  });
+
+  it("gives ⌘B, ⌥⌘B and ⌘. to the page first, and to Zeros while an agent has the page's keys locked", () => {
+    const press = { actor: "user" as const, agentDispatched: false, held: false, inMenuBar: true };
+    expect(browserSideKeyDisposition(press)).toBe("pass");
+    // Nobody would run what the page leaves.
+    expect(browserSideKeyDisposition({ ...press, inMenuBar: false })).toBe("toggle");
+    expect(browserSideKeyDisposition({ ...press, inMenuBar: false, held: true })).toBe("ignore");
+    expect(browserSideKeyDisposition({ ...press, actor: "agent" })).toBe("toggle");
+    // The agent's own key belongs to the page.
+    expect(browserSideKeyDisposition({ ...press, actor: "agent", agentDispatched: true })).toBe("pass");
+    // Held down, it would open and close the sidebar again and again.
+    expect(browserSideKeyDisposition({ ...press, held: true })).toBe("ignore");
+    expect(browserSideKeyDisposition({ ...press, actor: "agent", held: true })).toBe("ignore");
   });
 
   it("shows the Browser tab control bar only while an agent owns an attached workbench page", () => {

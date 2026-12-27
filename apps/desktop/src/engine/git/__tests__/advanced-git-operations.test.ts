@@ -280,7 +280,7 @@ describe("advanced Git operations", () => {
       const { frame, directory, designDir } = await seedPortableDesign();
       const source = `<main data-oid="screen">\n<h1 data-oid="heading">Base heading</h1>\n${Array.from({ length: 10 }, (_, index) => `<p data-oid="row-${index}">Row ${index}</p>`).join("\n")}\n<footer data-oid="footer">Base footer</footer>\n</main>\n`;
       await writeFile(path.join(designDir, frame), source);
-      await git(wsPath, "add", "--", directory, ".gitignore");
+      await git(wsPath, "add", "--", directory);
       await git(wsPath, "commit", "-qm", "Portable Design baseline");
       await git(repoRoot, "checkout", "-qb", "design-clean", getWorkspace(workspaceId).branch);
       await writeFile(path.join(repoRoot, directory, frame), source.replace("Base footer", "Incoming footer"));
@@ -314,7 +314,7 @@ describe("advanced Git operations", () => {
       await writeFile(destination, baseline);
       const manifestBefore = await readFile(path.join(designDir, "meta/design.toml"), "utf8");
       const frameIds = Object.keys(JSON.parse(await readFile(path.join(designDir, "meta/canvas.json"), "utf8")).frames);
-      await git(wsPath, "add", "--", directory, ".gitignore");
+      await git(wsPath, "add", "--", directory);
       await git(wsPath, "commit", "-qm", "Portable Design baseline");
       await git(repoRoot, "checkout", "-qb", "design-conflict", getWorkspace(workspaceId).branch);
       await writeFile(path.join(repoRoot, file), baseline.replace("Base", "Incoming"));

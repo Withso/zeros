@@ -1055,22 +1055,33 @@ export class DesignApi {
     }
   }
 
+  /** `maxSessions` counts the sessions a read of the source brings back. Undo
+   * and redo steps exist nowhere else, so a session that holds some leaves only
+   * for memory, and after all the others. */
   private pruneSessions(): void {
-    let retainedBytes = [...this.sessions.values()].reduce(
-      (total, entry) => total + estimatedSessionMemory(entry),
-      0,
-    );
-    while (
-      this.sessions.size > this.maxSessions ||
-      retainedBytes > this.maxSessionBytes
-    ) {
-      const oldest = [...this.sessions.keys()].find(
-        (documentId) => !this.activeDocuments.has(documentId),
-      );
-      if (!oldest) break;
-      retainedBytes -= estimatedSessionMemory(this.sessions.get(oldest)!);
-      this.sessions.delete(oldest);
+    let retainedBytes = 0;
+    const reopenable: string[] = [];
+    const withSteps: string[] = [];
+    for (const [documentId, entry] of this.sessions) {
+      retainedBytes += estimatedSessionMemory(entry);
+      const { canUndo, canRedo } = entry.session.status();
+      (canUndo || canRedo ? withSteps : reopenable).push(documentId);
     }
+    const overBytes = () => retainedBytes > this.maxSessionBytes;
+    const drop = (documentIds: readonly string[], needed: () => boolean) => {
+      for (const documentId of documentIds) {
+        if (!needed()) return;
+        if (this.activeDocuments.has(documentId)) continue;
+        retainedBytes -= estimatedSessionMemory(this.sessions.get(documentId)!);
+        this.sessions.delete(documentId);
+      }
+    };
+    drop(
+      reopenable,
+      () =>
+        overBytes() || this.sessions.size - withSteps.length > this.maxSessions,
+    );
+    drop(withSteps, overBytes);
   }
 
   private async commitOrReconcile(

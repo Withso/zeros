@@ -29,17 +29,18 @@ import React, {
   type ReactNode,
 } from "react";
 
-import { handleShortcutLetter } from "../shared/lib/shortcut-letter";
+import { useShortcut } from "../state/shortcuts";
 import { cn } from "../shared/ui/cn";
 import { useAppSidebarMinPx, useAppSidebarWidthCss } from "./app-sidebar-width";
 import { HOME_SIDEBAR_DEFAULT_PX, setHomeSidebarWidth } from "./home-sidebar-width";
-import { sidebarCollapseAnimates, toggleSidebarCollapsed, useSidebarCollapsed } from "./sidebar-collapsed";
+import { sidebarCollapseAnimates, useSidebarCollapsed } from "./sidebar-collapsed";
 import {
   closeSidebarPeek,
-  dockSidebarPeek,
   enterPeekPanel,
   leavePeekPanel,
+  setSidebarOnPage,
   sidebarPeekShown,
+  toggleSidebar,
   useSidebarPeekPhase,
 } from "./sidebar-peek";
 import { beginContinuousLayoutResize } from "./terminal/continuous-layout-resize";
@@ -163,28 +164,14 @@ export function ShellFrame({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs per collapse change; `animates` is read in that render
   }, [collapsed]);
 
-  const sidebarAvailableRef = useRef(sidebarAvailable);
   useEffect(() => {
-    sidebarAvailableRef.current = sidebarAvailable;
+    setSidebarOnPage(sidebarAvailable);
+    return () => setSidebarOnPage(true);
   }, [sidebarAvailable]);
-  // ⌘B toggles the sidebar from anywhere, text fields included (Shell
+  // The sidebar's key toggles it from anywhere, text fields included (Shell
   // decision 7, 16 Dec). A surface that claims the chord first (the Design
   // canvas bolds selected text) has already prevented its default.
-  useEffect(() => {
-    const controller = new AbortController();
-    const handler = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.defaultPrevented) return;
-      if (!sidebarAvailableRef.current) return;
-      handleShortcutLetter(e, "b", () => {
-        if (!dockSidebarPeek()) toggleSidebarCollapsed();
-      }, controller.signal);
-    };
-    window.addEventListener("keydown", handler);
-    return () => {
-      controller.abort();
-      window.removeEventListener("keydown", handler);
-    };
-  }, []);
+  useShortcut("toggle-sidebar", toggleSidebar, { once: true });
 
   // The list docked by other means, or Settings took the column: a peek ends.
   useEffect(() => {

@@ -19,8 +19,12 @@ import {
   usePendingWorkspacesStore,
 } from "../pending-workspaces";
 import { selectActiveFolder, useWorkspaceStore } from "../store";
-import { peekArchivedWorkspaces, peekWorkspacesFor, setWorkspaceRowsForTesting } from "../use-projects";
+import { commitWorkspaceDeleted, peekArchivedWorkspaces, peekWorkspacesFor, setWorkspaceRowsForTesting } from "../use-projects";
+import { pinnedWorkspaceIds, resetPinnedWorkspacesForTests, setLocalWorkspacePinned } from "../pinned-workspaces";
+import { createOwnSection, placeInOwnSection, resetOwnSectionsForTests, setOwnSectionView } from "../sidebar-sections";
+import type { OwnSectionView } from "../sidebar-section-view";
 import { resetSidebarView, setSidebarGroupHidden, setSidebarGroupOrder, setSidebarRepositoryIds, setSidebarView, setSidebarWorkspaceSort } from "../sidebar-list-preferences";
+import { resetSectionLayoutForTests, setSectionLayout } from "../sidebar-section-layout";
 import { useComposerDraftPresence } from "../composer-draft-presence";
 import { isFileViewed, setFileViewed } from "../../shell/workbench/tabs/use-viewed-files";
 import { useTerminalStore } from "../../shell/terminal/terminal-store";
@@ -191,6 +195,8 @@ describe("sidebar archive presentation", () => {
       children: ReactElement<{ children: string; onClick(): void }>[];
     }>;
     expect(actions.props.children.map(button => button.props.children)).toEqual(["Archive and keep branch", "Archive and delete branch"]);
+    // The question can come up over another workspace.
+    expect(vi.mocked(toast.info).mock.lastCall?.[1]?.description).toContain('"target" has unpushed commits.');
     actions.props.children[keepBranch ? 0 : 1].props.onClick();
     expect(workspaceArchive).toHaveBeenLastCalledWith({
       workspaceId: target.id, stashUncommitted: true, confirmedUnpushedHead: unpushedHead, ...(keepBranch ? { keepBranch: true } : {}),
@@ -205,7 +211,7 @@ describe("sidebar archive presentation", () => {
     await archiveWorkspaceWithFeedback(target, dispatch);
     const [title, options] = vi.mocked(toast.info).mock.lastCall!;
     expect(title).toBe(`Archive workspace with unsaved work in ${shown}?`);
-    expect(options?.description).toBe("An archive can't keep files or commits that exist only in a submodule.");
+    expect(options?.description).toBe('An archive of "target" can\'t keep files or commits that exist only in a submodule.');
     // Nothing is archived until the person says so.
     expect(visible()).toContainEqual(target);
     expect(workspaceArchive).toHaveBeenCalledOnce();
@@ -272,6 +278,83 @@ describe("sidebar archive presentation", () => {
       useComposerDraftPresence.setState(new Set(), true);
       useWorkspaceStore.setState({ chats: [] });
     }
+  });
+
+  const pinLocally = (...ids: string[]) => {
+    const values = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => void values.set(key, value), removeItem: (key: string) => void values.delete(key) });
+    for (const id of ids) setLocalWorkspacePinned(id, true);
+  };
+
+  // Pinned paints above the list, so the row above the first unpinned one is the last pin.
+  it("repoints across the Pinned section in the order the sidebar paints", async () => {
+    setSidebarWorkspaceSort("created");
+    pinLocally(right.id);
+    vi.mocked(workspaceArchive).mockResolvedValue(result(left));
+    dispatch({ type: "OPEN_WORKSPACE", folder: left.path, repoRoot: left.repoRoot, chatId: null });
+    try {
+      await archiveWorkspaceWithFeedback(left, dispatch);
+      // Created paints Pinned: right; then left, target.
+      expect(selectActiveFolder(useWorkspaceStore.getState())).toBe(right.path);
+    } finally { resetPinnedWorkspacesForTests(); }
+  });
+
+  it.each([
+    ["the last section above", {}, target],
+    ["the order they were given", { order: [1, 0] }, right],
+    ["the ones that show", { hidden: [1] }, right],
+    ["Show sections off", { off: true, order: [1, 0] }, target],
+  ])("repoints from My workspaces into own sections by %s", async (_name, layout: { order?: number[]; hidden?: number[]; off?: boolean }, next) => {
+    const saved = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (key: string) => saved.get(key) ?? null, setItem: (key: string, value: string) => void saved.set(key, value) });
+    setSidebarWorkspaceSort("created");
+    const own = [right, target].map(row => {
+      const made = createOwnSection("local", `Section ${row.id}`, row.id);
+      if (!made.ok) throw new Error(made.reason);
+      return made.value.id;
+    });
+    setSectionLayout("local", { order: layout.order?.map(at => own[at]!), hidden: layout.hidden?.map(at => own[at]!), off: layout.off });
+    vi.mocked(workspaceArchive).mockResolvedValue(result(left));
+    dispatch({ type: "OPEN_WORKSPACE", folder: left.path, repoRoot: left.repoRoot, chatId: null });
+    try {
+      await archiveWorkspaceWithFeedback(left, dispatch);
+      expect(selectActiveFolder(useWorkspaceStore.getState())).toBe(next.path);
+    } finally {
+      vi.unstubAllGlobals();
+      resetOwnSectionsForTests();
+      resetSectionLayoutForTests();
+    }
+  });
+
+  it.each<[string, Partial<OwnSectionView>, Workspace]>([
+    ["order", {}, left],
+    ["own order", { group: "none", sort: "created", direction: "asc" }, right],
+    ["own filter", { statuses: ["needs-you"] }, right],
+  ])("repoints inside a section by its %s", async (_name, view, lands) => {
+    setSidebarWorkspaceSort("created");
+    setWorkspaceRowsForTesting(target.repoSlug, [left, target, { ...right, setupState: "failed" }]);
+    pinLocally();
+    resetOwnSectionsForTests();
+    const made = createOwnSection("local", "This week", left.id);
+    if (!made.ok) throw new Error(made.reason);
+    for (const row of [target, right]) placeInOwnSection("local", row.id, made.value.id);
+    setOwnSectionView("local", made.value.id, view);
+    vi.mocked(workspaceArchive).mockResolvedValue(result());
+    try {
+      await archiveWorkspaceWithFeedback(target, dispatch);
+      expect(selectActiveFolder(useWorkspaceStore.getState())).toBe(lands.path);
+    } finally { resetOwnSectionsForTests(); }
+  });
+
+  it("keeps an archived workspace's pin for its restore, and drops a deleted one's", async () => {
+    pinLocally(target.id, right.id);
+    vi.mocked(workspaceArchive).mockResolvedValue(result());
+    try {
+      await archiveWorkspaceWithFeedback(target, dispatch);
+      expect([...pinnedWorkspaceIds()]).toEqual([target.id, right.id]);
+      commitWorkspaceDeleted(target);
+      expect([...pinnedWorkspaceIds()]).toEqual([right.id]);
+    } finally { resetPinnedWorkspacesForTests(); }
   });
 
   // Every grouping's hidden groups count, not only repositories': under

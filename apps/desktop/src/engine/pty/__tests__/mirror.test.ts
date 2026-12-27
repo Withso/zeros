@@ -95,6 +95,70 @@ describe("TerminalMirror", () => {
     m.dispose();
   });
 
+  /** What a client shows after writing this mirror's replay into a new terminal. */
+  async function shown(mirror: TerminalMirror, after = "") {
+    const view = new Terminal({ cols: 20, rows: 5, allowProposedApi: true });
+    const { data } = await mirror.snapshot();
+    await new Promise<void>((done) => view.write(data + after, done));
+    const buffer = view.buffer.active;
+    const text = Array.from({ length: buffer.length }, (_, row) => buffer.getLine(row)!.translateToString(true)).join("\n").trimEnd();
+    const cursor = [buffer.baseY + buffer.cursorY, buffer.cursorX];
+    view.dispose();
+    return { text, cursor };
+  }
+
+  it("clears the screen and history but keeps the prompt with what is typed on it", async () => {
+    const m = new TerminalMirror(20, 5);
+    for (let i = 0; i < 50; i++) m.write(`line ${i}\r\n`);
+    m.write("$ pnpm te");
+    m.clear();
+    expect(await shown(m)).toEqual({ text: "$ pnpm te", cursor: [0, 9] });
+    m.clear();
+    m.write("st\r\n42 passing\r\n$ ");
+    expect(await shown(m)).toEqual({ text: "$ pnpm test\n42 passing\n$", cursor: [2, 2] });
+    expect((await m.lines(100, 1000)).lines).toEqual(["$ pnpm test", "42 passing", "$ "]);
+    m.dispose();
+  });
+
+  it("keeps every row of a typed line that wraps, wherever the cursor is on it", async () => {
+    const m = new TerminalMirror(20, 5);
+    m.write("old\r\n$ echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\x1b[1A");
+    m.clear();
+    const { text, cursor } = await shown(m);
+    expect(text).toBe("$ echo aaaaaaaaaaaaa\naaaaaaaaaaaaaaaaaaaa\naaa");
+    expect(cursor[0]).toBe(1);
+    m.dispose();
+  });
+
+  it("keeps the prompt when the history is full and starts in the middle of a wrapped line", async () => {
+    const m = new TerminalMirror(20, 5);
+    m.write(`${"secret".repeat(40_000)}\r\n$ pnpm te`);
+    m.clear();
+    expect(await shown(m)).toEqual({ text: "$ pnpm te", cursor: [0, 9] });
+    m.dispose();
+  });
+
+  it("keeps output in order around a clear that lands inside an escape sequence", async () => {
+    const m = new TerminalMirror(20, 5);
+    m.write("before\r\n\x1b[3");
+    m.clear();
+    m.write("1mred\x1b[0m\r\nafter");
+    expect((await shown(m)).text).toBe("red\nafter");
+    expect((await m.snapshot()).data).toContain("\x1b[31mred");
+    m.dispose();
+  });
+
+  it("leaves a full-screen program's picture and clears what is behind it", async () => {
+    const m = new TerminalMirror(20, 5);
+    for (let i = 0; i < 50; i++) m.write(`line ${i}\r\n`);
+    m.write("$ less notes\r\n\x1b[?1049h\x1b[Hpage one\x1b[5;1H(END)");
+    m.clear();
+    expect(await shown(m)).toEqual({ text: "page one\n\n\n\n(END)", cursor: [4, 5] });
+    m.write("\x1b[?1049l$ ");
+    expect(await shown(m)).toEqual({ text: "$", cursor: [0, 2] });
+    m.dispose();
+  });
+
   it("dispose is idempotent", () => {
     const m = new TerminalMirror(80, 24);
     m.dispose();

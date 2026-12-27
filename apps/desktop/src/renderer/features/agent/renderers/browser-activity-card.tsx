@@ -1,5 +1,6 @@
 import { memo } from "react";
 import { useTurnDisclosure } from "../turn-disclosures";
+import { useFindFold } from "../find/find-folds";
 import {
   ChevronDown,
   ChevronRight,
@@ -46,6 +47,7 @@ export const BrowserActivityCard = memo(function BrowserActivityCard({
   ctx: RendererContext;
 }) {
   const [open, setOpen] = useTurnDisclosure<boolean>(events[0].id, "browser", false);
+  useFindFold({ open, reveal: () => setOpen(true), holds: ({ path }) => events.some((event) => path.includes(event.id)) });
   const session = useConversationBrowserActivity(ctx.chatId ?? undefined);
   const latest = actions.at(-1);
   const groupStatus = browserActivityGroupStatus(events, closed);

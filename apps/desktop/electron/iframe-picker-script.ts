@@ -43,6 +43,7 @@
 //   flush-batch, fork-request        (unchanged; removals are not echoed)
 //   move-pick {direction: "up"|"down", add, index?}
 //   space-hold {held}               Space forwarded from the app chrome
+//   toggle-keys {keys}              the person's own keys for toggle-request
 //   light-pick {index|null}         stronger fill while its pill is hovered
 //   set-pins {pins: [{id, number, targets: [{selector, tag, text}], rect?}]}
 //                                   rect is in page document CSS px
@@ -80,7 +81,7 @@ export const PICKER_SCRIPT = `
   var MSG_PREFIX = ${JSON.stringify(MSG_PREFIX)};
   var PICK_COLORS = ${JSON.stringify(ANNOTATE_PICK_COLORS)};
   var SENTINEL = "__zerosPickerInstalled__";
-  var PICKER_VERSION = 14;
+  var PICKER_VERSION = 15;
   // Upgrade path: tear down older picker installs so fork handlers
   // stay in sync after hot reload / electron restart without
   // requiring a full page navigation. The page can define or replace the
@@ -1812,20 +1813,27 @@ export const PICKER_SCRIPT = `
     if (spaceHeld) setSpaceHeld(false);
   }
 
-  // ⌘+Shift+D from inside the iframe — bubble to parent so the
+  // The keys of "Toggle Design Mode" when the person changed them: a press, or
+  // null while it is off. Undefined for the standard ⌘+Shift+D.
+  var toggleKeys;
+
+  // That shortcut from inside the iframe — bubble to parent so the
   // global shortcut works when focus is in the page (e.g., user
   // is reading article content). Attached unconditionally so
   // entering Annotate from a cold page works.
   function onToggleRequestKey(e) {
-    if (!e.shiftKey || e.altKey) return;
-    if (!(e.metaKey || e.ctrlKey)) return;
+    if (toggleKeys === null) return;
+    if (toggleKeys
+      ? e.shiftKey !== toggleKeys.shift || e.altKey !== toggleKeys.alt || e.metaKey !== toggleKeys.meta || e.ctrlKey !== toggleKeys.control
+      : !e.shiftKey || e.altKey || !(e.metaKey || e.ctrlKey)) return;
     // A page field and an input method keep the chord (D13), as the app's
     // own text fields do.
     if (e.isComposing || e.keyCode === 229) return;
     if (pageOwnsTyping(deepActiveElement())) return;
-    var matches = /^[a-z]$/i.test(e.key)
-      ? e.key.toLowerCase() === "d"
-      : /^\\p{L}$/u.test(e.key) && e.code === "KeyD";
+    var wanted = toggleKeys || { key: "d", code: "KeyD" };
+    var matches = /^[a-z]$/i.test(e.key) && /^[a-z]$/i.test(wanted.key)
+      ? e.key.toLowerCase() === wanted.key.toLowerCase()
+      : e.code === wanted.code && (!!toggleKeys || /^\\p{L}$/u.test(e.key));
     if (!matches) return;
     e.preventDefault();
     e.stopPropagation();
@@ -2895,6 +2903,7 @@ export const PICKER_SCRIPT = `
     if (d.type.indexOf(MSG_PREFIX) !== 0) return;
     var op = d.type.slice(MSG_PREFIX.length);
     if (op === "activate") activate();
+    else if (op === "toggle-keys") toggleKeys = d.keys;
     else if (op === "deactivate") deactivate();
     else if (op === "clear-selections") {
       // The parent dismissed its selection UI; it already knows, so no echo.

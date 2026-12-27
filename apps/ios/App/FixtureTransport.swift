@@ -115,12 +115,6 @@ actor FixtureTransport: ShellTransport {
     /// `-fixture-create-unreachable`: the first try to make a workspace gets no answer, as on the board's Couldn't
     /// create frame; Retry makes it.
     static let createUnreachable = ProcessInfo.processInfo.arguments.contains("-fixture-create-unreachable")
-    /// `-fixture-working`: the agent run's chat is still at work, as on the Chat board's Working frame: the unit tests
-    /// took 48 s and the UI tests have been running for 2m 14s, timed from the real clock.
-    static let working = ProcessInfo.processInfo.arguments.contains("-fixture-working")
-    /// One you can send to, so the composer offers Stop, as on the board.
-    static let workingWorkspaceID = writableID
-    static let workingChatID = "chat-5"
     static let listWorkingIDs = ["70000000-0000-4000-8000-000000000001", "70000000-0000-4000-8000-000000000002"]
     /// The agent that asks you something, as the account stream would say.
     static let listWaitingID = "70000000-0000-4000-8000-000000000003"
@@ -299,22 +293,19 @@ actor FixtureTransport: ShellTransport {
            let result = fixture["result"] as? [String: Any] {
             chats = result["chats"] as? [[String: Any]] ?? []
         }
-        if Self.newActivity, let index = chats.firstIndex(where: { $0["id"] as? String == Self.newActivityChat }) {
-            let landed = answerReadAt.map { Date().timeIntervalSince($0) >= 5 } ?? false
-            chats[index]["historyCache"] = ["revision": landed ? 2 : 1, "messageCount": 9]
-        }
         // A session started on the phone is listed once its first message is accepted, as the server does.
         var started: [String] = []
         for receipt in sent where receipt.workspaceId == workspace.workspaceID && !started.contains(receipt.chatId)
             && !chats.contains(where: { $0["id"] as? String == receipt.chatId }) { started.append(receipt.chatId) }
-        return try decode(["result": ["chats": started.map { ["id": $0, "title": ""] } + chats, "chatDeletions": []]])
+        let listed = (started.map { ["id": $0, "title": ""] } + chats).map { chat -> [String: Any] in
+            let more = written.count { $0.workspace == workspace.workspaceID && $0.chat == chat["id"] as? String }
+            guard more > 0 else { return chat }
+            let held = chat["historyCache"] as? [String: Int] ?? [:]
+            return chat.merging(["historyCache": ["revision": (held["revision"] ?? 0) + more,
+                                                  "messageCount": (held["messageCount"] ?? 0) + more]]) { $1 }
+        }
+        return try decode(["result": ["chats": listed, "chatDeletions": []]])
     }
-
-    /// `-fixture-new-activity`: five seconds after the MCP chat is first read, its last answer grows by one paragraph
-    /// in place (same row, newer revision), as when the agent keeps writing on the Mac while you read.
-    static let newActivity = ProcessInfo.processInfo.arguments.contains("-fixture-new-activity")
-    private static let newActivityChat = "chat-5"
-    private var answerReadAt: Date?
 
     private func history(_ key: ChatCacheKey) throws -> (revision: Int, messageCount: Int) {
         guard let chat = try sessions(key.workspace).result.chats.first(where: { $0.id == key.chatID }) else {
@@ -324,31 +315,26 @@ actor FixtureTransport: ShellTransport {
     }
 
     func range(_ key: ChatCacheKey, request: CloudHistoryRequest) throws -> CloudHistoryReply<TranscriptRange> {
-        if Self.newActivity, key.chatID == Self.newActivityChat, answerReadAt == nil { answerReadAt = Date() }
         let history = try history(key)
         guard case let .range(chat, from, to) = request, chat == key.chatID,
               from >= 0, to >= from, to - from <= CloudHistoryRequest.rangeLimit else { throw ShellError.missingFixture }
         let bounds = min(from, history.messageCount)..<min(to, history.messageCount)
-        let loaded: [CloudMessageRow] = try decode(["chat-5": "FixtureAgentRun", "chat-6": "FixturePlanReview",
+        let sample: [CloudMessageRow] = try decode(["chat-5": "FixtureAgentRun", "chat-6": "FixturePlanReview",
                                                      "chat-7": "FixtureNeedsYou"][key.chatID]
             ?? "FixtureTranscript")
-        let sample = try Self.working && key.chatID == Self.workingChatID ? Self.stillWorking(loaded) : loaded
+        let own = written.filter { $0.workspace == key.workspace.workspaceID && $0.chat == key.chatID }
         func row(_ index: Int) throws -> [String: Any] {
+            let place = index - (history.messageCount - own.count)
+            if place >= 0 {
+                let payload = try JSONEncoder().encode(["role": "user", "text": own[place].text])
+                return ["index": index, "msgId": own[place].id, "kind": "text", "createdAt": 1_767_225_600_000 + place,
+                        "payload": String(decoding: payload, as: UTF8.self)]
+            }
             if key.chatID == "chat-4" {
                 let payload = try JSONEncoder().encode(["toolCallId": "sample", "title": "Read output sample",
                     "toolKind": "read", "status": "completed", "rawOutput": String(repeating: "x", count: 2 * 1024 * 1024) + "End of sample"])
                 return ["index": index, "msgId": "large-tool", "kind": "tool", "createdAt": index,
                         "payload": String(decoding: payload, as: UTF8.self)]
-            }
-            if Self.newActivity, key.chatID == Self.newActivityChat, history.revision == 2, index == sample.count - 1,
-               let item = sample.last,
-               let fields = try JSONSerialization.jsonObject(with: Data(item.payload.utf8)) as? [String: Any],
-               let text = fields["text"] as? String {
-                var grown = fields
-                grown["text"] = text + "\n\nOne more: the Mac's own settings list a second server."
-                let payload = try JSONSerialization.data(withJSONObject: grown)
-                return ["index": index, "msgId": item.msgId, "kind": item.kind,
-                        "payload": String(decoding: payload, as: UTF8.self), "createdAt": item.createdAt]
             }
             if ["chat-1", "chat-5", "chat-6", "chat-7"].contains(key.chatID) {
                 guard sample.indices.contains(index) else { throw ShellError.missingFixture }
@@ -374,33 +360,14 @@ actor FixtureTransport: ShellTransport {
                                       "fromRevision": revision, "messageCount": history.messageCount, "rows": []]])
     }
 
-    /// The run without its lint and answer: the unit tests that finished, then the UI tests still running.
-    private nonisolated static func stillWorking(_ rows: [CloudMessageRow]) throws -> [CloudMessageRow] {
-        guard rows.count >= 2 else { throw ShellError.missingFixture }
-        let now = Int(Date().timeIntervalSince1970 * 1000)
-        func step(_ id: String, _ fields: [String: Any], at createdAt: Int) throws -> CloudMessageRow {
-            let payload = String(decoding: try JSONSerialization.data(withJSONObject: fields), as: UTF8.self)
-            let row: [String: Any] = ["msgId": id, "kind": "tool", "payload": payload, "createdAt": createdAt]
-            return try JSONDecoder().decode(CloudMessageRow.self, from: JSONSerialization.data(withJSONObject: row))
-        }
-        let unit = try step("run-8", ["toolCallId": "run-unit", "toolKind": "execute", "title": "pnpm test:ios",
-                                      "rawInput": ["command": "pnpm test:ios", "description": "Run iOS unit tests"],
-                                      "rawOutput": ["stdout": "✓ ZerosCoreTests  39 passed", "exitCode": 0],
-                                      "status": "completed", "createdAt": now - 182_000, "settledAt": now - 134_000],
-                            at: now - 182_000)
-        let ui = try step("run-9", ["toolCallId": "run-ui", "toolKind": "execute", "title": "pnpm test:ui",
-                                    "rawInput": ["command": "pnpm test:ui", "description": "Run UI tests"],
-                                    "status": "in_progress", "createdAt": now - 134_000],
-                          at: now - 134_000)
-        return Array(rows.dropLast(2)) + [unit, ui]
-    }
-
     private func decode<T: Decodable>(_ name: String) throws -> T {
         guard let url = Bundle.main.url(forResource: name, withExtension: "json") else { throw ShellError.missingFixture }
         return try JSONDecoder().decode(T.self, from: Data(contentsOf: url))
     }
 
     private var sent: [CloudPromptReceipt] = []
+    /// What you sent, which the chat's history keeps as the server's does.
+    private var written: [(workspace: String, chat: String, id: String, text: String)] = []
     /// Names of the photos and files each accepted message carried, in order.
     private(set) var sentAttachments: [[String]] = []
     private var epoch = 0
@@ -447,6 +414,10 @@ actor FixtureTransport: ShellTransport {
             "workspaceState": "running",
         ]) else { return .lost }
         sent.append(receipt)
+        let text = prompt.bubble?.displayText ?? PromptAttachment.recover(prompt).text
+        if !text.isEmpty {
+            written.append((key.workspace.workspaceID, key.chatID, prompt.userMessageId, text))
+        }
         sentAttachments.append(prompt.bubble?.attachments?.map(\.name) ?? [])
         return .accepted(receipt)
     }

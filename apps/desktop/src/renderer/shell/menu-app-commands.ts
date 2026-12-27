@@ -1,40 +1,30 @@
 import { useEffect, useRef } from "react";
-import { nativeListen } from "../platform/runtime";
-import { isEditableHotkeyTarget } from "./editable-target";
+import { nativeInvoke, nativeListen } from "../platform/runtime";
+import { useShortcut } from "../state/shortcuts";
 
-// Main sends these from the app menu (electron/menu.ts): Zeros → Settings…
-// and the View menu's panel toggles. `fromKey` marks a choice made with the
-// item's key rather than a click.
+// Main sends these from the app menu (electron/menu.ts): Zeros → Settings…,
+// Edit → Search Text in Files… and the View menu's panel toggles. The window
+// claims the keys of the last two itself; one that arrives here came from a
+// Browser tab, whose page is a view of its own, so where this window's focus
+// was says nothing.
 const MENU_APP_COMMAND_EVENT = "menu-app-command";
-const MENU_APP_COMMANDS = ["settings", "toggle-sidebar", "toggle-right-panel"] as const;
-type MenuAppCommand = (typeof MENU_APP_COMMANDS)[number];
-
-function parseMenuAppCommand(payload: unknown): { command: MenuAppCommand; fromKey: boolean } | null {
-  if (!payload || typeof payload !== "object") return null;
-  const { command, fromKey } = payload as Record<string, unknown>;
-  if (!MENU_APP_COMMANDS.includes(command as MenuAppCommand)) return null;
-  return { command: command as MenuAppCommand, fromKey: fromKey === true };
-}
 
 export interface MenuAppCommandHandlers {
   openSettings: () => void;
   toggleSidebar: () => void;
   toggleRightPanel: () => void;
+  toggleBothSides: () => void;
+  searchText: () => void;
 }
 
-/** Settings opens from anywhere, like any Mac app. The panel toggles keep the
- *  window's own rule for their keys: a key press from a text field is typing. */
-export function runMenuAppCommand(
-  payload: unknown,
-  handlers: MenuAppCommandHandlers,
-  focused: Element | null,
-): void {
-  const request = parseMenuAppCommand(payload);
-  if (!request) return;
-  if (request.command === "settings") return handlers.openSettings();
-  if (request.fromKey && isEditableHotkeyTarget(focused)) return;
-  if (request.command === "toggle-sidebar") return handlers.toggleSidebar();
-  handlers.toggleRightPanel();
+export function runMenuAppCommand(payload: unknown, handlers: MenuAppCommandHandlers): void {
+  switch ((payload as { command?: unknown } | null)?.command) {
+    case "settings": return handlers.openSettings();
+    case "toggle-sidebar": return handlers.toggleSidebar();
+    case "toggle-right-panel": return handlers.toggleRightPanel();
+    case "toggle-both-sides": return handlers.toggleBothSides();
+    case "search-text": return handlers.searchText();
+  }
 }
 
 export function useMenuAppCommands(handlers: MenuAppCommandHandlers): void {
@@ -46,7 +36,7 @@ export function useMenuAppCommands(handlers: MenuAppCommandHandlers): void {
     let unlisten: (() => void) | null = null;
     let disposed = false;
     void nativeListen(MENU_APP_COMMAND_EVENT, (payload) => {
-      runMenuAppCommand(payload, latest.current, document.activeElement);
+      runMenuAppCommand(payload, latest.current);
     }).then((stop) => {
       if (disposed) stop();
       else unlisten = stop;
@@ -56,4 +46,6 @@ export function useMenuAppCommands(handlers: MenuAppCommandHandlers): void {
       unlisten?.();
     };
   }, []);
+  useShortcut("open-settings", () => handlers.openSettings());
+  useShortcut("close-window", () => void nativeInvoke("window_close"));
 }

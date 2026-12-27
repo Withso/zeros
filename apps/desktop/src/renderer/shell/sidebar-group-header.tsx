@@ -12,13 +12,15 @@
 // The arrow always sits at the right end, after any buttons, and turns right
 // when collapsed. Sections read a step dimmer (fg3) than groups (fg2) so the
 // top level stays the quietest; a sub-group indents 12px. Clicking anywhere
-// else on the row collapses or expands it.
+// else on the row collapses or expands it; a movable one can also be dragged
+// from there (sidebar-reorder-list.tsx).
 
 import type { ReactNode } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 
 import { cn } from "../shared/ui/cn";
 import { Button } from "../shared/ui/primitives/button";
+import { SIDEBAR_HELD_CLS, useSidebarMovable, type SidebarMovable } from "./sidebar-reorder-list";
 
 export type SidebarGroupHeaderLevel = "section" | "group" | "subgroup";
 
@@ -36,17 +38,23 @@ export function SidebarGroupHeader({
   level,
   label,
   count,
+  total,
   icon,
   expanded,
   controls,
   onToggle,
   actions,
+  movable,
+  editor,
+  titled = false,
   className,
   ...data
 }: {
   level: SidebarGroupHeaderLevel;
   label: string;
   count?: number;
+  /** How many there are when a filter hides some: "1 of 2". */
+  total?: number;
   icon?: ReactNode;
   expanded: boolean;
   /** Id of the element holding this header's rows. */
@@ -54,27 +62,38 @@ export function SidebarGroupHeader({
   onToggle: () => void;
   /** Buttons before the arrow (the filter menu, a repository's actions). */
   actions?: ReactNode;
+  movable?: SidebarMovable;
+  /** A name field in place of the label. The row doesn't fold while it is open. */
+  editor?: ReactNode;
+  /** Shows the whole label on hover: a person's own name can be cut off. */
+  titled?: boolean;
   className?: string;
 } & Record<`data-${string}`, string | undefined>) {
+  const move = useSidebarMovable(movable);
+  const counted = count != null && total != null ? `${count} of ${total}` : count;
   return (
-    <div className={cn(SIDEBAR_GROUP_HEADER_CLS, LEVEL_CLS[level], className)} {...data}>
-      <Button
-        type="button"
-        variant="ghost"
-        className={TOGGLE_CLS}
-        aria-expanded={expanded}
-        aria-controls={controls}
-        aria-label={count == null ? label : `${label}, ${count}`}
-        onClick={onToggle}
-      />
+    <div className={cn(SIDEBAR_GROUP_HEADER_CLS, LEVEL_CLS[level], movable && SIDEBAR_HELD_CLS, className)} {...data} {...move.header}>
+      {!editor && (
+        <Button
+          type="button"
+          variant="ghost"
+          className={cn(TOGGLE_CLS, movable && "cursor-grab")}
+          {...move.toggle}
+          aria-expanded={expanded}
+          aria-controls={controls}
+          aria-label={counted == null ? label : `${label}, ${counted}`}
+          title={titled ? label : undefined}
+          onClick={onToggle}
+        />
+      )}
       <span className="pointer-events-none relative flex min-w-0 flex-1 items-center gap-1.5">
         {icon && (
           <span className="inline-flex size-4 shrink-0 items-center justify-center" aria-hidden="true">
             {icon}
           </span>
         )}
-        <span className="min-w-0 truncate">{label}</span>
-        {count != null && <span className="text-fg3 shrink-0 font-normal tabular-nums">{count}</span>}
+        {editor ? <span className="pointer-events-auto flex min-w-0 flex-1">{editor}</span> : <span className="min-w-0 truncate">{label}</span>}
+        {!editor && counted != null && <span className="text-fg3 shrink-0 font-normal tabular-nums">{counted}</span>}
       </span>
       {/* Pointer-transparent over the full-row toggle, so a click on the arrow
           (or the gaps) toggles; only the actions take their own clicks. */}

@@ -1,0 +1,136 @@
+package build.zeros.core.send
+
+import build.zeros.core.Placement
+import build.zeros.core.WireJson
+import build.zeros.core.auth.AccountKey
+import build.zeros.core.chat.ChatAddress
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.Serializable
+import java.io.IOException
+
+/** The messages of one session that are on their way, as text. */
+public class SavedSendQueue(
+    /** Everything but the messages. */
+    public val head: String,
+    public val messages: Map<String, String>,
+)
+
+/** What differs from the copy before. */
+public class SendQueueChange(
+    /** Null when nothing is left to keep. */
+    public val head: String?,
+    public val messages: Map<String, String>,
+    public val gone: Set<String>,
+)
+
+/**
+ * Keeps every message from before it leaves until its turn is over. Unlike the other things an account saves, this one
+ * says so when it fails, because a message must never be lost.
+ */
+public interface SavedSends {
+    /** Null if there is nothing. Throws [java.io.IOException] if it can't be read now. */
+    public suspend fun sendQueue(
+        account: AccountKey,
+        chat: ChatAddress,
+    ): SavedSendQueue?
+
+    /** Returns once all of it is on the disk. False if nothing was saved. */
+    public suspend fun save(
+        account: AccountKey,
+        chat: ChatAddress,
+        change: SendQueueChange,
+    ): Boolean
+
+    /**
+     * Where something waits, so it goes on after the app was closed. Throws [java.io.IOException] if it can't be read
+     * now.
+     */
+    public suspend fun chatsWithSends(
+        account: AccountKey,
+        organizationId: String,
+    ): List<ChatAddress>
+
+    /** Each message of the account, wherever it goes. Throws [java.io.IOException] if they can't be read now. */
+    public suspend fun messages(account: AccountKey): List<String>
+
+    /** All of a workspace that this account can't see any more. */
+    public suspend fun eraseSends(
+        account: AccountKey,
+        placement: Placement,
+        workspaceId: String,
+    )
+}
+
+@Serializable
+private class Head(
+    val order: List<String>,
+    val isPaused: Boolean,
+    val stop: PendingStop?,
+    val stoppedTurns: List<String>,
+    val readFrom: Long,
+    val goesOn: Boolean? = null,
+    val editing: String? = null,
+)
+
+/** What [account] still has to send. Null while that isn't known. */
+public suspend fun SavedSends.unsent(account: AccountKey): List<MessageContent>? =
+    try {
+        messages(account).map { (decoded(QueuedMessage.serializer(), it) ?: return null).content }
+    } catch (_: IOException) {
+        null
+    }
+
+/** What this version can't read stays saved as it is. */
+internal fun SavedSendQueue.queue(): SendQueue {
+    val head = decoded(Head.serializer(), head) ?: Head(messages.keys.toList(), true, null, emptyList(), 0)
+    val readable =
+        messages
+            .mapNotNull { (id, text) ->
+                decoded(QueuedMessage.serializer(), text)?.takeIf { it.id == id }?.let { id to it.checked }
+            }.toMap()
+    return SendQueue(
+        // The order can only lack a message if both were saved by different versions.
+        messages = (head.order + messages.keys).distinct().mapNotNull { readable[it] },
+        isPaused = head.isPaused,
+        stop = head.stop,
+        stoppedTurns = head.stoppedTurns,
+        readFrom = head.readFrom,
+        goesOn = head.goesOn,
+        editing = head.editing,
+        unreadable = messages.keys - readable.keys,
+    )
+}
+
+/** Without its receipt only the server can say what became of it. */
+private val QueuedMessage.checked: QueuedMessage
+    get() =
+        if (state == QueuedMessage.State.Delivered &&
+            receipt == null
+        ) {
+            copy(state = QueuedMessage.State.Unsure)
+        } else {
+            this
+        }
+
+private fun <T> decoded(
+    serializer: KSerializer<T>,
+    text: String,
+): T? =
+    try {
+        WireJson.decodeFromString(serializer, text)
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+
+/** What has to be written after [last]. */
+internal fun SendQueue.changeFrom(last: SendQueue): SendQueueChange {
+    val before = last.messages.associateBy { it.id }
+    val order = messages.map { it.id }
+    val head = Head(order, isPaused, stop, stoppedTurns, readFrom, goesOn, editing)
+    return SendQueueChange(
+        head = WireJson.encodeToString(head).takeUnless { this == SendQueue() },
+        messages =
+            messages.filter { it != before[it.id] }.associate { it.id to WireJson.encodeToString(it) },
+        gone = before.keys - messages.mapTo(mutableSetOf()) { it.id },
+    )
+}

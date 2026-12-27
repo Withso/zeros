@@ -39,12 +39,14 @@ import { forgetTyped, retainCreates } from "../../../features/remote-hosts/remot
 import { setModelPreference } from "../../../features/agent/model-preferences";
 import { RemoteRefusedError } from "../../../platform/bridge/remote-unavailable";
 import { setDefaultAgentId } from "../../../features/settings/default-agent";
+import { setSendKey } from "../../../features/settings/send-key";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 import { CreateComputerPage } from "../create-computer-page";
 import { createSourceTabStorageKey } from "../create-source-tab";
 import { peekCreateFromSourceRequest, requestCreateFromSource, resetCreateFromSourceRequestForTests } from "../create-source-request";
 import { remoteRepositories } from "../use-computer-create";
 import { resetComputerSourcesForTests } from "../../../features/remote-hosts/computer-sources";
+import { githubIssuesCache } from "../../../state/read-caches";
 import { ControlPlaneError } from "../../../features/team/control-plane";
 
 const EVERYTHING = ["read", "edit", "create-workspace", "commit-local", "run-agent", "terminal"];
@@ -103,7 +105,9 @@ beforeEach(() => {
   h.github.mockReset();
   localStorage.removeItem(createSourceTabStorageKey);
   resetComputerSourcesForTests();
+  githubIssuesCache.clear();
   resetCreateFromSourceRequestForTests();
+  createDrafts.clear();
   retainCreates(new Set());
   c = computer();
 });
@@ -514,6 +518,55 @@ it("keeps the repository, model and mode picked when the person comes back to it
   expect(c.saved).toMatchObject([{ text: "Plan it", modeId: "plan", modelId: "fast" }]);
 });
 
+const withCodex = () => {
+  onTestFinished(() => { createDrafts.clear(); localStorage.clear(); });
+  c.agents.push(agent("codex", { models: [{ id: "deep", name: "Deep", efforts: ["low", "high"], speeds: ["fast"] }], permissionModes: [{ id: "auto", name: "Auto" }, { id: "bypass", name: "Bypass" }] }));
+};
+const pickDeep = async () => {
+  await click("Model: OpenCode, Default model");
+  await act(async () => document.querySelector<HTMLElement>('[data-model-key="codex:deep"]')!.click());
+  await click("Model: Codex, Deep High");
+  await act(async () => document.querySelector<HTMLElement>("[data-model-fast-switch]")!.click());
+};
+/** The app starts again: what was picked is gone, and what is on the disk is left. */
+const appEnds = () => { createDrafts.flush(); retainCreates(new Set()); };
+
+it("keeps the model picked with a text after the app's end, without its mode, until the workspace is made", async () => {
+  withCodex();
+  const leave = await show();
+  await pickDeep();
+  await write("Plan it");
+  await click([...document.querySelectorAll("button")].find(element => /auto/i.test(element.getAttribute("aria-label") ?? ""))!.getAttribute("aria-label")!);
+  leave();
+  appEnds();
+  expect(localStorage.getItem("zeros:remote-create-drafts:v1")).not.toContain("bypass");
+  expect(new RemoteCreateDrafts(localStorage).all()).toEqual([{ text: "Plan it", choice: { agent: "codex", modelId: "deep", effort: "high", speed: "fast" } }]);
+  const again = await show();
+  expect(button("Model: Codex, Deep High Fast")).toBeDefined();
+  await click("Create");
+  expect(c.saved).toMatchObject([{ text: "Plan it", modelId: "deep", effort: "high", speed: "fast" }]);
+  expect(c.saved).not.toMatchObject([{ modeId: "bypass" }]);
+  again();
+  await show();
+  expect([!!button("Model: OpenCode, Default model"), prompt().value]).toEqual([true, ""]);
+});
+
+it("goes to the default when the agent of a kept text can't start any more, or its model is gone", async () => {
+  withCodex();
+  const leave = await show();
+  await pickDeep();
+  await write("Plan it");
+  leave();
+  appEnds();
+  const codex = c.agents.at(-1)!;
+  for (const now of [{ ...codex, signIn: "signed-out" }, { ...codex, models: [{ id: "new", name: "New" }] }]) {
+    c.agents[c.agents.length - 1] = now;
+    const away = await show();
+    expect([!!button("Model: OpenCode, Default model"), prompt().value]).toEqual([true, "Plan it"]);
+    away();
+  }
+});
+
 it("creates with a model's effort and Fast as they are on the button", async () => {
   c.agents.push(agent("codex", { models: [{ id: "deep", name: "Deep", efforts: ["low", "high"], speeds: ["fast"] }], permissionModes: [{ id: "auto", name: "Auto" }] }));
   const leave = await show();
@@ -705,6 +758,20 @@ it("has the caret behind what is there when Create opens, and hands over what wa
   expect([document.activeElement, prompt().value, createDrafts.get({ account: "me", hostId: HOST, repositoryId: "tools" })?.text]).toEqual([box(), "Fix the menu!", "Fix the menu!"]);
 });
 
+it("creates on ⌘Enter with either send key, and adds a line on Enter where that doesn't send", async () => {
+  setSendKey("mod-enter");
+  onTestFinished(() => setSendKey("enter"));
+  await show();
+  const create = () => document.querySelector<HTMLElement>("[data-create-submit]")!;
+  await write("One");
+  await press("Enter");
+  expect([prompt().value, c.sent(), create().textContent]).toEqual(["One\n", [], "CreateCtrl ↵"]);
+  await act(async () => setSendKey("enter"));
+  expect(create().textContent).toBe("Create");
+  await press("Enter", { ctrlKey: true });
+  expect(c.sent()).toContain("workspace.create");
+});
+
 it("keeps several lines, and nothing of what is only spaces", async () => {
   const leave = await show();
   await write("Fix the menu");
@@ -732,6 +799,116 @@ it("takes what is typed along to another repository, unless something waits ther
   expect(prompt().value).toBe("Sharpen them");
   await go("Website");
   expect(prompt().value).toBe("Fix the menu");
+});
+
+const at = (repositoryId: string | null) => createDrafts.get({ account: "me", hostId: HOST, repositoryId })?.text;
+/** The computer's owner takes a project away while its words stand in the box. */
+async function chooseProject(name: string) {
+  const item = (await menu("Choose project")).find(row => nameOf(row) === name)!;
+  await act(async () => item.click());
+  await closed("Choose project");
+}
+async function onTools(...left: string[]) {
+  createDrafts.clear();
+  c.host.grant.repositories = { tools: EVERYTHING, web: EVERYTHING, ...(left.includes("api") && { api: EVERYTHING }) };
+  const page = await show();
+  await chooseProject("tools");
+  await write("Plan it");
+  c.host.grant.repositories = Object.fromEntries(left.map(id => [id, EVERYTHING]));
+  return page;
+}
+
+it("takes the words along when their project is taken away, after a text that waits in the next one", async () => {
+  const leave = await onTools("web");
+  await c.connect(true);
+  expect([prompt().value, at("web"), at("tools")]).toEqual(["Plan it", "Plan it", undefined]);
+  leave();
+  await onTools("web");
+  createDrafts.set({ account: "me", hostId: HOST, repositoryId: "web" }, { text: "Fix the menu" });
+  await c.connect(true);
+  expect([prompt().value, at("web"), at("tools")]).toEqual(["Fix the menu\n\nPlan it", "Fix the menu\n\nPlan it", undefined]);
+});
+
+it("keeps the words on screen until another project is chosen where several are left", async () => {
+  await onTools("web", "api");
+  await c.connect(true);
+  expect([prompt().value, at("tools")]).toEqual(["Plan it", undefined]);
+  await chooseProject("api");
+  expect([prompt().value, at("api"), at(null)]).toEqual(["Plan it", "Plan it", undefined]);
+});
+
+it("keeps an unassigned draft until the destination is empty", async () => {
+  createDrafts.set({ account: "me", hostId: HOST, repositoryId: null }, { text: "Plan it" });
+  createDrafts.set({ account: "me", hostId: HOST, repositoryId: "tools" }, { text: "Sharpen them" });
+  await show();
+  expect([prompt().value, at("tools"), at(null)]).toEqual(["Sharpen them", "Sharpen them", "Plan it"]);
+  await act(async () => { box().editor.commands.clearContent(true); });
+  expect([prompt().value, at("tools"), at(null)]).toEqual(["Plan it", "Plan it", undefined]);
+});
+
+it.each([true, false])("keeps an unassigned text separate from a removed repository (needs a choice: %s)", async choose => {
+  const leave = await onTools("web", ...(choose ? ["api"] : []));
+  leave();
+  createDrafts.set({ account: "me", hostId: HOST, repositoryId: null }, { text: "Waiting" });
+  const marked = () => createDrafts.hasDraft("me", host => host === HOST);
+  await show();
+  expect([prompt().value, at(null), marked()]).toEqual(["Plan it", "Waiting", true]);
+  if (choose) await chooseProject("api");
+  await act(async () => { box().editor.commands.clearContent(true); });
+  expect([prompt().value, at(null), marked()]).toEqual(["Waiting", undefined, true]);
+  await act(async () => { box().editor.commands.clearContent(true); });
+  expect([prompt().value, marked()]).toEqual(["", false]);
+});
+
+it("returns to the last text after a restart even when its repository comes second", async () => {
+  const leave = await onTools("web", "tools", "api");
+  leave();
+  appEnds();
+  await show();
+  expect(prompt().value).toBe("Plan it");
+});
+
+it("recovers a removed repository's other text without touching a second computer", async () => {
+  const other = { account: "me", hostId: "other", repositoryId: "gone" };
+  const leave = await onTools("web", "tools");
+  leave();
+  createDrafts.set(other, { text: "Elsewhere" });
+  createDrafts.set({ ...other, hostId: HOST }, { text: "Still here" });
+  createDrafts.set({ ...other, hostId: HOST, repositoryId: "gone-too" }, { text: "Next" });
+  await show();
+  expect(prompt().value).toBe("Plan it");
+  for (const words of ["Still here", "Next", ""]) {
+    await act(async () => { box().editor.commands.clearContent(true); });
+    expect(prompt().value).toBe(words);
+  }
+  expect(createDrafts.get(other)?.text).toBe("Elsewhere");
+  expect([at("gone"), at("gone-too")]).toEqual([undefined, undefined]);
+});
+
+it("takes the words along when their project was taken away while Create was closed", async () => {
+  const leave = await onTools("web");
+  leave();
+  await show();
+  expect([prompt().value, at("web"), at("tools")]).toEqual(["Plan it", "Plan it", undefined]);
+});
+
+it("moves no words of a message that is on its way", async () => {
+  await onTools("web");
+  c.host.grant.repositories = { tools: EVERYTHING, web: EVERYTHING };
+  c.answers["workspace.create"] = () => new Promise(() => {}) as never;
+  await click("Create");
+  expect(c.sent()).toContain("workspace.create");
+  c.host.grant.repositories = { web: EVERYTHING };
+  await c.connect(true);
+  expect([at("web"), at("tools")]).toEqual([undefined, "Plan it"]);
+});
+
+it("moves no words while the computer is offline", async () => {
+  await onTools("web");
+  await c.connect(false);
+  expect([prompt().value, at("web"), at("tools")]).toEqual(["Plan it", undefined, "Plan it"]);
+  await c.connect(true);
+  expect([prompt().value, at("web"), at("tools")]).toEqual(["Plan it", "Plan it", undefined]);
 });
 
 it("creates only when somebody presses Create or Enter, not when another button of the box sends the form", async () => {
@@ -1008,6 +1185,70 @@ it("goes on with a branch or a pull request of GitHub's on a person's own comput
   expect([from()!.textContent, into()!.textContent]).toEqual(["topic", "Merge intomain"]);
   await click("Create");
   expect(begins()).toEqual({ continues: { branch: "topic", target: "main" } });
+});
+
+/** The same with an open issue of its repository. */
+function withIssues() {
+  onGithub();
+  const lists = h.github.getMockImplementation()!, row = (number: number, title: string) => ({ number, title, createdAt: "2026-12-20T10:00:00Z" });
+  h.github.mockImplementation(async (look: { kind: string; number?: number }) => look.kind === "issues" ? { issues: [row(28, "Login fails"), row(12, "Slow list")] } : look.kind === "issue"
+    ? { ...row(look.number!, "Login fails"), url: `https://github.com/Acme/Web/issues/${look.number}`, state: "open", author: "mira", labels: [], body: "On Safari.", comments: [], omittedComments: 0 } : lists(look));
+}
+const tabs = () => [...document.querySelectorAll<HTMLElement>("[role=tab]")];
+const openIssues = async () => {
+  await open(from());
+  await act(async () => tabs().find(tab => tab.textContent === "Issues")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })));
+  await settle();
+};
+
+it("puts an issue into the first message as a file, and begins where it would without one", async () => {
+  withFiles();
+  withIssues();
+  await show();
+  await openIssues();
+  await choose("#12 · Slow list");
+  expect([pills(), prompt().value.trim(), from()!.textContent, document.querySelector("[role=dialog]")]).toEqual([["issue-12.md"], "Work on issue #12", "main", null]);
+  // Another one takes its place, and the caret stands behind the words without opening the menu of pull requests.
+  await openIssues();
+  await choose("#28 · Login fails");
+  expect([pills(), prompt().value.trim()]).toEqual([["issue-28.md"], "Work on issue #28"]);
+  const { editor } = box(), { selection, doc } = editor.state;
+  expect([document.activeElement, selection.empty, selection.to, document.querySelector("[role=listbox]")]).toEqual([box(), true, doc.content.size - 1, null]);
+  await act(async () => { editor.commands.insertContent("first"); });
+  await openIssues();
+  await choose("#12 · Slow list");
+  expect([pills(), prompt().value]).toEqual([["issue-28.md", "issue-12.md"], expect.stringMatching(/Work on issue #28 first\s*$/)]);
+  expect(h.github.mock.calls.map(([look]) => look).filter(look => look.kind.startsWith("issue"))).toEqual([
+    { hostId: HOST, project: "Acme/Web", kind: "issues" }, ...[12, 28, 12].map(number => ({ hostId: HOST, project: "Acme/Web", kind: "issue", number }))]);
+  await click("Create");
+  await vi.waitFor(() => expect(c.saved).toHaveLength(1));
+  expect(begins()).toEqual({});
+  expect(c.saved).toMatchObject([{ text: "Work on issue #28 first", files: [{ name: "issue-28.md" }, { name: "issue-12.md" }] }]);
+  expect([...c.files.there.values()][0]).toContain("# GitHub issue #28\n\nAcme/Web, open. Opened by mira");
+});
+
+it("swaps an issue after the person was away, and leaves their own file of the same name", async () => {
+  withFiles();
+  withIssues();
+  const leave = await show();
+  await pick(file("issue-12.md", "own", "text/markdown"));
+  await openIssues();
+  await choose("#12 · Slow list");
+  leave();
+  await show();
+  expect([pills(), prompt().value.trim()]).toEqual([["issue-12.md", "issue-12.md"], "Work on issue #12"]);
+  await openIssues();
+  await choose("#28 · Login fails");
+  const from: string[] = [];
+  box().editor.state.doc.descendants(({ type, attrs }) => { if (type.name === "attachment") from.push(attrs.sourceKey); });
+  expect([pills(), prompt().value.trim(), from]).toEqual([["issue-12.md", "issue-28.md"], "Work on issue #28", ["", "github-issue:Acme/Web#28"]]);
+});
+
+it("offers no issues where the computer takes no files", async () => {
+  withIssues();
+  await show();
+  await open(from());
+  expect(tabs().map(tab => tab.textContent)).toEqual(["Branches", "Branches", "Pull requests"]);
 });
 
 it("goes on with a pull request, which merges where it says unless the person picks another branch", async () => {

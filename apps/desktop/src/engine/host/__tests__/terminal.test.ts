@@ -4,11 +4,117 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { HostTerminals, type HostTerminalScope, type IsolatedPty } from "../terminals";
+import { HOST_SIGN_IN_LIFETIME_MS } from "../agent-sign-in";
 import { linuxWorkspaceShell } from "../linux-workspace-shell";
+import { terminalChanges, terminalView } from "../../../../shared/remote-terminal-contract";
+
+const terminalChange = (params: unknown) => ({ operation: "PTY_WRITE" as const, params: terminalChanges.PTY_WRITE.parse(params) });
 
 function scope(): HostTerminalScope {
   return { controllerId: randomUUID(), grantEpoch: 1, workspaceId: randomUUID(), bindingGeneration: 1 };
 }
+
+function shells(spawned = vi.fn()) {
+  const pool = new HostTerminals(() => {
+    spawned();
+    let exit!: () => void;
+    return { write() {}, resize() {}, onData() {}, onExit(cb) { exit = cb; }, kill() { exit(); } };
+  });
+  onTestFinished(() => pool.stop());
+  return pool;
+}
+
+it("keeps a workspace shell past half an hour but observes a sign-in deadline", async () => {
+  vi.useFakeTimers();
+  try {
+    const pool = shells(), user = scope(), size = { cols: 80, rows: 24 };
+    const shell = await pool.open(user, "checkout", size, () => true);
+    const login = await pool.open(user, "login", size, () => true, { lifetimeMs: HOST_SIGN_IN_LIFETIME_MS });
+    vi.advanceTimersByTime(599_999);
+    expect(pool.has(login.terminalId)).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(pool.has(login.terminalId)).toBe(false);
+    vi.advanceTimersByTime(3_600_000);
+    expect(pool.list(user, {})).toEqual({ terminals: [shell] });
+    expect(pool.activeForUpdate).toBe(true);
+  } finally { vi.useRealTimers(); }
+});
+
+it("refuses a fifth shell before spawning and keeps the four readable by older apps", async () => {
+  const spawn = vi.fn(), pool = shells(spawn), user = scope();
+  const open = () => pool.open(user, "checkout", { cols: 80, rows: 24 }, () => true);
+  const terminals = await Promise.all(Array.from({ length: 4 }, open));
+  await expect(open()).rejects.toMatchObject({ code: "workspace-terminal-limit" });
+  expect(spawn).toHaveBeenCalledTimes(4);
+  expect(terminalView.parse(pool.list(user, {}))).toEqual({ terminals });
+  pool.control(user, { operation: "PTY_KILL", params: terminals[0]! });
+  expect(await open()).toHaveProperty("terminalId");
+});
+
+it("allows a fifth workspace and counts all devices toward 32 until a shell exits", async () => {
+  const pool = shells(), user = scope(), other = { ...user, controllerId: randomUUID() };
+  const open = (owner: HostTerminalScope) => pool.open(owner, "checkout", { cols: 80, rows: 24 }, () => true);
+  const first = await open(user);
+  await Promise.all(Array.from({ length: 30 }, () => open({ ...user, workspaceId: randomUUID() })));
+  const last = await open(other);
+  expect(pool.list(other, {})).toEqual({ terminals: [last] });
+  await expect(open(other)).rejects.toMatchObject({ code: "host-terminal-limit" });
+  pool.control(user, { operation: "PTY_KILL", params: first });
+  expect(await open(other)).toHaveProperty("terminalId");
+});
+
+const DAY = 24 * 60 * 60_000;
+
+async function away() {
+  // Step across days between the monitor's checks without running hundreds of thousands of ticks.
+  let now = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  onTestFinished(() => { clock.mockRestore(); });
+  let print!: (data: string) => void;
+  const user = scope(), pool = new HostTerminals(() => {
+    let exit!: () => void;
+    return { write() {}, resize() {}, onData(cb) { print = cb; }, onExit(cb) { exit = cb; }, kill() { exit(); } };
+  });
+  onTestFinished(() => pool.stop());
+  const connected = (online: boolean) => pool.connectionChanged(user.controllerId, online);
+  connected(true);
+  const shell = await pool.open(user, "checkout", { cols: 80, rows: 24 }, () => true);
+  const later = (ms: number) => { now += ms; pool.recheck(); };
+  later(14 * DAY);
+  expect(pool.has(shell.terminalId)).toBe(true);
+  connected(false);
+  return { pool, user, shell, connected, print, later };
+}
+
+it("keeps the shell and output overnight and through weeks connected without viewing it", async () => {
+  const { pool, user, shell, connected, print, later } = await away();
+  later(DAY / 2);
+  print("built");
+  connected(true);
+  later(14 * DAY);
+  expect(pool.list(user, shell)).toMatchObject({ output: "built" });
+});
+
+it("reclaims a shell after seven days away even if it prints and another device connects", async () => {
+  const { pool, shell, print, later } = await away();
+  later(7 * DAY - 1);
+  print("still running");
+  pool.connectionChanged(randomUUID(), true);
+  expect(pool.has(shell.terminalId)).toBe(true);
+  later(1);
+  expect(pool.activeForUpdate).toBe(false);
+});
+
+it("counts from the latest disconnect even when the return was between two checks", async () => {
+  const { pool, shell, connected, later } = await away();
+  later(6 * DAY);
+  connected(true);
+  connected(false);
+  later(7 * DAY - 1);
+  expect(pool.has(shell.terminalId)).toBe(true);
+  later(1);
+  expect(pool.activeForUpdate).toBe(false);
+});
 
 it("isolates output and control by controller, grant and binding and stops on lost authority", async () => {
   let emit!: (output: string) => void;
@@ -39,6 +145,41 @@ it("isolates output and control by controller, grant and binding and stops on lo
   emit("withheld");
   expect(pty.kill).toHaveBeenCalledTimes(1);
   expect(pool.list(owner, {})).toEqual({ terminals: [] });
+});
+
+it("forgets what was printed before a clear, but not the line being typed, the modes, or what came after", async () => {
+  let emit!: (output: string) => void;
+  const pty: IsolatedPty = { write: vi.fn(), resize: vi.fn(), kill: vi.fn(), onData: callback => { emit = callback; }, onExit: () => {} };
+  const pool = new HostTerminals(() => pty);
+  onTestFinished(() => pool.stop().catch(() => {}));
+  const owner = scope();
+  const { terminalId } = await pool.open(owner, "checkout", { cols: 80, rows: 24 }, () => true);
+  const next = () => pool.list(owner, { terminalId }).next!;
+  const clear = (to: number) => pool.control(owner, terminalChange({ terminalId, clear: to }));
+  const kept = () => pool.list(owner, { terminalId }).output;
+
+  emit("secret\r\n\x1b[?2004h\x1b[?25l~/web\r\n$ git \x1b[3");
+  const shown = next();
+  emit("1mst\x1b[0m");
+  expect(clear(shown)).toEqual({ terminalId });
+  expect(kept()).toBe("\x1b[?2004h\x1b[?25l$ git \x1b[31mst\x1b[0m");
+  expect(pool.list(owner, { terminalId, after: shown })).toEqual({ terminalId, output: "1mst\x1b[0m", next: next(), gap: false });
+  expect(pty.write).not.toHaveBeenCalled();
+  expect(() => clear(next() + 1)).toThrow();
+  expect(() => pool.control(scope(), terminalChange({ terminalId, clear: 0 }))).toThrow();
+
+  // A full-screen program still shows, without what is behind it.
+  emit("\r\n\x1b[?1049h\x1b[Hpage one\r\npage two");
+  clear(next());
+  expect(kept()).toBe("\x1b[?2004h\x1b[?25l\x1b[?1049h\x1b[Hpage one\r\npage two");
+  emit("\x1b[?1049l\r\n");
+  clear(next());
+  expect(kept()).not.toContain("page");
+  // A clear that arrives after newer output already pushed the old out.
+  const old = next();
+  emit("z".repeat(300_000));
+  clear(old);
+  expect(pool.list(owner, { terminalId, after: old }).output).toMatch(/^z+$/);
 });
 
 it("counts a shell as using its folder until its process exits, after it was closed too", async () => {

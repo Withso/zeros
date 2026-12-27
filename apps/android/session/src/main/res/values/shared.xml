@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Words of several parts: the chat, the cards above the message field, the pages of the workspace. -->
+    <string name="chat_box_no_answer">No answer</string>
+    <string name="chat_box_words">Message</string>
+    <string name="chat_copy">Copy</string>
+    <string name="chat_mode_plan">Plan</string>
+    <!-- One of several pictures or questions, or how many tasks are done. -->
+    <string name="chat_number_of">%1$d of %2$d</string>
+    <string name="chat_plan_approved">Plan approved</string>
+    <string name="chat_show_less">Show less</string>
+    <string name="chat_step_skipped">Skipped</string>
+    <string name="chat_stopped">Stopped</string>
+    <string name="chat_task_for">%1$s · %2$s</string>
+    <string name="chat_task_running">Running</string>
+    <string name="chat_text_close">Close</string>
+    <string name="chat_text_open_picture">Open</string>
+    <string name="chat_text_open_wide">Open wide</string>
+    <string name="chat_try_again">Try again</string>
+</resources>

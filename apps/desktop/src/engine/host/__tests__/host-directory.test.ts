@@ -1,3 +1,4 @@
+import { HostTerminals } from "../terminals";
 import { HostAdminChannel } from "../admin-channel";
 import { runDeviceCli, runHostCli } from "../cli";
 import { addStartFile } from "../../../cli-name";
@@ -320,6 +321,79 @@ async function connect(host: Host, who: "arun" | "priya", announce = ["authority
     change("workspace.share", workspaceId, { visibility, accounts, expectedRevision: (await access(workspaceId)).sharing!.revision });
   return { client, frames, moved, read, ask, must, access, change, share, listed: async () => ((await read("workspace.list")) as { workspaces: { workspaceId: string; access: { accessRevision: string } }[] }).workspaces };
 }
+
+async function terminalHost(kind: "organization" | "personal") {
+  const host = await enrolledHost({ kind });
+  const killed = vi.fn(() => performance.now());
+  const pool = new HostTerminals(() => {
+    let exit!: () => void;
+    return { write() {}, resize() {}, onData() {}, onExit(cb) { exit = cb; }, kill() { killed(); exit(); } };
+  });
+  cleanups.push(() => pool.stop());
+  host.port.terminalIsolation = () => "anyone";
+  host.port.terminal = async (native, _repository, scope, command, authorized) => {
+    if (command.operation === "PTY_CREATE") return pool.open(scope, native, command.params, authorized);
+    if (command.operation === "PTY_LIST") return pool.list(scope, command.params);
+    return pool.control(scope, command);
+  };
+  const terminalConnection = vi.fn((id: string, connected: boolean) => pool.connectionChanged(id, connected));
+  Object.assign(host.port, { recheckTerminals: () => pool.recheck(), terminalConnection });
+  await answered(host);
+  const id = await workspaceOf(host, host.people.arun);
+  const device = await connect(host, "arun");
+  const open = () => device.change("PTY_CREATE", id, { cols: 80, rows: 24 });
+  return { host, device, id, open, killed, terminalConnection };
+}
+
+describe("workspace terminals on an enrolled computer", () => {
+  it("marks a device away only when its last admitted connection closes", async () => {
+    const { host, device, terminalConnection } = await terminalHost("organization");
+    const { controllerId } = host.people.arun;
+    const second = await connect(host, "arun");
+    device.client.close();
+    await vi.waitFor(() => expect(host.services.transport.connected(controllerId)).toBe(1));
+    expect(terminalConnection.mock.calls).toEqual([[controllerId, true]]);
+    second.client.close();
+    await vi.waitFor(() => expect(terminalConnection).toHaveBeenLastCalledWith(controllerId, false));
+    await connect(host, "arun");
+    expect(terminalConnection).toHaveBeenLastCalledWith(controllerId, true);
+  });
+
+  it("keeps the failed reply and four-entry list an older device understands", async () => {
+    const { device, id, open, killed } = await terminalHost("organization");
+    for (let i = 0; i < 4; i++) expect(await open()).toMatchObject({ ok: true });
+    expect(await open()).toMatchObject({
+      ok: false, reason: "failed",
+      error: { code: "workspace-terminal-limit", message: "Four terminals are open in this workspace. Close one and try again." },
+    });
+    expect((await device.ask("PTY_LIST", id, {})).result).toEqual({ terminals: Array(4).fill({ terminalId: expect.any(String) }) });
+    expect(killed).not.toHaveBeenCalled();
+  });
+
+  it.each(["permission revoked", "computer removed", "signed out"] as const)("ends the shell while its device is offline (%s)", async reason => {
+    const { host, device, open, killed } = await terminalHost(reason === "signed out" ? "personal" : "organization");
+    expect(await open()).toMatchObject({ ok: true });
+    device.client.close();
+    await vi.waitFor(() => expect(host.services.transport.connected(host.people.arun.controllerId)).toBe(0));
+    expect(killed).not.toHaveBeenCalled();
+    let received = Infinity;
+    host.services.controllers.onChange(id => {
+      if (id === host.people.arun.controllerId) received = Math.min(received, performance.now());
+    });
+    if (reason === "permission revoked") {
+      const project = host.arun.projects[0]!;
+      host.plane.publish({ members: [{ ...host.arun, projects: [{ ...project, revision: 2, capabilities: ALL.filter(c => c !== "terminal") }] }, host.priya] });
+    } else if (reason === "computer removed") {
+      host.plane.publish({ projects: [], members: [] });
+    } else {
+      host.plane.publish({ members: [{ ...host.plane.facts.members[0]!, devices: [] }] });
+    }
+    await answered(host);
+    expect(Number.isFinite(received)).toBe(true);
+    await vi.waitFor(() => expect(killed).toHaveBeenCalledTimes(1), { timeout: 1_500 });
+    expect(killed.mock.results[0]!.value - received).toBeLessThanOrEqual(1_000);
+  });
+});
 
 describe("what a device is told", () => {
   it("names the workspaces it was shown that it lost or sees anew, and nothing it never saw", async () => {

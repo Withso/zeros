@@ -495,6 +495,13 @@ export class ClaudeDriver implements Driver {
           }
           return {};
         }] }],
+        // Claude waits for this before it confirms the compaction. A subagent's own compaction has no row here.
+        PostCompact: [{ timeout: 600, hooks: [async (hook) => {
+          if (process && this.process === process && !this.disposed && hook.hook_event_name === "PostCompact" && !hook.agent_id) {
+            try { this.mapper!.noteCompactionSummary(hook.compact_summary); } catch { /* the compaction itself still stands */ }
+          }
+          return {};
+        }] }],
       },
       pathToClaudeCodeExecutable: this.options.executable ?? pinnedExecutable(),
       // Stdin keeps settings.env off the command line; an injected executable's version is unknown.

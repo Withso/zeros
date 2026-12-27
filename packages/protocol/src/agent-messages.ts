@@ -614,12 +614,14 @@ export function decodeStoredAgentMessage(row: { msgId: string; kind: string; cre
 }
 
 /** Durable resolution record on a question tool message's rawOutput (key
- *  `zerosQuestion`), driving the ANSWERED / DECLINED / SKIPPED states after the
+ *  `zerosQuestion`), driving the ANSWERED / DECLINED / SKIPPED / STOPPED states after the
  *  composer card is gone. The renderer stamps optimistically on submit, and the
  *  adapters emit a synthetic update on settle, so the engine-persisted
  *  transcript carries it across reloads and devices. */
 export interface QuestionRecordStamp {
   outcome: "answered" | "declined" | "skipped";
+  /** The turn was stopped with the question open (skipped only). */
+  stopped?: true;
   /** One-line flat summary of the answers (answered only). */
   summary?: string;
   /** Per-question answers so the expanded record can pair each question with
@@ -634,7 +636,7 @@ export function buildQuestionStamp(
   outcome: import("./agent-events").QuestionOutcome,
 ): QuestionRecordStamp {
   if (outcome.outcome === "declined") return { outcome: "declined" };
-  if (outcome.outcome !== "answered") return { outcome: "skipped" };
+  if (outcome.outcome !== "answered") return { outcome: "skipped", ...(outcome.stopped && { stopped: true }) };
   const byId = new Map(outcome.answers.map((a) => [a.questionId, a]));
   const answers = request.questions.map((q) => {
     const a = byId.get(q.id);

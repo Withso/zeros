@@ -8,7 +8,7 @@ import type { DesignGroupedEdit } from "./design-edit-groups";
 import { designFrameViews, isPreparedDesignFrame } from "./design-frame-view";
 import { DesignComponentPartWriteError, isDesignComponentPartNodeId } from "./design-component-parts";
 import { useDesignRuntimeStore } from "./design-runtime-store";
-import { designLayersAfter, selectDesignFrame, selectDesignNodes, type DesignCommandLayers } from "./design-selection";
+import { designLayersAfter, designPressIsLooking, selectDesignFrame, selectDesignNodes, type DesignCommandLayers } from "./design-selection";
 import { applyDesignEditCached, designHistoryRunning, designSelectsWhatItMade, designWorkspaceSnapshotCache, holdDesignHistory, runDesignMeasuredCommand, waitAsDesignCommand } from "./design-workspace-cache";
 import { captureDesignPageOwner, designSelectionUnchangedSince, designWorkspaceView, isCurrentDesignPageOwner, useDesignWorkspaceUiStore } from "./design-workspace-ui";
 
@@ -172,7 +172,7 @@ export function runDesignLayersCommand(workspaceId: string, isCurrent: () => boo
   }) : run(since);
   if (waiting) holdDesignHistory(workspaceId, done);
   runs(measuring, workspaceId, done);
-  return { done, selects: done.then(() => !!wrapper && designWorkspaceView(workspaceId).selectedNodeIds.join() === wrapper), follows: () => isCurrent() && since !== null && designSelectionUnchangedSince(workspaceId, since) };
+  return { done, selects: done.then(() => !!wrapper && designWorkspaceView(workspaceId).selectedNodeIds.join() === wrapper), follows: () => isCurrent() && since !== null && !designPressIsLooking(workspaceId) && designSelectionUnchangedSince(workspaceId, since) };
 }
 
 /** Keyboard actions resolve semantic identity at the input boundary. React's
@@ -228,7 +228,8 @@ async function runDesignNodeAction(input: DesignNodeActionInput): Promise<Design
   // vanished identity while persistence or runtime adoption is still pending.
   if (action === "delete" && !layers) useDesignWorkspaceUiStore.getState().setSelection(workspaceId, frame.file, null, undefined, { owner, removed: true, ...designSelectsWhatItMade(workspaceId) });
   const event = designWorkspaceView(workspaceId).selectionEvent;
-  const follows = () => !layers && lane.latest === intent && isCurrentDesignPageOwner(owner) &&
+  // A press that still looks for its layer is newer as well.
+  const follows = () => !layers && lane.latest === intent && isCurrentDesignPageOwner(owner) && !designPressIsLooking(workspaceId) &&
     designWorkspaceView(workspaceId).selectionEvent === event && designWorkspaceView(workspaceId).selectedFrame === frame.file;
   const transactionId = `desktop:${crypto.randomUUID()}`;
   const runtime = designFrameRuntime(workspaceId, frame.file);

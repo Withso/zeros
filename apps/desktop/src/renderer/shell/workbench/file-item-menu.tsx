@@ -34,6 +34,8 @@ import { cn } from "@/renderer/shared/ui/cn";
 import { openLinkFiles } from "@/renderer/platform/link-files-signal";
 import { useMyUserId } from "@/renderer/platform/team-sharing-state";
 import { getCloudWorkspaceDocuments } from "@/renderer/state/cloud-workspace-catalog";
+import { peekWorkspaceFileRead } from "../workspace-file-data-cache";
+import { canDownloadWorkspaceFile, isFileGone, saveWorkspaceFile } from "./file-download";
 import { fileLinkTargets, linkFilesRequest } from "../file-links/file-link-model";
 import { availableWorkspaceSyncFolder } from "../../../../shared/workspace-sync";
 
@@ -41,6 +43,8 @@ interface FileItemProps {
   cwd?: string;
   path: string;
   folder?: boolean;
+  /** The list this item is in shows it as deleted. */
+  deleted?: boolean;
   onCopyPath?: (path: string) => void;
   itemClassName?: string;
 }
@@ -141,7 +145,7 @@ function AvailableItemSubmenu({ target, itemClassName }: { target: OpenItemTarge
   return available ? <OpenItemSubmenu target={target} itemClassName={itemClassName} /> : null;
 }
 
-export function FileItemMenuItems({ cwd, path, folder = false, onCopyPath, itemClassName }: FileItemProps) {
+export function FileItemMenuItems({ cwd, path, folder = false, deleted = false, onCopyPath, itemClassName }: FileItemProps) {
   const cloud = cloudFolder(cwd);
   const workspaceId = cloud?.workspaceId ?? null;
   const relativePath = cloud?.relativePath ?? "";
@@ -181,6 +185,9 @@ export function FileItemMenuItems({ cwd, path, folder = false, onCopyPath, itemC
     const request = workspaceId && safeItem ? linkFilesRequest(docs.find((doc) => doc.id === workspaceId), relativePath, path, folder) : null;
     return request && fileLinkTargets(docs, me, request).length > 0 ? request : null;
   }, [workspaceId, relativePath, path, folder, safeItem, me]);
+  // A Local file is already on this Mac. A list can name a folder by its closing slash alone.
+  const download = cloudCwd && !folder && !path.endsWith("/") && canDownloadWorkspaceFile(cwd) &&
+    !deleted && !isFileGone(peekWorkspaceFileRead({ cwd, path })) ? cwd : null;
   const copy =
     onCopyPath ??
     ((value: string) => {
@@ -202,6 +209,11 @@ export function FileItemMenuItems({ cwd, path, folder = false, onCopyPath, itemC
       <ContextMenuItem className={itemClassName} onSelect={() => copy(path)}>
         Copy relative path
       </ContextMenuItem>
+      {download && (
+        <ContextMenuItem className={itemClassName} onSelect={() => { void saveWorkspaceFile(download, path); }}>
+          Download
+        </ContextMenuItem>
+      )}
       {link && (
         <ContextMenuItem className={itemClassName} onSelect={() => openLinkFiles(link)}>
           Link to workspace…

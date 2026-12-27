@@ -75,6 +75,7 @@ import {
   useWorkspaceStore,
   selectActiveFolder,
 } from "../../state/store";
+import { useShortcutText } from "../../state/shortcuts";
 import { useRecoveringRead } from "../../state/use-recovering-read";
 import {
   providerMemorySettingsCache,
@@ -126,6 +127,7 @@ import { useInternalFeature, useIsInternalUser } from "./internal-features";
 import { useComputersActive } from "../remote-hosts/computers-gate";
 import { RemoteAccessPauseRow } from "./remote-access-pause";
 import { FollowUpBehaviorSetting } from "./follow-up-behavior-setting";
+import { SendKeySetting } from "./send-key-setting";
 import { setShowInBetweenMessages, useShowInBetweenMessages } from "./in-between-messages";
 import { setShowAllSteps, useShowAllSteps } from "./show-all-steps";
 import { FullDiskAccessRow } from "./full-disk-access-row";
@@ -202,8 +204,10 @@ import { popoverBoundaryProps } from "@/renderer/shared/ui/popover-boundary";
 import { CHANNEL, isFeatureEnabled } from "../../config/release-channel";
 import { PlaceLabel } from "./settings-ui";
 import { ProjectPage, projectsByName, settingsProjects, type SettingsProject } from "./project-page";
-import { connectSettingsHistory, showSettingsPage, startSettingsHistory } from "../../shell/settings-navigation-history";
+import { connectSettingsHistory, replaceSettingsPage, showSettingsPage, startSettingsHistory } from "../../shell/settings-navigation-history";
 import { leaveSettingsInShellTab } from "../../shell/shell-tabs-actions";
+import { prefetchReadyCopy } from "./ready-copy-section";
+import { MissingProject, useMissingProject } from "./saved-project";
 import { CloudProjectPage, NewProjectDialog, cloudProjectSubtitle } from "./cloud-project-page";
 import { DeleteCloudProjectSection } from "./delete-cloud-project-section";
 import { useLatestCallback } from "../../shared/lib/use-latest-callback";
@@ -456,6 +460,7 @@ function parseSelection(active: string, fallback: SectionId = "general", unified
 }
 
 const PAGE_HEADING_CLS = "m-0 text-lg leading-6 font-medium text-fg1";
+const PROJECT_HEADING_CLS = cn(PAGE_HEADING_CLS, "wrap-anywhere select-text");
 const NO_CLOUD_REPOSITORIES: readonly string[] = [];
 const NO_SETTINGS_PROJECTS: SettingsProject[] = [];
 const NO_CLOUD_PROJECTS: CloudProject[] = [];
@@ -520,7 +525,7 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
     setActiveState(next);
     writeScopedSettingsSelection(owner, "section", next);
   }, [owner]);
-  const selection = parseSelection(active, local ? "general" : "providers", unified);
+  const chosen = parseSelection(active, local ? "general" : "providers", unified);
   useInstantViewSwitch(`settings:${owner}:${active}`, pageSurfaceRef);
 
   // The title bar's Back/Forward step through the pages opened this visit.
@@ -666,10 +671,17 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
   const fallbackSection =
     availableSections.find((s) => s.id === (local ? "general" : "providers")) ??
     availableSections[0];
+  // Where no list of cloud projects exists, show the first page and keep the choice: no answer says the project is gone.
+  const chosenCloudProject = unified && chosen.scope === "project" && chosen.key.startsWith("cloud:");
+  const noCloudProjects = local || !!organization && (!levelsAvailable || !githubLevels.projects && (githubLevels.connections === null || githubLevels.projects === null));
+  const selection: Selection = chosenCloudProject && noCloudProjects && fallbackSection ? { scope: "user", section: fallbackSection.id } : chosen;
+  const leaveGoneProject = () => {
+    if (!fallbackSection) return;
+    replaceSettingsPage(active, userSelection(fallbackSection.id));
+    setActive(userSelection(fallbackSection.id));
+  };
   const leaveDeletedCloudProject = useLatestCallback((key: string, projectId: string) => {
-    if (key === githubLevels.key && active === `project:cloud:${projectId}` && fallbackSection) {
-      setActive(userSelection(fallbackSection.id));
-    }
+    if (key === githubLevels.key && active === `project:cloud:${projectId}`) leaveGoneProject();
   });
   const onCloudProjectDeleted = (project: Pick<CloudProject, "id" | "level">) => {
     leaveDeletedCloudProject(githubLevels.key, project.id);
@@ -686,11 +698,11 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
     () => new Set(availableSections.map((section) => section.id)),
     [availableSections],
   );
-  const cloudRepositories = useCloudComputerRepositories(me?.user.id ?? null,
+  const { repositories: cloudRepositories, list: recipeList } = useCloudComputerRepositories(me?.user.id ?? null,
     availableSectionIds.has("cloud-computer") ? cloudOrganization : null, pageActive);
   // unified-workspaces: one page per joined project. Members read the installed
   // repositories; owners and admins also see what their recipe adds.
-  const installedCloud = useCloudComputerV2CreateGate(pageActive && unified && organizationCloud).repositories;
+  const { repositories: installedCloud, list: installedList } = useCloudComputerV2CreateGate(pageActive && unified && organizationCloud);
   const projectCloudKey = unified && organizationCloud
     ? [...new Set([...cloudRepositories, ...(installedCloud ?? []).map(row => `${row.owner}/${row.name}`)])].join("\n")
     : "";
@@ -712,6 +724,13 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
     : selection.scope === "cloud-repo"
       ? joinedProjects.find(project => project.cloudRepository?.toLowerCase() === selection.repository.toLowerCase())
       : undefined;
+  const missingProject = useMissingProject(
+    unified && pageActive && selection.scope !== "user" && !currentProject && !currentCloudProject ? active : null,
+    local ? [] : !organization || !me ? null
+      : chosenCloudProject ? [githubLevels.projectList]
+      : selection.scope === "repo" ? [] : [installedList, recipeList].filter(list => list !== null),
+    leaveGoneProject,
+  );
   const joinedCloudProject = projectForRepository(githubLevels.projects, currentProject?.cloudRepository ?? currentProject?.github);
   // A non-default clone is chosen by its folder selection, so a link or a saved choice reopens it.
   const projectFolderId = currentProject && selection.scope === "repo" ? selection.repoId : null;
@@ -723,8 +742,7 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
     selection.scope === "user"
       ? (userSection(selection.section) ??
         fallbackSection)
-      : currentProject || currentCloudProject ? null
-      : unified ? fallbackSection
+      : unified ? null
       : local || selection.scope === "cloud-repo" ? null : fallbackSection;
   // Persist the fallback so reopening a gate cannot restore a retired selection.
   const selectedSection = selection.scope === "cloud-repo" || selection.scope === "project" ? null : selection.section;
@@ -746,10 +764,16 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
     availableSectionIds,
   );
 
-  // Hiding a panel clamps the shared scroller, so restore offsets by section.
-  const detailScrollRef = useScrollMemoryRef(
-    activeSection ? `settings:${owner}:${activeSection.id}` : null,
-  );
+  // One scroller hosts every page, and hiding a panel clamps it, so restore offsets by page.
+  // A repository's second folder is a page of its own; its default folder is the project's.
+  const otherFolder = projectFolderId !== currentProject?.local[0]?.id ? projectFolderId : null;
+  // A saved project whose list is still loading shows no page yet.
+  const detailPage = activeSection ? selection.scope === "user" ? activeSection.id : null
+    : currentProject ? `project:${currentProject.key}${otherFolder ? `|${otherFolder}` : ""}`
+    : currentCloudProject ? `project:cloud:${currentCloudProject.id}`
+    : !unified && selection.scope === "cloud-repo" ? `cloud-repo:${selection.repository}:${selection.tab}`
+    : null;
+  const detailScrollRef = useScrollMemoryRef(detailPage && `settings:${owner}:${detailPage}`, !activeSection);
 
   const handleBack = () => {
     if (!leaveSettingsInShellTab()) dispatch({ type: "RETURN_FROM_SETTINGS" });
@@ -769,6 +793,11 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
     }
     handleBack();
   });
+
+  const buildForProject = (project: SettingsProject) => {
+    const found = cloudOrganization && projectForRepository(githubLevels.projects, project.cloudRepository);
+    return found && cloudOrganization ? { organizationId: cloudOrganization.id, projectId: found.id, canEdit: found.canEdit } : null;
+  };
 
   const renderSectionNav = (section: SectionDef) => (
     <SectionNavButton
@@ -877,11 +906,18 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
                       {joinedProjects.map((project) => (
                         <SectionNavButton key={project.key} icon={FolderGit2} label={project.label}
                           isActive={currentProject?.key === project.key}
+                          onIntent={() => {
+                            const build = buildForProject(project);
+                            if (pageActive && build) prefetchReadyCopy(build.organizationId, build.projectId);
+                          }}
                           onClick={() => setActive(`project:${project.key}`)} />
                       ))}
                       {cloudOnlyProjects.map((project) => (
                         <SectionNavButton key={project.id} icon={FolderGit2} label={project.name}
                           isActive={currentCloudProject?.id === project.id}
+                          onIntent={() => {
+                            if (pageActive && cloudOrganization) prefetchReadyCopy(cloudOrganization.id, project.id);
+                          }}
                           onClick={() => setActive(`project:cloud:${project.id}`)} />
                       ))}
                     </div>
@@ -943,7 +979,7 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
               {currentProject && (
                 <div className="flex flex-col gap-8">
                   <header className="flex min-w-0 flex-col gap-1">
-                    <h1 className={PAGE_HEADING_CLS}>{currentProject.label}</h1>
+                    <h1 className={PROJECT_HEADING_CLS}>{currentProject.label}</h1>
                     <p className="text-fg2 m-0 truncate text-xs leading-4.5">{currentProject.subtitle}</p>
                   </header>
                   <ProjectPage key={`${currentProject.key}|${projectFolderId ?? ""}`} project={currentProject} surfaceActive={pageActive}
@@ -952,10 +988,7 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
                     cloudAvailable={organizationCloud && availableSectionIds.has("cloud-computer")}
                     canManageCloud={organization?.role === "owner" || organization?.role === "admin"}
                     sharing={projectSharing(currentProject)}
-                    readyCopy={(() => {
-                      const found = cloudOrganization ? projectForRepository(githubLevels.projects, currentProject.cloudRepository) : null;
-                      return found && cloudOrganization ? { organizationId: cloudOrganization.id, projectId: found.id } : null;
-                    })()}
+                    readyCopy={buildForProject(currentProject)}
                     deleteCloudProject={joinedCloudProject?.canEdit && cloudOrganization && (
                       <DeleteCloudProjectSection key={joinedCloudProject.id} organization={cloudOrganization} project={joinedCloudProject}
                         active={pageActive} matchedMacFolder={currentProject.local.length > 0} onDeleted={onCloudProjectDeleted} onDeleteFailed={githubLevels.refresh} />
@@ -969,7 +1002,7 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
               {currentCloudProject && cloudOrganization && githubLevels.projects && (
                 <div className="flex flex-col gap-8">
                   <header className="flex min-w-0 flex-col gap-1">
-                    <h1 className={PAGE_HEADING_CLS}>{currentCloudProject.name}</h1>
+                    <h1 className={PROJECT_HEADING_CLS}>{currentCloudProject.name}</h1>
                     <p className="text-fg2 m-0 truncate text-xs leading-4.5">{cloudProjectSubtitle(currentCloudProject, cloudOrganization.name, githubLevels.connections?.solo === true)}</p>
                   </header>
                   <CloudProjectPage key={currentCloudProject.id} project={currentCloudProject} organization={cloudOrganization}
@@ -979,6 +1012,9 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
                     onDeleted={onCloudProjectDeleted}
                     onOpenFolder={folder => setActive(repoSelection(folder.id, REPO_OVERVIEW))} />
                 </div>
+              )}
+              {missingProject.state && (
+                <MissingProject failed={missingProject.state === "failed"} retrying={missingProject.retrying} onRetry={missingProject.retry} />
               )}
               {newProject && cloudOrganization && githubLevels.projects && (
                 <NewProjectDialog organization={cloudOrganization} canManage={organization?.role === "owner" || organization?.role === "admin"} userKey={githubLevels.key} connections={githubLevels.connections}
@@ -1125,6 +1161,7 @@ function LocalGeneralPanel({ surfaceActive }: { surfaceActive: boolean }) {
   return (
     <div className="flex flex-col gap-8">
       <SettingsGroup>
+        <SendKeySetting />
         <FollowUpBehaviorSetting />
         <ShowInBetweenMessagesRow />
         <ShowAllStepsRow />
@@ -1147,6 +1184,7 @@ function PersonalGeneralPanel({ surfaceActive }: { surfaceActive: boolean }) {
   return (
     <div className="flex flex-col gap-8">
       <SettingsGroup title="Chat">
+        <SendKeySetting />
         <FollowUpBehaviorSetting />
         <ShowInBetweenMessagesRow />
         <ShowAllStepsRow />
@@ -1187,10 +1225,11 @@ function ShowInBetweenMessagesRow() {
 
 function ShowAllStepsRow() {
   const showAllSteps = useShowAllSteps();
+  const keys = useShortcutText("toggle-all-steps");
   return (
     <SettingsRow
       label="Show all steps"
-      hint="Work groups start open. ⌃O opens or folds them all."
+      hint={`Work groups start open.${keys ? ` ${keys} opens or folds them all.` : ""}`}
       htmlFor="show-all-steps"
     >
       <Switch

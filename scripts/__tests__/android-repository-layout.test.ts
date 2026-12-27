@@ -25,7 +25,7 @@ it("keeps the Android product outside the pnpm workspace", () => {
   );
 });
 
-it("shares only the iOS test data and the color tokens with the Android app", () => {
+it("shares only test data, color tokens and rules with the Android app", () => {
   const sources = files.filter(
     (file) => file.startsWith("apps/android/") && buildInput.test(file),
   );
@@ -35,6 +35,10 @@ it("shares only the iOS test data and the color tokens with the Android app", ()
       .filter((path) => path !== "../lint.xml"),
   );
   expect([...new Set(outside)].sort()).toEqual([
+    "../../apps/desktop/src/renderer/features/agent/composer-editor/long-paste.ts",
+    "../../packages/protocol/src/attachment-policy.ts",
+    "../../packages/protocol/src/builtin-commands.ts",
+    "../../packages/protocol/src/cloud-v2-prompts.ts",
     "../../styles/tokens/base.tokens.json",
     "../ios/AppTests/PuzzleVectors.json",
     "../ios/Tests/ZerosCoreTests/Fixtures",

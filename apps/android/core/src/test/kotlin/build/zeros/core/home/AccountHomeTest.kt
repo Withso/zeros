@@ -6,7 +6,9 @@ import build.zeros.core.OrganizationWorkspaceCapabilities
 import build.zeros.core.auth.AuthSession
 import build.zeros.core.auth.FakeServer
 import build.zeros.core.auth.Phone
+import build.zeros.core.chat.FakeSavedChats
 import build.zeros.core.live.FakeStreams
+import build.zeros.core.send.FakeSavedSends
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -42,7 +44,20 @@ class AccountHomeTest {
         fun start() {
             scope.cancel()
             scope = test.backgroundScope + SupervisorJob()
-            home = AccountHome(phone.account, API, session, streams, { null }, saved, isOnline, scope)
+            home =
+                AccountHome(
+                    account = phone.account,
+                    api = API,
+                    session = session,
+                    streams = streams,
+                    accountPictures = { null },
+                    saved = saved,
+                    savedChats = FakeSavedChats(),
+                    savedSends = FakeSavedSends(),
+                    sends = true,
+                    isOnline = isOnline,
+                    scope = scope,
+                )
             test.runCurrent()
         }
 
@@ -157,6 +172,22 @@ class AccountHomeTest {
             }
             app.server.online = false
             assertFalse(app.home.refresh())
+        }
+
+    @Test
+    fun `an open session hears that cloud workspaces were turned off`() =
+        app("One") { app ->
+            val desk = assertIs<AccountPlace.Inside>(app.place).home.desk("w1", "c1")
+            backgroundScope.launch { desk.attend() }
+            runCurrent()
+            assertFalse(desk.state.value.isCloudOff)
+            app.server.organizations =
+                listOf(
+                    organization("One").copy(workspaceCapabilities = OrganizationWorkspaceCapabilities(true, false)),
+                )
+            assertTrue(app.home.checkAgain())
+            runCurrent()
+            assertTrue(desk.state.value.isCloudOff)
         }
 
     @Test

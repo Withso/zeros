@@ -69,6 +69,8 @@ export async function runTeamSharingSmoke({ page, harnessBase, check }) {
       await expect(menu.getByRole("menuitemradio")).toHaveText(["By anyone", "By me", "Alex Rivera", "Jo Park", "Sam Lee"]);
       await menu.getByRole("menuitemradio", { name: "Alex Rivera" }).focus();
       await page.keyboard.press("Enter");
+      // The menu gives focus back once it has closed, which would take it from the Team list.
+      await expect(by).toBeFocused();
       await expect(by).toHaveText(/By Alex Rivera/);
       await expect(list.getByRole("listitem")).toHaveText(["Alex's workspace"]);
 

@@ -23,8 +23,12 @@ import { notifyAgentSendFailure } from "./agent-send-failure-toast";
 // AgentChat keeps no message state of its own: everything it renders comes
 // from useAgentSession.
 
-import { beginChatScrollNavigation, CHAT_SCROLL_NAVIGATION_EVENT, scrollChatToBoundary } from "./chat-scroll-navigation";
-import { createStepDisclosures, isToggleStepsShortcut, setActiveChatSteps, StepDisclosuresContext } from "./step-disclosures";
+import { beginChatScrollNavigation, CHAT_SCROLL_NAVIGATION_EVENT, scrollChatByPage, scrollChatToBoundary } from "./chat-scroll-navigation";
+import { chatOwnsKey } from "./chat-key-owner";
+import { ChatFindBar } from "./find/chat-find-bar";
+import { createFindFolds, FindFoldsContext } from "./find/find-folds";
+import { useFindHistory } from "./find/use-find-history";
+import { createStepDisclosures, setActiveChatSteps, StepDisclosuresContext } from "./step-disclosures";
 import { transcriptParentId } from "./transcript-parent";
 import { closeCanvasComposer, escapeCanvasComposer, useCanvasComposerHost, useCanvasComposerSlot } from "./canvas-composer-slot";
 import { useTranscriptHistoryStatus } from "./use-transcript-history-status";
@@ -106,7 +110,7 @@ import { openBackgroundCommand } from "../../shell/workbench/open-background-com
 import { BackgroundTasksCard } from "./background-task-activity";
 import { cloudQueuedPrompt } from "./cloud-queued-prompt";
 import { textFileAttachment } from "./composer-editor/attachment-io";
-import { chatAttachmentName, deliverReply, formatReply, replyMessage, replySendBlocker } from "./chat-selection";
+import { chatAttachmentName, copyFormulaSources, deliverReply, formatReply, replyMessage, replySendBlocker } from "./chat-selection";
 import { ChatSelectionPopup, stageChatText } from "./chat-selection-popup";
 import { agentActivity, chatAgentActivity } from "./agent-activity";
 import { backgroundBlocksPrompt } from "./background-task-state";
@@ -132,6 +136,7 @@ import { readPlan, isPlanReviewRequest } from "./renderers/plan-body";
 import { workOver } from "./renderers/handover-presentation";
 import { readParkedCloudPlan } from "./cloud-plan-review";
 import { CLOUD_PLAN_REVIEW_FEATURE } from "@zeros/protocol/cloud-v2-prompts";
+import { RestartAgentDialog } from "./restart-agent-dialog";
 import { WorkspaceDirectoryPicker } from "./workspace-directory-picker";
 import { useProjects } from "../../state/use-projects";
 import { readTurnRow, turnRowCache, turnRowKey } from "../../state/read-caches";
@@ -187,6 +192,7 @@ import { costBumpToastShown, markCostBumpToastShown } from "./device-local";
 import {
   bareInlineSlashCommand,
   slashCommandKind,
+  zerosRunsCommand,
 } from "../../platform/bridge/agent-events";
 import type { ContentBlock } from "../../platform/bridge/agent-events";
 import { useSlashCommands } from "./composer-editor/use-slash-commands";
@@ -219,6 +225,7 @@ import {
   warmPreparedSessionTools,
 } from "./session-tools-cache";
 import { useBridge, useBridgeStatus } from "../../platform/bridge/use-bridge";
+import { backgroundChatToast } from "../../platform/notify-user";
 import { useCloudWorkspaceCanEdit } from "../../state/use-cloud-workspace-can-edit";
 import type { ExecutionBoundaryPortStatus } from "@zeros/protocol/containment";
 import { createBrowserTab } from "@/renderer/shell/workbench/tab-model";
@@ -275,16 +282,19 @@ import {
 import { resolveModelConfiguration } from "./model-preferences";
 import { ProjectContextChip } from "./project-context-chip";
 import {
+  hasConfirmedAgents,
   invalidateAgentsCache,
   loadAgents,
   refreshAgents,
 } from "./agents-cache";
-import { invalidateCloudAgentRegistry, useWorkspaceAgents } from "./workspace-agent-registry";
+import { invalidateCloudAgentRegistry, useWorkspaceAgentsRead } from "./workspace-agent-registry";
 import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { canSwitchPristineChat } from "./pristine-chat";
+import { missingFiles, ownPrompts, sentFromHere, usePromptRecall, type PromptRecall } from "./prompt-recall";
 import { canReadCloudWorkspace, cloudCatalogGeneration, cloudWorkspaceDocument, subscribeCloudWorkspaces } from "../../state/cloud-workspace-catalog";
 import { isRunnableAgent } from "./agent-runnable";
+import { useSendKeyNames } from "../settings/send-key";
 import { requestProviderSettings, requestUserSettingsSection } from "../settings/settings-navigation";
 import { isSubscriptionProvider } from "../settings/subscription-connection";
 import { latestAuthenticationRecoveryTurn } from "./auth-prompt-recovery";
@@ -292,6 +302,7 @@ import { useAgentSessions } from "./sessions-hooks";
 import type { LocalQueuedPrompt } from "./local-prompt-admission";
 import { useStickyBottom } from "./use-sticky-bottom";
 import { navigationShortcutBlocked, resolveNavigationShortcut, type MessageNavigation } from "../../shared/lib/navigation-shortcuts";
+import { useShortcut } from "../../state/shortcuts";
 import { hasShortcutPriorityClaim } from "./shortcut-priority";
 import {
   groupMessagesIntoTurns,
@@ -338,6 +349,7 @@ import {
 import { collectPendingQuestionToolCallIds } from "./pending-question-tools";
 import {
   windowOlderMessages as ipcWindowOlderMessages,
+  probeOlderMessages,
   cachedWindowOlderMessages as ipcCachedWindowOlderMessages,
   truncateMessagesFrom as ipcTruncateMessagesFrom,
   persistTranscriptRow,
@@ -1105,7 +1117,7 @@ function AgentChatBody({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const organizationLocal = useSyncExternalStore(subscribeProjectCatalogChanges,
     () => !!localWorkspaceOrganizationId(chatThread?.folder ?? null));
-  const agentsList = useWorkspaceAgents(chatThread?.folder, interactive);
+  const { agents: agentsList, waking: agentsWaking, failed: agentsFailed, retry: retryAgents } = useWorkspaceAgentsRead(chatThread?.folder, interactive);
   const agentSessions = useAgentSessions();
   const cloudComputerV2 = useCloudWorkspaceAccountAccess(parseCloudWorkspaceKey(chatThread?.folder)?.organizationId);
   const cloudChatTarget = cloudComputerV2 ? parseCloudWorkspaceKey(chatThread?.folder) : null;
@@ -1752,11 +1764,20 @@ function AgentChatBody({
         <ModelPill
           onCloseFocus={() => modelPickerCloseFocusRef.current()}
           agents={agentsList}
-          agentsPending={cloudChat && agentsList === null}
+          agentsPending={agentsWaking}
+          agentsFailed={agentsFailed}
+          place={JSON.stringify([chatId, chatThread.folder])}
           organizationLocal={organizationLocal}
           agentId={stagedPick?.agentId ?? chatThread.agentId}
           initialize={stagedPick && isHarnessChange(chatThread.agentId, stagedPick.agentId) ? null : session.initialize}
           onRefreshModels={isCloudWorkspace(chatThread.folder) ? session.refreshModelCatalog : undefined}
+          onReadAgents={() => {
+            if (isCloudWorkspace(chatThread.folder)) {
+              if (agentsFailed) retryAgents();
+            } else if (!hasConfirmedAgents()) {
+              void loadAgents((force) => agentSessions.listAgents(force)).catch(() => {});
+            }
+          }}
           value={stagedPick ? stagedPick.model : chatThread.model}
           liveModel={stagedPick ? undefined : modelOption}
           disabled={!!liveOptions && sessionOptionsDisabled}
@@ -1861,6 +1882,9 @@ function AgentChatBody({
     switchAgentModel,
     conversationStarted,
     agentsList,
+    agentsWaking,
+    agentsFailed,
+    retryAgents,
     organizationLocal,
     cloudChat,
     agentSessions,
@@ -1992,11 +2016,29 @@ function AgentChatBody({
     [chatThread, updateChatSettings, session],
   );
 
+  // /restart: running work is never stopped before the person agrees to it.
+  const [confirmRestart, setConfirmRestart] = useState(false);
+  const restartClaude = useLatestCallback(async (stop: boolean) => {
+    if (!chatId) return;
+    if (workspaceProvisioning) {
+      toast.info("Nothing to restart yet", { description: "Claude starts when the workspace is ready." });
+      return;
+    }
+    const result = await agentSessions.restartAgent(chatId, { stop });
+    if (result === "busy") setConfirmRestart(true);
+    // The chat itself shows what failed.
+    if (result !== "restarted") return;
+    toast.success("Claude restarted", { ...backgroundChatToast(chatId, {}), id: `agent-restart-${chatId}` });
+    // The new process starts on first use. Reading its commands starts it now, so
+    // they are up to date and a conversation it can't resume shows its error early.
+    prepareSessionCommands();
+  });
+
   // Shared by the slash picker and bare-command submit.
   const runInlineSlashCommand = useCallback(
     (name: string): boolean => {
       if (!chatThread) return false;
-      if (slashCommandKind(chatThread.agentId, name) !== "inline") return false;
+      if (slashCommandKind(chatThread.agentId, name) !== "inline" && !zerosRunsCommand(sentSlashCommands, name)) return false;
       switch (name) {
         case "mcp":
           showComposerTools();
@@ -2037,6 +2079,9 @@ function AgentChatBody({
           // Compaction is not a prompt: no "/compact" bubble lands in the transcript, and
           // it narrates itself as an agent-output row.
           void session.compactContext?.();
+          return true;
+        case "restart":
+          void restartClaude(false);
           return true;
         case "goal":
           if(!goalsAvailable){toast.error("Goals are unavailable for this cloud chat.");return true;}
@@ -2096,6 +2141,8 @@ function AgentChatBody({
       goalsAvailable,
       chooseModel,
       showComposerTools,
+      sentSlashCommands,
+      restartClaude,
     ],
   );
 
@@ -2168,7 +2215,7 @@ function AgentChatBody({
     [terminalAgentId, terminalCwd, handleSignIn],
   );
 
-  const queueRows = useQueueRows();
+  const queueRows = useQueueRows(), recallRef = useRef<PromptRecall | null>(null);
   const { selectedRef: queueSelectedRef, editingRef: editingQueuedRef, keysRef: queueKeysRef, editingId: editingQueuedId, setSelectedId: setQueueSelectedId } = queueRows;
   const designFrameContext = useComposerDesignFrame({
     cwd: chatThread?.folder ?? session.cwd ?? undefined,
@@ -2193,10 +2240,11 @@ function AgentChatBody({
     availableSubagents: session.availableSubagents,
     placeholder: resolveComposerPlaceholder(conversationStarted),
     onSubmit: () => submitRef.current(),
+    onOpenRow: () => queueKeysRef.current.openRow(),
     onEscape: () => queueKeysRef.current.escape() || escapeCanvasComposer(chatId),
     onModEnter: () => queueKeysRef.current.modEnter(),
-    onArrowUp: () => queueKeysRef.current.arrowUp(),
-    onArrowDown: () => queueKeysRef.current.arrowDown(),
+    onArrowUp: () => queueKeysRef.current.arrowUp() || !!recallRef.current?.older(),
+    onArrowDown: () => queueKeysRef.current.arrowDown() || !!recallRef.current?.newer(),
     onDeleteKey: () => queueKeysRef.current.deleteKey(),
     onMoveUp: () => queueKeysRef.current.move(-1),
     onMoveDown: () => queueKeysRef.current.move(1),
@@ -2213,7 +2261,7 @@ function AgentChatBody({
       // Live-draft persistence PAUSES while a queued message is loaded for
       // editing — the editor holds the queued text, and snapshotting it
       // would clobber the stashed draft the edit restores on exit.
-      if (editingQueuedRef.current) return;
+      if (editingQueuedRef.current || recallRef.current?.shown()) return;
       updateLiveDraftRef.current();
     },
     // History keeps this editor mounted through recovery. Seed its parked
@@ -2351,6 +2399,7 @@ function AgentChatBody({
   // The visible half of sendInFlightRef: a send parked on a cold read or rebuild
   // can take tens of seconds, so the submit button shows its spinner meanwhile.
   const [sendPreparing, setSendPreparing] = useState(false);
+  const sendKey = useSendKeyNames();
 
   // Derived from the composer document, never a second list, so removing a chip
   // un-adds its pill with one direction of data flow.
@@ -2908,7 +2957,8 @@ function AgentChatBody({
     session.transcriptPresentation?.cloudCache?.revision,
   ]);
   // Probe SQLite once with a one-row read so a brand-new chat never loads.
-  const [hasOlder, setHasOlder] = useState(false);
+  // Null while that can't be told: find in chat must not call it the start.
+  const [hasOlder, setHasOlder] = useState<boolean | null>(false);
   // Far enough out that the next page usually arrives before the edge, close
   // enough that a chat parked mid-transcript never pages in unrequested history.
   const NEAR_TOP_PX = 600;
@@ -2956,13 +3006,14 @@ function AgentChatBody({
       }
       try {
         const cached = slot.transcriptState === "loading" && isCloudWorkspace(slot.cwd) ? slot.transcriptPresentation?.cloudCache : undefined;
-        const rows = cached ? (await ipcCachedWindowOlderMessages(chatId, 1, oldest.id, cached))?.messages ?? []
-          : await ipcWindowOlderMessages(chatId, 1, oldest.id);
+        const rows = cached ? (await ipcCachedWindowOlderMessages(chatId, 1, oldest.id, cached))?.messages ?? null
+          : await probeOlderMessages(chatId, oldest.id);
         if (cancelled) return;
         const current = useSessionsStore.getState().sessions[chatId];
         if (!canApplyHistoryPage(slot, current)) return;
-        if (rows.length === 0) {
-          setHasOlder(false);
+        if (!rows?.length) {
+          // This Mac's copy of a cloud chat can end before the chat does.
+          setHasOlder(cached ? null : false);
           return;
         }
         // Deduplicate against memory: in-memory order can differ from SQLite's arrival
@@ -2972,13 +3023,13 @@ function AgentChatBody({
         const hasGenuineOlder = rows.some((r) => !present.has(r.id));
         setHasOlder(hasGenuineOlder);
       } catch {
-        // SQLite/IPC unavailable (browser harness) — leave hasOlder
-        // at false; loadOlder is a no-op there anyway.
+        // SQLite/IPC unavailable (browser harness) or offline. loadOlder
+        // stays a no-op, as with false.
         if (
           !cancelled &&
           canApplyHistoryPage(slot, useSessionsStore.getState().sessions[chatId])
         ) {
-          setHasOlder(false);
+          setHasOlder(null);
         }
       }
     };
@@ -3085,7 +3136,6 @@ function AgentChatBody({
         // reader holds expanded history — see the re-arm effect below.
         historyExpanded: true,
       });
-      if (older.length < LOAD_OLDER_PAGE) setHasOlder(false);
     } catch (err) {
       if (
         olderPageRequestRef.current === request &&
@@ -3125,7 +3175,7 @@ function AgentChatBody({
     try {
       const read = await readHistoryThrough(
         (cursor) => readOlderHistoryPage(chatId, slot, cursor, LOAD_OLDER_PAGE),
-        { cursor: oldest.id, targetId: id, pageSize: LOAD_OLDER_PAGE, maxPages: LOAD_THROUGH_MAX_PAGES, isCurrent: current },
+        { cursor: oldest.id, targetId: id, maxPages: LOAD_THROUGH_MAX_PAGES, isCurrent: current },
       );
       if (!read) return;
       const { found, exhausted, cachedPage } = read;
@@ -3159,6 +3209,9 @@ function AgentChatBody({
       }
     }
   }, [chatId]);
+  const findHistory = useFindHistory({
+    chatId, surfaceActiveRef, requestRef: olderPageRequestRef, epochRef: olderPageEpochRef, readPage: readOlderHistoryPage,
+  });
   // Auto-page older history near the top. Each prepend pushes the viewport down,
   // and the next scroll event re-evaluates nearTop, so loading chains only while
   // the reader keeps pulling up.
@@ -3178,12 +3231,14 @@ function AgentChatBody({
   }, [surfaceActive, scrollEl, nearTop, hasOlder, loadingOlder, loadOlder]);
   // Back at the bottom, trim to the live window again and clear
   // historyExpanded; scrolling up pages the trimmed rows back in from disk.
+  // An open find bar still counts the older rows, so they stay until it closes.
+  const [findOpen, setFindOpen] = useState(false);
   useEffect(() => {
-    if (!chatId || !isAtBottom) return;
+    if (!chatId || !isAtBottom || findOpen) return;
     const slot = useSessionsStore.getState().sessions[chatId];
     if (!slot?.historyExpanded) return;
     useSessionsStore.getState().patchSession(chatId, bottomTrimPatch(slot));
-  }, [chatId, isAtBottom]);
+  }, [chatId, isAtBottom, findOpen]);
 
   // Older builds persisted mode_switch rows; drop them before grouping so they
   // neither render as unknown rows nor form an empty leading turn.
@@ -3233,7 +3288,7 @@ function AgentChatBody({
     stableCheckpointsRef.current = next;
     return next;
   }, [turns]);
-  const promptIndex = useChatPromptIndex(chatId ?? null, surfaceActive && hasOlder, checkpoints[0]?.id);
+  const promptIndex = useChatPromptIndex(chatId ?? null, surfaceActive && !!hasOlder, checkpoints[0]?.id);
   const railCheckpoints = useMemo(() => mergePromptIndex(promptIndex, checkpoints), [promptIndex, checkpoints]);
   // The rail's own list-change effect runs first (child effects precede this
   // one), so the jump's pin is not cleared by the prepend it follows.
@@ -3282,65 +3337,51 @@ function AgentChatBody({
   // Message shortcuts use the checkpoint rail; panel shortcuts reach the
   // scroll boundaries. Capture reaches the rich composer; DOM ownership keeps
   // retained chats and other columns from reacting to the focused pane's key.
+  const ownsKey = useCallback((e: KeyboardEvent) => {
+    if (hasShortcutPriorityClaim() || navigationShortcutBlocked(e)) return false;
+    const { activePage, activeChatId } = useWorkspaceStore.getState();
+    if (chatId && (activePage !== "workspace" || activeChatId !== chatId)) return false;
+    const owner = scrollRef.current?.closest("[data-pane-root]") ?? scrollRef.current?.closest(".zeros-agent-surface");
+    return e.target instanceof Node && !!owner?.contains(e.target);
+  }, [chatId]);
+  const scrollTo = (boundary: "top" | "bottom") => () => {
+    pendingHydrateRestoreRef.current = null;
+    scrollChatToBoundary(scrollRef.current!, boundary);
+  };
+  const panelKeys = { enabled: surfaceActive, capture: true, when: ownsKey };
+  useShortcut("scroll-agent-panel-top", scrollTo("top"), panelKeys);
+  useShortcut("scroll-agent-panel-bottom", scrollTo("bottom"), panelKeys);
   useEffect(() => {
     if (!surfaceActive) return;
     const handler = (e: KeyboardEvent) => {
-      if (hasShortcutPriorityClaim() || navigationShortcutBlocked(e)) return;
       const shortcut = resolveNavigationShortcut(e);
-      if (shortcut?.kind !== "message" && shortcut?.kind !== "agent-panel-scroll") return;
-      if (chatId) {
-        const workspaceState = useWorkspaceStore.getState();
-        if (
-          workspaceState.activePage !== "workspace" ||
-          workspaceState.activeChatId !== chatId
-        ) {
-          return;
-        }
-      }
-      const el = scrollRef.current;
-      if (!el) return;
-      const owner = el.closest("[data-pane-root]") ?? el.closest(".zeros-agent-surface");
-      if (!(e.target instanceof Node) || !owner?.contains(e.target)) return;
-      if (shortcut.kind === "agent-panel-scroll") {
-        e.preventDefault();
-        e.stopPropagation();
+      if ((shortcut?.kind !== "message" && shortcut?.kind !== "agent-panel-page") || !ownsKey(e)) return;
+      if (shortcut.kind === "agent-panel-page") {
         pendingHydrateRestoreRef.current = null;
-        scrollChatToBoundary(el, shortcut.direction);
-        return;
-      }
-      if (checkpointNavigateRef.current?.(shortcut.direction)) {
-        e.preventDefault();
-        e.stopPropagation();
-      }
-    };
-    window.addEventListener("keydown", handler, true);
-    return () => window.removeEventListener("keydown", handler, true);
-  }, [chatId, surfaceActive]);
-
-  // ⌃O opens or folds every step in this chat. Unlike the scroll keys it also
-  // works with nothing focused, the usual state after reading the transcript.
-  const [steps] = useState(createStepDisclosures);
-  useEffect(() => {
-    if (transcriptActive) return setActiveChatSteps(steps);
-  }, [transcriptActive, steps]);
-  useEffect(() => {
-    if (!transcriptActive) return;
-    const handler = (e: KeyboardEvent) => {
-      if (!isToggleStepsShortcut(e) || hasShortcutPriorityClaim() || navigationShortcutBlocked(e)) return;
-      if (useWorkspaceStore.getState().activePage !== "workspace") return;
-      const owner = scrollRef.current?.closest("[data-pane-root]") ?? scrollRef.current?.closest(".zeros-agent-surface");
-      const target = e.target;
-      const unfocused = target === document.body || target === document.documentElement;
-      // Ask agent portals this chat's composer onto the Design canvas.
-      const inSlot = target instanceof Node && Boolean(canvasComposerSlotRef.current?.contains(target));
-      if (!owner || !(target instanceof Node) || (!unfocused && !inSlot && !owner.contains(target))) return;
-      if (!steps.toggle()) return;
+        scrollChatByPage(scrollRef.current!, shortcut.direction);
+      } else if (!checkpointNavigateRef.current?.(shortcut.direction)) return;
       e.preventDefault();
       e.stopPropagation();
     };
     window.addEventListener("keydown", handler, true);
     return () => window.removeEventListener("keydown", handler, true);
+  }, [ownsKey, surfaceActive]);
+
+  // ⌃O opens or folds every step in this chat. Unlike the scroll keys it also
+  // works with nothing focused, the usual state after reading the transcript.
+  const [steps] = useState(createStepDisclosures);
+  const [findFolds] = useState(createFindFolds);
+  useEffect(() => {
+    if (transcriptActive) return setActiveChatSteps(steps);
   }, [transcriptActive, steps]);
+  useShortcut("toggle-all-steps", () => steps.toggle(), {
+    enabled: transcriptActive,
+    capture: true,
+    when: (e) => {
+      if (hasShortcutPriorityClaim() || navigationShortcutBlocked(e) || useWorkspaceStore.getState().activePage !== "workspace") return false;
+      return chatOwnsKey(e.target, scrollRef.current, canvasComposerSlotRef.current);
+    },
+  });
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   openPreviewRef.current = openPreview;
@@ -3725,7 +3766,9 @@ function AgentChatBody({
   // typed below queues behind the turn (Send now steers it in). A blocking
   // card holds the keyboard, so its shortcuts work until the user clicks into
   // the composer (see composerCardDock).
-  const pendingQuestion = session.pendingQuestions?.[0] ?? null;
+  // Stop ends a question too: in Cloud its card is gone while Stop is on its way, and back if that is refused.
+  const stoppingCloud = isCloudWorkspace(session.cwd) && !!session.cloudStop && session.cloudStop.state !== "failed";
+  const pendingQuestion = stoppingCloud ? null : session.pendingQuestions?.[0] ?? null;
   const questionCardActive = !!pendingQuestion && !permissionCardActive && !asksForComputer;
   const blockingQuestionActive = questionCardActive && pendingQuestion?.request.blocking === true;
   const { concealed: composerConcealed, cardHoldsKeyboard } = composerCardDock({
@@ -3991,18 +4034,8 @@ function AgentChatBody({
     ];
     const rawText = override ?? snapshot?.displayText ?? "";
     const displayText = rawText.trim();
-    // A permission gate holds the turn but not the composer: the send queues behind
-    // it. During plan review a typed follow-up denies the review (Claude keeps
-    // planning) and becomes the next prompt.
-    const permissionSend = sendPastPermission({
-      permissionPending: !!session.pendingPermission,
-      planReview: !!planReview,
-      status: session.status,
-    });
-    if (permissionSend === "hold") return;
-    if (permissionSend === "revise-plan") denyPlanReview();
-    // A bare /plan, /fast, /ultracode or /compact runs its action instead of
-    // sending; a terminal command (/mcp, /login) opens the embedded terminal.
+    // A bare /plan, /fast, /ultracode, /compact or /restart runs its action instead
+    // of sending; a terminal command (/mcp, /login) opens the embedded terminal.
     const importCount = extras?.imports?.length ?? 0;
     const extraAttachCount =
       (extras?.extraAttachments?.length ?? 0) +
@@ -4014,15 +4047,30 @@ function AgentChatBody({
       session.agentId ?? chatThread?.agentId,
       displayText,
       commandHasAttachments,
+      sentSlashCommands,
     );
-    if (inlineCommand && runInlineSlashCommand(inlineCommand)) {
+    const ranInlineCommand = () => {
+      if (!inlineCommand || !runInlineSlashCommand(inlineCommand)) return false;
       if (parked) releaseParked();
       else if (override === undefined) {
         clearComposer();
         if (chatId) dispatch({ type: "CLEAR_CHAT_DRAFT", chatId });
       }
-      return;
-    }
+      return true;
+    };
+    // A restart asks before it ends the turn, so it answers no card on its way.
+    if (inlineCommand === "restart" && ranInlineCommand()) return;
+    // A permission gate holds the turn but not the composer: the send queues behind
+    // it. During plan review a typed follow-up denies the review (Claude keeps
+    // planning) and becomes the next prompt.
+    const permissionSend = sendPastPermission({
+      permissionPending: !!session.pendingPermission,
+      planReview: !!planReview,
+      status: session.status,
+    });
+    if (permissionSend === "hold") return;
+    if (permissionSend === "revise-plan") denyPlanReview();
+    if (ranInlineCommand()) return;
     if (
       displayText.length === 0 &&
       localAttachments.length === 0 &&
@@ -4667,6 +4715,14 @@ function AgentChatBody({
     }),
   });
 
+  recallRef.current = usePromptRecall({
+    editor: composer,
+    interactive,
+    prompts: () => editingQueuedRef.current ? [] : ownPrompts(presentLeadingPrompt(visibleMessages, leadingPrompt),
+      message => sentFromHere(chatId, message.id, session.cloudOutbox)),
+    missing: files => missingFiles(session.cwd ?? chatThread?.folder, files),
+  });
+
   // The editor's Enter keymap calls this through a ref (handleSend is defined
   // after the editor hook). Enter routes by mode: save the queued edit →
   // open the selected queued row → send the draft.
@@ -5068,7 +5124,7 @@ function AgentChatBody({
       {childTool && <section id={`${childTabId}-child`} role="tabpanel" aria-labelledby={`${childTabId}-child-tab`}
         className={childActive ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
         {childActive && hostSurfaceActive && <>
-          <div className="zeros-agent-scrollbar min-h-0 flex-1 overflow-y-auto">
+          <div className="zeros-agent-scrollbar min-h-0 flex-1 overflow-y-auto" onCopy={copyFormulaSources}>
             <div className="mx-auto w-full max-w-(--chat-column) px-7 py-6">
               <SubagentCard inTab message={childTool} ctx={{ ...transcriptCtx, attachmentImagesActive: true }} />
             </div>
@@ -5099,6 +5155,7 @@ function AgentChatBody({
         <Conversation
           ref={setScrollContainer}
           data-agent-diff-collision-boundary=""
+          onCopy={copyFormulaSources}
           // `isolate` keeps everything layered inside the transcript (code
           // gutters, copy buttons) under the top fade and the rail. A docked
           // summary island floats over the pane's right side: the padding keeps
@@ -5200,6 +5257,7 @@ function AgentChatBody({
               </p>
             )}
             <StepDisclosuresContext.Provider value={steps}>
+            <FindFoldsContext.Provider value={findFolds}>
             {turns.map((turn, i) => {
               // A steer starts a new VISUAL prompt segment but remains inside
               // the same provider turn. Only the visual tail owns sticky/tail
@@ -5268,6 +5326,7 @@ function AgentChatBody({
                 />
               );
             })}
+            </FindFoldsContext.Provider>
             </StepDisclosuresContext.Provider>
             {!readOnly && isCloudWorkspace(session.cwd) && (session.cloudStop?.state === "unconfirmed" || session.cloudStop?.state === "failed") && (
               <AgentNotice
@@ -5335,6 +5394,23 @@ function AgentChatBody({
           onLoadCheckpoint={loadThroughCheckpoint}
           jumpRef={checkpointJumpRef}
         />
+        <ChatFindBar
+          key={`find:${chatId}`}
+          active={transcriptActive}
+          scroller={scrollEl}
+          composerSlotRef={canvasComposerSlotRef}
+          folds={findFolds}
+          cardHoldsKeyboard={cardHoldsKeyboard}
+          messages={session.messages}
+          turns={turns}
+          subagentChildren={subagentChildren}
+          editBaselines={editBaselines}
+          live={isStreaming}
+          liveTextSource={liveTextSource}
+          hasOlder={hasOlder !== false}
+          history={findHistory}
+          onOpenChange={setFindOpen}
+        />
       </div>
 
       {/* relative so Jump to latest anchors to the composer's top edge, outside
@@ -5376,6 +5452,7 @@ function AgentChatBody({
             canSend,
             canSave: queuedEditHasContent,
           })}
+          sendKey={sendKey}
           place={{
             // MCP toasts float above the dock, centred in the chat column
             // (B17); clear of Jump to latest while it shows.
@@ -5487,6 +5564,8 @@ function AgentChatBody({
                     key={pendingQuestion.questionId}
                     request={pendingQuestion.request}
                     onRespond={(response) => session.respondToQuestion(response)}
+                    onStop={() => void session.cancel()}
+                    expiryStops={isCloudWorkspace(session.cwd)}
                   />
                 )}
                 {/* Plan review (Claude's ExitPlanMode): a standalone card above the
@@ -5588,6 +5667,18 @@ function AgentChatBody({
           cwd={chatThread.folder}
           onLink={linkDirectory}
           onUnlink={removeDirectory}
+        />
+      )}
+      {confirmRestart && interactive && (
+        <RestartAgentDialog
+          session={session}
+          queuedCount={queuedMessages.length}
+          onCancel={() => setConfirmRestart(false)}
+          onConfirm={() => {
+            setConfirmRestart(false);
+            void restartClaude(true);
+          }}
+          onCloseFocus={focusComposer}
         />
       )}
       <TranscriptPickerDialog

@@ -1,5 +1,6 @@
 import { create } from "zustand";
 
+import type { DesignCardSpot } from "../design-selection-placement";
 import { foldDesignFrames, revealDesignLayerPath } from "./design-layer-disclosure";
 import { designWorkspaceView, hasDesignSelection, useDesignWorkspaceUiStore, type DesignWorkspaceViewState } from "./design-workspace-ui";
 
@@ -58,9 +59,21 @@ export function toggleDesignWarnings(workspaceId: string): void {
 export const useDesignCardAroundOpen = (): boolean => useDesignCardStore((state) => state.aroundOpen);
 export const setDesignCardAroundOpen = (aroundOpen: boolean): void => useDesignCardStore.setState({ aroundOpen });
 
-/** Open cards that are out of view together with their frame. */
-const outOfView = new WeakSet<DesignCardState>();
-export const setDesignCardOutOfView = (card: DesignCardState, out: boolean): void => { outOfView[out ? "add" : "delete"](card); };
+/** Where a person put an open card. It stays there until it is closed; the next
+ * one opens at its usual place. The words of a text have no state of their own
+ * here: what they are typed in stands for it. */
+const spots = new WeakMap<object, DesignCardSpot>(), spotListeners = new WeakMap<object, Set<() => void>>();
+export const designCardSpot = (card: object | null | undefined): DesignCardSpot | null => (card && spots.get(card)) ?? null;
+export function setDesignCardSpot(card: object, spot: DesignCardSpot | null): void {
+  if (spot) spots.set(card, spot);
+  else spots.delete(card);
+  for (const listener of spotListeners.get(card) ?? []) listener();
+}
+export function observeDesignCardSpot(card: object, listener: () => void): () => void {
+  const listeners = spotListeners.get(card) ?? new Set();
+  spotListeners.set(card, listeners.add(listener));
+  return () => { listeners.delete(listener); };
+}
 
 /** The frame Layers belongs to, also after what was selected in it is deleted. */
 const frameAtHand = (view: DesignWorkspaceViewState): string | null =>
@@ -95,12 +108,6 @@ export function shownDesignCard(workspaceId: string, kind: DesignCardKind): Desi
   return card && !designOnlyCanvas(workspaceId) && shows(kind, card, designWorkspaceView(workspaceId)) ? card : null;
 }
 
-/** Whether a person sees the card: not while its frame took it out of view. */
-const seen = (workspaceId: string, kind: DesignCardKind): boolean => {
-  const card = shownDesignCard(workspaceId, kind);
-  return card !== null && !outOfView.has(card);
-};
-
 const setCard = (workspaceId: string, kind: DesignCardKind, card: DesignCardState | undefined) =>
   useDesignCardStore.setState(({ byWorkspace }) => ({ byWorkspace: { ...byWorkspace, [workspaceId]: { ...byWorkspace[workspaceId], [kind]: card } } }));
 
@@ -114,11 +121,11 @@ export function forgetDesignCards(workspaceId: string): void {
   if (useDesignCardStore.getState().warnings === workspaceId) useDesignCardStore.setState({ warnings: null });
 }
 
-/** Closes the card a person sees, else opens one for the frame at hand, or with
+/** Closes the card that shows, else opens one for the frame at hand, or with
  * every frame of the page as one row each. */
 export function toggleDesignLayersCard(workspaceId: string, pageFrames: readonly string[] = []): void {
   const back = bringDesignPanelsBack(workspaceId);
-  if (seen(workspaceId, "layers")) {
+  if (shownDesignCard(workspaceId, "layers")) {
     if (!back) closeDesignCard(workspaceId, "layers");
     return;
   }
@@ -133,7 +140,7 @@ export function toggleDesignLayersCard(workspaceId: string, pageFrames: readonly
  * selected the full panel opens. Where that panel is open, the card replaces it. */
 export function toggleDesignStyleCard(workspaceId: string): void {
   const back = bringDesignPanelsBack(workspaceId);
-  if (seen(workspaceId, "style")) {
+  if (shownDesignCard(workspaceId, "style")) {
     if (!back) closeDesignCard(workspaceId, "style");
     return;
   }
@@ -149,4 +156,14 @@ export function toggleDesignStyleCard(workspaceId: string): void {
 export function toggleDesignFullPanel(workspaceId: string): void {
   const back = bringDesignPanelsBack(workspaceId);
   useDesignWorkspaceUiStore.getState().setPanels(workspaceId, { propertiesOpen: back || !designWorkspaceView(workspaceId).propertiesOpen });
+}
+
+/** Reads which panels are open, and gives back what opens and closes them so again. */
+export function rememberDesignPanels(workspaceId: string): () => void {
+  const cards = useDesignCardStore.getState(), { propertiesOpen } = designWorkspaceView(workspaceId);
+  return () => {
+    useDesignCardStore.setState(cards);
+    if (designWorkspaceView(workspaceId).propertiesOpen !== propertiesOpen)
+      useDesignWorkspaceUiStore.getState().setPanels(workspaceId, { propertiesOpen });
+  };
 }

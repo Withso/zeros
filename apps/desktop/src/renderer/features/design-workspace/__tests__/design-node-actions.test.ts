@@ -3,7 +3,7 @@ import { designWorkspaceView, resetDesignWorkspaceUiForTests, useDesignWorkspace
 import { resetDesignRuntimeStoreForTests, useDesignRuntimeStore } from "../state/design-runtime-store";
 
 const mocks = vi.hoisted(() => ({ edit: vi.fn(), snapshots: new Map(), selectNodes: vi.fn(), selectFrame: vi.fn(), hold: vi.fn(),
-  measured: vi.fn(), layers: undefined as unknown, undoing: undefined as Promise<void> | undefined }));
+  measured: vi.fn(), layers: undefined as unknown, undoing: undefined as Promise<void> | undefined, pressing: false }));
 vi.mock("../state/design-workspace-cache", () => ({
   applyDesignEditCached: mocks.edit,
   designWorkspaceSnapshotCache: { peekSnapshot: (id: string) => ({ data: mocks.snapshots.get(id) }) },
@@ -14,6 +14,7 @@ vi.mock("../state/design-workspace-cache", () => ({
   waitAsDesignCommand: (_: string, earlier: Promise<void>) => earlier,
 }));
 vi.mock("../state/design-selection", () => ({ selectDesignNodes: mocks.selectNodes, selectDesignFrame: mocks.selectFrame,
+  designPressIsLooking: () => mocks.pressing,
   designLayersAfter: async (id: string, undoing: Promise<void>) => {
     await undoing;
     return mocks.layers ?? { view: designWorkspaceView(id), left: false };
@@ -29,6 +30,7 @@ beforeEach(() => {
   resetDesignRuntimeStoreForTests();
   mocks.undoing = undefined;
   mocks.layers = undefined;
+  mocks.pressing = false;
   mocks.snapshots.clear();
   mocks.snapshots.set("local", { frames: [frame, other] });
   useDesignWorkspaceUiStore.getState().setSelection("local", frame.file, "nested");
@@ -296,11 +298,12 @@ describe("canvas node commands", () => {
     expect(mocks.selectNodes).not.toHaveBeenCalled();
   });
 
-  it.each(["selection", "owner"])("does not steal a later %s when a duplicate confirms", async change => {
+  it.each(["selection", "press", "owner"])("does not steal a later %s when a duplicate confirms", async change => {
     let release!: (value: unknown) => void;
     mocks.edit.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
     const pending = applyDesignNodeAction({ workspaceId: "local", folder: "/design", action: "duplicate" });
     if (change === "selection") useDesignWorkspaceUiStore.getState().setSelection("local", other.file, "other");
+    else if (change === "press") mocks.pressing = true;
     else useDesignWorkspaceUiStore.setState(state => ({ byWorkspace: { ...state.byWorkspace,
       local: { ...state.byWorkspace.local!, ownerRevision: (state.byWorkspace.local!.ownerRevision ?? 0) + 2 } } }));
     release({ snapshot: { frames: [frame] } });

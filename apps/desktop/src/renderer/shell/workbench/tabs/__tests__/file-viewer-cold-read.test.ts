@@ -114,7 +114,7 @@ describe.each(["/repo", cloud, cloud.replace("cloud:", "remote:")])("a file tab 
   it("keeps a confirmed deletion visible without retrying the read", async () => {
     await showInFrame({ data: { kind: "error", path, bytes: 0, error: missing } });
     const body = document.querySelector("[data-testid='files-viewer-body']")!;
-    expect(body.textContent).toBe(missing);
+    expect(body.textContent).toBe("This file no longer exists on disk.");
     expect(body.closest("[aria-hidden='true']")).toBeNull();
     expect(document.querySelector("[data-workbench-banner]:not([hidden])")).toBeNull();
     expect(read.load).toHaveBeenCalledTimes(1);

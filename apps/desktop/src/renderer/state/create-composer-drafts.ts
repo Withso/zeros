@@ -1,10 +1,12 @@
-import { isAttachmentSourceId, validateAttachmentFile } from "@zeros/protocol/attachment-policy";
 import { useCallback, useSyncExternalStore } from "react";
+import { createDraftNotes } from "./create-draft-notes";
+import { chatSpeed, type ChatSpeed } from "@zeros/protocol/codex-service-tiers";
+import { isAttachmentSourceId, validateAttachmentFile } from "@zeros/protocol/attachment-policy";
 import { registerAttachmentSourceOwner } from "../features/agent/attachment-source-retention";
 import type { ComposerAttachment } from "../features/agent/composer-attachments";
-import { composerDraftHasPayload } from "./composer-draft-payload";
+import { composerDraftHasPayload, joinComposerDrafts } from "./composer-draft-payload";
 import { isRemoteDestinationValue } from "./remote-destination";
-import type { ComposerDraft } from "./store";
+import type { ChatEffort, ComposerDraft } from "./store";
 
 export const CREATE_DRAFT_STORAGE_KEY = "zeros:create-composer-drafts:v1";
 export const MAX_CREATE_DRAFTS = 128;
@@ -27,6 +29,26 @@ export interface CreateDraftRecord {
 export interface CreateComposerDraft extends ComposerDraft {
   /** Local directory references belong to the same unsent document as pills. */
   additionalDirectories?: string[];
+  /** The model picked for this text. Without one it goes to the default. */
+  choice?: CreateModelChoice;
+}
+/** Never with a permission mode: that one starts anew each time. */
+export interface CreateModelChoice {
+  agentId: string;
+  agentName: string;
+  model: string | null;
+  modelLabel?: string;
+  effort: ChatEffort;
+  speed: ChatSpeed;
+}
+
+const EFFORTS: readonly string[] = ["low", "medium", "high", "xhigh", "max", "ultracode", "persistent"] satisfies ChatEffort[];
+const isName = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 512;
+/** One this version can't read is left out, never the text it belongs to. */
+function modelChoice(value: unknown): CreateModelChoice | undefined {
+  const { agentId, agentName, model, modelLabel, effort, speed } = (value ?? {}) as Partial<CreateModelChoice>;
+  if (!isName(agentId) || !isName(agentName) || model !== null && !isName(model) || !EFFORTS.includes(effort!)) return undefined;
+  return { agentId, agentName, model, ...(isName(modelLabel) ? { modelLabel } : {}), effort: effort!, speed: chatSpeed(speed) };
 }
 
 function hasPayload(draft: CreateComposerDraft | undefined): boolean {
@@ -95,8 +117,9 @@ function validDraft(value: unknown): value is CreateComposerDraft {
 }
 
 function draftJson(draft: CreateComposerDraft): string {
+  const choice = modelChoice(draft.choice);
   return JSON.stringify({ text: draft.text, json: draft.json ?? null, attachments: draft.attachments.map(attachmentMetadata),
-    ...(draft.additionalDirectories?.length ? { additionalDirectories: draft.additionalDirectories } : {}) });
+    ...(draft.additionalDirectories?.length ? { additionalDirectories: draft.additionalDirectories } : {}), ...(choice ? { choice } : {}) });
 }
 
 /** Bounded metadata only. An exhausted quota never evicts another unsent draft
@@ -108,10 +131,11 @@ export class CreateComposerDraftStore {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private dirty = false;
   private listeners = new Set<(key: string) => void>();
+  private moveListeners = new Set<(from: string, to: string) => void>();
   private errorListeners = new Set<() => void>();
   private ownerCounts = new Map<string, number>();
   private presenceListeners = new Map<string, Set<() => void>>();
-  constructor(private readonly storage: DraftStorage | undefined) {
+  constructor(private readonly storage: DraftStorage | undefined, private readonly notes?: typeof createDraftNotes) {
     try {
       const raw = storage?.getItem(CREATE_DRAFT_STORAGE_KEY);
       if (!raw || raw.length > MAX_STORE_BYTES) return;
@@ -178,6 +202,8 @@ export class CreateComposerDraftStore {
     if (!pending || !pendingKey) return undefined;
     this.records.delete(pendingKey);
     this.records.set(key, pending);
+    this.moved(pendingKey, key);
+    this.notes?.move(pendingKey, key);
     this.changed(pendingKey);
     this.changed(key);
     return pending.record;
@@ -192,14 +218,38 @@ export class CreateComposerDraftStore {
     if (hasPayload(this.records.get(to)?.record.draft)) return false;
     this.records.delete(from);
     this.records.set(to, source);
+    this.notes?.move(from, to);
     if (fromScope.owner !== toScope.owner) {
       this.changePresence(fromScope.owner, -1);
       this.changePresence(toScope.owner, 1);
     }
+    this.moved(from, to);
     this.changed(from);
     this.changed(to);
     return true;
   }
+  /** The project of `from` is gone and Create opens another one: its words move there, after a text that is
+   * there already. False leaves both as they are. */
+  moveInto(from: string, to: string): boolean {
+    const fromScope = parseCreateComposerDraftKey(from), toScope = parseCreateComposerDraftKey(to);
+    const words = this.get(from)?.draft, own = this.get(to)?.draft;
+    if (from === to || !words || !toScope || fromScope?.owner !== toScope.owner || fromScope.placement !== toScope.placement) return false;
+    if (!hasPayload(own)) return this.carry(from, to);
+    const directories = [...new Set([...own!.additionalDirectories ?? [], ...words.additionalDirectories ?? []])], choice = words.choice ?? own!.choice;
+    try {
+      this.set(to, { ...joinComposerDrafts(own, words)!, ...(directories.length ? { additionalDirectories: directories } : {}), ...(choice ? { choice } : {}) });
+    } catch { return false; }
+    this.moved(from, to);
+    this.notes?.move(from, to);
+    this.delete(from);
+    return true;
+  }
+  /** The words at `from` are at `to` now, also after a text that was there. */
+  onMove(listener: (from: string, to: string) => void): () => void {
+    this.moveListeners.add(listener);
+    return () => { this.moveListeners.delete(listener); };
+  }
+  private moved(from: string, to: string): void { for (const listener of this.moveListeners) listener(from, to); }
   subscribe(listener: (key: string) => void): () => void {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
@@ -232,9 +282,28 @@ export class CreateComposerDraftStore {
     const record = this.get(key);
     if (!record || revision !== undefined && record.revision !== revision) return false;
     this.records.delete(key);
+    this.notes?.move(key);
     if (hasPayload(record.draft)) this.changePresence(parseCreateComposerDraftKey(key)!.owner, -1);
     this.changed(key);
     return true;
+  }
+  keysFor(owner: string, placement: CreateDraftScope["placement"]): string[] {
+    return [...this.records.keys()].filter(key => {
+      const scope = parseCreateComposerDraftKey(key);
+      return scope?.owner === owner && scope.placement === placement;
+    });
+  }
+  removeLocalProject(owns: (project: string) => boolean): void {
+    for (const key of this.keysFor("local", "local")) {
+      const project = parseCreateComposerDraftKey(key)?.project;
+      // Never combine two waiting removals. The next text stays under its
+      // original key until an empty box is available.
+      if (project && owns(project)) this.carry(key, pendingCreateComposerDraftKey(key)!);
+    }
+    for (const [key, scope] of this.selections) if (scope.placement === "local" && scope.project && owns(scope.project)) {
+      this.selections.delete(key);
+      this.changed();
+    }
   }
   prune(remove: (scope: CreateDraftScope) => boolean): void {
     for (const key of this.records.keys()) {
@@ -276,7 +345,7 @@ export class CreateComposerDraftStore {
 function browserStorage(): DraftStorage | undefined {
   try { return typeof localStorage === "undefined" ? undefined : localStorage; } catch { return undefined; }
 }
-export const createComposerDrafts = new CreateComposerDraftStore(browserStorage());
+export const createComposerDrafts = new CreateComposerDraftStore(browserStorage(), createDraftNotes);
 export function useCreateComposerHasDraft(owner: string | null): boolean {
   const subscribe = useCallback((listener: () => void) => createComposerDrafts.subscribePresence(owner, listener), [owner]);
   const snapshot = useCallback(() => createComposerDrafts.hasDraft(owner), [owner]);

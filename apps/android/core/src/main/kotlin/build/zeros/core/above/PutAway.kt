@@ -1,0 +1,130 @@
+package build.zeros.core.above
+
+import build.zeros.core.OrderedSaves
+import build.zeros.core.SavedReadOwner
+import build.zeros.core.SavedReads
+import build.zeros.core.WireJson
+import build.zeros.core.WorkspaceAddress
+import build.zeros.core.auth.AccountKey
+import build.zeros.core.trouble.Trouble
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
+
+/** What the person put away in one workspace. The server remembers none of it. */
+@Serializable
+internal data class PutAway(
+    /** Keys of troubles that every session shows. */
+    val troubles: List<String> = emptyList(),
+    val chats: Map<String, OfChat> = emptyMap(),
+) {
+    @Serializable
+    data class OfChat(
+        val tools: List<Tool> = emptyList(),
+        val plans: List<String> = emptyList(),
+        /** The notes to a plan that went into the queue, so none goes twice. */
+        val notes: List<String> = emptyList(),
+    )
+
+    /** A tool that wasn't signed in to. The key says nothing about the time, so this counts for one turn. */
+    @Serializable
+    data class Tool(
+        val turnId: String,
+        val key: String,
+    )
+
+    fun of(chatId: String): OfChat = chats[chatId] ?: OfChat()
+
+    /** The keys that count in [turnId]. */
+    fun keys(
+        chatId: String,
+        turnId: String?,
+    ): Set<String> = troubles.toSet() + of(chatId).tools.filter { it.turnId == turnId }.map { it.key }
+
+    fun with(
+        trouble: Trouble.Dismissible,
+        chatId: String,
+        turnId: String?,
+    ): PutAway =
+        when {
+            trouble !is Trouble.ToolSignIn -> copy(troubles = troubles.and(trouble.key))
+            turnId == null -> this
+            else -> changed(chatId) { it.copy(tools = it.tools.and(Tool(turnId, trouble.key))) }
+        }
+
+    fun withPlans(
+        chatId: String,
+        plans: Set<String>,
+    ): PutAway = changed(chatId) { it.copy(plans = plans.toList()) }
+
+    fun withNote(
+        chatId: String,
+        noteId: String,
+    ): PutAway = changed(chatId) { it.copy(notes = it.notes.and(noteId)) }
+
+    /** The chat that changed last is at the end. */
+    private fun changed(
+        chatId: String,
+        change: (OfChat) -> OfChat,
+    ): PutAway {
+        val next = change(of(chatId))
+        if (next == of(chatId)) return this
+        val others = (chats - chatId).entries.toList().takeLast(MOST - 1)
+        return copy(chats = others.associate { it.key to it.value } + (chatId to next))
+    }
+
+    private fun <T> List<T>.and(item: T): List<T> = (this - item + item).takeLast(MOST)
+}
+
+/** The most of each that are worth keeping. */
+private const val MOST = 50
+
+/** Keeps it for the next start of the app. */
+internal class KeptPutAway(
+    private val account: AccountKey,
+    workspace: WorkspaceAddress,
+    private val saved: SavedReads,
+    private val saves: OrderedSaves,
+    scope: CoroutineScope,
+) {
+    private val owner = SavedReadOwner.Workspace(workspace)
+    private val mutableState = MutableStateFlow<PutAway?>(null)
+
+    /** Null until it is read. */
+    val state: StateFlow<PutAway?> = mutableState.asStateFlow()
+
+    init {
+        scope.launch { mutableState.value = read() ?: PutAway() }
+    }
+
+    suspend fun restored(): PutAway = state.filterNotNull().first()
+
+    suspend fun change(change: (PutAway) -> PutAway) {
+        val before = restored()
+        val next = change(before)
+        if (next == before) return
+        mutableState.value = next
+        saves.save(owner, NAME, WireJson.encodeToString(next))
+    }
+
+    fun erase(): Unit = saves.save(owner, NAME, null)
+
+    private suspend fun read(): PutAway? =
+        saved.read(account, owner, NAME)?.let {
+            try {
+                WireJson.decodeFromString<PutAway>(it.value)
+            } catch (_: SerializationException) {
+                null
+            }
+        }
+
+    private companion object {
+        const val NAME = "desk"
+    }
+}

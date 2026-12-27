@@ -27,6 +27,7 @@ import { upsertProject } from "../../state/projects-store";
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
 import { getActiveOrganizationSnapshot } from "../../features/team/team-store";
 import { localWorkShowsEverywhere } from "../../features/team/organization-capabilities";
+import { rememberParentFolder, useParentFolder } from "./project-parent-folder";
 
 interface QuickStartDialogProps {
   open: boolean;
@@ -42,14 +43,6 @@ interface QuickStartDialogProps {
   onRequestPublish?: (repoRoot: string, name: string) => void;
 }
 
-// We can't read the OS home dir from the renderer (node:os isn't
-// available — Vite externalizes it). Default to an empty string and
-// surface a tilde-shaped placeholder; the Browse button uses the
-// native folder picker which already opens at the user's home.
-function defaultParentFolder(): string {
-  return "";
-}
-
 export function QuickStartDialog({
   open,
   onOpenChange,
@@ -58,7 +51,7 @@ export function QuickStartDialog({
   onRequestPublish,
 }: QuickStartDialogProps) {
   const [name, setName] = useState("");
-  const [parentFolder, setParentFolder] = useState(defaultParentFolder());
+  const [parentFolder, setParentFolder] = useParentFolder(open);
   // Publish the new repo to a private GitHub repo. ON by default — a brand-new
   // project usually wants a remote; uncheck to keep it local-only.
   const [createRepo, setCreateRepo] = useState(true);
@@ -68,7 +61,6 @@ export function QuickStartDialog({
   useEffect(() => {
     if (!open) return;
     setName("");
-    setParentFolder(defaultParentFolder());
     setCreateRepo(true);
     setBusy(false);
   }, [open]);
@@ -96,6 +88,7 @@ export function QuickStartDialog({
         parentFolder: parentFolder.trim(),
         template: "empty",
       });
+      rememberParentFolder(parentFolder.trim());
       // Register as a project so Repository panel picks it up.
       upsertProject({ repoRoot: result.repoRoot, name: name.trim() });
       notifyProjectsChanged();

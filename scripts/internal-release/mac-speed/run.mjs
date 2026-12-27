@@ -8,7 +8,8 @@ import { setTimeout as wait } from "node:timers/promises";
 import { assets, environment, execute, here, prepared, revisions } from "./build.mjs";
 import { chatIds, marker, navigation } from "./history.mjs";
 import { engine, memory, otherApps, power, quiet, removeAttachment } from "./machine.mjs";
-import { floors, rounds, schedule } from "./summary.mjs";
+import { observeChoices } from "./choice.mjs";
+import { floors, rounds, schedule, switches, switchTimes } from "./summary.mjs";
 import { argumentsFor, cleanupReserveMs, hardStopMs, known, runTrials } from "./runner.mjs";
 import { assemble, loadSession } from "./session.mjs";
 import { refuseRealSignIn } from "../../smoke-installed-engine.mjs";
@@ -26,8 +27,13 @@ const report = {
   method: { rounds, excludedWarmupsPerBuild: 1, idleMs: 60_000, finalIdleMs: 300_000, hardStopMs, entries: 2500, chats: 10,
     cold: "Fresh app, engine and profile per launch. OS file caches are not cleared.",
     startMs: "Launch request to focused window, input and confirmed landing transcript",
-    openMs: "Choosing the 2,500-entry chat in the header menu, until its newest message is on screen",
-    switchMs: "Median of ten such choices, returning to the long chat",
+    choice: "Row pointerdown to the first frame with the newest text and an editable input visible together",
+    openMs: "First opening of the 2,500-entry chat",
+    firstShortMs: "Median of eight first openings of short chats",
+    returnShortMs: "Return to the landing chat",
+    returnLongMs: "Return to the 2,500-entry chat",
+    legacyOpenMs: "Playwright click start to authoritative confirmation for the first long chat",
+    legacySwitchMs: "Median of the same automation clock for all ten switches, including first openings",
     idleMiB: "Sum of resident memory across the app and engine process trees after 60 idle seconds, each PID once. Shared pages may count more than once.",
     fiveMinuteMiB: "One descriptive observation at five minutes on each default build’s final round.",
     fixture: "Synthetic history written directly to an isolated database per migration set. Only synthetic navigation and quit preferences are seeded.",
@@ -130,7 +136,7 @@ function trial(session, program, driver, turn) {
     if (realpathSync(actual[0]) !== data || realpathSync(actual[1]) !== join(data, "electron")) throw new Error("Profile mismatch");
     pid = engine(data, independent);
     const appPid = app.process().pid;
-    // A workspace's chats open from its header. The menu is opened first, so only the choice is timed.
+    await page.evaluate(observeChoices, { ids: chatIds, texts: chatIds.map((_, index) => marker(index)) });
     const switchTo = async index => {
       signal.throwIfAborted();
       await page.locator("[data-session-crumb]").first().click({ timeout });
@@ -139,15 +145,22 @@ function trial(session, program, driver, turn) {
       const from = performance.now();
       await row.click({ timeout });
       await witness(page, index);
-      return performance.now() - from;
+      const automationMs = performance.now() - from;
+      const sample = await page.waitForFunction(id => {
+        const choice = window.__macSpeedChoice;
+        return choice?.id === id && Number.isFinite(choice.pressMs) && choice;
+      }, chatIds[index], { timeout });
+      const { pressMs } = await sample.jsonValue();
+      return { index, pressMs, automationMs };
     };
     stage("open long chat");
-    partial.openMs = await switchTo(1);
+    const first = await switchTo(1);
+    partial.openMs = first.pressMs;
+    partial.legacyOpenMs = first.automationMs;
     stage("switch ten chats");
     const clicks = partial.clicks = [];
-    for (const i of [2, 3, 4, 5, 6, 7, 8, 9, 0, 1]) clicks.push(await switchTo(i));
-    const sorted = [...clicks].sort((a, b) => a - b);
-    partial.switchMs = (sorted[4] + sorted[5]) / 2;
+    for (const i of switches) clicks.push(await switchTo(i));
+    Object.assign(partial, switchTimes(clicks));
     stage("idle");
     const idleStart = performance.now();
     for (let elapsed = 10_000; elapsed <= turn.idleMs; elapsed += 10_000) {

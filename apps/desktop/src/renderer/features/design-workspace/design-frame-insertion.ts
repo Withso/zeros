@@ -354,6 +354,13 @@ export function designFrameInsertionOperations(
   return designFrameInsertion(parent, nodeId, start, end).operations;
 }
 
+/** The names a drawn layer can have in the file. */
+export const DESIGN_DRAWN_NAMES = ["Rectangle"] as const;
+
+export function designDrawnMarkup(nodeId: string, style: string, name?: string): string {
+  return `<div data-oid="${nodeId}"${name ? ` data-name="${name}"` : ""} style="${style}"></div>`;
+}
+
 /** The transaction plus its structured twin: the live runtime paints and later
  * adopts exactly the element this source edit appends, so a drawn child never
  * waits for a document reload. */
@@ -362,6 +369,8 @@ export function designFrameInsertion(
   nodeId: string,
   start: Point,
   end?: Point,
+  /** Its place in the parent's flow, and its name in the file. */
+  { place, name }: { place?: { beforeId: string | null; order: number } | null; name?: string } = {},
 ): {
   operations: DesignOperation[];
   insert: DesignRuntimeNodeInsert;
@@ -405,17 +414,19 @@ export function designFrameInsertion(
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(nodeId))
     throw new Error("The new frame needs a stable layer id.");
   // check:ui ignore-next -- authored canvas frame color, independent of the editor theme.
-  const style = `display:block;position:${flow ? "relative" : "absolute"};${flow ? "" : `left:${x}px;top:${y}px;`}width:${width}px;height:${height}px;box-sizing:border-box;flex-shrink:0;background-color:#ffffff;opacity:1;`;
+  const style = `display:block;position:${flow ? "relative" : "absolute"};${flow ? "" : `left:${x}px;top:${y}px;`}width:${width}px;height:${height}px;box-sizing:border-box;flex-shrink:0;background-color:#ffffff;opacity:1;${flow && place?.order ? `order:${place.order};` : ""}`;
   operations.push({
     operationId: `insert:${nodeId}`,
     type: "node.set-html",
     nodeId: parent.oid,
     mode: "append",
-    html: `<div data-oid="${nodeId}" style="${style}"></div>`,
+    html: designDrawnMarkup(nodeId, style, name),
   });
+  const beforeId = flow ? place?.beforeId ?? null : null;
+  if (beforeId) operations.push({ operationId: `place:${nodeId}`, type: "node.move", nodeId, parentId: parent.oid, beforeId });
   return {
     operations,
-    insert: { nodeId, parentId: parent.oid, beforeId: null, tag: "div", style },
+    insert: { nodeId, parentId: parent.oid, beforeId, tag: "div", style },
     parentStyles,
     bounds: { x, y, width, height },
   };

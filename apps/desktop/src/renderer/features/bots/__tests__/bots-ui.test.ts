@@ -3,13 +3,14 @@ import { act, createElement, createRef, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { BotSummary } from "../../../platform/cloud-bots";
-import { AVATAR_COLORS } from "../avatar";
+import type { BotMessage, BotSummary } from "../../../platform/cloud-bots";
+import { AVATAR_COLORS, type LooseBotAvatar } from "../avatar";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 import { BotComposer, type BotComposerProps } from "../bot-composer";
 import { PendingCard, RestoreBar } from "../bot-dock";
 import { BotsSidebar, type BotsSidebarProps } from "../bots-sidebar";
 import { BotThread } from "../bot-thread";
+import { setSendKey } from "../../settings/send-key";
 import { closeAllBots, forgetBotsScope, getBotsNav, openAllBots, openBot } from "../bots-nav";
 
 const avatar = { version: 1 as const, type: "clover", color: AVATAR_COLORS[0], shading: "fabric" };
@@ -30,6 +31,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  setSendKey("enter");
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -68,6 +70,19 @@ describe("BotComposer", () => {
     expect(empty).not.toHaveBeenCalled();
   });
 
+  it("breaks the line on Enter and sends on ⌘Enter while ⌘Enter is the send key", () => {
+    setSendKey("mod-enter");
+    const onSubmit = vi.fn();
+    render(createElement(BotComposer, props({ value: "Check retries", onSubmit })));
+    const input = host.querySelector("[data-bot-input]")!;
+    const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    act(() => { input.dispatchEvent(enter); });
+    expect([enter.defaultPrevented, onSubmit.mock.calls.length]).toEqual([false, 0]);
+    press(input, "Enter", { metaKey: true });
+    press(input, "Enter", { ctrlKey: true });
+    expect(onSubmit).toHaveBeenCalledTimes(2);
+  });
+
   it("cancels an edit on Escape and selects the queue on ArrowUp when empty", () => {
     const onCancelEdit = vi.fn();
     const onArrowUpEmpty = vi.fn();
@@ -91,6 +106,17 @@ describe("BotComposer", () => {
 });
 
 describe("dock", () => {
+  it("names the chosen send key where a queued message is edited", () => {
+    const card = createElement(PendingCard, {
+      kind: "queue", title: "Queued", rows: [{ id: "a", text: "First", editable: true }], action: null, editingId: "a", selectedId: "a",
+      onSelect: vi.fn(), onEdit: vi.fn(), onSaveEdit: vi.fn(), onCancelEdit: vi.fn(), onDelete: vi.fn(),
+    });
+    render(card);
+    expect(host.textContent).toContain("↵ save");
+    act(() => setSendKey("mod-enter"));
+    expect(host.textContent).toContain("Ctrl ↵ save");
+  });
+
   it("lists unsent messages in one card with one action, held back while a row is edited", () => {
     const onClick = vi.fn();
     const onEdit = vi.fn();
@@ -124,6 +150,14 @@ describe("dock", () => {
     render(createElement(RestoreBar, { name: "Scout", busy: false, onRestore }));
     expect(host.textContent).toContain("Scout is archived");
     click(host.querySelector("[data-bot-restore-action]")!);
+    expect(onRestore).toHaveBeenCalledTimes(1);
+  });
+
+  it("says when Restore failed, with Retry", () => {
+    const onRestore = vi.fn();
+    render(createElement(RestoreBar, { name: "Scout", busy: false, failed: true, onRestore }));
+    expect(host.textContent).toBe("Couldn’t restore ScoutRetry");
+    click(host.querySelector("button")!);
     expect(onRestore).toHaveBeenCalledTimes(1);
   });
 });
@@ -222,5 +256,39 @@ describe("recovery and retry surfaces", () => {
     expect(buttons).toHaveLength(1);
     click(buttons[0]!);
     expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the conversation", () => {
+  const thread = (messages: BotMessage[], look: LooseBotAvatar = avatar) => createElement(BotThread, {
+    name: "Scout", avatar: look, pending: null, live: null, onOpenFile: vi.fn(), onOpenResult: vi.fn(), opening: new Set<string>(), messages,
+  });
+  const at = "2026-12-18T10:00:00.000Z";
+
+  it("says the words first, then shows the session and the file", () => {
+    render(thread([{
+      id: "r1", role: "bot", text: "I started a session.", createdAt: at,
+      results: [{ id: "s1", kind: "session", title: "Trace the timeout", repository: "acme/ledger" }],
+      file: { id: "f1", name: "timeout.md" },
+    }]));
+    const order = [...host.querySelectorAll(".zeros-agent-md, [data-bot-session-ref], [data-bot-file]")].map((part) => part.textContent);
+    expect(order).toEqual(["I started a session.\n", expect.stringContaining("Trace the timeout"), expect.stringContaining("timeout.md")]);
+  });
+
+  it("gives an answer the chat's paragraph and code styling", () => {
+    render(thread([{ id: "r1", role: "bot", text: "First.\n\nThen `run()`.", createdAt: at }]));
+    const words = host.querySelector(".zeros-agent-md")!;
+    expect(words.querySelectorAll("p")).toHaveLength(2);
+    // Those rules live under the app root's attribute (runtime-content.css).
+    expect(words.closest("[data-zeros-root]")).not.toBeNull();
+  });
+
+  it("colours the owner's messages after the Bot, and an unknown colour after its fallback", () => {
+    const colour = () => (host.querySelector("[data-bot-user-message]")!.closest("[data-bot-color]") as HTMLElement).style.getPropertyValue("--bot-color");
+    const ask: BotMessage = { id: "t1", role: "user", text: "Why?", status: "answered", createdAt: at };
+    render(thread([ask], { ...avatar, color: AVATAR_COLORS[6] }));
+    expect(colour()).toBe(AVATAR_COLORS[6]);
+    render(thread([ask], { ...avatar, color: "red;}" }));
+    expect(colour()).toBe(AVATAR_COLORS[0]);
   });
 });

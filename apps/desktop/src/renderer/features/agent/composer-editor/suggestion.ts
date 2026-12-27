@@ -91,6 +91,8 @@ const EMPTY_STATE: SuggestionState = {
 /** Per-editor external store the popup subscribes to via useSyncExternalStore. */
 export class SuggestionStore {
   private unmatchedMentionQuery: string | null = null;
+  private placed: object | null = null;
+  private placing = false;
   private state: SuggestionState = EMPTY_STATE;
   private listeners = new Set<() => void>();
 
@@ -227,6 +229,16 @@ export class SuggestionStore {
 
   get isOpen(): boolean {
     return this.state.open;
+  }
+
+  /** A text that is put in as a whole opens no menu at its last word, until it changes. */
+  place(put: () => object | null): void {
+    this.placing = true;
+    try { this.placed = put(); } finally { this.placing = false; }
+  }
+
+  opensIn(doc: object): boolean {
+    return !this.placing && doc !== this.placed;
   }
 
   close(): void {
@@ -402,7 +414,7 @@ export const ComposerSuggestions = Extension.create<ComposerSuggestionsOptions>(
         shouldShow: ({ query }) => !/^\s/.test(query),
         shouldResetDismissed: ({ match, transaction }) => transaction.docChanged && o.store.shouldReopenMention(match.query),
         pluginKey: mentionKey,
-        allow: () => o.mentionsEnabled(),
+        allow: ({ state }) => o.store.opensIn(state.doc) && o.mentionsEnabled(),
         items: ({ query }) => o.getMentionItems(query),
         command: ({ editor, range, props }) =>
           o.onPickMention(editor, range, props),
@@ -414,7 +426,7 @@ export const ComposerSuggestions = Extension.create<ComposerSuggestionsOptions>(
         pluginKey: slashKey,
         startOfLine: false,
         allowedPrefixes: [" ", "\t", "\n"],
-        allow: ({ state, range }) => o.commandsEnabled() && !state.doc.textBetween(range.from + 1, range.to).includes("/"),
+        allow: ({ state, range }) => o.store.opensIn(state.doc) && o.commandsEnabled() && !state.doc.textBetween(range.from + 1, range.to).includes("/"),
         items: ({ query }) => o.getSlashItems(query),
         command: ({ editor, range, props }) =>
           o.onPickSlash(editor, range, props),
@@ -424,7 +436,7 @@ export const ComposerSuggestions = Extension.create<ComposerSuggestionsOptions>(
         editor: this.editor,
         char: "#",
         pluginKey: prKey,
-        allow: () => o.mentionsEnabled() && o.prEnabled(),
+        allow: ({ state }) => o.store.opensIn(state.doc) && o.mentionsEnabled() && o.prEnabled(),
         items: ({ query }) => o.getPrItems(query),
         command: ({ editor, range, props }) =>
           o.onPickPr(editor, range, props),

@@ -62,7 +62,7 @@ import {
 } from "@zeros/protocol/design-path";
 import {
   assertDesignFilesNotIgnored,
-  designGitignoreSource,
+  plannedDesignGitignore,
 } from "./gitignore";
 import {
   DESIGN_DIRECTORY_ID_PATTERN,
@@ -1147,12 +1147,12 @@ export function commitDesignMetadata(
     (change) => change.before !== change.after,
   );
   changes.splice(0, changes.length, ...effectiveChanges);
-  const ignoreBefore = readDesignStorageFile(workspace, ".gitignore");
-  const ignoreAfter = designGitignoreSource(
-    ignoreBefore,
+  const { before: ignoreBefore, after: ignoreAfter } = plannedDesignGitignore(
+    workspace,
     [...registeredDesignDirectories(workspace), directory],
+    visibleFiles,
   );
-  if (Buffer.byteLength(ignoreAfter) > MAX_METADATA_BYTES)
+  if (ignoreAfter !== null && Buffer.byteLength(ignoreAfter) > MAX_METADATA_BYTES)
     throw new Error(
       "The repository Git ignore file exceeds the Design storage limit.",
     );
@@ -1204,7 +1204,7 @@ export function commitDesignMetadata(
   // whose metadata is hidden. The ignore edit stays reviewable on failure.
   options?.assertInputs?.();
   const ignoreChanges: string[] = [];
-  if (ignoreAfter !== ignoreBefore) {
+  if (ignoreAfter !== null && ignoreAfter !== ignoreBefore) {
     if (readDesignStorageFile(workspace, ".gitignore") !== ignoreBefore)
       throw new Error(
         "Git ignore rules changed while preparing Design metadata.",

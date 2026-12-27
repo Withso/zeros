@@ -69,7 +69,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { randomUUID } = require("node:crypto");
+const { createHash, randomUUID } = require("node:crypto");
 
 /** Process start, so every later measurement can be stated relative to boot. */
 const hostStartedAt = Date.now();
@@ -2223,6 +2223,47 @@ async function handle(m) {
       }
       const list = await Cursor.models.list(args.opts || {});
       ok(id, Array.isArray(list) ? list : []);
+      return;
+    }
+    case "store.checkpoint": {
+      // A terminal run can precede its final checkpoint. Confirm both
+      // references and read the root blob here, never send history over IPC.
+      const store = localStoreFor(args.cwd);
+      const { agentId, runId } = args;
+      const agent = await store?.agents.get({ agentId });
+      // The SDK resumes the latest run, even if a newer one inherited
+      // the same root. Runs are ordered by ascending turn number.
+      const page = await store?.runs.list({ filter: { agentIds: [agentId], limit: 1024 } });
+      const run = page && !page.nextCursor && page.items.at(-1);
+      const blobId = agent?.latestCheckpoint?.rootBlobId;
+      const saved = agent?.agentId === agentId && agent.cwd === args.cwd &&
+        agent.status === "idle" && !agent.activeRunId &&
+        run?.agentId === agentId && run.runId === runId &&
+        agent.latestCheckpoint?.schemaVersion === 1 && run.latestCheckpointRef?.schemaVersion === 1 &&
+        // At creation the SDK copies the previous checkpoint into both fields.
+        typeof blobId === "string" && blobId && run.startCheckpointRef?.rootBlobId !== blobId &&
+        run.latestCheckpointRef.rootBlobId === blobId &&
+        (await store.checkpoints.get({ agentId, blobId }))?.byteLength > 0;
+      let proof = null;
+      if (saved && run.status === "finished") proof = blobId;
+      if (saved && run.status === "cancelled" && run.endedAt && run.resume) {
+        // A changed root alone may just be a late save of a prior turn.
+        // Require a native continuation record and its actual user input.
+        const resume = JSON.parse(run.resume);
+        const messages = await Agent.messages.list(agentId, { runtime: "local", cwd: args.cwd, store });
+        const last = messages.at(-1);
+        const turn = last?.message?.turn?.value;
+        const text = turn?.userMessage?.text;
+        // Only a newly appended, unanswered input is unambiguous. A tool
+        // step or a gap in the run history needs stronger evidence.
+        if (resume?.kind === "turn" && typeof resume.start === "string" && Array.isArray(resume.needs) &&
+            Number.isInteger(resume.owner?.pid) && messages.length === run.turnNumber &&
+            last?.type === "user" && last.agent_id === agentId && turn?.steps?.length === 0 && text) {
+          const hash = value => createHash("sha256").update(value).digest("hex");
+          proof = `cancelled:${hash(text)}:${hash(run.resume)}:${blobId}`;
+        }
+      }
+      ok(id, proof);
       return;
     }
     case "store.open": {

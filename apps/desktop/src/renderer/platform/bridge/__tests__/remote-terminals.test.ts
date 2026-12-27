@@ -1,3 +1,4 @@
+import { describeWorkbenchFailure } from "../../../shell/workbench/tab-status-model";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import type { WorkspaceScope } from "@zeros/protocol/workspace-client";
@@ -5,7 +6,7 @@ import { RuntimeClient } from "../ws-client";
 import { WorkspaceRuntimeClient, type CloudPeer } from "../workspace-runtime-client";
 import { RemoteHostBridge, type RemoteHostCommands, type RemoteHostView } from "../remote-host-bridge";
 import {
-  bridgePtyCreate, bridgePtyKill, bridgePtyResize, bridgePtyTerminals, bridgePtyWrite, subscribeBridgePtyData, subscribeBridgePtyExit, watchRemoteTerminalView,
+  bridgePtyClear, bridgePtyCreate, bridgePtyKill, bridgePtyResize, bridgePtyTerminals, bridgePtyWrite, subscribeBridgePtyData, subscribeBridgePtyExit, watchRemoteTerminalView,
 } from "../pty-bridge";
 import { setRemoteRouter } from "../remote-router";
 
@@ -56,7 +57,7 @@ class Computer {
       return { ok: true, result: { terminalId: id } };
     }
     if (!this.shells.has(terminalId)) return { ok: false, reason: "failed" };
-    if (operation === "PTY_WRITE") this.shells.set(terminalId, this.shells.get(terminalId)! + data);
+    if (operation === "PTY_WRITE" && data !== undefined) this.shells.set(terminalId, this.shells.get(terminalId)! + data);
     if (operation === "PTY_KILL") this.shells.delete(terminalId);
     return { ok: true, result: { terminalId } };
   }
@@ -101,6 +102,18 @@ const soon = () => vi.advanceTimersByTimeAsync(200);
 const writes = () => computer.changes.filter(([operation]) => operation === "PTY_WRITE").map(([, params]) => params.data);
 
 describe("a terminal on a paired computer", () => {
+  it.each([
+    ["workspace-terminal-limit", "Four terminals are open in this workspace. Close one and try again."],
+    ["host-terminal-limit", "Too many terminals are open on studio. Close one and try again."],
+    ["host-operation-failed", "Couldn't load the terminal."], // Older computer.
+  ])("offers a retry after %s without displaying arbitrary host text", async (code, message) => {
+    computer.answer = () => ({ ok: false, reason: "failed", error: { code, message: "untrusted" } });
+    const error = await open().catch(error => error);
+    expect(describeWorkbenchFailure("terminal", error)).toMatchObject({ tone: "error", action: "Retry", message });
+    computer.answer = undefined;
+    expect(await open()).toMatchObject({ sessionId: tab });
+  });
+
   it("opens there, shows what it prints, and takes typing, a new size and closing", async () => {
     const stop = watchRemoteTerminalView(tab, true);
     expect(await open()).toMatchObject({ sessionId: tab, cwd: key, cols: 80, rows: 24 });
@@ -138,6 +151,22 @@ describe("a terminal on a paired computer", () => {
       expect(data!.length).toBeLessThanOrEqual(8192);
       expect(data).not.toMatch(/[\uD800-\uDFFF]/u);
     }
+  });
+
+  it.each(["current", "older"])("clears up to what was shown, in turn with typing, on a computer with %s Zeros", async version => {
+    watchRemoteTerminalView(tab, true);
+    await open();
+    await soon();
+    computer.answer = (operation, run) => version === "older" && operation === "PTY_WRITE" && !("data" in computer.changes.at(-1)![1])
+      ? { ok: false, reason: "invalid-params" } : run();
+    bridgePtyWrite(runtime, { sessionId: tab, data: "ls\r" });
+    bridgePtyClear(runtime, { sessionId: tab });
+    bridgePtyWrite(runtime, { sessionId: tab, data: "pwd\r" });
+    await soon();
+    const terminalId = shellId(1);
+    expect(computer.changes.slice(1)).toEqual([["PTY_WRITE", { terminalId, data: "ls\r" }],
+      ["PTY_WRITE", { terminalId, clear: 2 }], ["PTY_WRITE", { terminalId, data: "pwd\r" }]]);
+    expect(shown).toBe("$ ls\rpwd\r");
   });
 
   it("never sends a write again when its reply was lost, nor what was typed after it", async () => {

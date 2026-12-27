@@ -3,28 +3,30 @@
 // empty state. Bots exist only in a non-personal Cloud organization whose
 // control plane serves them; everything is keyed by owner and organization.
 
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { EyeOff } from "lucide-react";
 
 import type { BotProfile, BotSummary } from "../../platform/cloud-bots";
 import { toast } from "../../shared/ui/primitives/elements";
 import { SkeletonLine } from "../../shared/ui/primitives/skeleton";
+import { restoreOrganizationDestination } from "../../state/organization-navigation";
 import { useWorkspaceDispatch } from "../../state/workspace-store";
 import { useIsInternalUser } from "../settings/internal-features";
+import { OrganizationSwitcher } from "../team/organization-switcher";
 import { useActiveOrganizationContext } from "../team/team-store";
 import { BotCreator } from "./bot-creator";
 import { BotGeneral, lifecycleErrorText, runBotAction } from "./bot-general";
 import { openBotResult, useCurrentGate } from "./bot-open";
-import { forgetPendingSends } from "./bot-send";
+import { forgetPendingSends, usePendingSend } from "./bot-send";
 import { BotView } from "./bot-view";
 import { BotRetryLine } from "./bot-retry-line";
 import { BotsDirectory } from "./bots-directory";
 import { BotsEmpty } from "./bots-empty";
-import { botSessions, errorText, isAccessLost, sidebarBots, type BotSessionRef } from "./bots-model";
+import { botSessions, errorText, isAccessLost, isMissing, selectedBot, sidebarBots, type BotSessionRef } from "./bots-model";
 import {
+  botKey,
   clearBotsScope,
-  forgetBot,
   refreshBot,
   scopeKey,
   useBotHistory,
@@ -90,6 +92,7 @@ export function BotsPage({ active }: { active: boolean }) {
       key={scopeKey(scope)}
       scope={scope}
       organizationName={organization?.name ?? "this organization"}
+      personal={!!organization?.isPersonal}
       active={active}
       sidebarSlot={sidebarSlot}
       onReconnect={onReconnect}
@@ -100,6 +103,8 @@ export function BotsPage({ active }: { active: boolean }) {
 export interface BotsPageContentProps {
   scope: BotsScope;
   organizationName: string;
+  /** Personal's own Cloud, which New Bot doesn't name. */
+  personal?: boolean;
   /** Only the active page follows its Bot, portals its sidebar and handles keys. */
   active: boolean;
   sidebarSlot: HTMLElement | null;
@@ -107,7 +112,7 @@ export interface BotsPageContentProps {
   onReconnect: () => void;
 }
 
-export function BotsPageContent({ scope, organizationName, active, sidebarSlot, onReconnect }: BotsPageContentProps) {
+export function BotsPageContent({ scope, organizationName, personal = false, active, sidebarSlot, onReconnect }: BotsPageContentProps) {
   const key = scopeKey(scope);
   const list = useBotsList(scope);
   const nav = useBotsNav(key);
@@ -117,11 +122,7 @@ export function BotsPageContent({ scope, organizationName, active, sidebarSlot, 
   const bots = list.data ?? undefined;
   const listed = useMemo(() => (bots ? sidebarBots(bots) : undefined), [bots]);
 
-  // A remembered or chosen Bot that is still listed; else the first active Bot.
-  const selected: BotSummary | null = useMemo(() => {
-    if (!bots) return null;
-    return bots.find((bot) => bot.id === nav.selected) ?? listed?.[0] ?? null;
-  }, [bots, listed, nav.selected]);
+  const selected = useMemo(() => selectedBot(bots, nav.selected), [bots, nav.selected]);
   const allOpen = nav.view === "all" || (!!bots && bots.length > 0 && !selected);
 
   // Prune a selection the list no longer has.
@@ -137,24 +138,39 @@ export function BotsPageContent({ scope, organizationName, active, sidebarSlot, 
     setAccessLost(true);
   }, [key, scope]);
 
-  useEffect(() => {
-    if (list.readError && isAccessLost(list.readError)) loseAccess();
-  }, [list.readError, loseAccess]);
-
   const onGone = useCallback((reason: "access" | "missing") => {
-    if (reason === "access") return loseAccess();
-    if (selected) forgetBot(scope, selected.id);
-  }, [loseAccess, scope, selected]);
+    if (reason === "access") loseAccess();
+  }, [loseAccess]);
 
-  const sessionsSource = useBotHistory(scope, !allOpen ? selected?.id ?? null : null);
-  const profile = useBotProfile(scope, !allOpen ? selected?.id ?? null : null);
+  const id = !allOpen ? selected?.id ?? null : null;
+  const sessionsSource = useBotHistory(scope, id);
+  const profile = useBotProfile(scope, id);
+  const pending = usePendingSend(id ? botKey(scope, id) : "");
+  const denied = [list.readError, profile.readError, sessionsSource.readError].some(isAccessLost);
+  useEffect(() => {
+    if (denied && !accessLost) loseAccess();
+  }, [accessLost, denied, loseAccess]);
+
+  const [missingId, setMissingId] = useState<string | null>(null);
+  const missing = isMissing(profile.readError) || isMissing(sessionsSource.readError);
+  const confirmed = !!profile.data && !!sessionsSource.data && !profile.readError && !sessionsSource.readError;
+  const { refresh: refreshList } = list;
+  // A 404 can be temporary. Keep the selection and let the existing readers
+  // retry once. Only the list can confirm that this Bot has gone.
+  useEffect(() => {
+    if (missing) {
+      setMissingId(id);
+      refreshList();
+    } else if (confirmed) setMissingId(null);
+  }, [id, missing, confirmed, refreshList]);
+  const hidden = missing || (!!id && id === missingId && !confirmed) || (!!pending && (!profile.data || !sessionsSource.data));
   const sessions = useMemo(
     () => (sessionsSource.data ? botSessions(sessionsSource.data.messages) : undefined),
     [sessionsSource.data],
   );
 
   // Bound to the owner, organization, page and selected Bot the row was opened from.
-  const gate = useCurrentGate(active && !allOpen, scope.userId, scope.organizationId, selected?.id ?? null);
+  const gate = useCurrentGate(active && !allOpen && !hidden, scope.userId, scope.organizationId, selected?.id ?? null);
   const openSession = useCallback((session: BotSessionRef) => {
     if (!selected) return;
     const isCurrent = gate();
@@ -184,12 +200,13 @@ export function BotsPageContent({ scope, organizationName, active, sidebarSlot, 
     else openAllBots(key);
   };
 
-  if (accessLost) {
+  if (accessLost || denied) {
     return (
       <PageMessage
         icon
         title={`You’re no longer in ${organizationName}`}
         detail="Its Bots and their history are hidden. Ask an admin to add you back."
+        action={<OrganizationSwitcher variant="action" onOpenSettings={onReconnect} onOrganizationChanged={restoreOrganizationDestination} />}
       />
     );
   }
@@ -199,7 +216,7 @@ export function BotsPageContent({ scope, organizationName, active, sidebarSlot, 
 
   const sidebar = (
     <BotsSidebar
-      bots={listed}
+      bots={bots}
       error={!bots && !!list.readError}
       refreshFailed={!!bots && !!list.error}
       onRetry={list.refresh}
@@ -208,11 +225,11 @@ export function BotsPageContent({ scope, organizationName, active, sidebarSlot, 
       onSelect={(id) => openBot(key, id)}
       onNew={() => updateBotsNav(key, { creator: true })}
       onToggleAll={toggleAll}
-      sessions={sessions}
-      sessionsError={!sessionsSource.data && !!sessionsSource.readError}
+      sessions={hidden ? undefined : sessions}
+      sessionsError={!hidden && !sessionsSource.data && !!sessionsSource.readError}
       onRetrySessions={sessionsSource.refresh}
       onOpenSession={openSession}
-      agent={profile.data?.agent ?? null}
+      agent={hidden ? null : profile.data?.agent ?? null}
     />
   );
 
@@ -251,6 +268,14 @@ export function BotsPageContent({ scope, organizationName, active, sidebarSlot, 
         />
       </div>
     );
+  } else if (hidden) {
+    main = (
+      <div className="flex flex-1 items-center justify-center px-8" aria-busy={!profile.error && !sessionsSource.error}>
+        {profile.error || sessionsSource.error
+          ? <BotRetryLine cause={profile.error ? "Couldn’t load details" : `Couldn’t load ${selected.name}’s history`} onRetry={() => refreshBot(scope, selected.id)} />
+          : <SkeletonLine className="w-24" />}
+      </div>
+    );
   } else {
     main = (
       <BotView
@@ -268,17 +293,17 @@ export function BotsPageContent({ scope, organizationName, active, sidebarSlot, 
   return (
     <div className="bg-bg1 flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden" data-bots-page="">
       {active && sidebarSlot && createPortal(sidebar, sidebarSlot)}
-      <div className="h-10 shrink-0" data-tauri-drag-region aria-hidden="true" />
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">{main}</div>
       <BotCreator
         scope={scope}
+        organizationName={personal ? null : organizationName}
         open={active && nav.creator}
         onOpenChange={(open) => updateBotsNav(key, { creator: open })}
         onCreated={onCreated}
       />
       <BotGeneral
         scope={scope}
-        botId={active ? nav.general : null}
+        botId={active && !hidden ? nav.general : null}
         onOpenChange={(open) => { if (!open) updateBotsNav(key, { general: null }); }}
         onDeleted={(id) => updateBotsNav(key, {
           general: null,
@@ -289,12 +314,13 @@ export function BotsPageContent({ scope, organizationName, active, sidebarSlot, 
   );
 }
 
-function PageMessage({ title, detail, icon = false }: { title: string; detail: string; icon?: boolean }) {
+function PageMessage({ title, detail, icon = false, action }: { title: string; detail: string; icon?: boolean; action?: ReactNode }) {
   return (
     <div className="bg-bg1 flex h-full min-h-0 w-full flex-1 flex-col items-center justify-center gap-1 px-8 pb-12 text-center" data-bots-message="">
       {icon && <EyeOff className="text-fg3 mb-2 size-5" strokeWidth={1.5} aria-hidden="true" />}
       <h1 className="text-fg1 m-0 text-sm font-medium">{title}</h1>
       <p className="text-fg2 m-0 text-xs leading-4.5">{detail}</p>
+      {action && <div className="mt-2">{action}</div>}
     </div>
   );
 }

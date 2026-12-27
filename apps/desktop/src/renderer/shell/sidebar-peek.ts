@@ -16,7 +16,7 @@
 
 import { useSyncExternalStore } from "react";
 
-import { setSidebarCollapsed } from "./sidebar-collapsed";
+import { setSidebarCollapsed, toggleSidebarCollapsed } from "./sidebar-collapsed";
 
 export type SidebarPeekPhase = "closed" | "entering" | "open" | "closing" | "docking-start" | "docking";
 
@@ -35,6 +35,7 @@ let settle: number | null = null;
 let frame: number | null = null;
 let overIcon = false;
 let overPanel = false;
+let holds = 0;
 
 function publish(next: SidebarPeekPhase): void {
   if (phase === next) return;
@@ -79,7 +80,7 @@ function scheduleClose(): void {
   if (grace !== null) window.clearTimeout(grace);
   grace = window.setTimeout(() => {
     grace = null;
-    if (!overIcon && !overPanel) closeSidebarPeek();
+    if (!overIcon && !overPanel && holds === 0) closeSidebarPeek();
   }, PEEK_GRACE_MS);
 }
 
@@ -123,6 +124,16 @@ export function leavePeekPanel(): void {
   if (phase === "open" || phase === "entering") scheduleClose();
 }
 
+/** A menu or a list opened from the panel takes the pointer off it. The panel
+ * stays out under it; the returned function lets it go, with the usual grace. */
+export function holdSidebarPeek(): () => void {
+  holds += 1;
+  return () => {
+    holds -= 1;
+    if (phase === "open" || phase === "entering") scheduleClose();
+  };
+}
+
 /** Slide the list away; `instant` (a row opened, Esc) skips the slide. */
 export function closeSidebarPeek(options?: { instant?: boolean }): void {
   if (phase === "closed" || phase === "closing" || phase === "docking-start" || phase === "docking") return;
@@ -160,6 +171,20 @@ export function dockSidebarPeek(): boolean {
   return true;
 }
 
+let onPage = true;
+/** ShellFrame says whether the page on screen has a sidebar. */
+export function setSidebarOnPage(next: boolean): void {
+  if (onPage === next) return;
+  onPage = next;
+  for (const listener of listeners) listener();
+}
+export const useSidebarOnPage = (): boolean => useSyncExternalStore(subscribe, () => onPage, () => true);
+
+/** ⌘B, View › Toggle Sidebar and ⌘K. On a page without a sidebar nothing changes, also not for the next page. */
+export function toggleSidebar(): void {
+  if (onPage && !dockSidebarPeek()) toggleSidebarCollapsed();
+}
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
@@ -172,6 +197,8 @@ export function useSidebarPeekPhase(): SidebarPeekPhase {
 export function resetSidebarPeekForTests(): void {
   clearTimers();
   overIcon = overPanel = false;
+  holds = 0;
   phase = "closed";
+  onPage = true;
   listeners.clear();
 }

@@ -114,8 +114,12 @@
     {
       "id": "inputs-of-the-android-tests",
       "include": [
+        "apps/desktop/src/renderer/features/agent/composer-editor/long-paste.ts",
         "apps/ios/AppTests/PuzzleVectors.json",
         "apps/ios/Tests/ZerosCoreTests/Fixtures/**",
+        "packages/protocol/src/attachment-policy.ts",
+        "packages/protocol/src/builtin-commands.ts",
+        "packages/protocol/src/cloud-v2-prompts.ts",
         "styles/tokens/**"
       ],
       "lanes": ["android"]

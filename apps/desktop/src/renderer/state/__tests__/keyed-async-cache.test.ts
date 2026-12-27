@@ -434,6 +434,44 @@ describe("KeyedAsyncCache", () => {
     });
   });
 
+  it("reads again after a failed refresh of an invalidated value, however recent that value is", async () => {
+    const cache = new KeyedAsyncCache<string>();
+    const load = (fetcher: () => Promise<string>) => cache.load("key", fetcher, { maxAgeMs: 60_000 });
+    await load(async () => "before");
+    cache.invalidate("key");
+    const listener = vi.fn();
+    cache.subscribe("key", listener);
+    await expect(load(() => Promise.reject(new Error("offline")))).rejects.toThrow("offline");
+    // The old value stays on screen, and the failure asks nobody to try at once.
+    expect(cache.getSnapshot("key")).toMatchObject({ data: "before", refreshing: false, invalidationVersion: 1 });
+    expect(listener).toHaveBeenCalledTimes(2);
+    expect(cache.owesRead("key")).toBe(true);
+
+    await expect(load(async () => "after")).resolves.toBe("after");
+    expect(cache.owesRead("key")).toBe(false);
+    // Now it is confirmed, and recent again.
+    await expect(load(async () => "again")).resolves.toBe("after");
+  });
+
+  it("keeps a recent value that nobody invalidated when a forced refresh fails", async () => {
+    const cache = new KeyedAsyncCache<string>();
+    await cache.load("key", async () => "before");
+    await expect(cache.load("key", () => Promise.reject(new Error("offline")), { force: true })).rejects.toThrow("offline");
+    await expect(cache.load("key", async () => "after", { maxAgeMs: 60_000 })).resolves.toBe("before");
+  });
+
+  it("does not make a value old again when the read that failed was already overtaken", async () => {
+    const cache = new KeyedAsyncCache<string>();
+    await cache.load("key", async () => "before");
+    cache.invalidate("key");
+    const slow = deferred<string>();
+    const read = cache.load("key", () => slow.promise);
+    cache.setData("key", "written");
+    slow.reject(new Error("offline"));
+    await expect(read).rejects.toThrow("offline");
+    await expect(cache.load("key", async () => "after", { maxAgeMs: 60_000 })).resolves.toBe("written");
+  });
+
   it("evicts the least-recent inactive key at its retention bound", () => {
     const cache = new KeyedAsyncCache<string>(2);
     cache.setData("old", "a");

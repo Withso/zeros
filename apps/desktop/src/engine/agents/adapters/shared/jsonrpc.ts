@@ -112,6 +112,14 @@ export class JsonRpcStdioClient {
   >();
   private stdoutBuffer = "";
   private closed = false;
+  private inboundRequests = 0;
+
+  /** A parked provider request (including host authentication) is live work
+   * even when no outgoing request or model turn is outstanding. */
+  get idle(): boolean {
+    return !this.closed && !this.pending.size && !this.inboundRequests && !this.stdoutBuffer;
+  }
+
   private readonly strictFrames: boolean;
   private readonly defaultTimeoutMs: number;
   private readonly logTag: string;
@@ -322,6 +330,7 @@ export class JsonRpcStdioClient {
       });
       return;
     }
+    this.inboundRequests++;
     try {
       const result = await handler(params, { id, method });
       if (result === JSON_RPC_NO_RESPONSE) return;
@@ -335,6 +344,8 @@ export class JsonRpcStdioClient {
               message: err instanceof Error ? err.message : String(err),
             };
       this.writeFrame({ jsonrpc: "2.0", id, error: jrErr });
+    } finally {
+      this.inboundRequests--;
     }
   }
 
