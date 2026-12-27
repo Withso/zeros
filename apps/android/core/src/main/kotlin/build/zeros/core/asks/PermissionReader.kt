@@ -53,7 +53,10 @@ internal class PermissionReader(
     private val isPlan: Boolean
         get() {
             val isGate = request.flag("useOptionNames") == true && request.flag("allowLocalPolicies") == false
-            return !isExplicit && !isGate && (PLAN.containsMatchIn(name.orEmpty()) || input.words("plan") != null)
+            // A tool of somebody else can have any name and any input, and a yes to a plan would let it run.
+            val isForeign = request.child("mcpTool") != null || name.orEmpty().startsWith(MCP)
+            val isNamed = PLAN.matches(name.orEmpty()) || (call.text("kind") == MODE && input.words("plan") != null)
+            return !isExplicit && !isGate && !isForeign && isNamed
         }
 
     private fun plan(id: String) =
@@ -204,7 +207,9 @@ internal class PermissionReader(
         /** What Codex adds for its own use. */
         val CODEX_FIELDS = setOf("approvalKind", "approvalId", "availableDecisions", "cwd")
         val PLAN = Regex("exit.?plan.?mode", RegexOption.IGNORE_CASE)
-        val MCP_NAME = Regex("mcp__(.+?)__(.+)")
+        const val MODE = "switch_mode"
+        const val MCP = "mcp__"
+        val MCP_NAME = Regex("$MCP(.+?)__(.+)")
         val PLAIN_WORD = Regex("""[\p{L}\p{N}\-_./:=@%+,]+""")
         val EDITS = setOf("Edit", "Write", "MultiEdit", "NotebookEdit")
         val CLAUDE_CHANGES = setOf("old_string", "new_string", "edits", "new_source")

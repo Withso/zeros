@@ -7,13 +7,13 @@ import { z } from "zod";
 import type { CloudAgentCredentialKeys } from "../agent-credentials/agent-credential-envelope.js";
 import { HttpError } from "../authz.js";
 import { sourceFailure } from "../cloud/github-connection-routes.js";
-import { CloudGithubConnections, readGithubSources } from "../cloud/github-connections.js";
+import { CloudGithubConnections, readGithubIssueSource, readGithubSources } from "../cloud/github-connections.js";
 import { CloudGithubConnectionStore } from "../cloud/github-connections-store.js";
 import { CloudGithubHttp, resolveCloudGithubRepository } from "../cloud/github-http.js";
 import { ed25519Verified } from "../cloud/local-commands/machines.js";
 import type { GithubBackendConfig } from "../config.js";
 import { withSystemTx } from "../db.js";
-import { githubRateLimit } from "../github-availability.js";
+import { GithubBackoff, githubRateLimit } from "../github-availability.js";
 import { rateLimit } from "../ratelimit.js";
 import { boundedJson } from "../zeros-dev-auth-workos.js";
 import { RemoteSignedTextSchema, type SignedText } from "./directory-contract.js";
@@ -23,6 +23,7 @@ import {
   type RemoteGithubSourcesLook, type RemoteGithubSwitch, type RemoteGithubUseReply, type RemotePullRequest, type RemotePullRequestLook, type RemotePullRequestState, type RemoteSignedIntent,
 } from "./github-contract.js";
 import { CloudGithubSourceBranchesSchema, CloudGithubSourcePullRequestsSchema } from "../cloud/github-connection-contract.js";
+import { GithubIssueListSchema, GithubIssueSchema } from "../cloud/github-issues.js";
 import { cloudGithubUnavailableReason } from "../cloud/github-failure.js";
 import { GITHUB_OFF, GithubRevocations, STANDING_DEVICE, type StandsOn } from "./github-revocations.js";
 import { remoteAccessPaused, requireNotPaused } from "./pause.js";
@@ -120,6 +121,8 @@ export function remoteGithub(pool: pg.Pool, keys: CloudAgentCredentialKeys, conf
 
 export class RemoteGithubAccess {
   readonly revocations: GithubRevocations;
+  /** GitHub counts searches on their own, and a person typing asks for many. */
+  private readonly searches = new GithubBackoff();
 
   constructor(readonly pool: pg.Pool, keys: CloudAgentCredentialKeys, readonly config: Config,
     readonly connection: Connection, readonly fetcher: typeof fetch = fetch) {
@@ -228,15 +231,17 @@ export class RemoteGithubAccess {
     return machine;
   }
 
-  /** The repository's branches or open pull requests, seen as this person, for a new workspace on such a computer. Nothing of it is kept. */
-  async sources(userId: string, { hostId, project, kind }: RemoteGithubSourcesLook) {
-    const { org_id } = await this.usable(userId, hostId), github = await this.connection(userId, org_id).catch((error: unknown) => {
+  /** The repository's branches, open pull requests or issues, seen as this person, for a new workspace on such a computer. Nothing of it is kept. */
+  async sources(userId: string, look: RemoteGithubSourcesLook) {
+    const { org_id } = await this.usable(userId, look.hostId), github = await this.connection(userId, org_id).catch((error: unknown) => {
       if (error instanceof HttpError && error.code === signIn().code) return null;
       throw error;
     });
-    if (!github) throw new HttpError(409, "github_connection_required", "Connect GitHub to list branches and pull requests.");
+    if (!github) throw new HttpError(409, "github_connection_required", "Connect GitHub to list branches, pull requests and issues.");
     const http = new CloudGithubHttp({ apiBaseUrl: this.config.apiBaseUrl, token: github.accessToken, assertCurrent: github.assertCurrent, fetch: this.fetcher });
-    return readGithubSources(http, await resolveCloudGithubRepository(http, { repository: project }), kind);
+    const repository = await resolveCloudGithubRepository(http, { repository: look.project });
+    if (look.kind === "issues" && look.search) return this.searches.run(userId, () => readGithubIssueSource(http, repository, { search: look.search }));
+    return look.kind === "issues" || look.kind === "issue" ? readGithubIssueSource(http, repository, look) : readGithubSources(http, repository, look.kind);
   }
 
   /** The pull request of one of their workspaces' branches, seen as this person, on a computer they may use now. Nothing of it is kept. */
@@ -511,7 +516,8 @@ export function githubSourcesRoute(access: Pick<RemoteGithubAccess, "pool" | "so
     if (!look.success) return c.json({ error: { code: "invalid_request", message: "Invalid request" } }, 400);
     try {
       const found = await access.sources(c.get("user").id, look.data);
-      return c.json("branches" in found ? CloudGithubSourceBranchesSchema.parse(found) : CloudGithubSourcePullRequestsSchema.parse(found));
+      return c.json("branches" in found ? CloudGithubSourceBranchesSchema.parse(found) : "pullRequests" in found ? CloudGithubSourcePullRequestsSchema.parse(found)
+        : "issues" in found ? GithubIssueListSchema.parse(found) : GithubIssueSchema.parse(found));
     } catch (error) { return sourceFailure(error); }
   });
   return staffOnly(access.pool, app, []);

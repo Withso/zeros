@@ -1673,7 +1673,7 @@ const FileRow = React.memo(function FileRow({
     </div>
   );
   return itemFolder ? (
-    <FileItemContextMenu cwd={itemFolder} path={file.path}>
+    <FileItemContextMenu cwd={itemFolder} path={file.path} deleted={file.status === "deleted"}>
       {row}
     </FileItemContextMenu>
   ) : row;

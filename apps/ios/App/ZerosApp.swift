@@ -13,7 +13,7 @@ struct ZerosApp: App {
 
     init() {
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-design-gallery") {
+        if ProcessInfo.processInfo.arguments.contains("-design-gallery") || SessionAsksLab.name != nil {
             surface = .gallery
             return
         }
@@ -26,7 +26,7 @@ struct ZerosApp: App {
             switch surface {
             case .account(let dependencies): SessionRoot(session: dependencies.session)
             #if DEBUG
-            case .gallery: DesignGallery()
+            case .gallery: if SessionAsksLab.name != nil { SessionAsksLab() } else { DesignGallery() }
             #endif
             }
         }

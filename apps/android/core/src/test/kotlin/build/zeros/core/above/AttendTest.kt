@@ -10,6 +10,7 @@ import build.zeros.core.asks.Delivery
 import build.zeros.core.asks.Frames
 import build.zeros.core.asks.Pick
 import build.zeros.core.asks.json
+import build.zeros.core.composer.AttachmentPolicy
 import build.zeros.core.link.LinkState
 import build.zeros.core.live.LiveNotice
 import build.zeros.core.live.LiveState
@@ -130,6 +131,29 @@ class AttendTest {
             phone.pass()
             assertEquals(listOf<DeskEvent>(DeskEvent.Returned("Keep the tests", hadFiles = false)), screen.events)
             assertEquals("Returned", screen.events.single().toString())
+        }
+
+    @Test
+    fun `an answer that came too late is in the field again, with the names of its files`() =
+        desk { phone ->
+            phone.works("codex")
+            val screen = phone.opens()
+            phone.connects()
+            phone.says(Frames.aside())
+            val file = AttachmentPolicy.reference("Loader.png", "image/png", ".context/local/Loader.png")
+            screen.desk.answer("question:a51d", Answer.Picks(mapOf("q0" to Pick(words = "Like this\n\n$file"))))
+            phone.pass()
+            phone.says(
+                json(
+                    """{"type":"AGENT_QUESTION_SETTLED","chatId":"$CHAT","questionId":"a51d",
+                    "outcome":{"outcome":"expired"}}""",
+                ),
+            )
+            val over = """"code":"session-expired","message":"This is no longer open.""""
+            phone.hears("AGENT_QUESTION_RESPONSE", over, reply = "AGENT_ERROR")
+            phone.pass()
+            val returned = DeskEvent.Returned("Like this\n\nLoader.png", hadFiles = true)
+            assertEquals(listOf<DeskEvent>(returned), screen.events)
         }
 
     @Test

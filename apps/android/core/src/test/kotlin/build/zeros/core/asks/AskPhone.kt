@@ -40,10 +40,14 @@ internal class AskPhone(
     val session =
         AskSession(CHAT, link ?: this.link, scope.backgroundScope, clock, hiddenPlans) { "id-${++given}" }
     val followUps = mutableListOf<FollowUp>()
+
+    /** Words that the message field has again. */
+    val returned = mutableListOf<String>()
     private val rows = mutableListOf<Message>()
 
     init {
         scope.backgroundScope.launch { session.followUps.collect { followUps += it } }
+        scope.backgroundScope.launch { session.returned.collect { returned += it } }
         scope.runCurrent()
     }
 

@@ -19,7 +19,7 @@ struct SessionChangeFiles: View {
         VStack(alignment: .leading, spacing: 2) {
             ForEach(files) { drawn in
                 SessionFileRow(file: drawn.file, lines: drawn.lines, open: drawn.id == open) { picked = drawn.id }
-                if drawn.id == open, let lines = drawn.lines { SessionLinesBox(lines: lines) }
+                if drawn.id == open, let lines = drawn.lines { SessionLinesBox(lines: lines, isOne: files.count == 1) }
             }
         }
     }
@@ -67,6 +67,9 @@ private struct SessionFileRow: View {
 /// The lines themselves, red for what goes and green for what comes. Long lines move sideways, all together.
 private struct SessionLinesBox: View {
     let lines: SessionFileLines
+    /// The only file. Beside others the box is lower, so that all of them stay in sight.
+    let isOne: Bool
+    @ScaledMetric(relativeTo: .footnote) private var line: CGFloat = 18.5
 
     var body: some View {
         let numbered = lines.lines.contains { $0.number != nil }
@@ -89,7 +92,7 @@ private struct SessionLinesBox: View {
             .padding(.top, 6).padding(.bottom, 8)
         }
         .scrollBounceBehavior(.basedOnSize)
-        .frame(maxHeight: 160).fixedSize(horizontal: false, vertical: true)
+        .frame(maxHeight: 6 + line * (isOne ? 8 : 3)).fixedSize(horizontal: false, vertical: true)
         .background(Color.black.opacity(0.3))
         .clipShape(.rect(cornerRadius: SessionCardMetrics.codeRadius))
         .accessibilityElement(children: .contain)

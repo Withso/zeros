@@ -5,7 +5,7 @@ import type { CreateComposerDraft } from "../../state/create-composer-drafts";
 import { prepareAttachmentSource } from "../agent/attachment-sources";
 import type { ComposerAttachment } from "../agent/composer-attachments";
 import type { ComposerInitialContent } from "../agent/composer-editor";
-import { boxContent, boxFiles, filesToSend } from "./remote-box-files";
+import { boxContent, boxFiles, copyOf, filesToSend } from "./remote-box-files";
 import type { KeptFile, RemoteCreateDraft } from "./remote-create-drafts";
 
 const NOT_KEPT = "Couldn't save an attachment on this device. Attach it again.";
@@ -43,7 +43,7 @@ export async function filesAreReady(attachments: readonly ComposerAttachment[]):
 /** A copy for a computer of what is written on Create for this Mac or Cloud. Both name the same bytes. Folders stay: they are paths on this Mac. */
 export function copyForComputer({ text, attachments }: Pick<CreateComposerDraft, "text" | "attachments">): RemoteCreateDraft {
   const files = boxFiles(attachments.filter(file => file.sourceRecoveryId).map(file => ({ ...file, contextAttachmentId: file.sourceRecoveryId })))
-    .map(file => ({ ...file, attachmentId: crypto.randomUUID() as string, sourceRecoveryId: file.attachmentId }));
+    .map(file => ({ ...copyOf(file), sourceRecoveryId: file.attachmentId }));
   const small = files.filter(file => file.size <= ATTACHMENT_LIMITS.fileBytes);
   if (small.length < files.length) toast.info("Files over 100 MB can’t go to another computer, so they stayed behind.");
   return { text: text.trim() && text, ...(small.length && { files: small }) };

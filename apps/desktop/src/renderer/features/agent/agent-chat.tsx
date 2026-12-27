@@ -23,7 +23,7 @@ import { notifyAgentSendFailure } from "./agent-send-failure-toast";
 // AgentChat keeps no message state of its own: everything it renders comes
 // from useAgentSession.
 
-import { beginChatScrollNavigation, CHAT_SCROLL_NAVIGATION_EVENT, scrollChatToBoundary } from "./chat-scroll-navigation";
+import { beginChatScrollNavigation, CHAT_SCROLL_NAVIGATION_EVENT, scrollChatByPage, scrollChatToBoundary } from "./chat-scroll-navigation";
 import { chatOwnsKey } from "./chat-key-owner";
 import { ChatFindBar } from "./find/chat-find-bar";
 import { createFindFolds, FindFoldsContext } from "./find/find-folds";
@@ -291,6 +291,7 @@ import { invalidateCloudAgentRegistry, useWorkspaceAgentsRead } from "./workspac
 import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { canSwitchPristineChat } from "./pristine-chat";
+import { missingFiles, ownPrompts, sentFromHere, usePromptRecall, type PromptRecall } from "./prompt-recall";
 import { canReadCloudWorkspace, cloudCatalogGeneration, cloudWorkspaceDocument, subscribeCloudWorkspaces } from "../../state/cloud-workspace-catalog";
 import { isRunnableAgent } from "./agent-runnable";
 import { requestProviderSettings, requestUserSettingsSection } from "../settings/settings-navigation";
@@ -2211,7 +2212,7 @@ function AgentChatBody({
     [terminalAgentId, terminalCwd, handleSignIn],
   );
 
-  const queueRows = useQueueRows();
+  const queueRows = useQueueRows(), recallRef = useRef<PromptRecall | null>(null);
   const { selectedRef: queueSelectedRef, editingRef: editingQueuedRef, keysRef: queueKeysRef, editingId: editingQueuedId, setSelectedId: setQueueSelectedId } = queueRows;
   const designFrameContext = useComposerDesignFrame({
     cwd: chatThread?.folder ?? session.cwd ?? undefined,
@@ -2238,8 +2239,8 @@ function AgentChatBody({
     onSubmit: () => submitRef.current(),
     onEscape: () => queueKeysRef.current.escape() || escapeCanvasComposer(chatId),
     onModEnter: () => queueKeysRef.current.modEnter(),
-    onArrowUp: () => queueKeysRef.current.arrowUp(),
-    onArrowDown: () => queueKeysRef.current.arrowDown(),
+    onArrowUp: () => queueKeysRef.current.arrowUp() || !!recallRef.current?.older(),
+    onArrowDown: () => queueKeysRef.current.arrowDown() || !!recallRef.current?.newer(),
     onDeleteKey: () => queueKeysRef.current.deleteKey(),
     onMoveUp: () => queueKeysRef.current.move(-1),
     onMoveDown: () => queueKeysRef.current.move(1),
@@ -2256,7 +2257,7 @@ function AgentChatBody({
       // Live-draft persistence PAUSES while a queued message is loaded for
       // editing — the editor holds the queued text, and snapshotting it
       // would clobber the stashed draft the edit restores on exit.
-      if (editingQueuedRef.current) return;
+      if (editingQueuedRef.current || recallRef.current?.shown()) return;
       updateLiveDraftRef.current();
     },
     // History keeps this editor mounted through recovery. Seed its parked
@@ -3337,7 +3338,7 @@ function AgentChatBody({
     const handler = (e: KeyboardEvent) => {
       if (hasShortcutPriorityClaim() || navigationShortcutBlocked(e)) return;
       const shortcut = resolveNavigationShortcut(e);
-      if (shortcut?.kind !== "message" && shortcut?.kind !== "agent-panel-scroll") return;
+      if (shortcut?.kind !== "message" && shortcut?.kind !== "agent-panel-scroll" && shortcut?.kind !== "agent-panel-page") return;
       if (chatId) {
         const workspaceState = useWorkspaceStore.getState();
         if (
@@ -3351,11 +3352,12 @@ function AgentChatBody({
       if (!el) return;
       const owner = el.closest("[data-pane-root]") ?? el.closest(".zeros-agent-surface");
       if (!(e.target instanceof Node) || !owner?.contains(e.target)) return;
-      if (shortcut.kind === "agent-panel-scroll") {
+      if (shortcut.kind !== "message") {
         e.preventDefault();
         e.stopPropagation();
         pendingHydrateRestoreRef.current = null;
-        scrollChatToBoundary(el, shortcut.direction);
+        if (shortcut.kind === "agent-panel-page") scrollChatByPage(el, shortcut.direction);
+        else scrollChatToBoundary(el, shortcut.direction);
         return;
       }
       if (checkpointNavigateRef.current?.(shortcut.direction)) {
@@ -4716,6 +4718,14 @@ function AgentChatBody({
     onOtherSend: () => void submitComposer({
       followUpBehavior: getFollowUpBehavior() === "queue" ? "steer" : "queue",
     }),
+  });
+
+  recallRef.current = usePromptRecall({
+    editor: composer,
+    interactive,
+    prompts: () => editingQueuedRef.current ? [] : ownPrompts(presentLeadingPrompt(visibleMessages, leadingPrompt),
+      message => sentFromHere(chatId, message.id, session.cloudOutbox)),
+    missing: files => missingFiles(session.cwd ?? chatThread?.folder, files),
   });
 
   // The editor's Enter keymap calls this through a ref (handleSend is defined

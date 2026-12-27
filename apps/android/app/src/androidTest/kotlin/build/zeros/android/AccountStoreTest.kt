@@ -119,7 +119,11 @@ class AccountStoreTest {
     fun aDamagedDatabaseStartsAgain() =
         runBlocking {
             AccountStore(context).open(dana, me(dana, "org-1"))
-            for (file in folder.walk().filter { it.isFile }) file.writeText("x".repeat(8192))
+            // New files, because the first store still has the old ones open, and writing into those can end the process.
+            for (file in folder.walk().filter { it.isFile }.toList()) {
+                file.delete()
+                file.writeText("x".repeat(8192))
+            }
 
             val store = AccountStore(context)
             store.eraseAll(except = dana)
