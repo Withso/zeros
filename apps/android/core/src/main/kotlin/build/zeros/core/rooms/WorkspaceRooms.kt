@@ -111,7 +111,10 @@ public class WorkspaceRooms internal constructor(
 
     /** Closed sessions that are being opened again. On this phone they are open already. */
     private val openings = mutableMapOf<String, Deferred<CloudFailure?>>()
-    private val lines = RoomLines(client, address, scope, { currentId }, ::lineChanged)
+    private val lines =
+        RoomLines(client, address, scope, { currentId }, ::lineChanged) { id ->
+            if (single(id)?.isClosed == false) unread.finished(address.workspaceId, id)
+        }
     private val names = RoomNames(client)
 
     private val restoring = Job(scope.coroutineContext[Job])

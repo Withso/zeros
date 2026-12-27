@@ -5,9 +5,11 @@ import build.zeros.core.CloudFailure
 import build.zeros.core.WorkspaceAddress
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.chat.ChatSize
-import build.zeros.core.chat.Message
 import build.zeros.core.chat.Transcript
+import build.zeros.core.known
 import build.zeros.core.transcripts.isHandoffPreview
+import build.zeros.core.trouble.TurnRecord
+import build.zeros.core.trouble.TurnStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
@@ -34,6 +36,7 @@ internal class RoomLines(
     /** Its messages are read anyway, for the screen. */
     private val currentId: () -> String?,
     private val changed: () -> Unit,
+    private val finished: (String) -> Unit,
 ) {
     private class Follower(
         val job: Job,
@@ -86,7 +89,16 @@ internal class RoomLines(
         at: Instant,
     ) {
         val text = oneLine(words).ifEmpty { return }
-        take(id, RoomLine(lines[id]?.revision ?: UNREAD, live = text, settled = text, at = at.toEpochMilli()))
+        take(
+            id,
+            RoomLine(
+                lines[id]?.revision ?: UNREAD,
+                live = text,
+                settled = text,
+                at = at.toEpochMilli(),
+                completedAt = lines[id]?.completedAt,
+            ),
+        )
     }
 
     /** The session was opened, so its messages are here already. */
@@ -96,7 +108,7 @@ internal class RoomLines(
     ) {
         if (transcript.revision <= (lines[id]?.revision ?: UNREAD)) return
         announce(mapOf(id to ChatSize(transcript.revision, transcript.messageCount)))
-        read(id, transcript.revision, transcript.messages.takeLast(TAIL))
+        read(id, transcript)
     }
 
     /** Keeps the line of a session current while its row is on screen. */
@@ -173,7 +185,12 @@ internal class RoomLines(
             val isTail = page.toIndex >= page.messageCount && (page.rows.size >= TAIL || page.fromIndex == 0)
             if (isTail) {
                 announce(mapOf(id to ChatSize(page.revision, page.messageCount)))
-                if (page.revision > (lines[id]?.revision ?: UNREAD)) read(id, page.revision, page.rows.takeLast(TAIL))
+                if (page.revision > (lines[id]?.revision ?: UNREAD)) {
+                    read(
+                        id,
+                        Transcript(page.revision, page.messageCount, page.rows, page.turnOpening, page.historyState),
+                    )
+                }
                 return true
             }
             from = maxOf(0, page.messageCount - TAIL)
@@ -183,15 +200,19 @@ internal class RoomLines(
 
     private fun read(
         id: String,
-        revision: Long,
-        messages: List<Message>,
+        transcript: Transcript,
     ) {
-        val line = RoomLine.of(revision, messages)
+        val messages = transcript.messages.takeLast(TAIL)
+        val line = RoomLine.of(transcript.revision, messages)
         val before = lines[id]
+        val turn = transcript.latestOpening()?.let { TurnRecord.of(it, emptyList()) }
+        val end = turn?.takeIf { it.status?.known == TurnStatus.Completed && !it.isStopped }?.endedAt?.toEpochMilli()
+        val seen = before?.completedAt
+        if (end != null && seen != null && end > seen) finished(id)
         // A long stretch of thoughts and helpers says nothing new, so what was said before that still counts.
         val live = line.live ?: before?.live.takeIf { messages.isNotEmpty() }
         val settled = line.settled ?: before?.settled.takeIf { messages.isNotEmpty() }
-        take(id, line.copy(live = live, settled = settled))
+        take(id, line.copy(live = live, settled = settled, completedAt = maxOf(seen ?: 0L, end ?: 0L)))
     }
 
     private fun take(

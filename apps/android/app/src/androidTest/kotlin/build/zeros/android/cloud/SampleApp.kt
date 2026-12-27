@@ -91,9 +91,10 @@ internal class SampleApp(
     private val phone get() = active.value
 
     /** Only the server and the saved records survive an ended process. */
-    fun resetPhone() {
+    fun resetPhone(whileClosed: () -> Unit = {}) {
         compose.runOnIdle {
             scope.cancel()
+            whileClosed()
             account = lazy { newScope() }
             active = lazy { newPhone() }
             generation++

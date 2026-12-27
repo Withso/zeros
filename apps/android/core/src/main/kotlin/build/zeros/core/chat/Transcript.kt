@@ -12,6 +12,10 @@ public data class Transcript(
 ) {
     val isComplete: Boolean get() = messages.size == messageCount
 
+    /** A message sent into a running turn does not replace its opening. */
+    internal fun latestOpening(): Message? =
+        messages.lastOrNull { it.beginsTurn } ?: opening?.let { Message(0, it.id, it.kind, it.payload, it.createdAt) }
+
     /** Where [messages] begins in the session. */
     internal val first: Int get() = messageCount - messages.size
 

@@ -23,7 +23,9 @@ import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
 import build.zeros.android.cloud.SampleApp
+import build.zeros.android.cloud.SampleChanges
 import build.zeros.android.cloud.SampleChat
+import build.zeros.android.cloud.SampleMessages
 import build.zeros.android.cloud.SampleRefusal
 import build.zeros.android.cloud.SampleRequest
 import build.zeros.android.cloud.SampleWorkspace
@@ -158,6 +160,40 @@ class ChatsAppTest {
     private fun save(name: String) = Screenshots.save(compose.pictureWithDialogs(), "app-rooms-$name")
 
     // Looking.
+
+    @Test
+    fun sessionExtrasFindsWorkThatFinishedWhileTheAppWasClosed() {
+        open()
+        openMenu()
+        tap(snapshots.title)
+        waitForChat(snapshots.title)
+        openMenu()
+        tap(rows.title)
+        waitForChat(rows.title)
+        compose.mainClock.advanceTimeBy(5_000)
+        app.resetPhone {
+            app.cloud.say(snapshots, SampleMessages.person("Test the changes"), SampleMessages.agent("Tests passed"))
+            app.cloud.git.endTurn(snapshots, SampleChanges.redesign)
+        }
+        waitForHome()
+        enter()
+        compose.mainClock.advanceTimeBy(5_000)
+        openMenu()
+        val state =
+            compose
+                .onNode(
+                    hasText(snapshots.title) and isRow,
+                ).fetchSemanticsNode()
+                .config
+                .getOrNull(StateDescription)
+        assertEquals("Done", state)
+        Screenshots.save(compose.pictureWithDialogs(), "session-137")
+        tap(snapshots.title)
+        waitForChat(snapshots.title)
+        waitFor("Tests passed")
+        openMenu()
+        waitForState(snapshots, "On screen")
+    }
 
     @Test
     fun theTitleLeadsToAnotherChatAndBack() {
