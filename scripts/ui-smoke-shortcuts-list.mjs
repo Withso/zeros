@@ -96,6 +96,30 @@ export async function runShortcutsListSmoke({ page, check, harnessBase }) {
   await expect(row("parent-session")).toContainText("⌘[⌘]");
   check("a row with two sets of keys changes the one that was clicked and keeps the other", true);
 
+  await expect(button("Reset all")).toBeDisabled();
+  await button("Workspace").click();
+  for (const id of ["new-terminal", "close-terminal", "copy-link"]) {
+    await row(id).click();
+    await page.keyboard.press("Backspace");
+    await expect(row(id)).toContainText("Off");
+  }
+  await button("Changed 3").click();
+  await expect(list.locator("[data-shortcut-row]")).toHaveCount(3);
+  const [, second, third] = await list.locator("[data-shortcut-row]").evaluateAll((rows) => rows.map((element) => element.dataset.shortcutRow));
+  await row(second).getByRole("button", { name: "Turn on", exact: true }).click();
+  await expect(row(second)).toHaveCount(0);
+  await expect(lit).toHaveAttribute("data-value", third);
+  await button("Reset all").click();
+  await expect(list.getByText("Nothing changed yet.", { exact: true })).toBeVisible();
+  await expect(list.getByText("2 shortcuts reset", { exact: true }).first()).toBeVisible();
+  await button("Undo").click();
+  await expect(button("Changed 2")).toBeVisible();
+  await expect(search).toBeFocused();
+  await button("Reset all").click();
+  await button("Chats").click();
+  await expect(row("new-chat")).toContainText("In a terminal: New terminal");
+  check("Changed lists what the person changed, and Reset all takes it back at once, with Undo", true);
+
   await row("previous-chat").hover();
   await expect(row("previous-chat")).toContainText("Shares its keys with the text cursor");
   await row("previous-chat").click();

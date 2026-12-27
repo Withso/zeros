@@ -8,6 +8,9 @@ import { loadShortcuts, useShortcut } from "../../state/shortcuts";
 import { ShortcutsPalette } from "../shortcuts-palette";
 import { useShortcutsHotkey } from "../use-shortcuts-hotkey";
 
+const mocks = vi.hoisted(() => ({ newDesignTab: false }));
+vi.mock("../../features/settings/internal-features", () => ({ useInternalFeatureActive: () => mocks.newDesignTab }));
+
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 Element.prototype.scrollIntoView ??= () => {};
 globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as never;
@@ -35,6 +38,7 @@ async function open(changes: ShortcutChanges = {}) {
 beforeEach(() => {
   recording = [];
   fails = false;
+  mocks.newDesignTab = false;
   searchFiles.mockClear();
   vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
   Object.assign(window, {
@@ -63,6 +67,8 @@ const list = () => document.querySelector("[role=dialog]");
 const search = () => document.querySelector<HTMLInputElement>("[aria-label='Search shortcuts']")!;
 const row = (id: string) => document.querySelector<HTMLElement>(`[data-shortcut-row='${id}']`)!;
 const item = (id: string) => row(id).querySelector<HTMLElement>("[cmdk-item]")!;
+/** The quiet words after a row's name. */
+const words = (id: string) => item(id).firstElementChild!.children[1]?.textContent ?? "";
 /** What a row shows after its name. */
 const end = (id: string) => [...item(id).lastElementChild!.childNodes].map((node) => node.textContent).filter(Boolean).join(" | ");
 const message = (id: string) => row(id).querySelector("[role=alert]")?.textContent ?? null;
@@ -479,6 +485,150 @@ describe("a shortcut of one place", () => {
   });
 });
 
+describe("the words after a name", () => {
+  it("say what its keys do in a terminal and in Design, for a screen reader too", async () => {
+    await open();
+    await click(button("Chats"));
+    expect(words("new-chat")).toBe("In a terminal: New terminal");
+    expect(item("new-chat").getAttribute("aria-label")).toBe("Change keys for New chat, Command T. In a terminal: New terminal.");
+    expect(words("attach-files")).toBe("");
+    await click(button("View"));
+    expect(words("toggle-sidebar")).toBe("In Design: Bold");
+    // The Design tab that most people have uses other keys.
+    expect(words("toggle-both-sides")).toBe("");
+  });
+
+  it("know the new Design tab", async () => {
+    mocks.newDesignTab = true;
+    await open();
+    await click(button("View"));
+    expect(words("toggle-both-sides")).toBe("In Design: Show only the canvas");
+  });
+
+  it("follow the keys", async () => {
+    await open({ "search-files": { keys: "⌘U", code: "KeyU" }, "toggle-sidebar": { off: true }, "command-palette": { keys: "⌘D", code: "KeyD" }, "parent-session": { keys: "⌘G", code: "KeyG" } });
+    expect(words("search-files")).toBe("In the composer: Attach files");
+    expect(words("command-palette")).toBe("In Design: Duplicate");
+    await click(button("Chats"));
+    expect(words("parent-session")).toBe("In Design: Group · In the find bar: Next or previous match");
+    await click(button("View"));
+    expect(words("toggle-sidebar")).toBe("");
+  });
+});
+
+describe("Changed and Reset all", () => {
+  const listed = () => [...document.querySelectorAll("[data-shortcut-row]")].map((node) => node.getAttribute("data-shortcut-row"));
+  const tabs = () => [...list()!.querySelectorAll("button[aria-pressed]")].map(({ textContent }) => textContent);
+  const status = () => list()!.querySelector("[role=status]")!.textContent!.trim();
+
+  it("starts empty, with nothing to reset", async () => {
+    await open();
+    expect(tabs()).toEqual(["General", "View", "Chats", "Workspace", "Changed"]);
+    expect(button("Reset all").disabled).toBe(true);
+    await click(button("Changed"));
+    expect(list()!.querySelector("[cmdk-empty]")!.textContent).toBe("Nothing changed yet.");
+    await type("xyzxyz");
+    expect(list()!.querySelector("[cmdk-empty]")!.textContent).toBe("No shortcuts found.");
+  });
+
+  it("lists what has other keys, is off, or lost its keys to an update, with its group", async () => {
+    await open({
+      "toggle-sidebar": { keys: "⌃⌘S", code: "KeyS" },
+      "send-feedback": { off: true },
+      "parent-session": { off: true },
+      "parent-session.2": { keys: "⌘.", code: "Period" },
+      // An update gave it the keys the person had chosen.
+      "search-files": { keys: "⌘P", code: "KeyP" },
+    });
+    await click(button("Changed 4"));
+    expect(listed()).toEqual(["send-feedback", "toggle-sidebar", "toggle-both-sides", "parent-session"]);
+    expect(end("toggle-sidebar")).toBe("Was ⌘B | Reset | View | ⌃⌘S");
+    expect(end("toggle-both-sides")).toBe("Was ⌘. | Turn on | View | Off");
+    expect(end("parent-session")).toBe("Was ⌘[ | Turn on | Was ⌘] | Reset | Chats | Off⌘.");
+    await click(row("toggle-sidebar").querySelector("button")!);
+    expect(listed()).toEqual(["send-feedback", "toggle-both-sides", "parent-session"]);
+    expect(tabs()).toContain("Changed 3");
+  });
+
+  it("resets everything at once, and Undo brings it back", async () => {
+    // Each has the other's keys: one by one they would ask.
+    const own: ShortcutChanges = {
+      "search-files": { keys: "⇧⌘O", code: "KeyO" },
+      "open-folder": { keys: "⌘P", code: "KeyP" },
+      "send-feedback": { keys: "⌃⌘F", code: "KeyF", off: true },
+    };
+    await open(own);
+    await click(button("Reset all"));
+    expect(saved).toEqual({});
+    expect(end("search-files")).toBe("⌘P");
+    expect(list()!.textContent).toContain("3 shortcuts reset");
+    expect(status()).toBe("3 shortcuts reset");
+    expect(button("Reset all").disabled).toBe(true);
+    expect(document.activeElement).toBe(search());
+    // It can still be undone after a look at another row, and when saving it fails once.
+    await click(item("search-files"));
+    await press("Escape", "Escape");
+    fails = true;
+    await click(button("Undo"));
+    expect(status()).toBe("Couldn't save the shortcuts.");
+    fails = false;
+    await click(button("Undo"));
+    expect(saved).toEqual(own);
+    expect(status()).toBe("Undone.");
+    expect(tabs()).toContain("Changed 3");
+    expect(button("Undo")).toBeUndefined();
+  });
+
+  it("counts a row with two sets of keys once", async () => {
+    await open({ "parent-session": { off: true }, "parent-session.2": { off: true } });
+    await click(button("Changed 1"));
+    await click(button("Reset all"));
+    expect(status()).toBe("1 shortcut reset");
+  });
+
+  it("resets one row with a double-click, and gives the arrow keys and Return back to the rows", async () => {
+    await open({ "search-files": { off: true }, "open-folder": { off: true } });
+    await click(button("Changed 2"));
+    await act(async () => { row(listed()[0]!).querySelector("button")!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 2 })); });
+    expect(tabs()).toContain("Changed 2");
+    await act(async () => { button("Reset all").focus(); });
+    await press("ArrowDown", "ArrowDown");
+    expect(document.activeElement).toBe(search());
+    expect(lit()).toHaveLength(1);
+  });
+
+  it("ends a change that waits, and keeps everything when it can't save", async () => {
+    await open({ "search-files": { off: true } });
+    await click(item("open-folder"));
+    fails = true;
+    await click(button("Reset all"));
+    expect(document.querySelector("[data-shortcut-waiting]")).toBeNull();
+    expect(list()!.textContent).toContain("Couldn't save the shortcut.");
+    expect(tabs()).toContain("Changed 1");
+    fails = false;
+    await click(button("Reset all"));
+    expect(list()!.textContent).toContain("1 shortcut reset");
+  });
+
+  it("lights the row that takes the place of one that was reset", async () => {
+    await open({ "search-files": { off: true }, "open-folder": { off: true }, "send-feedback": { off: true } });
+    await click(button("Changed 3"));
+    const [, second, third] = listed();
+    await point(second!);
+    await click(row(second!).querySelector("button")!);
+    expect(lit()).toEqual([third]);
+    await click(row(third!).querySelector("button")!);
+    expect(lit()).toEqual([listed()[0]]);
+  });
+
+  it("steps aside while searching", async () => {
+    await open({ "search-files": { off: true } });
+    await type("files");
+    expect(button("Reset all")).toBeUndefined();
+    expect(tabs()).toEqual([]);
+  });
+});
+
 it("finds a shortcut by the keys it has now", async () => {
   await open({ "search-files": { keys: "⌃⌘P", code: "KeyP" } });
   await press(...P);
@@ -496,4 +646,6 @@ it("is only read outside the Mac app", async () => {
   expect(end("search-files")).not.toContain("Change");
   expect(end("quit")).toBe("⌘Q");
   expect(document.querySelector("[data-shortcut-waiting]")).toBeNull();
+  expect(button("Changed")).toBeUndefined();
+  expect(button("Reset all")).toBeUndefined();
 });
