@@ -197,7 +197,7 @@ database("cloud GitHub composition", () => {
     expect((await history(workspace.id)).status).toBe(404);
   });
 
-  it.each(["history alone", "PR details then history"])("uses the verified name after transfer while stopped with %s", async mode => {
+  async function stoppedTransfer() {
     owner = "former";
     const { workspace } = await fixture();
     fetcher.mockImplementation(async (value, init) => new URL(String(value)).pathname.endsWith("/pulls/7")
@@ -210,21 +210,52 @@ database("cloud GitHub composition", () => {
     await pool.query("UPDATE cloud_v2_workspaces SET state='stopped' WHERE id=$1", [workspace.id]);
     owner = "current";
     fetcher.mockClear();
-    if (mode === "history alone") {
+    const refreshSource = async () => {
       await pool.query(`UPDATE cloud_github_source_verifications SET verified_at=clock_timestamp()-interval '11 minutes'
         WHERE org_id=$1 AND repository_id=42`, [organizationId]);
-    } else {
-      await details();
-    }
+    };
+    return { workspace, refreshSource, details, read };
+  }
+
+  it("uses the verified name after transfer while stopped with history alone", async () => {
+    const { workspace, refreshSource, read } = await stoppedTransfer();
+    await refreshSource();
     const items = await read();
-    if (mode === "history alone") {
-      expect((await pool.query(`SELECT canonical_repository FROM cloud_github_source_verifications
-        WHERE org_id=$1 AND owner_user_id=$2 AND repository_id=42`, [organizationId, userId])).rows)
-        .toEqual([{ canonical_repository: "current/project" }]);
-      expect(fetcher.mock.calls.some(([url]) => new URL(String(url)).pathname.endsWith("/pulls/7"))).toBe(false);
-    }
+    expect((await pool.query(`SELECT canonical_repository FROM cloud_github_source_verifications
+      WHERE org_id=$1 AND owner_user_id=$2 AND repository_id=42`, [organizationId, userId])).rows)
+      .toEqual([{ canonical_repository: "current/project" }]);
+    expect(fetcher.mock.calls.some(([url]) => new URL(String(url)).pathname.endsWith("/pulls/7"))).toBe(false);
     expect(items).toMatchObject([{ repository: "current/project", number: 7 }]);
     expect((await workspaces.get(workspace.id, userId)).state).toBe("stopped");
+  });
+
+  it("uses a newer name from details after transfer while stopped", async () => {
+    const { workspace, details, read } = await stoppedTransfer();
+    await details();
+    expect(await read()).toMatchObject([{ repository: "current/project", number: 7 }]);
+    expect((await workspaces.get(workspace.id, userId)).state).toBe("stopped");
+  });
+
+  it("accepts the repository name returned by stopped history on the next request", async () => {
+    const { workspace, refreshSource, read } = await stoppedTransfer();
+    await refreshSource();
+    const items = await read();
+    expect(items[0]?.repository).toBe("current/project");
+    const app = githubRoutes();
+    const response = await app.request(`/v1/cloud-v2/workspaces/${workspace.id}/github/merged-pulls?repository=${encodeURIComponent(items[0]!.repository)}`,
+      { headers: { "X-Zeros-Client-Features": "merged-pulls-v1" } });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ items, nextBefore: null });
+    expect((await workspaces.get(workspace.id, userId)).state).toBe("stopped");
+  });
+
+  it("uses the latest verification when a repository transfers back to the saved name", async () => {
+    const { refreshSource, details, read } = await stoppedTransfer();
+    await refreshSource();
+    expect(await read()).toMatchObject([{ repository: "current/project" }]);
+    owner = "former";
+    expect(await details()).toMatchObject({ authority: { repository: "former/project", repositoryId: "42" } });
+    expect(await read()).toMatchObject([{ repository: "former/project", number: 7 }]);
   });
 
   it("orders verified names for a second repository independently of checkout updates", async () => {
@@ -246,6 +277,8 @@ database("cloud GitHub composition", () => {
     await pool.query("UPDATE cloud_v2_workspaces SET state='stopped' WHERE id=$1", [id]);
     const read = async () => (await services.mergedPulls(id, userId, repository)).items;
     expect(await read()).toMatchObject([{ repository: "moved/project", number: 7 }]);
+    expect((await services.mergedPulls(id, userId, "moved/project")).items)
+      .toMatchObject([{ repository: "moved/project", number: 7 }]);
     const context = await services.metadata.context(id, userId, undefined, repository);
     await services.metadata.repository(context, { repositoryId: "43", repository: "latest/project" });
     expect(await read()).toMatchObject([{ repository: "latest/project", number: 7 }]);
