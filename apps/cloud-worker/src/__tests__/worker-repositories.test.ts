@@ -1,3 +1,4 @@
+import { CloudV2ControlFrameSchema } from "@zeros/protocol/cloud-v2-relay";
 // A workspace of several repositories (workspace-repositories-v1): each
 // repository's checkout is prepared on its branch, Git requests go to the
 // repository they name (or whose folder they give), and the project folder
@@ -31,7 +32,7 @@ const exec = promisify(execFile);
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
-async function fixture(options: { setup?: boolean; unborn?: boolean; environment?: boolean; acting?: boolean; terminal?: boolean; woken?: boolean; chat?: string; design?: (host: DesignEngineHost) => void } = {}) {
+async function fixture(options: { rerun?: boolean; setup?: boolean; unborn?: boolean; environment?: boolean; acting?: boolean; terminal?: boolean; woken?: boolean; chat?: string; design?: (host: DesignEngineHost) => void } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "worker-repositories-"));
   cleanups.push(() => rm(directory, { recursive: true, force: true }));
   const root = join(directory, "zeros-app"), state = join(directory, "state");
@@ -96,7 +97,8 @@ async function fixture(options: { setup?: boolean; unborn?: boolean; environment
     await relay.request(CLIENT_A, frame);
     return relay.response(frame.id) as Extract<BridgeMessage, { type: "WORKSPACE_RESPONSE" | "WORKSPACE_ERROR" }>;
   };
-  await relay.receive({ t: "open", clientId: CLIENT_A });
+  const open = { t: "open", clientId: CLIENT_A, setupRerun: true };
+  await relay.receive(options.rerun && CloudV2ControlFrameSchema.safeParse(open).success ? open : { t: "open", clientId: CLIENT_A });
   return { root, workspace, relay, prepareCheckout, cloneCheckout, setupRunner, request };
 }
 const changed = (reply: { type: string; result?: unknown }) => JSON.stringify(reply.result);
@@ -411,4 +413,29 @@ it("reads and conditionally replaces only a registered frame in the exact reposi
   await rename(join(path, "page/home.html"), join(root, "web", "private.html"));
   await symlink("../../private.html", join(path, "page/home.html"));
   await expect(design(read, live)).rejects.toThrow();
+});
+
+it.each([false, true])("routes a deliberate setup rerun only to the named repository (opted in=%s)", async rerun => {
+  const f = await fixture({ setup: true, rerun });
+  const reports = () => f.relay.reportRepositorySetup.mock.calls.map(([, status]) => status as { state: string; startedAt: number });
+  await expect.poll(() => reports().at(-1)?.state).toBe("succeeded");
+  const expectedStartedAt = reports().at(-1)!.startedAt;
+  const send = (params: object) => f.request("workspace.rerunSetup", { ...params });
+  expect(await send({ expectedStartedAt })).toMatchObject({ type: "WORKSPACE_ERROR" });
+  expect(await send({ repository: "other/repo", expectedStartedAt })).toMatchObject({ type: "WORKSPACE_ERROR" });
+  expect(await send({ repository: "withso/web" })).toMatchObject({ type: "WORKSPACE_ERROR" });
+  const params = { repository: "withso/web", expectedStartedAt };
+  const reply = await send(params);
+  if (!rerun) {
+    expect(reply.type).toBe("WORKSPACE_ERROR");
+    expect(f.setupRunner).toHaveBeenCalledTimes(1);
+    return;
+  }
+  expect(reply).toMatchObject({ type: "WORKSPACE_RESPONSE", result: { startedAt: expect.any(Number) } });
+  const startedAt = (reply as { result: { startedAt: number } }).result.startedAt;
+  expect(startedAt).toBeGreaterThan(expectedStartedAt);
+  await expect.poll(() => reports().slice(-2)).toMatchObject([{ state: "running", startedAt }, { state: "succeeded", startedAt }]);
+  expect(await send(params)).toMatchObject({ result: { startedAt } });
+  expect(f.setupRunner.mock.calls.map(call => call[2].cwd)).toEqual([join(f.root, "web"), join(f.root, "web")]);
+  expect(f.relay.reportSetup).not.toHaveBeenCalled();
 });

@@ -260,3 +260,51 @@ it.each([0, 1])("starts the repository's configured run once after successful se
   expect(startRun).toHaveBeenCalledTimes(code ? 0 : 1);
   expect(setup.busy).toBe(false);
 });
+
+it("guards a setup rerun across retries, simultaneous requests, a restart and a later run", async () => {
+  const f = await fixture("");
+  let finish!: (code: number) => void;
+  const runner = vi.fn<SetupRunner>(async (_file, _args, options) => {
+    options.output(Buffer.from("initial"));
+    return 1;
+  });
+  const startRun = vi.fn(async () => {}), startRunOnCreate = vi.fn(async () => {});
+  const create = () => {
+    const setup = new WorkspaceSetup({ directory: f.directory, gitEnvironment: {}, runner, startRun, startRunOnCreate,
+      workspace: { ...config.workspace, checkoutPath: f.directory, setup: "true", behavior: { auto_run_after_setup: true } }, activity() {} });
+    cleanups.push(() => setup.dispose());
+    return setup;
+  };
+  const setup = create();
+  setup.start(true);
+  await setup.done();
+  const status = async () => JSON.parse(await readFile(f.statusPath, "utf8"));
+  const initial = Date.parse((await status()).startedAt);
+  runner.mockImplementationOnce(async (_file, _args, options) => {
+    options.output(Buffer.from("second"));
+    return new Promise<number>(resolve => { finish = resolve; });
+  });
+  const [first, retry] = await Promise.all([setup.rerun(initial), setup.rerun(initial)]);
+  expect(first.startedAt).toBeGreaterThan(initial);
+  expect(retry).toEqual(first);
+  await expect.poll(() => runner.mock.calls.length).toBe(2);
+  expect((await status()).state).toBe("running");
+  expect(await status()).not.toHaveProperty("exitCode");
+  expect((await setup.info()).log).not.toContain("initial");
+  await expect(setup.rerun(first.startedAt)).rejects.toMatchObject({ code: "SETUP_BUSY" });
+  finish(0);
+  await setup.done();
+  expect(await setup.info()).toMatchObject({ state: "passed", log: "second" });
+  expect(startRun).not.toHaveBeenCalled();
+  expect(startRunOnCreate).not.toHaveBeenCalled();
+  await setup.dispose();
+  const restarted = create();
+  restarted.start(false);
+  await restarted.done();
+  expect(await restarted.rerun(initial)).toEqual(first);
+  expect(runner).toHaveBeenCalledTimes(2);
+  await restarted.rerun(first.startedAt);
+  await restarted.done();
+  await expect(restarted.rerun(initial)).rejects.toMatchObject({ code: "SETUP_CHANGED" });
+  expect(runner).toHaveBeenCalledTimes(3);
+});
