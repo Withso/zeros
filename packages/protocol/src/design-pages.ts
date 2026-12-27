@@ -20,7 +20,15 @@ export const DESIGN_MAX_PAGES = 64;
 export function designFrameCopyTitle(title: string, pageTitles: readonly (string | undefined)[]): string {
   const taken = new Set(pageTitles);
   const room = 120 - ` copy ${DESIGN_MAX_FRAMES_PER_PAGE}`.length;
-  const stem = title.replace(/(?: copy(?: \d+)?)+$/, "").slice(0, room).replace(/[\uD800-\uDBFF]$/, "").trimEnd() || "Frame";
+  let end = title.length;
+  while (end > 0) {
+    let numberStart = end;
+    while (numberStart > 0 && /\d/.test(title.charAt(numberStart - 1))) numberStart--;
+    const suffix = numberStart === end ? " copy" : " copy ";
+    if (!title.endsWith(suffix, numberStart)) break;
+    end = numberStart - suffix.length;
+  }
+  const stem = title.slice(0, Math.min(end, room)).replace(/[\uD800-\uDBFF]$/, "").trimEnd() || "Frame";
   let copy = `${stem} copy`;
   for (let n = 2; taken.has(copy); n++) copy = `${stem} copy ${n}`;
   return copy;
