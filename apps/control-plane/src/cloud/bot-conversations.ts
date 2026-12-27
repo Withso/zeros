@@ -82,7 +82,7 @@ export class CloudBotConversations {
     if (!parent || !workspace.creatorUserId || !this.routes.promptOutbox) throw unavailable();
     const selection = await this.select(workspace.organizationId, workspace.creatorUserId, parent.id);
     const { bot } = selection;
-    requireBotModel(await this.profiles.options(bot.organizationId, bot.ownerUserId), bot);
+    requireBotModel(await this.profiles.options(bot.organizationId, bot.ownerUserId, bot), bot);
     if (bot.agent !== parent.agent || bot.fast !== parent.fast || bot.projectId !== (workspace.projectId ?? null) ||
         (bot.projectId === null) !== !!parent.projectless) throw stale();
     const sources = await withSystemTx(this.pool, async tx => {
@@ -152,7 +152,7 @@ export class CloudBotConversations {
     });
     if (previous.replay) return previous.replay;
     if (bot.lifecycle !== "active") throw inactive();
-    requireBotModel(await this.profiles.options(org, user.id), bot);
+    requireBotModel(await this.profiles.options(org, user.id, bot), bot);
     const commit = (initial?: Initial) => withSystemTx(this.pool, async tx => {
       const state = await this.authorize(tx, selection, true);
       await checkUser(tx, user);
@@ -182,7 +182,7 @@ export class CloudBotConversations {
   async queue(org: string, user: AuthedUser, id: string, itemId: string, action: "edit" | "remove" | "send", edit: BotEdit) {
     const selection = await this.select(org, user.id, id);
     const { bot } = selection;
-    if (action === "send") requireBotModel(await this.profiles.options(org, user.id), bot);
+    if (action === "send") requireBotModel(await this.profiles.options(org, user.id, bot), bot);
     await withSystemTx(this.pool, async tx => {
       const state = await this.authorize(tx, selection, true);
       await checkUser(tx, user);
@@ -229,7 +229,7 @@ export class CloudBotConversations {
     try {
       const selection = await this.select(org, user, id);
       const { bot } = selection;
-      requireBotModel(await this.profiles.options(org, user), bot);
+      requireBotModel(await this.profiles.options(org, user, bot), bot);
       await withSystemTx(this.pool, async tx => {
         const state = await this.authorize(tx, selection, true);
         if (state.lifecycle !== "active" || state.advance_after !== messageId) return;
@@ -283,7 +283,7 @@ export class CloudBotConversations {
     if (bot.revision !== expected) throw revisionConflict();
     if (action === "recover") {
       if (!this.routes.promptOutbox) throw unavailable();
-      requireBotModel(await this.profiles.options(org, user.id), bot);
+      requireBotModel(await this.profiles.options(org, user.id, bot), bot);
     }
     const commit = (initial?: Initial) => withSystemTx(this.pool, async tx => {
       const state = await this.authorize(tx, selection, true);

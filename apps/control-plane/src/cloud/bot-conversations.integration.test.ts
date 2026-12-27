@@ -9,6 +9,7 @@ import pg from "pg";
 import { HttpError } from "../authz.js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { executionFixture, type ExecutionFixture } from "./execution/test-fixture.js";
+import { readBotAgents } from "./bot-options.js";
 import { CloudProjects } from "./projects.js";
 import { CloudRepositoryLevels } from "./repository-levels.js";
 
@@ -216,6 +217,29 @@ database("private Bot conversations", () => {
     { token: boot.token, boot: boot.boot, features: f.features + ",bot-parent-v1,agent-interactions-v1,history-batch-v1,turn-events-v1" });
     return { ...boot, answer, finish, batch };
   }
+
+  it("retries an unverified Claude 5.6 runtime without disarming a queued send", async () => {
+    const { id } = await f.login(f.creator, "claude");
+    const model = "claude-opus-5-6[1m]";
+    await f.vault.setOrganizationConnection(f.creator.id, f.organizationId, "claude", { expectedRevision: 1, credentialId: id,
+      credentialRevision: 1, models: [model], consent: "zeros-managed" });
+    const ready = vi.fn(async (): Promise<boolean | undefined> => true);
+    vi.spyOn(f.cp.routes.bots!, "options").mockImplementation((org, user, existing) =>
+      readBotAgents(pool, org, user, ready, existing));
+    path = await createBot("claude", model, false);
+    ready.mockResolvedValueOnce(false);
+    expect((await send()).status).toBe(422);
+    ready.mockResolvedValueOnce(undefined);
+    expect((await send()).status).toBe(503);
+    const { answer, finish } = await running();
+    expect((await send("Continue", randomUUID())).status).toBe(202);
+    expect((await answer()).status).toBe(200);
+    ready.mockResolvedValueOnce(undefined);
+    expect((await finish()).status).toBe(503);
+    expect((await history()).queue).toHaveLength(1);
+    expect((await finish()).status).toBe(200);
+    expect((await history()).queue).toHaveLength(0);
+  });
 
   it("serializes editable requests and advances exactly once after a delivered completion without a desktop", async () => {
     const { answer, finish, worker } = await running();

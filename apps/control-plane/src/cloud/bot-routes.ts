@@ -19,7 +19,7 @@ export type BotRouteDeps = {
     check: () => Promise<void>): ReturnType<typeof readBotSource>;
   getProject(organizationId: string, userId: string, projectId: string): Promise<CloudProject>;
   authorize(organizationId: string, userId: string, targets: readonly Target[]): Promise<void>;
-  options(organizationId: string, userId: string): Promise<BotAgent[]>;
+  options(organizationId: string, userId: string, existing?: Pick<CloudBot, "agent" | "model">): Promise<BotAgent[]>;
   /** Engineers only. Everyone else gets the answer of a deployment without Bots. */
   internalOnly?: boolean;
 };
