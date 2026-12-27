@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { BotReplySchema } from "../../../control-plane/src/cloud/bot-conversations";
 import { BotSourceSchema } from "../../../control-plane/src/cloud/bot-source";
 import { BotParentTools, prepareBotHome, type BotReply, type BotSource } from "../bot-parent";
 import { WorkspaceToolsMcp } from "../mcp/workspace-tools";
@@ -13,7 +14,7 @@ async function setup() {
   const f = await repositoryFixture(), send = vi.fn(async (_body: BotReply, _signal: AbortSignal) => {}), check = vi.fn(() => {});
   const tools = new BotParentTools({ directory: f.state, scope: f.scope, mcp: new WorkspaceToolsMcp(), send }, turn, check, check);
   const call = (name: string, args: unknown) => tools.callTool(name, args, new AbortController().signal);
-  return { ...f, send, check, call, reply: (args: unknown) => call("ReplyToOwner", args) };
+  return { ...f, tools, send, check, call, reply: (args: unknown) => call("ReplyToOwner", args) };
 }
 
 describe("parent execution grant", () => {
@@ -27,6 +28,51 @@ describe("parent execution grant", () => {
     expect(send).not.toHaveBeenCalled();
     expect((await reply({ text: " Answer " })).isError).toBe(false);
     expect(send).toHaveBeenCalledWith({ ...turn, text: "Answer" }, expect.any(AbortSignal));
+  });
+
+  it("explains malformed fields without echoing values or reserving a reply", async () => {
+    const { send, reply } = await setup();
+    const secret = "private-value";
+    for (const [args, field] of [
+      [{ text: "ok", file: { name: secret, markdown: "ok" } }, /file\.name.*\.md/],
+      [{ text: "ok", file: { name: "leaf.md", content: secret } }, /content.*file\.markdown/],
+      [{ text: "ok", results: [{ kind: "session", chatId: secret }] }, /chatId.*UUID/],
+      [{ text: secret, results: [{ kind: secret }] }, /kind.*session.*git/],
+      [{ text: secret, content: secret }, /content/],
+      [{ text: "ok", file: { name: "leaf.md", markdown: " " } }, /file\.markdown/],
+      [{ text: secret.repeat(3000) }, /text.*32768/],
+    ] as const) {
+      const response = await reply(args);
+      expect(response.isError).toBe(true);
+      expect(response.content[0].text).toMatch(field);
+      expect(response.content[0].text).not.toContain(secret);
+    }
+    expect(send).not.toHaveBeenCalled();
+    expect((await reply({ text: "Corrected" })).isError).toBe(false);
+  });
+
+  it("waits for an in-flight reply and permits only an identical repeat after an uncertain receipt", async () => {
+    const { tools, send, reply } = await setup();
+    let reject!: () => void;
+    send.mockImplementationOnce(() => new Promise<void>((_, fail) => { reject = fail; }));
+    const first = reply({ text: "Original" });
+    expect(tools.takeReminder()).toBeUndefined();
+    reject();
+    expect((await first).content[0].text).toContain("Reply not confirmed");
+    expect(tools.takeReminder()).toMatch(/identical/i);
+    expect(tools.takeReminder()).toBeUndefined();
+    expect((await reply({ text: "Changed" })).isError).toBe(true);
+    expect((await reply({ text: "Original" })).isError).toBe(false);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the original reply wire format in both directions", async () => {
+    const { send, reply } = await setup();
+    const answer = { text: "Done", file: { name: "notes.md", markdown: "Notes" } };
+    const original = { ...turn, ...answer };
+    expect(BotReplySchema.parse(original)).toEqual(original);
+    expect((await reply(answer)).isError).toBe(false);
+    expect(send.mock.calls[0][0]).toEqual(original);
   });
 
   it("passes structured references but never accepts a destination URL or another repository", async () => {

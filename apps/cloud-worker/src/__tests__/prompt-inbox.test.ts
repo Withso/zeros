@@ -1,3 +1,5 @@
+import { ClaudeDriver } from "../drivers/claude/driver";
+import { harness, result, tick } from "../drivers/claude/__tests__/fake-query";
 import * as parent from "../bot-parent";
 import { GithubBroker } from "../credentials/github";
 import * as identity from "../credentials/git-identity";
@@ -1263,6 +1265,7 @@ it.each(["claude", "cursor"] as const)("admits only the configured %s Bot turn a
   expect(drivers[0]!.prompts[0]).toEqual(first.payload.prompt);
   const opened = drivers[0]!.opened!;
   expect(opened).toMatchObject({ botParent: true, modeId: "plan", fast: false });
+  if (agentId === "cursor") expect(opened.botReplyReminder).toBeUndefined();
   expect(opened.cwd).not.toBe(f.root);
   for (const key of ["zerosEnvironment", "application", "gitEnvironment", "onPermission"]) expect(opened).not.toHaveProperty(key);
   expect(setupRunner).not.toHaveBeenCalled();
@@ -1382,4 +1385,128 @@ it("refuses a projectless binding without a source transport", async () => {
   const worker = new CloudWorker({ directory, transport: relay });
   workers.push(worker); worker.start();
   await expect(relay.receive(botHome)).rejects.toThrow(/source/i);
+});
+
+const ownerReply = { text: "Juniper", file: { name: "leaf.md", markdown: "Fernleaf" } };
+
+async function claudeBotTurn() {
+  const directory = await mkdtemp(join(tmpdir(), "zeros-bot-stop-"));
+  directories.push(directory);
+  const prepare = parent.prepareBotHome;
+  vi.spyOn(parent, "prepareBotHome").mockImplementation(() => prepare(join(directory, "bot")));
+  const relay = Object.assign(new PullRelay(), { botReply: vi.fn(async () => {}), botSource: vi.fn(async () => ({})) });
+  const sdk = harness(), logs: string[] = [];
+  const worker = new CloudWorker({ directory, transport: relay, homeDirectory: directory, log: line => logs.push(line),
+    drivers: { claude: () => new ClaudeDriver({ query: sdk.query, executable: "/fixture/claude", environment: {} }) } });
+  workers.push(worker); worker.start();
+  await relay.receive(botHome);
+  const chatId = botHome.botParent.chatId, item = delivery(randomUUID(), chatId, "0", "1", "claude");
+  item.payload.prompt[0].text = JSON.stringify({ instructions: null,
+    message: "Remember Juniper. Invent one eight-letter word. Put it only in a Markdown file named leaf.md. Reply with only Juniper." });
+  Object.assign(item.payload, { permissionMode: "plan", model: "claude-haiku-4-5", effort: undefined });
+  relay.enqueue({ prompts: [item], stops: [] });
+  await until(() => sdk.queries.length).toBe(1);
+  const query = sdk.queries[0]!, sent = await query.read(), options = query.args.options;
+  const hook = options.hooks?.Stop?.[0]?.hooks[0];
+  if (!hook) throw new Error("Missing Bot Stop hook");
+  const stop = (active = false, signal = new AbortController().signal) => hook({ hook_event_name: "Stop",
+    session_id: sent.session_id!, cwd: directory, transcript_path: "", stop_hook_active: active }, undefined, { signal });
+  const server = options.mcpServers!.zeros_workspace;
+  if (server.type !== "http") throw new Error("Missing Bot tools");
+  const client = new Client({ name: "bot-test", version: "1" });
+  await client.connect(new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers: server.headers } }));
+  const outcome = (state: string) => until(() => relay.calls.some(x => x.op === "outcome" && x.body.state === state)).toBe(true);
+  const finish = async () => {
+    query.push(result(sent.uuid, { session_id: sent.session_id }));
+    await outcome("completed");
+  };
+  return { relay, query, chatId, item, stop, finish, outcome, worker, client, sent,
+    lines: () => logs.filter(line => line.startsWith("[bot] reply=")),
+    reply: (args: Record<string, unknown> = ownerReply) => client.callTool({ name: "ReplyToOwner", arguments: args }) };
+}
+
+it("reminds a Bot after private text and delivers one answer and attachment in the same turn", async () => {
+  const turn = await claudeBotTurn();
+  try {
+    turn.query.push({ type: "assistant", message: { content: [{ type: "text", text: "Private draft" }] }, session_id: turn.sent.session_id });
+    await tick();
+    expect(await turn.stop(true)).toEqual({});
+    expect(await turn.stop(false, AbortSignal.abort())).toEqual({});
+    expect(await turn.stop()).toEqual({ decision: "block", reason: "The owner hasn't received an answer. Send it now with ReplyToOwner." });
+    expect(turn.relay.botReply).not.toHaveBeenCalled();
+    expect((await turn.reply()).isError).toBe(false);
+    expect(await turn.stop()).toEqual({});
+    await turn.finish();
+    expect(turn.relay.botReply).toHaveBeenCalledExactlyOnceWith({ ...ownerReply, chatId: turn.chatId,
+      deliveryId: turn.item.deliveryId, userMessageId: turn.item.payload.userMessageId }, expect.any(AbortSignal));
+    expect(turn.relay.calls.filter(c => c.op === "begin")).toHaveLength(1);
+    expect(turn.lines()).toEqual([]);
+  } finally { await turn.client.close(); }
+});
+
+it.each(["no_reply_call", "invalid_arguments", "delivery_unconfirmed"])("records one closed reason after an ignored reminder (%s)", async reason => {
+  const turn = await claudeBotTurn();
+  try {
+    if (reason === "invalid_arguments") expect((await turn.reply({ text: "private", file: { content: "private" } })).isError).toBe(true);
+    if (reason === "delivery_unconfirmed") {
+      turn.relay.botReply.mockRejectedValueOnce(new Error("private"));
+      expect((await turn.reply()).isError).toBe(true);
+    }
+    expect(await turn.stop()).toMatchObject({ decision: "block" });
+    expect(await turn.stop(true)).toEqual({});
+    expect(await turn.stop()).toEqual({});
+    await turn.finish();
+    expect(turn.relay.botReply).toHaveBeenCalledTimes(reason === "delivery_unconfirmed" ? 1 : 0);
+    expect(turn.lines()).toEqual([`[bot] reply=${reason} reminder=used`]);
+  } finally { await turn.client.close(); }
+});
+
+it("allows correcting a Bot attachment before delivery and never reminds after success", async () => {
+  const turn = await claudeBotTurn();
+  try {
+    const bad = await turn.reply({ text: "Juniper", file: { name: "leaf.md", content: "private" } });
+    expect(bad.content).toMatchObject([{ text: expect.stringMatching(/content.*file\.markdown/) }]);
+    expect((await turn.reply()).isError).toBe(false);
+    expect(await turn.stop()).toEqual({});
+    await turn.finish();
+    expect(turn.relay.botReply).toHaveBeenCalledTimes(1);
+    expect(turn.lines()).toEqual([]);
+  } finally { await turn.client.close(); }
+});
+
+it("retires the Bot grant when the owner stops during a reminder", async () => {
+  const turn = await claudeBotTurn();
+  try {
+    expect(await turn.stop()).toMatchObject({ decision: "block" });
+    turn.relay.enqueue({ prompts: [], stops: [{ chatId: turn.chatId, epoch: "1" }] });
+    await turn.outcome("cancelled");
+    expect(await turn.stop()).toEqual({});
+    await expect(turn.reply()).rejects.toThrow();
+    expect(turn.relay.botReply).not.toHaveBeenCalled();
+  } finally { await turn.client.close(); }
+});
+
+it.each(["authentication_failed", "rate_limit", "api_error"])("never reminds on a Bot provider failure (%s)", async error => {
+  const turn = await claudeBotTurn();
+  try {
+    turn.query.push({ type: "assistant", error, message: { content: [] }, session_id: turn.sent.session_id });
+    await tick();
+    expect(await turn.stop()).toEqual({});
+    turn.query.fail(new Error("private"));
+    await turn.outcome("failed");
+    expect(turn.lines()).toEqual(["[bot] reply=no_reply_call reminder=unused"]);
+    expect(turn.relay.botReply).not.toHaveBeenCalled();
+  } finally { await turn.client.close(); }
+});
+
+it.each(["limit", "shutdown"])("does not remind after a blocked Bot turn (%s)", async reason => {
+  const turn = await claudeBotTurn();
+  try {
+    if (reason === "limit") {
+      turn.query.push({ type: "rate_limit_event", rate_limit_info: { status: "rejected" } });
+      await tick();
+    } else await turn.worker.dispose();
+    expect(await turn.stop()).toEqual({});
+    expect(turn.relay.botReply).not.toHaveBeenCalled();
+  } finally { await turn.client.close(); }
 });
