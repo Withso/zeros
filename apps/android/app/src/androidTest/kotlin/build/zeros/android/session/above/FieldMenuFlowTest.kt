@@ -8,6 +8,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
@@ -27,6 +28,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import build.zeros.android.Screenshots
 import build.zeros.android.cloud.SampleRefusal
+import build.zeros.android.pressBack
 import build.zeros.android.session.composer.FILM
 import build.zeros.android.session.composer.OtherApp
 import build.zeros.android.session.workspace.pictureWithDialogs
@@ -226,6 +228,38 @@ class FieldMenuFlowTest : AboveFlow() {
         clipboard.setPrimaryClip(clip)
         field.performSemanticsAction(SemanticsActions.PasteText)
     }
+
+    private fun openWithoutCursor(
+        query: String,
+        label: String,
+        opened: String,
+    ) {
+        begin("use $query")
+        val row = hasText(label) and !hasSetTextAction()
+        waitFor(row)
+        compose.onNode(row).performClick()
+        paste("note.txt", byteArrayOf(65), 1)
+        val draft = words
+        SystemClock.sleep(1_000)
+        app.keyboard = 0.dp
+        app.closeKeyboard()
+        field.assertIsNotFocused()
+        field.performTouchInput { longClick(percentOffset(.18f, .5f)) }
+        compose.onNodeWithText("Open").performClick()
+        waitFor(hasText(opened))
+        compose.pressBack()
+        field.assertIsNotFocused()
+        assertEquals(draft, words)
+    }
+
+    @Test
+    fun aFolderReturnsWithoutACursor() = openWithoutCursor("@load", "loading/", "loader.tsx")
+
+    @Test
+    fun aFileReturnsWithoutACursor() = openWithoutCursor("@run-stream", "run-stream.tsx", "run-stream.tsx")
+
+    @Test
+    fun aReviewReturnsWithoutACursor() = openWithoutCursor("#412", "#412", "run-stream into main")
 
     @Test
     fun aFilm() {

@@ -22,11 +22,13 @@ import build.zeros.composer.R
 import build.zeros.core.composer.Pill
 import build.zeros.core.composer.PillContents
 import build.zeros.core.composer.label
+import build.zeros.core.link.LinkState
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosSheet
 import build.zeros.design.ZerosSmallButton
 import build.zeros.design.ZerosType
 import build.zeros.design.withShortWords
+import kotlinx.coroutines.flow.first
 
 @Composable
 internal fun ReferenceSheet(
@@ -38,8 +40,13 @@ internal fun ReferenceSheet(
     var attempt by remember { mutableStateOf(0) }
     LaunchedEffect(shown, attempt) {
         if (shown == null) return@LaunchedEffect
-        result = null
-        result = shown.read()
+        while (true) {
+            result = null
+            result = shown.read()
+            if (result != PillContents.Asleep) break
+            // A wake on another device reopens this link. Looking at a folder must never wake it.
+            shown.connection.first { it == LinkState.Open }
+        }
     }
     ZerosSheet(shown, { it.pill.label.withShortWords() }, onClose) { reference ->
         val pill = reference.pill

@@ -350,10 +350,11 @@ public class Composer internal constructor(
     }
 
     override fun open(pill: Pill) {
+        val wasWriting = (state.over as? Over.Reference)?.wasWriting ?: state.isFocused
         if (pill is Pill.Folder || pill is Pill.Skill) {
-            state.over = Over.Reference(pill) { suggestions.read(pill) }
+            state.over = Over.Reference(pill, wasWriting, desk.link.state) { suggestions.read(pill) }
         } else {
-            session.open(pill)
+            session.open(pill, wasWriting)
         }
     }
 

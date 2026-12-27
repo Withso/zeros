@@ -349,7 +349,7 @@ private fun ShowOpened(
         field.session.shown.collect { shown ->
             when (shown) {
                 is Shown.Named -> {
-                    returnsToField = chat.show(shown.pill, around)
+                    returnsToField = chat.show(shown.pill, around) && shown.wasWriting
                 }
 
                 is Shown.Tile -> {

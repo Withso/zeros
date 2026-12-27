@@ -12,7 +12,9 @@ import build.zeros.composer.intake.DropState
 import build.zeros.core.composer.Pill
 import build.zeros.core.composer.PillContents
 import build.zeros.core.composer.Words
+import build.zeros.core.link.LinkState
 import build.zeros.design.ZerosMenuAnchor
+import kotlinx.coroutines.flow.StateFlow
 
 /** What a person does with the field right now: the words, the cursor, and the menu or sheet that is open. */
 @Stable
@@ -93,6 +95,8 @@ internal sealed interface Over {
 
     class Reference(
         val pill: Pill,
+        val wasWriting: Boolean,
+        val connection: StateFlow<LinkState>,
         val read: suspend () -> PillContents,
     ) : Over
 
