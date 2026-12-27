@@ -149,6 +149,15 @@ export async function runDesignNodeResizeCaptureSmoke({ page, check }) {
   await page.mouse.down();
   await page.mouse.move(start.x + 40, start.y);
   await expect.poll(size).toBe("680px");
+  const label = overlay.locator("[data-design-selection-size]");
+  await expect(label).toHaveText("680 × 300");
+  // An unrelated edit brings a new document under a stationary pointer.
+  await page.evaluate(() => window.__zerosHarnessWriteHome((source) =>
+    source.replace("</style>", "[data-oid=home-copy]{color:tomato}</style>")));
+  await expect(runtime.locator('[data-oid="home-copy"]')).toHaveCSS("color", "rgb(255, 99, 71)");
+  await expect.poll(size).toBe("680px");
+  await expect(label).toHaveText("680 × 300");
+  check("a held resize and its label stay together when another layer changes", true);
   await handle.evaluate((element) => element.releasePointerCapture(1));
   // Chromium processes a pending capture change on the next pointer event.
   await page.mouse.move(start.x + 41, start.y);
