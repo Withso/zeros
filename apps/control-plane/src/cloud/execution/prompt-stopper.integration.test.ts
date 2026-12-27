@@ -1,0 +1,57 @@
+import pg from "pg";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { executionFixture, type ExecutionFixture } from "./test-fixture.js";
+
+const database = process.env.TEST_DATABASE_URL ? describe : describe.skip;
+database("the person who stopped a shared chat", () => {
+  let pool: pg.Pool, f: ExecutionFixture;
+  beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 8, statement_timeout: 4000 }); });
+  beforeEach(async () => {
+    f = await executionFixture(pool, { teamOwnership: true });
+    await f.login(f.creator); await f.activate(); expect((await f.hello()).status).toBe(200);
+  });
+  afterEach(async () => { await f?.close(); vi.unstubAllGlobals(); });
+  afterAll(() => pool.end());
+
+  const path = () => `/v1/cloud-v2/workspaces/${f.workspace.id}/prompts`;
+  const team = { "X-Zeros-Team-Sharing": "1" };
+  const stop = (user = f.viewer, throughEpoch = "0") =>
+    f.call(`${path()}/stop`, "POST", { chatId: "chat", throughEpoch }, user, team);
+  const read = async (features = "prompt-stopper-v1", user = f.creator) => {
+    const response = await f.call(`${path()}?chatId=chat&includePayload=false`, "GET", undefined, user,
+      { ...team, "X-Zeros-Client-Features": features });
+    expect(response.status).toBe(200);
+    return (await response.json()).items[0];
+  };
+
+  it("attributes the first authorized Stop, even after compaction, only while the person is a member", async () => {
+    expect((await f.send()).status).toBe(201);
+    expect([403, 404]).toContain((await stop(f.outsider)).status);
+    expect((await stop()).status).toBe(200);
+    expect((await stop(f.creator)).status).toBe(200);
+    expect(await read("")).not.toHaveProperty("stoppedByUserId");
+    const older = await read("prompt-stopper-v10, prompt-cancel-cause-v1");
+    expect(older).toMatchObject({ state: "cancelled", cancelCause: "user" });
+    expect(older).not.toHaveProperty("stoppedByUserId");
+    await pool.query("UPDATE cloud_v2_prompt_outbox SET payload=NULL,payload_bytes=0 WHERE workspace_id=$1", [f.workspace.id]);
+    expect(await read("prompt-cancel-cause-v1, prompt-stopper-v1", f.admin)).toEqual({ ...older, stoppedByUserId: f.viewer.id });
+    await pool.query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [f.organizationId, f.viewer.id]);
+    expect(await read()).toMatchObject({ stoppedByUserId: null });
+  });
+
+  it("keeps the first person across repeated Stops on an active turn", async () => {
+    const { begin } = await f.dispatch();
+    expect(await read()).toMatchObject({ stoppedByUserId: null });
+    expect((await stop()).status).toBe(200);
+    expect((await stop(f.creator, "1")).status).toBe(200);
+    const result = await f.worker("prompts/outcome", { userMessageId: begin.userMessageId, dispatchId: begin.dispatchId, state: "cancelled" });
+    expect(result.status).toBe(200);
+    expect(await read()).toMatchObject({ state: "cancelled", stoppedByUserId: f.viewer.id });
+  });
+
+  it("does not guess an identity when only the worker reports a person's Stop", async () => {
+    expect((await f.send()).status).toBe(201);
+    await f.cp.store.prompts.stopWorker(f.token, f.boot, { chatId: "chat", throughEpoch: "0" }, true);
+    expect(await read("prompt-stopper-v1, prompt-cancel-cause-v1")).toMatchObject({ cancelCause: "user", stoppedByUserId: null });
+  });
+});

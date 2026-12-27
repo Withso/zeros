@@ -1,5 +1,5 @@
 import { beforeAll, expect, it } from "vitest";
-import { CLOUD_PROMPT_BEGUN_FEATURE, CLOUD_PROMPT_RECEIPTS_FEATURE, CLOUD_PROMPT_RECEIPTS_PROTOCOL, CloudPromptReceiptFrameSchema, CloudPromptReceiptStreamFrameSchema, CloudV2PromptStatusSchema } from "./prompt-contract.js";
+import { CLOUD_PROMPT_STOPPER_FEATURE, CLOUD_PROMPT_BEGUN_FEATURE, CLOUD_PROMPT_RECEIPTS_FEATURE, CLOUD_PROMPT_RECEIPTS_PROTOCOL, CloudPromptReceiptFrameSchema, CloudPromptReceiptStreamFrameSchema, CloudV2PromptStatusSchema } from "./prompt-contract.js";
 
 type Schema = { safeParse(value: unknown): { success: boolean; data?: unknown } };
 let protocol: Record<string, unknown>;
@@ -48,4 +48,12 @@ it.each([
   { value: { ...promptStatus, begun: "yes" }, valid: false },
 ])("mirrors prompt status acceptance exactly: $value.begun", ({ value, valid }) => {
   parity(CloudV2PromptStatusSchema, protocol.CloudV2PromptStatusSchema as Schema, value, valid);
+});
+
+it("accepts only a user id or null for the optional Stop attribution in both contracts", () => {
+  expect(protocol.CLOUD_PROMPT_STOPPER_FEATURE).toBe(CLOUD_PROMPT_STOPPER_FEATURE);
+  for (const stoppedByUserId of [promptStatus.receipt.workspaceId, null, "unknown"]) {
+    parity(CloudV2PromptStatusSchema, protocol.CloudV2PromptStatusSchema as Schema,
+      { ...promptStatus, state: "cancelled", stoppedByUserId }, stoppedByUserId !== "unknown");
+  }
 });

@@ -698,6 +698,7 @@ suite("durable cloud prompt delivery", () => {
     expect((await read("prompt-start-failed-v1")).map(item => [item.state, item.cancelCause])).toEqual([["cancelled", undefined], ["cancelled", undefined]]);
     expect((await read("prompt-start-failed-v1, prompt-cancel-cause-v1")).map(item => [item.state, item.cancelCause]))
       .toEqual([["cancelled", "user"], ["cancelled", "idle_stop"]]);
+    expect((await read("prompt-stopper-v1")).map(item => item.stoppedByUserId)).toEqual([creator, null]);
   });
 
   it("keeps the first cause of a cancellation, and names none for a Stop the worker relays", async () => {
@@ -707,6 +708,9 @@ suite("durable cloud prompt delivery", () => {
     const item = await inbox();
     expect((await worker("begin", { userMessageId: item.receipt.userMessageId, deliveryId: item.deliveryId, dispatchId: randomUUID() })).status).toBe(200);
     await stop("1");
+    const pending = await app().request(`/v1/cloud-v2/workspaces/${workspace.id}/prompts?chatId=native-chat`,
+      { headers: { "X-Zeros-Client-Features": "prompt-stopper-v1" } });
+    expect((await pending.json()).items[1]).toMatchObject({ state: "dispatching", cancelRequested: true, stoppedByUserId: null });
     // The automatic stop that follows leaves the person's Stop as the cause.
     await withSystemTx(pool, async tx => {
       await tx.query("SELECT set_config('app.prompt_cancel_cause','worker_silent',true)");

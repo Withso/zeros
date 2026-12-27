@@ -75,6 +75,8 @@ export type CloudV2PromptState = z.infer<typeof CloudV2PromptStateSchema>;
 export const CLOUD_PROMPT_START_FAILED_FEATURE = "prompt-start-failed-v1";
 /** X-Zeros-Client-Features opt-in for `cancelCause`. A reader decodes only these values, so a new cause needs a new feature. */
 export const CLOUD_PROMPT_CANCEL_CAUSE_FEATURE = "prompt-cancel-cause-v1";
+/** Opt-in for stoppedByUserId. Null unless a current member is known to have stopped this message. */
+export const CLOUD_PROMPT_STOPPER_FEATURE = "prompt-stopper-v1";
 /** What asked to cancel a message: a person's Stop, or the control plane's stop of a silent worker or an idle workspace. */
 export const CloudV2PromptCancelCauseSchema = z.enum(["user", "worker_silent", "idle_stop"]);
 export type CloudV2PromptCancelCause = z.infer<typeof CloudV2PromptCancelCauseSchema>;
@@ -85,7 +87,8 @@ export const CLOUD_PROMPT_BEGUN_FEATURE = "prompt-begun-v1";
  * an agent ran it; absent for one refused before any agent ran (never delivered). */
 export const CloudV2PromptStatusSchema = z.object({ receipt: CloudV2PromptReceiptSchema, state: CloudV2PromptStateSchema,
   payload: CloudV2PromptSchema.nullable(), cancelRequested: z.boolean(), startFailed: z.literal(true).optional(),
-  cancelCause: CloudV2PromptCancelCauseSchema.optional(), begun: z.literal(true).optional() }).strict();
+  cancelCause: CloudV2PromptCancelCauseSchema.optional(), begun: z.literal(true).optional(),
+  stoppedByUserId: z.string().uuid().nullable().optional() }).strict();
 export type CloudV2PromptStatus = z.infer<typeof CloudV2PromptStatusSchema>;
 
 /** Live prompt receipt status on the app bridge. The relay selects the subprotocol below, which keeps explicit-wake
