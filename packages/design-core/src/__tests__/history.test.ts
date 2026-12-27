@@ -239,6 +239,24 @@ describe("DesignTransactionSession", () => {
       expect(session.undo()).toBeNull();
     });
 
+    it("never replays a no-op over another writer's change on redo", () => {
+      const initial = testState();
+      const session = new DesignTransactionSession(initial, TEST_ADAPTER);
+      session.apply(transaction(initial, "mixed", [
+        textOperation("edit", "first", "mine"),
+        textOperation("noop", "second", "two"),
+      ]));
+      session.undo();
+      session.reconcile(
+        changed(session.currentState(), { second: "theirs" }),
+        "outside",
+      );
+      expect(session.redo()?.state.nodes).toEqual({
+        first: "mine",
+        second: "theirs",
+      });
+    });
+
     it("does the same for redo", () => {
       const session = edited(["first", "a"], ["first", "b"]);
       session.undo();

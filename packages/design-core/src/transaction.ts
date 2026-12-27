@@ -151,7 +151,7 @@ export function applyDesignTransaction<State>(
   initialState: State,
   input: DesignTransaction | unknown,
   adapter: DesignTransactionAdapter<State>,
-): DesignTransactionOutcome<State> {
+): DesignTransactionOutcome<State> & { changedOperations: DesignOperation[] } {
   assertDesignTransactionInputSize(input);
   const transaction = designTransactionSchema.parse(input);
   const actualDocumentId = adapter.documentId(initialState);
@@ -172,6 +172,7 @@ export function applyDesignTransaction<State>(
 
   let state = initialState;
   let changed = false;
+  const changedOperations: DesignOperation[] = [];
   const inverseOperations: DesignOperation[] = [];
   const affectedNodeIds = new Set<string>();
   const affectedFiles = new Set<string>();
@@ -188,9 +189,12 @@ export function applyDesignTransaction<State>(
         `Changed design operation must provide an inverse: ${operation.operationId}.`,
       );
     }
-    // Undo applies the latest operation's inverse first. An operation that
-    // changed nothing has nothing to take back.
-    if (result.changed) inverseOperations.unshift(...inverse);
+    // Keep the same writes in both directions. Replaying a no-op could
+    // overwrite a change made outside the session after undo.
+    if (result.changed) {
+      changedOperations.push(operation);
+      inverseOperations.unshift(...inverse);
+    }
     for (const nodeId of result.affectedNodeIds ?? []) {
       if (affectedNodeIds.size < 512) affectedNodeIds.add(nodeId);
     }
@@ -202,6 +206,7 @@ export function applyDesignTransaction<State>(
   const afterRevision = adapter.revision(state);
   return {
     state,
+    changedOperations,
     inverseOperations,
     receipt: {
       transactionId: transaction.transactionId,

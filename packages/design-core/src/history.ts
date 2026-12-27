@@ -292,7 +292,11 @@ export class DesignTransactionSession<State> {
     });
     if (outcome.receipt.status === "applied") {
       this.clearRedo();
-      this.record(transaction, previousState, outcome);
+      this.record(
+        { ...transaction, operations: outcome.changedOperations },
+        previousState,
+        outcome,
+      );
     }
     this.lastReconciliationReason = null;
     return outcome;
