@@ -1,3 +1,4 @@
+import { mutateDesignNodeDuplicateSource } from "@zeros/design-web";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -133,6 +134,47 @@ it("admits the complete runtime appearance through preview, extraction and exact
     expect(Object.keys(designRelocationStyles(designNodeRelocation(excessive, { x: 0, y: 0 }))).length).toBeLessThanOrEqual(64);
     await expect(transferDesignNode(workspace, { frame: frame.file, sourceVersion: identity.sourceVersion, nodeId: "child", relocation: { ...relocation, inheritedStyles: excessive.relocationContext.inheritedStyles }, geometry: { x: 0, y: 0, w: 240, h: 150, z: 1 } })).rejects.toThrow(/bounded|64|style/i);
     expect(await readFile(file, "utf8")).toBe(source);
+  } finally {
+    await browser.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+it("preserves the pasted card's inherited type without changing an existing card", async () => {
+  const workspace = await mkdtemp(path.join(tmpdir(), "zeros-copy-card-"));
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const from = await createDesignFrame(workspace);
+    const to = await createDesignFrame(workspace);
+    const source = '<!doctype html><html><head><style>[data-oid=page]{font-family:monospace;color:teal}' +
+      '[data-oid=page] > .card{padding:12px}.card b{font-size:22px}@media print{[data-oid=page]{color:red}}</style></head>' +
+      '<body><main data-oid="page" style="letter-spacing:3px"><section data-oid="card" class="card">' +
+      '<style>.card b{word-spacing:6px}</style><b data-oid="title">A</b></section></main></body></html>';
+    const target = '<!doctype html><html><head></head><body><section data-oid="card" class="card"><b data-oid="title">B</b></section></body></html>';
+    await writeFile(path.join(workspace, DESIGN_DIRECTORY_NAME, from.file), source);
+    await writeFile(path.join(workspace, DESIGN_DIRECTORY_NAME, to.file), target);
+    const page = await browser.newPage();
+    const measure = async (html: string, id: string) => {
+      await page.setContent(html);
+      return page.evaluate(layer => {
+        const card = document.querySelector(`[data-oid="${layer}"]`)!;
+        const { color, fontSize, fontFamily, letterSpacing, wordSpacing } = getComputedStyle(card.querySelector("b")!);
+        return { color, fontSize, fontFamily, letterSpacing, wordSpacing, padding: getComputedStyle(card).padding };
+      }, id);
+    };
+    const original = await measure(source, "card");
+    const other = await measure(target, "card");
+    await transferDesignNode(workspace, {
+      frame: from.file, sourceVersion: (await readDesignFrameRenderIdentity(workspace, from.file)).sourceVersion,
+      nodeId: "card", duplicateNodeId: "pasted", destinationFrame: to.file,
+      destinationSourceVersion: (await readDesignFrameRenderIdentity(workspace, to.file)).sourceVersion,
+      parentId: "::zeros-document-body", geometry: { x: 0, y: 0, w: 100, h: 80, z: 1 },
+    });
+    const saved = (await captureDesignFrameRestorePoint(workspace, to.file)).source;
+    expect(await measure(saved, "card")).toEqual(other);
+    expect(await measure(saved, "pasted")).toEqual(original);
+    const again = mutateDesignNodeDuplicateSource(saved, "pasted", "another");
+    expect(await measure(again, "another")).toEqual(original);
   } finally {
     await browser.close();
     await rm(workspace, { recursive: true, force: true });

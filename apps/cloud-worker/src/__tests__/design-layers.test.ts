@@ -212,6 +212,25 @@ function twoFrames() {
   return { files, request, replace: host.replace };
 }
 
+it("keeps each pasted layer's colors and leaves matching destination ids alone", async () => {
+  const { request, files } = twoFrames();
+  const file = "Design/page/home.html";
+  files[file] = '<style>[data-oid=root]{color:teal;font-family:serif}[data-oid=a] b{padding:2px}' +
+    '[data-oid=b]{color:navy}[data-oid=unused]{height:29px}</style>' + files[file];
+  const before = { ...files };
+  const from = await request("home"), to = await request("other");
+  const items = ["a", "b"].map(nodeId => ({ nodeId, duplicate: "copy-" + randomUUID() }));
+  const pasted = await request("other", to.revision, { structure: { kind: "paste", items,
+    from: { frameId: "home", revision: from.revision } } });
+  const result = files["Design/page/other.html"];
+  expect(result).toContain(`[data-oid="${items[0]!.duplicate}"] b{padding:2px}`);
+  expect(result).toContain(`[data-oid="${items[1]!.duplicate}"]{color:navy}`);
+  expect(result).toMatch(/font-family:\s*serif/);
+  expect(result).not.toMatch(/data-oid=(a|root|unused)\]/);
+  await request("other", pasted.revision, { restore: pasted.restore });
+  expect(files).toEqual(before);
+});
+
 it("copies multiple subtrees across checked frames and undoes a single destination write", async () => {
   const { request, files, replace } = twoFrames();
   const original = { ...files };
@@ -256,7 +275,7 @@ it("inserts a nested layer and handles duplicate and delete as checked selection
   expect(replace).toHaveBeenCalledTimes(3);
 });
 
-it("carries a frame's local style dependencies once and preserves relative assets on paste", async () => {
+it("shares the linked sheet and gives each paste its own class rule and relative asset", async () => {
   const { request, files, replace } = twoFrames();
   files["Design/page/home.html"] = '<link rel="stylesheet" href="../styles.css"><style>.tag{display:block}</style>' +
     '<main data-oid="root"><div data-oid="tag" class="tag"><img src="../assets/cat.png"></div></main>';
@@ -264,10 +283,14 @@ it("carries a frame's local style dependencies once and preserves relative asset
   const target = await request("other");
   const copy = () => ({ structure: { kind: "paste", items: [{ nodeId: "tag", duplicate: "copy-" + randomUUID() }],
     from: { frameId: "home", revision: origin.revision } } });
-  const first = await request("other", target.revision, copy());
-  await request("other", first.revision, copy());
+  const a = copy(), b = copy();
+  const first = await request("other", target.revision, a);
+  await request("other", first.revision, b);
   expect(files["Design/page/other.html"]?.match(/styles\.css/g)).toHaveLength(1);
-  expect(files["Design/page/other.html"]?.match(/\.tag\{display:block\}/g)).toHaveLength(1);
+  for (const paste of [a, b]) {
+    const id = paste.structure.items[0]!.duplicate;
+    expect(files["Design/page/other.html"]).toContain(`:where([data-oid="${id}"], [data-oid="${id}"] *).tag{display:block}`);
+  }
   expect(files["Design/page/other.html"]?.match(/\.\.\/assets\/cat.png/g)).toHaveLength(2);
   expect(replace).toHaveBeenCalledTimes(2);
 });
