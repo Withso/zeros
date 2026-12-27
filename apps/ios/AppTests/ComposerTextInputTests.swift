@@ -238,7 +238,7 @@ struct ComposerTextInputTests {
         #expect(page.input.frame.height == 6 * line && page.input.isScrollEnabled)
     }
 
-    @Test(arguments: [0, 38]) func theCursorsLineStaysInSightWhenItGetsLower(cursor: Int) throws {
+    @Test(arguments: [0, 38]) func theCursorsLineStaysInSightWhenItGetsLower(cursor: Int) async throws {
         let page = try Page(ComposerText((1...16).map(String.init).joined(separator: "\n")))
         let input = page.input, line = input.style.line
         page.selection.location = cursor
@@ -248,9 +248,14 @@ struct ComposerTextInputTests {
             input.frame.size.height = CGFloat(lines) * line
             input.layoutIfNeeded()
             page.layOut()
-            let place = input.caretRect(for: try #require(input.selectedTextRange).end)
             #expect(input.frame.height == 6 * line)
-            #expect(place.minY > input.bounds.minY - 1 && place.maxY < input.bounds.maxY + 1, "\(lines) lines")
+            // At once, and it stays there.
+            for pause in [0, 400] {
+                try await Task.sleep(for: .milliseconds(pause))
+                let place = input.caretRect(for: try #require(input.selectedTextRange).end)
+                #expect(place.minY > input.bounds.minY - 2 && place.maxY < input.bounds.maxY + 2,
+                        "\(lines) lines, after \(pause): \(place) in \(input.bounds)")
+            }
         }
     }
 

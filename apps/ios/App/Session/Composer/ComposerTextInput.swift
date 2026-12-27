@@ -270,7 +270,7 @@ final class ComposerTextInput: UITextView {
         if scrolls != isScrollEnabled || isLower {
             isScrollEnabled = scrolls
             // UIKit keeps the first line it shows, and the cursor would be below the last one.
-            if scrolls { scrollRangeToVisible(selectedRange) }
+            if scrolls { showCursor(among: words) }
         }
         // The selection's handles stand out above the first line.
         clipsToBounds = scrolls
@@ -283,6 +283,17 @@ final class ComposerTextInput: UITextView {
             // SwiftUI may be in the middle of its layout.
             Task { field.overflows(isOver) }
         }
+    }
+
+    /// Scrolls to the cursor's line, at once: UIKit's own way there takes a while, and shows other lines meanwhile.
+    private func showCursor(among words: CGFloat) {
+        guard let end = selectedTextRange?.end else { return }
+        let cursor = caretRect(for: end)
+        guard !cursor.isNull, !cursor.isInfinite else { return }
+        // In whole lines, so that none is cut.
+        let top = ((cursor.minY + 1) / style.line).rounded(.down) * style.line
+        let bottom = ((cursor.maxY - 1) / style.line).rounded(.up) * style.line
+        contentOffset.y = min(max(min(contentOffset.y, top), bottom - bounds.height), max(0, words - bounds.height))
     }
 
     /// The light pill says what is selected, so UIKit's blue ground and handles go.
