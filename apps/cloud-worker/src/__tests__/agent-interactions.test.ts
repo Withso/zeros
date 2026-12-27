@@ -100,6 +100,21 @@ it("accepts a released device's cancel-only choice for an optional time field an
   f.driver.complete();
 });
 
+it("accepts a time answer only from the device shown the editable form", async () => {
+  const f = await fixture();
+  await f.relay.receive({ t: "open", clientId: CLIENT_B, mcpFormFields: true });
+  const request = form({ clock: { type: "string", format: "time" } });
+  const pending = f.driver.opened!.onQuestion!(request);
+  await until(() => delivered(f, CLIENT_B).length).toBe(1);
+  const response = { outcome: { outcome: "answered", answers: [{ questionId: "clock", selectedOptionIds: [], freeText: "12:30:00Z" }] } };
+  await f.answer({ questionId: request.questionId, response });
+  expect(f.relay.bridge("AGENT_QUESTION_SETTLED")).toHaveLength(0);
+  await f.relay.request(CLIENT_B, browserFrame("AGENT_QUESTION_RESPONSE", { chatId: "chat", executionId: f.executionId,
+    questionId: request.questionId, response }));
+  expect(await pending).toEqual(response);
+  f.driver.complete();
+});
+
 it("does not forward arbitrary schema content or unsafe limits, and validates time before delivery", () => {
   const at = { type: "string", format: "time" };
   expect(form({ at }).questions[0].mcpField).toEqual({ label: "At", ...at });

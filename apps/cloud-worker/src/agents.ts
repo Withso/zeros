@@ -50,7 +50,7 @@ import { WORKSPACE_IDLE_KEEP_AWAKE_MS } from "./activity";
 type TurnFailureClass = "begin_failed" | "lease_refused" | "driver_failed" | "prompt_failed";
 
 export type DriverFactories = Partial<Record<CloudV2Agent, () => Driver>>;
-export interface AppClient { id: string; userId?: string; send(frame: BridgeMessage): Promise<void> }
+export interface AppClient { id: string; mcpFormFields?: boolean; userId?: string; send(frame: BridgeMessage): Promise<void> }
 interface Waiter { client: AppClient; requestId: string; receivedAt: number }
 interface Runtime {
   id: string; chatId: string; agentId: CloudV2Agent; model?: string; effort?: string; fast?: boolean; speed?: ChatSpeed;
@@ -651,7 +651,7 @@ export class Agents {
           const userId = this.acting ? client.userId : undefined;
           if (this.acting && (!userId || userId !== route.context?.lease.userId || route.context.ended || !this.contexts?.live(route.context.id)))
             throw new WorkspaceError("session-expired", "This request is no longer waiting for your answer.");
-          if (message.type === "AGENT_QUESTION_RESPONSE") await route.interactions.reply("question", message.questionId, message.response, message.nativeRequestId, userId);
+          if (message.type === "AGENT_QUESTION_RESPONSE") await route.interactions.reply("question", message.questionId, message.response, message.nativeRequestId, userId, client.mcpFormFields);
           else await route.interactions.reply("permission", message.permissionId, message.response, undefined, userId);
           await client.send(createMessage({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: message.id,
             op: message.type, result: { accepted: true } }));

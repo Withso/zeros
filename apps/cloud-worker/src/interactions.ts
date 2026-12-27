@@ -4,7 +4,7 @@ import type { QuestionRequest, QuestionResponse, RequestPermissionRequest, Reque
 import { createMessage, type BridgeMessage } from "@zeros/protocol/messages";
 import { CLOUD_INPUT_TIMEOUT_MS } from "./drivers/shared/native-input";
 import type { SessionStore } from "./sessions/session-store";
-import { cancelledInteraction, INPUT_CANCELLED, INPUT_STOPPED, INPUT_TIMEOUT, interactionSettled, interactionStarted, type InteractionResponse, type SavedInteraction } from "./sessions/interaction-history";
+import { cancelledInteraction, INPUT_CANCELLED, INPUT_STOPPED, INPUT_TIMEOUT, interactionSettled, interactionStarted, needsTimeFallback, releasedForm, type InteractionResponse, type SavedInteraction } from "./sessions/interaction-history";
 import { WorkspaceError } from "./workspace/scope";
 
 interface Pending {
@@ -95,14 +95,17 @@ export class AgentInteractions {
     }
   }
 
-  async reply(kind: SavedInteraction["kind"], id: string, response: InteractionResponse, nativeRequestId?: string, userId?: string): Promise<void> {
+  async reply(kind: SavedInteraction["kind"], id: string, response: InteractionResponse, nativeRequestId?: string, userId?: string, fieldHints = false): Promise<void> {
     const key = `${kind}:${id}`;
     const pending = this.pending.get(id);
     const matchesRequest = (native: string | undefined) => nativeRequestId === undefined || nativeRequestId === native;
     const matchesUser = (owner: string | undefined) => owner === userId;
     if (pending?.value.kind === kind && matchesRequest(pending.value.request.nativeRequestId) && matchesUser(pending.value.userId)) {
-      if (!validResponse(pending.value, response)) throw new WorkspaceError("invalid-params", "This answer is not one of the requested choices.");
-      await this.finish(pending, response, undefined, false, true);
+      const value = pending.value;
+      const fallback = !fieldHints && value.kind === "question" && needsTimeFallback(value.request);
+      const presented = fallback ? { ...value, request: releasedForm(value.request) } : value;
+      if (!validResponse(presented, response)) throw new WorkspaceError("invalid-params", "This answer is not one of the requested choices.");
+      await this.finish(pending, response, undefined, false, { presented, cancelChoice: fallback && response.outcome.outcome === "answered" });
     }
     const receipt = this.settled.get(key);
     if (!receipt || !matchesRequest(receipt.nativeRequestId) || !matchesUser(receipt.userId) || receipt.answer !== answerDigest(response))
@@ -126,14 +129,15 @@ export class AgentInteractions {
     await Promise.all([...this.pending.values()].map(pending => this.finish(pending, cancelledInteraction(pending.value, true), reason, parkPlan)));
   }
 
-  private finish(pending: Pending, response: InteractionResponse, reason?: string, parkPlan = false, directReply = false): Promise<void> {
+  private finish(pending: Pending, response: InteractionResponse, reason?: string, parkPlan = false,
+    directReply?: { presented: SavedInteraction; cancelChoice: boolean }): Promise<void> {
     if (pending.finishing) return reason
       ? pending.finishing.catch(() => {
         if (this.pending.get(pending.value.id) === pending) return this.finish(pending, response, reason, parkPlan);
       })
       : pending.finishing;
     clearTimeout(pending.timer);
-    const value = pending.value;
+    const value = directReply?.presented ?? pending.value;
     let committed = false;
     const retry = { error: undefined as unknown };
     const task = this.owner.enqueue(async () => {
@@ -175,7 +179,11 @@ export class AgentInteractions {
         return;
       }
       pending.detach?.();
-      this.pending.delete(value.id); pending.resolve(committed ? response : cancelledInteraction(value)); this.owner.activity();
+      this.pending.delete(value.id);
+      // Keep the legacy choice for receipts and history. Sending it as a field answer
+      // could make an all-optional form look like a successful empty submission.
+      pending.resolve(committed && !directReply?.cancelChoice ? response : cancelledInteraction(value));
+      this.owner.activity();
     });
     return pending.finishing;
   }

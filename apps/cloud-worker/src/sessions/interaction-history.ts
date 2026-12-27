@@ -1,3 +1,4 @@
+import { unsupportedMcpQuestion } from "@zeros/protocol/mcp-elicitation";
 import { buildQuestionStamp } from "@zeros/protocol/agent-messages";
 import type { QuestionRequest, QuestionResponse, RequestPermissionRequest, RequestPermissionResponse, SessionNotification } from "@zeros/protocol/agent-events";
 
@@ -10,9 +11,16 @@ export const INPUT_STOPPED = "dismissed when the workspace stopped";
 export const INPUT_TIMEOUT = "dismissed after 15 minutes without an answer";
 export const INPUT_CANCELLED = "dismissed when the turn stopped";
 
+export const needsTimeFallback = (request: QuestionRequest) =>
+  !!request.mcpForm && request.questions.some(question => question.mcpField?.format === "time");
+
 /** Legacy frames and transcript payloads carry only the original field copy. */
 export function releasedForm(request: QuestionRequest): QuestionRequest {
   if (!request.mcpForm) return request;
+  if (needsTimeFallback(request)) {
+    const { mcpForm: _form, ...base } = request;
+    return { ...base, questions: [unsupportedMcpQuestion(request.questions[0]?.header)] };
+  }
   return { ...request, questions: request.questions.map(question => {
     if (!question.mcpField) return question;
     const { label, description } = question.mcpField;

@@ -424,6 +424,19 @@ function mcpFieldHints(property: Record<string, unknown>): Partial<Field> {
   return hints;
 }
 
+export function unsupportedMcpQuestion(requester?: string): QuestionSpec {
+  return {
+    id: MCP_UNSUPPORTED_ID,
+    prompt:
+      `${requester ?? "This MCP server"} requested a form with unsupported fields. ` +
+      "Cancel the request to continue safely.",
+    header: requester,
+    multiSelect: false,
+    options: [{ id: "cancel", label: "Cancel request" }],
+    allowOther: false,
+  };
+}
+
 function buildFormQuestions(
   request: McpElicitationRequestLike,
   fieldHints = false,
@@ -444,19 +457,7 @@ function buildFormQuestions(
     ];
   }
   if (!canRenderMcpForm(request, fieldHints)) {
-    const requester = boundedRequesterName(request);
-    return [
-      {
-        id: MCP_UNSUPPORTED_ID,
-        prompt:
-          `${requester ?? "This MCP server"} requested a form with unsupported fields. ` +
-          "Cancel the request to continue safely.",
-        header: requester,
-        multiSelect: false,
-        options: [{ id: "cancel", label: "Cancel request" }],
-        allowOther: false,
-      },
-    ];
+    return [unsupportedMcpQuestion(boundedRequesterName(request))];
   }
   const schema = asRecord(request.requestedSchema);
   const properties = asRecord(schema?.properties) ?? {};
@@ -1293,7 +1294,8 @@ function validStringFormat(value: string, format: unknown): boolean {
     case "date-time":
       return validDateTime(value);
     case "time":
-      return validDateTime("2000-01-01T" + value);
+      // A time without a calendar date cannot establish an announced leap second.
+      return validDateTime("2000-01-01T" + value, false);
     default:
       return true;
   }
@@ -1387,7 +1389,7 @@ function compileSafeMcpPattern(pattern: unknown): RegExp | null {
   }
 }
 
-function validDateTime(value: string): boolean {
+function validDateTime(value: string, allowLeapSecond = true): boolean {
   const match =
     /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-](\d{2}):(\d{2}))$/.exec(
       value,
@@ -1402,7 +1404,7 @@ function validDateTime(value: string): boolean {
     hour <= 23 &&
     minute <= 59 &&
     // RFC 3339 reserves 60 for an announced leap second.
-    second <= 60 &&
+    second <= (allowLeapSecond ? 60 : 59) &&
     offsetHour <= 23 &&
     offsetMinute <= 59
   );
