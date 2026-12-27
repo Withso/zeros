@@ -12,6 +12,7 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -80,6 +81,16 @@ class FieldMenuFlowTest : AboveFlow() {
         save(number)
         val bounds = compose.onNode(card).getUnclippedBoundsInRoot()
         assertEquals(gap.value, (fieldTop - bounds.bottom).value, 1f)
+        when (number) {
+            65, 66, 70, 71, 72 -> {
+                assertEquals(49f, bounds.left.value, 1f)
+            }
+
+            68 -> {
+                val right = compose.onAllNodes(isRoot())[0].getUnclippedBoundsInRoot().right
+                assertEquals(16f, (right - bounds.right).value, 1f)
+            }
+        }
         return bounds.left
     }
 

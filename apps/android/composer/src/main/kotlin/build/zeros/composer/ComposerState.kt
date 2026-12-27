@@ -54,9 +54,9 @@ public class ComposerState(
 
     internal val focus = FocusRequester()
     internal val plusMenu = ZerosMenuAnchor()
-    internal val agentMenu = ZerosMenuAnchor(MENU_GAP)
-    internal val modeMenu = ZerosMenuAnchor(MENU_GAP)
-    internal val tileMenu = ZerosMenuAnchor(20.dp)
+    internal val agentMenu = ZerosMenuAnchor(MENU_GAP, offsetX = (-4).dp)
+    internal val modeMenu = ZerosMenuAnchor(MENU_GAP, offsetX = (-4).dp)
+    internal val tileMenu = ZerosMenuAnchor(20.dp, canCoverButton = true)
     internal val pillMenu = ZerosMenuAnchor(MENU_GAP)
 
     /** The cursor goes into the field, and the keyboard comes. */
