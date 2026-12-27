@@ -983,9 +983,8 @@ export class CloudGithubApi {
     ].sort((a, b) => a.createdAt - b.createdAt || a.id - b.id);
   }
 
-  /** The check names the base branch requires, from classic protection and
-   * rulesets; null when neither can be read, which never fails the checks. */
-  private async requiredCheckNames(path: string, branch: string): Promise<Set<string> | null> {
+  /** Either source can confirm a requirement. Ruling one out needs both. */
+  private async requiredCheckNames(path: string, branch: string): Promise<{ names: Set<string>; complete: boolean } | null> {
     const ref = branch.split("/").map(encodeURIComponent).join("/");
     const context = z.object({ context: z.string().max(512) });
     const [protection, rules] = await Promise.allSettled([
@@ -1033,7 +1032,7 @@ export class CloudGithubApi {
       for (const rule of rules.value)
         if (rule.type === "required_status_checks")
           for (const check of rule.parameters?.required_status_checks ?? []) names.add(check.context);
-    return names;
+    return { names, complete: protection.status === "fulfilled" && rules.status === "fulfilled" };
   }
 
   /** Start the failed jobs of the head commit's failed Actions runs again. */
@@ -1277,7 +1276,7 @@ export class CloudGithubApi {
           description: row.description,
           url: row.target_url,
         });
-      if (!isDeployment || required?.has(row.context))
+      if (!isDeployment || required?.names.has(row.context))
         checks.push({
           name: row.context,
           status: row.state === "pending" ? "in_progress" : "completed",
@@ -1289,9 +1288,12 @@ export class CloudGithubApi {
     }
     let missing: string[] | undefined;
     if (required) {
-      for (const row of checks) row.required = required.has(row.name);
+      for (const row of checks) {
+        if (required.names.has(row.name)) row.required = true;
+        else if (required.complete) row.required = false;
+      }
       const reported = new Set(checks.map((row) => row.name));
-      missing = [...required].filter((name) => !reported.has(name));
+      missing = [...required.names].filter((name) => !reported.has(name));
     }
     // Without every check, "not on the list" no longer means "has not reported".
     const partial = refused.checks || refused.statuses

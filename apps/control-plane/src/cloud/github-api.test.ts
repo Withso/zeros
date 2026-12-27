@@ -642,6 +642,7 @@ describe("cloud GitHub API", () => {
     outage = true;
     const result = await api.checks(target, 7);
     const confirmed = unreadable === "classic" ? "build" : "lint";
+    expect(result.checks.map(row => row.name)).toEqual(["build", "lint", "extra"]);
     expect(result.checks.find(row => row.name === confirmed)?.required).toBe(true);
     expect(result.expected).toEqual([{ name: unreadable === "classic" ? "ruleset pending" : "classic pending" }]);
     expect(result).not.toHaveProperty("partial");
