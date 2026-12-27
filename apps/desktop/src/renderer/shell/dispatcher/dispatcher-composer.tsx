@@ -1,3 +1,4 @@
+import { editedCreateDraft } from "../../state/create-draft-target";
 import { chatSpeed, type ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 // ──────────────────────────────────────────────────────────
 // DispatcherComposer — the "What do you want to work on?" composer
@@ -66,7 +67,7 @@ import {
 } from "./agent-model-picker";
 import { CreateBox } from "./create-box";
 import { toast } from "../../shared/ui/primitives/elements";
-import { createComposerDrafts, pendingCreateComposerDraftKey, type CreateModelChoice } from "../../state/create-composer-drafts";
+import { createComposerDrafts, type CreateModelChoice } from "../../state/create-composer-drafts";
 import { prepareAttachmentSource, supplyLegacyAttachmentBytes } from "../../features/agent/attachment-sources";
 import type { ComposerAttachment } from "../../features/agent/composer-attachments";
 import { textToDoc } from "../../features/agent/composer-editor/serialize";
@@ -199,17 +200,12 @@ export function DispatcherComposer({
   permissionModes = true,
 }: DispatcherComposerProps) {
   const [initialDraft] = useState(() => {
-    const pendingKey = draftKey ? pendingCreateComposerDraftKey(draftKey) : null;
-    const saved = (draftKey ? createComposerDrafts.get(draftKey)?.draft : undefined) ??
-      (pendingKey ? createComposerDrafts.get(pendingKey)?.draft : undefined);
+    const saved = draftKey ? createComposerDrafts.get(draftKey)?.draft : undefined;
     return saved ? structuredClone(saved) : undefined;
   });
-  useLayoutEffect(() => {
-    if (draftKey) createComposerDrafts.adoptPending(draftKey);
-  }, [draftKey]);
   const activeRef = useRef(active);
   activeRef.current = active;
-  const draftChangedRef = useRef(() => {});
+  const draftChangedRef = useRef<(editing?: boolean) => void>(() => {});
   const draftErrorShown = useRef(false);
   const savingDraftRef = useRef(false);
   const draftWriteFailedRef = useRef(false);
@@ -354,7 +350,7 @@ export function DispatcherComposer({
       return true;
     },
     onShiftTab: () => permissionCycleRef.current?.() ?? false,
-    onChange: () => draftChangedRef.current(),
+    onChange: () => draftChangedRef.current(true),
     initialContent: initialDraft ? { json: initialDraft.json ?? textToDoc(initialDraft.text), attachments: initialDraft.attachments } : undefined,
     attachmentImagesActive: active,
     portableAttachmentSources: true,
@@ -400,7 +396,7 @@ export function DispatcherComposer({
     recovery.confirmVisible();
   }, [active, designMode, draftKey, editor, recovery, setContent, onAttachmentsChange]);
 
-  draftChangedRef.current = () => {
+  draftChangedRef.current = (editing = false) => {
     const snapshot = serialize();
     if (!snapshot) return;
     if (draftKey) {
@@ -414,8 +410,10 @@ export function DispatcherComposer({
       }
       try {
         savingDraftRef.current = true;
-        createComposerDrafts.set(draftKey, { text: snapshot.displayText, json: snapshot.json, attachments: snapshot.attachments,
+        const previous = createComposerDrafts.get(draftKey);
+        const record = createComposerDrafts.set(draftKey, { text: snapshot.displayText, json: snapshot.json, attachments: snapshot.attachments,
           additionalDirectories: linkedDirsRef.current, ...(choiceRef.current ? { choice: choiceRef.current } : {}) });
+        if (editing && record && record !== previous) editedCreateDraft(draftKey);
         draftWriteFailedRef.current = false;
       } catch (error) {
         draftWriteFailedRef.current = true;
@@ -470,7 +468,7 @@ export function DispatcherComposer({
     setLinkedDirs(next);
     // These pills live outside TipTap. Persist them at the same boundary as
     // editor changes, before a route switch or a native close can unmount us.
-    draftChangedRef.current();
+    draftChangedRef.current(true);
   };
 
   submitRef.current = (afterReads = false, holdPrompt = false) => {

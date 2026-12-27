@@ -79,7 +79,8 @@ export const SIDEBAR_VIEW_DEFAULTS: SidebarViewPreferences = Object.freeze({
   hiddenGroups: Object.freeze({}),
 });
 
-function pick<T extends string>(value: unknown, allowed: readonly T[]): readonly T[] {
+/** The known choices in a saved list. */
+export function pick<T extends string>(value: unknown, allowed: readonly T[]): readonly T[] {
   return Array.isArray(value) ? allowed.filter((option) => value.includes(option)) : [];
 }
 

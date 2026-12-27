@@ -70,7 +70,7 @@ export function ProjectPage({
   sharing?: { level: "shared" | "private"; organizationName: string; canShare: boolean; onShare(): void } | null;
   /** Ready copies: the organization whose copy of this repository the Cloud build section shows. */
   /** The ready copy of this repository's one-repository project, when projects are on. */
-  readyCopy?: { organizationId: string; projectId: string } | null;
+  readyCopy?: { organizationId: string; projectId: string; canEdit?: boolean } | null;
   deleteCloudProject?: ReactNode;
   onAddToCloud(): void;
   onOpenEnvironment(): void;
@@ -153,9 +153,8 @@ export function ProjectPage({
       </SettingsPageSection>
 
       {cloud && readyCopy && (
-        <SettingsPageSection title="Cloud build" description="The build new cloud workspaces start from.">
-          <ReadyCopySection organizationId={readyCopy.organizationId} projectId={readyCopy.projectId} active={surfaceActive} />
-        </SettingsPageSection>
+        <ReadyCopySection {...readyCopy} active={surfaceActive} title="Cloud build"
+          description="The build new cloud workspaces start from." />
       )}
 
       {((main && main.isGitRepository !== false) || cloud) && (

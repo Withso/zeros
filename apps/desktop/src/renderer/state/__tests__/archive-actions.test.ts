@@ -21,6 +21,8 @@ import {
 import { selectActiveFolder, useWorkspaceStore } from "../store";
 import { commitWorkspaceDeleted, peekArchivedWorkspaces, peekWorkspacesFor, setWorkspaceRowsForTesting } from "../use-projects";
 import { pinnedWorkspaceIds, resetPinnedWorkspacesForTests, setLocalWorkspacePinned } from "../pinned-workspaces";
+import { createOwnSection, placeInOwnSection, resetOwnSectionsForTests, setOwnSectionView } from "../sidebar-sections";
+import type { OwnSectionView } from "../sidebar-section-view";
 import { resetSidebarView, setSidebarGroupHidden, setSidebarGroupOrder, setSidebarRepositoryIds, setSidebarView, setSidebarWorkspaceSort } from "../sidebar-list-preferences";
 import { useComposerDraftPresence } from "../composer-draft-presence";
 import { isFileViewed, setFileViewed } from "../../shell/workbench/tabs/use-viewed-files";
@@ -292,6 +294,26 @@ describe("sidebar archive presentation", () => {
       // Created paints Pinned: right; then left, target.
       expect(selectActiveFolder(useWorkspaceStore.getState())).toBe(right.path);
     } finally { resetPinnedWorkspacesForTests(); }
+  });
+
+  it.each<[string, Partial<OwnSectionView>, Workspace]>([
+    ["order", {}, left],
+    ["own order", { group: "none", sort: "created", direction: "asc" }, right],
+    ["own filter", { statuses: ["needs-you"] }, right],
+  ])("repoints inside a section by its %s", async (_name, view, lands) => {
+    setSidebarWorkspaceSort("created");
+    setWorkspaceRowsForTesting(target.repoSlug, [left, target, { ...right, setupState: "failed" }]);
+    pinLocally();
+    resetOwnSectionsForTests();
+    const made = createOwnSection("local", "This week", left.id);
+    if (!made.ok) throw new Error(made.reason);
+    for (const row of [target, right]) placeInOwnSection("local", row.id, made.value.id);
+    setOwnSectionView("local", made.value.id, view);
+    vi.mocked(workspaceArchive).mockResolvedValue(result());
+    try {
+      await archiveWorkspaceWithFeedback(target, dispatch);
+      expect(selectActiveFolder(useWorkspaceStore.getState())).toBe(lands.path);
+    } finally { resetOwnSectionsForTests(); }
   });
 
   it("keeps an archived workspace's pin for its restore, and drops a deleted one's", async () => {

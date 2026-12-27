@@ -3,7 +3,7 @@ import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OrganizationSummary } from "../../team/control-plane";
-import { removeCloudProject, type CloudProjects } from "../../../platform/cloud-github-levels";
+import { getCloudReadyCopy, removeCloudProject, type CloudProjects } from "../../../platform/cloud-github-levels";
 import { notifyCloudWorkspaceRefresh } from "../../../state/cloud-workspace-catalog";
 
 const state = vi.hoisted(() => ({
@@ -31,6 +31,7 @@ vi.mock("../../../platform/app", async (original) => ({
 vi.mock("../../../platform/cloud-github-levels", async (original) => ({
   ...(await original<typeof import("../../../platform/cloud-github-levels")>()),
   removeCloudProject: vi.fn(async () => {}),
+  getCloudReadyCopy: vi.fn(async () => null),
 }));
 vi.mock("../../../state/cloud-workspace-catalog", async (original) => ({
   ...(await original<typeof import("../../../state/cloud-workspace-catalog")>()),
@@ -321,6 +322,24 @@ describe("unified Settings rail", () => {
     render();
     expect(container.textContent).toContain("project-page-fixture:github:withso/zeros");
     expect([...container.querySelectorAll("button")].some(button => button.textContent === "Delete cloud project")).toBe(canEdit);
+  });
+
+  it("warms only the intended Cloud builds on pointer or focus, skipping local-only projects", async () => {
+    matchedMacProject("member", false);
+    state.projects.push({ id: "mac", name: "Local only", repoRoot: "/fixture/mac" });
+    const cloud = state.cloudProjects!.projects[0]!;
+    state.cloudProjects!.projects.push({ ...cloud, id: "pair", name: "Pair", repositories: [
+      ...cloud.repositories, { ...cloud.repositories[0]!, repository: "withso/api", position: 1 },
+    ] });
+    render();
+    expect(getCloudReadyCopy).not.toHaveBeenCalled();
+    await act(async () => { section("Local only")!.focus(); });
+    expect(getCloudReadyCopy).not.toHaveBeenCalled();
+    await act(async () => { section("Zeros")!.dispatchEvent(new MouseEvent("pointerover", { bubbles: true })); });
+    expect(getCloudReadyCopy).toHaveBeenCalledWith("org-a", "cloud-zeros");
+    await act(async () => { section("Pair")!.focus(); });
+    expect(getCloudReadyCopy).toHaveBeenCalledWith("org-a", "pair");
+    expect(getCloudReadyCopy).toHaveBeenCalledTimes(2);
   });
 
   it("notifies the workspace catalog for the organization after a Cloud project is deleted", async () => {
