@@ -417,7 +417,7 @@ actor FixtureTransport: ShellTransport {
                 let payload = switch index {
                 case 0: #"{"role":"user","text":"Plan this","turnSummary":{"status":"completed","agentId":"codex"}}"#
                 case 1: #"{"role":"agent","text":"Checked the rows."}"#
-                default: #"{"role":"agent","text":"# Working rows\n1. Read the rows.","codexPlanReady":true}"#
+                default: ##"{"role":"agent","text":"# Working rows\n1. Read the rows.","codexPlanReady":true}"##
                 }
                 return ["index": index, "msgId": index == 0 ? "opening" : "written-\(index)", "kind": "text",
                         "payload": payload, "createdAt": index]
