@@ -31,6 +31,7 @@ internal class FakeHistory {
     var isOnline = true
 
     /** A longer answer, in characters, is too much for the phone. */
+    var omitOpening = false
     var longest = Int.MAX_VALUE
 
     /** What the next requests answer instead. */
@@ -114,7 +115,16 @@ internal class FakeHistory {
         val first = minOf(from, rows.size)
         val last = minOf(to, rows.size)
         val opening = rows.getOrNull(first - 1)?.message?.let { TurnOpening(it.id, it.kind, it.payload, it.createdAt) }
-        val page = MessagePage(revision, rows.size, first, last, messages.subList(first, last), opening, state)
+        val page =
+            MessagePage(
+                revision,
+                rows.size,
+                first,
+                last,
+                messages.subList(first, last),
+                opening.takeUnless { omitOpening },
+                state,
+            )
         return WireJson.encodeToString(HistoryReply(page, owner))
     }
 

@@ -67,6 +67,18 @@ class ChatTest {
     private fun phone(test: suspend TestScope.(Phone) -> Unit) = runTest { test(Phone(this)) }
 
     @Test
+    fun `a page starting with a steer finds the actual opening`() =
+        phone { phone ->
+            phone.history.add(401)
+            phone.history.edit(0, """{"role":"user","text":"Original"}""")
+            phone.history.edit(1, """{"role":"user","text":"Also","steeredTurnId":"message-0"}""")
+            phone.history.omitOpening = true
+            phone.chat.refresh()
+            phone.assertShows()
+            assertEquals("message-0", phone.shown?.first()?.id)
+        }
+
+    @Test
     fun `a session opens with its newest messages and goes back page by page`() =
         phone { phone ->
             phone.history.add(1_050)
