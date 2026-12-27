@@ -69,6 +69,41 @@ describe("the composer after a route is published", () => {
   });
 });
 
+describe("text selected when another chat takes over", () => {
+  const select = (element: Element) => document.getSelection()!.selectAllChildren(element);
+  beforeEach(() => {
+    composer.textContent = "A draft";
+    document.body.insertAdjacentHTML("beforeend",
+      `<div data-pane-root id="other"><p>An answer</p><div id="box"><div contenteditable="true" tabindex="0">Select me</div></div></div>`);
+  });
+  afterEach(() => document.getSelection()!.removeAllRanges());
+
+  it("does not keep the keyboard in the message box that was left", async () => {
+    const box = document.getElementById("box")!;
+    (box.firstElementChild as HTMLElement).focus();
+    select(box.firstElementChild!);
+    box.setAttribute("inert", "");
+    schedule();
+    await settle();
+    expect(document.activeElement).toBe(composer);
+  });
+
+  it("does not keep it from the box it is in, when that chat comes back", async () => {
+    select(composer);
+    schedule();
+    await settle();
+    expect(document.activeElement).toBe(composer);
+  });
+
+  it("stays when it is in an answer", async () => {
+    select(document.querySelector("#other p")!);
+    schedule();
+    await settle();
+    expect(document.activeElement).not.toBe(composer);
+    expect(document.getSelection()!.toString()).toBe("An answer");
+  });
+});
+
 describe("a requested composer handoff", () => {
   it("stops when the composer unsubscribes before it runs", async () => {
     const stop = listenForComposerFocusRequests(composer, () => true, () => composer.focus());

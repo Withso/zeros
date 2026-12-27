@@ -2,7 +2,7 @@ import { useEffect, useRef, type RefObject } from "react";
 import type { Editor } from "@tiptap/react";
 
 import { useComposerAskMorph } from "@/renderer/shared/ui/composer-ask";
-import { captureDeferredFocus } from "@/renderer/shared/ui/deferred-focus";
+import { captureDeferredFocus, selectedTextOwner } from "@/renderer/shared/ui/deferred-focus";
 import { useWorkspaceStore } from "@/renderer/state/store";
 import { listenForComposerFocusRequests, scheduleComposerFocus } from "./composer-focus-handoff";
 import { composerOwnsFocus, nextComposerFocusAction, OPEN_OVERLAY_SELECTOR, shouldReclaimComposerFocus } from "./composer-focus";
@@ -141,7 +141,6 @@ export function useComposerKeyboard({
       const mayFocus = captureDeferredFocus(composerDom);
       setTimeout(() => {
         if (!surfaceActiveRef.current || !mayFocus()) return;
-        const selection = window.getSelection();
         if (
           shouldReclaimComposerFocus({
             owns: composerOwnsFocus({
@@ -152,8 +151,7 @@ export function useComposerKeyboard({
             }),
             interactionInsidePane,
             composerHasFocus: composerDom.contains(document.activeElement),
-            hasTextSelection:
-              !!selection && selection.rangeCount > 0 && !selection.isCollapsed,
+            hasTextSelection: selectedTextOwner(document) !== null,
             // A just-opened popover/menu/dialog mounts synchronously during
             // the click dispatch, but receives FOCUS only after this
             // microtask — probe the DOM, not activeElement, or the reclaim

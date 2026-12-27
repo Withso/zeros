@@ -377,13 +377,20 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
     expect(await composer().textContent()).toBe(draft);
     check(label, true);
   };
+  // fill("") presses Delete before ProseMirror has seen its selection, which can leave the text there, selected.
+  const setDraft = async text => {
+    await composer().evaluate(node => node.editor.commands.clearContent(true));
+    await expect(composer()).toHaveText("");
+    if (text) await composer().fill(text);
+    await expect(composer()).toHaveText(text);
+  };
   // With nothing in the message box its keys move this chat, and the caret stays.
   const checkEmptyComposerKeys = async label => {
     const editor = composer();
     const draft = await editor.textContent();
     const body = surface.locator(".zeros-agent-body");
     const top = () => body.evaluate(node => Math.round(node.scrollTop));
-    await editor.fill("");
+    await setDraft("");
     await page.keyboard.press("Shift+Meta+ArrowDown");
     await expect.poll(() => atPanelBoundary("bottom")).toBe(true);
     await page.keyboard.press("Meta+ArrowUp");
@@ -409,7 +416,7 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
     expect(await top()).toBe(end - step);
     await expect(editor).toBeFocused();
     await expect(editor).toHaveText("/");
-    await editor.fill(draft ?? "");
+    await setDraft(draft ?? "");
     await page.keyboard.press("PageDown");
     check(label, true);
   };
@@ -494,6 +501,25 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
   }
   await enterPane(twoTabs);
   check("A single-tab pane keeps focus and selection when cycling outside its composer", true);
+
+  const paneDraft = await composer().textContent();
+  await setDraft("Select this draft");
+  const selectDraft = async () => {
+    await page.keyboard.press("ControlOrMeta+a");
+    await expect.poll(() => page.evaluate(() => getSelection().toString())).toBe("Select this draft");
+  };
+  await selectDraft();
+  await enterPane(neighbor);
+  await enterPane(twoTabs);
+  await selectDraft();
+  await page.keyboard.press("Shift+Meta+BracketRight");
+  await expect.poll(paneChat).toBe(paneOther);
+  await expect(composer()).toBeFocused();
+  await page.keyboard.press("Shift+Meta+BracketLeft");
+  await expect.poll(paneChat).toBe(paneStart);
+  await expect(composer()).toBeFocused();
+  await setDraft(paneDraft ?? "");
+  check("Text left selected in one message box does not keep the caret from the next, by click or by key", true);
 
   const beforeOverlay = await state();
   const beforeOverlayScroll = await surface.locator(".zeros-agent-body").evaluate(node => node.scrollTop);

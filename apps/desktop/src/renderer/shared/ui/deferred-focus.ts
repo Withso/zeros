@@ -4,12 +4,22 @@ import { getFocusInteractionVersion } from "./focus-navigation";
 export const OPEN_OVERLAY_SELECTOR =
   '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"], [role="menu"][data-state="open"], [role="listbox"][data-state="open"]';
 
+/** The element text is selected in, or null. A surface the person left, such as another chat's message box,
+ * keeps its selection while it is inert or hidden: they are not reading or copying there, so it doesn't count. */
+export function selectedTextOwner(doc: Document): Element | null {
+  const selection = doc.getSelection();
+  const anchor = selection && !selection.isCollapsed ? selection.anchorNode : null;
+  const owner = anchor?.nodeType === 1 ? anchor as Element : anchor?.parentElement ?? null;
+  return owner && !isConcealed(owner) ? owner : null;
+}
+
 /** Capture permission for one delayed focus transfer. Layout, I/O and React
  * commits may finish later; none may override an interaction that happened in
  * the meantime. The caller must also recheck its own current owner/lifetime. */
 export function captureDeferredFocus(
   target: HTMLElement | null,
-  options: { navigation?: boolean } = {},
+  /** `ownSelection`: text still selected in the target doesn't keep the keyboard from it. */
+  options: { navigation?: boolean; ownSelection?: boolean } = {},
 ): () => boolean {
   if (!target) return () => false;
   const doc = target.ownerDocument;
@@ -35,8 +45,8 @@ export function captureDeferredFocus(
     // An explicit navigation to this target overrides that.
     if (!options.navigation && active?.isConnected && active.getAttribute("data-zeros-focus-visible") === "true" &&
       !target.contains(active) && !isConcealed(active)) return false;
-    const selection = doc.getSelection();
-    if (selection && !selection.isCollapsed) return false;
+    const selected = selectedTextOwner(doc);
+    if (selected && !(options.ownSelection && target.contains(selected))) return false;
     return !Array.from(doc.querySelectorAll(OPEN_OVERLAY_SELECTOR)).some(
       (overlay) => !overlay.contains(target),
     );
