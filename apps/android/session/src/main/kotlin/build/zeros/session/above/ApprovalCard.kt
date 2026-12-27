@@ -22,6 +22,7 @@ import build.zeros.core.asks.Approval
 import build.zeros.core.asks.Approval.Action
 import build.zeros.core.asks.Approval.Choice
 import build.zeros.core.asks.Approval.Kind
+import build.zeros.core.asks.Ask
 import build.zeros.core.asks.Delivery
 import build.zeros.core.asks.Form
 import build.zeros.core.asks.OnlyOnMac
@@ -497,8 +498,7 @@ private fun Choice.reach(action: Action): Reach =
         else -> Reach.AsNamed
     }
 
-/** Codex keeps these for as long as its session lives, which is this chat. */
-private val FOR_THE_SESSION = setOf("acceptForSession", "accept_session")
+private val FOR_THE_SESSION = setOf("acceptForSession", "accept_session", "allow_always")
 private const val COMMAND_RULE = "acceptWithExecpolicyAmendment"
 
 @Composable
@@ -559,3 +559,46 @@ private val Delivery.choice: Choice?
             is Delivery.NotDelivered -> answer
             Delivery.Waiting -> null
         }.let { (it as? Answer.Choose)?.choice }
+
+@Composable
+internal fun OtherTurn(
+    ask: Ask,
+    root: String?,
+) {
+    AboveCard(ask.id) {
+        when (ask) {
+            is Approval -> {
+                val face = ask.face()
+                CardTitle(face.title, icon = face.icon, note = face.note)
+                Subject(ask, root, null)
+                face.explanation?.let { SmallText(it) }
+            }
+
+            is Question -> {
+                for (item in ask.items) {
+                    CardTitle(item.prompt, icon = R.drawable.ic_above_question)
+                    for (option in item.options) {
+                        SmallText(listOfNotNull(option.label, option.description).joinToString(" · "))
+                    }
+                }
+            }
+
+            is Form -> {
+                ask.message?.let { CardTitle(it) }
+                for (field in ask.fields) SmallText(field.label)
+            }
+
+            is Plan -> {
+                CardTitle(stringResource(R.string.above_plan_ready), icon = R.drawable.ic_above_plan)
+            }
+
+            is Unknown -> {
+                ask.title?.let { CardTitle(it) }
+            }
+
+            is OnlyOnMac -> {
+                ask.command?.let { SmallText(it) }
+            }
+        }
+    }
+}

@@ -51,8 +51,7 @@ class ApprovalTest {
         assertEquals(listOf("allow_once", "allow_always", "allow_project"), approval.choices.map { it.optionId })
         assertEquals("allow_once", approval.once?.optionId)
         assertEquals("reject_once", approval.deny.optionId)
-        // Only the Mac remembers what is allowed for one chat of Claude, so this one doesn't promise it.
-        assertEquals(listOf("allow_project"), approval.lasting.map { it.optionId })
+        assertEquals(listOf("allow_always", "allow_project"), approval.lasting.map { it.optionId })
         for (choice in approval.choices + approval.deny) {
             assertEquals(selected(choice.optionId.orEmpty()), sent(frame, choice))
         }

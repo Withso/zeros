@@ -7,9 +7,12 @@ internal class LinkMemory {
     private var ready: LinkFrame? = null
     private val sessions = LinkedHashMap<String, LinkFrame>()
     private val commands = LinkedHashMap<String, LinkFrame>()
+    private val turns = LinkedHashMap<String, LinkFrame>()
     private val asks = LinkedHashMap<String, LinkFrame>()
 
-    val frames: List<LinkFrame> get() = listOfNotNull(ready) + sessions.values + commands.values + asks.values
+    val frames: List<LinkFrame> get() =
+        listOfNotNull(ready) + sessions.values + commands.values + turns.values +
+            asks.values
 
     fun note(frame: LinkFrame) {
         when (frame.type) {
@@ -23,6 +26,11 @@ internal class LinkMemory {
             }
 
             LinkProtocol.UPDATE -> {
+                val update = frame.update
+                if (update?.text("sessionUpdate") == "turn_state") {
+                    val id = frame.fields.text("chatId") ?: return
+                    if (update.text("state") == "running") turns[id] = frame else turns.remove(id)
+                }
                 if (frame.isCommands) frame.fields.text("chatId")?.let { commands[it] = frame }
             }
 
@@ -44,6 +52,7 @@ internal class LinkMemory {
         ready = null
         sessions.clear()
         commands.clear()
+        turns.clear()
         asks.clear()
     }
 

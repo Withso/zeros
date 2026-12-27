@@ -47,6 +47,25 @@ class AskSessionTest {
     private fun JsonObject.response() = getValue("response").toString()
 
     @Test
+    fun `approval remembers only the offered command within this chat`() =
+        runTest {
+            val input = """{"command":"pnpm test","cwd":"app"}"""
+            val first = Frames.claude("Bash", input)
+            val phone = phone(first)
+            phone.answer(phone.front.choice("allow_always"))
+            phone.pass()
+            val next = Frames.claude("Bash", input, id = "next")
+            phone.link.asks(next)
+            phone.pass()
+            assertEquals(2, phone.link.sent.size)
+            assertTrue(phone.waiting.isEmpty())
+            phone.link.asks(Frames.claude("Bash", input.replace("app", "elsewhere"), id = "different"))
+            phone.pass()
+            assertEquals(listOf("permission:different"), phone.ids)
+            assertEquals(listOf("permission:next"), phone(next).ids)
+        }
+
+    @Test
     fun `it shows what the link brings, and asks for nothing itself`() =
         runTest {
             val phone = phone(question, command)

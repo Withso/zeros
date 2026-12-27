@@ -2,6 +2,7 @@ package build.zeros.core.above
 
 import build.zeros.core.asks.AsksState
 import build.zeros.core.asks.FollowUp
+import build.zeros.core.asks.PlanResult
 import build.zeros.core.send.SendOptions
 import build.zeros.core.send.SendState
 import build.zeros.core.trouble.Reconnecting
@@ -11,6 +12,7 @@ import build.zeros.core.trouble.Trouble
 /** Everything a screen shows about one session besides what was said in it. */
 public data class DeskState(
     val asks: AsksState = AsksState(),
+    val planResults: Map<String, PlanResult> = emptyMap(),
     /** Without the answer to a plan that is among [asks], because its card tells how far that is. */
     val send: SendState = SendState(),
     /** Null while it isn't certain that there is one. */

@@ -1,5 +1,6 @@
 package build.zeros.core.turns
 
+import build.zeros.core.asks.PlanResult
 import build.zeros.core.chat.Message
 import build.zeros.core.chat.Transcript
 import build.zeros.core.chat.TurnOpening
@@ -15,12 +16,15 @@ public class ChatReader {
         val source: T,
         val row: Row,
         private val reply: Message? = null,
+        private val result: PlanResult? = null,
     ) {
-        /** What became of a plan of Codex stands only in what the person wrote next, and they may write that anew. */
         fun holds(
             source: T,
             reply: Message?,
-        ): Boolean = this.source == source && (this.reply == reply || (row.entry as? Entry.Words)?.isPlan != true)
+            result: PlanResult? = null,
+        ): Boolean =
+            this.source == source && this.result == result &&
+                (this.reply == reply || (row.entry as? Entry.Words)?.isPlan != true)
     }
 
     private var kept = emptyMap<String, Kept<Message>>()
@@ -35,8 +39,10 @@ public class ChatReader {
         // From the end, so that what the person wrote after a message is known already.
         var reply: Message? = null
         for (message in transcript.messages.asReversed()) {
+            val result = state.planResults[message.id]
             val current =
-                kept[message.id]?.takeIf { it.holds(message, reply) } ?: Kept(message, rowOf(message, reply), reply)
+                kept[message.id]?.takeIf { it.holds(message, reply, result) }
+                    ?: Kept(message, rowOf(message, reply, result), reply, result)
             next[message.id] = current
             // What Zeros or another chat wrote next decides nothing, but the plan is over with it.
             (current.row.entry as? Entry.Person)?.let { person -> reply = message.takeIf { person.isOwn } }
@@ -53,5 +59,6 @@ public class ChatReader {
     private fun rowOf(
         message: Message,
         reply: Message?,
-    ): Row = entryOf(message).let { Row(it, decisionOf(message, it, reply)) }
+        result: PlanResult? = null,
+    ): Row = entryOf(message).let { Row(it, decisionOf(message, it, reply, result)) }
 }

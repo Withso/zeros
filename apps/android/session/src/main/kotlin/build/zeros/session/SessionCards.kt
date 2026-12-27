@@ -346,7 +346,7 @@ internal fun SessionCards.Page(
 
             else -> {
                 AskPage(
-                    waiting = state.asks.waiting.find { it.ask.id == id },
+                    waiting = state.asks.waiting.find { it.mayAnswer && it.ask.id == id },
                     words = words,
                     root = workspace?.sharedCheckoutPath,
                     session = title,

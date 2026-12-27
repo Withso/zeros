@@ -1,7 +1,14 @@
 package build.zeros.core.asks
 
 import build.zeros.core.chat.Message
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
+
+@Serializable
+public data class PlanResult(
+    val approved: Boolean,
+    val replyId: String? = null,
+)
 
 /** What was asked and how it ended, as the transcript keeps it. */
 public sealed interface Answered {
@@ -50,19 +57,30 @@ public sealed interface Answered {
 
 /** Reads what was asked and answered from the messages of a session. */
 public object AnsweredQuestions {
-    /**
-     * Null for a message that is none of that, or still waits. [reply] is the person's next message: Codex writes its
-     * plan as a message, and only the reply shows what became of it.
-     */
+    /** A Codex reply is evidence only when it belongs to the recorded decision. */
     public fun read(
         message: Message,
         reply: Message? = null,
+        result: PlanResult? = null,
     ): Answered? {
         val row = message.fields
         return when (message.kind) {
-            "tool" -> questions(row) ?: plan(row) ?: permission(row)
-            "text" -> if (row.isCodexPlan && reply != null) codexPlan(row, reply.fields) else null
-            else -> null
+            "tool" -> {
+                questions(row) ?: plan(row) ?: permission(row)
+            }
+
+            "text" -> {
+                // interaction-result-v1 can supply the same evidence for decisions on another device.
+                if (!row.isCodexPlan || result == null) return null
+                if (result.replyId != null && result.replyId != reply?.id) return null
+                val outcome = if (result.approved) Answered.Outcome.Yes else Answered.Outcome.No
+                val text = row.text("text").orEmpty()
+                Answered.PlanReview(outcome, headline(text), text)
+            }
+
+            else -> {
+                null
+            }
         }
     }
 
@@ -122,15 +140,6 @@ public object AnsweredQuestions {
                 else -> return null
             }
         return Answered.PlanReview(outcome, headline(text), text)
-    }
-
-    private fun codexPlan(
-        row: JsonObject,
-        reply: JsonObject,
-    ): Answered.PlanReview {
-        val isApproved = reply.text("text")?.startsWith(FollowUps.CODEX_APPROVED) == true
-        val text = row.text("text").orEmpty()
-        return Answered.PlanReview(if (isApproved) Answered.Outcome.Yes else Answered.Outcome.No, headline(text), text)
     }
 
     private fun permission(row: JsonObject): Answered.Permission? {

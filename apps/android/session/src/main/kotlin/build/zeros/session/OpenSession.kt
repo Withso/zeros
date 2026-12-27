@@ -133,7 +133,15 @@ internal class OpenSession(
             compacting,
             stop,
             desk.state.flatMapLatest { desk ->
-                above.asksForWords(desk.asks.waiting.firstOrNull()).map { it to desk.send.isFull }
+                above
+                    .asksForWords(
+                        desk.asks.waiting
+                            .firstOrNull()
+                            ?.takeIf { it.mayAnswer },
+                    ).map {
+                        it to
+                            desk.send.isFull
+                    }
             },
         ) { state, commands, compact, stop, (asksForWords, isFull) ->
             news(state.room(chat.chatId), commands, compact, stop, asksForWords, isFull)
@@ -211,7 +219,7 @@ internal class OpenSession(
             val front =
                 desk.state.value.asks.waiting
                     .firstOrNull()
-                    ?.takeIf { it.ask.id == asked && it.delivery !is Delivery.Answering }
+                    ?.takeIf { it.mayAnswer && it.ask.id == asked && it.delivery !is Delivery.Answering }
             val answer = content.answer
             val isAnswer =
                 front != null && answer != null && above.take(answer, front) { desk.answer(front.ask.id, it) }

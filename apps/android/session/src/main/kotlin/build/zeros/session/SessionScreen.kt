@@ -162,6 +162,7 @@ public fun SessionScreen(
                         stopped = known.stopped.takeIf { canWrite },
                         isStopping = sending.stop == StopState.Stopping,
                         reconnectingSince = known.reconnecting?.since?.toEpochMilli(),
+                        planResults = known.planResults,
                         inCards = remember(known.asks) { known.asks.messageIds },
                         merges = around.merged()?.let { listOf(Merge(it.number, it.at.toEpochMilli())) }.orEmpty(),
                     ),

@@ -23,6 +23,15 @@ internal class PermissionReader(
     private val reason = input.words("description") ?: input.words("reason")
     private val folder = input.words("cwd")
     private val extras = request.texts("contextItems").filter { it.isNotBlank() }
+    private val chatCommand =
+        input
+            .words("command")
+            ?.takeIf {
+                agent == ServerValue.Known(AgentId.Claude) && name == "Bash" &&
+                    !isExplicit && request.flag("allowLocalPolicies") != false &&
+                    request.child("mcpTool") == null && outside() == null && network() == null
+            }?.let { input.toString() }
+
     private val choices = request.children("options").mapNotNull(::choice).distinctBy { it.optionId }
 
     fun read(): AskFrame.Asked? {
@@ -100,6 +109,7 @@ internal class PermissionReader(
             choices = more,
             deny = deny,
             isExplicit = isExplicit,
+            chatCommand = chatCommand.takeIf { choices.any { it.optionId == "allow_always" && it.lasts } },
         )
     }
 
@@ -107,10 +117,10 @@ internal class PermissionReader(
         val id = option.text("optionId") ?: return null
         val raw = option.text("kind").orEmpty()
         val kind = WireJson.decodeFromJsonElement(KIND, JsonPrimitive(raw))
-        val onlyTheMacKeepsIt = agent == ServerValue.Known(AgentId.Claude) && request.child("mcpTool") == null
+        val needsLocalRule = agent == ServerValue.Known(AgentId.Claude) && request.child("mcpTool") == null
         val lasts =
             when ((kind as? ServerValue.Known)?.value) {
-                Approval.Kind.Always -> !onlyTheMacKeepsIt
+                Approval.Kind.Always -> !needsLocalRule || (chatCommand != null && id == "allow_always")
 
                 Approval.Kind.Workspace -> true
 
