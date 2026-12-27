@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { FileSearchHit } from "@zeros/protocol/file-search";
+import { FILE_SEARCH_LIMIT, type FileSearchHit } from "@zeros/protocol/file-search";
 
-import { addPage, countLabel, noMatchesLabel, NO_OPTIONS, searchRows, selectedIndex, shownLine, stepFile, stepRow, type FoundFile } from "../file-search-model";
+import { addPage, countLabel, joinParts, noMatchesLabel, NO_OPTIONS, searchRows, selectedIndex, shownLine, stepFile, stepRow, type FileSearchPart, type FoundFile } from "../file-search-model";
 
 const hit = (line: number, ranges: [number, number][] = [[0, 3]], more: Partial<FileSearchHit> = {}): FileSearchHit =>
   ({ line, column: 1, text: "foo bar", ranges, ...more });
@@ -19,6 +19,38 @@ describe("addPage", () => {
   });
 });
 
+describe("joinParts", () => {
+  const query = { text: "foo", ...NO_OPTIONS };
+  const part = (folder: string, files: FoundFile[], more: Partial<FileSearchPart> = {}): FileSearchPart =>
+    ({ folder, files, over: true, limited: false, ...more });
+  const shown = (parts: FileSearchPart[]) => {
+    const { files, limited, repositories } = joinParts(query, parts);
+    return { paths: files.map(({ path }) => path), limited, repositories: repositories!.map(({ folder, failed }) => `${folder}${failed ? "!" : ""}`) };
+  };
+
+  it("adds a repository once those before it are through, so that nothing moves down", () => {
+    const api = part("api", [file("api/a.ts", 1)]);
+    expect(shown([part("web", [file("web/a.ts", 1)], { over: false }), api])).toEqual({ paths: ["web/a.ts"], limited: false, repositories: ["web"] });
+    expect(shown([part("web", [file("web/a.ts", 1)]), api])).toEqual({ paths: ["web/a.ts", "api/a.ts"], limited: false, repositories: ["web", "api"] });
+    expect(shown([part("web", [], { error: new Error("socket closed") }), api])).toEqual({ paths: ["api/a.ts"], limited: false, repositories: ["web!", "api"] });
+  });
+
+  it("stops at the limit for all of them together, in the middle of a line if need be", () => {
+    const many = hit(1, Array.from({ length: FILE_SEARCH_LIMIT - 3 }, (_, at): [number, number] => [at, at + 1]));
+    const web = part("web", [{ path: "web/a.ts", hits: [many] }]);
+    const api = part("api", [{ path: "api/a.ts", hits: [hit(1), hit(2, [[0, 1], [1, 2], [2, 3]]), hit(3)] }, file("api/b.ts", 1)]);
+    const { files, limited, repositories } = joinParts(query, [web, api, part("docs", [file("docs/a.ts", 1)])]);
+    expect([files.length, files[1]!.hits.map(({ line, ranges }) => [line, ranges.length]), limited, repositories!.length]).toEqual([2, [[1, 1], [2, 2]], true, 2]);
+    expect(api.files[0]!.hits[1]!.ranges).toHaveLength(3);
+    // Exactly full isn't over it.
+    expect(joinParts(query, [web, part("api", [file("api/a.ts", 1, 2, 3)])]).limited).toBe(false);
+  });
+
+  it("leaves a workspace of one repository as it is", () => {
+    expect(joinParts(query, [{ ...part("", FILES, { limited: true }), folder: null }])).toEqual({ query, files: FILES, limited: true });
+  });
+});
+
 describe("the words above the list", () => {
   it("counts matches, also those a long line leaves out", () => {
     expect(countLabel([file("a.ts", 1)])).toBe("1 match in 1 file");
@@ -33,11 +65,22 @@ describe("the words above the list", () => {
 });
 
 describe("moving through the list", () => {
-  const rows = searchRows(FILES, new Set(["b.ts"]));
+  const rows = searchRows({ files: FILES }, new Set(["b.ts"]));
   const id = (index: number) => rows[index]!.id;
 
   it("lists files with their lines, and a folded one alone", () => {
     expect(rows.map((row) => row.id)).toEqual(["a.ts", "a.ts:1", "a.ts:4", "b.ts", "c.ts", "c.ts:3", "c.ts:5"]);
+  });
+
+  it("puts the files of each repository below its name, and leaves out one without any", () => {
+    const several = searchRows({
+      files: [file("web/a.ts", 1), file("web-ui/a.ts", 2)],
+      repositories: [{ folder: "web", failed: false }, { folder: "api", failed: false }, { folder: "web-ui", failed: false }, { folder: "docs", failed: true }],
+    }, new Set(["web/a.ts"]));
+    expect(several.map((row) => row.id)).toEqual(["web/", "web/a.ts", "web-ui/", "web-ui/a.ts", "web-ui/a.ts:2", "docs/"]);
+    expect(several.flatMap((row) => (row.kind === "file" ? [[row.repository, row.position]] : []))).toEqual([["web", 1], ["web-ui", 1]]);
+    expect([selectedIndex(several, null), selectedIndex(several, "web-ui/")]).toEqual([1, 1]);
+    expect([stepRow(several, 1, 1), stepRow(several, 4, 1), stepFile(several, 1, 1), stepFile(several, 4, -1)]).toEqual([4, 4, 4, 1]);
   });
 
   it("starts at the first line, and stays with the row that was selected", () => {

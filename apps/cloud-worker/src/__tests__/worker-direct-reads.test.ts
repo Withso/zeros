@@ -43,3 +43,14 @@ it("answers a direct read client's read-list requests as the relay's client woul
   expect(f.relay.bridge().filter(entry => entry.clientId === CLIENT_A)).toHaveLength(before);
   expect((await f.request(CLIENT_B, "file.write", { path: "readme.txt", content: "relay\n" })).type).toBe("WORKSPACE_RESPONSE");
 });
+
+it("searches files for both kinds of client, and says what is wrong with a pattern", async () => {
+  const f = await fixture();
+  await f.relay.receive({ t: "open", clientId: CLIENT_A, reader: true });
+  await f.relay.receive({ t: "open", clientId: CLIENT_B });
+  const search = { workspaceId: config.workspace.id, query: "initial", searcher: "window" }, files = [{ path: "readme.txt", hits: [{ line: 1, column: 1, text: "initial", ranges: [[0, 7]] }] }];
+  for (const client of [CLIENT_A, CLIENT_B])
+    expect(await f.request(client, "file.search", search)).toMatchObject({ type: "WORKSPACE_RESPONSE", result: { files } });
+  expect(await f.request(CLIENT_A, "file.search", { ...search, query: "(", regex: true }))
+    .toMatchObject({ type: "WORKSPACE_ERROR", code: "FILE_SEARCH_PATTERN", message: "This pattern can't be read: missing closing parenthesis." });
+});

@@ -87,5 +87,35 @@ export async function runFileSearchSmoke({ page, check, harnessBase }) {
     await page.keyboard.press("Escape");
     await expect(page.getByRole("textbox", { name: "Search workspace files" })).toBeFocused();
   }
+
+  // A sleeping cloud workspace is only offered to be started. Once it runs, the search goes on by itself.
+  const cloud = (await page.evaluate(() => window.appSidebarSeedCloud())).keys[0];
+  await page.locator(`[data-workspace-id="${cloud}"]`).first().click();
+  await expect(page.locator(`[data-workspace-id="${cloud}"][aria-current], [data-workspace-id="${cloud}"] [aria-current]`).first()).toBeVisible();
+  const before = (await searches()).length;
+  await open();
+  await page.keyboard.type("cookie");
+  await expect(popup.getByRole("status")).toHaveText("This cloud workspace is sleeping.");
+  await page.keyboard.press("Enter");
+  await expect(popup.getByRole("button", { name: "Start workspace" })).toBeVisible();
+  check("a sleeping workspace isn't asked", (await searches()).length === before);
+  await page.evaluate((key) => window.appSidebarSetCloudStatus(key, "waking"), cloud);
+  await expect(popup.getByRole("status")).toHaveText("Starting the cloud workspace…");
+  await page.evaluate((key) => window.appSidebarSetCloudStatus(key, "ready", {
+    root: "/home/user/store",
+    repositories: ["web", "api"].map((folder) => ({
+      repository: `example/${folder}`, checkoutPath: `/home/user/store/${folder}`, branch: "cloud-one", baseBranch: "main",
+    })),
+  }), cloud);
+  await expect(popup.getByRole("status")).toHaveText("16 matches in 6 files");
+  await expect(selected).toHaveAttribute("data-row", "web/docs/sign-in.md:3");
+  await expect(popup.locator('[aria-level="1"]')).toHaveText(["Wweb8 matches in 3 files", "Aapi8 matches in 3 files"]);
+  for (let file = 0; file < 4; file += 1) await page.keyboard.press("Meta+ArrowDown");
+  await expect(selected).toHaveAttribute("data-row", "api/src/auth/callback.ts:1");
+  await page.keyboard.press("Enter");
+  await expect(popup).toBeHidden();
+  await expect(editor.getByText("Safari drops a cookie")).toBeInViewport();
+  const read = await page.evaluate(() => window.appSidebarRequests.findLast(({ op }) => op === "file.read").params);
+  check("the file of the right repository opens", read.repository === "example/api" && read.path === "src/auth/callback.ts", read);
   check("no page errors", errors.length === 0, errors);
 }

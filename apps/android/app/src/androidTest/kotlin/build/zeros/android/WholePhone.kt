@@ -7,6 +7,8 @@ import android.os.Build
 import android.os.Bundle
 import android.os.ParcelFileDescriptor.AutoCloseInputStream
 import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE
 import android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT
@@ -124,6 +126,42 @@ internal class WholePhone {
         run("input swipe $point $point $HOLD")
     }
 
+    /**
+     * A finger takes what is at [from] to the middle of [to]. While [then] looks at it there, it is still down.
+     */
+    fun drag(
+        from: Rect,
+        to: Rect,
+        then: () -> Unit,
+    ) {
+        val start = SystemClock.uptimeMillis()
+
+        fun touch(
+            action: Int,
+            x: Float,
+            y: Float,
+        ) {
+            val event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, x, y, 0)
+            event.source = InputDevice.SOURCE_TOUCHSCREEN
+            automation.injectInputEvent(event, false)
+            event.recycle()
+        }
+        touch(MotionEvent.ACTION_DOWN, from.exactCenterX(), from.exactCenterY())
+        SystemClock.sleep(HOLD.toLong())
+        for (step in 1..STEPS) {
+            val part = step.toFloat() / STEPS
+            val x = from.exactCenterX() + (to.exactCenterX() - from.exactCenterX()) * part
+            val y = from.exactCenterY() + (to.exactCenterY() - from.exactCenterY()) * part
+            touch(MotionEvent.ACTION_MOVE, x, y)
+            SystemClock.sleep(FRAME)
+        }
+        try {
+            then()
+        } finally {
+            touch(MotionEvent.ACTION_UP, to.exactCenterX(), to.exactCenterY())
+        }
+    }
+
     fun press(key: String) {
         run("input keyevent $key")
     }
@@ -166,5 +204,7 @@ internal class WholePhone {
         const val SETTLED = 1_000L
         const val ANSWER = 2_000L
         const val HOLD = 900
+        const val STEPS = 40
+        const val FRAME = 25L
     }
 }

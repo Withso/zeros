@@ -23,6 +23,7 @@ import {
 import { KeyedAsyncCache } from "../shared/lib/keyed-async-cache";
 import { forgetViewedWorkspaces } from "../shell/workbench/tabs/use-viewed-files";
 import { forgetLastRunActions } from "../shell/terminal/last-run-action";
+import { forgetFileSearches } from "../shell/file-search/file-search-memory";
 import { useTerminalPanelLayoutStore } from "../shell/terminal/terminal-panel-layout";
 import { ControlPlaneError } from "../features/team/control-plane";
 import { registerSharingRoleLookup, subscribeWorkspaceReadOnly } from "../platform/team-sharing-registry";
@@ -373,6 +374,7 @@ function rebuild(documentsChanged = false, { pruneRemovedPreferences = true } = 
     forgetLastRunActions(removed);
     if (removed.length) {
       const removedKeys = new Set(removed);
+      forgetFileSearches((folder) => removedKeys.has(folder));
       useTerminalPanelLayoutStore.getState().clearFolders((scope) => {
         const target = parseCloudWorkspaceKey(scope);
         return !!target && removedKeys.has(cloudWorkspaceKey(target));

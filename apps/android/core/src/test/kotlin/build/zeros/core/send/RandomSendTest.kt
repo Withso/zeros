@@ -102,7 +102,7 @@ private class Chance(
     /** The session stands among the closed ones. The server would take a message for it all the same. */
     private var isShut = false
 
-    /** How often the person said "go on". */
+    /** How often the person said "go on", also for a single one. */
     private var goOns = 0
 
     /** What an agent had when the session went on from an earlier message. */
@@ -707,6 +707,7 @@ private class Chance(
     private fun retry(row: QueueRow) {
         if (row.isTakenOut) return
         held -= row.message.content.text
+        goOns++
         tap("try ${row.message.content.text} again") { retry(row.message.id) }
     }
 

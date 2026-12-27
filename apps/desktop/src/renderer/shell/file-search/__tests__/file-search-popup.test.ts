@@ -6,7 +6,7 @@ import type { FileSearchHit, FileSearchPage } from "@zeros/protocol/file-search"
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const mocks = vi.hoisted(() => ({ search: vi.fn() }));
-vi.mock("../../../platform/git", () => ({ searchWorkspaceText: mocks.search }));
+vi.mock("../../../platform/git", async (original) => ({ ...await original<object>(), searchWorkspaceText: mocks.search }));
 
 const { FileSearchPopup } = await import("../file-search-popup");
 const { addRecentSearch, clearRecentSearches, keepFileSearchView } = await import("../file-search-memory");
@@ -306,6 +306,10 @@ describe("opened again", () => {
 });
 
 it("says why the files of this workspace can't be searched, and keeps the words", async () => {
+  await show();
+  await type("cookie");
+  mocks.search.mockClear();
+  // Also when it goes away while its results show.
   await show({ obstacle: { title: "This isn’t available in a cloud workspace yet.", detail: "⌘P still finds a file by its name." } });
   await type("cookie");
   await press("Enter");

@@ -7,6 +7,7 @@
   "type": "module",
   "exports": {
     "./visualize": "./src/visualize.ts",
+    "./usage-limit-reset": "./src/usage-limit-reset.ts",
     "./visualize-tools": "./src/visualize-tools.ts",
     "./mcp-secrets": "./src/mcp-secrets.ts",
     "./mcp-secret-forms": "./src/mcp-secret-forms.ts",
@@ -52,6 +53,7 @@
     "./attachment-policy": "./src/attachment-policy.ts",
     "./file-media": "./src/file-media.ts",
     "./file-search": "./src/file-search.ts",
+    "./file-search-hit": "./src/file-search-hit.ts",
     "./file-search-pages": "./src/file-search-pages.ts",
     "./tool-artwork": "./src/tool-artwork.ts",
     ".": "./src/index.ts",

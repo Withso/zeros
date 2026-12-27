@@ -137,6 +137,7 @@ const SPECS: readonly Spec[] = [
   ["preferences.restart_automatically_on_update", "boolean", PERSONAL, "mac", "general"],
   ["preferences.show_in_between_messages", "boolean", PERSONAL, "account", "general"],
   ["preferences.show_all_steps", "boolean", PERSONAL, "account", "general"],
+  ["preferences.resume_at_limit_reset", "boolean", PERSONAL, "account", "general"],
   ["preferences.terminal_scrollback_bytes", "number", PERSONAL, "mac", "general"],
   ["preferences.wait_for_all_checks", "boolean", PERSONAL, "account", "git"],
   ["preferences.delete_branch_after_merge", "boolean", PERSONAL, "account", "git"],

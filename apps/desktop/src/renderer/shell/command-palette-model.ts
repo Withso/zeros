@@ -593,10 +593,12 @@ const SETTINGS = [
       "accessibility",
       "screen recording",
       "privacy",
+      "resume chats",
+      "usage limits reset",
       "send messages with",
       "enter key",
     ],
-    unifiedKeywords: ["startup", "updates", "notifications", "privacy", "usage data", "keep awake", "send messages with", "enter key"],
+    unifiedKeywords: ["startup", "updates", "notifications", "privacy", "usage data", "keep awake", "resume chats", "usage limits reset", "send messages with", "enter key"],
   },
   {
     id: "appearance",

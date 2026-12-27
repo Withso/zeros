@@ -8,15 +8,30 @@ import org.junit.rules.ExternalResource
 
 /** An emulator can have a real keyboard, and then Android shows none on the screen. With this rule it does. */
 class ScreenKeyboard : ExternalResource() {
-    override fun before() = show(true)
+    private var before = NOTHING
 
-    override fun after() = show(false)
-
-    private fun show(isAlways: Boolean) {
+    override fun before() {
         if (Build.FINGERPRINT == "robolectric") return
+        before = settings("get secure $NAME")
+        settings("put secure $NAME 1")
+        check(settings("get secure $NAME") == "1") { "Android keeps its keyboard away" }
+    }
+
+    /** Android 12's emulator shows it from the start, and without it the tests that follow would find another phone. */
+    override fun after() {
+        if (Build.FINGERPRINT == "robolectric") return
+        settings(if (before == NOTHING) "delete secure $NAME" else "put secure $NAME $before")
+    }
+
+    private fun settings(what: String): String {
         val phone = InstrumentationRegistry.getInstrumentation().getUiAutomation(FLAG_DONT_USE_ACCESSIBILITY)
-        val setting = "settings put secure show_ime_with_hard_keyboard ${if (isAlways) 1 else 0}"
-        val answer = AutoCloseInputStream(phone.executeShellCommand(setting)).bufferedReader().use { it.readText() }
-        check(answer.isEmpty()) { answer }
+        return AutoCloseInputStream(
+            phone.executeShellCommand("settings $what"),
+        ).bufferedReader().use { it.readText().trim() }
+    }
+
+    private companion object {
+        const val NAME = "show_ime_with_hard_keyboard"
+        const val NOTHING = "null"
     }
 }

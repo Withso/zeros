@@ -1093,7 +1093,7 @@ export class Agents {
         if (["agent_message_chunk", "agent_thought_chunk", "tool_call"].includes(notification.update.sessionUpdate)) route.answered = true;
         if (notification.update.sessionUpdate === "error_notice" && notification.update.severity === "error" && !notification.update.recoverable) {
           const update = notification.update;
-          const failure = providerFailure(route.agentId, { code: update.code, message: update.message, cloud: update.cloud }, "prompt", update.turnFailure?.kind ?? update.failureKind);
+          const failure = providerFailure(route.agentId, { code: update.code, message: update.message, cloud: update.cloud, limitResetsAt: update.limitResetsAt }, "prompt", update.turnFailure?.kind ?? update.failureKind);
           noticeCode = failure.providerCode;
           const code = update.code === "claude-background-failed" || update.code === "claude-background-transport-closed" ? update.code : failure.cloud ? failure.kind : failure.providerCode ?? failure.kind;
           notification.update = { ...update, message: sanitizeProviderDisplayText(failure.message) || "The turn failed.", code, failureKind: failure.kind,
@@ -1110,7 +1110,7 @@ export class Agents {
         if (active && notification.update.sessionUpdate === "error_notice" && !notification.update.parentToolId &&
             !notification.update.recoverable && notification.update.severity === "error" &&
             (!notification.update.turnFailure || notification.update.turnFailure.turnId === active.userMessageId)) route.turnFailureNotice = {
-          ...providerFailure(route.agentId, { code: notification.update.code, message: notification.update.message, cloud: notification.update.cloud }, "prompt", notification.update.failureKind),
+          ...providerFailure(route.agentId, { code: notification.update.code, message: notification.update.message, cloud: notification.update.cloud, limitResetsAt: notification.update.limitResetsAt }, "prompt", notification.update.failureKind),
           ...(noticeCode ? { providerCode: noticeCode } : {}) };
         let backgroundTurnId: string | undefined;
         if (notification.update.sessionUpdate === "workflow_progress_update") {
@@ -1772,7 +1772,7 @@ export class Agents {
           const notice: SessionNotification | undefined = failure && !route.turnFailureNotice && !entry.cancelRequested && response?.stopReason !== "cancelled"
             ? { sessionId: route.id, update: { sessionUpdate: "error_notice", noticeId: `failure:${entry.userMessageId}`,
                 severity: "error", message: error ?? failure.message, ...(failure.providerCode ? { code: failure.providerCode } : {}),
-                ...(failure.cloud ? { cloud: failure.cloud } : {}), ...(failedAt ? { failureReason: turnFailureFields(failedAt) } : {}),
+                ...(failure.cloud ? { cloud: failure.cloud } : {}), ...(failure.limitResetsAt ? { limitResetsAt: failure.limitResetsAt } : {}), ...(failedAt ? { failureReason: turnFailureFields(failedAt) } : {}),
                 turnFailure: { turnId: entry.userMessageId, kind: failure.kind }, at: Date.now() } }
             : undefined;
           await this.store.finish(route.chatId, entry.requestId, response ? { ...response, userMessageId: entry.userMessageId } : undefined, error, notice,

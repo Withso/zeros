@@ -4721,8 +4721,14 @@ export function AgentSessionsProvider({
     [bridge, getStore, cancelStalledAdmission, evictUnretainedTranscripts, pauseQueue, cloudPrompts, migrateCloudSends],
   );
 
-  const recoverCloudPrompt = useCallback<SessionsActions["recoverCloudPrompt"]>(async (chatId, turnId, retry = false) => {
-    if (cloudPrompts.available(chatId)) return cloudPrompts.recover(chatId, turnId, retry);
+  const recoverCloudPrompt = useCallback<SessionsActions["recoverCloudPrompt"]>(async (chatId, turnId, retry = false, resumeAs) => {
+    if (resumeAs) {
+      // A teammate's later message isn't among this person's receipts, so read the conversation again too.
+      await reconcileChatMessagesRef.current(chatId);
+      const slot = getStore().sessions[chatId];
+      if (!cloudPrompts.available(chatId) || !slot || (lastUserPrompt(slot.messages) ?? slot.leadingPrompt)?.id !== turnId) return true;
+    }
+    if (cloudPrompts.available(chatId)) return cloudPrompts.recover(chatId, turnId, retry, resumeAs);
     const original = getStore().sessions[chatId];
     if (!isCloudWorkspace(original?.cwd)) return false;
     if (!original?.agentId || !(bridge instanceof WorkspaceRuntimeClient))

@@ -11,13 +11,14 @@ import { designSkillPackage } from "../../../design/design-skill";
 import { CODEX_FAST_CATALOG_UNAVAILABLE, codexSpeedFromEnv, codexSpeedTiers, serviceTierForSpeed, type CodexSpeedTiers } from "@zeros/protocol/codex-service-tiers";
 import { distinctProviderLog } from "@zeros/protocol/provider-notice-policy";
 import { redactLogSecrets } from "@zeros/protocol/scrub";
+import { codexLimitResetsAt } from "@zeros/protocol/usage-limit-reset";
 
 import { mapCodexApprovalToPermission, mapCodexPermissionResponse,
   defaultCodexApprovalResponse as defaultMethodResponse, codexFileChangePaths as fileChangePaths, type HostPermissionFacts } from "@zeros/protocol/agent-events";
 import { CODEX_LOCAL_SESSIONS_BLOCKED_MESSAGE, codexAnyModeAllowed, codexApprovalsReviewer, codexLocalSessionsAllowed, codexModeAllowed, codexModePolicy, codexPolicyBlockedMessage, resolveCodexMode, type CodexApprovalsReviewer, type CodexPolicyRequirements } from "@zeros/protocol/agent-events";
 import { mapCodexUserInputToQuestion as mapUserInputToQuestion, mapNativeQuestionAnswerToCodex } from "@zeros/protocol/agent-events";
 import type { BackgroundTaskOutput, SteerOutcome } from "@zeros/protocol/messages";
-import { normalizeProviderError, providerErrorFailure } from "../shared/provider-error";
+import { normalizeProviderError, providerErrorFailure, type ProviderError } from "../shared/provider-error";
 import { FallbackModelSelection } from "../shared/fallback-model-selection";
 import { isCuratedModel } from "../shared/curated-models";
 import { exactModelFallbackError, requireExplicitModel } from "../shared/exact-model-selection";
@@ -354,6 +355,14 @@ function openAiServes(message: string, modelProvider: string | null): boolean {
   const at = message.lastIndexOf(", url: ");
   const address = at < 0 ? "" : message.slice(at + 7).split(/[\s,]/, 1)[0];
   return !URL.canParse(address) || /(?:^|\.)(?:openai|chatgpt)\.com$/.test(new URL(address).hostname);
+}
+
+/** Add when OpenAI's own usage limit resets. Another server's fault says nothing
+ * about OpenAI: neither its service nor the person's limits there. */
+function withOpenAiState(session: CodexSession, native: ProviderError): ProviderError {
+  return openAiServes(native.message, session.modelProvider)
+    ? { ...native, limitResetsAt: codexLimitResetsAt(native.code, session.latestRateLimits) }
+    : { ...native, outage: undefined };
 }
 
 function selectedFastTier(session: CodexSession, model: string | undefined): string | null {
@@ -1889,7 +1898,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         const native = session.translator.terminalFailure ?? normalizeProviderError(
           "codex", acknowledgementError ?? { message: "Codex turn failed before confirming completion." },
         );
-        throw providerErrorFailure("codex", openAiServes(native.message, session.modelProvider) ? native : { ...native, outage: undefined }, "prompt");
+        throw providerErrorFailure("codex", withOpenAiState(session, native), "prompt");
       }
       session.idleTurn = { id: result.turnId, status: "completed" };
       // Collab subagents outlive the PARENT turn: codex ends the parent's
@@ -1950,7 +1959,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       // user sees a hard "Agent error" toast instead of the muted
       // session-expired self-heal path. Already normalized failures retain
       // their identity and explanation through this catch.
-      throw classifyThreadFailure(err, "prompt", session.modelProvider);
+      throw classifyThreadFailure(err, "prompt", (native) => withOpenAiState(session, native));
     } finally {
       if (nativeWorkingTreeReview) session.notifications.endRootReview();
       const usage = opts.turnId ? settledUsage() : undefined;
@@ -5189,11 +5198,10 @@ function classifyBootFailure(
 export function classifyThreadFailure(
   err: unknown,
   stage: "newSession" | "loadSession" | "forkSession" | "prompt",
-  modelProvider: string | null = null,
+  complete: (native: ProviderError) => ProviderError = (native) => native,
 ): Error {
   if (err instanceof AgentFailureError) return err;
-  const native = normalizeProviderError("codex", err);
-  const classified = providerErrorFailure("codex", openAiServes(native.message, modelProvider) ? native : { ...native, outage: undefined }, stage);
+  const classified = providerErrorFailure("codex", complete(normalizeProviderError("codex", err)), stage);
   const exit = err instanceof Error ? (err as { exit?: ProcessExit }).exit : undefined;
   if (exit) classified.failure.exit = { code: exit.code, signal: exit.signal, stderrTail: "" };
   return classified;

@@ -280,4 +280,20 @@ export async function runAgentNoticesSmoke({ page, check }) {
           Math.abs(action.getBoundingClientRect().top - retry.getBoundingClientRect().top) < 1));
     }));
   check("An agent that is down names its company and has one status page link beside Retry, in Local and Cloud", outageLayout);
+
+  for (const place of ["local", "cloud"]) {
+    const limited = page.locator(`[data-usage-limit="${place}"] [data-turn-failure-card]`);
+    const resume = limited.getByRole("button", { name: /^Resume at / });
+    await expect(resume).toBeVisible();
+    await expect(limited.getByRole("button", { name: "Retry", exact: true })).toHaveCount(0);
+    await resume.focus();
+    await page.keyboard.press("Enter");
+    await expect(limited.getByText(/^Resumes at .+\. Keep Zeros open\.$/)).toBeVisible();
+    await expect(limited.getByRole("button")).toHaveText(["Cancel"]);
+    await limited.getByRole("button", { name: "Cancel" }).click();
+    await expect(resume).toBeVisible();
+  }
+  check("A chat stopped at a usage limit offers Resume at the reset instead of Retry, then only Cancel, in Local and Cloud",
+    await page.locator("#usage-limit-sent").textContent() === "" &&
+    await page.locator("#usage-limit-failures [data-turn-failure-card]").evaluateAll((cards) => cards.every((card) => card.scrollWidth <= card.clientWidth)));
 }

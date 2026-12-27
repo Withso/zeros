@@ -1,0 +1,155 @@
+// @vitest-environment jsdom
+// The waits against the real session provider: a chat nobody looks at has no transcript in memory.
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { AgentMessage } from "@zeros/protocol/agent-messages";
+vi.mock("../../../state/use-projects", () => ({ useLiveWorkspaces: () => ({ workspaces: [] }), useArchivedWorkspaceRows: () => ({ workspaces: [] }), useProjects: () => ({ projects: [] }) }));
+import { BridgeContext } from "../../../platform/bridge/use-bridge";
+import { registerAgentPreferencesFlush } from "../../../platform/agent-preferences";
+import { setActiveBridge } from "../../../platform/bridge/active-bridge";
+import { RuntimeClient } from "../../../platform/bridge/ws-client";
+import { useWorkspaceStore } from "../../../state/workspace-store";
+import { AgentSessionsProvider } from "../sessions-provider";
+import { LimitResumeController } from "../limit-resume-controller";
+import { getLimitResumes, LIMIT_RESUME_TICK_MS } from "../limit-resume";
+import { setResumeAtLimitReset } from "../../settings/resume-at-limit-reset";
+import { useAgentSessions } from "../sessions-hooks";
+import { BLANK, useSessionsStore } from "../sessions-store";
+import type { SessionsActions } from "../sessions-context";
+
+const START = Date.parse("2026-12-26T02:00:00Z"), RESET = START + 60 * 60_000, FOLDER = "/repo/checkout";
+const binding = { version: 1, providerId: "claude", kind: "native", resumeId: "saved-conversation" } as const;
+const chat = { id: "chat", folder: FOLDER, agentId: "claude", agentName: "Claude", model: null, effort: "high", permissionMode: "danger", title: "Fix", createdAt: 1, updatedAt: 1, providerBinding: binding };
+const stopped: AgentMessage[] = [
+  { id: "turn", kind: "text", role: "user", text: "Fix the race", createdAt: START },
+  { id: "work", kind: "text", role: "agent", text: "Reading the file", createdAt: START + 1 },
+  { id: "notice", kind: "error_notice", severity: "error", recoverable: false, message: "limit", createdAt: START + 1_000, limitResetsAt: RESET,
+    turnFailure: { turnId: "turn", kind: "rate-limited" } },
+];
+type Request = Record<string, unknown> & { type: string; op?: string };
+const asked: Request[] = [];
+/** What reached the engine for the agent: which conversation, then the message. */
+const agent = () => asked.flatMap((request) => request.type === "AGENT_NEW_SESSION" ? ["new conversation"]
+  : request.type === "AGENT_LOAD_SESSION" ? [`load ${(request.providerBinding as typeof binding | undefined)?.resumeId}`]
+  : request.type === "AGENT_PROMPT" ? [(request.prompt as { text: string }[])[0]!.text] : []);
+const RESUMED = ["load saved-conversation", expect.stringMatching(/^Continue the interrupted request below\.[^]*Fix the race$/)];
+const saved = () => JSON.parse(localStorage.getItem("zeros-limit-resumes-v1")!) as { waits: Record<string, { turnId: string }> };
+let actions!: SessionsActions;
+const Grab = () => { actions = useAgentSessions(); return null; };
+const roots: Root[] = [], stops: Array<() => void> = [];
+const mount = async () => {
+  const client = new RuntimeClient();
+  setActiveBridge(client);
+  const root = createRoot(document.createElement("div")); roots.push(root);
+  await act(async () => root.render(createElement(BridgeContext.Provider, { value: client },
+    createElement(AgentSessionsProvider, null, createElement(Grab), createElement(LimitResumeController)))));
+};
+const close = () => act(async () => { for (const root of roots.splice(0)) root.unmount(); });
+beforeEach(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  vi.useFakeTimers({ now: START }); localStorage.clear(); asked.length = 0;
+  stops.push(registerAgentPreferencesFlush(async () => {}));
+  vi.spyOn(RuntimeClient.prototype, "status", "get").mockReturnValue("connected");
+  vi.spyOn(RuntimeClient.prototype, "connect").mockResolvedValue(undefined as never);
+  vi.spyOn(RuntimeClient.prototype, "send").mockImplementation(() => {});
+  vi.spyOn(RuntimeClient.prototype, "request").mockImplementation(async (message) => {
+    const request = message as unknown as Request; asked.push(request);
+    const live = { sessionId: "live", executionId: "live" };
+    if (request.type === "AGENT_LOAD_SESSION") return { type: "AGENT_SESSION_LOADED", agentId: "claude", ...live, response: { ...live, providerBinding: binding } } as never;
+    if (request.type === "AGENT_NEW_SESSION") return { type: "AGENT_SESSION_CREATED", agentId: "claude", initialize: { protocolVersion: 1 }, session: { sessionId: "fresh", executionId: "fresh" } } as never;
+    if (request.type === "AGENT_PROMPT") return { type: "AGENT_PROMPT_COMPLETE", agentId: "claude", ...live, stopReason: "end_turn", response: { stopReason: "end_turn" } } as never;
+    const result = request.op === "messages.window" ? { messages: stopped.map((m) => ({ msgId: m.id, kind: m.kind, payload: JSON.stringify(m), createdAt: m.createdAt })) }
+      : request.op === "workspace.list" ? { workspaces: [] } : request.op === "turns.get" ? null : { doc: {}, raw: "", exists: true };
+    return { type: "WORKSPACE_RESPONSE", op: request.op, result } as never;
+  });
+  useWorkspaceStore.setState({ chats: [chat] as never });
+  useSessionsStore.getState().clearAll();
+});
+afterEach(async () => { await close(); for (const stop of stops.splice(0)) stop(); vi.useRealTimers(); vi.restoreAllMocks(); setActiveBridge(null); });
+const live = { ...BLANK, agentId: "claude", cwd: FOLDER, status: "failed" as const, transcriptState: "resident" as const, messages: stopped, sessionId: "live", executionId: "live", providerBinding: binding };
+const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+it("resumes the agent's own saved conversation after a restart", async () => {
+  useSessionsStore.setState({ sessions: { chat: live } });
+  await mount();
+  expect(getLimitResumes()!.wait("chat")).toBe(true);
+  await close();
+  useSessionsStore.getState().clearAll();
+  vi.setSystemTime(RESET + 60_000);
+  await mount();
+  await pass(3 * LIMIT_RESUME_TICK_MS);
+  expect(agent()).toEqual(RESUMED);
+  await pass(60 * 60_000);
+  expect(agent()).toHaveLength(2);
+});
+
+it("resumes a chat that is no longer among the views kept in memory", async () => {
+  useSessionsStore.setState({ sessions: { chat: live } });
+  await mount();
+  await act(async () => actions.setRetainedChatIds(["chat"]));
+  expect(getLimitResumes()!.wait("chat")).toBe(true);
+  await act(async () => actions.setRetainedChatIds([]));
+  expect(useSessionsStore.getState().sessions.chat!.transcriptState).toBe("cold");
+  await pass(RESET - START + 3 * LIMIT_RESUME_TICK_MS);
+  expect(agent()).toEqual(RESUMED);
+  expect(saved().waits).toEqual({});
+});
+
+it("waits by itself for a chat that stopped while nobody looked at it", async () => {
+  setResumeAtLimitReset(true);
+  useSessionsStore.setState({ sessions: { chat: { ...live, status: "streaming", messages: stopped.slice(0, 2), activeTurnStartedAt: START } } });
+  await mount();
+  await pass(1_000);
+  await act(async () => useSessionsStore.getState().patchSession("chat", { status: "failed", activeTurnStartedAt: null, messages: stopped }));
+  expect(useSessionsStore.getState().sessions.chat!.transcriptState).toBe("cold");
+  await pass(1_000);
+  expect(saved().waits).toMatchObject({ chat: { turnId: "turn" } });
+  await pass(RESET - START + 3 * LIMIT_RESUME_TICK_MS);
+  expect(agent()).toEqual(RESUMED);
+});
+
+it("resumes the chat on screen", async () => {
+  useSessionsStore.setState({ sessions: { chat: live } });
+  await mount();
+  await act(async () => actions.setRetainedChatIds(["chat"]));
+  expect(getLimitResumes()!.wait("chat")).toBe(true);
+  await pass(RESET - START + 3 * LIMIT_RESUME_TICK_MS);
+  expect(agent()).toEqual(RESUMED);
+});
+
+it("ends the wait when the person stops the chat, also after a restart", async () => {
+  useSessionsStore.setState({ sessions: { chat: live } });
+  await mount();
+  expect(getLimitResumes()!.wait("chat")).toBe(true);
+  await act(async () => actions.cancel("chat"));
+  expect(saved()).toMatchObject({ waits: {}, cancelled: ["turn"] });
+  await close();
+  useSessionsStore.getState().clearAll();
+  vi.setSystemTime(RESET + 60_000);
+  await mount();
+  await pass(3 * LIMIT_RESUME_TICK_MS);
+  expect(agent()).toEqual([]);
+});
+
+it("sends nothing when the person stops the chat while its agent starts for the resume", async () => {
+  useSessionsStore.setState({ sessions: { chat: live } });
+  await mount();
+  expect(getLimitResumes()!.wait("chat")).toBe(true);
+  await close();
+  useSessionsStore.getState().clearAll();
+  vi.setSystemTime(RESET + 60_000);
+  const answer = vi.mocked(RuntimeClient.prototype.request).getMockImplementation()!;
+  let started!: () => void;
+  vi.mocked(RuntimeClient.prototype.request).mockImplementation(async (message, ...rest) => {
+    if ((message as unknown as Request).type === "AGENT_LOAD_SESSION") await new Promise<void>((resolve) => { started = resolve; });
+    return answer(message, ...rest);
+  });
+  await mount();
+  await pass(3 * LIMIT_RESUME_TICK_MS);
+  expect(started).toBeTypeOf("function");
+  await act(async () => { void actions.cancel("chat"); });
+  await act(async () => started());
+  await pass(10 * LIMIT_RESUME_TICK_MS);
+  expect(agent().filter((entry) => !entry.startsWith("load"))).toEqual([]);
+});

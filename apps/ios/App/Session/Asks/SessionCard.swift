@@ -125,6 +125,9 @@ struct SessionCardButtonLabel: View {
             .foregroundStyle(!enabled ? ZerosColor.secondary : bright ? ZerosColor.canvas : ZerosColor.ink)
             .lineLimit(1).minimumScaleFactor(0.8)
             .frame(minHeight: small ? 22 : 30)
+            // Such a frame gives in where its card is short of room, and large words then stood out of the small button. The
+            // big one holds them, and what stands above it needs the room more.
+            .fixedSize(horizontal: false, vertical: small)
     }
 }
 
