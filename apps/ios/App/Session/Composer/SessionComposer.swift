@@ -210,12 +210,14 @@ struct SessionComposer: View {
                 if menu.isPlan { ComposerPlanChip { model.choose(ComposerAgentMenu.planOff) } }
             }
             Spacer(minLength: 0)
-            // While you change a waiting message its place is taken.
-            if model.editing == nil { microphone(ComposerSize.button, filled: false) }
+            // While you change a waiting message its place is taken. A sent one leaves again like a new one.
+            if !savesTheChange { microphone(ComposerSize.button, filled: false) }
             if SessionStopButton.isShown(model) { SessionStopButton(model: model, side: ComposerSize.button) }
             sendButton(ComposerSize.button)
         }
     }
+
+    private var savesTheChange: Bool { model.editing != nil && !model.changesSent }
 
     private func addMenu(_ side: CGFloat) -> some View {
         ComposerAddMenu(side: side, photos: { field.showsPhotos = true }, camera: camera,
@@ -231,7 +233,7 @@ struct SessionComposer: View {
     }
 
     private func sendButton(_ side: CGFloat) -> some View {
-        ComposerSendButton(face: composer.isLeaving ? .leaving : model.editing != nil ? .change : .send,
+        ComposerSendButton(face: composer.isLeaving ? .leaving : savesTheChange ? .change : .send,
                            isOn: composer.isLeaving || model.canSendMessage, side: side) { model.send() }
     }
 
@@ -340,7 +342,7 @@ struct SessionComposer: View {
     }
 }
 
-/// Send. White when there is something to send, the loader while it waits for its files, a tick for a changed message.
+/// Send. White when there is something to send, the loader while it waits for its files, a tick for a changed waiting message.
 struct ComposerSendButton: View {
     enum Face { case send, change, leaving }
 

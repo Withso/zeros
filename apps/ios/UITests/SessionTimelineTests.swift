@@ -261,6 +261,8 @@ final class SessionTimelineTests: SessionCase {
         app.typeText(XCUIKeyboardKey.delete.rawValue + " and on Android?")
         let files = app.switches["files-back"]
         XCTAssertEqual(files.value as? String, "1", "The files go back unless you say no")
+        XCTAssertEqual(app.buttons["composer-send"].label, "Send", "A sent message leaves again, it isn’t saved")
+        XCTAssertTrue(app.buttons["composer-dictate"].exists)
         shoot(app, "session-27-changing", settled: files)
         files.tap()
         XCTAssertEqual(files.value as? String, "0")
