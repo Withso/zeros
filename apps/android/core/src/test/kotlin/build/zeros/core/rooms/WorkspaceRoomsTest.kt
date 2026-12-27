@@ -52,6 +52,17 @@ class WorkspaceRoomsTest {
         }
 
     @Test
+    fun `a name suggested from the raw first prompt never shows the handoff`() =
+        phone({
+            add("whole", title = "<context_handoff from=\"One\">\nOld\n</context_handoff>\n\nUser message:\nVisible")
+            add("cut", title = "<context_handoff from=\"One\" kind=\"side_chat\"> Earlier words")
+        }) { phone ->
+            phone.start()
+            assertEquals("Visible", phone.room("whole").title)
+            assertEquals(null, phone.room("cut").title)
+        }
+
+    @Test
     fun `a session without a real name has none, and an agent of a newer server is kept`() =
         phone({
             for (title in listOf("", "Untitled", "New chat", "  ", " Named ")) add("chat of '$title'", title)

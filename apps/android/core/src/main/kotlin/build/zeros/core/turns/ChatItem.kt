@@ -2,6 +2,7 @@ package build.zeros.core.turns
 
 import build.zeros.core.asks.Answered
 import build.zeros.core.markdown.Block
+import build.zeros.core.transcripts.Handoff
 import build.zeros.core.trouble.Stopped
 
 /** One thing that a chat shows, in the order in which it stands there. */
@@ -25,6 +26,7 @@ public data class Asked(
      * another chat wrote, and for what joined a turn that was running.
      */
     val canChange: Boolean = true,
+    val handoff: Handoff? = null,
 ) : ChatItem
 
 public data class Author(

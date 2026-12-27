@@ -5,6 +5,7 @@ import build.zeros.core.WireJson
 import build.zeros.core.chat.Chat
 import build.zeros.core.chat.ChatState
 import build.zeros.core.chat.Message
+import build.zeros.core.transcripts.withoutHandoff
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -86,6 +87,7 @@ internal val Message.written: WrittenMessage?
         val text =
             (payload.displayText ?: payload.text)
                 .orEmpty()
+                .withoutHandoff()
                 .take(LONGEST)
                 .replace(SPACE, " ")
                 .trim()

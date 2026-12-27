@@ -65,15 +65,17 @@ internal object TranscriptRows {
     ): Text? {
         // The agent took it back, or an old version only noted there that the session went on.
         if (payload.isYes("retracted") || payload.isYes("resumeBoundary")) return null
+        val role = Role.entries.first { it.name.lowercase() == payload.textOf("role") }
+        val text = payload.textOf("text").orEmpty()
         return Text(
             origin = origin,
-            role = Role.entries.first { it.name.lowercase() == payload.textOf("role") },
-            text = payload.textOf("text").orEmpty(),
+            role = role,
+            text = if (role == Role.User) text.withoutHandoff() else text,
             phase = payload.textOf("phase"),
             messageId = payload.textOf("messageId"),
             isRedacted = payload.isYes("redacted"),
             attachments = payload.objects("attachments").map { "${it.textOf("name")} (${it.textOf("mimeType")})" },
-            request = payload.textOf("retryText"),
+            request = payload.textOf("retryText")?.withoutHandoff(),
             action = payload.textOf("autoAction"),
             steeredTurnId = payload.textOf("steeredTurnId"),
             hasMissedSignIn = payload.valueOf("authRecovery") != null,

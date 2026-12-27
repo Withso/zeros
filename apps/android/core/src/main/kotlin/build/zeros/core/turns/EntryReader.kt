@@ -4,6 +4,8 @@ import build.zeros.core.WireJson
 import build.zeros.core.asks.isCodexPlan
 import build.zeros.core.chat.Message
 import build.zeros.core.chat.TurnOpening
+import build.zeros.core.transcripts.handoff
+import build.zeros.core.transcripts.withoutHandoff
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -184,15 +186,17 @@ private fun JsonObject.toPerson(
     val action = this["autoAction"].string?.ifEmpty { null }
     val name = this["text"].string.orEmpty()
     val written = parts?.joinToString("") { it.partWords() }
+    val shown = (written ?: name).withoutHandoff()
     return Entry.Person(
         id = id,
         at = at,
         text =
-            when {
-                written == null -> name
-                action in ofPullRequest -> listOf(name, written).filter { it.isNotBlank() }.joinToString("\n\n")
-                else -> written
+            if (action in ofPullRequest && written != null) {
+                listOf(name.withoutHandoff(), shown).filter { it.isNotBlank() }.joinToString("\n\n")
+            } else {
+                shown
             }.trimEnd(),
+        handoff = this["retryText"].string?.handoff() ?: name.handoff() ?: written?.handoff(),
         attachments =
             attached
                 .ifEmpty { this["attachments"].elements.orEmpty() }

@@ -2,6 +2,7 @@ package build.zeros.core.rooms
 
 import build.zeros.core.WireJson
 import build.zeros.core.chat.Message
+import build.zeros.core.transcripts.withoutHandoff
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonArray
@@ -58,7 +59,7 @@ internal data class RoomLine(
 
             private fun JsonObject.words(): String? {
                 val isSaid = text("role") in SAID && text("retracted") != "true" && text("queued") != "true"
-                return if (isSaid) text("text") else null
+                return if (isSaid) visibleText() else null
             }
 
             private fun tool(fields: JsonObject): Shown? {
@@ -97,6 +98,11 @@ internal fun fields(payload: String): JsonObject? =
     }
 
 internal fun JsonObject.text(name: String): String? = (this[name] as? JsonPrimitive)?.contentOrNull
+
+internal fun JsonObject.visibleText(): String? {
+    val words = text("text")
+    return if (text("role") == "user") (text("displayText") ?: words)?.withoutHandoff() else words
+}
 
 private const val LONGEST = 200
 private const val FENCE = "```"

@@ -8,6 +8,8 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -108,6 +110,35 @@ class RoomSearchTest {
                 },
             )
             assertEquals("3", hits.first().messageId)
+        }
+
+    @Test
+    fun `private matches do not hide an older visible result in the same chat`() =
+        search { phone, search ->
+            val payload =
+                buildJsonObject {
+                    put("role", "user")
+                    put("text", "<context_handoff from=\"one\">\npuzzle\n</context_handoff>\n\nUser message:\nVisible")
+                }
+            val row = """{"chatId":"note","msgId":"2","createdAt":20,"payload":${JsonPrimitive(payload.toString())}}"""
+            phone.server.hits = """{"hits":[$row,${hit("note", "1", "puzzle", 10)}]}"""
+            search.type(phone, "puzzle")
+            phone.wait(1.seconds)
+            assertEquals(
+                "1",
+                search.state.value.hits
+                    .single()
+                    .messageId,
+            )
+            phone.server.hits = """{"hits":[$row]}"""
+            search.type(phone, "visible")
+            phone.wait(1.seconds)
+            assertEquals(
+                "Visible",
+                search.state.value.hits
+                    .single()
+                    .line,
+            )
         }
 
     @Test

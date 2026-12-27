@@ -21,6 +21,8 @@ import build.zeros.core.composer.AgentOptions
 import build.zeros.core.live.LiveNotice
 import build.zeros.core.live.LiveState
 import build.zeros.core.send.Cleared
+import build.zeros.core.transcripts.isHandoffPreview
+import build.zeros.core.transcripts.withoutHandoff
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -901,7 +903,10 @@ public class WorkspaceRooms internal constructor(
             )
 
     private fun titleOf(chat: ChatSummary): String? =
-        (edits.title(chat.id) ?: chat.title)?.trim()?.takeIf { it !in UNNAMED }
+        (edits.title(chat.id) ?: chat.title)?.trim()?.withoutHandoff()?.takeUnless {
+            it in UNNAMED ||
+                it.isHandoffPreview
+        }
 
     /**
      * The first one to show: one that needs the person, one that finished, the one from last time, or the first one.
