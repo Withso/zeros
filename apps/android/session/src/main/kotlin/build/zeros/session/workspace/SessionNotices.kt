@@ -3,6 +3,8 @@ package build.zeros.session.workspace
 import android.content.Context
 import android.view.accessibility.AccessibilityManager
 import androidx.annotation.StringRes
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -10,8 +12,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import build.zeros.core.home.Connection
 import build.zeros.core.rooms.ClosedRoom
 import build.zeros.core.rooms.RoomRefusal
@@ -20,7 +28,7 @@ import build.zeros.core.rooms.SessionNotice
 import build.zeros.core.rooms.SessionNotices
 import build.zeros.core.rooms.SessionRights
 import build.zeros.design.ZerosPill
-import build.zeros.design.withShortWords
+import build.zeros.design.ZerosType
 import build.zeros.session.R
 import kotlinx.coroutines.delay
 import kotlin.time.Duration
@@ -99,16 +107,14 @@ private fun Pill(
     when (notice) {
         is SessionNotice.ChatClosed -> {
             val undo = stringResource(R.string.above_queue_undo)
-            val name = notice.name
-            if (name == null) {
-                ZerosPill(stringResource(R.string.workspace_notice_closed), action = undo, onClick = actions.onUndo)
-            } else if (isLargeType()) {
-                // Nothing is cut on several lines, so the end follows the name wherever that ends.
-                val words = stringResource(R.string.workspace_notice_closed_name, name)
-                ZerosPill(words.withShortWords(), action = undo, onClick = actions.onUndo)
-            } else {
-                val (before, after) = stringResource(R.string.workspace_notice_closed_name, PLACE).split(PLACE)
-                ZerosPill((before + name).withShortWords(), end = after, action = undo, onClick = actions.onUndo)
+            BoxWithConstraints(Modifier.padding(horizontal = 4.dp)) {
+                val name = notice.name
+                if (name == null) {
+                    ZerosPill(stringResource(R.string.workspace_notice_closed), action = undo, onClick = actions.onUndo)
+                } else {
+                    val whole = stringResource(R.string.workspace_notice_closed_name, name.take(LONGEST))
+                    ZerosPill(closed(name, undo, maxWidth), action = undo, onClick = actions.onUndo, spoken = whole)
+                }
             }
         }
 
@@ -131,6 +137,53 @@ private fun Pill(
         is SessionNotice.Lasting -> {
             val isMissed = notice == SessionNotice.Lasting.NotUpToDate
             ZerosPill(stringResource(notice.word), onClick = actions.onTryAgain.takeIf { isMissed })
+        }
+    }
+}
+
+/** Says which one is closed, on one line, or on two in large text. Only the name loses its end for that. */
+@Composable
+private fun closed(
+    name: String,
+    /** What stands behind the words. */
+    action: String,
+    /** For both, and what the pill has around them. */
+    width: Dp,
+): String {
+    val (before, after) = stringResource(R.string.workspace_notice_closed_name, PLACE).split(PLACE)
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val lines = if (isLargeType()) 2 else 1
+    return remember(measurer, density, before, after, name, action, width) {
+        val button = measurer.measure(action, ZerosType.smallLabel, maxLines = 1).size.width
+        // Each of them is rounded by itself, as the pill does it.
+        val around = with(density) { SIDES.sumOf { 2 * it.roundToPx() } + BEFORE_ACTION.roundToPx() }
+        val room = with(density) { width.roundToPx() } - around - button
+        val constraints = Constraints(maxWidth = maxOf(room, 0))
+        val words = { length: Int ->
+            val shown = if (length == name.length) name else name.start(length) + "…"
+            before + shown + after
+        }
+        // No name that fits is longer, and a huge one would take long to measure.
+        val most = minOf(name.length, LONGEST)
+        val fits = { length: Int ->
+            !measurer
+                .measure(
+                    words(length),
+                    ZerosType.small,
+                    maxLines = lines,
+                    constraints = constraints,
+                ).hasVisualOverflow
+        }
+        if (most == name.length && fits(most)) {
+            words(most)
+        } else {
+            var (least, tooLong) = 0 to most
+            while (tooLong - least > 1) {
+                val middle = (least + tooLong) / 2
+                if (fits(middle)) least = middle else tooLong = middle
+            }
+            words(least)
         }
     }
 }
@@ -165,6 +218,16 @@ private fun noticeTime(
 
 /** How long a change that failed is said. */
 private val REFUSAL = 4.seconds
+
+/** Not in the middle of a sign that takes two letters. */
+private fun String.start(length: Int): String = take(length).dropLastWhile { it.isHighSurrogate() }.trimEnd()
+
+/** What a [ZerosPill] has at each side, outside and inside. */
+private val SIDES = listOf(16.dp, 15.dp)
+private val BEFORE_ACTION = 12.dp
+
+/** More letters of a name never fit. */
+private const val LONGEST = 300
 
 /** Stands where the name comes. No text has it. */
 private const val PLACE = "\u0000"

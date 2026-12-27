@@ -173,13 +173,13 @@ class SampleCloudTest {
     @Test
     fun anOperationIsAnsweredOnceItIsThere() {
         val link = link()
-        screen.async { link.request("file.read", JsonObject(emptyMap())) }
+        screen.async { link.request("file.stat", JsonObject(emptyMap())) }
         val failure = assertThrows(AssertionError::class.java) { app.waitUntil { false } }
-        assertEquals("SampleCloud has no answer to the operation file.read", failure.message)
+        assertEquals("SampleCloud has no answer to the operation file.stat", failure.message)
 
         cloud.unanswered.clear()
-        cloud.operations["file.read"] = { _, _ -> JsonPrimitive("text") }
-        val file = screen.async { link.request("file.read", JsonObject(emptyMap())) }
+        cloud.operations["file.stat"] = { _, _ -> JsonPrimitive("text") }
+        val file = screen.async { link.request("file.stat", JsonObject(emptyMap())) }
         app.waitUntil { file.isCompleted }
         assertEquals(JsonPrimitive("text"), file.getCompleted())
     }

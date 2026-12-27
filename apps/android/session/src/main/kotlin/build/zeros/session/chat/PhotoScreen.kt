@@ -29,8 +29,10 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -71,8 +73,12 @@ public fun PhotoScreen(
     onShare: (Block.Picture) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Another one came to the middle. */
+    onShown: (Block.Picture) -> Unit = {},
 ) {
     val pager = rememberPagerState(first) { photos.size }
+    val shown by rememberUpdatedState(onShown)
+    LaunchedEffect(pager, photos) { snapshotFlow { pager.currentPage }.collect { shown(photos[it]) } }
     var isMenuOpen by rememberSaveable { mutableStateOf(false) }
     var isLarger by remember { mutableStateOf(false) }
     val fall = remember { Fall() }

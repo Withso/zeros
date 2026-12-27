@@ -40,17 +40,33 @@ import build.zeros.session.R
 internal fun AskedAttachments(
     attachments: List<Attachment>,
     pictures: Pictures,
+    /** Without words below them, a single picture is the whole message and stands large. */
+    hasWords: Boolean,
     onOpen: (Attachment) -> Unit,
+    /** Null while they have none. */
+    onMenu: OnMenu?,
+    /** For each of them. */
+    modifier: Modifier = Modifier,
 ) {
+    val isAlone = !hasWords && attachments.size == 1
     val (sent, files) = attachments.take(MOST).partition { it.kind == Attachment.Kind.Image }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.End) {
         if (sent.isNotEmpty()) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) { for (picture in sent) SentPicture(picture, pictures) { onOpen(picture) } }
+            ) {
+                for (picture in sent) {
+                    SentPicture(
+                        picture,
+                        pictures,
+                        isAlone,
+                        modifier.opensMenu(onMenu),
+                    ) { onOpen(picture) }
+                }
+            }
         }
-        for (file in files) SentFile(file) { onOpen(file) }
+        for (file in files) SentFile(file, modifier.opensMenu(onMenu)) { onOpen(file) }
     }
 }
 
@@ -58,15 +74,18 @@ internal fun AskedAttachments(
 private fun SentPicture(
     picture: Attachment,
     pictures: Pictures,
+    isAlone: Boolean,
+    modifier: Modifier,
     onOpen: () -> Unit,
 ) {
+    val height = if (isAlone) 200.dp else 148.dp
     // The picture is cut to its place, so its shorter side has to fill it.
-    val side = with(LocalDensity.current) { 296.dp.roundToPx() }
+    val side = with(LocalDensity.current) { (height * 2).roundToPx() }
     val drawn by rememberDrawn(picture.asPicture().address, side, pictures)
     Box(
-        Modifier
-            .size(118.dp, 148.dp)
-            .clip(RoundedCornerShape(12.dp))
+        modifier
+            .size(if (isAlone) 150.dp else 118.dp, height)
+            .clip(RoundedCornerShape(if (isAlone) 16.dp else 12.dp))
             .background(ZerosColors.bg2)
             .clickable(role = Role.Image, onClick = onOpen)
             .semantics { contentDescription = picture.name },
@@ -84,10 +103,12 @@ private fun SentPicture(
 @Composable
 private fun SentFile(
     file: Attachment,
+    modifier: Modifier,
     onOpen: () -> Unit,
 ) {
     Row(
-        Modifier
+        modifier
+            .semantics(mergeDescendants = true) {}
             .clip(RoundedCornerShape(14.dp))
             .background(ZerosColors.bg2)
             .then(if (file.path == null) Modifier else Modifier.clickable(role = Role.Button, onClick = onOpen))

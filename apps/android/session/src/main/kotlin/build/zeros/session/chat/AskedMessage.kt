@@ -65,12 +65,14 @@ internal fun AskedMessage(
     onFold: (isFolded: Boolean) -> Unit,
     pictures: Pictures,
     onOpen: (Attachment) -> Unit,
+    onShare: (String) -> Unit,
+    /** Of the words, or of each thing that was sent without any. */
+    onMenu: OnMenu?,
     modifier: Modifier = Modifier,
-    /** For the ground of the words. */
-    bubble: Modifier = Modifier,
 ) {
     val onItsWay = stringResource(R.string.chat_on_its_way)
     val state = if (asked.isOnItsWay) Modifier.semantics { stateDescription = onItsWay } else Modifier
+    val hasWords = asked.text.isNotBlank()
     Column(
         modifier
             .fillMaxWidth()
@@ -92,8 +94,21 @@ internal fun AskedMessage(
                 FirstLetter(author)
             }
         }
-        if (asked.attachments.isNotEmpty()) AskedAttachments(asked.attachments, pictures, onOpen)
-        if (asked.text.isNotBlank()) Bubble(asked.text, isHeld, selection, onFold, bubble.then(state))
+        if (asked.attachments.isNotEmpty()) {
+            val tile = if (hasWords) Modifier else state
+            AskedAttachments(asked.attachments, pictures, hasWords, onOpen, onMenu.takeUnless { hasWords }, tile)
+        }
+        if (hasWords) {
+            val ground =
+                if (selection ==
+                    null
+                ) {
+                    Modifier.opensMenu(onMenu)
+                } else {
+                    Modifier.sharesSelection(selection, onShare)
+                }
+            Bubble(asked.text, isHeld, selection, onFold, ground.then(state))
+        }
     }
 }
 

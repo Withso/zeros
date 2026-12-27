@@ -62,7 +62,6 @@ import build.zeros.design.ZerosMenu
 import build.zeros.design.ZerosMenuAnchor
 import build.zeros.design.ZerosMenuItem
 import build.zeros.design.ZerosPill
-import build.zeros.design.ZerosQuiet
 import build.zeros.design.ZerosRefresh
 import build.zeros.design.ZerosSmallButton
 import build.zeros.design.ZerosType
@@ -310,12 +309,11 @@ private fun PullList(
             missing != null -> {
                 // It doesn't scroll, but as a list it can be pulled down.
                 item {
-                    ZerosQuiet(
+                    PageQuiet(
                         text = missing,
                         modifier = Modifier.fillParentMaxSize(),
                         action = tryAgain,
                         busy = isTrying,
-                        above = 56.dp,
                         onAction = onTryAgain,
                     )
                 }

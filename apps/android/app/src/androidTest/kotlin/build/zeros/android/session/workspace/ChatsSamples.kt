@@ -12,6 +12,7 @@ import build.zeros.core.CloudClient
 import build.zeros.core.CloudFailure
 import build.zeros.core.Placement
 import build.zeros.core.WorkspaceAddress
+import build.zeros.core.composer.UnsentDraft
 import build.zeros.core.home.Connection
 import build.zeros.core.rooms.Room
 import build.zeros.core.rooms.RoomRights
@@ -97,6 +98,8 @@ internal class FakeChats {
     var changes by mutableStateOf<Int?>(5)
     val done = mutableListOf<String>()
 
+    var drafts by mutableStateOf(emptyMap<String, UnsentDraft>())
+
     /** Whose last line is kept current. */
     val followed = mutableSetOf<String>()
 
@@ -132,6 +135,7 @@ internal class FakeChats {
             actions = actions,
             onBack = { done += "back" },
             modifier = Modifier.fillMaxSize(),
+            drafts = drafts,
         )
     }
 

@@ -123,7 +123,7 @@ class DetailsFramesTest {
         over("136-output") {
             SetupOutputSheet(
                 DetailsSamples.setupState(SetupRun.State.Failed, output = DetailsSamples.failedOutput),
-                SetupOutputActions({}, {}, {}, {}),
+                SetupOutputActions({}, {}, {}),
                 onClose = {},
                 clock = DetailsSamples.CLOCK,
             )

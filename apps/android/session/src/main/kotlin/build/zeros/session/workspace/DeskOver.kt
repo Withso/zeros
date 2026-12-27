@@ -74,6 +74,7 @@ private fun WorkspaceDesk.Page(page: DeskPage) {
 @Composable
 private fun WorkspaceDesk.SessionsPage(around: OpenWorkspace) {
     val found by around.search.state.collectAsState()
+    val drafts by this.drafts.collectAsState(emptyMap())
     val actions =
         remember(this, around) {
             ChatsActions(
@@ -93,6 +94,7 @@ private fun WorkspaceDesk.SessionsPage(around: OpenWorkspace) {
         now = rememberNow(),
         actions = actions,
         onBack = ::closePage,
+        drafts = drafts,
     )
 }
 
@@ -310,7 +312,6 @@ private fun WorkspaceDesk.Sheets() {
             state = setup.takeIf { isOpen },
             actions =
                 SetupOutputActions(
-                    onCopy = ::copy,
                     onReadAgain = around.setup::readAgain,
                     onRepair = repair,
                     onStart = around.sleep::start,
