@@ -492,8 +492,6 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
               let type = frame["type"] as? String else { return }
         let chat = frame["chatId"] as? String ?? ""
         switch type {
-        case "WORKSPACE_REQUEST" where FixtureTransport.changeCount:
-            if let answer = Self.changeAnswer(frame) { push(answer) }
         case "AGENT_LOAD_SESSION" where chat == "chat-7":
             if !answered.contains("q:runner-question") { push(Self.question) }
             if !answered.contains("p:delete-runner") { push(Self.approval) }
@@ -505,6 +503,8 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
                   "result": ["accepted": true]])
             push(question ? ["type": "AGENT_QUESTION_SETTLED", "chatId": chat, "questionId": id, "outcome": "answered"]
                           : ["type": "AGENT_PERMISSION_SETTLED", "chatId": chat, "permissionId": id, "outcome": "selected"])
+        case "WORKSPACE_REQUEST" where FixtureTransport.changeCount:
+            if let answer = Self.changeAnswer(frame) { push(answer) }
         default: break
         }
     }

@@ -762,7 +762,8 @@ final class WorkspaceStore {
     /// Everything a session shows beside the chat, kept while the app runs.
     func work(_ key: ChatCacheKey.Workspace) -> WorkspaceWork {
         if let work = works[key] { return work }
-        let work = WorkspaceWork(workspace: key, transport: transport, now: now, document: { [weak self] in self?.document(key) },
+        let work = WorkspaceWork(workspace: key, transport: transport, now: now, saved: savedReads,
+                                 document: { [weak self] in self?.document(key) },
                                  ask: { [weak self] op, params in
                                      guard let self else { throw CancellationError() }
                                      return try await self.ask(key, op, params)

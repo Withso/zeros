@@ -25,12 +25,8 @@ extension SessionModel {
         return .changes(count).offering(allows)
     }
 
-    /// How many files the workspace changed. While it sleeps only the chat can tell: what its last turn changed.
-    var changedFiles: Int? {
-        if let list = work.changes.list.value { return list.files.count }
-        guard !isViewOnly else { return nil }
-        return page.map(\.changes.count)
-    }
+    /// The full workspace comparison. A turn's edits belong only to that turn.
+    var changedFiles: Int? { isViewOnly ? nil : work.changes.counts?.total }
 
     func allows(_ step: SessionPullRequestFace.Step) -> Bool {
         guard let row, row.archivedAt == nil, scope.chats.online else { return false }
@@ -67,8 +63,8 @@ extension SessionModel {
 
     /// Whether files of this pull request's repository changed, as far as is known.
     func hasChanges(_ pull: PullRequestWork) -> Bool {
-        guard work.pulls.count > 1, let list = work.changes.list.value else { return (changedFiles ?? 0) > 0 }
-        return list.files.contains { $0.repository == pull.repository }
+        guard let repository = pull.repository else { return (changedFiles ?? 0) > 0 }
+        return !isViewOnly && (work.changes.counts?.files[repository] ?? 0) > 0
     }
 
     /// Merging and archiving ask first. The others give the agent a task.
@@ -134,8 +130,17 @@ private struct SessionFollowsWork: ViewModifier {
     }
 
     private var on: Bool { scenePhase != .background && model.scope.chats.online && model.row != nil }
-    /// Only the workspace's computer knows its files. It is never started for them.
-    private var readsFiles: Bool { on && model.canWrite && !model.isWorking && model.row?.state == .known(.running) }
+    private struct Files: Equatable {
+        let comparison: SavedChangeCounts.Comparison
+        let asleep: Bool
+    }
+
+    private var files: Files? {
+        guard let comparison = model.work.changes.comparison, !model.isViewOnly, scenePhase != .background else { return nil }
+        if model.isAsleep { return Files(comparison: comparison, asleep: true) }
+        guard on, model.canWrite, !model.isWorking, model.row?.state == .known(.running) else { return nil }
+        return Files(comparison: comparison, asleep: false)
+    }
 
     func body(content: Content) -> some View {
         content
@@ -146,8 +151,8 @@ private struct SessionFollowsWork: ViewModifier {
                     for pull in model.work.pulls { group.addTask { await pull.follow() } }
                 }
             }
-            .task(id: readsFiles) {
-                guard readsFiles else { return }
+            .task(id: files) {
+                guard files != nil else { return }
                 await model.work.changes.load(again: true)
             }
     }

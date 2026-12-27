@@ -107,13 +107,13 @@ struct AppDependencies {
     #if DEBUG
     static func fixture() -> Self {
         var counter: UInt32 = 0
-        let cache = FixtureTransport.changeCount ? GRDBChatCache() : .inMemory(), fixture = FixtureTransport()
+        let cache = GRDBChatCache.inMemory(), fixture = FixtureTransport()
         let sample = SessionSample.chosen
         let transport: any ShellTransport = OfflineLaunchTransport.enabled
             ? OfflineLaunchTransport(saving: fixture, into: cache)
             : sample.map { SessionSampleTransport($0, base: fixture) } ?? fixture
         return Self(transport: transport, credentials: { FixtureTransport.account },
-                    cache: cache, now: { Date(timeIntervalSince1970: 0) }, uuid: {
+                    cache: FixtureTransport.changeCount ? GRDBChatCache() : cache, now: { Date(timeIntervalSince1970: 0) }, uuid: {
                         counter += 1
                         return UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                                            UInt8(truncatingIfNeeded: counter >> 24), UInt8(truncatingIfNeeded: counter >> 16),

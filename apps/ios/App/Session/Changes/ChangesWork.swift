@@ -9,7 +9,18 @@ final class ChangesWork {
     /// A request to the open workspace itself: the operation, what it needs, and its answer. It never starts the computer.
     @ObservationIgnored private let ask: @MainActor (String, [String: CloudJSONValue]) async throws -> CloudJSONValue
     @ObservationIgnored private let document: () -> CloudWorkspaceDocument?
-    let list = Resource<WorkspaceChanges>()
+    @ObservationIgnored private let saved: SavedCopy?
+    @ObservationIgnored private var listed: SavedChangeCounts.Comparison?
+    private(set) var list = Resource<WorkspaceChanges>()
+    private var last: SavedChangeCounts?
+
+    var comparison: SavedChangeCounts.Comparison? { document().map(SavedChangeCounts.Comparison.init) }
+
+    var counts: SavedChangeCounts? {
+        guard let last, last.comparison == comparison, list.value != nil || document()?.state == .known(.stopped) else { return nil }
+        return last
+    }
+
     /// What each file's page shows, by path.
     private var pages: [String: Resource<FileChange>] = [:]
     /// The pages read since the list was; the others are read again when somebody looks at them.
@@ -20,8 +31,10 @@ final class ChangesWork {
     /// The last request found the workspace asleep.
     private(set) var asleep = false
 
-    init(workspaceID: String, document: @escaping () -> CloudWorkspaceDocument?, ask: @escaping @MainActor (String, [String: CloudJSONValue]) async throws -> CloudJSONValue) {
+    init(workspaceID: String, saved: SavedCopy? = nil, document: @escaping () -> CloudWorkspaceDocument?,
+         ask: @escaping @MainActor (String, [String: CloudJSONValue]) async throws -> CloudJSONValue) {
         self.workspaceID = workspaceID
+        self.saved = saved
         self.document = document
         self.ask = ask
     }
@@ -40,6 +53,23 @@ final class ChangesWork {
     }
 
     func load(again: Bool = false) async {
+        guard let row = document() else { return }
+        let key = SavedChangeCounts.Comparison(row)
+        if let listed, key != listed {
+            list.invalidate()
+            list = Resource()
+            pages.removeAll()
+            fresh.removeAll()
+            cameAt = nil
+        }
+        listed = key
+        if row.state == .known(.stopped) {
+            asleep = true
+            guard counts == nil, let copy = await saved?.changeCounts(workspaceID), copy.comparison == key,
+                  comparison == key, document()?.state == .known(.stopped), counts == nil else { return }
+            last = copy
+            return
+        }
         guard again || list.value == nil else { return }
         await list.load { [self] in
             try await noticingSleep {
@@ -53,17 +83,23 @@ final class ChangesWork {
                     let status = try await ask("git.status", common)
                     files += try WorkspaceChangeAnswers.files(diff: diff, status: status, repository: checkout.repository, prefix: checkout.folder)
                 }
+                try Task.checkCancellation()
+                guard comparison == key else { throw CancellationError() }
+                let changes = WorkspaceChanges(files)
+                let counts = SavedChangeCounts(changes, for: key)
+                last = counts
                 fresh = []
                 round += 1
                 cameAt = .now
-                return WorkspaceChanges(files)
+                await saved?.save(counts, of: workspaceID, at: Date())
+                return changes
             }
         }
     }
 
     /// For a screen that comes up: reads the list again unless it just came.
     func refresh() async {
-        if let cameAt, cameAt.duration(to: .now) < .seconds(10) { return }
+        if listed == comparison, let cameAt, cameAt.duration(to: .now) < .seconds(10) { return }
         await load(again: true)
     }
 
