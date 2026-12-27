@@ -93,6 +93,7 @@ import {
   type WorkbenchColumnState,
 } from "./shell/workbench/workbench-visibility-controller";
 import { useToggleWorkbenchHotkey } from "./shell/workbench/use-toggle-workbench-hotkey";
+import { useFeedbackHotkey } from "./shell/use-feedback-hotkey";
 import { useWorkbenchHideFocusHandoff } from "./shell/workbench/workbench-hide-focus";
 import { isFeedbackConfigured } from "./features/feedback/submit-feedback";
 import { BrowserConfirmationController } from "./features/browser/browser-confirmation-controller";
@@ -758,14 +759,13 @@ function ShellRouter() {
   });
 
   // Send feedback opens the app's single feedback dialog; other surfaces summon it
-  // through feedback-controller. Its key fires inside editable surfaces too: the chord types
-  // nothing, and feedback often follows a composer problem.
+  // through feedback-controller.
   const [feedbackOpen, setFeedbackOpen] = React.useState(false);
   React.useEffect(
     () => onFeedbackDialogRequest(() => setFeedbackOpen(true)),
     [],
   );
-  useShortcut("send-feedback", () => setFeedbackOpen(true), { when: isFeedbackConfigured });
+  useFeedbackHotkey(() => setFeedbackOpen(true));
 
   const [palette, setPalette] = React.useState<"commands" | "files" | "text" | "shortcuts" | null>(null);
   const toggleShortcuts = React.useCallback(
