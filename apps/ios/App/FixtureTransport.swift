@@ -493,6 +493,17 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
         case "AGENT_LOAD_SESSION" where chat == "chat-7":
             if !answered.contains("q:runner-question") { push(Self.question) }
             if !answered.contains("p:delete-runner") { push(Self.approval) }
+        case "AGENT_LOAD_SESSION" where chat == "chat-5" && ProcessInfo.processInfo.arguments.contains("-fixture-context-kept"):
+            push(["type": "AGENT_SESSION_LOADED", "requestId": frame["id"] as? String ?? "", "agentId": "claude",
+                  "executionId": "run", "sessionId": "run", "promptActive": false, "response": ["executionId": "run", "sessionId": "run"]])
+            if !answered.contains("context") {
+                answered.insert("context")
+                Task {
+                    try? await Task.sleep(for: .milliseconds(500))
+                    push(["type": "AGENT_SESSION_UPDATE", "chatId": chat, "agentId": "claude", "executionId": "run",
+                          "notification": ["sessionId": "run", "update": ["sessionUpdate": "usage_update", "used": 124000, "size": 200000]]])
+                }
+            }
         case "AGENT_QUESTION_RESPONSE", "AGENT_PERMISSION_RESPONSE":
             let question = type == "AGENT_QUESTION_RESPONSE"
             let id = (question ? frame["questionId"] : frame["permissionId"]) as? String ?? ""
