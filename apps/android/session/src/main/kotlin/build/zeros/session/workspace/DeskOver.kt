@@ -118,6 +118,18 @@ private fun WorkspaceDesk.Changes(around: OpenWorkspace) {
         }
     }
     FollowChanges(around, isPage = true)
+    val current = chat
+    val transcript =
+        current
+            ?.state
+            ?.collectAsState()
+            ?.value
+            ?.transcript
+    LaunchedEffect(current, transcript) {
+        if (current != null && transcript != null) {
+            around.changes.latest(current.address.chatId, transcript)
+        }
+    }
     ChangesScreen(
         opened = around,
         workspace = workspace,

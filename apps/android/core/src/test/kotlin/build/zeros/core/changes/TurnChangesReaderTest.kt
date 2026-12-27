@@ -1,5 +1,8 @@
 package build.zeros.core.changes
 
+import build.zeros.core.chat.Message
+import build.zeros.core.chat.Transcript
+import build.zeros.core.chat.TurnOpening
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Runnable
@@ -40,6 +43,29 @@ class TurnChangesReaderTest {
 
         fun work() = generateSequence(waiting::removeFirstOrNull).forEach(Runnable::run)
     }
+
+    @Test
+    fun theLatestTurnUsesItsOpeningEvenWhenTheLoadedPartStartsWithASteer() =
+        runTest {
+            val changes = ChangesPhone(this).changes()
+            changes.open()
+            runCurrent()
+            val steer = Message(1, "steer", "text", """{"role":"user","steeredTurnId":"first"}""", 2)
+            val opening = TurnOpening("first", "text", payload(3), 1)
+            val part = Transcript(1, 2, listOf(steer), opening, null)
+            changes.latest("chat", part)
+            changes.compare(Comparison.ThisTurn)
+            runCurrent()
+            assertEquals(
+                3,
+                changes.state.value.files
+                    ?.files
+                    ?.size,
+            )
+            val next = Message(2, "second", "text", """{"role":"user"}""", 3)
+            changes.latest("chat", part.copy(messageCount = 3, messages = listOf(steer, next)))
+            assertFalse(Comparison.ThisTurn in changes.state.value.comparisons)
+        }
 
     @Test
     fun `an ordinary turn is there at once`() {
