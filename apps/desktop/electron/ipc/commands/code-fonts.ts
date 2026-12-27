@@ -42,14 +42,12 @@ export function selectCodeFonts(names: unknown[], selected?: unknown): string[] 
   return sorted.filter((name, index) => index < limit || name === selected);
 }
 
-let reading: Promise<string> | undefined;
-
 export async function listCodeFonts(selected?: unknown): Promise<string[]> {
   if (process.platform !== "darwin") throw new Error("Font discovery unavailable");
-  reading ??= run("/usr/bin/osascript", ["-l", "JavaScript", "-e", discover], {
+  const { stdout } = await run("/usr/bin/osascript", ["-l", "JavaScript", "-e", discover], {
     timeout: 5000, killSignal: "SIGKILL", maxBuffer: 512 * 1024, env: withoutLocalDevelopment(process.env),
-  }).then(result => result.stdout).finally(() => { reading = undefined; });
-  const names: unknown = JSON.parse(await reading);
+  });
+  const names: unknown = JSON.parse(stdout);
   if (!Array.isArray(names) || !names.length) throw new Error("Font discovery unavailable");
   return selectCodeFonts(names, selected);
 }

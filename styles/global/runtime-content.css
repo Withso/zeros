@@ -533,7 +533,7 @@
   color: var(--accent-on-bg);
 }
 [data-Zeros-root] .zeros-agent-md a code {
-  font: inherit;
+  font-size: inherit;
   color: inherit;
   background: none;
   border: none;

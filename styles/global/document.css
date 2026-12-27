@@ -97,6 +97,11 @@ samp {
   font-size: 0.75rem;
 }
 
+.font-mono,
+kbd {
+  font-variant-ligatures: none;
+}
+
 :is(code, pre, samp):not(.font-mono) {
   font-family: var(--code-stack);
 }

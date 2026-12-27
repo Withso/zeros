@@ -38,8 +38,13 @@ it("updates code in both windows, including the shadow diff and terminal, while 
   const editorWidth = () => other.evaluate(() => (window as unknown as { editorWidth(): number }).editorWidth());
   await other.locator(".cm-line").first().scrollIntoViewIfNeeded();
   const checkStack = async () => {
-    const stacks = await styles();
-    expect(stacks.at(-1)![0]).toBe(`${stacks[0][0]}, "Symbols Nerd Font Mono"`);
+    const stack = await other.locator(".font-code").first().evaluate(el => getComputedStyle(el).fontFamily);
+    // xterm replaces row spans during a redraw. Read the output and its
+    // current face in one browser task so we never measure a detached span.
+    await expect.poll(() => other.locator(".xterm-rows").first().evaluate(rows => {
+      const glyph = rows.querySelector("span");
+      return [rows.textContent?.trim(), glyph && getComputedStyle(glyph).fontFamily];
+    })).toEqual(["\uE0B0 i => i === 1", `${stack}, "Symbols Nerd Font Mono"`]);
   };
   await checkStack();
   const trigger = page.getByRole("combobox", { name: "Code font" });
@@ -49,6 +54,22 @@ it("updates code in both windows, including the shadow diff and terminal, while 
     name.startsWith('"Source Code Pro"') && features === "none" && synthesis === "none")).toBe(true);
   expect(await other.locator("kbd").evaluate(node => getComputedStyle(node).fontFamily)).not.toContain("Source Code Pro");
   await checkStack();
+  const labels = await other.evaluate(() => {
+    const field = document.createElement("textarea");
+    field.className = "font-mono";
+    document.body.append(field);
+    return [field, document.querySelector("kbd")!].map(node => getComputedStyle(node).fontVariantLigatures);
+  });
+  expect(labels).toEqual(["none", "none"]);
+  const linked = await other.locator(".zeros-agent-md code").evaluate(code => {
+    const link = document.createElement("a");
+    code.replaceWith(link);
+    link.append(code);
+    const style = getComputedStyle(code);
+    return [style.fontFamily, style.fontVariantLigatures, style.color === getComputedStyle(link).color,
+      style.fontSize === getComputedStyle(link).fontSize];
+  });
+  expect(linked).toEqual([expect.stringContaining("Source Code Pro"), "none", true, true]);
   await other.evaluate(() => document.fonts.ready);
   const measured = await editorWidth();
   await other.reload();
@@ -78,11 +99,16 @@ it("retries a failed lookup and retains a missing choice", async () => {
 }, 60_000);
 
 it("rechecks a missing family on open without clearing the saved choice", async () => {
-  const page = await browser.newPage();
+  const context = await browser.newContext();
+  const page = await context.newPage();
   await page.addInitScript(() => localStorage.setItem("zeros.appearance.codeFont", JSON.stringify({ v: 1, family: "Returning Mono" })));
   await page.goto(url);
   await page.getByText("Returning Mono isn't on this Mac. Geist Mono is used.").waitFor();
-  const preview = page.locator(".zeros-agent-md code");
+  const other = await context.newPage();
+  await other.goto(url);
+  const missing = other.getByText("Returning Mono isn't on this Mac. Geist Mono is used.");
+  await missing.waitFor();
+  const preview = other.locator(".zeros-agent-md code");
   const font = () => preview.evaluate(node => getComputedStyle(node).fontFamily);
   expect(await font()).toMatch(/^"Geist Mono Variable"/);
   await page.evaluate(() => {
@@ -90,6 +116,22 @@ it("rechecks a missing family on open without clearing the saved choice", async 
   });
   await page.getByRole("combobox", { name: "Code font" }).click();
   await expect.poll(font).toMatch(/^"Returning Mono"/);
+  expect(await missing.count()).toBe(0);
+  await expect.poll(() => other.locator(".xterm-rows").first().evaluate(el => getComputedStyle(el).fontFamily))
+    .toMatch(/^"Returning Mono"/);
   await page.keyboard.press("Escape");
+  await context.close();
+}, 60_000);
+
+it("ellipsizes a long family and shows its full name on hover", async () => {
+  const page = await browser.newPage();
+  const family = "Absent Mono With A Very Long Family Name";
+  await page.addInitScript(name => localStorage.setItem("zeros.appearance.codeFont", JSON.stringify({ v: 1, family: name })), family);
+  await page.goto(url);
+  const trigger = page.getByRole("combobox", { name: "Code font" });
+  await trigger.hover();
+  expect(await trigger.getAttribute("title")).toBe(family);
+  expect(await trigger.evaluate(el => [...el.querySelectorAll("span")].some(span =>
+    span.scrollWidth > span.clientWidth && getComputedStyle(span).textOverflow === "ellipsis"))).toBe(true);
   await page.close();
 }, 60_000);

@@ -328,11 +328,10 @@ export function CodeEditor({
     const view = viewRef.current;
     if (!view || offscreen || measuredFont.current === fontRevision) return;
     measuredFont.current = fontRevision;
-    // requestMeasure alone keeps stale character widths when line height
-    // hasn't changed. Rebuild the layout with the same document and history.
-    const scroll = view.scrollSnapshot();
-    view.setState(view.state);
-    view.dispatch({ effects: scroll });
+    // Match CodeMirror's document.fonts.ready refresh. requestMeasure alone
+    // can reuse the old character width, and setState would reset Vim and find.
+    (view as unknown as { viewState: { mustMeasureContent: "refresh" } }).viewState.mustMeasureContent = "refresh";
+    view.requestMeasure();
   }, [fontRevision, offscreen]);
 
   // Unified code theme → exact Shiki color parity with diffs + code blocks. The

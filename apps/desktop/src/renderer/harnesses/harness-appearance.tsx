@@ -1,13 +1,14 @@
 import "../../../../../styles/zeros-tokens.css";
 import "../../../../../styles/semantic-tokens.css";
 import "../../../../../styles/globals.css";
+import { useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { PatchDiff } from "@pierre/diffs/react";
 import { AppearancePanel } from "../features/settings/appearance-panel";
 import { TooltipProvider } from "../shared/ui/primitives/tooltip";
 import { zerosDiffOptions } from "../shared/theme/diff-theme";
 import { CodeEditor } from "../shell/workbench/tabs/code-editor";
-import { LogTerminal } from "../shell/terminal/log-terminal";
+import { LogTerminal, type LogTerminalHandle } from "../shell/terminal/log-terminal";
 
 const query = new URLSearchParams(location.search);
 let failed = query.has("failed");
@@ -36,6 +37,12 @@ const patch = `diff --git a/src/orders.ts b/src/orders.ts
  export const isPaid = (order: Order) => order.status === "paid";
 `;
 
+function PreviewTerminal() {
+  const log = useRef<LogTerminalHandle>(null);
+  useEffect(() => { log.current?.show("\uE0B0 i => i === 1"); }, []);
+  return <LogTerminal visible shown ref={log} />;
+}
+
 createRoot(document.getElementById("root")!).render(
   <TooltipProvider>
     <main className="mx-auto h-screen max-w-3xl overflow-auto p-6">
@@ -48,7 +55,7 @@ createRoot(document.getElementById("root")!).render(
       <CodeEditor compact value="const same = (a, b) => a === b;" onCreateView={view => {
         Object.assign(window, { editorWidth: () => view.defaultCharacterWidth });
       }} />
-      <div className="h-40"><LogTerminal visible shown ref={log => { log?.show("i => i === 1"); }} /></div>
+      <div className="h-40"><PreviewTerminal /></div>
     </main>
   </TooltipProvider>,
 );

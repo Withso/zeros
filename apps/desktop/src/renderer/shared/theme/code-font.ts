@@ -21,7 +21,17 @@ function followCache() {
   apply();
 }
 
+// Availability changes during a session. Never persist a missing result
+// that could hide a font installed while the app was closed.
+const channel = typeof window !== "undefined" && window.BroadcastChannel ? new BroadcastChannel(key) : null;
+channel?.addEventListener("message", ({ data }) => updateAvailability(data.family, data.installed));
+
 export function reportCodeFontAvailability(checked: string, installed: boolean) {
+  channel?.postMessage({ family: checked, installed });
+  updateAvailability(checked, installed);
+}
+
+function updateAvailability(checked: string, installed: boolean) {
   if (family !== checked || available === installed) return;
   available = installed;
   apply();
@@ -58,7 +68,8 @@ function subscribe(listener: () => void) {
 }
 
 export function useCodeFont() {
-  return useSyncExternalStore(subscribe, getCodeFont, getCodeFont);
+  useCodeFontRevision();
+  return { family, available };
 }
 
 const getRevision = () => revision;
