@@ -180,6 +180,30 @@ suite("durable cloud prompt delivery", () => {
       expect(states).toEqual(action ? ["cancelled", "cancelled"] : ["queued", "queued"]);
     });
 
+    it("ends with an Archive of a workspace that failed to stop, so nothing starts it later", async () => {
+      await store.transition(workspace.id, ["running"], "stopping");
+      expect((await planned(null)).status).toBe(201);
+      await store.transition(workspace.id, ["stopping"], "failed");
+      expect((await lifecycle("archive")).status).toBe(200);
+      await store.transition(workspace.id, ["failed"], "stopped"); await store.prompts.wakePending();
+      expect(await current()).toMatchObject({ state: "stopped", archivedAt: expect.any(String) });
+      expect((await (await status()).json()).items).toMatchObject([{ state: "cancelled" }]);
+    });
+
+    it("doesn't wake a workspace whose Archive holds it at the very moment it would", async () => {
+      await store.transition(workspace.id, ["running"], "stopping");
+      expect((await planned(null)).status).toBe(201); await finishStop();
+      const holder = await pool.connect(), waiting = () => pool.query<{ n: number }>("SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'").then(({ rows }) => rows[0]!.n);
+      try {
+        await holder.query("BEGIN"); await holder.query("SELECT 1 FROM cloud_v2_workspaces WHERE id=$1 FOR UPDATE", [workspace.id]);
+        // The Archive queues for the row first, the wake behind it.
+        const archive = lifecycle("archive"); await vi.waitFor(async () => expect(await waiting()).toBe(1));
+        const wake = store.prompts.wakePending(); await vi.waitFor(async () => expect(await waiting()).toBe(2));
+        await holder.query("COMMIT"); expect((await archive).status).toBe(200); await wake;
+      } finally { holder.release(); }
+      expect(await current()).toMatchObject({ state: "stopped", archivedAt: expect.any(String) });
+    });
+
     it("keeps its place through a Restart, and an ordinary message never asks", async () => {
       expect((await lifecycle("restart")).status).toBe(202); expect((await current()).personStoppedAt).toBeNull();
       expect((await planned(null)).status).toBe(201);

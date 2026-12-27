@@ -12,7 +12,7 @@ import { hasCloudWorkspaceAccountAccess } from "../team/cloud-workspace-account-
 import { CloudPromptCoordinator } from "./cloud-prompt-coordinator";
 import { createCloudPromptJournal } from "./cloud-prompt-journal";
 import { promptTerminal, promptOwnerKey, type CloudPromptChannel, type CloudPromptOwner, type PromptJournalRecord } from "./cloud-prompt-channel";
-import { cloudPromptView, cloudPromptSessionPatch, cloudPromptHasLegacyActivity, cloudPromptWithdrawn } from "./cloud-prompt-presentation";
+import { cloudPromptView, cloudPromptSessionPatch, cloudPromptHasLegacyActivity } from "./cloud-prompt-presentation";
 import { cloudTurnEnding, cloudTurnStart } from "./cloud-turn-presentation";
 import { BLANK, useSessionsStore } from "./sessions-store";
 import type { QueuedEditPayload } from "./sessions-context";
@@ -20,7 +20,7 @@ import type { BridgeMessage } from "../../platform/bridge/messages";
 import type { CloudPromptReceiptEvent } from "../../platform/bridge/workspace-runtime-client";
 import { accountPresentationOwner, getAccountPresentationOwner } from "../../platform/account-presentation-cache";
 import { noteLocalChatPrompt } from "./chat-transcript-summaries-cache";
-import { noteCloudMessageSent, type ResumedMessage } from "./limit-resume";
+import { isResumedMessageId, noteCloudMessageSent, type ResumedMessage } from "./limit-resume";
 import { permissionModesAvailable } from "./chat-feature-availability";
 import { permissionModeIdForDisplay } from "./permission-mode-display";
 import { watchStoredProgress } from "./cloud-stored-progress";
@@ -156,7 +156,8 @@ export class CloudPromptRuntime {
     // One publication owns both the saved bubble and its first-frame pending
     // turn. Never consume a legacy sender's independent pending owner.
     const localTurn = state.pendingLocalTurns[chatId];
-    const ownsPending = !localTurn || view.rows.some(row => row.id === localTurn) || localTurn === slot.foregroundTurnId && cloudPromptWithdrawn(slot, view);
+    // A resumed message is only ever this outbox's, also once the server refused it and it is gone.
+    const ownsPending = !localTurn || view.rows.some(row => row.id === localTurn) || isResumedMessageId(localTurn);
     state.patchSession(chatId, patch, ownsPending ? pendingId : undefined);
     const channel = this.channels.get(promptOwnerKey(record.owner));
     if (channel) for (const [id, value] of Object.entries(patch.cloudTurnPresentations ?? {})) {

@@ -121,8 +121,8 @@ const IDLE_STOP_UNBLOCKED = sql`
   AND ${NO_ACTIVE_BOOTSTRAP}`;
 /** Names an automatic stop's cause to the prompt fence (0317) for the rest of this transaction. */
 const PROMPT_CANCEL_CAUSE = "SELECT set_config('app.prompt_cancel_cause',$1,true)";
-/** A person stops a workspace that is asleep or already on its way there. The fence runs only on a move to stopping, so
- * what was sent since, and would wake it afterwards, ends here. */
+/** A person stops or archives a workspace that is asleep, already on its way there, or failed. The fence runs only on a
+ * move to stopping, so what was sent since, and would wake it afterwards, ends here. */
 async function cancelWakingPrompts(tx: Tx, id: string): Promise<void> {
   const waiting = "workspace_id=$1 AND state IN ('queued','inboxed') AND NOT cancel_requested";
   await tx.query(`UPDATE cloud_v2_prompt_chats SET epoch=epoch+1 WHERE workspace_id=$1
@@ -1342,7 +1342,7 @@ export class CloudV2Store {
         : state === "stopping" && action === "start" && priorRestart === intent.stop_generation ? priorRestart : null;
       // Kept to the millisecond, as documents and the apps carry it.
       const personStop = options.cause === "user" && (action === "stop" || action === "archive");
-      if (personStop && !moved && (state === "stopping" || state === "stopped")) await cancelWakingPrompts(tx, id);
+      if (personStop && !moved && ["stopping", "stopped", "failed"].includes(state)) await cancelWakingPrompts(tx, id);
       if (!moved && archived === (current.archived_at !== null) && restart === priorRestart) {
         if (!personStop) return { workspace: workspace(current), moved };
         // It was asleep or already on its way there. The person's Stop still counts.

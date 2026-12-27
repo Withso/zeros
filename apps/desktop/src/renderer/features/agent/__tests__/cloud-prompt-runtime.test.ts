@@ -847,6 +847,18 @@ describe("a resume that the server refuses because someone stopped the workspace
     expect(new Set(f.api.enqueue.mock.calls.map(([payload, lastStop]: [CloudV2Prompt, unknown]) => `${payload.userMessageId} ${lastStop}`))).toEqual(new Set([`resume-1-limited ${STOPPED}`]));
     expect(ids(entries)).toEqual(["limited"]);
   });
+  it("lets go of a chat that the person opened while the answer was still missing", async () => {
+    const { runtime } = await limited(); let answer!: () => void;
+    f.api.enqueue.mockImplementationOnce(() => new Promise((_resolve, reject) => {
+      answer = () => reject(Object.assign(new Error("stopped"), { status: 409, code: "workspace_stopped" })); }));
+    await runtime.recover(chatId, "limited", true, { id: "resume-1-limited", lastStop: null }); await vi.advanceTimersByTimeAsync(10);
+    const store = useSessionsStore.getState(); expect(store.pendingLocalTurns).toEqual({ [chatId]: "resume-1-limited" });
+    // Opening a chat starts its session's state afresh.
+    store.setSession(chatId, { ...BLANK, agentId: "codex", cwd, transcriptState: "resident", status: "ready" });
+    answer(); await vi.advanceTimersByTimeAsync(10 * 60_000);
+    const { sessions, pendingLocalTurns } = useSessionsStore.getState();
+    expect(pendingLocalTurns).toEqual({}); expect(chatAgentActivity(sessions[chatId], pendingLocalTurns[chatId])).toBeNull();
+  });
   it("isn't sent any more when the app was closed for more than a day before it could go out", async () => {
     const { runtime, entries } = await limited();
     f.api.enqueue.mockImplementation(async () => { throw new Error("offline"); });

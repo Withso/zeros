@@ -599,7 +599,10 @@ export class CloudV2PromptOutbox {
   /** Called by lifecycle, not a VM poll. Only previously committed explicit
    * work may wake a VM after its in-progress stop has actually finished. */
   async wakePending(): Promise<void> {
-    await withSystemTx(this.pool, tx => tx.query(`WITH woke AS (
+    await withSystemTx(this.pool, async tx => {
+      // Locked first, so that the update below sees what a Stop in the same moment has just cancelled.
+      const { rows } = await tx.query<{ id: string }>(`SELECT w.id FROM cloud_v2_workspaces w WHERE ${CLOUD_V2_PROMPT_WAKE_PENDING.text} ORDER BY w.id FOR UPDATE OF w`);
+      if (rows.length) await tx.query(`WITH woke AS (
       UPDATE cloud_v2_workspaces w SET state='starting',attempts=0,next_attempt_at=NULL,
         worker_token_hash=NULL,worker_boot_id=NULL,archived_at=NULL,updated_at=clock_timestamp(),
         execution_initiator_user_id=CASE WHEN execution_mode='active' THEN (SELECT p.creator_user_id FROM cloud_v2_prompt_outbox p
@@ -608,9 +611,10 @@ export class CloudV2PromptOutbox {
         execution_intent_authority=CASE WHEN execution_mode='active' THEN (SELECT p.execution_authority FROM cloud_v2_prompt_outbox p
           WHERE p.workspace_id=w.id AND p.wake_after_stop AND p.state IN ('queued','inboxed') AND p.access_epoch=w.access_epoch AND NOT p.cancel_requested
           ORDER BY p.created_at,p.user_message_id LIMIT 1) ELSE execution_intent_authority END
-        WHERE ${CLOUD_V2_PROMPT_WAKE_PENDING.text}
+        WHERE w.id=ANY($1::uuid[]) AND ${CLOUD_V2_PROMPT_WAKE_PENDING.text}
         RETURNING w.id)
-      UPDATE cloud_v2_prompt_outbox SET wake_after_stop=false WHERE workspace_id IN (SELECT id FROM woke) AND wake_after_stop`));
+      UPDATE cloud_v2_prompt_outbox SET wake_after_stop=false WHERE workspace_id IN (SELECT id FROM woke) AND wake_after_stop`, [rows.map(row => row.id)]);
+    });
   }
 
   /** Compaction retains the hash/receipt until erasure. Never forget a message
