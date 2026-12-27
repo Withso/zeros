@@ -80,7 +80,7 @@ private struct SessionAnswerFooter: View {
         .task(id: copied) {
             guard copied > 0 else { return }
             withAnimation { showsTick = true }
-            try? await Task.sleep(for: .milliseconds(1_500))
+            try? await Task.sleep(for: .seconds(2))
             if !Task.isCancelled { withAnimation { showsTick = false } }
         }
     }

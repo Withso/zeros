@@ -140,7 +140,19 @@ final class SessionTimelineTests: SessionCase {
     }
 
     /// What stands at the end goes up with the message field, and comes down again with it.
-    @MainActor func testTheEndStaysInSightAboveTheKeyboardAndThePhotos() {
+    @MainActor func testTheEndStaysInSightAboveTheKeyboard() {
+        for sample in ["finished", "reading-11"] {
+            let app = launch(sample)
+            let field = element(app, "composer")
+            guard let end = lastAnswer(app) else { return XCTFail("\(sample) didn’t open at its end") }
+            app.buttons["composer-field"].tap()
+            wait(app.keyboards.firstMatch, "The field has no keyboard")
+            staysAbove(end, field, "\(sample), the keyboard")
+            XCTAssertFalse(app.buttons["jump-latest"].exists, "\(sample): the end is in sight above the keyboard")
+        }
+    }
+
+    @MainActor func testTheEndStaysInSightAboveThePhotos() {
         for sample in ["finished", "reading-11"] {
             let app = launch(sample)
             let field = element(app, "composer")
@@ -148,17 +160,8 @@ final class SessionTimelineTests: SessionCase {
             let place = end.frame.minY
             app.buttons["composer-field"].tap()
             wait(app.keyboards.firstMatch, "The field has no keyboard")
-            staysAbove(end, field, "\(sample), the keyboard")
-            XCTAssertFalse(app.buttons["jump-latest"].exists, "\(sample): the end is in sight above the keyboard")
-
-            for turn in 1...2 {
-                app.buttons["composer-add"].tap()
-                let photos = app.buttons.matching(NSPredicate(format: "label == 'Photos'")).firstMatch
-                wait(photos, "The menu has no photos")
-                photos.tap()
-                wait(app.buttons["photos-close"], "The photos didn’t open")
-                // Apple says once on every iPhone that the app sees only what you pick.
-                if turn == 1, app.buttons["OK"].waitForExistence(timeout: 4) { app.buttons["OK"].tap() }
+            for _ in 1...2 {
+                openPhotos(app)
                 staysAbove(end, field, "\(sample), the photos")
                 app.buttons["photos-close"].tap()
                 XCTAssertTrue(app.buttons["photos-close"].waitForNonExistence(timeout: 5), "The photos stayed")
@@ -202,16 +205,19 @@ final class SessionTimelineTests: SessionCase {
         wait(app.keyboards.firstMatch, "The field has no keyboard")
         staysAbove(end, field, "The tall field", isShown: false)
         shoot(app, "session-11-tall-field", settled: field)
+        openPhotos(app)
+        app.buttons["photos-close"].tap()
+        XCTAssertTrue(app.buttons["photos-close"].waitForNonExistence(timeout: 5), "The photos stayed")
+        staysAbove(end, field, "Closed again")
+        XCTAssertFalse(app.buttons["jump-latest"].exists, "The chat stands at its end")
+    }
+
+    @MainActor private func openPhotos(_ app: XCUIApplication) {
         app.buttons["composer-add"].tap()
         let photos = app.buttons.matching(NSPredicate(format: "label == 'Photos'")).firstMatch
         wait(photos, "The menu has no photos")
         photos.tap()
         wait(app.buttons["photos-close"], "The photos didn’t open")
-        if app.buttons["OK"].waitForExistence(timeout: 4) { app.buttons["OK"].tap() }
-        app.buttons["photos-close"].tap()
-        XCTAssertTrue(app.buttons["photos-close"].waitForNonExistence(timeout: 5), "The photos stayed")
-        staysAbove(end, field, "Closed again")
-        XCTAssertFalse(app.buttons["jump-latest"].exists, "The chat stands at its end")
     }
 
     /// The card of what waits comes while the keyboard is open, and grows with the Stop.
