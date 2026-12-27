@@ -143,7 +143,7 @@ interface WorkerOptions {
   onSync?: (line: string) => void;
 }
 /** passive (Order 3): a syncing Mac; never activity, never in the census, sync reads only. */
-interface Client extends AppClient { rejected: boolean; passive?: boolean; device?: string; served?: number;
+interface Client extends AppClient { fileSizes?: boolean; attachmentResume?: boolean; rejected: boolean; passive?: boolean; device?: string; served?: number;
   /** sync-repositories-v1: the one repository a syncing client's grant names (inbound bridge). */
   repository?: SyncRepositoryClaim;
   /** direct-terminals-v1: a Mac's direct terminal socket; `PTY_*` frames only. */
@@ -766,7 +766,7 @@ export class CloudWorker {
           this.clients.delete(message.clientId);
         });
       }
-      const client: Client = { id: message.clientId, rejected: false, ...(message.passive ? { passive: true } : {}), ...(message.terminal ? { terminal: true } : {}), ...(message.reader ? { reader: true } : {}),
+      const client: Client = { id: message.clientId, fileSizes: message.fileSizes === true, attachmentResume: message.attachmentResume === true, contextCompact: message.contextCompact === true, rejected: false, ...(message.passive ? { passive: true } : {}), ...(message.terminal ? { terminal: true } : {}), ...(message.reader ? { reader: true } : {}),
         ...(message.passive && message.device ? { device: message.device } : {}),
         ...(message.passive && message.repository ? { repository: message.repository } : {}),
         ...(message.link ? { link: { id: message.link.id, role: message.link.role, paths: new Set(message.link.paths), folders: new Set(message.link.folders), each: message.link.v === 2, reads: 0, writes: 0,
@@ -851,12 +851,17 @@ export class CloudWorker {
         ["codeReview.create", "codeReview.reply", "codeReview.setResolved", "codeReview.deleteComment", "codeReview.editComment", "turns.reset", "turns.undoReset", "messages.truncateFrom"].includes(frame.op) || isGitMutation(frame.op, frame.params ?? {});
       let activeMutation = false;
       try {
+        if (frame.op === "attachment.write" && frame.params?.resume !== undefined && !client.attachmentResume)
+          throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "Reconnect to resume this upload.");
         if (mutation || frame.op === "attachment.write") await this.touchCheckout();
         if (mutation) {
           this.activeMutations++;
           activeMutation = true;
         }
-        const service = /^(chats|messages|turns)\./.test(frame.op) ? this.chats! : this.workspaceFor(frame.params ?? {});
+        const params = frame.op === "file.tree"
+          ? { ...frame.params, includeSizes: client.fileSizes === true && frame.params?.includeSizes === true }
+          : frame.params ?? {};
+        const service = /^(chats|messages|turns)\./.test(frame.op) ? this.chats! : this.workspaceFor(params);
         const result = await this.asClient(client, frame.id, frame.op, frame.params ?? {}, async () => {
           if (frame.op === REPOSITORY_SESSION_INVENTORY_OP || frame.op === LABELED_SESSION_INVENTORY_OP || frame.op === COUNTED_SESSION_INVENTORY_OP || frame.op === SCOPED_SESSION_INVENTORY_OP || frame.op === "tools.session.inventory") {
             // U6: the servers this workspace's Used in leaves out, by name, as "Off for this repository".
@@ -881,7 +886,7 @@ export class CloudWorker {
             }) : undefined;
             return { log: output?.lines.join("\n") ?? "", truncated: output?.truncated ?? false };
           }
-          return service.handle(frame.op, frame.params ?? {});
+          return service.handle(frame.op, params);
         });
         await client.send(createMessage({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: frame.id, op: frame.op, result }));
       } catch (error) {

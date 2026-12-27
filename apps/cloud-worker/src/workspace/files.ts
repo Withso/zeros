@@ -85,12 +85,22 @@ export class FileService {
         return this.write(typeof params.path === "string" ? params.path : "", params.content, params.expectedContent);
       }
       case "file.tree": {
+        // The app already has the tree. Only echo visible relative paths, in
+        // request order, so scrolling does not enumerate the repository again.
+        if (params.includeSizes === true && params.sizePaths !== undefined) {
+          const paths = params.sizePaths;
+          if (!Array.isArray(paths) || paths.length > 256 || paths.some(path =>
+            typeof path !== "string" || path.length > 4096 || this.scope.relative(path) !== path))
+            throw new WorkspaceError("VALIDATION_FAILED", "Choose up to 256 relative file paths.");
+          return this.withSizes(paths, 0);
+        }
         const args = ["ls-files", "--cached", "--others", ...(params.includeIgnored === true ? [] : ["--exclude-standard"]), "-z"];
         const { stdout } = await this.run("git", args, { readOnly: true });
         const limit = boundedInteger(params.limit, 20_000, 100_000);
         const paths = [...new Set(stdout.split("\0").filter(Boolean))].filter(path => this.isFilePath(path));
-        if (typeof params.query !== "string") return { files: paths.sort(byBytes).slice(0, limit) };
-        return { files: rankCloudFilePaths(paths, params.query, limit) };
+        const files = typeof params.query === "string" ? rankCloudFilePaths(paths, params.query, limit) : paths.sort(byBytes).slice(0, limit);
+        if (params.includeSizes !== true) return { files };
+        return this.withSizes(files, boundedInteger(params.sizeOffset, 0, 100_000));
       }
       case "file.search": return this.search(params);
       case "file.ignored": return { entries: await this.ignored(params) };
@@ -110,6 +120,26 @@ export class FileService {
       }
       default: return unsupported();
     }
+  }
+
+  private async withSizes(files: string[], start: number) {
+    const end = Math.min(files.length, start + 256);
+    const sizes = Array<number | null>(files.length).fill(null);
+    for (let i = start; i < end; i += 8) {
+      await Promise.all(files.slice(i, Math.min(i + 8, end)).map(async (path, index) => {
+        sizes[i + index] = await this.fileSize(path).catch(() => null);
+      }));
+    }
+    return { files, sizes };
+  }
+
+  private async fileSize(path: string): Promise<number | null> {
+    const parent = await this.checked.directory(dirname(this.scope.path(path)));
+    try {
+      const info = await lstat(join(descriptorPath(parent), basename(path)));
+      await this.checked.assertDescriptor(parent);
+      return info.isFile() && Number.isSafeInteger(info.size) ? info.size : null;
+    } finally { await parent.close(); }
   }
 
   private isFilePath(path: string): boolean { try { this.scope.path(path); return true; } catch { return false; } }

@@ -171,9 +171,9 @@ export type HistoryStore = Pick<CloudV2Store, "listChats" | "messageWindow" | "s
   & Partial<Pick<CloudV2Store, "messageTail" | "promptIndex">>;
 /** `tailRange` (CLOUD_V2_HISTORY_TAIL_RANGE): messages.range also answers `{ chatId, tail }`. Off, that shape is an
  * invalid range, as on older control planes, which desktops treat as "fill with a probe and a page". */
-type HistoryOptions = { includeSenders?: boolean; includeClosedAt?: boolean; tailRange?: boolean; desktop?: () => HistoryDesktop | undefined };
+type HistoryOptions = { contextCompact?: boolean; includeSenders?: boolean; includeClosedAt?: boolean; tailRange?: boolean; desktop?: () => HistoryDesktop | undefined };
 export async function readCloudV2SharingHistory(store: HistoryStore & Pick<CloudV2Store, "messageSenders">,
-  workspaceId: string, request: unknown, options: Pick<HistoryOptions, "tailRange" | "desktop" | "includeClosedAt"> = {}): Promise<unknown> {
+  workspaceId: string, request: unknown, options: Pick<HistoryOptions, "tailRange" | "desktop" | "includeClosedAt" | "contextCompact"> = {}): Promise<unknown> {
   const parsed = SharingHistorySchema.safeParse(request);
   if (!parsed.success) throw new HttpError(400, "invalid_request", "Unsupported history read");
   const { op, params } = parsed.data;
@@ -185,8 +185,31 @@ export async function readCloudV2SharingHistory(store: HistoryStore & Pick<Cloud
   return readCloudV2History(store, workspaceId, parsed.data, { ...options, includeSenders: true });
 }
 
+// Project the provider's explicit terminal signal only. Token counts, maximum
+// output, retries, and error text do not say the input filled the context.
+function contextRow(row: CloudV2MessageRow) {
+  if (row.kind !== "text" && row.kind !== "error_notice") return row;
+  try {
+    const value = JSON.parse(row.payload);
+    const full = row.kind === "text"
+      ? value?.role === "user" && value.turnSummary?.stopReason === "prompt_too_long" && value.turnSummary.status !== "cancelled"
+      : value?.severity === "error" && value.recoverable !== true && !value.parentToolId &&
+        typeof value.turnFailure?.turnId === "string" && value.turnFailure.turnId.length > 0 &&
+        ["contextWindowExceeded", "context_length_exceeded", "prompt_too_long"].includes(value.code);
+    if (full) return { ...row, contextFull: true as const };
+  } catch { /* A damaged row keeps its original representation. */ }
+  return row;
+}
+
 export async function readCloudV2History(store: HistoryStore,
-  workspaceId: string, request: unknown, { desktop, ...options }: HistoryOptions = {}): Promise<unknown> {
+  workspaceId: string, request: unknown, { desktop, contextCompact, ...options }: HistoryOptions = {}): Promise<unknown> {
+  const page = async (read: Promise<MessageWindow | import("./history-cache.js").HistoryRange | import("./history-cache.js").HistoryDelta>) => {
+    const value = await read;
+    if (!contextCompact) return value;
+    const opening = "turnOpening" in value && value.turnOpening ? { turnOpening: contextRow(value.turnOpening) } : {};
+    if ("messages" in value) return { ...value, ...opening, messages: value.messages.map(contextRow) };
+    return "rows" in value ? { ...value, ...opening, rows: value.rows.map(contextRow) } : value;
+  };
   const parsed = HistorySchema.safeParse(request);
   if (!parsed.success) throw new HttpError(400, "invalid_request", "Unsupported history read");
   const { op, params } = parsed.data;
@@ -205,15 +228,15 @@ export async function readCloudV2History(store: HistoryStore,
   }
   if (op === "messages.range") {
     const tail = options.tailRange && store.messageTail ? TailSchema.safeParse(params) : undefined;
-    if (tail?.success) return store.messageTail!(workspaceId, tail.data.chatId, tail.data.tail, !!options.includeSenders);
+    if (tail?.success) return page(store.messageTail!(workspaceId, tail.data.chatId, tail.data.tail, !!options.includeSenders));
     const range = RangeSchema.safeParse(params);
     if (!range.success) throw new HttpError(400, "invalid_request", "Invalid message range");
-    return store.messageRange(workspaceId, range.data.chatId, range.data.fromIndex, range.data.toIndex, !!options.includeSenders);
+    return page(store.messageRange(workspaceId, range.data.chatId, range.data.fromIndex, range.data.toIndex, !!options.includeSenders));
   }
   if (op === "messages.since") {
     const since = SinceSchema.safeParse(params);
     if (!since.success) throw new HttpError(400, "invalid_request", "Invalid history revision");
-    return store.messageSince(workspaceId, since.data.chatId, since.data.revision, !!options.includeSenders);
+    return page(store.messageSince(workspaceId, since.data.chatId, since.data.revision, !!options.includeSenders));
   }
   const chatId = id.safeParse(params.chatId);
   if (!chatId.success) throw new HttpError(400, "invalid_request", "chatId is required");
@@ -225,8 +248,8 @@ export async function readCloudV2History(store: HistoryStore,
   if (op === "messages.windowOlder") {
     const beforeMsgId = id.safeParse(params.beforeMsgId);
     if (!beforeMsgId.success) throw new HttpError(400, "invalid_request", "beforeMsgId is required");
-    return store.messageWindow(workspaceId, chatId.data, { limit, beforeMsgId: beforeMsgId.data, ...options });
+    return page(store.messageWindow(workspaceId, chatId.data, { limit, beforeMsgId: beforeMsgId.data, ...options }));
   }
   const before = z.number().finite().catch(0).parse(params.before);
-  return store.messageWindow(workspaceId, chatId.data, { limit, before, ...options });
+  return page(store.messageWindow(workspaceId, chatId.data, { limit, before, ...options }));
 }

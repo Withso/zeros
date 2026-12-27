@@ -1,3 +1,4 @@
+import { assertPromptWake, type PromptWakeGuard } from "./prompt-wake.js";
 import { cloudV2BoatSnapshotName } from "./resource-names.js";
 import { WORKSPACE_NAME_LIMIT } from "./workspace-display-name.js";
 import { executionIntentAuthority, type ExecutionAdmission, type ExecutionIntentAuthority } from "./execution/authority.js";
@@ -714,7 +715,7 @@ export type CloudV2HealCandidate = { id: string; stopGeneration: string; fence: 
 
 /** `recover`: only a recoverable failed workspace (failure-retry.ts) may start (store.recoverFailedWorkspace). */
 /** cause: who asked, recorded on the sends a stop cancels. Only a person's or an admin's request names one. */
-type LifecycleOptions = { recover?: boolean; cause?: "user" };
+type LifecycleOptions = { recover?: boolean; cause?: "user"; wakeGuard?: PromptWakeGuard };
 
 /** A replacement frame (`messages.replace`) makes the chat's rows exactly `rows`, in order, with later frames of the same
  * replacement appending. A worker replaces a whole chat on every reconnect after any change since its last digest stamp,
@@ -1284,12 +1285,13 @@ export class CloudV2Store {
    * in the same stop generation, so what that generation recorded (an archive scrub to undo, the checkpoint it saved,
    * a pending restore) still applies. Shared workspaces go through the caller's execution authority. Refused with 409
    * workspace_not_recoverable otherwise. */
-  async recoverFailedWorkspace(id: string, userId: string, options: { user?: AuthedUser; ownership?: boolean } = {}):
+  async recoverFailedWorkspace(id: string, userId: string, options: { user?: AuthedUser; ownership?: boolean; wakeGuard?: PromptWakeGuard } = {}):
     Promise<{ workspace: CloudV2Workspace; moved: boolean }> {
     const execution = this.prompts.execution;
+    const intent = { recover: true, ...(options.wakeGuard && { wakeGuard: options.wakeGuard }) };
     if (options.user && execution && await execution.active(id, undefined, userId))
-      return this.requestExecutionLifecycle(id, userId, "start", undefined, options.user, false, options.ownership ?? true, { recover: true });
-    return this.requestLifecycle(id, userId, "start", { recover: true });
+      return this.requestExecutionLifecycle(id, userId, "start", undefined, options.user, false, options.ownership ?? true, intent);
+    return this.requestLifecycle(id, userId, "start", intent);
   }
 
   async recoverBotParentIn(tx: Tx, id: string, owner: string, botId: string, chat: string) {
@@ -1302,6 +1304,7 @@ export class CloudV2Store {
 
   private async lifecycleIntent(tx: Tx, id: string, current: Row, action: "start" | "stop" | "archive" | "restart", initiator?: string,
     executionAuthority?: ExecutionIntentAuthority, options: LifecycleOptions = {}) {
+      if (options.wakeGuard) await assertPromptWake(tx, id, options.wakeGuard);
       // Decided on the locked row before anything changes. Its first error stays until a boot is running.
       if (options.recover && !cloudV2RecoverableFailure(current))
         throw new HttpError(409, "workspace_not_recoverable", "This cloud workspace cannot be recovered. Delete it and create a new one.");
@@ -1311,11 +1314,13 @@ export class CloudV2Store {
         WHERE workspace_id=$1 AND state<>'retired' AND stop_generation<$2::bigint LIMIT 1`, [id, current.stop_generation])).rowCount === 1;
       if (action === "stop" || action === "archive") await cancelExecutionActivation(tx, id);
       else await assertNoExecutionTransition(tx, id);
+      const personStop = options.cause === "user" && (action === "stop" || action === "archive");
       // A create still waiting for its organization's base has no machine to stop: stop ends it, plainly, with none made.
       if (action === "stop" && current.state === "creating" && current.boat_sandbox_id === null && current.waiting_for_base_at) {
         const stopped = (await tx.query<Row>(`UPDATE cloud_v2_workspaces SET state='failed', error_code='cloud_create_stopped',
+            person_stopped_at=CASE WHEN $2::boolean THEN date_trunc('milliseconds',clock_timestamp()) ELSE person_stopped_at END,
             waiting_for_base_at=NULL, attempts=0, next_attempt_at=NULL, updated_at=clock_timestamp()
-          WHERE id=$1 AND state='creating' AND boat_sandbox_id IS NULL AND waiting_for_base_at IS NOT NULL RETURNING ${COLUMNS}`, [id])).rows[0];
+          WHERE id=$1 AND state='creating' AND boat_sandbox_id IS NULL AND waiting_for_base_at IS NOT NULL RETURNING ${COLUMNS}`, [id, personStop])).rows[0];
         if (stopped) return { workspace: workspace(stopped), moved: true };
       }
       const intent = (await tx.query<{ stop_generation: string; restart_stop_generation: string | null; execution_mode: string }>(
@@ -1340,8 +1345,6 @@ export class CloudV2Store {
       const restart = interruptedStop ? intent.stop_generation
         : state === "stopping" && action === "restart" ? (BigInt(intent.stop_generation) + (moved ? 1n : 0n)).toString()
         : state === "stopping" && action === "start" && priorRestart === intent.stop_generation ? priorRestart : null;
-      // Kept to the millisecond, as documents and the apps carry it.
-      const personStop = options.cause === "user" && (action === "stop" || action === "archive");
       if (personStop && !moved && ["stopping", "stopped", "failed"].includes(state)) await cancelWakingPrompts(tx, id);
       if (!moved && archived === (current.archived_at !== null) && restart === priorRestart) {
         if (!personStop) return { workspace: workspace(current), moved };

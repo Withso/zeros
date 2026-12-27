@@ -16,6 +16,7 @@ import type { CloudExecutionContexts } from "./execution/store.js";
 import { CloudWorkspaceCreateSchema, CloudWorkspaceRepositoryCreateSchema, createCloudWorkspaceOperations } from "./workspace-create.js";
 import { rateLimit } from "../ratelimit.js";
 import { mayConnect } from "../remote-hosts/staff.js";
+import { requestsPromptWake, wakeOptions } from "./prompt-wake.js";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
@@ -136,6 +137,7 @@ export type CloudV2RouteDeps = {
   store: Pick<CloudV2Store, "activeComputer" | "legacyComputer" | "createWorkspace" | "createWorkspaceOnce" | "readCreateReceipt" | "get" | "assertHistoryAccess" | "promptContext" | "list" | "requestLifecycle" | "transition" | "issueToken" | "listChats" | "messageWindow" | "searchMessages" | "messageRange" | "messageSince" | "markMachinePersonActivity" | "rename"> & Partial<Pick<CloudV2Store, "messageTail" | "promptIndex" | "promptGate" | "prompts" | "getByNumber" | "chatEdits" | "requestExecutionLifecycle" | "dismissLostWork" | "personActivity" | "setKeep" | "setPinned" | "recoverFailedWorkspace">>;
   /** Roll out only with a runtime that advertises durable prompt delivery. */
   promptOutbox?: boolean;
+  promptSpeedReady?: () => Promise<boolean | undefined>;
   /** CLOUD_V2_AGENT_HANDOVERS: work from an agent on one of the person's computers (agent-handovers.ts). */
   agentHandovers?: CloudAgentHandovers;
   agentHandoverReads?: CloudAgentHandoverReads;
@@ -322,7 +324,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     } : activeWorkspace;
     app.route("/", createCloudV2PromptRoutes(deps.store.prompts, async (id, userId) => {
       await deps.store.promptContext(id, userId);
-    }, admitted));
+    }, admitted, deps.promptSpeedReady));
     if (deps.agentHandovers) app.route("/", createCloudAgentHandoverRoutes(deps.agentHandovers));
     if (deps.agentHandoverReads) app.route("/", createCloudAgentHandoverReadRoutes(deps.agentHandoverReads));
   }
@@ -531,7 +533,8 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     const workspace = await deps.store.get(id.data, c.get("user").id);
     const tailRange = deps.historyTailRange === true && !!deps.store.messageTail;
     const result = await readCloudV2History(deps.store, workspace.id, await c.req.json().catch(() => null), {
-      tailRange, includeClosedAt: wantsChatClosedAt(c.req.header("X-Zeros-Client-Features")), desktop: () => {
+      tailRange, includeClosedAt: wantsChatClosedAt(c.req.header("X-Zeros-Client-Features")),
+        contextCompact: c.req.header("X-Zeros-Client-Features")?.split(",").some(v => v.trim() === "context-compact-v1") === true, desktop: () => {
         const device = localDeviceHeaders(c, true);
         return device && { device, user: c.get("user") };
       },
@@ -540,14 +543,19 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     return c.json({ result, workspace: { id: workspace.id, organizationId: workspace.organizationId }, ...(tailRange ? { historyTail: 1 } : {}) });
   });
 
+  // Ordinary lifecycle requests have no body to read.
+  for (const action of ["start", "recover"]) {
+    app.use(`/v1/cloud-v2/workspaces/:id/${action}`, (c, next) => requestsPromptWake(c) ? json(c, next) : next());
+  }
   for (const action of ["start", "stop", "archive", "restart"] as const) {
     app.post(`/v1/cloud-v2/workspaces/:id/${action}`, async c => {
       const id = uuid.safeParse(c.req.param("id"));
       if (!id.success) throw new HttpError(404, "not_found", "Cloud workspace not found");
       const user = c.get("user"), active = await activeWorkspace(c, id.data);
       const ownership = c.req.header(TEAM_SHARING_HEADER) === "1" && c.req.header(TEAM_OWNERSHIP_HEADER) === "1";
-      const { workspace, moved } = active ? await deps.store.requestExecutionLifecycle!(id.data, user.id, action, undefined, user, false, ownership)
-        : await deps.store.requestLifecycle(id.data, user.id, action);
+      const options = action === "start" && requestsPromptWake(c) ? [await wakeOptions(c)] as const : [] as const;
+      const { workspace, moved } = active ? await deps.store.requestExecutionLifecycle!(id.data, user.id, action, undefined, user, false, ownership, ...options)
+        : await deps.store.requestLifecycle(id.data, user.id, action, ...options);
       if (active && ownership && deps.teamSharing) return c.json({
         workspace: toWorkspaceDocument(c, await deps.teamSharing.lifecycleDocument(id.data, user)),
         teamSharing: 1,teamOwnership: 1,
@@ -564,7 +572,9 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     if (!id.success) throw new HttpError(404, "not_found", "Cloud workspace not found");
     const user = c.get("user"), active = await activeWorkspace(c, id.data);
     const ownership = c.req.header(TEAM_SHARING_HEADER) === "1" && c.req.header(TEAM_OWNERSHIP_HEADER) === "1";
-    const { workspace } = await deps.store.recoverFailedWorkspace!(id.data, user.id, active ? { user, ownership } : {});
+    const { workspace } = await deps.store.recoverFailedWorkspace!(id.data, user.id, {
+      ...(active ? { user, ownership } : {}), ...(requestsPromptWake(c) && await wakeOptions(c)),
+    });
     if (active && ownership && deps.teamSharing) return c.json({
       workspace: toWorkspaceDocument(c, await deps.teamSharing.lifecycleDocument(id.data, user)),
       teamSharing: 1, teamOwnership: 1,

@@ -45,6 +45,30 @@ async function setup(options: { acting?: boolean; prompt?: boolean; compacts?: b
   return { agents, store, drivers, broadcast, replies, client, route, prompt, compact, errors };
 }
 
+it.each([{ acting: true, expected: false }, { compacts: false, expected: false }, { expected: true }])(
+  "advertises compact only to an opted-in idle session with an available driver (%j)", async options => {
+    const f = await setup({ ...options, prompt: !options.acting });
+    const load = async (opted: boolean) => {
+      const request = browserFrame("AGENT_LOAD_SESSION", { ...f.route, chatId: "chat" });
+      await f.agents.handle({ ...f.client, contextCompact: opted }, request as BridgeMessage);
+      return f.replies.find(frame => "requestId" in frame && frame.requestId === request.id);
+    };
+    expect(await load(false)).not.toHaveProperty("canCompact");
+    expect(await load(true)).toMatchObject({ type: "AGENT_SESSION_LOADED", canCompact: options.expected });
+    if (options.expected) {
+      await f.compact();
+      expect(await load(true)).toMatchObject({ canCompact: false });
+      f.drivers[0].settleCompaction();
+    }
+  });
+
+it("does not offer compaction before the first message", async () => {
+  const f = await setup({ prompt: false });
+  const request = browserFrame("AGENT_LOAD_SESSION", { ...f.route, chatId: "chat" });
+  await f.agents.handle({ ...f.client, contextCompact: true }, request as BridgeMessage);
+  expect(f.replies.at(-1)).toMatchObject({ type: "AGENT_SESSION_LOADED", canCompact: false });
+});
+
 it("compacts a cloud chat between turns, keeps the machine awake and shows the row on every device", async () => {
   const f = await setup();
   expect(f.agents.busy).toBe(false);
