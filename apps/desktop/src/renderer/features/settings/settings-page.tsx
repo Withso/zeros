@@ -457,6 +457,7 @@ function parseSelection(active: string, fallback: SectionId = "general", unified
 }
 
 const PAGE_HEADING_CLS = "m-0 text-lg leading-6 font-medium text-fg1";
+const PROJECT_HEADING_CLS = cn(PAGE_HEADING_CLS, "wrap-anywhere select-text");
 const NO_CLOUD_REPOSITORIES: readonly string[] = [];
 const NO_SETTINGS_PROJECTS: SettingsProject[] = [];
 const NO_CLOUD_PROJECTS: CloudProject[] = [];
@@ -962,7 +963,7 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
               {currentProject && (
                 <div className="flex flex-col gap-8">
                   <header className="flex min-w-0 flex-col gap-1">
-                    <h1 className={PAGE_HEADING_CLS}>{currentProject.label}</h1>
+                    <h1 className={PROJECT_HEADING_CLS}>{currentProject.label}</h1>
                     <p className="text-fg2 m-0 truncate text-xs leading-4.5">{currentProject.subtitle}</p>
                   </header>
                   <ProjectPage key={`${currentProject.key}|${projectFolderId ?? ""}`} project={currentProject} surfaceActive={pageActive}
@@ -985,7 +986,7 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
               {currentCloudProject && cloudOrganization && githubLevels.projects && (
                 <div className="flex flex-col gap-8">
                   <header className="flex min-w-0 flex-col gap-1">
-                    <h1 className={PAGE_HEADING_CLS}>{currentCloudProject.name}</h1>
+                    <h1 className={PROJECT_HEADING_CLS}>{currentCloudProject.name}</h1>
                     <p className="text-fg2 m-0 truncate text-xs leading-4.5">{cloudProjectSubtitle(currentCloudProject, cloudOrganization.name, githubLevels.connections?.solo === true)}</p>
                   </header>
                   <CloudProjectPage key={currentCloudProject.id} project={currentCloudProject} organization={cloudOrganization}
