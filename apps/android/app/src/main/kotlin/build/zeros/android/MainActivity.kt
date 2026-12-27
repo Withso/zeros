@@ -85,33 +85,29 @@ class MainActivity : ComponentActivity() {
                 ) { person ->
                     // After a change of the account, the last one's home may end a moment later.
                     val open = account?.takeIf { it.home.accountId == person.id } ?: return@ZerosRoot
-                    if (BuildConfig.SESSIONS) {
-                        ShareOver(
-                            share = app.share,
+                    ShareOver(
+                        share = app.share,
+                        home = open.home,
+                        composers = { open.fields.composers },
+                        onLeave = { moveTaskToBack(true) },
+                    ) {
+                        AccountScreen(
                             home = open.home,
-                            composers = { open.fields.composers },
-                            onLeave = { moveTaskToBack(true) },
-                        ) {
-                            AccountScreen(
-                                home = open.home,
-                                person = person,
-                                isSigningOut = isBusy,
-                                onSignOut = model::signOut,
-                                workspace = { organization, id, connection, onBack ->
-                                    SessionScreen(
-                                        organization,
-                                        id,
-                                        connection,
-                                        open.fields,
-                                        app.config.callbackHost,
-                                        onBack,
-                                    )
-                                },
-                                visits = app.share.visits,
-                            )
-                        }
-                    } else {
-                        AccountScreen(open.home, person, isBusy, model::signOut)
+                            person = person,
+                            isSigningOut = isBusy,
+                            onSignOut = model::signOut,
+                            workspace = { organization, id, connection, onBack ->
+                                SessionScreen(
+                                    organization,
+                                    id,
+                                    connection,
+                                    open.fields,
+                                    app.config.callbackHost,
+                                    onBack,
+                                )
+                            },
+                            visits = app.share.visits,
+                        )
                     }
                 }
             }
@@ -125,7 +121,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        if (BuildConfig.SESSIONS) outState.putParcelable(SHARING, app.share.waiting)
+        outState.putParcelable(SHARING, app.share.waiting)
     }
 
     override fun onResume() {
@@ -136,7 +132,7 @@ class MainActivity : ComponentActivity() {
 
     private fun answer(intent: Intent) {
         if (intent.action == Intent.ACTION_VIEW) intent.dataString?.let(model::finishSignIn)
-        if (BuildConfig.SESSIONS) app.share.take(intent)
+        app.share.take(intent)
     }
 
     override fun onProvideKeyboardShortcuts(
@@ -145,13 +141,11 @@ class MainActivity : ComponentActivity() {
         deviceId: Int,
     ) {
         super.onProvideKeyboardShortcuts(data, menu, deviceId)
-        if (BuildConfig.SESSIONS && app.account.value
+        val composers =
+            app.account.value
                 ?.fields
                 ?.composers
-                ?.hasField == true
-        ) {
-            data += fieldKeys(resources)
-        }
+        if (composers?.hasField == true) data += fieldKeys(resources)
     }
 
     private companion object {
