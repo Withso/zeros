@@ -46,6 +46,18 @@ export const CloudBotCreateSchema = z.strictObject({
   effort: z.string().min(1).max(64).regex(/^[a-zA-Z0-9_-]+$/).nullable().default(null),
   fast: z.boolean().default(false),
 });
+export const BotChoiceSchema = z.strictObject({
+  agent: z.enum(["claude", "cursor"]),
+  model: CloudBotCreateSchema.shape.model,
+  effort: CloudBotCreateSchema.shape.effort.removeDefault(),
+  fast: z.boolean(),
+});
+export type BotChoice = z.infer<typeof BotChoiceSchema>;
+
+export function botChoice({ agent, model, effort, fast }: CloudBot): BotChoice {
+  return BotChoiceSchema.parse({ agent, model, effort, fast });
+}
+
 export const CloudBotUpdateSchema = z.strictObject({
   expectedRevision: z.number().int().positive().max(2_147_483_647),
   name: name.optional(), avatar: CloudBotAvatarSchema.optional(), instructions: instructions.optional(),
@@ -90,7 +102,7 @@ export const botStartFailedSql = `t.ordinal=1 AND p.receipt->>'workspaceState'='
 // Stop fences replies at once. A running worker can still be interrupting
 // the provider until it acknowledges the new epoch or reports an outcome.
 export const botStopPendingSql = `p.cancel_requested AND p.cancel_cause='user'
-  AND p.state IN ('dispatching','accepted') AND w.state='running'
+  AND p.state IN ('dispatching','accepted') AND w.state='running' AND p.worker_boot_id=w.worker_boot_id
   AND EXISTS (SELECT 1 FROM cloud_v2_prompt_chats c WHERE c.workspace_id=p.workspace_id
     AND c.chat_id=p.chat_id AND c.epoch>p.epoch AND c.stop_acked_epoch<=p.epoch)`;
 
@@ -164,6 +176,17 @@ export async function approvedScope(tx: Tx, org: string, user: string, projectId
     WHERE project_id=$1 ORDER BY position FOR SHARE`, [projectId]);
   if (!rows.length || rows.length > PROJECT_REPOSITORY_LIMIT || !isDeepStrictEqual(rows, approved.repositories)) throw projectChanged();
   return rows.map(({ repository, repositoryId, defaultBranch, fetchSubmodules }) => ({ repository, repositoryId, defaultBranch, fetchSubmodules }));
+}
+
+export async function saveBotModel(tx: Tx, current: CloudBot, change: BotChoice) {
+  await tx.query("SELECT set_config('app.bot_model_change',$1,true)", [current.id + ":" + current.revision]);
+  const row = (await tx.query<Row>(`UPDATE cloud_v2_bots AS b SET agent=$5,model=$6,effort=$7,fast=$8,
+    revision=revision+1,updated_at=clock_timestamp()
+    WHERE org_id=$1 AND owner_user_id=$2 AND id=$3 AND revision=$4 AND lifecycle='active' RETURNING ${columns}`,
+  [current.organizationId, current.ownerUserId, current.id, current.revision,
+    change.agent, change.model, change.effort, change.fast])).rows[0];
+  if (!row) throw notFound();
+  return bot(row);
 }
 
 export class CloudBots {

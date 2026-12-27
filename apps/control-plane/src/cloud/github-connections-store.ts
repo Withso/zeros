@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type pg from "pg";
+import { authorizeCloudBotOwner } from "./bots.js";
 import { HttpError } from "../authz.js";
 import { withSystemTx, type Tx } from "../db.js";
 import type { PreviewDevelopmentIdentity } from "../development-environment.js";
@@ -20,7 +21,8 @@ export type CloudGithubConnectionScope = {
 };
 export type CloudGithubAccount = { id: string; login: string; name?: string };
 const desktopAppRow = Symbol("desktopAppRow");
-type CredentialScope = CloudGithubConnectionScope & { [desktopAppRow]?: string };
+export const historyBot = Symbol("historyBot");
+type CredentialScope = CloudGithubConnectionScope & { [desktopAppRow]?: string; [historyBot]?: string };
 /** `leased`: a rotation lease was held when it was read (live or lapsed). */
 export type CloudGithubCredentialRow = { id: string; version: number; leased?: boolean };
 export interface CloudGithubCredentialSnapshot {
@@ -345,6 +347,15 @@ export class CloudGithubConnectionStore {
   }
 
   private async confirmedActor(tx: Tx, scope: CredentialScope) {
+    // This internal scope can verify only the signed-in Personal owner's saved
+    // Bot history. It must use the same selected connection, including on refresh.
+    if (scope[historyBot]) {
+      await authorizeCloudBotOwner(tx, scope.organizationId, scope.userId, false, "history");
+      if (!(await tx.query(`SELECT 1 FROM cloud_v2_bots b JOIN organizations o ON o.id=b.org_id
+          WHERE b.id=$1 AND b.org_id=$2 AND b.owner_user_id=$3 AND o.is_personal AND o.created_by=$3`,
+        [scope[historyBot], scope.organizationId, scope.userId])).rowCount)
+        throw new HttpError(404, "not_found", "Bot not found");
+    }
     const confirmed = (
       await tx.query<Actor & { organization_id: string; user_id: string }>(
         `SELECT ${actorColumns}
@@ -353,7 +364,7 @@ export class CloudGithubConnectionStore {
       WHERE m.org_id=$1 AND m.user_id=$2 AND u.auth_status='active' AND u.deleted_at IS NULL
         AND o.deleted_at IS NULL AND (cloud_organization_enabled(o)
           OR ($3::boolean AND o.is_personal AND o.created_by=m.user_id))`,
-        [scope.organizationId, scope.userId, !!scope[desktopAppRow]],
+        [scope.organizationId, scope.userId, !!scope[desktopAppRow] || !!scope[historyBot]],
       )
     ).rows[0];
     if (!confirmed)

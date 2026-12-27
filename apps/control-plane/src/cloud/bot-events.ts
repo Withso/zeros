@@ -47,7 +47,7 @@ export class CloudBotEvents {
             AND p.chat_id=w.bot_parent->>'chatId' AND ${botStopPendingSql}) AS stop_pending,
           w.state AS machine,w.error_code,w.running_at IS NOT NULL AS ran,w.stopped_at IS NOT NULL AS stopped,
           w.boat_sandbox_id IS NOT NULL AS provisioned,w.checkpoint_object IS NOT NULL AS backed_up,
-          (SELECT jsonb_agg(jsonb_build_array(q.id,q.revision,q.editing) ORDER BY q.position)
+          (SELECT jsonb_agg(jsonb_build_array(q.id,q.revision,q.editing,q.blocked_reason) ORDER BY q.position)
            FROM cloud_v2_bot_queue q WHERE q.bot_id=b.id AND q.message IS NOT NULL) AS queue
         FROM cloud_v2_bots b
         LEFT JOIN LATERAL (SELECT id,workspace_id,replied_at FROM cloud_v2_bot_turns

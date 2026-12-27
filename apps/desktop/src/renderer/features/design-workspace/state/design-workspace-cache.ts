@@ -119,6 +119,8 @@ const localMutationTailByWorkspace = new Map<string, Promise<void>>();
 const changesGettingReady = new Map<string, Promise<void>>();
 const historyRunning = new Map<string, Promise<void>>();
 const historyPresses = new Map<string, number>();
+/** How many presses there were when an undo or redo found its step lost. */
+const historyLostAfter = new Map<string, number>();
 const editLifetimeListeners = new Map<string, Set<() => void>>();
 export function hasPendingDesignEdits(workspaceId: string): boolean {
   return pendingLocalMutationByWorkspace.has(workspaceId) || localMutationTailByWorkspace.has(workspaceId);
@@ -3122,13 +3124,14 @@ export function applyDesignHistoryCached(
   direction: "undo" | "redo",
 ): Promise<DesignApiMutationReplyWire> {
   const ready = changesGettingReady.get(workspaceId);
-  const take = () => trackDesignRootSizing(workspaceId, applyDesignHistoryInLane(workspaceId, frame, direction));
+  const pressed = designHistoryPresses(workspaceId) + 1;
+  const take = () => trackDesignRootSizing(workspaceId, applyDesignHistoryInLane(workspaceId, frame, direction, pressed));
   const taking = ready ? ready.then(take) : take();
   const running = Promise.allSettled([taking, historyRunning.get(workspaceId)]).then(() => {
     if (historyRunning.get(workspaceId) === running) historyRunning.delete(workspaceId);
   });
   historyRunning.set(workspaceId, running);
-  historyPresses.set(workspaceId, designHistoryPresses(workspaceId) + 1);
+  historyPresses.set(workspaceId, pressed);
   return taking;
 }
 
@@ -3155,6 +3158,7 @@ async function applyDesignHistoryInLane(
   workspaceId: string,
   frame: string | null,
   direction: "undo" | "redo",
+  pressed: number,
   press?: DesignHistoryPress,
 ): Promise<DesignApiMutationReplyWire> {
   const owner = designMutationOwner(workspaceId);
@@ -3249,6 +3253,12 @@ async function applyDesignHistoryInLane(
       void runtime.restoreGeneration(runtime.sourceVersion, false).catch(() => {});
   };
   const step = async (): Promise<DesignApiMutationReplyWire> => {
+    // Nobody could know yet that the step was lost: these presses meant it, not
+    // the next one, which can be on another page.
+    if (pressed <= (historyLostAfter.get(workspaceId) ?? 0)) {
+      recover();
+      return { result: null };
+    }
     if (awaitingPrediction) {
       predictionRef = weakPrediction(predict());
       settlePrediction();
@@ -3260,7 +3270,11 @@ async function applyDesignHistoryInLane(
       ).map((candidate) => [candidate.file, candidate.sourceVersion]),
     );
     const reply = await designHistory(workspaceId, frame, direction,
-      isCloudWorkspace(workspaceId) ? Object.fromEntries(previousSourceVersions) : undefined);
+      isCloudWorkspace(workspaceId) ? Object.fromEntries(previousSourceVersions) : undefined).catch((error: unknown) => {
+      if ((error as { code?: unknown } | null)?.code === "DESIGN_STEP_LOST")
+        historyLostAfter.set(workspaceId, designHistoryPresses(workspaceId));
+      throw error;
+    });
     // A scoped reply carries only the restored frames. History keys the state
     // the cache will publish, so project it onto the catalog first.
     const result = reply.snapshot ? { ...reply, snapshot: projectDesignMutationSnapshot(
@@ -3385,7 +3399,7 @@ async function applyDesignHistoryInLane(
     }
     if (historyFrame) await groupsKnown;
     const goesOn = historyFrame && currentOwner() && designHistoryGroupStep(workspaceId, direction, { ...result, historyFrame })?.goesOn;
-    return goesOn ? applyDesignHistoryInLane(workspaceId, frame, direction, { groupsKnown, livePreviewSequence, selectionOwner, visualIntent }) : result;
+    return goesOn ? applyDesignHistoryInLane(workspaceId, frame, direction, pressed, { groupsKnown, livePreviewSequence, selectionOwner, visualIntent }) : result;
   };
   if (!press) return runLocalDesignMutation(workspaceId, step, "history", recover);
   try {
@@ -3412,6 +3426,7 @@ export function resetDesignWorkspaceCacheForTests(): void {
   localMutationTailByWorkspace.clear();
   changesGettingReady.clear();
   historyRunning.clear();
+  historyLostAfter.clear();
   localFrameGenerationByOwner.clear();
   localTokenGenerationByWorkspace.clear();
   localFoundationRevisionByFrame.clear();

@@ -4,7 +4,7 @@ import { assertDesignRelocationSource, carryDesignStyles } from "./layer-relocat
 import type { DesignLayers, DesignStructure } from "@zeros/protocol/cloud-design";
 import {
   assertSafeDesignHtmlFragment, designDuplicateReader, healDesignHtmlIdentities, healDesignHtmlIdentitiesForEdit,
-  mutateDesignNodeDeleteSource, mutateDesignNodeHtmlSource,
+  mutateDesignNodeDeleteSource, mutateDesignNodeHtmlSource, remapDesignStyleElements,
 } from "@zeros/design-web/html";
 import { escapeText } from "./source";
 import { DesignSourceConflict } from "./source-store";
@@ -65,7 +65,7 @@ export function structureEdit(target: Frame, nodeId: string, action: DesignStruc
       if (retainIds) {
         const { span, offset } = duplicate(item.nodeId, item.duplicate);
         created.push(item.nodeId);
-        return { span, offset, fragment: original.slice(span.startOffset, span.endOffset) };
+        return { span, offset, ids: new Map<string, string>(), fragment: original.slice(span.startOffset, span.endOffset) };
       }
       created.push(item.duplicate);
       return duplicate(item.nodeId, item.duplicate);
@@ -84,6 +84,8 @@ export function structureEdit(target: Frame, nodeId: string, action: DesignStruc
       next = original;
       for (const { offset, fragment } of copies.reverse()) next = next.slice(0, offset) + fragment + next.slice(offset);
     }
+    if (from.file === target.file)
+      next = remapDesignStyleElements(next, new Map(copies.flatMap(copy => [...copy.ids])), true);
   }
   return { source: next, validate(result: DesignLayers) {
     const retained = new Set(result.layers.map(layer => layer.id));

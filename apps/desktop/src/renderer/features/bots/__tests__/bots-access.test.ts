@@ -49,7 +49,6 @@ const own = organization(OWN, "Ada", true), acme = organization(ACME, "Acme"), h
 /** Answers like the service does. */
 const server = {
   signedOut: false,
-  /** Without it the conversation stays readable, but answers made from a repository are withheld, and no file opens. */
   pro: true,
   /** Someone who isn't a member gets the same 404 as for Bots that don't exist. */
   member: true,
@@ -84,12 +83,6 @@ const historyOf = (id: string): BotHistory => {
   } as BotHistory;
 };
 
-/** Pro has ended: the owner's own words stay, and repositories aren't asked. */
-const withheld = (id: string): BotHistory => ({
-  ...historyOf(id), proRequired: true,
-  messages: [{ id: `${id}:ask`, role: "user", text: `Ask for ${nameOf(id)}`, createdAt: "2026-12-18T09:00:00.000Z", status: "answered", replyWithheld: true }],
-}) as BotHistory;
-
 let host: HTMLDivElement;
 let root: Root;
 
@@ -106,10 +99,9 @@ beforeEach(async () => {
   });
   client.getBotMessages.mockImplementation(async (_org: string, id: string) => {
     admit();
-    if (!server.pro) return withheld(id);
-    return server.refused.has(id) ? refuse() : historyOf(id);
+    return server.refused.has(id) ? refuse() : { ...historyOf(id), proRequired: !server.pro };
   });
-  client.getBotFile.mockImplementation(async (_org: string, id: string) => { admit(); if (!server.pro) needPro(); return server.refused.has(id) ? refuse() : { name: "notes.md", markdown: "# Notes" }; });
+  client.getBotFile.mockImplementation(async (_org: string, id: string) => { admit(); return server.refused.has(id) ? refuse() : { name: "notes.md", markdown: "# Notes" }; });
   client.performBotAction.mockImplementation(async () => {});
   client.updateBotQueue.mockImplementation(async () => {});
   forgetEverything();
@@ -368,38 +360,45 @@ describe("a repository the owner can't read any more", () => {
 });
 
 describe("Pro that ended", () => {
-  it("never claims a lost repository until the service refuses one, and keeps what was written", async () => {
+  it("keeps answers and session labels without Pro, checking access before and after renewal", async () => {
     await write();
     await open();
-    // Both at once: Pro ends and Scout's repository is lost.
     server.pro = false;
-    server.refused.add(SCOUT);
     await readAgain();
-    expect(line()).toBeNull();
-    expect(host.textContent).not.toContain("You don’t have access to a repository");
-    expect(host.textContent).toContain("Ask for Scout");
-    expect(host.textContent).not.toContain("found it in ledger");
-    expect(host.textContent).toContain("Unsent to Scout");
+    expect(host.textContent).toContain("Scout found it in ledger.");
+    expect(host.querySelector("[data-bot-session]")?.textContent).toContain("Trace for Scout");
+    expect(host.querySelector("[data-bot-session] button")).toBeNull();
     expect(input()).toBeNull();
-    // Pro is back: now the service asks for the repository, and refuses.
-    server.pro = true;
-    await readAgain();
-    expect(line()?.textContent).toBe(`${REFUSED}Retry`);
-    expect(host.textContent).not.toContain("Ask for Scout");
-    expect(written()).toEqual(all);
-    // Pro ends again: the refusal ends with it, and the conversation is readable without the answers.
-    server.pro = false;
-    await readAgain();
-    expect(line()).toBeNull();
-    expect(host.textContent).toContain("Ask for Scout");
-    server.pro = true;
+    expect(host.textContent).toContain("Unsent to Scout");
+    server.refused.add(SCOUT);
+    for (const pro of [false, true]) {
+      server.pro = pro;
+      await readAgain();
+      expect(line()?.textContent).toBe(`${REFUSED}Retry`);
+      expect(host.textContent).not.toContain("found it in ledger");
+      expect(written()).toEqual(all);
+    }
     server.refused.clear();
     await readAgain();
     expect(host.textContent).toContain("Scout found it in ledger.");
-    expect(host.textContent).toContain("Unsent to Scout");
+    expect(host.querySelector("[data-bot-session] button")).not.toBeNull();
     expect(input().value).toBe("Draft for Scout");
     expect(client.sendBotMessage).not.toHaveBeenCalled();
     expect(written()).toEqual(all);
+  });
+
+  it("clears stale replies when GitHub cannot verify access, then reads them again on Retry", async () => {
+    await open();
+    expect(host.textContent).toContain("Scout found it in ledger.");
+    client.getBotMessages.mockRejectedValue(new ControlPlaneError(503, "bot_source_unverified", "Try again"));
+    await readAgain();
+    expect(host.textContent).not.toContain("found it in ledger");
+    expect(host.textContent).not.toContain("Trace for Scout");
+    expect(line()?.textContent).toContain("Couldn’t verify repository access");
+    client.getBotMessages.mockResolvedValue(historyOf(SCOUT));
+    act(() => button("Retry", line()!)!.click());
+    await wait(100);
+    expect(host.textContent).toContain("Scout found it in ledger.");
   });
 
   it("closes no Bot and marks no file when a read meets the end of Pro", async () => {
@@ -439,6 +438,21 @@ describe("Personal without Pro", () => {
   beforeEach(async () => {
     opened = vi.spyOn(window, "open").mockReturnValue(null);
     await seat("pro");
+  });
+
+  it.each([403, 503])("shows the repository error alone while Pro is off (%i)", async status => {
+    await open();
+    await end();
+    expect(bar()).not.toBeNull();
+    if (status === 403) server.refused.add(SCOUT);
+    else client.getBotMessages.mockRejectedValue(new ControlPlaneError(503, "bot_source_unverified", "Try again"));
+    await readAgain();
+    expect(line()?.textContent).toBe(status === 403 ? `${REFUSED}Retry` : "Couldn’t verify repository accessRetry");
+    expect(bar()).toBeNull();
+    expect(host.textContent).not.toContain("found it in ledger");
+    // A closed conversation says nothing about the account's ability to create another Bot.
+    act(() => host.querySelector<HTMLButtonElement>("[data-bots-sidebar] [data-bots-new]")!.click());
+    expect(opened).toHaveBeenCalledTimes(1);
   });
 
   it("offers Upgrade where the writing field was, and brings the field back with its draft", async () => {

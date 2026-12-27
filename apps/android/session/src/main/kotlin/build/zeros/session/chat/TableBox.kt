@@ -187,13 +187,17 @@ internal fun rememberColumns(
                 maxOf(width(name, HEAD), longest.maxOfOrNull { width(it, CELL) } ?: 0)
             }
         with(density) {
-            val wished = natural.map { it + CELL_EDGES.roundToPx() }
+            // Each side is rounded by itself. Rounded together they can be a pixel less, and then a word breaks.
+            fun edges(end: Dp): Int = CELL_START.roundToPx() + end.roundToPx()
+            val near = CELL_EDGES - CELL_START
+            val wished = natural.map { it + edges(near) }
             val narrow = wished.map { minOf(it, limit.roundToPx()) }
             if (narrow.sum() > room.roundToPx()) {
-                Columns(narrow.map { it.toDp() + APART }, end = CELL_EDGES - CELL_START + APART)
+                val apart = edges(near + APART) - edges(near)
+                Columns(narrow.map { (it + apart).toDp() }, end = near + APART)
             } else {
                 val widths = shared(narrow, wished, room.roundToPx())
-                Columns(widths.map { it.toDp() }, end = CELL_EDGES - CELL_START)
+                Columns(widths.map { it.toDp() }, end = near)
             }
         }
     }
