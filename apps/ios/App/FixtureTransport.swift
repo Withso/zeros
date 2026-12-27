@@ -330,7 +330,6 @@ actor FixtureTransport: ShellTransport {
                 return ["index": index, "msgId": own[place].id, "kind": "text", "createdAt": 1_767_225_600_000 + place,
                         "payload": String(decoding: payload, as: UTF8.self)]
             }
-            if key.chatID == "chat-1", let row = try sideChatRow(index) { return row }
             if key.chatID == "chat-4" {
                 let payload = try JSONEncoder().encode(["toolCallId": "sample", "title": "Read output sample",
                     "toolKind": "read", "status": "completed", "rawOutput": String(repeating: "x", count: 2 * 1024 * 1024) + "End of sample"])
@@ -338,6 +337,7 @@ actor FixtureTransport: ShellTransport {
                         "payload": String(decoding: payload, as: UTF8.self)]
             }
             if ["chat-1", "chat-5", "chat-6", "chat-7"].contains(key.chatID) {
+                if key.chatID == "chat-1", let row = try sideChatRow(index) { return row }
                 guard sample.indices.contains(index) else { throw ShellError.missingFixture }
                 let item = sample[index]
                 return ["index": index, "msgId": item.msgId, "kind": item.kind,
