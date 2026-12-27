@@ -1,34 +1,21 @@
-// ──────────────────────────────────────────────────────────
-// IPC commands: "Open in…" — installed-app detection + launch
-// ──────────────────────────────────────────────────────────
-//
-//   detect_open_apps — probe this Mac for supported editors, terminals, Git
-//                      clients and CLI tools,
-//                      plus the always-present Finder/Terminal entries,
-//                      returning each application with its real native
-//                      icon (sips-extracted from the bundle .icns → PNG data
-//                      URL — the user's own installed artwork, no vendored
-//                      brand marks, and no crashing app.getFileIcon).
-//                      The renderer calls this when a workspace is created
-//                      (and once on a cold cache) and persists the result.
-//   open_in_app      — open a workspace directory or a selected item in a detected app.
-//
-// Security posture matches shell.ts: the renderer only ever sends
-// an app ID from the fixed OPEN_APPS registry below — never an app path or
-// binary. Launch targets are resolved HERE from this process's own probe,
-// so a renderer XSS can't use open_in_app to execute arbitrary programs.
-// ──────────────────────────────────────────────────────────
-
+// Only main may choose an application path. The renderer names a fixed or
+// picker-approved ID and supplies a separately validated document target.
+import { randomUUID } from "node:crypto";
+import { dialog } from "electron";
+import { NativeCommandError } from "@zeros/protocol/native-error";
+import type { DetectedOpenApp, OpenAppChoice, OpenAppKind } from "../../../shared/open-apps";
+import { changeOpenApps, MAX_ADDED_APPS, savedOpenApps, validBundleId, type SavedOpenApp } from "../../open-apps-store";
+import { pickApplication } from "./app-picker";
 import { execFile, spawn } from "node:child_process";
 import { withoutLocalDevelopment } from "../../../src/engine/env/local-development";
-import { existsSync, readdirSync, statSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { existsSync, statSync } from "node:fs";
+import { access, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { CommandHandler } from "../router";
 import { APPLESCRIPT_ESC, requireAppDirectory, resolveWorkspaceItem } from "./shell";
 
-type OpenAppKind = "system" | "ide" | "cli";
+export type { DetectedOpenApp } from "../../../shared/open-apps";
 
 interface OpenAppSpec {
   id: string;
@@ -57,6 +44,7 @@ const OPEN_APPS: OpenAppSpec[] = [
     name: "Finder",
     kind: "system",
     fixedPaths: ["/System/Library/CoreServices/Finder.app"],
+    bundleIds: ["com.apple.finder"],
   },
   {
     id: "cursor",
@@ -78,6 +66,14 @@ const OPEN_APPS: OpenAppSpec[] = [
     kind: "ide",
     bundleNames: ["Visual Studio Code - Insiders.app"],
     bundleIds: ["com.microsoft.VSCodeInsiders"],
+  },
+  // https://github.com/VSCodium/vscodium/blob/master/prepare_vscode.sh
+  {
+    id: "vscodium",
+    name: "VSCodium",
+    kind: "ide",
+    bundleNames: ["VSCodium.app"],
+    bundleIds: ["com.vscodium"],
   },
   {
     id: "windsurf",
@@ -142,6 +138,30 @@ const OPEN_APPS: OpenAppSpec[] = [
     bundleNames: ["GoLand.app"],
     bundleIds: ["com.jetbrains.goland"],
   },
+  // https://github.com/Homebrew/homebrew-cask/blob/HEAD/Casks/r/rider.rb
+  {
+    id: "rider",
+    name: "Rider",
+    kind: "ide",
+    bundleNames: ["Rider.app"],
+    bundleIds: ["com.jetbrains.rider"],
+  },
+  // https://github.com/Homebrew/homebrew-cask/blob/HEAD/Casks/p/phpstorm.rb
+  {
+    id: "phpstorm",
+    name: "PhpStorm",
+    kind: "ide",
+    bundleNames: ["PhpStorm.app"],
+    bundleIds: ["com.jetbrains.PhpStorm"],
+  },
+  // https://github.com/Homebrew/homebrew-cask/blob/HEAD/Casks/d/datagrip.rb
+  {
+    id: "datagrip",
+    name: "DataGrip",
+    kind: "ide",
+    bundleNames: ["DataGrip.app"],
+    bundleIds: ["com.jetbrains.datagrip"],
+  },
   {
     id: "android-studio",
     name: "Android Studio",
@@ -170,6 +190,7 @@ const OPEN_APPS: OpenAppSpec[] = [
     // A desktop build may exist on some machines; prefer it when present,
     // else fall back to the CLI-in-Terminal launch.
     bundleNames: ["OpenCode.app"],
+    bundleIds: ["ai.opencode.desktop"],
     binary: "opencode",
   },
   {
@@ -231,6 +252,7 @@ const OPEN_APPS: OpenAppSpec[] = [
   {
     id: "terminal",
     name: "Terminal",
+    bundleIds: ["com.apple.Terminal"],
     kind: "system",
     fixedPaths: [
       "/System/Applications/Utilities/Terminal.app",
@@ -372,13 +394,14 @@ async function resolveIcnsPath(appPath: string): Promise<string | null> {
       const name = raw.toLowerCase().endsWith(".icns") ? raw : `${raw}.icns`;
       if (path.basename(name) !== name) return null;
       const p = path.join(resources, name);
-      if (existsSync(p)) return p;
+      await access(p);
+      return p;
     }
   } catch {
     /* no CFBundleIconFile / unreadable plist — fall back to a directory scan */
   }
   try {
-    const icns = readdirSync(resources).filter((f) =>
+    const icns = (await readdir(resources)).filter((f) =>
       f.toLowerCase().endsWith(".icns"),
     );
     const base = `${path.basename(appPath, ".app").toLowerCase()}.icns`;
@@ -434,7 +457,9 @@ async function appPathByBundleId(bundleId: string): Promise<string | null> {
   // installed-app registry and this AppKit query neither launches an app nor
   // sends Apple Events to it. The identifier stays a separate argv value.
   const registered = await execFileText("/usr/bin/osascript", ["-l", "JavaScript", "-e", 'ObjC.import("AppKit"); function run(argv) { const url = $.NSWorkspace.sharedWorkspace.URLForApplicationWithBundleIdentifier(argv[0]); return url.isNil() ? "" : ObjC.unwrap(url.path); }', bundleId], 2000).then((value) => value.trim()).catch(() => "");
-  const candidates = registered ? [registered] : (await mdfind(bundleId)).slice(0, 8);
+  if (registered.endsWith(".app") && path.isAbsolute(registered) &&
+      (await appBundleIdentifier(registered))?.toLowerCase() === bundleId.toLowerCase()) return registered;
+  const candidates = (await mdfind(bundleId)).slice(0, 8);
   for (const candidate of candidates) {
     if (!candidate.endsWith(".app") || !path.isAbsolute(candidate)) continue;
     const actual = await appBundleIdentifier(candidate);
@@ -479,30 +504,182 @@ export async function appBundleIdentity(
   return bundleId ? { bundleId, name: appBundleName(appPath) } : null;
 }
 
-export interface DetectedOpenApp {
-  id: string;
-  name: string;
-  kind: OpenAppKind;
-  iconDataUrl: string | null;
+function knownBundle(bundleId: string) {
+  return OPEN_APPS.find(spec => spec.bundleIds?.some(id => id.toLowerCase() === bundleId.toLowerCase()));
 }
 
-/** Probe every registry entry (in parallel) and return the installed ones,
- *  in registry (== menu) order. `system` entries (Finder/Terminal) are
- *  always returned — they exist on every Mac and the menu always shows
- *  them — even if a probe hiccup leaves them icon-less. */
+const isAdded = (row: SavedOpenApp) => row.id.startsWith("added:");
+const isZeros = (bundleId: string) => /^com\.zeros(?:\.|$)/i.test(bundleId);
+
+function registrations() {
+  if (process.platform !== "darwin") return [];
+  return savedOpenApps().filter(row => !isZeros(row.bundleId) &&
+    (knownBundle(row.bundleId)?.id ?? (isAdded(row) ? row.id : null)) === row.id);
+}
+
+// A mounted network drive can outlive a child process timeout. Never wait
+// for its filesystem calls or icon extraction on the main thread.
+async function bounded<T>(work: Promise<T>, ms = 2500): Promise<T | null> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([work, new Promise<null>(resolve => {
+      timer = setTimeout(() => resolve(null), ms);
+    })]);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function readBundle(location: string): Promise<SavedOpenApp | null> {
+  if (!path.isAbsolute(location) || !location.endsWith(".app")) return null;
+  const plist = JSON.parse(await execFileText("/usr/bin/plutil", [
+    "-convert", "json", "-o", "-", path.join(location, "Contents", "Info.plist"),
+  ], 1500));
+  const bundleId = plist.CFBundleIdentifier;
+  if (plist.CFBundlePackageType !== "APPL" || !plist.CFBundleExecutable || !validBundleId(bundleId)) return null;
+  return { id: knownBundle(bundleId)?.id ?? "added:" + randomUUID(), bundleId, name: appBundleName(location), path: location };
+}
+
+async function locate(row: SavedOpenApp): Promise<SavedOpenApp | null> {
+  return bounded((async () => {
+    const current = await appBundleIdentifier(row.path);
+    if (current?.toLowerCase() === row.bundleId.toLowerCase()) return row;
+    const location = await appPathByBundleId(row.bundleId);
+    return location ? { ...row, path: location, name: appBundleName(location) } : null;
+  })());
+}
+
+async function publicRow(row: SavedOpenApp): Promise<DetectedOpenApp> {
+  const spec = knownBundle(row.bundleId);
+  return {
+    id: row.id, name: spec?.name ?? row.name, kind: spec?.kind ?? "ide",
+    iconDataUrl: await bounded(appIconDataUrl(row.path)),
+    ...(spec ? {} : { added: true }),
+  };
+}
+
+let picking = false;
+const oneTime = new Map<string, { sender: number; row: SavedOpenApp }>();
+const removals = new Map<string, { row: SavedOpenApp; index: number }>();
+
+export const chooseOpenApp: CommandHandler = async (_, event): Promise<OpenAppChoice | null> => {
+  if (process.platform !== "darwin") throw new Error("Mac required.");
+  if (picking) return null;
+  picking = true;
+  try {
+    const location = await pickApplication(options => dialog.showOpenDialog(options), "Add");
+    if (!location) return null;
+    const row = await bounded(readBundle(location));
+    if (!row) throw new NativeCommandError("That app can't be added.", "invalidApp");
+    if (isZeros(row.bundleId)) throw new NativeCommandError("You can't add Zeros.", "ownApp");
+    const app = await publicRow(row);
+    if (app.kind === "system") return { app };
+
+    const previous = registrations().filter(isAdded);
+    let evictedId: string | undefined;
+    if (isAdded(row) && previous.length >= MAX_ADDED_APPS &&
+        !previous.some(entry => entry.bundleId.toLowerCase() === row.bundleId.toLowerCase())) {
+      const available = await Promise.all(previous.map(locate));
+      evictedId = previous.find((_, index) => !available[index])?.id;
+    }
+    try {
+      changeOpenApps(apps => {
+        const index = apps.findIndex(entry => entry.id === row.id || entry.bundleId.toLowerCase() === row.bundleId.toLowerCase());
+        if (index >= 0) {
+          if (isAdded(row) && isAdded(apps[index])) {
+            row.id = apps[index].id;
+            app.id = row.id;
+          }
+          apps[index] = row;
+        } else {
+          if (isAdded(row) && apps.filter(isAdded).length >= MAX_ADDED_APPS) {
+            const missing = apps.findIndex(entry => entry.id === evictedId);
+            if (missing < 0) throw new NativeCommandError("You can add up to 50 apps.", "appLimit");
+            apps.splice(missing, 1);
+          }
+          apps.push(row);
+        }
+        return true;
+      });
+      return { app, evictedId };
+    } catch (error) {
+      if (error instanceof NativeCommandError) throw error;
+      // A failed save grants only the initiating window one short-lived use.
+      const id = "once:" + randomUUID();
+      oneTime.set(id, { sender: event.sender.id, row });
+      setTimeout(() => oneTime.delete(id), 60_000).unref();
+      return { app: { ...app, id, added: false }, unsaved: true };
+    }
+  } finally {
+    picking = false;
+  }
+};
+
+export const removeOpenApp: CommandHandler = async ({ appId }) => {
+  const token = randomUUID();
+  let removed!: { row: SavedOpenApp; index: number };
+  changeOpenApps(apps => {
+    const index = apps.findIndex(row => row.id === appId && isAdded(row));
+    if (index < 0) throw new Error("Unknown app.");
+    removed = { row: apps.splice(index, 1)[0], index };
+    return true;
+  });
+  removals.set(token, removed);
+  setTimeout(() => removals.delete(token), 60_000).unref();
+  return token;
+};
+
+export const undoRemoveOpenApp: CommandHandler = async ({ token }) => {
+  if (typeof token !== "string") throw new Error("Invalid Undo request.");
+  const removed = removals.get(token);
+  if (!removed) throw new Error("Undo unavailable.");
+  changeOpenApps(apps => {
+    if (apps.filter(isAdded).length >= MAX_ADDED_APPS ||
+        apps.some(row => row.bundleId.toLowerCase() === removed.row.bundleId.toLowerCase()))
+      throw new Error("Cannot restore app.");
+    apps.splice(removed.index, 0, removed.row);
+    return true;
+  });
+  removals.delete(token);
+};
+
 export const detectOpenApps: CommandHandler = async () => {
   if (process.platform !== "darwin") return [];
-  const entries = await Promise.all(
-    OPEN_APPS.map(async (spec): Promise<DetectedOpenApp | null> => {
-      const target = await probeApp(spec);
-      if (target) launchTargets.set(spec.id, target);
-      if (!target && spec.kind !== "system") return null;
-      const iconDataUrl = target?.appPath
-        ? await appIconDataUrl(target.appPath)
-        : null;
-      return { id: spec.id, name: spec.name, kind: spec.kind, iconDataUrl };
-    }),
-  );
+  const saved = registrations();
+  const builtIns = Promise.all(OPEN_APPS.map(async spec => {
+    const target = await probeApp(spec);
+    if (target) launchTargets.set(spec.id, target);
+    if (!target && spec.kind !== "system") return null;
+    const iconDataUrl = target?.appPath ? await bounded(appIconDataUrl(target.appPath)) : null;
+    return { id: spec.id, name: spec.name, kind: spec.kind, iconDataUrl };
+  }));
+  const resolved = await Promise.all(saved.map(locate));
+  const moved = resolved.filter((row, index): row is SavedOpenApp => !!row && row.path !== saved[index].path);
+  if (moved.length) {
+    try {
+      changeOpenApps(apps => {
+        let changed = false;
+        for (const row of moved) {
+          const original = saved.find(entry => entry.id === row.id);
+          const index = apps.findIndex(entry => entry.id === row.id && entry.path === original?.path);
+          if (index < 0) continue;
+          apps[index] = row;
+          changed = true;
+        }
+        return changed;
+      });
+    } catch {
+      // Rediscover by bundle ID next time if the last location couldn't be updated.
+    }
+  }
+  const [known, picks] = await Promise.all([
+    builtIns,
+    Promise.all(resolved.map(row => row && publicRow(row))),
+  ]);
+  const entries = OPEN_APPS.map((spec, index) => picks.find(row => row?.id === spec.id) ?? known[index]);
+  entries.splice(-1, 0, ...picks.filter(row => row?.added));
   return entries.filter((entry): entry is DetectedOpenApp => entry !== null);
 };
 
@@ -520,14 +697,19 @@ function openViaOpen(appPath: string, itemPath: string): Promise<void> {
       env: withoutLocalDevelopment(process.env),
       stdio: ["ignore", "ignore", "pipe"],
     });
-    let stderr = "";
-    child.stderr?.on("data", (chunk: Buffer) => {
-      stderr += chunk.toString();
+    const timer = setTimeout(() => {
+      reject(new NativeCommandError("The app isn't responding.", "openTimeout"));
+      child.kill();
+    }, 30_000);
+    child.stderr?.resume();
+    child.once("error", () => {
+      clearTimeout(timer);
+      reject(new NativeCommandError("Couldn't open the item.", "openFailed"));
     });
-    child.once("error", reject);
     child.once("close", (code) => {
+      clearTimeout(timer);
       if (code === 0) resolve();
-      else reject(new Error(stderr.trim() || `open exited with code ${code}`));
+      else reject(new NativeCommandError("Couldn't open the item.", "openFailed"));
     });
   });
 }
@@ -574,41 +756,58 @@ end tell`;
   });
 }
 
-/** Open a workspace or item in a detected IDE. Finder/Terminal deliberately NOT
- *  routed here — the renderer keeps using reveal_in_finder /
- *  open_in_terminal for those, so this command's reachable surface stays
- *  limited to apps in the registry. */
 export const openInApp: CommandHandler = async (args, event) => {
   const appId = typeof args.appId === "string" ? args.appId : "";
   const itemPath = typeof args.path === "string" ? args.path : "";
-  if (!itemPath) throw new Error("open_in_app: missing path");
-  if (args.item !== true) requireAppDirectory(itemPath);
+  if (Object.keys(args).some(key => !["appId", "path", "item", "root"].includes(key)) ||
+      !itemPath || (args.item !== true && (!path.isAbsolute(itemPath) || itemPath.split("/").includes(".."))))
+    throw new Error("Invalid open request.");
 
-  const spec = OPEN_APPS.find((s) => s.id === appId && s.kind !== "system");
-  if (!spec) throw new Error(`open_in_app: unknown app '${appId}'`);
+  const spec = OPEN_APPS.find(s => s.id === appId && s.kind !== "system");
+  const temporary = oneTime.get(appId);
+  const saved = temporary && temporary.sender === event.sender.id
+    ? temporary.row : registrations().find(row => row.id === appId);
+  if (temporary && saved) oneTime.delete(appId);
+  if (!spec && !saved) throw new NativeCommandError("Unknown app.", "appGone");
 
-  // Resolve from our own probe cache; re-probe when the cached target is
-  // stale (app moved/uninstalled since detection) so a reinstall Just Works.
-  let target = launchTargets.get(spec.id) ?? null;
-  const targetPath = target?.appPath ?? target?.binPath;
-  if (!target || !targetPath || !existsSync(targetPath)) {
-    target = await probeApp(spec);
-    if (target) launchTargets.set(spec.id, target);
+  function resolveItem() {
+    try {
+      if (args.item === true) return resolveWorkspaceItem(args, event);
+      requireAppDirectory(itemPath);
+      return { path: itemPath, directory: itemPath };
+    } catch (error) {
+      if (error instanceof NativeCommandError) throw error;
+      throw new NativeCommandError("Item unavailable.", "targetGone");
+    }
   }
-  if (!target) throw new Error(`${spec.name} doesn't appear to be installed`);
 
-  const item = args.item === true ? resolveWorkspaceItem(args, event) : null;
+  const selected = saved && await locate(saved);
+  let target: LaunchTarget | null = selected ? { appPath: selected.path } : null;
+  if (!target && spec) {
+    target = launchTargets.get(spec.id) ?? null;
+    const cached = target?.appPath ?? target?.binPath;
+    if (!cached || !existsSync(cached)) target = await probeApp(spec);
+  }
+  const item = resolveItem();
+  if (!target) throw new NativeCommandError("App unavailable.", "appGone");
   if (target.appPath) {
-    const launchPath = spec.folderOnly ? (item?.directory ?? itemPath) : (item?.path ?? itemPath);
-    if (spec.id === "xcode") {
+    const launchPath = spec?.folderOnly ? item.directory : item.path;
+    if (spec?.id === "xcode") {
       try {
         return await openViaXed(target.appPath, launchPath);
       } catch {
         // Older or partial Xcode installs: open the folder as before.
       }
     }
-    return openViaOpen(target.appPath, launchPath);
+    try {
+      return await openViaOpen(target.appPath, launchPath);
+    } catch (error) {
+      if (error instanceof NativeCommandError && error.code === "openTimeout") throw error;
+      resolveItem();
+      if (selected && !(await locate(selected))) throw new NativeCommandError("App unavailable.", "appGone");
+      throw error;
+    }
   }
-  if (target.binPath) return openCliInTerminal(target.binPath, item?.directory ?? itemPath);
-  throw new Error(`${spec.name} doesn't appear to be installed`);
+  if (target.binPath) return openCliInTerminal(target.binPath, item.directory);
+  throw new NativeCommandError("App unavailable.", "appGone");
 };

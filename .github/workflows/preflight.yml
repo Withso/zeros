@@ -524,6 +524,10 @@ jobs:
       - name: Install JS dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Open a workspace in a moved macOS app
+        if: runner.os == 'macOS'
+        run: pnpm exec vitest run apps/desktop/electron/__tests__/open-apps-macos.test.ts
+
       - name: Install Playwright Chromium headless shell
         # The named containment gate also proves the real headless Design
         # export path. macOS does not need Playwright's Linux system packages.

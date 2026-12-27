@@ -7,6 +7,8 @@ vi.mock("node:fs", () => ({
   statSync: vi.fn(),
 }));
 vi.mock("node:fs/promises", () => ({
+  access: async () => {},
+  readdir: async () => [],
   mkdtemp: async () => "/tmp/private-icon",
   readFile: async () => Buffer.from("png-fixture"),
   rm: async () => {},

@@ -198,3 +198,11 @@ it("opens a workspace document in its default app, never code that can run", asy
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+it("reports missing targets for Finder and Terminal without exposing the path", async () => {
+  for (const handler of [revealInFinder, openInTerminal]) {
+    for (const args of [{ open: true, path: join(folder, "absent-folder") }, target(join(folder, "absent-file"))]) {
+      await expect(Promise.resolve().then(() => handler(args, {} as never))).rejects.toMatchObject({ code: "targetGone" });
+    }
+  }
+});
