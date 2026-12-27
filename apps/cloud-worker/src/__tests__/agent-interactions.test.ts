@@ -115,6 +115,27 @@ it("accepts a time answer only from the device shown the editable form", async (
   f.driver.complete();
 });
 
+it("leaves an impossible clock answer pending until the device corrects it", async () => {
+  const f = await fixture();
+  await f.relay.receive({ t: "open", clientId: CLIENT_B, mcpFormFields: true });
+  const properties = { clock: { type: "string", format: "time" } };
+  const request = form(properties);
+  const pending = f.driver.opened!.onQuestion!(request);
+  await until(() => delivered(f, CLIENT_B).length).toBe(1);
+  const send = (freeText: string) => f.relay.request(CLIENT_B, browserFrame("AGENT_QUESTION_RESPONSE", {
+    chatId: "chat", executionId: f.executionId, questionId: request.questionId,
+    response: { outcome: { outcome: "answered", answers: [{ questionId: "clock", selectedOptionIds: [], freeText }] } },
+  }));
+  await send("10:15:60Z");
+  expect(f.relay.bridge("AGENT_QUESTION_SETTLED")).toHaveLength(0);
+  expect((await f.history()).pendingInteractions).toMatchObject([{ id: request.questionId }]);
+  await send("10:15:59Z");
+  expect(f.relay.bridge("AGENT_QUESTION_SETTLED")).toHaveLength(1);
+  expect(answerMcpElicitation({ mode: "form", requestedSchema: { type: "object", properties } }, await pending, true).response)
+    .toMatchObject({ action: "accept", content: { clock: "10:15:59Z" } });
+  f.driver.complete();
+});
+
 it("does not forward arbitrary schema content or unsafe limits, and validates time before delivery", () => {
   const at = { type: "string", format: "time" };
   expect(form({ at }).questions[0].mcpField).toEqual({ label: "At", ...at });
