@@ -44,7 +44,7 @@ export interface BotsSidebarProps {
   sessions: readonly BotSessionRef[] | null | undefined;
   sessionsError: boolean;
   onRetrySessions: () => void;
-  onOpenSession: (session: BotSessionRef) => void;
+  onOpenSession: ((session: BotSessionRef) => void) | undefined;
   /** The selected Bot's agent: its sessions carry that agent's mark. */
   agent: string | null;
 }
@@ -188,17 +188,19 @@ function BotSessionRows({ sessions, sessionsError, onRetrySessions, onOpenSessio
 }
 
 /** The ordinary Sessions row: the whole row opens the session; no Open pill. */
-function BotSessionRow({ session, agent, onOpen }: { session: BotSessionRef; agent: string | null; onOpen: (session: BotSessionRef) => void }) {
+function BotSessionRow({ session, agent, onOpen }: { session: BotSessionRef; agent: string | null; onOpen: BotsSidebarProps["onOpenSession"] }) {
   const age = formatCompactAge(session.at);
   return (
     <div className="relative flex min-w-0 items-center" data-agents-row={session.id} data-bot-session="">
-      <Button
-        type="button"
-        variant="ghost"
-        aria-label={`Open ${session.title}`}
-        onClick={() => onOpen(session)}
-        className="hover:bg-bg2-hover focus-visible:inset-ring focus-visible:inset-ring-accent absolute inset-0 size-full rounded-lg border-0 p-0 shadow-none focus-visible:outline-none"
-      />
+      {onOpen && (
+        <Button
+          type="button"
+          variant="ghost"
+          aria-label={`Open ${session.title}`}
+          onClick={() => onOpen(session)}
+          className="hover:bg-bg2-hover focus-visible:inset-ring focus-visible:inset-ring-accent absolute inset-0 size-full rounded-lg border-0 p-0 shadow-none focus-visible:outline-none"
+        />
+      )}
       <span className="pointer-events-none relative flex w-full min-w-0 items-center gap-2 px-2 py-1.5">
         <span className="flex h-4.5 w-4 shrink-0 items-center justify-center self-start" data-agents-lead="">
           <AgentIcon agentId={agent ?? ""} iconUrl={null} size={14} />

@@ -184,6 +184,109 @@ describe("in-place structural generation adoption", () => {
     expect(result).toEqual({ refused: true, empty: true, admitted: true });
   });
 
+  it("copies the current declarations of an embedded sheet after a canvas edit", async () => {
+    const result = await page.evaluate(async () => {
+      const ask = (window as unknown as StructureWindow).structureRequest;
+      const sheet = document.createElement("style");
+      sheet.textContent = "[data-oid=a]{padding:8px}";
+      document.querySelector('[data-oid="a"]')!.append(sheet);
+      await ask("commitStyles", { updates: [{ nodeId: "a", styles: { padding: "30px" } }], nextSourceVersion: "b".repeat(24) });
+      await ask("commitStructure", { updates: [], nextSourceVersion: "c".repeat(24),
+        patch: { structure: [{ type: "duplicate", nodeId: "a", duplicateNodeId: "copy" }] } });
+      return ["a", "copy"].map(id => getComputedStyle(document.querySelector(`[data-oid="${id}"]`)!).padding);
+    });
+    expect(result).toEqual(["30px", "30px"]);
+  });
+
+  it.each(["head", "layer"])("keeps nested rules from the %s through preview and drop", async where => {
+    const css = "[data-oid=a]{background:teal; & b{color:red} & [data-oid=child]{padding:5px}}";
+    const result = await page.evaluate(async ({ where, css }) => {
+      const ask = (window as unknown as StructureWindow).structureRequest;
+      const sheet = document.createElement("style");
+      sheet.textContent = css;
+      (where === "head" ? document.head : document.querySelector('[data-oid="a"]')!).append(sheet);
+      const operations = [{ type: "duplicate", nodeId: "a", duplicateNodeId: "copy" }];
+      const measure = (id: string) => {
+        const child = getComputedStyle(document.querySelector(`[data-oid="${id}"] b`)!);
+        return [child.color, child.padding];
+      };
+      const before = measure("a");
+      await ask("previewStructure", { previewId: "drag", operations });
+      const preview = measure("copy");
+      await ask("commitStructure", { updates: [], nextSourceVersion: "b".repeat(24),
+        patch: { structure: operations, structurePreviewId: "drag" } });
+      return { before, preview, dropped: measure("copy"), originalRules: sheet.sheet!.cssRules.length };
+    }, { where, css });
+    expect(result.preview).toEqual(result.before);
+    expect(result.dropped).toEqual(result.before);
+    if (where === "layer") expect(result.originalRules).toBe(1);
+  });
+
+  it("edits a copy and its original independently, including important values", async () => {
+    await page.addStyleTag({ content: "[data-oid=a]{padding:8px !important}" });
+    const result = await page.evaluate(async () => {
+      const ask = (window as unknown as StructureWindow).structureRequest;
+      const padding = () => ["a", "copy"].map(id => getComputedStyle(document.querySelector(`[data-oid="${id}"]`)!).padding);
+      await ask("commitStructure", { updates: [], nextSourceVersion: "b".repeat(24),
+        patch: { structure: [{ type: "duplicate", nodeId: "a", duplicateNodeId: "copy" }] } });
+      await ask("commitStyles", { updates: [{ nodeId: "copy", styles: { padding: "20px" } }], nextSourceVersion: "c".repeat(24) });
+      const edited = padding();
+      await ask("commitStyles", { updates: [{ nodeId: "a", styles: { padding: null } }], nextSourceVersion: "d".repeat(24) });
+      const removed = padding();
+      await ask("restoreGeneration", { targetSourceVersion: "a".repeat(24), commit: true });
+      await ask("restoreGeneration", { targetSourceVersion: "d".repeat(24), commit: true });
+      return { edited, removed, redo: padding() };
+    });
+    expect(result).toEqual({ edited: ["8px", "20px"], removed: ["0px", "20px"], redo: ["0px", "20px"] });
+  });
+
+  it("leaves linked, imported and component sheets unchanged just like the saved frame", async () => {
+    const result = await page.evaluate(async () => {
+      const ask = (window as unknown as StructureWindow).structureRequest;
+      const sheets = ["data-zeros-source", "data-zeros-style-source", "data-zeros-component"].map(attr => {
+        const sheet = document.createElement("style");
+        sheet.setAttribute(attr, "shared");
+        sheet.textContent = "[data-oid=a]{background:teal}";
+        document.head.append(sheet);
+        return sheet;
+      });
+      const rules = () => sheets.map(sheet => Array.from(sheet.sheet!.cssRules, rule => rule.cssText));
+      const before = rules();
+      await ask("commitStructure", { updates: [], nextSourceVersion: "b".repeat(24),
+        patch: { structure: [{ type: "duplicate", nodeId: "a", duplicateNodeId: "copy" }] } });
+      const copy = document.querySelector('[data-oid="copy"]')!;
+      return { before, after: rules(), background: getComputedStyle(copy).backgroundColor };
+    });
+    expect(result.after).toEqual(result.before);
+    expect(result.background).toBe("rgba(0, 0, 0, 0)");
+    const link = '<link rel="stylesheet" href="page.css">';
+    expect(mutateDesignNodeDuplicateSource(link + markup, "a", "copy")).toBe(link + mutateDesignNodeDuplicateSource(markup, "a", "copy"));
+  });
+
+  it("keeps the saved selector matches through preview, cancellation, commit and history", async () => {
+    const css = '@media screen { [data-oid=a] > [data-oid=child] { color: teal } b:not([data-oid=child]) { color: red } }';
+    await page.addStyleTag({ content: css });
+    const result = await page.evaluate(async () => {
+      const ask = (window as unknown as StructureWindow).structureRequest;
+      const operations = [{ type: "duplicate", nodeId: "a", duplicateNodeId: "copy" }];
+      const color = () => getComputedStyle(document.querySelector('[data-oid="copy-child"]')!).color;
+      const rules = () => document.styleSheets[0]!.cssRules[0]!.cssText;
+      const before = rules();
+      await ask("previewStructure", { previewId: "drag", operations });
+      const preview = color();
+      await ask("clearPreviewStructure", {});
+      const clear = rules() === before;
+      await ask("commitStructure", { updates: [], nextSourceVersion: "b".repeat(24), patch: { structure: operations } });
+      const saved = color();
+      await ask("restoreGeneration", { targetSourceVersion: "a".repeat(24), commit: true });
+      const undone = rules() === before;
+      await ask("restoreGeneration", { targetSourceVersion: "b".repeat(24), commit: true });
+      return { preview, clear, saved, undone, redo: color() };
+    });
+    const teal = "rgb(0, 128, 128)";
+    expect(result).toEqual({ preview: teal, clear: true, saved: teal, undone: true, redo: teal });
+  });
+
   it("duplicates the authored identities in place and retains DOM identity through undo/redo", async () => {
     const expected = mutateDesignNodeDuplicateSource(markup, "a", "copy");
     const result = await page.evaluate(async () => {

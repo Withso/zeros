@@ -43,7 +43,6 @@ const result = z.object({ id: uuid, kind: z.enum(["session", "git"]), title: z.s
 const message = z.object({
   id: z.string().min(1).max(128), role: z.enum(["user", "bot"]), text: z.string().max(32_768), createdAt: time,
   status: z.enum(["working", "waking", "answered", "failed", "interrupted", "cancelled"]).optional(),
-  replyWithheld: z.boolean().optional(),
   failureReason: outcome.failureReason, stopPending: z.boolean().optional(),
   file: file.optional(), results: z.array(result).max(10).optional(), choice: knownChoice,
 });

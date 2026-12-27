@@ -578,6 +578,99 @@ describe("a message on its way", () => {
   });
 });
 
+describe("without Pro", () => {
+  const page = () => ({
+    menu: !!trigger(), line: host.querySelector("[data-bot-retry]")?.textContent ?? null, send: !!host.querySelector("[data-bot-send]"),
+    action: !!card()?.querySelector("[data-bot-pending-action]"), upgrade: !!host.querySelector("[data-bot-upgrade]"),
+    switched: [...host.querySelectorAll("[data-bot-switched]")].map((entry) => entry.textContent),
+  });
+
+  it("the conversation stays whole, and nothing offers a model, a connection or a send", async () => {
+    server.messages = [own(1, OPUS), reply(1), own(2, HAIKU), reply(2)];
+    Object.assign(server.bot, HAIKU);
+    server.queue = [waits(3, OPUS, { blockedReason: "model_unavailable" }), waits(4, SONNET)];
+    server.options = { modelChange: true, agents: [cursor] };
+    connections.read.mockResolvedValue(connected("cursor"));
+    await show();
+    act(() => setBotPick(key, SONNET));
+    type("Check the refunds");
+    const withPro = { menu: false, line: "Claude is disconnectedReconnect", send: true, action: true, upgrade: false, switched: ["Switched to Haiku 5.5"] };
+    expect(page()).toEqual(withPro);
+
+    server.page = { proRequired: true };
+    await read();
+    expect(page()).toEqual({ menu: false, line: null, send: false, action: false, upgrade: true, switched: ["Switched to Haiku 5.5"] });
+    for (const said of ["Request 1", "Answer 1", "Request 2", "Answer 2", "Waiting 3", "Waiting 4"]) expect(host.textContent).toContain(said);
+    expect(title()).toBe("2 queued messages");
+    expect(isRed()).toBe(false);
+
+    // Nothing asks for models or connections while there is nothing to choose.
+    client.getBotOptions.mockClear();
+    connections.read.mockClear();
+    act(() => root.render(null));
+    clearCloudProviderConnections();
+    await show();
+    expect(page()).toMatchObject({ menu: false, line: null, send: false, upgrade: true });
+    expect(client.getBotOptions).not.toHaveBeenCalled();
+    expect(connections.read).not.toHaveBeenCalled();
+
+    server.page = {};
+    await read();
+    expect(page()).toEqual(withPro);
+    expect(input().value).toBe("Check the refunds");
+    expect(botPick(key)).toEqual(SONNET);
+    expect(client.sendBotMessage).not.toHaveBeenCalled();
+    expect(client.sendBotQueueItem).not.toHaveBeenCalled();
+  });
+
+  it("a repository that can't be checked is all that is said, also about a disconnected agent", async () => {
+    server.options = { modelChange: true, agents: [cursor] };
+    connections.read.mockResolvedValue(connected("cursor"));
+    server.messages = [own(1, OPUS), reply(1), own(2, HAIKU), reply(2)];
+    await show();
+    server.page = { proRequired: true };
+    await read();
+    client.getBotMessages.mockRejectedValue(refused(503, "bot_source_unverified"));
+    await read();
+    expect(page()).toMatchObject({ menu: false, line: "Couldn’t verify repository accessRetry", action: false, upgrade: false, switched: [] });
+    expect(sendButton().disabled).toBe(true);
+    expect(host.textContent).not.toContain("disconnected");
+    await say("Check the refunds");
+    expect(client.sendBotMessage).not.toHaveBeenCalled();
+    // Coming back to it asks for the conversation only.
+    connections.read.mockClear();
+    act(() => root.render(null));
+    clearCloudProviderConnections();
+    await show();
+    expect(host.querySelector("[data-bot-closed]")).not.toBeNull();
+    expect(connections.read).not.toHaveBeenCalled();
+  });
+});
+
+describe("a message on its way when the conversation can't be verified", () => {
+  it("lands among the waiting ones, which show again with the conversation", async () => {
+    server.bot.activity = "working";
+    await show();
+    await pick(SONNET);
+    let take!: () => void;
+    const send = client.sendBotMessage.getMockImplementation()!;
+    client.sendBotMessage.mockImplementationOnce(async (...args: unknown[]) => { await new Promise<void>((resolve) => { take = resolve; }); return send(...args); });
+    await say("Check the refunds");
+    const conversation = client.getBotMessages.getMockImplementation()!;
+    client.getBotMessages.mockRejectedValue(refused(503, "bot_source_unverified"));
+    await read();
+    expect(host.querySelector("[data-bot-closed]")).not.toBeNull();
+    await act(async () => take());
+    await settle();
+    expect(botPick(key)).toBeNull();
+    client.getBotMessages.mockImplementation(conversation);
+    await read();
+    expect(host.querySelector("[data-bot-closed]")).toBeNull();
+    expect(card()!.textContent).toContain("Check the refunds");
+    expect(sends()).toMatchObject([{ choice: SONNET }]);
+  });
+});
+
 describe("a message whose answer was lost", () => {
   it("is asked for again with its own key and model, whatever the field shows by then", async () => {
     await show();

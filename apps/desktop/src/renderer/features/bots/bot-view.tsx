@@ -75,7 +75,7 @@ import {
   type ModelChoice,
   type SendBlocker,
 } from "./bots-model";
-import { botHistoryCache, botKey, botProfileCache, publishTaken, readWholeHistory, refreshBot, refreshBotOptions, rereadBot, rereadBotOptions, useBotHistory, useBotModels, useBotProfile, useBotProjects, useOnline, useWatchBot, type BotsScope } from "./bots-data";
+import { botHistoryCache, unverifiedHistory, botKey, botProfileCache, publishTaken, readWholeHistory, refreshBot, refreshBotOptions, rereadBot, rereadBotOptions, useBotHistory, useBotModels, useBotProfile, useBotProjects, useOnline, useWatchBot, type BotsScope } from "./bots-data";
 import { botDraft, botPick, setBotDraft, setBotPick, useBotPick } from "./bots-nav";
 
 const NO_MESSAGES: BotMessage[] = [];
@@ -417,7 +417,9 @@ export function BotView({ scope, summary, active, needsPro = false, onOpenGenera
       if (isCurrent() && showsRef.current) setFile(loaded);
     } catch (error) {
       // Refused for lack of access: the card says so and names nothing. A file that is gone keeps its short notice.
-      if (isRefused(error)) refuseFile(key, fileId);
+      if (error instanceof ControlPlaneError && error.code === "bot_source_unverified") botHistoryCache.setData(key, unverifiedHistory);
+      else if (error instanceof ControlPlaneError && error.code === "bot_source_denied") botHistoryCache.setData(key, null);
+      else if (isRefused(error)) refuseFile(key, fileId);
       else if (isCurrent()) toast.error(errorText(error, "Couldn’t open that file"));
     } finally {
       setOpening((set) => { const next = new Set(set); next.delete(fileId); return next; });
@@ -450,7 +452,7 @@ export function BotView({ scope, summary, active, needsPro = false, onOpenGenera
 
   // ── Dock: one surface above the composer (bots-model dockKind) ──
   const blocked = pending?.state === "blocked" && pending.blocker ? pending : null;
-  const kind = closed ? (archived ? "restore" : stopOverdue ? "stop" : null)
+  const kind = closed ? (archived && !withoutPro ? "restore" : stopOverdue ? "stop" : null)
     : withoutPro && !stopOverdue ? (queue.length || blocked ? "queue" : null)
       : setupFailed && unanswered ? "wake" : dockKind({ lifecycle, blocked: !!blocked, recovery, wakeFailed: didntWake, stopUnconfirmed: stopOverdue, queueLength: queue.length });
   const action = queueAction(queue, lifecycle, activity);
@@ -648,7 +650,7 @@ export function BotView({ scope, summary, active, needsPro = false, onOpenGenera
       <BotIdentity scope={scope} profile={profile.data} profileError={profile.readError} onRetryProfile={profile.refresh} name={name} avatar={avatar} activity={activity} lifecycle={lifecycle} modelText={modelText} />
       {closed ? (
         <div className="mx-auto flex w-full max-w-3xl flex-1 items-center px-6" data-bot-closed="">
-          <BotRetryLine cause={`You don’t have access to a repository ${name} has read from.`} busy={askingAccess} onRetry={() => void askAccess()} className="justify-center" />
+          <BotRetryLine cause={history.unverified ? "Couldn’t verify repository access" : `You don’t have access to a repository ${name} has read from.`} busy={askingAccess} onRetry={() => void askAccess()} className="justify-center" />
         </div>
       ) : firstLoad ? (
         history.readError ? (
@@ -671,7 +673,7 @@ export function BotView({ scope, summary, active, needsPro = false, onOpenGenera
           live={live}
           emptyHint={archived || withoutPro ? undefined : `What should ${name} look into?`}
           onOpenFile={openFile}
-          onOpenResult={openResult}
+          onOpenResult={withoutPro ? undefined : openResult}
           opening={opening}
           denied={denied}
           retry={retry ? { messageId: retry.messageId, onRetry: () => void send(retry.text, undefined, { keepDraft: true }) } : null}
@@ -699,7 +701,7 @@ export function BotView({ scope, summary, active, needsPro = false, onOpenGenera
           />
         )}
         {dock}
-        {withoutPro ? (
+        {!closed && withoutPro ? (
           <ProEndedBar
             running={botIsBusy(activity) && !stopOverdue}
             stopping={!!stop}
@@ -731,7 +733,7 @@ export function BotView({ scope, summary, active, needsPro = false, onOpenGenera
           />
         )}
       </div>
-      <FileDialog file={active && !withoutPro ? file : null} onClose={() => setFile(null)} />
+      <FileDialog file={active && !closed ? file : null} onClose={() => setFile(null)} />
       <LifecycleConfirm
         kind={archiving ? "archive" : null}
         name={name}

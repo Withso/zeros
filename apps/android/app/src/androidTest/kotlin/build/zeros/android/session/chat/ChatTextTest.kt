@@ -11,6 +11,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -19,6 +20,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.DeviceConfigurationOverride
@@ -61,6 +63,7 @@ import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.withKeyDown
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
@@ -275,6 +278,26 @@ class ChatTextTest {
         assertEquals(24f, gap("Word a", "Word b"), 1f)
         // No word breaks for it.
         assertEquals(cell("Word a").height.value, cell("Word 0").height.value, .5f)
+    }
+
+    /** On most phones a dp isn't a whole number of pixels. */
+    @Test
+    fun noWordOfATableBreaksOnAnyPhone() {
+        var density by mutableFloatStateOf(2f)
+        val table = OpenedSamples.CHECKS
+        show {
+            CompositionLocalProvider(LocalDensity provides Density(density)) {
+                AnswerText(listOf(table), AnswerActions({}, {}, {}, pictures))
+            }
+        }
+        val texts = (listOf(table.head) + table.rows).flatten().map { cell -> cell.joinToString("") { it.text } }
+        for (next in listOf(2f, 2.625f, 2.75f, 2.8125f, 3f, 3.5f)) {
+            density = next
+            for (text in texts.filter { it.isNotEmpty() }.distinct()) {
+                val cells = compose.onAllNodesWithText(text, useUnmergedTree = true)
+                assertEquals("$text at $next", 1, layout(cells[0]).lineCount)
+            }
+        }
     }
 
     @Test

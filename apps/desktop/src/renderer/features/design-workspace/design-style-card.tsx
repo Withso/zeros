@@ -30,6 +30,7 @@ import {
   type DesignFieldOverlaysApi,
   type DesignPickerRequest,
 } from "./design-field-overlays";
+import { designCardAround } from "./design-card-beside";
 import { DesignCardContext, useDesignPopoverSide } from "./design-inspector-kit";
 import { DesignTokenPicker, designFieldEdgeAnchor } from "./design-token-picker";
 
@@ -560,7 +561,7 @@ function DesignFieldMessage({
         align="start"
         sideOffset={4}
         padding="none"
-        collisionBoundary={panel ?? undefined}
+        collisionBoundary={designCardAround(field, panel) ?? undefined}
         className="w-auto max-w-64"
         onOpenAutoFocus={(event) => event.preventDefault()}
         onCloseAutoFocus={(event) => event.preventDefault()}
@@ -598,9 +599,10 @@ const DesignStyleCardContent = React.forwardRef<
   { id, target, panel, origins, catalog, disabled, readOnly, cssAvailable, onKeep, onLeave, onClose, onReset, onUseToken, onEditInCss, onShowCode, onAskAgent, onOpenControls },
   ref,
 ) {
-  const popoverSide = useDesignPopoverSide();
+  const side = useDesignPopoverSide();
   const { field, property } = target;
-  const edge = useMemo(() => designFieldEdgeAnchor(field, panel), [field, panel]);
+  const around = designCardAround(field, panel), popoverSide = around?.hasAttribute("data-left") ? "left" : side;
+  const edge = useMemo(() => designFieldEdgeAnchor(field, around), [field, around]);
   const content = designStyleCardContent(readDesignCardField(field, property), origins, catalog, readOnly, { css: cssAvailable, code: onShowCode !== undefined });
   const detach = useDesignTokenDetach();
   const actions = detach ? content.actions : content.actions.filter((action) => action.kind !== "detach");

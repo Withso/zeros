@@ -57,10 +57,10 @@ export function botIsBusy(activity: BotActivity): boolean {
   return activity === "waking" || activity === "working";
 }
 
-/** Pro has ended, and with it everything but reading and Stop. The conversation
- * says so itself; until it is read, the account does. A refused one was asked with Pro. */
+/** A closed conversation can occur with or without Pro. Until history
+ * confirms the current state, use the account for actions like New Bot. */
 export function proEnded(history: BotHistory | null | undefined, needsPro: boolean): boolean {
-  return history ? !!history.proRequired : history === undefined && needsPro;
+  return history ? !!history.proRequired : needsPro;
 }
 
 /** The service says that the machine didn't come up for the newest message. */
@@ -468,7 +468,7 @@ export function errorText(error: unknown, fallback: string): string {
 /** Thread entries in order, with a day stamp before the first message of each day. */
 export type ThreadEntry =
   | { kind: "stamp"; key: string; label: string }
-  | { kind: "message"; key: string; message: BotMessage; lastOfRun: boolean; withheldEnd?: true }
+  | { kind: "message"; key: string; message: BotMessage; lastOfRun: boolean }
   /** This request went out with another model than the one before it. */
   | { kind: "switch"; key: string; choice: ModelChoice };
 
@@ -484,8 +484,7 @@ export function threadEntries(messages: readonly BotMessage[], now = Date.now())
       out.push({ kind: "stamp", key: `stamp:${thisDay}`, label: dayStamp(at, now) });
     }
     const next = messages[index + 1];
-    out.push({ kind: "message", key: message.id, message, lastOfRun: !next || next.role !== message.role,
-      ...(message.replyWithheld && !next?.replyWithheld ? { withheldEnd: true as const } : {}) });
+    out.push({ kind: "message", key: message.id, message, lastOfRun: !next || next.role !== message.role });
     if (message.role !== "user") return;
     // Said only when both are known.
     if (previous && message.choice && !sameModel(previous, message.choice))

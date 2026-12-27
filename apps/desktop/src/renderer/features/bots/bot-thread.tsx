@@ -26,7 +26,7 @@ export interface BotThreadProps {
   /** Shown before anything ran. */
   emptyHint?: string;
   onOpenFile: (message: BotMessage) => void;
-  onOpenResult: (result: BotResult) => void;
+  onOpenResult: ((result: BotResult) => void) | undefined;
   /** Results whose open is in flight. */
   opening: ReadonlySet<string>;
   /** Files the service refused to open for lack of access. */
@@ -87,7 +87,7 @@ export function BotThread(props: BotThreadProps) {
                 <UserBubble
                   key={entry.key}
                   text={entry.message.text}
-                  outcome={entry.withheldEnd ? "These answers show again when Pro is active." : turnOutcome(entry.message)}
+                  outcome={turnOutcome(entry.message)}
                   onRetry={props.retry?.messageId === entry.message.id ? props.retry.onRetry : undefined}
                 />
               ) : (
@@ -173,7 +173,7 @@ const BotReply = memo(function BotReply({
   avatar: BotAvatarConfig | LooseBotAvatar;
   portrait: boolean;
   onOpenFile: (message: BotMessage) => void;
-  onOpenResult: (result: BotResult) => void;
+  onOpenResult: ((result: BotResult) => void) | undefined;
   opening: ReadonlySet<string>;
   denied: ReadonlySet<string>;
   onRetry?: () => void;
@@ -222,14 +222,14 @@ const BotReply = memo(function BotReply({
   );
 });
 
-function ResultCard({ result, busy, onOpen }: { result: BotResult; busy: boolean; onOpen: (result: BotResult) => void }) {
+function ResultCard({ result, busy, onOpen }: { result: BotResult; busy: boolean; onOpen: BotThreadProps["onOpenResult"] }) {
   return (
     <ReferenceCard
       icon={result.kind === "git" ? <GitBranch strokeWidth={1.5} /> : <SquareTerminal strokeWidth={1.5} />}
       title={result.title}
       detail={result.repository}
       busy={busy}
-      onOpen={() => onOpen(result)}
+      {...(onOpen ? { onOpen: () => onOpen(result) } : {})}
       data={{ [result.kind === "git" ? "data-bot-git" : "data-bot-session-ref"]: result.id }}
     />
   );

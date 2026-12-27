@@ -74,10 +74,12 @@ const parseKey = (key: string) => JSON.parse(key) as [string, string, string?];
 /** Null: this control plane has no Bots (the routes answer 404). */
 export const botsListCache = new KeyedAsyncCache<BotSummary[] | null>({ maxEntries: 8 });
 export const botProfileCache = new KeyedAsyncCache<BotProfile>({ maxEntries: 32 });
-/** Null: the service refused it, so nothing read before is kept either. */
-export const botHistoryCache = new KeyedAsyncCache<BotHistory | null>({
+/** A refusal or failed repository check replaces even a previously readable conversation. */
+export const unverifiedHistory = Symbol("unverifiedHistory");
+type HistoryRead = BotHistory | null | typeof unverifiedHistory;
+export const botHistoryCache = new KeyedAsyncCache<HistoryRead>({
   maxEntries: 16,
-  weightOf: (history) => history?.messages.reduce((sum, message) => sum + message.text.length, 0) ?? 0,
+  weightOf: (history) => history === unverifiedHistory ? 0 : history?.messages.reduce((sum, message) => sum + message.text.length, 0) ?? 0,
   maxWeight: 4_000_000,
 });
 const optionsCache = new KeyedAsyncCache<BotOptions>({ maxEntries: 16 });
@@ -130,7 +132,7 @@ export async function readWholeHistory(org: string, id: string): Promise<BotHist
   let after = 0, expired = false;
   for (let page = 0; page < 200; page++) {
     const result = await getBotMessages(org, id, after);
-    // A renewal or expiry between pages changes which replies are readable.
+    // Keep one Pro state across the page set, including responses from older servers.
     if (after && expired !== !!result.proRequired) {
       messages.length = 0;
       after = 0;
@@ -144,21 +146,23 @@ export async function readWholeHistory(org: string, id: string): Promise<BotHist
   throw new Error("Bot history is too long to read");
 }
 
-const readHistory = (org: string, id: string): Promise<BotHistory | null> =>
+const readHistory = (org: string, id: string): Promise<HistoryRead> =>
   readWholeHistory(org, id).catch((error: unknown) => {
     if (isRefused(error)) return null;
+    if (error instanceof ControlPlaneError && error.code === "bot_source_unverified") return unverifiedHistory;
     throw error;
   });
 
-/** Null data: this Bot has read from a repository its owner can't read any
- * more. Only this Bot is closed; what the owner wrote to it stays. */
+/** Null closes only this Bot while repository access is denied or unverified.
+ * The owner's drafts and pending sends stay available after a successful check. */
 export function useBotHistory(scope: BotsScope | null, botId: string | null) {
-  return useRecoveringRead(
+  const read = useRecoveringRead(
     botHistoryCache,
     scope && botId ? botKey(scope, botId) : null,
     (key) => { const [, org, id] = parseKey(key); return readHistory(org, id!); },
     { maxAgeMs: 10_000 },
   );
+  return { ...read, data: read.data === unverifiedHistory ? null : read.data, unverified: read.data === unverifiedHistory };
 }
 
 export function useBotOptions(scope: BotsScope | null) {
@@ -259,6 +263,7 @@ export async function rereadBot(scope: BotsScope, botId: string): Promise<BotHis
   ]);
   if (history !== undefined) botHistoryCache.setData(botKey(scope, botId), history);
   if (profile) publishProfile(scope, profile);
+  if (history === unverifiedHistory) return null;
   if (history !== null) return history ?? null;
   return profile && { messages: [], nextAfter: null, queue: [], lifecycle: profile.lifecycle, activity: profile.activity, recovery: null, failureReason: profile.failureReason };
 }
@@ -272,7 +277,7 @@ export function refreshBotsList(scope: BotsScope): void {
 export function publishTaken(scope: BotsScope, botId: string, choice: ModelChoice | undefined, waiting?: BotQueueItem): void {
   const key = botKey(scope, botId);
   const history = waiting && botHistoryCache.peekSnapshot(key).data;
-  if (history && !history.queue.some((item) => item.id === waiting.id)) botHistoryCache.patchData(key, { ...history, queue: [...history.queue, waiting] });
+  if (history && history !== unverifiedHistory && !history.queue.some((item) => item.id === waiting.id)) botHistoryCache.patchData(key, { ...history, queue: [...history.queue, waiting] });
   const profile = !waiting && choice && botProfileCache.peekSnapshot(key).data;
   if (profile) botProfileCache.patchData(key, { ...profile, ...choice });
 }

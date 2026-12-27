@@ -42,6 +42,7 @@ import path from "node:path";
 
 import {
   copiedDesignOidAttribute,
+  remapDesignStyleElements,
   createDesignWebDocumentState,
   designSlotOfNodeId,
   mutateDesignNodeAttributeSource,
@@ -582,6 +583,7 @@ function rewriteFrameTitleSource(source: string, title: string): string {
 function reseedFrameOids(source: string, salt: string): string {
   const document = parse(source, { sourceCodeLocationInfo: true });
   const edits: Array<{ start: number; end: number; text: string }> = [];
+  const ids = new Map<string, string>();
   let index = 0;
   for (const { element, oid } of designNodeRecords(document)) {
     const location = element.sourceCodeLocation?.attrs?.["data-oid"];
@@ -590,6 +592,7 @@ function reseedFrameOids(source: string, salt: string): string {
       .update(`${salt}:${index++}:${oid}`)
       .digest("hex")
       .slice(0, 9)}`;
+    ids.set(oid, next);
     edits.push({
       start: location.startOffset,
       end: location.endOffset,
@@ -603,7 +606,7 @@ function reseedFrameOids(source: string, salt: string): string {
     offset = edit.end;
   }
   parts.push(source.slice(offset));
-  return parts.join("");
+  return remapDesignStyleElements(parts.join(""), ids, false);
 }
 
 function designComponentHost(source: string, component: string, variant: string | null, oid: string, frameRoot = false): string {
