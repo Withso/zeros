@@ -185,6 +185,46 @@ class PullsAppTest {
     }
 
     @Test
+    fun chatReviewKeepsMergeBesideAnOptionalFailure() {
+        becomeReady()
+        pull.optional = setOf(SamplePull.SIMULATOR)
+        pull.failOnSimulator()
+        open()
+        openPage()
+        waitFor("4 of 5")
+        text("Merge").assertIsEnabled()
+        text("1 check failed").assertIsDisplayed()
+        save("session-113-optional")
+        merge()
+        waitForSession()
+        assertEquals("squash", pull.mergedBy)
+    }
+
+    @Test
+    fun chatReviewNamesConflictsFromTheExactRevision() {
+        pull.failOnSimulator()
+        pull.pass(SamplePull.ANDROID, java.time.Duration.ofSeconds(242))
+        pull.hasConflicts = true
+        app.cloud.operations["git.mergePreview"] = { _, params ->
+            assertEquals(pull.head, params.text("headSha"))
+            assertEquals(pull.base, params.text("baseSha"))
+            buildJsonObject {
+                put("state", "conflicts")
+                put("headSha", pull.head)
+                put("baseSha", pull.base)
+                put("truncated", false)
+                putJsonArray("files") { add(JsonPrimitive("ios/ActivityLead.swift")) }
+            }
+        }
+        open()
+        openPage()
+        waitFor("Conflicts with main")
+        letTimePass()
+        text("ActivityLead.swift was changed on both sides.").assertIsDisplayed()
+        save("session-113")
+    }
+
+    @Test
     fun chatReviewOpensFromEitherSpeaker() {
         val url = "https://github.com/${running.repository}/pull/412"
         app.cloud.say(

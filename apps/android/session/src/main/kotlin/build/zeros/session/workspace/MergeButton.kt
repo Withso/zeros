@@ -31,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -44,6 +45,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import build.zeros.core.pulls.BranchGap
+import build.zeros.core.pulls.CheckOutcome
 import build.zeros.core.pulls.MergeFailure
 import build.zeros.core.pulls.MergeMethod
 import build.zeros.core.pulls.MergeOffer
@@ -94,7 +96,7 @@ internal fun PullBottom(
 
         merge is MergeOffer.Ways || isMerging -> {
             val isEnabled = !isMerging && !isAgentWorking && gap == null
-            MergeButton(merge as? MergeOffer.Ways, isMerging, isEnabled, anchor, onMerge, onMore)
+            MergeButton(merge as? MergeOffer.Ways, pull, isMerging, isEnabled, anchor, onMerge, onMore)
         }
 
         merge == MergeOffer.NoPermission -> {
@@ -112,6 +114,7 @@ internal fun PullBottom(
 private fun MergeButton(
     /** Null while GitHub looks at it again in the middle of a merge. */
     ways: MergeOffer.Ways?,
+    pull: PullRequestDetails,
     isMerging: Boolean,
     isEnabled: Boolean,
     anchor: ZerosMenuAnchor,
@@ -121,12 +124,41 @@ private fun MergeButton(
     val hasMore = ways != null && ways.others.isNotEmpty()
     val merging = stringResource(R.string.workspace_pull_merging)
     val way = ways?.let { stringResource(it.usual.words) }
+    val failed =
+        pull.checks
+            ?.all
+            .orEmpty()
+            .filter { it.outcome == CheckOutcome.Failed }
     BottomRow {
+        if (failed.isNotEmpty()) {
+            val words =
+                if (failed.all {
+                        it.isCancelled
+                    }
+                ) {
+                    R.plurals.workspace_cancelled_checks
+                } else {
+                    R.plurals.workspace_failed_checks
+                }
+            Text(
+                pluralStringResource(words, failed.size, failed.size),
+                Modifier
+                    .align(Alignment.CenterVertically)
+                    .weight(0.65f)
+                    .padding(end = 6.dp)
+                    .clip(CircleShape)
+                    .background(ZerosColors.yellowBg)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                color = ZerosColors.yellowText,
+                style = ZerosType.smallLabel,
+                textAlign = TextAlign.Center,
+            )
+        }
         WorkspaceButton(
             text = stringResource(R.string.workspace_pull_merge),
             onClick = { ways?.let { onMerge(it.usual) } },
             modifier =
-                Modifier.weight(1f).semantics {
+                Modifier.weight(1f).fillMaxHeight().semantics {
                     if (isMerging) stateDescription = merging
                     // The button is short for one of the ways.
                     if (way != null) onClick(way, action = null)

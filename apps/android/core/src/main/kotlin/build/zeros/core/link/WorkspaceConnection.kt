@@ -30,6 +30,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import java.io.IOException
 import java.time.Clock
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.random.Random
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
@@ -218,9 +219,10 @@ public class WorkspaceConnection internal constructor(
     private suspend fun connection(onOpen: () -> Unit): CloudFailure =
         try {
             val ticket = client.connect(workspaceId)
-            val request = ticket.request()
+            val explicit = AtomicBoolean()
+            val request = ticket.request { explicit.set(it == LinkProtocol.NO_WAKING) }
             mutableState.value = LinkState.Opening
-            follow(request, ticket.subprotocols, onOpen)
+            follow(request, ticket.subprotocols, onOpen, explicit::get)
         } catch (failure: CloudFailure) {
             failure
         } catch (refused: StreamRefused) {
@@ -244,10 +246,11 @@ public class WorkspaceConnection internal constructor(
         request: HttpRequest,
         subprotocols: String,
         onOpen: () -> Unit,
+        explicit: () -> Boolean,
     ): Nothing =
         coroutineScope {
             val outgoing = Channel<String>(Channel.UNLIMITED)
-            val current = LinkSocket(outgoing, clock)
+            val current = LinkSocket(outgoing, clock, explicit)
             val opening =
                 launch {
                     delay(LONGEST_OPENING)

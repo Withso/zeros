@@ -321,6 +321,7 @@ internal class SampleCloud :
             val stream = SampleStream(received(request))
             try {
                 open(stream, protocols)
+                request.onProtocol?.invoke(protocols.find { it == "zeros.cloud.v2.explicit-wake" })
             } catch (refusal: SampleRefusal) {
                 throw StreamRefused(refusal.reply())
             }

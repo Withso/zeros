@@ -43,6 +43,8 @@ internal class SampleGit(
         cloud.routes["POST /v1/cloud-v2/workspaces/{id}/start"] = { start(cloud.workspace(it)) }
         cloud.operations +=
             mapOf(
+                "git.mergePreview" to { _, _ -> buildJsonObject { put("state", "unknown") } },
+                "git.log" to { _, _ -> buildJsonObject { putJsonArray("commits") { } } },
                 "git.status" to ::status,
                 "git.diff" to ::diff,
                 "git.hasChanges" to

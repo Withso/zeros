@@ -144,19 +144,23 @@ private fun WorkspaceDesk.PullRequest(around: OpenWorkspace) {
                 ?.map { it.path }
                 ?.ifEmpty { null }
         }
+    val revision = state.pull?.takeIf { it.hasConflicts }?.revision
+    var preview by remember(page, revision) { mutableStateOf<List<String>?>(null) }
     WhileStarted(page) { page.stayCurrent() }
     DisposableEffect(page) {
         // The page is also gone from the screen for a moment when the phone is turned.
         onDispose { if (DeskPage.PullRequest !in opened.pages) page.close() }
     }
     if (state.pull?.hasConflicts == true && opened.pages.lastOrNull() == DeskPage.PullRequest) {
-        // Only the computer of the workspace knows the files.
+        if (revision != null) {
+            WhileStarted(page, revision, changes.wakefulness) { preview = page.conflicts(revision) }
+        }
         FollowChanges(around)
     }
     PullRequestPage(
         state = state,
         actions = remember(this, page) { PageActions(this, page) },
-        conflictingFiles = conflicts,
+        conflictingFiles = preview ?: conflicts,
         isAgentWorking = isAgentWorking,
         // A job for a workspace that can't work, such as an archived one, would wait where nobody sees it.
         isFixHidden = requests.send == null || rights?.mayWrite != true,

@@ -33,6 +33,17 @@ class LinkAskTest {
     }
 
     @Test
+    fun `preview needs the explicit wake protocol on this connection`() =
+        phone { phone ->
+            phone.open()
+            val request = phone.machine.socket.request
+            assertEquals("merge-preview-v1", request.headers["X-Zeros-Client-Features"])
+            request.onProtocol?.invoke("zeros.cloud.v2")
+            assertFailsWith<CloudFailure> { phone.link.request("git.mergePreview", json("{}")) }
+            assertTrue(phone.received().isEmpty())
+        }
+
+    @Test
     fun `an operation gives its result`() =
         phone { phone ->
             phone.open()

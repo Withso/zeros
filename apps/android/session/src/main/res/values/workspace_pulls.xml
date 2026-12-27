@@ -92,4 +92,13 @@
     <string name="workspace_pull_failure_no_connection">Not merged. Connect GitHub again in Zeros on your Mac.</string>
     <string name="workspace_pull_failure_not_merged">That didn’t work. Nothing was merged.</string>
     <string name="workspace_pull_failure_unknown">No answer came, so it may be merged. Refresh before you try again.</string>
+    <string name="workspace_pull_check_optional">Optional · %1$s</string>
+    <plurals name="workspace_failed_checks">
+        <item quantity="one">%d check failed</item>
+        <item quantity="other">%d checks failed</item>
+    </plurals>
+    <plurals name="workspace_cancelled_checks">
+        <item quantity="one">%d check cancelled</item>
+        <item quantity="other">%d checks cancelled</item>
+    </plurals>
 </resources>
