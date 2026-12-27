@@ -1483,6 +1483,11 @@ interface DesignFrameBodyPress {
   /** A press that may become a drag selects the layer under it and leaves
    * the selection alone when there is none: the frame is not its target. */
   layersOnly?: boolean;
+  /** Runs the document of a frame that only shows its picture, so that a deep
+   * press finds its layer there. Without it such a press selects the frame. */
+  open?: (wanted: () => boolean, press: (frame: DesignCanvasFrameWire) => Promise<DesignRuntimeNodeDetails | null>) => Promise<DesignRuntimeNodeDetails | null>;
+  /** The frame's file is being read again: a deep press waits for that. */
+  reading?: boolean;
   /** Single-node entry can open its editor before selection persistence. */
   onLocalSelection?: (details: DesignRuntimeNodeDetails) => void;
   owner?: DesignPageOwner;
@@ -1542,6 +1547,11 @@ async function selectFrameBodyAt(
     workspaceId,
   );
   const runtime = designFrameRuntime(workspaceId, frame.file);
+  if ((!runtime || input.reading) && input.intent === "deepest" && input.open) {
+    if (!retries) return null;
+    const wanted = () => selectionPageOwnerIsCurrent(owner) && selectionGenerationByWorkspace.get(workspaceId) === generation;
+    return input.open(wanted, (opened) => selectFrameBodyAt({ ...input, owner, frame: opened, reading: false }, retries - 1));
+  }
   if (!runtime) return selectFrame();
   const isCurrent = () => {
     const state = designRuntimeFrameState(workspaceId, frame.file);
