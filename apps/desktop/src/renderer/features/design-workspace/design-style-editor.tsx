@@ -114,6 +114,8 @@ interface DesignStyleEditorProps extends DesignStyleClient {
   selectionCount?: number;
   disabled?: boolean;
   active?: boolean;
+  /** Whether a change is taken right now: not while a new selection settles. */
+  ready?: () => boolean;
 }
 
 const BLEND_MODES = [
@@ -220,6 +222,7 @@ export function DesignStyleEditor({
   componentMainSelected,
   layoutParents,
   selectionCount = 1,
+  ready,
   disabled = false,
   active = true,
 }: DesignStyleEditorProps) {
@@ -385,7 +388,7 @@ export function DesignStyleEditor({
   useOfferedDesignCommands(form !== false && active && !disabled && !only, () =>
     (oneFrame() ? designArrangeCommands({ details, layoutParents, frameSelected }) : []).map(({ label, action }) => ({
       id: `arrange-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`, label, selection: true, keywords: ["arrange", "position"], run: () => layoutAction(action),
-    })));
+    })), ready);
   const layoutProps = {
     boundSize, details, livePreviewOwner, renderField, disabled, active, frameSelected, componentMainSelected, layoutParents, selectionCount,
     onAction: layoutAction,

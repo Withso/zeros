@@ -4187,6 +4187,7 @@ export const DesignInspector = React.memo(function DesignInspector({
                       : undefined
                   }
                   renderField={styleField}
+                  ready={() => currentStyleOwnerRef.current === styleOwner && styleEditContextRef.current.active}
                   onLayoutAction={commitLayoutAction}
                   frameSelected={
                     frameStyleTarget || details.oid === layoutRootId
