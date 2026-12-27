@@ -35,13 +35,21 @@ struct SessionQueueBody: View {
 
     var body: some View {
         SessionCard(radius: form.radius, spacing: 0, padding: EdgeInsets()) {
-            head
-            if form == .opened {
-                SessionQueueList(messages: messages, act: row).padding(.bottom, 6)
-            } else if let single, words.isReason {
-                SessionHairline().padding(.leading, 16).padding(.trailing, face.action == nil ? 16 : 10)
-                message(single)
+            // One piece while the card opens and folds: the messages go along with the head, and end where the card does.
+            VStack(alignment: .leading, spacing: 0) {
+                head
+                if form == .opened {
+                    SessionQueueList(messages: messages, act: row).padding(.bottom, 6).transition(.sessionCard)
+                } else if let single, words.isReason {
+                    VStack(alignment: .leading, spacing: 0) {
+                        SessionHairline().padding(.leading, 16).padding(.trailing, face.action == nil ? 16 : 10)
+                        message(single)
+                    }
+                    .transition(.sessionCard)
+                }
             }
+            .clipShape(.rect(cornerRadius: form.radius))
+            .geometryGroup()
         }
         .accessibilityLabel("Queued messages")
         .onChange(of: small) { _, now in if now { fold() } }

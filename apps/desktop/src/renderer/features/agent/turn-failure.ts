@@ -25,6 +25,8 @@ export interface TurnFailure {
   ownAccount?: true;
   /** Epoch ms when the provider's rate limit resets; Retry waits for it. */
   retryAt?: number;
+  /** Epoch ms when the Claude or Codex usage limit that stopped the turn resets. */
+  limitResetsAt?: number;
   /** Cursor account and policy limits read as information, not alarms. */
   tone?: "neutral";
   /** Claude needs updated Consumer Terms accepted on claude.ai or in its own terminal UI. */
@@ -216,6 +218,8 @@ export function turnFailureForCard(input: {
   ].includes(kind);
   const retryAt = [notice?.retryAt, input.fallback?.retryAt, cloud?.source === "provider" ? cloud.retryAt : undefined]
     .find((value): value is number => Number.isSafeInteger(value) && (value as number) > 0);
+  const limitResetsAt = remedy === "usage" && (provider === "claude" || provider === "codex")
+    ? notice?.limitResetsAt ?? (notice ? undefined : input.fallback?.limitResetsAt) : undefined;
   const neutral = provider === "cursor" && (kind === "rate-limited" || NEUTRAL_CURSOR_CODES.has(notice?.code ?? ""));
   const binary = parseProviderBinaryOverride(notice?.providerBinary);
   const binaryProvider = provider === "claude" ? "claude" : provider === "codex" ? "codex" : undefined;
@@ -230,7 +234,8 @@ export function turnFailureForCard(input: {
     invalidKey ? "Update your API key in provider settings, then retry." :
     remedy === "retry" ? (failureLine(raw).split("\n", 1)[0] || cleaned) : cleaned;
   const shown = (!title && remedy !== "retry" && cloud && !ownAccount && !(!notice && !input.fallback && input.recoveryFailure)
-    ? cloudFailureMessage(cloud) : detail).slice(0, 8000);
+    ? limitResetsAt && provider ? `${AGENT_NAMES[provider as "claude" | "codex"]}'s usage limit was reached.` : cloudFailureMessage(cloud)
+    : detail).slice(0, 8000);
   const statusPage = down && provider && !/https?:\/\/status\./i.test(shown) ? STATUS_PAGES[provider] : undefined;
   return {
     ...(cloud ? { cloud } : {}),
@@ -241,6 +246,7 @@ export function turnFailureForCard(input: {
     newChatAllowed,
     ...(ownAccount ? { ownAccount: true as const } : {}),
     ...(retryAt ? { retryAt } : {}),
+    ...(limitResetsAt ? { limitResetsAt } : {}),
     ...(neutral ? { tone: "neutral" as const } : {}),
     ...(terms ? { terms } : {}),
     ...(customBinary ? { customBinary } : {}),

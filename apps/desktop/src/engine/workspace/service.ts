@@ -1,3 +1,4 @@
+import { TranscriptPage, readRowPart } from "./transcript-page";
 import { saveLocalChats, type LocalTranscriptWriter } from "./local-chat-binding";
 import type { McpServerLogEntry } from "../agents/gateway/server-logs";
 import type { OrganizationMcpStatus } from "../agents/gateway/organization-runtime";
@@ -293,6 +294,7 @@ import {
 } from "../git/worktree";
 import { readWorkspaceFile, isSensitiveRepoPath } from "../files/read-file";
 import { readWorkspaceMediaRange } from "../files/file-media";
+import { searchFiles } from "../files/file-search";
 import { writeWorkspaceFile } from "../files/write-file";
 import { transferContextAttachment } from "../files/attachment-transfer";
 import {
@@ -359,6 +361,8 @@ import { withWorkspaceGitMutation } from "../git/mutation-lock";
 import { reconcileGithubRepository } from "../git/github-repository";
 import { answerGithubHttpsOffer } from "../git/github-https-fallback";
 import { parseWorkspaceDisplayName } from "@zeros/protocol/workspace-display-name";
+import { FILE_SEARCH_ENDED_CODE, FileSearchParamsSchema } from "@zeros/protocol/file-search";
+import { FileSearches } from "@zeros/protocol/file-search-pages";
 import { unfenceDesignDirectory } from "../design/workspace-lock";
 
 import { forgetDesignScreenshots } from "../design/screenshots";
@@ -409,6 +413,8 @@ import {
   WINDOW_MAX_ROWS,
   windowChatMessagesPage,
   windowOlderChatMessages,
+  previousMessageHeader,
+  windowToolMessage,
   listChatPromptIndex,
   upsertChatMessagesBulk,
   searchMessages,
@@ -1485,6 +1491,8 @@ interface DesignTerritoryTransitionTarget {
 export class WorkspaceService {
   private readonly catalogReader = new DesignCatalogReader();
   private readonly previewJobs = new DesignPreviewJobs();
+  private readonly fileSearches = new FileSearches(async (request, push, signal) =>
+    searchFiles(this.resolveReadCwd(request.workspaceId, false), request, push, signal));
   private readonly designRouteHost: DesignWorkspaceRouteHost = {
     readDesignNavigation: (workspaceId, remote, hostLocalResources, options) =>
       this.withDesignReadWorkspace(workspaceId, remote, async ({ workspace, root, designDirectory }) => {
@@ -4514,57 +4522,39 @@ export class WorkspaceService {
         return titled.length > 0 ? { ok: true, workspaceIds: titled } : { ok: true };
       }
       // ── Transcript reads; the engine persists on emit. ──
-      case "messages.window": {
-        // Clamp a caller-controlled limit so a remote `limit:1e9` can't
-        // materialize a whole transcript into memory. WINDOW_MAX_ROWS is also
-        // the ceiling windowChatMessages honours when it extends a tail window
-        // back to a turn boundary, so the two stay one number.
-        const chatId = reqStr(params, "chatId");
-        const limit = Math.min(optNum(params, "limit") ?? 200, WINDOW_MAX_ROWS);
-        const before = optNum(params, "before");
-        const page = windowChatMessagesPage(chatId, limit, before);
-        // A Local turn longer than the row budget reports its opening prompt
-        // beside the contiguous window. Cloud workers keep their existing
-        // wire shape: their history carries its own projection contract.
-        const opening = page.turnOpening;
-        const rows = opening ? [opening, ...page.messages] : page.messages;
-        const needsImageMigration = rows.some((row) =>
-          payloadNeedsLegacyImageMigration(row.payload),
-        );
-        const folder = needsImageMigration
-          ? this.legacyImageMigrationCwd(chatId)
-          : null;
-        const migrated = folder
-          ? await externalizeLegacyMessageImages({ cwd: folder, chatId, rows })
-          : rows;
-        return opening
-          ? { messages: migrated.slice(1), turnOpening: migrated[0] }
-          : { messages: migrated };
-      }
+      case "messages.rowPart":
+        return readRowPart(reqStr(params, "chatId"), reqStr(params, "msgId"), reqStr(params, "epoch"),
+          reqNum(params, "after"), reqNum(params, "offset"));
+      case "messages.window":
       case "messages.windowOlder": {
         const chatId = reqStr(params, "chatId");
         const limit = Math.min(optNum(params, "limit") ?? 200, WINDOW_MAX_ROWS);
-        const beforeMsgId = reqStr(params, "beforeMsgId");
-        const messages = windowOlderChatMessages(
-          chatId,
-          limit,
-          beforeMsgId,
-        );
-        const needsImageMigration = messages.some((row) =>
-          payloadNeedsLegacyImageMigration(row.payload),
-        );
-        const folder = needsImageMigration
-          ? this.legacyImageMigrationCwd(chatId)
-          : null;
-        return {
-          messages: folder
-            ? await externalizeLegacyMessageImages({
-                cwd: folder,
-                chatId,
-                rows: messages,
-              })
-            : messages,
-        };
+        if (op === "messages.windowOlder" && params.probe === true) {
+          const header = previousMessageHeader(chatId, reqStr(params, "beforeMsgId"));
+          return { messages: header ? [header] : [] };
+        }
+        const budget = new TranscriptPage();
+        if (op === "messages.window" && params.localToolId !== undefined && opts.hostLocalResources && !opts.remote) {
+          const row = windowToolMessage(chatId, reqStr(params, "localToolId"));
+          if (!row) return { messages: [] };
+          budget.include(row);
+          return budget.finish([row]);
+        }
+        const page = op === "messages.window"
+          ? windowChatMessagesPage(chatId, limit, optNum(params, "before"), budget.include)
+          : { messages: windowOlderChatMessages(chatId, limit, reqStr(params, "beforeMsgId"), budget.include) };
+        const opening = page.turnOpening;
+        const rows = opening ? [opening, ...page.messages] : page.messages;
+        const bounded = budget.finish(page.messages, opening);
+        // Keep the original projection of a row being fetched in pieces.
+        // Other rows retain the existing legacy attachment migration.
+        if (bounded.at || !rows.some(row => payloadNeedsLegacyImageMigration(row.payload))) return bounded;
+        const folder = this.legacyImageMigrationCwd(chatId);
+        if (!folder) return bounded;
+        const migrated = await externalizeLegacyMessageImages({ cwd: folder, chatId, rows });
+        return opening
+          ? { messages: migrated.slice(1), turnOpening: migrated[0] }
+          : { messages: migrated };
       }
       // The checkpoint rail's index of every prompt (id, time, opening text).
       case "messages.prompts":
@@ -4713,6 +4703,25 @@ export class WorkspaceService {
               }
             : {}),
         };
+      }
+      case "file.search": {
+        if (remote)
+          throw new GitError({
+            code: "REMOTE_RESTRICTED",
+            message: "Files can only be searched from the desktop app.",
+          });
+        const request = FileSearchParamsSchema.safeParse(params);
+        if (!request.success)
+          throw new GitError({
+            code: "VALIDATION_FAILED",
+            message: `Invalid file search: ${request.error.issues[0]?.message}`,
+          });
+        try {
+          return await this.fileSearches.page(request.data);
+        } catch (error) {
+          if ((error as { code?: unknown }).code !== FILE_SEARCH_ENDED_CODE) throw error;
+          throw new GitError({ code: FILE_SEARCH_ENDED_CODE, message: (error as Error).message });
+        }
       }
       // ── Files tab: the .gitignore'd entries file.tree deliberately omits.
       // Separate from the inclusive mention search: the tree expands ignored

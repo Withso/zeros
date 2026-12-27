@@ -27,8 +27,9 @@ export interface NewBotDraft {
   name?: string;
   choice?: ModelChoice | null;
   seed?: number;
-  /** One key per exact request: a retry of the same input reuses it. */
-  attempt?: { key: string; body: string };
+  /** One key per exact request: a retry of the same input reuses it. `known` are
+   * the Bots there before it; `open` while no answer said whether it was saved. */
+  attempt?: { key: string; body: string; known: string[]; open: boolean };
 }
 
 const STORAGE_KEY = "zeros.bots.selection";

@@ -42,7 +42,7 @@ private struct SessionFileRow: View {
 
     private var words: some View {
         HStack(spacing: 8) {
-            FileTag(name: file.label)
+            SessionFileTag(name: file.label)
             Spacer(minLength: 4)
             if let lines { counts(lines) }
             if lines != nil, !open { RowChevron() }
@@ -61,6 +61,25 @@ private struct SessionFileRow: View {
         }
         .boardFont(13, design: .monospaced, relativeTo: .footnote)
         .fixedSize()
+    }
+}
+
+/// A file's name with its mark, as the chat writes it in a text.
+private struct SessionFileTag: View {
+    let name: String
+
+    var body: some View {
+        let color = SessionFileMark.color(name)
+        HStack(spacing: 6) {
+            Text(verbatim: SessionFileMark.letter(name)).font(.system(size: 9, weight: .bold)).foregroundStyle(color)
+                .frame(width: 14, height: 14)
+                .background(color.opacity(0.133), in: .rect(cornerRadius: 4))
+                .accessibilityHidden(true)
+            Text(verbatim: name).boardFont(14).foregroundStyle(ZerosColor.ink).lineLimit(1).truncationMode(.middle)
+        }
+        .padding(.leading, 5).padding(.trailing, 8).frame(minHeight: 26)
+        .background(ZerosColor.surface, in: .rect(cornerRadius: 7))
+        .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(Color("border3")) }
     }
 }
 

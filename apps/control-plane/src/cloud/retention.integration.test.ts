@@ -1759,8 +1759,8 @@ d("cloud v2 retention", () => {
           const after = (await pool.query("SELECT * FROM cloud_v2_workspaces WHERE id=$1", [id])).rows[0];
           const changed = Object.keys(after).filter(key => JSON.stringify(after[key]) !== JSON.stringify(before[key])).sort();
           expect(changed).toEqual(state === "running"
-            ? ["archive_reason", "archived_at", "execution_intent_id", "state", "stop_generation", "updated_at"].filter(key => key in after && (key !== "execution_intent_id" || after[key] !== before[key])).sort()
-            : ["archive_reason", "archived_at", "updated_at"]);
+            ? ["archive_reason", "archived_at", "execution_intent_id", "person_stopped_at", "state", "stop_generation", "updated_at"].filter(key => key in after && (key !== "execution_intent_id" || after[key] !== before[key])).sort()
+            : ["archive_reason", "archived_at", "person_stopped_at", "updated_at"]);
           expect(after.archive_reason).toBe("manual");
           await store.requestLifecycle(id, user, "start");
           if (state === "running") { await pool.query("UPDATE cloud_v2_workspaces SET state='running' WHERE id=$1", [id]); }

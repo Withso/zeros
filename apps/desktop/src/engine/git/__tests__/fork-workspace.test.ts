@@ -8,6 +8,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  archiveWorkspace,
   changeCounts,
   changeLineCounts,
   checkWorkspaceFork,
@@ -21,6 +22,7 @@ import {
   prepareWorkspaceCreate,
   pruneOrphanWorkspaceBranchOwnershipRefs,
   reconcileInterruptedWorkspaceLifecycles,
+  restoreWorkspace,
   setStateRootForTesting,
   setWorkingDirectories,
   status,
@@ -206,6 +208,17 @@ describe("forking a workspace", () => {
     expect(readFileSync(path.join(to.path, ".context/notes/plan.md"), "utf8")).toBe("the plan\n");
   });
 
+  it("keeps a file that Git ignores through archiving the fork that was given it", async () => {
+    const from = await source();
+    write(from.path, "shared.secret", "staged on purpose\n");
+    git(from.path, "add", "-f", "shared.secret");
+    const to = await forkWorkspace({ repoRoot }, { workspaceId: from.id });
+    write(to.path, "shared.secret", "edited in the fork\n");
+    await archiveWorkspace({ workspaceId: to.workspaceId, stashUncommitted: true });
+    const restored = await restoreWorkspace(to.workspaceId);
+    expect(tree(restored.path)["shared.secret"]).toBe("edited in the fork\n");
+  });
+
   it("takes this workspace's own Files to copy, not the main checkout's", async () => {
     writeFileSync(path.join(repoRoot, ".git/info/exclude"), ".env*\n*.pem\n");
     write(repoRoot, ".worktreeinclude", ".env*\ncerts/*.pem\n");
@@ -221,8 +234,6 @@ describe("forking a workspace", () => {
     write(from.path, "certs/dev.pem", "edited\n");
     write(from.path, "other.pem", "not covered\n");
     write(from.path, "local.secret", "not covered\n");
-    // No pattern names this one any more; the workspace was still given it.
-    write(repoRoot, ".worktreeinclude", ".env*\n");
     const before = evidence(from.path), objects = git(repoRoot, "cat-file", "--batch-all-objects", "--batch-check");
     const to = await forkWorkspace({ repoRoot }, { workspaceId: from.id });
     const { "other.pem": _pem, "local.secret": _secret, ...expected } = tree(from.path);
@@ -236,6 +247,28 @@ describe("forking a workspace", () => {
     // Later forks of the fork keep them too.
     const again = await forkWorkspace({ repoRoot }, { workspaceId: to.workspaceId });
     expect(tree(again.path)).toEqual(expected);
+  });
+
+  it("leaves behind a file that Files to copy no longer names, as any new workspace does", async () => {
+    writeFileSync(path.join(repoRoot, ".git/info/exclude"), "*.local\n");
+    write(repoRoot, ".worktreeinclude", ".env.local\nsample.local\n");
+    write(repoRoot, ".env.local", "FROM=main\n");
+    write(repoRoot, "sample.local", "main\n");
+    const from = await source();
+    write(from.path, "sample.local", "edited\n");
+    write(repoRoot, ".worktreeinclude", ".env.local\n");
+
+    const created = await source();
+    const to = await forkWorkspace({ repoRoot }, { workspaceId: from.id });
+    expect(tree(created.path)).toMatchObject({ ".env.local": "FROM=main\n" });
+    expect(tree(to.path)).toEqual(tree(created.path));
+
+    // The original was given the file, so archiving it still keeps the edit.
+    expect(readFileSync(path.join(from.path, "sample.local"), "utf8")).toBe("edited\n");
+    await archiveWorkspace({ workspaceId: from.id, stashUncommitted: true });
+    expect(existsSync(from.path)).toBe(false);
+    const restored = await restoreWorkspace(from.id);
+    expect(readFileSync(path.join(restored.path, "sample.local"), "utf8")).toBe("edited\n");
   });
 
   it("keeps the same working folders", async () => {

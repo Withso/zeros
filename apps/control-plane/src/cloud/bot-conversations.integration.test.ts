@@ -394,6 +394,25 @@ database("private Bot conversations", () => {
     expect((await pool.query("SELECT id FROM cloud_v2_bot_turns")).rowCount).toBe(1);
   });
 
+  it.each(["stop", "pause", "archive"])("keeps a usage-limit resume out of the private chat after %s", async action => {
+    const { id, config, finish } = await running();
+    const queued = (await (await send("later", randomUUID())).json()).queued;
+    expect((await control(action)).status).toBe(200);
+    await finish("failed");
+    const [{ state, person_stopped_at: stoppedAt }] = await parent();
+    expect(state).toBe(action === "archive" ? "stopping" : "running");
+    expect(stoppedAt !== null).toBe(action === "archive");
+    await f.cp.store.transition(id, [state], "stopped");
+    const lastStop = encodeURIComponent(stoppedAt?.toISOString() ?? "none");
+    const prompt = f.prompt(randomUUID(), { chatId: config.botParent.chatId });
+    const planned = await f.call(`/v1/cloud-v2/workspaces/${id}/prompts?lastStop=${lastStop}`, "POST", prompt);
+    expect(planned.status).toBe(404);
+    expect((await f.call(`/v1/cloud-v2/workspaces/${f.workspace.id}/prompts?lastStop=none`, "POST", prompt)).status).toBe(201);
+    expect((await parent())[0].state).toBe("stopped");
+    expect((await pool.query("SELECT 1 FROM cloud_v2_prompt_outbox WHERE workspace_id=$1", [id])).rowCount).toBe(1);
+    expect(await history()).toMatchObject({ queue: [queued], messages: [{ role: "user", text }] });
+  });
+
   it("permanently deletes only the verified parent, its private queue and history", async () => {
     const { id } = await running();
     await send("later", randomUUID());
@@ -533,6 +552,142 @@ database("private Bot conversations", () => {
     expect((await (await worker("prompts/pull", { waitMs: 0 })).json()).prompts).toEqual([]);
     expect((await history()).messages.at(-1)).toMatchObject({ id: receipt.id, text: "Wake up" });
     expect((await history()).queue).toEqual(waiting);
+  });
+
+  async function firstStartFailure(fence = true) {
+    const { receipt } = await (await send()).json();
+    const { queued } = await (await send("Wait for me", randomUUID())).json();
+    const { workspace_id: id } = (await pool.query("SELECT workspace_id FROM cloud_v2_bot_turns WHERE id=$1", [receipt.id])).rows[0];
+    const failed = await pool.query(`UPDATE cloud_v2_workspaces SET state='failed',error_code='worker_boot_timeout',
+      access_epoch=access_epoch+$2 WHERE id=$1 AND state='creating' AND running_at IS NULL`, [id, fence ? 1 : 0]);
+    expect(failed.rowCount).toBe(1);
+    return { id, receipt, queued, revision: (await profile()).revision };
+  }
+
+  it("plain Recover after the first start fails keeps both messages without sending either", async () => {
+    const { id, receipt, queued, revision } = await firstStartFailure();
+    expect(await history()).toMatchObject({ recovery: "replace", hasRun: false, queue: [queued] });
+    expect((await control("recover", revision)).status).toBe(200);
+    const fresh = (await parent()).find(row => row.id !== id);
+    const { worker } = await bootParent(fresh.id);
+    expect((await (await worker("prompts/pull", { waitMs: 0 })).json()).prompts).toEqual([]);
+    expect(await history()).toMatchObject({ messages: [{ id: receipt.id, text }], queue: [queued] });
+  });
+
+  it.each([true, false])("retries the first start once through the answer and holds the queue (fenced %s)", async fence => {
+    const { id, receipt, queued, revision } = await firstStartFailure(fence);
+    const page = await history();
+    expect(page).toMatchObject({ recovery: "replace", failureReason: "start_failed", hasRun: false,
+      messages: [{ id: receipt.id, text, status: "failed", failureReason: "start_failed" }], queue: [queued] });
+    expect((await retryWake(queued.id, revision)).status).toBe(409);
+    expect((await retryWake(receipt.id, revision, f.admin)).status).toBe(404);
+    const retry = () => retryWake(receipt.id, revision);
+    const attempts = await Promise.all([retry(), retry()]);
+    expect(attempts.map(result => result.status).sort()).toEqual([200, 409]);
+    expect(await (await send()).json()).toEqual({ receipt });
+    const machines = await parent();
+    const fresh = machines.filter(row => row.id !== id);
+    expect(fresh).toHaveLength(1);
+    const { worker } = await bootParent(fresh[0].id);
+    const pull = async () => (await (await worker("prompts/pull", { waitMs: 0 })).json()).prompts;
+    const prompts = await pull();
+    expect(prompts).toHaveLength(1);
+    const [{ payload, deliveryId }] = prompts;
+    expect(payload.userMessageId).toBe(receipt.id);
+    expect(JSON.parse(payload.prompt[0].text).message).toBe(text);
+    const delivery = { userMessageId: receipt.id, deliveryId }, dispatchId = randomUUID();
+    expect((await worker("prompts/ack", delivery)).status).toBe(200);
+    expect(await (await worker("prompts/begin", { ...delivery, dispatchId })).json()).toMatchObject({ dispatch: true });
+    expect((await worker("bot-reply", { ...delivery, chatId: payload.chatId, text: "Ready" })).status).toBe(200);
+    expect((await worker("prompts/outcome", { userMessageId: receipt.id, dispatchId, state: "completed" })).status).toBe(200);
+    expect((await retry()).status).toBe(409);
+    expect(await pull()).toEqual([]);
+    expect(await history()).toMatchObject({ messages: [{ id: receipt.id, text, status: "answered" }, { text: "Ready" }],
+      queue: [queued], failureReason: null });
+  });
+
+  it("rolls a project-free first start retry back and can retry another failed setup with the same message", async () => {
+    const base = root().split("/bots/")[0] + "/bots";
+    const created = await f.call(base, "POST", { name: "New", agent: "cursor", model: "default",
+      avatar: { version: 1, type: "cog", color: "#59d2c4", shading: "plastic", glowColor: "#9fe8ff" },
+    }, f.creator, { "Idempotency-Key": randomUUID() });
+    const bot = (await created.json()).bot;
+    path = base + "/" + bot.id + "/messages";
+    const { id, receipt, queued, revision } = await firstStartFailure();
+    const before = await history();
+    vi.spyOn(f.cp.store.prompts, "enqueue").mockRejectedValueOnce(new HttpError(503, "unavailable", "Unavailable"));
+    expect((await retryWake(receipt.id, revision)).status).toBe(503);
+    expect(await history()).toEqual(before);
+    expect((await retryWake(receipt.id, revision)).status).toBe(200);
+    const next = (await pool.query("SELECT workspace_id FROM cloud_v2_bot_turns WHERE id=$1", [receipt.id])).rows[0].workspace_id;
+    expect(next).not.toBe(id);
+    await pool.query("UPDATE cloud_v2_workspaces SET state='failed',access_epoch=access_epoch+1 WHERE id=$1", [next]);
+    expect(await history()).toMatchObject({ failureReason: "start_failed", messages: before.messages, queue: [queued] });
+    expect((await retryWake(receipt.id, revision)).status).toBe(409);
+    expect((await retryWake(receipt.id, (await profile()).revision)).status).toBe(200);
+    expect((await (await send()).json()).receipt).toEqual(receipt);
+  });
+
+  it("retains the Stop check on its own message when another message arrives before acknowledgement", async () => {
+    const { worker } = await running();
+    const { revision } = await profile();
+    expect((await control("stop", revision)).status).toBe(200);
+    expect((await send("Next", randomUUID())).status).toBe(202);
+    expect((await control("stop", revision)).status).toBe(409);
+    const [stop] = (await (await worker("prompts/pull", { waitMs: 0 })).json()).stops;
+    const cursor = async () => (await (await f.call(root() + "/events")).json()).cursor;
+    const before = await cursor();
+    expect((await history()).messages).toMatchObject([{ stopPending: true }, { text: "Next", status: "working" }]);
+    expect((await worker("prompts/stop-ack", stop)).status).toBe(200);
+    expect(await cursor()).not.toBe(before);
+    expect((await history()).messages).toMatchObject([{ status: "cancelled" }, { text: "Next", status: "working" }]);
+  });
+
+  it("clears the Stop check when the turn ends even if the acknowledgement is lost", async () => {
+    const { finish } = await running();
+    expect((await control("stop")).status).toBe(200);
+    expect((await finish("cancelled")).status).toBe(200);
+    const page = await history();
+    expect(page).toMatchObject({ activity: "idle", messages: [{ text, status: "cancelled" }] });
+    expect(page.messages[0]).not.toHaveProperty("stopPending");
+  });
+
+  it("reports an unconfirmed Stop until the worker acknowledges it and rejects a late answer", async () => {
+    const { worker, answer, finish } = await running();
+    const revision = (await profile()).revision;
+    const list = async () => (await (await f.call(root().split("/bots/")[0] + "/bots")).json()).bots[0];
+    expect((await control("stop", revision)).status).toBe(200);
+    expect((await control("stop", revision)).status).toBe(409);
+    expect((await answer()).status).toBe(409);
+    const [stop] = (await (await worker("prompts/pull", { waitMs: 0 })).json()).stops;
+    const cursor = async () => (await (await f.call(root() + "/events")).json()).cursor;
+    const before = await cursor();
+    for (const entry of [await list(), await profile(), await history()]) expect(entry.activity).toBe("working");
+    expect((await history()).messages).toMatchObject([{ text, status: "working", stopPending: true }]);
+    expect((await worker("prompts/stop-ack", stop)).status).toBe(200);
+    expect(await cursor()).not.toBe(before);
+    expect(await history()).toMatchObject({ activity: "idle", messages: [{ text, status: "cancelled" }] });
+    expect((await history()).messages[0]).not.toHaveProperty("stopPending");
+    expect((await answer()).status).toBe(409);
+    expect((await finish("cancelled")).status).toBe(200);
+    expect((await send("New request", randomUUID())).status).toBe(202);
+    expect((await control("stop", revision)).status).toBe(409);
+    expect((await history()).messages.at(-1)).toMatchObject({ text: "New request", status: "working" });
+  });
+
+  it("allows the running request to finish after Pause, keeps the queue and starts nothing on Resume", async () => {
+    const { worker, answer, finish } = await running();
+    const { queued } = await (await send("Later", randomUUID())).json();
+    expect((await control("pause")).status).toBe(200);
+    expect((await answer()).status).toBe(200);
+    expect((await finish()).status).toBe(200);
+    expect(await history()).toMatchObject({ lifecycle: "paused", queue: [queued],
+      messages: [{ text, status: "answered" }, { text: "Verified" }] });
+    expect((await send("Another", randomUUID())).status).toBe(409);
+    expect((await control("resume")).status).toBe(200);
+    expect((await finish()).status).toBe(200);
+    expect((await (await worker("prompts/pull", { waitMs: 0 })).json()).prompts).toEqual([]);
+    expect((await history()).queue).toEqual([queued]);
   });
 
   it("offers no machine recovery for a failed turn on a healthy parent", async () => {

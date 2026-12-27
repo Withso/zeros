@@ -19,7 +19,7 @@ export async function runSidebarSectionsSmoke({ page, check, harnessBase }) {
   const row = (id) => page.locator(`[data-workspace-id="${id}"]`);
   const field = page.getByRole("textbox", { name: "Section name" });
   const section = (name) => page.locator('[data-sidebar-section^="own-"]').filter({ hasText: name });
-  const item = (name) => page.getByRole("menuitem", { name, exact: true });
+  const item = (name) => page.getByRole("menuitem", { name, exact: typeof name === "string" });
   // Section headings and the rows on screen under each, in the order drawn.
   const listed = () => page.locator("[data-sidebar-section], [data-workspace-tab]").evaluateAll((nodes) => {
     const sections = [];
@@ -133,6 +133,105 @@ export async function runSidebarSectionsSmoke({ page, check, harnessBase }) {
   await expect.poll(() => under("Today")).toEqual(["ws-seville"]);
   check("a pin wins over the section it lasts in, and Remove takes a workspace out", true);
 
+  const labels = () => listed().then((sections) => sections.map(([label]) => label));
+  const inOrder = (names) => expect.poll(labels).toEqual([...names, "My workspaces"]);
+  await inOrder(["Today", "Waiting"]);
+  await section("Waiting").click({ button: "right", position: { x: 40, y: 10 } });
+  await expect(item(/^Move down/)).toHaveAttribute("aria-disabled", "true");
+  await item(/^Move up/).click();
+  await inOrder(["Waiting", "Today"]);
+  await expect(announcer).toHaveText("Waiting, 1 of 2");
+  const inView = page.locator("[data-sidebar-group-order-list] > div");
+  await openSidebarSubmenu(page, "Sections");
+  await expect(inView).toHaveText([/^Pinned/, /^Waiting/, /^Today/, /^My workspaces/]);
+  const grip = await inView.nth(1).locator("[data-sidebar-group-grip]").boundingBox();
+  const last = await inView.nth(3).boundingBox();
+  await page.mouse.move(grip.x + 6, grip.y + 8);
+  await page.mouse.down();
+  await page.mouse.move(grip.x + 6, last.y + last.height + 40, { steps: 4 });
+  await page.mouse.up();
+  await inOrder(["Today", "Waiting"]);
+  await page.getByRole("menuitemcheckbox", { name: /^Today/ }).click();
+  await inOrder(["Waiting"]);
+  await page.getByRole("menuitemcheckbox", { name: "Show sections" }).click();
+  await inOrder([]);
+  expect(await under("My workspaces")).toEqual(expect.arrayContaining(["ws-atlanta", "ws-seville", "ws-boston"]));
+  await page.getByRole("menu", { name: "Sections" }).getByRole("menuitem", { name: "Reset" }).click();
+  await inOrder(["Today", "Waiting"]);
+  await closeSidebarMenu(page);
+  check("sections move from their menu and in View, hide one by one or all together, and Reset brings them back", true);
+
+  const drag = async (name, y) => {
+    const box = await section(name).boundingBox();
+    await page.mouse.move(box.x + 50, box.y + 14);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 50, box.y + 14 + y, { steps: 5 });
+    await expect(page.locator("[data-sidebar-lifted]")).toContainText(name);
+  };
+  const line = page.locator("[data-sidebar-drop-line]");
+  const shown = await page.locator("[data-workspace-tab]:visible").count();
+  await drag("Today", 400);
+  // Every section folds to its header, and My workspaces keeps the last place.
+  await expect(page.locator("[data-workspace-tab]:visible")).toHaveCount(0);
+  const [at, mine] = await Promise.all([line.boundingBox(), page.locator('[data-sidebar-section="mine"]').boundingBox()]);
+  expect(at.y + at.height).toBeLessThanOrEqual(mine.y);
+  await page.mouse.up();
+  await inOrder(["Waiting", "Today"]);
+  await expect(page.locator("[data-workspace-tab]:visible")).toHaveCount(shown);
+  await drag("Today", -60);
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await inOrder(["Waiting", "Today"]);
+  const heading = section("Today").getByRole("button", { name: "Today, 1", exact: true });
+  await heading.focus();
+  await page.keyboard.press("Alt+ArrowDown");
+  await page.keyboard.press("Alt+ArrowUp");
+  await inOrder(["Today", "Waiting"]);
+  await expect(heading).toBeFocused();
+  await expect(page.locator("[data-sidebar-move-announcer]")).toHaveText("Today, 1 of 2");
+  check("a section drags by its header, never below My workspaces, and moves with ⌥↑ and ⌥↓", true);
+
+  const place = (name) => page.locator("[data-sidebar-place]").filter({ has: page.locator("[data-sidebar-section]", { hasText: name }) });
+  const tint = page.locator("[data-sidebar-over]");
+  const holdRow = async (id, over) => {
+    const from = await row(id).boundingBox();
+    await page.mouse.move(from.x + 90, from.y + 12);
+    await page.mouse.down();
+    await page.mouse.move(from.x + 90, from.y + 20, { steps: 2 });
+    const to = await place(over).boundingBox();
+    await page.mouse.move(from.x + 90, to.y + 20, { steps: 5 });
+    await expect(tint).toHaveCount(1);
+    await expect(tint).toContainText(over);
+  };
+  const opened = await page.locator('[data-workspace-tab][data-active="true"]').count();
+  for (const [over, ids] of [["Today", ["ws-atlanta", "ws-seville"]], ["My workspaces", ["ws-seville"]]]) {
+    await holdRow("ws-atlanta", over);
+    await page.mouse.up();
+    await expect.poll(() => under("Today").then((rows) => rows.sort())).toEqual(ids);
+    await expect(tint).toHaveCount(0);
+  }
+  await holdRow("ws-atlanta", "Today");
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await expect(tint).toHaveCount(0);
+  expect(await under("Today")).toEqual(["ws-seville"]);
+  await expect(page.locator('[data-workspace-tab][data-active="true"]')).toHaveCount(opened);
+  await row("ws-atlanta").click({ button: "right" });
+  await item("Pin").click();
+  await holdRow("ws-seville", "Pinned");
+  // Its details would open beside a row that is only pressed.
+  await page.waitForTimeout(600);
+  await expect(page.locator("[data-workspace-preview]")).toHaveCount(0);
+  await page.mouse.up();
+  await expect.poll(() => under("Pinned").then((rows) => rows.sort())).toEqual(["ws-atlanta", "ws-seville"]);
+  await holdRow("ws-seville", "Today");
+  await page.mouse.up();
+  await holdRow("ws-atlanta", "My workspaces");
+  await page.mouse.up();
+  await expect.poll(() => under("Today")).toEqual(["ws-seville"]);
+  await expect.poll(() => under("Pinned")).toBeUndefined();
+  check("a workspace drags into a section, Pinned and back to My workspaces, and a drag never opens it", true);
+
   await row("ws-atlanta").click();
   await palette("move workspace to waiting");
   await expect(page.getByRole("option", { name: /Move workspace to Waiting/ })).toBeVisible();
@@ -156,7 +255,7 @@ export async function runSidebarSectionsSmoke({ page, check, harnessBase }) {
   await expect(field).toBeFocused();
   await expect(sidebar).not.toHaveAttribute("aria-hidden", "true");
   await page.keyboard.type("Someday");
-  // Folding the list leaves the field, which saves.
+  // Folding the list leaves the field, which saves. A folded list has no roles to find it by.
   await page.keyboard.press("Meta+b");
   await expect(section("Someday")).toHaveCount(1);
   await page.keyboard.press("Meta+b");
@@ -194,10 +293,10 @@ export async function runSidebarSectionsSmoke({ page, check, harnessBase }) {
   await actions.click();
   await openSidebarSubmenu(page, "Filter");
   const unread = page.getByRole("menuitemcheckbox", { name: "Unread only" });
-  const place = await labelled("More actions for Today").boundingBox();
+  const resting = await labelled("More actions for Today").boundingBox();
   await unread.click();
   await expect(unread).toBeChecked();
-  expect(await labelled("More actions for Today").boundingBox()).toEqual(place);
+  expect(await labelled("More actions for Today").boundingBox()).toEqual(resting);
   await closeSidebarMenu(page);
   await expect(mark).toBeVisible();
   // By keyboard, focus stays in the menu that Reset leaves, and never on Delete section.
@@ -257,7 +356,7 @@ export async function runSidebarSectionsSmoke({ page, check, harnessBase }) {
   await expect.poll(() => under("Today")).toEqual(["ws-seville", "ws-boston"]);
   await page.getByRole("menuitemcheckbox", { name: "Working 0" }).click();
   await expect.poll(() => under("Today")).toEqual([]);
-  await expect(page.getByText("Right-click a workspace to add")).toHaveCount(1);
+  await expect(page.getByText("Drag workspaces here")).toHaveCount(1);
   await page.keyboard.press("ArrowLeft");
   await expect(page.getByRole("menu", { name: /^Status/ })).toHaveCount(0);
   await page.getByRole("menuitem", { name: "Reset" }).click();

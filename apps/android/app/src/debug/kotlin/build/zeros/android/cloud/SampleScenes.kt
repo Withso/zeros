@@ -1,7 +1,11 @@
 package build.zeros.android.cloud
 
 import build.zeros.android.cloud.SampleMessages.agent
+import build.zeros.android.cloud.SampleMessages.by
 import build.zeros.android.cloud.SampleMessages.editing
+import build.zeros.android.cloud.SampleMessages.failing
+import build.zeros.android.cloud.SampleMessages.failure
+import build.zeros.android.cloud.SampleMessages.helping
 import build.zeros.android.cloud.SampleMessages.person
 import build.zeros.android.cloud.SampleMessages.reading
 import build.zeros.android.cloud.SampleMessages.running
@@ -27,13 +31,32 @@ internal class SampleScenes(
     private val scenes: Map<String, suspend () -> Unit> =
         mapOf(
             "answer" to ::answer,
+            "helpers" to ::helpers,
+            "background" to { background() },
+            "failed" to { failed() },
+            "stopped" to { stopped(null) },
+            "model" to { stopped("model-unavailable") },
+            "expired" to { stopped("session-expired") },
+            "limit" to { stopped("rate-limited") },
+            "long" to { cloud.say(chat, *history(TURNS)) },
             "question" to { ask("questionId", "AGENT_QUESTION_REQUEST", QUESTION) },
             "approval" to { ask("permissionId", "AGENT_PERMISSION_REQUEST", APPROVAL) },
             "plan" to { ask("permissionId", "AGENT_PERMISSION_REQUEST", PLAN) },
+            "elsewhere" to { cloud.status(workspace.chats.last(), LiveState.Waiting) },
+            "setup" to { cloud.setup.play(workspace, fails = false) },
+            "setup-failed" to { cloud.setup.play(workspace, fails = true) },
             "sleep" to { cloud.sleep(workspace) },
             "wake" to { cloud.wake(workspace) },
             "offline" to { cloud.isOnline = false },
             "online" to { cloud.isOnline = true },
+            // What the open page of the pull request finds with its next look.
+            "pull-ready" to {
+                cloud.github.of(workspace).becomeReady()
+                cloud.git.commit(workspace)
+            },
+            "pull-blocked" to { cloud.github.isMergeBlocked = true },
+            "pull-failed" to { cloud.github.of(workspace).failOnSimulator() },
+            "pull-conflicts" to { cloud.github.of(workspace).hasConflicts = true },
         )
 
     /** Does nothing for a [scene] that it doesn't know. */
@@ -66,6 +89,56 @@ internal class SampleScenes(
         cloud.status(chat, LiveState.Idle)
     }
 
+    /** Two helpers at the same time, of which each uses its tools. */
+    private suspend fun helpers() {
+        cloud.say(chat, person("review the change from two sides before you open the pull request"))
+        cloud.status(chat, LiveState.Working)
+        cloud.say(chat, agent("I’ll send out two helpers at the same time."))
+        val tasks =
+            mapOf(
+                "Speed" to "Read the loader and say what makes it slow. Change nothing.",
+                "Accessibility" to "Check the contrast of the working rows. Change nothing.",
+            )
+        val helpers = tasks.map { (name, task) -> helping(name, task) }
+        cloud.say(chat, *helpers.toTypedArray())
+        for (helper in helpers) {
+            delay(1.seconds)
+            cloud.say(chat, reading("/workspace/App/PuzzleGlyph.swift").by(helper))
+        }
+        val reports = listOf("Nothing is slow. It draws 16 tiles.", "The contrast is high enough on every ground.")
+        tasks.entries.forEachIndexed { index, (name, task) ->
+            delay(3.seconds)
+            cloud.say(chat, agent(reports[index]).by(helpers[index]))
+            cloud.say(chat, helping(name, task, reports[index], helpers[index].id))
+        }
+        delay(1.seconds)
+        cloud.say(chat, agent("Both helpers found nothing to change."))
+        cloud.status(chat, LiveState.Idle)
+    }
+
+    /** A preview that goes on after the answer. */
+    private fun background() {
+        val preview = "VITE ready in 612 ms\nLocal  http://localhost:5173\n"
+        cloud.say(chat, person("start the preview and keep it running"), running("pnpm dev", "Start the preview", ""))
+        cloud.say(chat, agent("The preview runs. See [the rules](${SampleContent.RULES}) for its menus."))
+        cloud.background(chat, listOf(SampleTask("preview", "pnpm dev", preview)))
+    }
+
+    private fun failed() =
+        cloud.say(
+            chat,
+            person("check the style"),
+            failing("pnpm lint:ios", "Run the lint check", "error: variable “waiting” was never used\n"),
+            agent("One line was not used any more, so the check failed."),
+        )
+
+    /** The agent gave up. */
+    private fun stopped(reason: String?) {
+        val turn = "${UUID.randomUUID()}"
+        cloud.say(chat, person("run the tests on both phones", turn, "failed"), failure(turn, reason))
+        cloud.status(chat, LiveState.Idle)
+    }
+
     private fun ask(
         key: String,
         type: String,
@@ -78,13 +151,18 @@ internal class SampleScenes(
         cloud.ask(chat, WireJson.parseToJsonElement(frame.replace("{id}", id).replace("{end}", "$expires")).jsonObject)
     }
 
-    private companion object {
-        const val WORDS_AT_ONCE = 3
+    companion object {
+        /** More than the app reads at once. */
+        fun history(turns: Int): Array<SampleMessage> =
+            Array(turns * 2) { if (it % 2 == 0) person("question ${it / 2}") else agent("answer ${it / 2}") }
+
+        private const val TURNS = 600
+        private const val WORDS_AT_ONCE = 3
 
         /** In milliseconds. */
-        const val OPEN_FOR = 900_000L
+        private const val OPEN_FOR = 900_000L
 
-        val ANSWER =
+        private val ANSWER =
             """
             The loader is faster now:
 
@@ -100,7 +178,7 @@ internal class SampleScenes(
             All 12 tests pass. If it looks too fast on a phone, `beat` is the only number to change.
             """.trimIndent()
 
-        const val QUESTION = """
+        private const val QUESTION = """
             {"sessionId":"s","questionId":"{id}","toolCallId":"{id}","source":"native_dialog","blocking":true,
             "expiresAt":{end},"questions":[{"id":"q0","prompt":"Which loader should a working row show?","header":
             "Loader","multiSelect":false,"options":[{"id":"o0","label":"Run stream (Recommended)","description":
@@ -108,7 +186,7 @@ internal class SampleScenes(
             "allowOther":true}]}
         """
 
-        const val APPROVAL = """
+        private const val APPROVAL = """
             {"sessionId":"s","executionId":"s","toolCall":{"toolCallId":"{id}","title":"Run: pnpm test:ios","kind":
             "execute","status":"pending","rawInput":{"command":"pnpm test:ios","description":"Run the iOS tests"}},
             "options":[{"optionId":"allow_once","name":"Allow once","kind":"allow_once"},{"optionId":"allow_always",
@@ -116,7 +194,7 @@ internal class SampleScenes(
             "reject_once"}]}
         """
 
-        const val PLAN = """
+        private const val PLAN = """
             {"sessionId":"s","executionId":"s","allowLocalPolicies":false,"toolCall":{"toolCallId":"{id}","title":
             "ExitPlanMode","kind":"switch_mode","status":"pending","rawInput":{"plan":
             "# Make the loader faster\n\n1. Change the beat from 95 to 80 ms\n2. Run the tests\n3. Compare both phones"}},

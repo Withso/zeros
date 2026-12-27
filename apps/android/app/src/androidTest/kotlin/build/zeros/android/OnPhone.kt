@@ -1,7 +1,11 @@
 package build.zeros.android
 
+import android.view.WindowInsets
+import android.view.WindowInsetsAnimation
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.FontScale
 import androidx.compose.ui.test.WindowInsets
@@ -31,10 +35,26 @@ internal fun OnPhone(
                 .setInsets(Type.ime(), Insets.of(0, 0, 0, keyboard.roundToPx()))
                 .build()
         }
+    val window = LocalView.current.rootView
+    DisposableEffect(window) {
+        window.setWindowInsetsAnimationCallback(StandStill)
+        onDispose { window.setWindowInsetsAnimationCallback(null) }
+    }
     DeviceConfigurationOverride(
         DeviceConfigurationOverride.WindowInsets(insets) then DeviceConfigurationOverride.FontScale(SMALL_TEXT),
         content,
     )
+}
+
+/**
+ * The phone has a keyboard of its own, which comes up when a test writes. The edges above don't hold it back while it
+ * moves, so it would push the screen up and down again, and a tap in that moment would miss.
+ */
+private object StandStill : WindowInsetsAnimation.Callback(DISPATCH_MODE_STOP) {
+    override fun onProgress(
+        insets: WindowInsets,
+        runningAnimations: List<WindowInsetsAnimation>,
+    ): WindowInsets = insets
 }
 
 private const val SMALL_TEXT = 0.888f

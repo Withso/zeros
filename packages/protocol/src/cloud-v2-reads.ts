@@ -32,7 +32,7 @@ export const READ_LIMITS = {
  * held to this one by a parity test. */
 export const READ_OPERATIONS: readonly string[] = [
   "workspace.list", "workspace.get", "workspace.resources", "skills.list",
-  "file.read", "file.readRange", "file.tree", "file.ignored", "fs.listDir",
+  "file.read", "file.readRange", "file.tree", "file.ignored", "file.search", "fs.listDir",
   "chats.list", "chats.changes", "chats.titleSeeds", "chats.summariesForFolder", "messages.window", "messages.changes", "messages.windowOlder", "messages.windowPart", "messages.rowPart", "messages.search",
   "turns.get", "turns.list", "turns.diff", "turns.commits",
   "git.status", "git.changeCounts", "git.changeLineCounts", "git.hasChanges", "git.diff", "git.show", "git.blame", "git.log",

@@ -1,0 +1,515 @@
+package build.zeros.session.workspace
+
+import android.content.Context
+import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.unit.dp
+import build.zeros.core.Workspace
+import build.zeros.core.changes.TurnChanges
+import build.zeros.core.changes.TurnChangesReader
+import build.zeros.core.changes.turnPullRequest
+import build.zeros.core.chat.Chat
+import build.zeros.core.composer.UnsentDraft
+import build.zeros.core.home.Connection
+import build.zeros.core.home.OpenWorkspace
+import build.zeros.core.home.OrganizationHome
+import build.zeros.core.home.hasOpenTurn
+import build.zeros.core.live.LiveState
+import build.zeros.core.pulls.AgentJob
+import build.zeros.core.pulls.JobOutcome
+import build.zeros.core.pulls.MergedPullRequest
+import build.zeros.core.pulls.PullRequestPageState
+import build.zeros.core.pulls.merged
+import build.zeros.core.pulls.pullRequestPlace
+import build.zeros.core.rooms.DetailsLinks
+import build.zeros.core.rooms.Room
+import build.zeros.core.rooms.RoomsState
+import build.zeros.core.rooms.SessionNotice
+import build.zeros.core.rooms.SessionNotices
+import build.zeros.core.rooms.SessionRights
+import build.zeros.core.rooms.WorkspaceRooms
+import build.zeros.core.transcripts.ReadTranscript
+import build.zeros.core.transcripts.TranscriptUse
+import build.zeros.session.WhileStarted
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.launch
+
+/** What the [WorkspaceDesk] leaves to the rest of the session. What is null isn't offered. */
+public class WorkspaceDeskRequests(
+    /** Gives a job to the agent of a session, as a message of the person. False if it can't take one now. */
+    public val send: (suspend (chatId: String, job: AgentJob) -> Boolean)? = null,
+    /** Shows one message of a session, which is on screen by then. */
+    public val goTo: ((chatId: String, messageId: String) -> Unit)? = null,
+    public val openContext: (() -> Unit)? = null,
+    public val openTools: (() -> Unit)? = null,
+)
+
+/**
+ * Everything around the sessions of one workspace that opens over the one on screen: menus, pages, sheets and questions.
+ * [Over] draws it, and the rest of this is for the places of the session's frame.
+ */
+@Stable
+public class WorkspaceDesk internal constructor(
+    internal val home: OrganizationHome,
+    private val workspaceId: String,
+    seen: SeenOnDesk,
+    internal val opened: OpenedOnDesk,
+    internal val notices: SessionNotices,
+    private val scope: CoroutineScope,
+    private val phone: DeskPhone,
+    internal val textSize: FileTextSize,
+) {
+    internal val rooms: WorkspaceRooms = home.rooms.open(workspaceId)
+
+    internal val workspace: Workspace? by seen.workspace
+    internal val around: OpenWorkspace? by seen.around
+    internal val sessions: RoomsState by seen.sessions
+    internal val connection: Connection by seen.connection
+    internal val links: DetailsLinks? by seen.links
+    internal val requests: WorkspaceDeskRequests by seen.requests
+    internal val drafts: Flow<Map<String, UnsentDraft>> by seen.drafts
+    internal val rights: SessionRights? by derivedStateOf { workspace?.let { SessionRights.of(it, home.viewerId) } }
+
+    /** An agent has an open turn in one of the sessions, not only in the one on screen. */
+    internal val isAgentWorking: Boolean by derivedStateOf { seen.agents.value.hasOpenTurn }
+
+    /** The one that gets a new name. It can be deleted on another device in the meantime, and then there is nothing to ask. */
+    internal val renaming: Room? get() = opened.renaming?.let(sessions::room)
+
+    /** The session on screen, once the server knows it. */
+    internal val chat: Chat?
+        get() = sessions.current?.takeUnless(Room::isNew)?.let { home.chats.open(workspaceId, it.id) }
+
+    /** How many places on the screen show something of the changes. */
+    internal var changesFollowed: Int = 0
+
+    private val turns = TurnChangesReader()
+
+    // For the frame of the session.
+
+    /** Opens the menu of all sessions. Null where it would hold nothing but the one on screen. */
+    public val onSessions: (() -> Unit)?
+        get() {
+            val count = sessions.open.orEmpty().size + sessions.closed.size
+            return if (count > 1 || sessions.rights.canStart) ({ open(DeskMenu.Sessions) }) else null
+        }
+
+    /** Opens the menu of the one on screen. */
+    public val onMore: (() -> Unit)? get() = if (workspace == null) null else ({ open(DeskMenu.More) })
+
+    /** Nothing below can be reached. */
+    public val isCovered: Boolean
+        get() =
+            opened.pages.isNotEmpty() ||
+                opened.sheet != null ||
+                opened.menu != null ||
+                renaming != null ||
+                sessions.question != null
+
+    /** The one thing to say below the title. */
+    @Composable
+    public fun notice(): (@Composable () -> Unit)? {
+        val missed =
+            chat
+                ?.state
+                ?.collectAsState()
+                ?.value
+                ?.failure
+        return sessionNotice(
+            notices = notices,
+            rooms = sessions,
+            connection = connection,
+            isMissed = missed != null,
+            rights = rights,
+            actions =
+                remember(this) {
+                    SessionNoticeActions(
+                        onTryAgain = { scope.launch { chat?.refresh() } },
+                        onUndo = rooms::undo,
+                        onForgetClosed = rooms::forgetClosed,
+                        onForgetRefusal = rooms::forgetRefusal,
+                    )
+                },
+            hasSession = sessions.current != null,
+        )
+    }
+
+    /** The cards above the message field that are about the workspace. Where one has less room than it needs, it waits. */
+    @Composable
+    public fun Cards(modifier: Modifier = Modifier) {
+        val setup = around?.setup ?: return
+        val state by setup.state.collectAsState()
+        SetupCard(
+            state = state,
+            onShow = { open(DeskSheet.SetupOutput) },
+            onRepair = repair,
+            // Each card in this place leaves that much below itself.
+            modifier = Modifier.padding(bottom = 6.dp),
+            place = modifier,
+        )
+    }
+
+    // For the messages.
+
+    /** What the turn changed that the message [turnId] began. Nothing for one that changed nothing. */
+    @Composable
+    public fun TurnEnd(
+        turnId: String,
+        /** Only the last one tells about the pull request, which belongs to the whole branch. */
+        isLast: Boolean,
+        modifier: Modifier = Modifier,
+    ) {
+        val chat = chat ?: return
+        val transcript =
+            chat.state
+                .collectAsState()
+                .value.transcript
+        // It began before the first loaded message.
+        val opening = transcript?.opening?.takeIf { it.id == turnId }?.payload
+        val payload = transcript?.messages?.find { it.id == turnId }?.payload ?: opening ?: return
+        val chatId = chat.address.chatId
+        var changes by remember(turnId, payload) { mutableStateOf(turns.known(chatId, turnId, payload)) }
+        LaunchedEffect(turnId, payload) { changes = turns.read(chatId, turnId, payload) }
+        val turn = changes ?: return
+        TurnChangesBox(
+            files = turn.files,
+            pullRequest = if (isLast) workspace?.turnPullRequest(pull()) else null,
+            onChanges = { openChanges(turn) },
+            onPullRequest = { open(DeskPage.PullRequest) },
+            modifier = modifier,
+        )
+    }
+
+    /** The pull request of the branch once it was merged, for its line between the messages. */
+    @Composable
+    public fun merged(): MergedPullRequest? {
+        val merged = pull()?.pull?.merged
+        val page = around?.pullRequest?.collectAsState()?.value
+        // Wherever it was merged, the workspace knows that it was, but not when.
+        if (merged == null && page != null && workspace?.pullRequestPlace()?.known?.state == "merged") {
+            WhileStarted(page) { page.refresh() }
+        }
+        return merged
+    }
+
+    @Composable
+    private fun pull(): PullRequestPageState? =
+        around
+            ?.pullRequest
+            ?.collectAsState()
+            ?.value
+            ?.state
+            ?.collectAsState()
+            ?.value
+
+    /** For the page of a file while the workspace sleeps. */
+    @Composable
+    public fun Asleep() {
+        around?.let { WorkspaceAsleepPage(it.sleep) }
+    }
+
+    public fun openPullRequest(): Unit = open(DeskPage.PullRequest)
+
+    /** All changes of the branch, or first the ones of one [turn]. */
+    public fun openChanges(turn: TurnChanges? = null) {
+        around?.changes?.open(turn)
+        open(DeskPage.Changes)
+    }
+
+    // What opens and closes.
+
+    internal fun open(menu: DeskMenu) {
+        phone.focus.clearFocus()
+        opened.menu = menu
+    }
+
+    internal fun open(sheet: DeskSheet) {
+        phone.focus.clearFocus()
+        opened.sheet = sheet
+    }
+
+    internal fun open(page: DeskPage) {
+        phone.focus.clearFocus()
+        opened.sheet = null
+        opened.pages = opened.pages - page + page
+    }
+
+    internal fun closePage() {
+        opened.pages = opened.pages.dropLast(1)
+    }
+
+    /** Back to the session, whatever is open. */
+    internal fun closeAll() {
+        opened.menu = null
+        opened.sheet = null
+        opened.pages = emptyList()
+    }
+
+    internal fun show(
+        room: Room,
+        messageId: String? = null,
+    ) {
+        closeAll()
+        rooms.show(room.id)
+        if (messageId != null) requests.goTo?.invoke(room.id, messageId)
+    }
+
+    internal fun start() {
+        closeAll()
+        rooms.start()
+    }
+
+    // What the person asks for.
+
+    /** Null where nothing can be sent. */
+    internal val repair: (() -> Unit)?
+        get() {
+            val send = requests.send ?: return null
+            val around = around ?: return null
+            return {
+                // The computer is asked for the output first, and the person can be somewhere else by then.
+                val asked = sessions.current
+                around.carryOut {
+                    around.setup.repair { job -> send(agentSession(asked?.let { sessions.room(it.id) }), job) }
+                    if (!around.setup.state.value.needsCard && opened.sheet == DeskSheet.SetupOutput) {
+                        opened.sheet = null
+                    }
+                }
+            }
+        }
+
+    /** Null where nothing can be sent. */
+    internal val createPullRequest: (() -> Unit)?
+        get() {
+            val send = requests.send ?: return null
+            val around = around ?: return null
+            return {
+                // The server takes a while, and the person can be somewhere else by then.
+                val asked = sessions.current
+                around.carryOut {
+                    around.changes.createPullRequest { job ->
+                        send(agentSession(asked?.let { sessions.room(it.id) }), job)
+                    }
+                }
+            }
+        }
+
+    internal fun give(job: suspend (OpenWorkspace) -> AgentJob) {
+        val around = around ?: return
+        val send = requests.send ?: return
+        closeAll()
+        val session = agentSession()
+        around.carryOut { around.changes.giveJob { send(session, job(around)) } }
+    }
+
+    /** Shows what became of a job. The phone can have been turned since the person asked for it. */
+    internal fun tell(outcome: JobOutcome) {
+        around?.changes?.forgetOutcome()
+        if (outcome.createsPullRequest && DeskPage.Changes in opened.pages) closeAll()
+        if (!outcome.isGiven) notices.say(SessionNotice.NotGiven)
+    }
+
+    /** The details say why something of the menu didn't happen. */
+    internal fun openMissed() {
+        around?.details?.forgetMissed()
+        // Somebody else can have brought it back by then.
+        if (rights?.isArchived == true) open(DeskSheet.Details)
+    }
+
+    /** The one on screen works on it, where it still can. */
+    private fun agentSession(room: Room? = sessions.current): String =
+        room?.takeUnless { it.isClosed }?.id ?: rooms.start()
+
+    internal fun copy(text: String) {
+        copyText(phone.context, text)?.let(notices::say)
+    }
+
+    /** Copies or shares the session on screen. The phone may have to read all of it first. */
+    internal fun askFor(use: TranscriptUse) {
+        val chat = chat ?: return
+        around?.transcript?.ask(chat, sessions.current?.title, use)
+    }
+
+    /** Carries out what the person wanted with a session that was read. */
+    internal fun handOver(read: ReadTranscript) {
+        around?.transcript?.forget()
+        val text = read.text
+        val notice =
+            when {
+                text == null -> SessionNotice.NotLoaded
+                read.use != TranscriptUse.Share -> copyText(phone.context, text)
+                else -> shareText(phone.context, text, read.title ?: workspace?.displayName.orEmpty())
+            }
+        notice?.let(notices::say)
+    }
+
+    internal fun browse(url: String) {
+        try {
+            phone.browser.openUri(url)
+        } catch (_: IllegalArgumentException) {
+            // This phone has nothing that opens web pages.
+        }
+    }
+
+    internal fun launch(action: suspend () -> Unit) {
+        scope.launch { action() }
+    }
+}
+
+/** What is known of the workspace now. */
+internal class SeenOnDesk(
+    val workspace: State<Workspace?>,
+    val around: State<OpenWorkspace?>,
+    val sessions: State<RoomsState>,
+    /** What the agents are at, by session. */
+    val agents: State<Map<String, LiveState>>,
+    val connection: State<Connection>,
+    val links: State<DetailsLinks?>,
+    val requests: State<WorkspaceDeskRequests>,
+    val drafts: State<Flow<Map<String, UnsentDraft>>>,
+)
+
+/** What only this activity can do. */
+internal class DeskPhone(
+    val context: Context,
+    val focus: FocusManager,
+    val browser: UriHandler,
+)
+
+internal enum class DeskMenu { Sessions, More, Share }
+
+internal enum class DeskPage { Sessions, Changes, PullRequest }
+
+internal enum class DeskSheet { Details, SetupOutput, Messages }
+
+/** What is open. Pages, sheets and a name that is being written are open again after the phone was turned, or the app was closed by Android. */
+@Stable
+internal class OpenedOnDesk(
+    pages: List<DeskPage> = emptyList(),
+    sheet: DeskSheet? = null,
+    renaming: String? = null,
+) {
+    var menu: DeskMenu? by mutableStateOf(null)
+
+    /** The ID of the session whose new name is being written. */
+    var renaming: String? by mutableStateOf(renaming)
+
+    /** The last one is on top. */
+    var pages: List<DeskPage> by mutableStateOf(pages)
+    var sheet: DeskSheet? by mutableStateOf(sheet)
+
+    companion object {
+        val Saver: Saver<OpenedOnDesk, Any> =
+            listSaver(
+                save = { opened -> listOf(opened.sheet?.name, opened.renaming) + opened.pages.map { it.name } },
+                restore = { names ->
+                    OpenedOnDesk(
+                        pages = names.drop(2).filterNotNull().map(DeskPage::valueOf),
+                        sheet = names[0]?.let(DeskSheet::valueOf),
+                        renaming = names[1],
+                    )
+                },
+            )
+    }
+}
+
+/** The desk of the workspace that is open in a session's screen. */
+@Composable
+public fun rememberWorkspaceDesk(
+    home: OrganizationHome,
+    workspaceId: String,
+    connection: Connection,
+    /** Null as long as nobody knows where this organization is on the web. */
+    links: DetailsLinks?,
+    requests: WorkspaceDeskRequests,
+    /** What the person has written in the workspace and not sent, by the session. Has to stay the same one. */
+    drafts: Flow<Map<String, UnsentDraft>>,
+): WorkspaceDesk {
+    val context = LocalContext.current
+    val focus = LocalFocusManager.current
+    val browser = LocalUriHandler.current
+    val scope = rememberCoroutineScope()
+    val opened = rememberSaveable(workspaceId, saver = OpenedOnDesk.Saver) { OpenedOnDesk() }
+    val textSize = rememberSaveable(saver = FileTextSize.Saver) { FileTextSize() }
+    val workspace = remember(home, workspaceId) { home.workspace(workspaceId) }.collectAsState(initial = null)
+    val isKnown = workspace.value != null
+    // It stays the same one, whatever is new about the workspace.
+    val around =
+        remember(home, workspaceId, isKnown) { workspace.value?.let(home.workspaces::open) }
+    val seen =
+        SeenOnDesk(
+            workspace = workspace,
+            around = rememberUpdatedState(around),
+            sessions =
+                home.rooms
+                    .open(workspaceId)
+                    .state
+                    .collectAsState(),
+            agents =
+                remember(home, workspaceId) { home.agents(workspaceId) }.collectAsState(initial = emptyMap()),
+            connection = rememberUpdatedState(connection),
+            links = rememberUpdatedState(links),
+            requests = rememberUpdatedState(requests),
+            drafts = rememberUpdatedState(drafts),
+        )
+    val desk =
+        remember(home, workspaceId, context, focus, browser) {
+            WorkspaceDesk(
+                home = home,
+                workspaceId = workspaceId,
+                seen = seen,
+                opened = opened,
+                notices = SessionNotices(scope) { noticeTime(context, it) },
+                scope = scope,
+                phone = DeskPhone(context, focus, browser),
+                textSize = textSize,
+            )
+        }
+    if (around != null) {
+        WhileStarted(around) { around.setup.stayCurrent() }
+        WhileStarted(around, desk) {
+            around.transcript.read
+                .filterNotNull()
+                .collect(desk::handOver)
+        }
+        WhileStarted(around, desk) {
+            around.changes.outcome
+                .filterNotNull()
+                .collect(desk::tell)
+        }
+        WhileStarted(around, desk) {
+            around.details.missed
+                .filterNotNull()
+                .collect { desk.openMissed() }
+        }
+        val activity = LocalActivity.current
+        DisposableEffect(around, activity) {
+            onDispose { if (activity?.isChangingConfigurations != true) around.transcript.forget() }
+        }
+    }
+    return desk
+}

@@ -569,6 +569,31 @@ class AskSessionTest {
         }
 
     @Test
+    fun `it says when the workspace has told all that waits`() =
+        runTest {
+            val phone = AskPhone(this)
+            phone.link.asks(question, isHeard = false)
+            assertFalse(phone.session.state.value.isComplete)
+            phone.link.opens()
+            phone.pass(1.seconds)
+            assertEquals(listOf(QUESTION), phone.ids)
+            assertFalse(phone.session.state.value.isComplete, "another one can follow")
+            phone.pass()
+            assertTrue(phone.session.state.value.isComplete)
+            // The cards stay while the link opens again, so this does as well.
+            phone.link.breaks()
+            phone.link.opens()
+            assertTrue(phone.session.state.value.isComplete)
+
+            for (state in listOf(LinkState.Asleep, LinkState.Refused)) {
+                val other = AskPhone(this)
+                other.link.state.value = state
+                other.pass(1.seconds)
+                assertTrue(other.session.state.value.isComplete, "nobody waits there")
+            }
+        }
+
+    @Test
     fun `an ask that comes again keeps its card, its time and its answer`() =
         runTest {
             val phone = phone(question)

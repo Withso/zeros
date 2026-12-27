@@ -157,6 +157,18 @@ class PlanSessionTest {
         }
 
     @Test
+    fun `words of an answer that didn't arrive come back when another one goes`() =
+        runTest {
+            val phone = live()
+            phone.link.fault = FakeLink.Fault.Invalid
+            phone.answer(Answer.Reject("Two steps"))
+            phone.pass(1.seconds)
+            assertEquals(Delivery.NotDelivered(Answer.Reject("Two steps")), phone.front.delivery)
+            phone.answer(Answer.Approve())
+            assertEquals(listOf("Two steps"), phone.returned)
+        }
+
+    @Test
     fun `another decision that is held back when Claude stops waiting`() =
         runTest {
             val phone = live()

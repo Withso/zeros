@@ -95,6 +95,9 @@ describe("parseBridgeMessage — trust-boundary validation", () => {
       expect(safeParseClientBridgeMessage(frame)).toEqual(frame);
     }
     expect(safeParseClientBridgeMessage({ ...legacy, inputSource: "unknown" })).toBeNull();
+    const clear = { ...legacy, data: "", clear: true };
+    expect(safeParseClientBridgeMessage(clear)).toEqual(clear);
+    expect(safeParseClientBridgeMessage({ ...clear, clear: "yes" })).toBeNull();
   });
 
   it("rejects type-confused payloads on remote write-reaching types", () => {

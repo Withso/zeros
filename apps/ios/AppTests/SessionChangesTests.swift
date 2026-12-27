@@ -1,0 +1,581 @@
+import Foundation
+import Testing
+import ZerosCore
+@testable import Zeros
+
+private let place = ChatCacheKey.Workspace(account: FixtureTransport.account, organizationID: "22222222-2222-4222-8222-222222222222",
+                                            workspaceID: SessionSampleTransport.workspaceID)
+
+nonisolated private func value<Value: Decodable>(_ json: CloudJSONValue) throws -> Value {
+    try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(json))
+}
+
+/// The words of the line above the message field and of the pull request's sheet.
+@MainActor struct SessionPullRequestFaceTests {
+    private typealias Face = SessionPullRequestFace
+
+    private func face(_ stage: PullRequestStage) -> Face { .of(stage, number: 1598, base: "main") }
+
+    @Test func eachStageHasItsWordsAndItsStep() {
+        let all: [(PullRequestStage, String, String, Face.Step?, Face.Tone)] = [
+            (.merged, "Merged", "Merged", .archive, .merged), (.closed, "Closed", "Closed", .archive, .quiet),
+            (.draft, "Draft pull request", "Draft", nil, .quiet), (.open, "Pull request open", "Open", nil, .quiet),
+            (.checking, "Pull request open", "Open", nil, .quiet), (.queued(position: 3), "In merge queue", "Open, number 3 in the merge queue", nil, .quiet),
+            (.queued(position: nil), "In merge queue", "Open, in merge queue", nil, .quiet), (.autoMerge, "Auto-merge on", "Open, merges by itself", nil, .quiet),
+            (.ready(allowed: true), "Ready to merge", "Open, ready to merge", .merge, .good), (.ready(allowed: false), "Ready to merge", "Open, ready to merge", nil, .good),
+            (.failed(1), "1 check failed", "Open, 1 check failed", .fix, .bad), (.failed(2), "2 checks failed", "Open, 2 checks failed", .fix, .bad),
+            (.notMergeable, "Can’t be merged yet", "Open, can’t be merged yet", nil, .bad),
+            (.waitingForApproval(1), "1 check waits for approval", "Open, 1 check waits for approval", nil, .quiet),
+            (.waitingForApproval(2), "2 checks wait for approval", "Open, 2 checks wait for approval", nil, .quiet),
+            (.pending(1), "1 check pending", "Open, 1 check pending", nil, .quiet), (.pending(3), "3 checks pending", "Open, 3 checks pending", nil, .quiet),
+            (.conflicts, "Merge conflicts", "Open, merge conflicts", .resolve, .bad), (.behind, "Behind main", "Open, behind main", nil, .quiet),
+            (.waitingForReview, "Waiting for review", "Open, waiting for review", nil, .quiet), (.blocked, "Blocked from merging", "Open, blocked from merging", nil, .quiet),
+        ]
+        for (stage, words, line, step, tone) in all {
+            let face = face(stage)
+            #expect(face.words == words && face.step == step && face.tone == tone, "\(stage)")
+            #expect(Face.line(stage, base: "main") == line, "\(stage)")
+        }
+    }
+
+    @Test func theNumberMakesRoomForTheButton() {
+        #expect(face(.failed(2)).number == nil && face(.conflicts).number == nil)
+        #expect(face(.ready(allowed: true)).number == 1598 && face(.open).number == 1598 && face(.merged).number == 1598)
+    }
+
+    @Test func changesWithoutAPullRequest() {
+        #expect(Face.changes(1).words == "1 changed file" && Face.changes(4).words == "4 changed files")
+        #expect(Face.changes(4).step == .create)
+        #expect(Face.changes(4).offering { _ in false }.step == nil)
+        #expect(Face.changes(4).offering { $0 == .create }.step == .create)
+    }
+
+    @Test func checksInTheSheet() throws {
+        let checks: CloudPullRequestChecks = try value(["checks": [
+            ["name": "Build", "status": "completed", "conclusion": "success", "startedAt": 0, "completedAt": 372_000, "detailsUrl": "https://example.invalid/1"],
+            ["name": "Tests", "status": "in_progress", "startedAt": 100_000, "detailsUrl": "javascript:alert(1)"],
+            ["name": "Scan", "status": "completed", "conclusion": "failure", "startedAt": 0, "completedAt": 20_000],
+        ], "expected": [["name": "Review"]]])
+        let lines = SessionCheckLine.all(checks, now: Date(timeIntervalSince1970: 340))
+        #expect(lines.map(\.name) == ["Scan", "Build", "Tests", "Review"])
+        #expect(lines.map(\.time) == ["20s", "6m", "4m", nil])
+        #expect(lines.map(\.outcome) == [.failed, .passed, .running, .queued])
+        // Only a page on the web is opened.
+        #expect(lines.map { $0.page?.absoluteString } == [nil, "https://example.invalid/1", nil, nil])
+        #expect(lines[3].spoken == "Review, not started")
+        #expect(lines[1].spoken == "Build, passed, 6 minutes")
+        #expect(SessionCheckLine(id: 0, name: "Tests", outcome: .running, seconds: 118, page: nil).spoken == "Tests, running, 1 minute")
+        #expect(SessionCheckLine.all(nil, now: Date()).isEmpty)
+    }
+
+    @Test(arguments: [(0.4, nil), (1, "1s"), (59.9, "59s"), (60, "1m"), (3_599, "59m"), (3_600, "1h"), (3_905, "1h 5m")] as [(Double, String?)])
+    func shortTimes(_ seconds: Double, _ time: String?) {
+        #expect(SessionCheckLine(id: 0, name: "", outcome: .passed, seconds: seconds, page: nil).time == time)
+    }
+}
+
+/// The words of the changes sheet and of one file.
+@MainActor struct SessionChangeWordsTests {
+    private func file(_ added: Int?, _ removed: Int?, _ kind: ChangedFile.Kind = .modified, old: String? = nil) -> ChangedFile {
+        ChangedFile(repositoryPath: "App/Row\(added ?? 0)-\(removed ?? 0).swift", oldPath: old, kind: kind, additions: added, deletions: removed)
+    }
+
+    @Test func totals() {
+        #expect(SessionChangeWords.total(WorkspaceChanges([file(6, 2), file(178, 195)])) == "2 files, 184 lines added, 197 removed")
+        #expect(SessionChangeWords.total(WorkspaceChanges([file(1, 0)])) == "1 file, 1 line added")
+        #expect(SessionChangeWords.total(WorkspaceChanges([file(0, 1)])) == "1 file, 1 line removed")
+        #expect(SessionChangeWords.total(WorkspaceChanges([file(0, 88, .deleted)])) == "1 file, 88 lines removed")
+        #expect(SessionChangeWords.total(WorkspaceChanges([file(nil, nil, .added)])) == "1 file")
+    }
+
+    @Test func rowsForVoiceOver() {
+        #expect(SessionChangeWords.spoken(file(6, 2)) == "Row6-2.swift, changed, 6 lines added, 2 removed")
+        #expect(SessionChangeWords.spoken(file(nil, nil, .added)) == "Row0-0.swift, new")
+        #expect(SessionChangeWords.spoken(file(0, 0, .renamed, old: "App/Old.swift")) == "Row0-0.swift, renamed, was Old.swift")
+        // Moved to another folder under its own name.
+        #expect(file(0, 0, .renamed, old: "Other/Row0-0.swift").oldName == nil)
+        #expect(["M", "A", "D", "R", "C"] == [.modified, .added, .deleted, .renamed, .conflicted].map(SessionChangeWords.letter))
+    }
+
+    @Test func linesOfADiff() {
+        let one = FileChange.Passage(lines: [.init(.context, 24, "a"), .init(.removed, 26, "  let waiting: Bool"), .init(.added, 1_026, "漢字漢字")])
+        #expect(SessionDiffWords.title(one) == "Lines 24 to 1026")
+        #expect(SessionDiffWords.title(FileChange.Passage(lines: [.init(.added, 5, "x")])) == "Line 5")
+        #expect(SessionDiffWords.spoken(one.lines[1]) == "Line 26, removed, let waiting: Bool")
+        #expect(SessionDiffWords.spoken(one.lines[0]) == "Line 24, a")
+        #expect(SessionDiffWords.spoken(.init(.added, 28, "  ")) == "Line 28, added, empty")
+        #expect(SessionDiffWords.digits([one]) == 4 && SessionDiffWords.digits([]) == 2)
+        #expect(SessionDiffWords.longest([one])?.number == 26)
+        // Four wide letters take the room of eight.
+        #expect(SessionDiffWords.longest([FileChange.Passage(lines: [.init(.context, 1, "1234567"), .init(.context, 2, "漢字漢字")])])?.number == 2)
+        #expect(SessionDiffWords.shown(.init(.added, 1, String(repeating: "x", count: 5_000))).count == SessionDiffWords.limit)
+    }
+
+    private func row(_ more: [String: CloudJSONValue]) async throws -> CloudWorkspaceDocument {
+        try await SessionSampleTransport(SessionSample(workspace: more), base: FixtureTransport()).detail(place).workspace
+    }
+
+    @Test func aFilesPathOnTheWholeComputer() async throws {
+        let row = try await row(["checkoutPath": "/workspace/zeros"])
+        let full = SessionFilePath("/workspace/zeros/apps/ios/App/Row.swift", in: row)
+        #expect(full.name == "Row.swift" && full.folder == "apps/ios/App" && full.inWorkspace)
+        let own = SessionFilePath("App/Row.swift", in: row)
+        #expect(own.path == "App/Row.swift" && own.inWorkspace)
+        let outside = SessionFilePath("/tmp/README.md", in: row)
+        #expect(outside.folder == "tmp" && !outside.inWorkspace)
+        // The one that changed is another README.
+        let changes = WorkspaceChanges([ChangedFile(repositoryPath: "README.md", kind: .modified)])
+        #expect(SessionFilePath("/workspace/zeros/docs/README.md", in: row).file(in: changes) == nil)
+        #expect(SessionFilePath("/workspace/zeros/README.md", in: row).file(in: changes) != nil)
+        #expect(SessionFilePath("/somewhere/README.md", in: nil).file(in: changes) != nil)
+    }
+}
+
+/// A pull request read from a server that says what the test wants.
+@MainActor struct PullRequestWorkTests {
+    private func pull(_ more: [String: CloudJSONValue] = [:]) -> CloudJSONValue {
+        let fields: [String: CloudJSONValue] = ["number": 7, "state": "ready", "url": "https://example.invalid/7", "headSha": "aaa", "baseSha": "bbb",
+                                                "mergeableState": "clean", "isMergeable": true, "canMerge": true, "allowedMergeMethods": ["squash"]]
+        return .object(fields.merging(more) { $1 })
+    }
+
+    private func work(_ server: GithubScript, recorded: @escaping () -> CloudGithubRepositoryState? = { nil }) -> PullRequestWork {
+        PullRequestWork(workspace: place, transport: server, now: { Date(timeIntervalSince1970: 50) }, documented: recorded)
+    }
+
+    private func recorded(_ number: Int64?, _ state: String?) throws -> CloudGithubRepositoryState {
+        try value(["repositoryId": "1", "baseBranch": "main", "prNumber": number.map { .integer($0) } ?? .null, "prState": state.map { .string($0) } ?? .null,
+                   "prUrl": number.map { .string("https://example.invalid/\($0)") } ?? .null])
+    }
+
+    @Test func aNewPullRequestIsFoundAndThenRead() async throws {
+        let server = GithubScript(["gh.prSync": [["number": 7, "state": "ready"]], "gh.prGet": [pull()], "gh.prChecks": [["checks": [], "total": 0]]])
+        let work = work(server)
+        #expect(work.stage == nil && !work.none)
+        await work.read()
+        #expect(work.stage == .ready(allowed: true) && work.number == 7 && !work.missed && !work.loading)
+        #expect(await server.ops == ["gh.prChecks", "gh.prGet", "gh.prSync"])
+        // From now on its number is known.
+        await work.read()
+        #expect(await server.count("gh.prSync") == 1)
+    }
+
+    @Test func thereIsNone() async throws {
+        let server = GithubScript(["gh.prSync": [nil]])
+        var document = try recorded(3, "ready")
+        let work = work(server) { document }
+        // Known from the document, before GitHub is asked: it is read by its number.
+        #expect(work.stage == .open && work.number == 3 && work.url?.absoluteString == "https://example.invalid/3")
+        document = try recorded(3, "closed")
+        #expect(work.stage == .closed)
+        await work.read()
+        #expect(work.none && work.stage == nil && work.number == nil && work.url == nil)
+        // A newer one in the document counts, the same one doesn't.
+        document = try recorded(4, "ready")
+        #expect(work.stage == .open && work.number == 4)
+    }
+
+    @Test func aFailedReadKeepsWhatWasKnown() async throws {
+        let server = GithubScript(["gh.prSync": [pull()], "gh.prGet": [pull()], "gh.prChecks": [["checks": []]]])
+        let work = work(server)
+        await work.read()
+        await server.refuse("gh.prGet", CloudRefusal(status: 503, code: "unavailable"))
+        await work.read()
+        #expect(work.missed && work.stage == .ready(allowed: true))
+        await server.refuse("gh.prGet", nil)
+        // Checks that can't be read leave the rest.
+        await server.refuse("gh.prChecks", CloudRefusal(status: 403, code: "forbidden"))
+        await work.read()
+        #expect(!work.missed && work.stage == .ready(allowed: true) && work.checks != nil)
+    }
+
+    @Test func aClosedOneThatOpensAgain() async throws {
+        let server = GithubScript(["gh.prSync": [pull(["state": "closed"]), pull()], "gh.prGet": [pull()], "gh.prChecks": [["checks": []]]])
+        let work = work(server)
+        await work.read()
+        #expect(work.stage == .closed)
+        await work.read()
+        #expect(work.stage == .ready(allowed: true))
+    }
+
+    @Test func itAsksLessOftenOnceNothingMoves() async throws {
+        let server = GithubScript(["gh.prSync": [pull()], "gh.prGet": [pull(["mergeableState": "unknown"]), pull(), pull(["state": "merged"])], "gh.prChecks": [["checks": []]]])
+        let work = work(server)
+        #expect(work.pause(after: 0) == .seconds(300))
+        await work.read()
+        #expect(work.stage == .checking)
+        #expect([0, 1, 2, 3].map(work.pause) == [.seconds(5), .seconds(10), .seconds(20), .seconds(60)])
+        await work.read()
+        #expect(work.pause(after: 0) == .seconds(60))
+        await work.read()
+        #expect(work.stage == .merged && work.pause(after: 0) == nil)
+        // Merged is the end: following it reads once and stops.
+        await work.follow()
+        #expect(work.stage == .merged)
+    }
+
+    @Test func mergingSendsWhatWasJustRead() async throws {
+        let merged = pull(["state": "merged"])
+        let server = GithubScript(["gh.prSync": [pull(), merged], "gh.prGet": [pull()], "gh.prChecks": [["checks": []]], "gh.prMerge": [["merged": true]]])
+        let work = work(server)
+        await work.read()
+        #expect(await work.merge())
+        #expect(work.stage == .merged && work.refusal == nil && !work.merging)
+        let calls = await server.calls.filter { $0.op == .merge }
+        let sent: CloudJSONValue = try value(try JSONDecoder().decode(CloudJSONValue.self, from: JSONEncoder().encode(try #require(calls.first))))
+        #expect(calls.count == 1)
+        #expect(sent == ["op": "gh.prMerge", "params": ["prNumber": 7, "headSha": "aaa", "baseSha": "bbb", "method": "squash"], "expected": ["repositoryId": "1"]])
+    }
+
+    @Test func anAnswerFromBeforeTheMergeDoesNotTakeItBack() async throws {
+        let server = GithubScript(["gh.prSync": [pull()], "gh.prGet": [pull()], "gh.prChecks": [["checks": []]], "gh.prMerge": [[:]]])
+        let work = work(server)
+        await work.read()
+        #expect(await work.merge())
+        #expect(work.stage == .merged)
+    }
+
+    @Test func aPullRequestThatChangedIsNotMerged() async throws {
+        let server = GithubScript(["gh.prSync": [pull()], "gh.prGet": [pull(), pull(["headSha": "ccc"])], "gh.prChecks": [["checks": []]], "gh.prMerge": [[:]]])
+        let work = work(server)
+        await work.read()
+        #expect(await !work.merge())
+        #expect(work.refusal == "The pull request has changed. Look at it again first.")
+        #expect(await server.count("gh.prMerge") == 0)
+        // Now that you saw it, it can be.
+        #expect(await work.merge())
+        #expect(work.refusal == nil)
+    }
+
+    @Test func oneThatIsNotReadyIsNotMerged() async throws {
+        let server = GithubScript(["gh.prSync": [pull()], "gh.prGet": [pull(), pull(["mergeableState": "blocked"])], "gh.prChecks": [["checks": []]], "gh.prMerge": [[:]]])
+        let work = work(server)
+        await work.read()
+        #expect(await !work.merge())
+        #expect(work.refusal == "GitHub doesn’t allow the merge right now.")
+        #expect(await server.count("gh.prMerge") == 0)
+        #expect(work.stage == .blocked)
+    }
+
+    @Test func aMergeThatNobodyAnsweredSaysSo() async throws {
+        let server = GithubScript(["gh.prSync": [pull()], "gh.prGet": [pull()], "gh.prChecks": [["checks": []]]])
+        let work = work(server)
+        await work.read()
+        #expect(await !work.merge())
+        #expect(work.refusal == "Zeros didn’t answer. Look at the pull request before you try again.")
+        await server.refuse("gh.prMerge", CloudRefusal(status: 403, code: "forbidden"))
+        #expect(await !work.merge())
+        #expect(work.refusal == "You can’t merge in this repository.")
+    }
+}
+
+/// The changed files of a workspace whose computer answers what the test wants.
+@MainActor struct ChangesWorkTests {
+    /// Requests by name and file, and what each is answered.
+    @MainActor private final class Computer {
+        var answers: [String: CloudJSONValue]
+        var asleep = false
+        private(set) var asked: [(op: String, params: [String: CloudJSONValue])] = []
+
+        init(_ answers: [String: CloudJSONValue]) { self.answers = answers }
+
+        func ask(_ op: String, _ params: [String: CloudJSONValue]) async throws -> CloudJSONValue {
+            asked.append((op, params))
+            if asleep { throw WorkspaceRequestFailure.asleep }
+            var name = op
+            for key in ["repository", "filePath", "path"] { if case .string(let part)? = params[key] { name += " " + part } }
+            guard let answer = answers[name] else { throw ShellError.missingFixture }
+            return answer
+        }
+    }
+
+    private func document(_ more: [String: CloudJSONValue] = [:]) async throws -> CloudWorkspaceDocument {
+        let fields: [String: CloudJSONValue] = ["baseBranch": "develop"]
+        return try await SessionSampleTransport(SessionSample(workspace: fields.merging(more) { $1 }), base: FixtureTransport()).detail(place).workspace
+    }
+
+    private func work(_ computer: Computer, _ document: CloudWorkspaceDocument) -> ChangesWork {
+        ChangesWork(workspaceID: "w", document: { document }, ask: computer.ask)
+    }
+
+    private static let list: CloudJSONValue = ["hunks": [], "summary": true, "files": [
+        ["path": "App/Row.swift", "status": "modified", "additions": 1, "deletions": 1],
+        ["path": "logo.png", "status": "added", "binary": true],
+    ]]
+    private static let hunks: CloudJSONValue = ["hunks": [["filePath": "App/Row.swift", "oldStart": 3, "newStart": 3, "body": "-a\n+b"]]]
+
+    @Test func theListAndItsFiles() async throws {
+        let computer = Computer(["git.diff": Self.list, "git.status": ["untracked": ["notes.txt"]], "git.diff App/Row.swift": Self.hunks,
+                                 "git.diff logo.png": ["hunks": []], "file.read logo.png": ["kind": "image", "dataUrl": "data:image/png;base64,AQID"],
+                                 "file.read notes.txt": ["kind": "text", "content": "hello\n"]])
+        let work = work(computer, try await document())
+        await work.load()
+        let files = try #require(work.list.value?.files)
+        #expect(files.map(\.path) == ["App/Row.swift", "logo.png", "notes.txt"])
+        #expect(computer.asked[0].params == ["workspaceId": "w", "mode": "worktree-vs-base", "base": "develop", "summaryLimit": 0])
+        for file in files { await work.load(file) }
+        #expect(work.page(files[0])?.value == .lines([.init(lines: [.init(.removed, 3, "a"), .init(.added, 3, "b")], old: 3, new: 3)]))
+        #expect(work.page(files[1])?.value == .image(Data([1, 2, 3])))
+        #expect(work.page(files[2])?.value == .lines([.init(lines: [.init(.added, 1, "hello")])]))
+        #expect(computer.asked[2].params["filePath"] == "App/Row.swift" && computer.asked[2].params["summaryLimit"] == 1)
+
+        // A page that is there isn't read twice, until the list is a newer one.
+        let count = computer.asked.count
+        await work.load(files[0])
+        await work.load()
+        #expect(computer.asked.count == count)
+        await work.load(again: true)
+        #expect(work.round == 2 && work.page(files[0])?.value != nil)
+        await work.load(files[0])
+        #expect(computer.asked.count == count + 3)
+        // A screen that comes up right after it doesn't ask again.
+        await work.refresh()
+        #expect(computer.asked.count == count + 3)
+    }
+
+    @Test func aFileThatWasRenamedNamesBothPaths() async throws {
+        let computer = Computer(["git.diff": ["hunks": [], "files": [["path": "b.swift", "oldPath": "a.swift", "status": "renamed", "additions": 0, "deletions": 0]]],
+                                 "git.status": [:], "git.diff b.swift": ["hunks": []]])
+        let work = work(computer, try await document())
+        await work.load()
+        let file = try #require(work.list.value?.files.first)
+        await work.load(file)
+        #expect(computer.asked.last?.params["oldFilePath"] == "a.swift")
+        #expect(work.page(file)?.value == .noLines)
+    }
+
+    @Test func severalRepositories() async throws {
+        func repository(_ name: String, _ base: String) -> CloudJSONValue {
+            ["repository": .string("example/" + name), "checkoutPath": .string("/workspace/" + name), "branch": "zeros/new", "baseBranch": .string(base)]
+        }
+        let computer = Computer(["git.diff example/app": Self.list, "git.status example/app": [:],
+                                 "git.diff example/api": ["hunks": [], "files": [["path": "a.ts", "status": "modified"]]], "git.status example/api": [:],
+                                 "git.diff example/api a.ts": Self.hunks])
+        let work = work(computer, try await document(["repositories": [repository("app", "main"), repository("api", "trunk")]]))
+        await work.load()
+        let files = try #require(work.list.value?.files)
+        #expect(files.map(\.path) == ["api/a.ts", "app/App/Row.swift", "app/logo.png"])
+        await work.load(files[0])
+        #expect(computer.asked.last?.params["base"] == "trunk" && computer.asked.last?.params["repository"] == "example/api")
+        #expect(work.page(files[0])?.value != nil)
+    }
+
+    @Test func aSleepingComputerIsNoFailureOfItsOwn() async throws {
+        let computer = Computer(["git.diff": Self.list, "git.status": [:]])
+        let work = work(computer, try await document())
+        computer.asleep = true
+        await work.load()
+        #expect(work.asleep && work.list.value == nil)
+        #expect(await work.checkout(nil) == AgentTask.Checkout())
+        computer.asleep = false
+        await work.load(again: true)
+        #expect(!work.asleep && work.list.value?.files.count == 2)
+        let file = try #require(work.list.value?.files.first)
+        // No answer for its lines: the computer runs, so it isn't asleep.
+        await work.load(file)
+        #expect(!work.asleep && work.page(file)?.failed == true)
+    }
+
+    @Test func whatGitSaysForTheAgentsTask() async throws {
+        let computer = Computer(["git.status": ["untracked": ["a", "b"], "conflicted": [], "upstream": "origin/x"], "git.changeCounts": ["uncommitted": 5]])
+        let work = work(computer, try await document())
+        #expect(await work.checkout(nil) == .init(uncommitted: 5, hasUpstream: true))
+        computer.answers["git.changeCounts"] = nil
+        #expect(await work.checkout(nil) == .init(uncommitted: 2, hasUpstream: true))
+    }
+}
+
+/// An open session with a sample's data: what the line above the message field shows and does.
+@MainActor struct SessionChangesModelTests {
+    private func opened(_ name: String) async throws -> SessionModel { try await opened(#require(SessionSample.changes(name))) }
+
+    private func opened(_ sample: SessionSample) async throws -> SessionModel {
+        let transport = SessionSampleTransport(sample, base: FixtureTransport())
+        let organization = try await transport.identity(for: FixtureTransport.account).organizations[0]
+        let owner = OrganizationKey(account: FixtureTransport.account, organizationID: organization.id)
+        let scope = OrganizationStores(key: owner, generation: UUID(), transport: transport, cache: GRDBChatCache.inMemory(), isPersonal: false, now: { Date() })
+        await scope.workspaces.load()
+        let workspace = owner.workspace(SessionSampleTransport.workspaceID)
+        await scope.workspaces.loadSessions(in: workspace)
+        let store = try #require(scope.chats.store(for: ChatCacheKey(workspace: workspace, chatID: SessionSample.chatID)))
+        await store.open()
+        return SessionModel(store: store, scope: scope)
+    }
+
+    private func read(_ model: SessionModel) async {
+        for pull in model.work.pulls { await pull.read() }
+        await model.work.changes.load(again: true)
+    }
+
+    @Test(arguments: [
+        ("changes", "Pull request open", 1598, nil), ("pull-pending", "3 checks pending", 1598, nil), ("pull-failed", "2 checks failed", nil, .fix),
+        ("pull-conflicts", "Merge conflicts", nil, .resolve), ("pull-ready", "Ready to merge", 1598, .merge), ("pull-merged", "Merged", 1598, .archive),
+        ("no-pull-request", "4 changed files", nil, .create), ("changes-list", "7 changed files", nil, .create),
+    ] as [(String, String, Int?, SessionPullRequestFace.Step?)])
+    func theSamplesSayWhatTheFramesDo(_ name: String, _ words: String, _ number: Int?, _ step: SessionPullRequestFace.Step?) async throws {
+        let model = try await opened(name)
+        await read(model)
+        let face = try #require(model.pullRequestFace)
+        #expect(face.words == words)
+        #expect(face.number == number && face.step == step)
+        #expect(!model.work.pulls[0].missed && model.work.changes.list.value != nil)
+        #expect(SessionPullRequestPill.isShown(model))
+    }
+
+    @Test func theSevenFilesAndTheirLines() async throws {
+        let model = try await opened("changes-list")
+        await read(model)
+        let changes = try #require(model.work.changes.list.value)
+        #expect(SessionChangeWords.total(changes) == "7 files, 184 lines added, 197 removed")
+        #expect(changes.folders.map(\.path) == ["apps/ios/App/Design", "apps/ios/App", "apps/ios/Tests"])
+        for file in changes.files {
+            await model.work.changes.load(file)
+            guard case .lines(let passages)? = model.work.changes.page(file)?.value else { Issue.record("\(file.path)"); continue }
+            #expect(passages.reduce(0) { $0 + $1.additions } == file.additions && passages.reduce(0) { $0 + $1.deletions } == file.deletions)
+        }
+        guard case .lines(let lead)? = model.work.changes.page(changes.files[0])?.value else { Issue.record("No lines"); return }
+        #expect(SessionDiffWords.title(lead[0]) == "Lines 24 to 40" && changes.files[0].name == "ActivityLead.swift")
+        #expect(SessionDiffWords.spoken(lead[0].lines[2]) == "Line 26, removed, let waiting: Bool")
+    }
+
+    @Test func theAnswerShowsWhatItsTurnChanged() async throws {
+        let model = try await opened("changes"), files = model.turnChanges
+        #expect(files.map(\.file).prefix(3) == ["ActivityLead.swift", "PuzzleGlyph.swift", "DesignGallery.swift"] && files.count == 4)
+        #expect(files.reduce(0) { $0 + $1.added } == 149 && files.reduce(0) { $0 + $1.removed } == 105)
+        #expect(SessionChangeWords.spoken(try #require(files.first).changed) == "ActivityLead.swift, changed, 6 lines added, 2 removed")
+        // The file opens by the path the agent used.
+        await read(model)
+        let changes = try #require(model.work.changes.list.value)
+        #expect(SessionFilePath(files[0].path, in: model.row).file(in: changes)?.name == "ActivityLead.swift")
+    }
+
+    @Test func whileItSleepsTheChatTellsWhatChanged() async throws {
+        let model = try await opened("asleep-files")
+        #expect(model.isAsleep)
+        await read(model)
+        #expect(model.work.changes.asleep && model.work.changes.list.value == nil)
+        #expect(model.changedFiles == 4 && model.pullRequestFace?.words == "4 changed files")
+        #expect(await model.wake())
+        await model.work.changes.load(again: true)
+        #expect(!model.isAsleep && model.work.changes.list.value?.files.count == 4)
+    }
+
+    @Test func nothingIsOfferedToThoseWhoCannotDoIt() async throws {
+        var sample = try #require(SessionSample.changes("pull-ready"))
+        sample.workspace["readOnly"] = true
+        sample.workspace["canManage"] = false
+        let reader = try await opened(sample)
+        await read(reader)
+        #expect(reader.pullRequestFace?.words == "Ready to merge" && reader.pullRequestFace?.step == nil)
+        reader.takeNextStep()
+        #expect(reader.work.question == nil)
+
+        sample = try #require(SessionSample.changes("pull-merged"))
+        sample.workspace["canManage"] = false
+        let member = try await opened(sample)
+        await read(member)
+        #expect(member.pullRequestFace?.step == nil)
+        // Someone who only reads can't see the files either, so the line isn't there without a pull request.
+        sample = try #require(SessionSample.changes("no-pull-request"))
+        sample.workspace["readOnly"] = true
+        let other = try await opened(sample)
+        for pull in other.work.pulls { await pull.read() }
+        #expect(other.pullRequestFace == nil && !SessionPullRequestPill.isShown(other))
+    }
+
+    @Test func mergingAndArchivingAskFirst() async throws {
+        let ready = try await opened("pull-ready")
+        await read(ready)
+        ready.takeNextStep()
+        #expect(ready.work.question == .merge(repository: nil))
+        let merged = try await opened("pull-merged")
+        await read(merged)
+        merged.takeNextStep()
+        #expect(merged.work.question == .archive)
+    }
+
+    @Test func aTaskGoesOutOnce() async throws {
+        let model = try await opened("no-pull-request")
+        await read(model)
+        let pull = try #require(model.work.pulls.first)
+        model.takeNextStep()
+        #expect(pull.giving)
+        // The second tap of an impatient finger.
+        model.takeNextStep()
+        while pull.giving, model.store.sender.queue.delivered == nil { try await Task.sleep(for: .milliseconds(5)) }
+        let sent = try #require(model.store.sender.queue.delivered)
+        #expect(model.work.problem == nil && sent.text == "Create a PR" && model.store.sender.queue.entries.isEmpty)
+        // The agent gets the whole task, with what git said of the checkout.
+        let body = String(decoding: try #require(sent.body), as: UTF8.self)
+        #expect(body.contains("There are 4 uncommitted changes.") && body.contains("There is no upstream branch yet.") && body.contains("gh pr create"))
+        // Once the agent has it, the button is gone, and comes back with the end of the turn.
+        model.store.sender.live = .working
+        while pull.giving { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(model.pullRequestFace?.words == "4 changed files" && model.pullRequestFace?.step == nil)
+        #expect(sent.sequence == "1" && model.store.sender.queue.delivered?.sequence == "1")
+    }
+
+    @Test func aMergeWaitsForTheAgentAndArchivingDoesNot() async throws {
+        let ready = try await opened("pull-ready")
+        await read(ready)
+        ready.store.sender.live = .working
+        #expect(ready.pullRequestFace?.step == nil && !SessionPullRequestPill.isShown(ready))
+        let merged = try await opened("pull-merged")
+        await read(merged)
+        merged.store.sender.live = .working
+        #expect(merged.pullRequestFace?.step == .archive)
+        // Without a network nothing can be done.
+        merged.scope.chats.connectivity(online: false)
+        #expect(merged.pullRequestFace?.words == "Merged" && merged.pullRequestFace?.step == nil)
+    }
+
+    @Test func withSeveralRepositoriesTheTaskIsAboutTheOneThatChanged() async throws {
+        var sample = try #require(SessionSample.changes("no-pull-request"))
+        sample.workspace["repositories"] = [
+            ["repository": "example/app", "checkoutPath": "/workspace/app", "branch": "zeros/new", "baseBranch": "main"],
+            ["repository": "example/api", "checkoutPath": "/workspace/api", "branch": "zeros/new", "baseBranch": "main"],
+        ]
+        let model = try await opened(sample)
+        await read(model)
+        // The sample answers the same for both, so each has changes: the sheet asks which.
+        #expect(model.work.pulls.map(\.repository) == ["example/app", "example/api"])
+        #expect(model.work.pulls.allSatisfy(model.hasChanges))
+        model.takeNextStep()
+        #expect(model.sheet?.id == "pull-request" && !model.work.pulls.contains(where: \.giving))
+    }
+}
+
+/// Answers each request about a pull request with the next answer the test gave for it; the last one stays.
+private actor GithubScript: ShellTransport {
+    private var answers: [String: [CloudJSONValue]]
+    private var refusals: [String: CloudRefusal] = [:]
+    private(set) var calls: [CloudGithubCall] = []
+
+    init(_ answers: [String: [CloudJSONValue]]) { self.answers = answers }
+
+    /// Two of them are asked at the same time, so in no order.
+    var ops: [String] { calls.map(\.op.rawValue).sorted() }
+    func count(_ op: String) -> Int { calls.count { $0.op.rawValue == op } }
+    func refuse(_ op: String, _ refusal: CloudRefusal?) { refusals[op] = refusal }
+
+    func github<Answer: Decodable & Sendable>(_ key: ChatCacheKey.Workspace, _ call: CloudGithubCall) async throws -> CloudGithubReply<Answer> {
+        calls.append(call)
+        let op = call.op.rawValue
+        if let refusal = refusals[op] { throw refusal }
+        guard let next = answers[op]?.first else { throw ShellError.missingFixture }
+        if answers[op]!.count > 1 { answers[op]!.removeFirst() }
+        return CloudGithubReply(authority: try value(["repositoryId": "1"]), result: try value(next))
+    }
+
+    func range(_ key: ChatCacheKey, request: CloudHistoryRequest) throws -> CloudHistoryReply<TranscriptRange> { throw ShellError.missingFixture }
+    func since(_ key: ChatCacheKey, revision: Int) throws -> CloudHistoryReply<CloudMessageDeltaResult> { throw ShellError.missingFixture }
+    func detail(_ key: ChatCacheKey.Workspace) throws -> CloudWorkspaceResponse { throw ShellError.missingFixture }
+    func repositories(_ owner: OrganizationKey) throws -> RepositoryListing { throw ShellError.missingFixture }
+    func identity(for account: ChatCacheKey.Account) throws -> CloudMeResponse { throw ShellError.missingFixture }
+    func workspaces(_ owner: OrganizationKey, query: CloudWorkspaceListQuery) throws -> CloudWorkspaceListResponse { throw ShellError.missingFixture }
+    func sessions(_ workspace: ChatCacheKey.Workspace) throws -> CloudHistoryReply<CloudChatListResult> { throw ShellError.missingFixture }
+    func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) throws -> CloudPromptListResponse { throw ShellError.missingFixture }
+    func send(_ key: ChatCacheKey, body: Data) -> CloudSendOutcome { .refused("unexpected_send") }
+    func stop(_ key: ChatCacheKey, _ stop: CloudPromptStopRequest) throws -> CloudPromptStopOutcome { throw ShellError.missingFixture }
+    func agentOptions(_ key: ChatCacheKey.Workspace) throws -> CloudAgentOptions? { nil }
+}

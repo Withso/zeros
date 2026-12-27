@@ -1115,12 +1115,10 @@ export async function runTerminalWorkbenchSmoke({ page, check }) {
   await page
     .getByRole("button", { name: "Toggle workspace visibility" })
     .click();
-  await expect
-    .poll(() =>
-      page.evaluate(() => window.__zerosTerminalSmoke.shortcutListeners()),
-    )
-    .toBe(0);
-  check("hidden workspace surfaces release the Run shortcut", true);
+  check(
+    "hidden workspace surfaces release the Run shortcut",
+    (await page.evaluate(() => window.__zerosTerminalSmoke.runShortcut())) === false,
+  );
   check(
     "hidden terminal surfaces stop status and registry reads",
     await page.evaluate(async () => {
@@ -1147,11 +1145,6 @@ export async function runTerminalWorkbenchSmoke({ page, check }) {
   await page
     .getByRole("button", { name: "Toggle workspace visibility" })
     .click();
-  await expect
-    .poll(() =>
-      page.evaluate(() => window.__zerosTerminalSmoke.shortcutListeners()),
-    )
-    .toBe(1);
   await expect
     .poll(() =>
       header

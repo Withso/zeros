@@ -1,5 +1,6 @@
 package build.zeros.core.turns
 
+import build.zeros.core.asks.Answered
 import build.zeros.core.turns.Entry.Call.Status
 import build.zeros.core.turns.Turning.Change
 
@@ -53,10 +54,21 @@ internal class FeedReader(
     fun read(begunAt: Long?): Feed {
         rows.forEach(::add)
         val steps = (growing as? Run.Steps)?.steps
+        val interruption = page.interruption.takeIf { depth == 0 }
         // The card above the message field shows what waits for an answer.
         if (isRunning && isAsking) steps?.removeAll { it.step.state == Step.State.Running }
         endRun()
-        if (isRunning && !isAsking) addLiveLine(isAfterSteps = steps != null, begunAt)
+        when {
+            !isRunning -> {}
+
+            interruption != null -> {
+                items += interruption
+            }
+
+            !isAsking -> {
+                addLiveLine(isAfterSteps = steps != null, begunAt)
+            }
+        }
         val answer = if (isRunning) emptyList() else items.filterIsInstance<Said>().filter { it.isAnswer }
         return Feed(items, helpers, answer.joinToString("\n\n") { it.text.trim() })
     }
@@ -69,9 +81,21 @@ internal class FeedReader(
                         grow { Run.Steps() }.steps += row.noteStep(entry)
                     }
 
+                    entry.isChatFinished -> {
+                        addTurning(row.id, Change.ChatFinished)
+                    }
+
                     entry.isReadable -> {
+                        val author = entry.from?.ifBlank { null }?.let { Author(it) } ?: page.state.authors[row.id]
                         put(
-                            Asked(row.id, entry.text, entry.at, entry.attachments, page.state.authors[row.id]),
+                            Asked(
+                                id = row.id,
+                                text = entry.text,
+                                at = entry.at,
+                                attachments = entry.attachments,
+                                author = author,
+                                canChange = entry.canChange,
+                            ),
                         )
                     }
 
@@ -109,7 +133,8 @@ internal class FeedReader(
         row: Row,
         entry: Entry.Words,
     ) {
-        if (!entry.isShown) return
+        if (!entry.isShown || (depth == 0 && row.id in page.state.inCards)) return
+        if (row.answered != null) return addDecision(row.id, row.answered)
         val isNewest = isRunning && row === newest
         val isAnswer = entry.isDeclaredAnswer || row in ending
         // Words without a phase may become the answer, so they stay in sight until something follows them.
@@ -128,14 +153,23 @@ internal class FeedReader(
         entry: Entry.Call,
     ) {
         val change = entry.change()
+        val presented = row.presented
         when {
             entry.isQuiet || entry.kind == BACKGROUND_TASK -> {}
+
+            row.answered != null && depth == 0 -> {
+                addDecision(row.id, row.answered)
+            }
 
             change != null -> {
                 addTurning(row.id, change)
             }
 
             entry.kind == HARNESS_SWITCH -> {}
+
+            presented != null -> {
+                put(presented)
+            }
 
             entry.isHelper -> {
                 addHelper(row, entry)
@@ -187,6 +221,15 @@ internal class FeedReader(
                 addStep(row, isRunning)
             }
         }
+    }
+
+    private fun addDecision(
+        id: String,
+        answered: Answered,
+    ) {
+        endRun()
+        if (answered is Answered.PlanReview) endPlan()
+        items += Decided(id, answered)
     }
 
     private fun addTurning(

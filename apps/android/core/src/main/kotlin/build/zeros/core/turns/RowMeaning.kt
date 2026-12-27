@@ -27,7 +27,7 @@ internal val Row.mayFollowAnswer: Boolean
             is Entry.Call -> {
                 entry.kind == BACKGROUND_TASK || entry.kind == HARNESS_SWITCH || entry.isCompactionByPerson ||
                     (entry.kind == COMPACTION && entry.status == Status.Completed) || entry.kind == "budget_stop" ||
-                    (!entry.isHelper && steps(isRunning = false).isEmpty())
+                    presented != null || (!entry.isHelper && steps(isRunning = false).isEmpty())
             }
 
             is Entry.Thought -> {

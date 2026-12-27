@@ -69,6 +69,15 @@ describe("owner Bot requests", () => {
     expect(old.failureReason).toBeUndefined();
   });
 
+  it("retains an unconfirmed Stop only on the message the server marks", async () => {
+    const message = { id: "request", role: "user", text: "Wait", createdAt: new Date().toISOString(), status: "working" };
+    respond({ messages: [{ ...message, stopPending: true }, { ...message, id: "later" }],
+      nextAfter: null, queue: [], activity: "working", lifecycle: "active" });
+    const read = await getBotMessages(org, id);
+    expect(read.messages[0]?.stopPending).toBe(true);
+    expect(read.messages[1]).not.toHaveProperty("stopPending");
+  });
+
   it("keeps profile and conversation reads scoped to their destination", async () => {
     respond({ bot: { id: randomUUID() } });
     await expect(getBot(org, id)).rejects.toThrow();

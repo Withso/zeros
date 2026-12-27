@@ -57,6 +57,7 @@ import { McpChatLogo } from "./mcp-chat-logo";
 import { hasShortcutPriorityClaim } from "./shortcut-priority";
 import { createImeEnterGuard } from "../../shared/lib/use-ime-enter-guard";
 import { escapeBelongsElsewhere, isInFocusedPane } from "./pane-focus";
+import { enterSends, getSendKey, useSendKeyNames } from "../settings/send-key";
 import { cachedBrowserFavicon } from "../browser/browser-session-activity-store";
 import type {
   QuestionAnswer,
@@ -282,7 +283,7 @@ function McpFormCard({ request, onRespond, expiryStops }: QuestionCardProps) {
   };
 
   useEffect(() => arming.arm(), [arming]);
-  // Enter in a field sends (Shift+Enter is a new line, and the Enter that
+  // The send key in a field sends (Shift+Enter is a new line, and the Enter that
   // confirms an IME composition is the IME's); Escape cancels. Keys aimed
   // outside the card (the composer, another pane, an open menu) are theirs.
   const actionsRef = useRef({ send, dismiss });
@@ -300,7 +301,7 @@ function McpFormCard({ request, onRespond, expiryStops }: QuestionCardProps) {
       if (event.key === "Escape") {
         event.preventDefault();
         actionsRef.current.dismiss();
-      } else if (event.key === "Enter" && !event.shiftKey && active instanceof HTMLTextAreaElement && inCard) {
+      } else if (event.key === "Enter" && !event.shiftKey && enterSends(event) && active instanceof HTMLTextAreaElement && inCard) {
         event.preventDefault();
         actionsRef.current.send();
       }
@@ -423,6 +424,8 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const imeRef = useRef<ReturnType<typeof createImeEnterGuard> | null>(null);
   const ime = imeRef.current ??= createImeEnterGuard();
+
+  const sendKey = useSendKeyNames();
 
   const q = questions[Math.min(index, questions.length - 1)];
   const qs = answers[q.id] ?? blankState(q);
@@ -627,6 +630,8 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
       if (e.key === "Enter" && !e.shiftKey) {
         // Enter presses the button that has focus, such as Skip. On an option it submits.
         if (el instanceof HTMLButtonElement && !optionsRef.current?.contains(el)) return;
+        // A secret is one value, so Enter still ends it.
+        if (inCardInput && !stateRef.current.q.secret && !enterSends(e)) return;
         e.preventDefault();
         submit();
         return;
@@ -925,7 +930,7 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
             ) : null}
             <Tooltip
               label={disabledReason ?? (allAnswered ? "Submit" : "Answer all questions")}
-              shortcut={allAnswered && !disabledReason ? "↵" : undefined}
+              shortcut={allAnswered && !disabledReason ? (qs.otherActive && !q.secret ? sendKey.glyph : "↵") : undefined}
             >
               <Button
                 type="button"
@@ -1031,7 +1036,8 @@ function OneClickApprovalCard({
         return;
       }
       if (event.key !== "Enter") return;
-      const persistent = allowAlways ?? allowSession;
+      // The press may have been meant to send a message (permission-card.tsx).
+      const persistent = getSendKey() === "enter" ? allowAlways ?? allowSession : undefined;
       const choice = event.metaKey || event.ctrlKey ? persistent : allowOnce;
       if (!choice) return;
       event.preventDefault();

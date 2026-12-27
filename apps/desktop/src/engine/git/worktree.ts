@@ -257,9 +257,9 @@ function readProvisionPaths(workspaceId: string): string[] {
 }
 
 /** The workspace's own files that Files to copy covers: what its patterns match
- * in its folder today, plus everything it was given at create. Some may be gone. */
+ * in its folder today. */
 export async function workspaceFilesToCopy(
-  ws: Pick<Workspace, "id" | "path" | "repoRoot">,
+  ws: Pick<Workspace, "path" | "repoRoot">,
 ): Promise<string[]> {
   // Enumerate this checkout, not the main checkout. A user may create a
   // configured ignored file (for example `.env.workspace`) only in this
@@ -314,15 +314,7 @@ export async function workspaceFilesToCopy(
         "The workspace is unchanged and still live. Repair the repository's Git metadata, then retry.",
     });
   }
-  return [
-    ...new Set([
-      ...scans.flatMap((s) => [...s.paths, ...s.deferredPaths]),
-      // Explicit create-time copy/symlink paths can be outside today's repo
-      // settings. Keep them durable for the workspace's whole lifetime so a
-      // later archive never drops an ignored provisioned file.
-      ...readProvisionPaths(ws.id),
-    ]),
-  ];
+  return [...new Set(scans.flatMap((s) => [...s.paths, ...s.deferredPaths]))];
 }
 
 type WorkspaceLifecycleFlight = {
@@ -3434,6 +3426,10 @@ async function archiveWorkspaceInner(
         ...DESIGN_METADATA_PROTECTED_PATHS,
         ...registeredDesignDirectories(ws.path),
         ...filesToCopy,
+        // Files given at create can be outside today's repo settings. Keep them
+        // durable for the workspace's whole lifetime so archive never drops an
+        // ignored provisioned file. A fork follows today's settings instead.
+        ...readProvisionPaths(ws.id),
         // The context graph survives archive — a workspace's attachments and
         // shared docs are part of its durable record: force-add the owned
         // scopes, since `local/` is gitignored and `add -A` alone drops it.

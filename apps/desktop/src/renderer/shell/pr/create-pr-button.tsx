@@ -521,7 +521,7 @@ function GithubCreatePrButton({
           ? (disabledReason ?? null)
           : null;
     if (claimed || agentWorking || disabled) {
-      toast.error(`${GIT_SHORTCUTS["create-pr"].label} isn't available`, reason ? { description: reason } : undefined);
+      toast.error(`${GIT_SHORTCUTS["create-pr"]} isn't available`, reason ? { description: reason } : undefined);
       return;
     }
     void askAgentToCreate(false);

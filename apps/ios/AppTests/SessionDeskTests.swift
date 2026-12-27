@@ -80,7 +80,7 @@ import ZerosCore
         let screen = try await asking(.question("q", .item("route", options: ["A", "B"])))
         #expect(screen.desk.takesWords && !screen.desk.take("  \n"))
         #expect(screen.desk.take("  Via the coast "))
-        #expect(screen.desk.state == .sending)
+        #expect(screen.desk.state == .sending && screen.desk.mayFold, "The small card grows while your answer is on its way")
         try await sessionWait { worker.answers.count == 1 }
         #expect(worker.answers[0].words == ["Via the coast"] && worker.answers[0].picked.isEmpty)
         worker.take("q")
@@ -1485,6 +1485,7 @@ actor SessionTestServer {
 /// The phone's own store, whose saves of the queue can be held back or fail as on a full iPhone.
 actor SessionTestJournal: AppCache {
     private let base = GRDBChatCache.inMemory()
+    nonisolated var attachments: AttachmentFiles { base.attachments }
     private var full = false, holding = false
     private var held: [CheckedContinuation<Void, Never>] = []
 

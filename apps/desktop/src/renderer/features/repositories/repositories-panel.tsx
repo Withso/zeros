@@ -127,6 +127,7 @@ import { forgetLastRunActions } from "../../shell/terminal/last-run-action";
 import { forgetPinnedWorkspaces } from "../../state/pinned-workspaces";
 import { forgetSectionWorkspaces } from "../../state/sidebar-sections";
 import { forgetReviewCachesForFolders } from "../code-review/review-cache-forget";
+import { forgetFileSearches } from "../../shell/file-search/file-search-memory";
 import { clearTerminalFolders } from "../../shell/terminal/terminal-store";
 import { clearChatPaneFolders } from "../../state/chat-panes-store";
 import { clearDashboardRepoFilter } from "../dashboard/preferences";
@@ -1632,12 +1633,12 @@ function PathsSection({ project }: { project: Project }) {
     <div className="flex flex-col gap-8">
       <SettingsSection title="Identity">
         <SettingsList>
-          <SettingsRow label="Name">
-            <span className="text-fg2 text-sm">{project.name}</span>
+          <SettingsRow label="Name" className="grid grid-cols-[auto_minmax(0,1fr)]">
+            <span className="text-fg2 ml-auto wrap-anywhere select-text text-sm">{project.name}</span>
           </SettingsRow>
           {project.isGitRepository !== false && (
-            <SettingsRow label="Slug">
-              <span className="text-fg2 text-sm">
+            <SettingsRow label="Slug" className="grid grid-cols-[auto_minmax(0,1fr)]">
+              <span className="text-fg2 ml-auto wrap-anywhere select-text text-sm">
                 {project.repoSlug || "—"}
               </span>
             </SettingsRow>
@@ -1905,6 +1906,7 @@ export function RemoveRepositoryDialog({
         ...workspaces.map((workspace) => workspace.id),
       ]);
       forgetReviewCachesForFolders(folderBelongsToRemovedRepo);
+      forgetFileSearches(folderBelongsToRemovedRepo);
       for (const workspaceId of new Set([
         project.repoRoot,
         ...workspaces

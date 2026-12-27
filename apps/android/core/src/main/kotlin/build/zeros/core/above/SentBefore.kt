@@ -46,6 +46,7 @@ internal class SentBefore(
                     displayText = fields?.text("text")?.takeIf { it != text },
                     attachments = attachments,
                     segments = read<List<PromptSegment>>("segments"),
+                    autoAction = fields?.text("autoAction"),
                 )
             val words = listOf(text).filter { it.isNotBlank() }
             return MessageContent(

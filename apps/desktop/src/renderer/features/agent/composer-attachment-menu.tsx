@@ -9,6 +9,7 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "../../shared/ui/primitives/dropdown-menu";
+import { useShortcutAriaKeys, useShortcutText } from "../../state/shortcuts";
 
 interface ComposerAttachmentMenuProps {
   concealed: boolean;
@@ -34,6 +35,7 @@ export const ComposerAttachmentMenu = memo(function ComposerAttachmentMenu({
   onIntent,
 }: ComposerAttachmentMenuProps) {
   const [open, setOpen] = useState(false);
+  const keys = useShortcutText("attach-files"), ariaKeys = useShortcutAriaKeys("attach-files");
 
   // Derived closure happens in the same parent render that conceals the card;
   // syncing local state prevents the menu from springing open when it returns.
@@ -91,12 +93,12 @@ export const ComposerAttachmentMenu = memo(function ComposerAttachmentMenu({
         )}
         <DropdownMenuItem
           data-initial-focus=""
-          aria-keyshortcuts="Meta+U"
+          aria-keyshortcuts={ariaKeys}
           onSelect={() => window.setTimeout(onAttachFiles, 0)}
         >
           <Paperclip size={14} />
           Add attachment
-          <DropdownMenuShortcut aria-hidden="true">⌘U</DropdownMenuShortcut>
+          {keys && <DropdownMenuShortcut aria-hidden="true">{keys}</DropdownMenuShortcut>}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

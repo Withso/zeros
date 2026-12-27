@@ -84,6 +84,7 @@ public class Uploads(
         orders[message] = uploaded.map { it.id }
         if (uploaded.isEmpty()) orders -= message
         for (tile in uploaded) {
+            uploads[tile.id]?.takeIf { !it.isOf(tile) }?.let(::giveUp)
             val upload = uploads.getOrPut(tile.id) { Upload(tile, newId()) }
             upload.leaving?.cancel()
             upload.leaving = null
@@ -104,11 +105,28 @@ public class Uploads(
         fill()
     }
 
+    /** A person stopped it. Its tile stays, and they can try again. */
+    public fun stop(tileId: String) {
+        val upload = uploads[tileId] ?: return
+        if (states.value[tileId] is TileState.Ready) return
+        // Never in between as one that waits, because whoever hears of that starts it again.
+        upload.running?.cancel()
+        upload.running = null
+        show(upload, TileState.Failed)
+        fill()
+    }
+
     private fun fill() {
         if (link.state.value != LinkState.Open) return
-        val waiting = orders.values.flatten().filter { states.value[it] == TileState.Waiting }
+        val waiting =
+            orders.values
+                .flatten()
+                .distinct()
+                .filter { states.value[it] == TileState.Waiting }
         val free = AT_ONCE - uploads.values.count { it.isRunning }
-        waiting.distinct().take(maxOf(free, 0)).forEach { start(uploads.getValue(it)) }
+        // The workspace holds only a few files that aren't whole, and turns new ones down until one of them is.
+        val inOrder = waiting.map(uploads::getValue).sortedByDescending { it.hasPart }
+        inOrder.take(maxOf(free, 0)).forEach(::start)
     }
 
     private fun start(upload: Upload) {
@@ -128,6 +146,15 @@ public class Uploads(
         upload.running?.cancel()
         upload.running = null
         show(upload, TileState.Waiting)
+    }
+
+    /** What its tile stands for became another file. */
+    private fun giveUp(upload: Upload) {
+        upload.running?.cancel()
+        upload.leaving?.cancel()
+        uploads -= upload.tile.id
+        mutableStates.value -= upload.tile.id
+        scope.launch { startOver(upload) }
     }
 
     private fun leave(upload: Upload) {
@@ -230,7 +257,7 @@ public class Uploads(
     /** The workspace forgets a part of a file by itself after some minutes, so telling it can fail. */
     private suspend fun startOver(upload: Upload) {
         val id = upload.id
-        val hasPart = upload.sent > 0 || upload.unanswered > 0
+        val hasPart = upload.hasPart
         upload.id = newId()
         upload.sent = 0
         upload.unanswered = 0
@@ -281,7 +308,6 @@ public class Uploads(
 
         /** One request can hold a megabyte, which takes a slow phone a minute. */
         val ANSWER_WITHIN = 60.seconds
-        const val INVALID = "ATTACHMENT_INVALID"
         const val UNAVAILABLE = "ATTACHMENT_UNAVAILABLE"
         val PAUSES = listOf(1.seconds, 4.seconds, 16.seconds)
 
@@ -304,6 +330,13 @@ private class Upload(
     val name: String = (file?.name ?: pasted?.name).orEmpty().ifBlank { "attachment" }
     val mimeType: String = file?.mimeType?.ifBlank { "application/octet-stream" } ?: "text/plain"
 
+    /** Its preview comes later than itself, and doesn't go up. */
+    fun isOf(tile: Tile): Boolean {
+        val other = tile.content
+        if (file == null || other !is TileContent.File) return this.tile.content == other
+        return file.copy(preview = null, seconds = null) == other.copy(preview = null, seconds = null)
+    }
+
     var running: Job? = null
     val isRunning: Boolean get() = running != null
 
@@ -317,6 +350,9 @@ private class Upload(
 
     /** Sent after that without an answer, so the workspace may have it, too. */
     var unanswered = 0
+
+    /** The workspace has a part of it, or may have. */
+    val hasPart: Boolean get() = sent > 0 || unanswered > 0
     var furthest = 0L
 
     /** By itself, since it last got further. */
@@ -330,8 +366,15 @@ private data class Written(
     val bytes: Long = 0,
     val pending: Boolean = false,
 ) {
-    val ready: TileState get() = TileState.Ready(relativePath, absolutePath)
+    /** An answer that doesn't say where the file is can't be sent to an agent. */
+    val ready: TileState
+        get() {
+            if (relativePath.isBlank()) throw CloudFailure(CloudFailure.Reason.Refused, code = INVALID)
+            return TileState.Ready(relativePath, absolutePath)
+        }
 }
+
+private const val INVALID = "ATTACHMENT_INVALID"
 
 private val LinkState.waitsFor: WaitsFor
     get() =

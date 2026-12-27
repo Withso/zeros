@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 // Each reviewed migration lists its exact exempted statements by rule.
 const reviewed: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
-  "0374_cloud_v2_bot_model_selection.sql": {
+  "0375_cloud_v2_bot_model_selection.sql": {
     "bot-model-selection": [`CREATE OR REPLACE FUNCTION cloud_v2_bot_identity_immutable() RETURNS trigger
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE
