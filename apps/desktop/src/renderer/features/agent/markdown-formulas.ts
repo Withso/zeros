@@ -120,6 +120,9 @@ function isSentence(words: string): boolean {
   return false;
 }
 
+/** Whether what follows an unclosed opener is prose by now, and no formula. */
+export const readsAsProse = (text: string): boolean => !TEX.test(text) && isSentence(wordsOf(text));
+
 /** Prefers missing a formula to turning a price or a variable into one. */
 function isDollarFormula(text: string, start: number, close: number, live: boolean): boolean {
   const content = text.slice(start + 1, close);
@@ -253,6 +256,9 @@ function trimTail(text: string): string {
 class FormulaLexer extends Lexer {
   private blocks = new Cursor(0, []);
   private inlines = new Cursor(0, []);
+  /** How many blocks' texts marked has come to: it reads them in order, after
+   * all the blocks. */
+  private reached = 0;
 
   /** `streamed`: the answer so far, while it is still being written. */
   constructor(options: MarkedOptions, private readonly streamed: string | undefined) {
@@ -288,7 +294,10 @@ class FormulaLexer extends Lexer {
 
   override inlineTokens(src: string, tokens: Token[] = []): Token[] {
     const outer = this.inlines;
-    this.inlines = new Cursor(src.length, inlineFormulas(src, this.mayGrow(src)));
+    if (this.inlineQueue[this.reached]?.tokens === tokens) this.reached++;
+    // An earlier block can end in the same words as the last one.
+    const last = this.reached === this.inlineQueue.length;
+    this.inlines = new Cursor(src.length, inlineFormulas(src, last && this.mayGrow(src)));
     super.inlineTokens(src, tokens);
     this.inlines = outer;
     return tokens;

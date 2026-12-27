@@ -136,6 +136,17 @@ export async function runChatSelectionSmoke({ page, check, harnessBase }) {
   const copied = await copy();
   check("Copying a selection gives its formulas as they were written",
     copied === written, JSON.stringify(copied));
+  await page.evaluate(() => addEventListener("dragstart", (event) => {
+    window.draggedText = event.dataTransfer.getData("text/plain");
+  }, { once: true }));
+  const letter = await box(formulas.locator("math").first());
+  await page.mouse.move(letter.x + letter.width / 2, letter.y + letter.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(letter.x + 60, letter.y + 40, { steps: 10 });
+  await page.mouse.up();
+  const dragged = await page.evaluate(() => window.draggedText);
+  check("Dragging a selection by a formula gives them as they were written", dragged === written, JSON.stringify(dragged));
+  await drag(page, "[data-testid=formula-message] p:first-child", "[data-testid=formula-message] p:last-child");
   await page.getByRole("button", { name: "Reply", exact: true }).click();
   check("Reply quotes the formulas as they were written",
     (await popup.locator("[data-chat-reply-quote]").textContent()).startsWith("The wait before try $n$ is \\[ d_n = \\min"),

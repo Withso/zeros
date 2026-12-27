@@ -42,6 +42,11 @@ describe("drawing a formula", () => {
     expect(draw("x", false)!.firstElementChild!.hasAttribute("display")).toBe(false);
   });
 
+  it("tells a dollar sign in a formula from the signs around one", () => {
+    expect(draw("$q", false)).toBeNull();
+    expect(draw("q")!.textContent).toBe("q");
+  });
+
   it("writes the letters browsers would leave plain", () => {
     expect(draw("\\mathbb{RNZC1} \\mathcal{LF} \\mathfrak{gH} \\mathbf{x1} \\boldsymbol{\\beta} \\mathtt{a0} \\mathsf{T}")!.textContent)
       .toBe("ℝℕℤℂ𝟙ℒℱ𝔤ℌ𝐱𝟏𝜷𝚊𝟶𝖳");

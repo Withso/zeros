@@ -16,7 +16,7 @@ CLONE = TemporaryDirectory()
 
 
 def git(*command):
-    return subprocess.run(['git', '-C', CLONE.name, *command], check=True, stdout=subprocess.PIPE).stdout
+    return subprocess.run(['git', '-C', CLONE.name, *command], check=True, stdout=subprocess.PIPE, timeout=120).stdout
 
 
 @cache

@@ -5131,7 +5131,7 @@ function AgentChatBody({
       {childTool && <section id={`${childTabId}-child`} role="tabpanel" aria-labelledby={`${childTabId}-child-tab`}
         className={childActive ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
         {childActive && hostSurfaceActive && <>
-          <div className="zeros-agent-scrollbar min-h-0 flex-1 overflow-y-auto">
+          <div className="zeros-agent-scrollbar min-h-0 flex-1 overflow-y-auto" onCopy={copyFormulaSources}>
             <div className="mx-auto w-full max-w-(--chat-column) px-7 py-6">
               <SubagentCard inTab message={childTool} ctx={{ ...transcriptCtx, attachmentImagesActive: true }} />
             </div>

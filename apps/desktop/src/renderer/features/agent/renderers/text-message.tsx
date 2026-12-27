@@ -180,7 +180,8 @@ export async function handleMarkdownActivate(e: SyntheticEvent, ctx: RendererCon
 /** A quick press inside selected text starts a native text drag on macOS too.
  * Only arm the pressed element for this gesture so ordinary selection still works. */
 function armSelectedTextDrag(event: React.PointerEvent<HTMLDivElement>): void {
-  const target = event.target;
+  // A formula's letters and signs are MathML: the formula around them drags.
+  const target = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-formula]") ?? event.target : null;
   if (event.button !== 0 || event.pointerType !== "mouse" || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey ||
     !(target instanceof HTMLElement) || target.closest('a,button,input,textarea,select,[contenteditable]:not([contenteditable="false"]),[draggable]')) return;
   const doc = target.ownerDocument;

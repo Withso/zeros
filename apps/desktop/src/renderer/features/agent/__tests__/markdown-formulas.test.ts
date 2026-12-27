@@ -164,6 +164,12 @@ describe("a formula still being written", () => {
     expect(formulas("First \\(a and\n\nsecond \\(b", true).map((formula) => formula.source)).toEqual(["\\(b"]);
   });
 
+  it("keeps a finished formula while a later block ends in the same words", () => {
+    expect(sources("$x$\n\nNext\n\n$x$", true)).toEqual(["$x$"]);
+    expect(sources("- $x$\n- **so $x$** is\n- $x$", true)).toEqual(["$x$", "$x$"]);
+    expect(sources("> $x$\n\nNext\n\n$x$ is", true)).toEqual(["$x$", "$x$"]);
+  });
+
   it("never takes back a formula it has shown", () => {
     const text = "Cost $5 or $6, then $x_1$ and \\(y\\):\n\n$$\nz = 1\n$$\n\n- item \\[ a = b \\]\n- last $n$.";
     let settled = 0;

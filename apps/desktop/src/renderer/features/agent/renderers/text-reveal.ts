@@ -5,6 +5,8 @@
 // unit is shown, so partial markdown never is. This module is the pure part:
 // segmentation, completion, release pacing and classification.
 
+import { readsAsProse } from "../markdown-formulas";
+
 /** Messages longer than this show at once. */
 export const REVEAL_MAX_SOURCE = 32_768;
 /** A released unit fades in over this long: opacity only, in place. */
@@ -115,6 +117,9 @@ export function tailClosed(source: string): boolean {
 /** Inline openers that, unclosed at the tail, render literally and later
  * resolve: a line holding one may still change. */
 const INLINE_OPENERS = ["**", "__", "~~", "`", "$$", "\\(", "\\[", "["] as const;
+const FORMULA_OPENERS: readonly string[] = ["$$", "\\(", "\\["];
+/** Inline code (CommonMark): it closes at as many backticks as opened it. */
+const INLINE_CODE = /(?<!`)(`+)(?!`)[^]*?(?<!`)\1(?!`)/g;
 
 /** What the tail of a still-streaming source asks the reveal to hold back.
  * - `block`: the last block may still change kind (an open code fence, a
@@ -134,12 +139,12 @@ export function tailHold(source: string): TailHold {
     /^ {0,3}(=+|-+)\s*$/.test(lastLine);
   const paragraph = source.slice(source.lastIndexOf("\n\n") + 1);
   // What stands in closed inline code is literal: it opens nothing.
-  const prose = paragraph.replace(/`[^`]*`/g, (code) => " ".repeat(code.length));
+  const prose = paragraph.replace(INLINE_CODE, (code) => " ".repeat(code.length));
   let opener: string | null = null;
   let earliest = Infinity;
   for (const marker of INLINE_OPENERS) {
     const index = unclosedAt(marker === "`" ? paragraph : prose, marker);
-    if (index >= 0 && index < earliest) {
+    if (index >= 0 && index < earliest && !(FORMULA_OPENERS.includes(marker) && readsAsProse(prose.slice(index + marker.length)))) {
       earliest = index;
       opener = marker;
     }

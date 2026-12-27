@@ -43,7 +43,7 @@ let drawnChars = 0;
  * being written draws its formulas again with every change, hence the cache. */
 export function drawFormula(tex: string, display: boolean): string | null {
   if (tex.length > MAX_FORMULA_CHARS) return null;
-  const key = `${display ? "$$" : "$"}${tex}`;
+  const key = `${display ? "display" : "inline"} ${tex}`;
   let markup = drawn.get(key);
   if (markup === undefined) {
     markup = toMathMl(tex, display);
