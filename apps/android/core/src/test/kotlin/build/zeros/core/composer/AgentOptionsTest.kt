@@ -192,6 +192,8 @@ class AgentOptionsTest {
             // Plan stays with its chat.
             choices.choose("chat-1", high.copy(permissionMode = "plan"))
             assertEquals(high, options.choice(choices.last.value))
+            // The server takes no empty mode, and a new chat can begin before the list of agents is there.
+            assertEquals(AgentChoice.FULL, choices.last.value?.permissionMode)
             assertEquals(true, choices.chats.value["chat-1"]?.isPlan)
 
             choices.sent("chat-1")

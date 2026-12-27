@@ -81,6 +81,7 @@ kotlin {
 
 dependencies {
     implementation(project(":cloud"))
+    implementation(project(":composer"))
     implementation(project(":core"))
     implementation(project(":design"))
     implementation(project(":home"))

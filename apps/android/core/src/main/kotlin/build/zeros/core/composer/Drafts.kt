@@ -5,13 +5,16 @@ import build.zeros.core.WireJson
 import build.zeros.core.WorkspaceAddress
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.chat.ChatAddress
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 
 /**
@@ -53,6 +56,8 @@ public class Drafts(
     private val account: AccountKey,
     private val saved: SavedDrafts,
     private val scope: CoroutineScope,
+    /** A long pasted text takes too long to write out on the thread of [scope]. */
+    private val encoding: CoroutineDispatcher = Dispatchers.Default,
 ) {
     private val mutableAll = MutableStateFlow<Map<ChatAddress, Draft>>(emptyMap())
 
@@ -73,7 +78,11 @@ public class Drafts(
     private var early: MutableList<(Map<ChatAddress, Draft>) -> Map<ChatAddress, Draft>>? = mutableListOf()
     private val restoring =
         scope.launch {
-            written = saved.drafts(account).mapNotNull { (chat, text) -> decoded(text)?.let { chat to it } }.toMap()
+            val texts = saved.drafts(account)
+            written =
+                withContext(encoding) {
+                    texts.mapNotNull { (chat, text) -> decoded(text)?.let { chat to it } }.toMap()
+                }
             val changes = early.orEmpty()
             early = null
             show(changes.fold(written) { drafts, change -> change(drafts) })
@@ -82,6 +91,8 @@ public class Drafts(
 
     /** From here on [all] has what earlier launches kept. */
     public suspend fun restored(): Unit = restoring.join()
+
+    public val isRestored: Boolean get() = early == null
 
     public operator fun get(chat: ChatAddress): Draft = all.value[chat.lowercase()] ?: Draft()
 
@@ -115,17 +126,21 @@ public class Drafts(
 
     /**
      * Uploads the files of every draft in [workspace] and shows in the drafts how far they are, until it is cancelled. A
-     * message that waits to be sent keeps its own ones, see [Uploads.keep], by any name but the id of a chat.
+     * message that waits to be sent keeps its own ones, see [Uploads.keep], by any name but the id of a chat. The tiles in
+     * [coming] are still being copied, so they have to wait.
      */
     public suspend fun upload(
         workspace: WorkspaceAddress,
         uploads: Uploads,
+        coming: StateFlow<Set<String>> = MutableStateFlow(emptySet()),
     ) {
         val address = workspace.lowercase()
         var last = emptySet<ChatAddress>()
-        combine(all, uploads.states) { drafts, _ -> drafts.filterKeys { it.workspace == address } }.collect { drafts ->
+        combine(all, uploads.states, coming) { drafts, _, _ ->
+            drafts.filterKeys { it.workspace == address }
+        }.collect { drafts ->
             for (chat in last - drafts.keys) uploads.keep(chat.chatId, emptyList())
-            for ((chat, draft) in drafts) uploads.keep(chat.chatId, draft.tiles)
+            for ((chat, draft) in drafts) uploads.keep(chat.chatId, draft.tiles.filter { it.id !in coming.value })
             last = drafts.keys
             val states = uploads.states.value
             for ((chat, draft) in drafts) if (draft.updated(states) !== draft) change(chat) { it.updated(states) }
@@ -161,7 +176,8 @@ public class Drafts(
                     val chat = (all.value.keys + written.keys).find { all.value[it]?.lasting != written[it] }
                     if (chat != null) {
                         val draft = all.value[chat]?.lasting
-                        saved.save(account, chat, draft?.let { WireJson.encodeToString(it) })
+                        val text = draft?.let { withContext(encoding) { it.encoded() } }
+                        saved.save(account, chat, text)
                         written = if (draft == null) written - chat else written + (chat to draft)
                     } else if (ended.isEmpty()) {
                         break
@@ -169,6 +185,12 @@ public class Drafts(
                 }
             }
     }
+
+    /**
+     * Another app can cut its text in the middle of an emoji. The half that is left would take the next sign with it
+     * when it is saved, and then nothing of the draft could be read. As bytes and back it is a question mark.
+     */
+    private fun Draft.encoded() = WireJson.encodeToString(this).encodeToByteArray().decodeToString()
 
     private fun decoded(text: String): Draft? =
         try {
