@@ -90,6 +90,12 @@ private class Chance(
     /** What waited when the person tapped Stop, until they say "go on". */
     private var held = emptySet<String>()
     private var lastDeleted: Sent? = null
+
+    /** What an agent had when the session went on from an earlier message. */
+    private val takenOut = mutableSetOf<String>()
+
+    /** By the words of a message, the one of the session that it is said instead of. */
+    private val replaced = mutableMapOf<String, String>()
     private var isWell = false
     private var isNetworkUp = true
     private var isStreamUp = true
@@ -120,6 +126,7 @@ private class Chance(
         server.way = ::carry
         phone.saved.time = { if (isWell) Duration.ZERO else millis(150) }
         phone.files = MessageFiles { _, content -> prepared(content) }
+        phone.takeOut = ::takeOut
         world.launch { work() }
         world.launch { tell() }
         repeat(random.nextInt(10, 60)) {
@@ -202,6 +209,41 @@ private class Chance(
         if (luck < 20) throw CloudFailure(CloudFailure.Reason.Unreachable)
         if (luck < 30) throw CloudFailure(CloudFailure.Reason.Refused)
         return MessageContent(content.text)
+    }
+
+    /** Over the live connection, which loses it or its answer as well. */
+    private suspend fun takeOut(id: String) {
+        val text = server.items.find { it.id == id }?.text
+        if (!isNetworkUp) throw CloudFailure(CloudFailure.Reason.Unreachable)
+        val fault = if (isWell) FINE else random.nextInt(100)
+        note("take out $text leaves with $fault")
+        if (fault < 5) throw CloudFailure(CloudFailure.Reason.Refused)
+        if (fault < 15) {
+            delay(millis(1_000))
+            throw CloudFailure(CloudFailure.Reason.Unreachable)
+        }
+        val there =
+            world.async {
+                delay(millis(if (isWell) 0 else 1_900))
+                runCatching { arriveTakenOut(id) }
+            }
+        if (fault < 30) {
+            delay(millis(1_000))
+            if (chance(50)) there.join()
+            note("take out $text: answer lost")
+            throw CloudFailure(CloudFailure.Reason.Unreachable)
+        }
+        there.await().getOrThrow()
+        delay(millis(if (isWell) 0 else 600))
+    }
+
+    private fun arriveTakenOut(id: String) {
+        val instead = replaced.filterValues { it == id }.keys
+        val gone = server.takeOut(id)
+        note("taken out: ${gone.map { gone -> server.items.first { it.id == gone }.text }}")
+        require(server.items.none { it.id in gone && it.text in instead }) { "$instead was taken out as well" }
+        takenOut += server.items.filter { it.id in gone }.map { it.text }
+        phone.chat -= gone
     }
 
     // The workspace
@@ -297,6 +339,8 @@ private class Chance(
         item.begun = true
         phone.chat += item.id
         require(item.text !in ran) { "${item.text} ran twice" }
+        val before = replaced[item.text]
+        require(before == null || before !in phone.chat) { "${item.text} ran after what it was said instead of" }
         ran += item.text
     }
 
@@ -364,7 +408,8 @@ private class Chance(
 
     private fun act() {
         when (random.nextInt(100)) {
-            in 0..<24 -> send()
+            in 0..<20 -> send()
+            in 20..<24 -> replace()
             in 24..<31 -> edit()
             in 31..<38 -> delete()
             in 38..<41 -> undo()
@@ -460,6 +505,24 @@ private class Chance(
         }) { send(content(text), SendPhone.OPTIONS, place) }
     }
 
+    /** Says one that an agent had in other words. */
+    private fun replace() {
+        val item = server.items.filter { it.id in phone.chat && "other" !in it.id }.randomOrNull(random)
+        if (item == null || !phone.isOpen) return send()
+        val text = "r${++count}"
+        // It goes before all that waits.
+        val new = Sent(mutableListOf(text)).apply { isInOrder = false }
+        new.isUnclear = true
+        sent += new
+        replaced[text] = item.id
+        held = emptySet()
+        tap<SendResult>("say $text instead of ${item.text}", heard = {
+            new.isUnclear = false
+            new.isSaved = it is SendResult.Saved
+            new.isDeleted = it !is SendResult.Saved
+        }) { send(content(text), SendPhone.OPTIONS, replaces = item.id) }
+    }
+
     private fun content(text: String) = MessageContent(text, waitsForFiles = chance(10))
 
     /** Also what the card doesn't show, because it is just leaving. */
@@ -501,7 +564,9 @@ private class Chance(
             if (isGone) {
                 message.isDeleted = true
                 lastDeleted = message
-                require(message.versions.last() !in ran) { "$text was deleted after it ran" }
+                val last = message.versions.last()
+                require(last !in ran || last in takenOut) { "$text was deleted after it ran" }
+                if (last in takenOut) message.hadArrived = true
             }
         }) { delete(id) }
     }
@@ -547,9 +612,14 @@ private class Chance(
     }
 
     private fun retry(row: QueueRow) {
+        if (row.isTakenOut) return
         held -= row.message.content.text
         tap("try ${row.message.content.text} again") { retry(row.message.id) }
     }
+
+    /** An agent had begun with it when the session went on from an earlier one. The app leaves that to the person. */
+    private val QueueRow.isTakenOut: Boolean
+        get() = message.content.text in takenOut && reason == WaitReason.Problem(SendProblem.NotDelivered, null)
 
     private fun restart() {
         if (phone.isOpen) {
@@ -610,6 +680,11 @@ private class Chance(
             val reason = row.reason
             val text = row.message.content.text
             when {
+                row.isTakenOut -> {
+                    sent(text).hadArrived = true
+                    tap("don't send $text again") { delete(row.message.id) }
+                }
+
                 reason is WaitReason.Problem && reason.problem == SendProblem.EarlierVersionArrived -> {
                     sent(text).hadArrived = true
                     tap("don't send $text") { delete(row.message.id) }
@@ -639,14 +714,20 @@ private class Chance(
             val expected =
                 when {
                     message.isUnclear -> continue
+
+                    // The person can have changed one that an agent had begun with.
+                    message.versions.size > 1 && message.versions.any { it in takenOut } -> continue
+
                     message.isDeleted && !message.hadArrived -> emptyList()
+
                     message.hadArrived -> continue
+
                     else -> listOf(last)
                 }
             require(runs == expected) { "of ${message.versions} ran $runs instead of $expected" }
         }
         for (message in sent) {
-            val runs = ran.filter { it in message.versions }
+            val runs = ran.filter { it in message.versions && it !in takenOut }
             require(runs.size <= 1) { "of ${message.versions} ran $runs" }
         }
         val inOrder = sent.filter { it.isInOrder }.flatMap { it.versions }

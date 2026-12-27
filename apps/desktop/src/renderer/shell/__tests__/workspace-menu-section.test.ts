@@ -26,7 +26,7 @@ vi.mock("../../shared/ui/primitives/context-menu", () => {
 import { WorkspaceSectionMenu } from "../../shared/ui/workspace-section-menu";
 import { localMainWorkspaceId } from "../../state/local-main-workspace";
 import { pinnedWorkspaceIds, resetPinnedWorkspacesForTests, setLocalWorkspacePinned } from "../../state/pinned-workspaces";
-import { saveNewSection, setShownSections, startNewSection, useNewSectionDraft, useSectionAnnouncement } from "../../state/sidebar-section-actions";
+import { addToSection, placeNewWorkspace, saveNewSection, setShownSections, startNewSection, useNewSectionDraft, useSectionAnnouncement } from "../../state/sidebar-section-actions";
 import { createOwnSection, ownSections, resetOwnSectionsForTests, SECTION_LIMIT } from "../../state/sidebar-sections";
 
 const atlanta = { id: "ws_atlanta", path: "/fixture/.zeros/atlanta", repoRoot: "/fixture", repoSlug: "fixture", status: "in-progress",
@@ -135,5 +135,61 @@ describe("Move to section", () => {
     choose("Section 1");
     expect(mocks.toast.error).toHaveBeenLastCalledWith("Couldn't move workspace", { description: "Try again." });
     expect(placed()["Section 1"]).toEqual([]);
+  });
+});
+
+describe("Add workspaces and Create", () => {
+  const named = (name: string) => ({ ...atlanta, id: `ws_${name}`, path: `/fixture/.zeros/${name}`, title: name, branch: `zeros/${name}` }) as unknown as Workspace;
+  const [boston, seville, lisbon] = [named("boston"), named("seville"), named("lisbon")];
+  const section = (name: string) => ownSections("local").find(entry => entry.name === name)!;
+
+  it("moves several together, unpins the pinned ones and says so once", async () => {
+    createOwnSection("local", "This week");
+    createOwnSection("local", "Waiting", "ws_boston");
+    setLocalWorkspacePinned("ws_seville", true);
+    setLocalWorkspacePinned("ws_other", true);
+    expect(addToSection("local", [boston, seville, lisbon], section("This week"))).toBe(true);
+    await Promise.resolve();
+    expect(placed()).toEqual({ "This week": ["ws_boston", "ws_seville", "ws_lisbon"], Waiting: [] });
+    expect([...pinnedWorkspaceIds()]).toEqual(["ws_other"]);
+    expect(said()).toBe("<p>3 workspaces moved to This week|</p>");
+    expect(mocks.toast).not.toHaveBeenCalled();
+    addToSection("local", [boston], section("Waiting"));
+    expect(said()).toBe("<p>boston moved to Waiting|</p>");
+  });
+
+  it("shows where a workspace went when the filters keep it out of view", () => {
+    createOwnSection("local", "This week");
+    addToSection("local", [boston, seville, lisbon], section("This week"), 2);
+    expect(mocks.toast).toHaveBeenLastCalledWith("3 workspaces moved to This week", { description: "The sidebar's filters hide 2 of them." });
+    addToSection("local", [atlanta], section("This week"), 1);
+    expect(mocks.toast).toHaveBeenLastCalledWith("atlanta moved to This week", { description: "The sidebar's filters hide it." });
+  });
+
+  it("moves nothing when it can't be saved, or the section is gone", () => {
+    createOwnSection("local", "This week");
+    const week = section("This week");
+    setLocalWorkspacePinned("ws_boston", true);
+    full = true;
+    expect(addToSection("local", [boston, seville], week)).toBe(false);
+    expect(mocks.toast.error).toHaveBeenLastCalledWith("Couldn't move workspaces", { description: "Try again." });
+    expect([placed(), [...pinnedWorkspaceIds()]]).toEqual([{ "This week": [] }, ["ws_boston"]]);
+    full = false;
+    expect(addToSection("acme", [boston], week)).toBe(false);
+  });
+
+  it("puts a new workspace in the section Create was given, for the owner it was given", () => {
+    createOwnSection("local", "This week");
+    const place = { owner: "local", sectionId: section("This week").id };
+    show("acme");
+    placeNewWorkspace(place, "ws_new");
+    expect(placed()).toEqual({ "This week": ["ws_new"] });
+    full = true;
+    placeNewWorkspace(place, "ws_newer");
+    expect(mocks.toast.error).toHaveBeenLastCalledWith("Couldn't put the workspace in its section", { description: "Use Move to section in its menu to try again." });
+    // A section deleted while the workspace was being made is no failure.
+    mocks.toast.error.mockClear();
+    placeNewWorkspace({ ...place, sectionId: "own-gone" }, "ws_newest");
+    expect(mocks.toast.error).not.toHaveBeenCalled();
   });
 });

@@ -6,6 +6,7 @@ import {
   dockSidebarPeek,
   enterPeekIcon,
   enterPeekPanel,
+  holdSidebarPeek,
   leavePeekIcon,
   leavePeekPanel,
   PEEK_GRACE_MS,
@@ -52,6 +53,24 @@ describe("sidebar peek", () => {
     expect(sidebarPeekPhase()).toBe("entering");
     frames();
     expect(sidebarPeekPhase()).toBe("open");
+  });
+
+  it("stays out under a menu that took the pointer, and closes after the grace once the last one is gone", () => {
+    peek();
+    enterPeekPanel();
+    leavePeekIcon();
+    const menu = holdSidebarPeek();
+    leavePeekPanel();
+    vi.advanceTimersByTime(PEEK_GRACE_MS * 2);
+    menu();
+    const list = holdSidebarPeek();
+    vi.advanceTimersByTime(PEEK_GRACE_MS * 2);
+    expect(sidebarPeekPhase()).toBe("open");
+    list();
+    vi.advanceTimersByTime(PEEK_GRACE_MS - 1);
+    expect(sidebarPeekPhase()).toBe("open");
+    vi.advanceTimersByTime(1);
+    expect(sidebarPeekPhase()).toBe("closing");
   });
 
   it("stays open while the pointer crosses into the panel and closes after the grace", () => {

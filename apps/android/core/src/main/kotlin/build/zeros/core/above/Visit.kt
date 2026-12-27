@@ -207,7 +207,6 @@ internal class Visit(
                 workspace = workspace,
                 isRecoverable = workspace?.recoverable == true,
                 lostWork = workspace?.lostWork,
-                setupEndedAt = workspace?.setup?.finishedAt?.let(Instant::ofEpochMilli),
                 ends = ends.of(transcript, turn?.id, own),
                 stoppedHere = sending.stoppedTurns,
                 dismissed = dismissed(turn?.id),

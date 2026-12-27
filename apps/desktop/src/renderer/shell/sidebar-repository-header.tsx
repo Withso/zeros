@@ -37,6 +37,7 @@ import { DEFAULT_REPO_SETTINGS_VIEW } from "../features/repositories/repo-page";
 import { REPOSITORY_ICON_CHIP_CLS, RepositoryIcon } from "../features/repositories/repository-icon";
 import { prefetchSettingsForRepo } from "../features/settings/use-settings";
 import type { Project } from "../state/projects-store";
+import type { OwnSectionId } from "../state/sidebar-sections";
 import { useWorkspaceDispatch } from "../state/store";
 import { prefetchWorkspacesFor } from "../state/use-projects";
 import { cn } from "../shared/ui/cn";
@@ -102,6 +103,8 @@ export interface SidebarRepositoryHeaderProps {
   /** Id of the element holding this repository's rows. */
   groupId: string;
   movable?: SidebarMovable;
+  /** The person's own section this header stands in: what is created here goes there. */
+  sectionId?: OwnSectionId | null;
   onToggle: (project: Project) => void;
 }
 
@@ -116,6 +119,7 @@ export function SidebarRepositoryHeader({
   opening,
   groupId,
   movable,
+  sectionId = null,
   onToggle,
 }: SidebarRepositoryHeaderProps) {
   const move = useSidebarMovable(movable);
@@ -133,7 +137,7 @@ export function SidebarRepositoryHeader({
     prefetchWorkspacesFor(project.repoSlug);
     prefetchSettingsForRepo(project.repoRoot);
   };
-  const openCreate = () => openDispatcher(project.id);
+  const openCreate = () => openDispatcher(project.id, sectionId);
   const openRepositoryPage = () =>
     dispatch({ type: "OPEN_REPO_PAGE", projectId: project.id });
   const openConfiguration = () =>

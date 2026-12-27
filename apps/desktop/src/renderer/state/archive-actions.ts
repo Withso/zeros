@@ -45,6 +45,7 @@ import { plainGitFailure } from "../platform/plain-git-failure";
 import { copyToClipboard } from "../shared/lib/clipboard";
 import { getInAppInteractionVersion } from "../shared/ui/focus-navigation";
 import { toast } from "../shared/ui/primitives/elements";
+import { openCreateSection } from "../shell/dispatcher/create-section";
 import { closeShellTabsForWorkspace, openShellWorkspace, type ReopenTabs } from "../shell/shell-tabs-actions";
 import { clearChatPaneFolders, moveChatPaneFolder } from "./chat-panes-store";
 import { forgetDesignWorkspaceView } from "../features/design-workspace/state/design-workspace-ui";
@@ -318,6 +319,7 @@ function repointViewIfActive(workspace: Workspace, dispatch: Dispatch): void {
   if (!target) {
     if (state.activePage === "workspace") {
       const project = findProjectForFolder(workspace.repoRoot, loadProjects());
+      openCreateSection();
       dispatch({
         type: "OPEN_CREATE_PAGE",
         projectId: project?.id ?? null,
@@ -809,7 +811,7 @@ function askAboutSubmodules(workspace: Workspace, first: string, more: number, y
     workspace,
     "submodules",
     `Archive workspace with unsaved work in ${first}${more ? ` and ${more} more` : ""}?`,
-    "An archive can't keep files or commits that exist only in a submodule.",
+    `An archive of "${workspaceDisplayLabel(workspace)}" can't keep files or commits that exist only in a submodule.`,
     (again) => createElement(Button, { variant: "primary", onClick: () => again(yes) }, "Archive anyway"),
   );
 }
@@ -819,7 +821,7 @@ function askAboutBranch(workspace: Workspace, kept: string, yes: ArchiveFeedback
     workspace,
     "branch",
     "Archive workspace with unpushed commits?",
-    `This branch has unpushed commits. ${kept}`,
+    `"${workspaceDisplayLabel(workspace)}" has unpushed commits. ${kept}`,
     (again) => createElement(Fragment, null,
       createElement(Button, { variant: "secondary", onClick: () => again({ ...yes, keepBranch: true }) }, "Archive and keep branch"),
       createElement(Button, { variant: "primary", onClick: () => again({ ...yes, keepBranch: false }) }, "Archive and delete branch")),

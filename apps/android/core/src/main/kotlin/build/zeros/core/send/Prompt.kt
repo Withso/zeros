@@ -45,8 +45,11 @@ public sealed interface PromptPart {
 @Serializable
 public data class TextResource(
     val uri: String,
-    val text: String,
+    /** Or [blob] instead. */
+    val text: String?,
     val mimeType: String? = null,
+    /** In base64. The workspace saves it as a file and tells the agent where that is. */
+    val blob: String? = null,
 )
 
 /** How the message looks in the chat, where that differs from what the agent reads. */

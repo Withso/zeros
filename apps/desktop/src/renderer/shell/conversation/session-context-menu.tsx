@@ -4,10 +4,10 @@
 // cloud workspaces, live or archived; the transcript is read from saved
 // history, so a session never shown on this device still copies in full. A
 // live session can also be marked unread or forked through its latest
-// finished turn.
+// finished turn, into a new tab or a new workspace.
 import type { ReactElement } from "react";
 import type { Workspace } from "../../platform/git";
-import { CircleDot, ClipboardList, Copy, GitFork, Link } from "lucide-react";
+import { CircleDot, ClipboardList, Copy, GitFork, Laptop, Link } from "lucide-react";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import type { TranscriptMode } from "../../features/agent/transcript-format";
 import {
@@ -20,6 +20,7 @@ import {
 import { KbdKeys } from "@/renderer/shared/ui/primitives/kbd";
 import { markChatUnread, useChatUnread } from "../../features/agent/chat-unread";
 import { canForkChat, forkChatFromLatestTurn } from "../../features/agent/fork-chat-tab";
+import { useForkToWorkspace } from "../../features/agent/fork-to-workspace";
 import { useCloudFolderIsReader } from "../../state/cloud-workspace-creators";
 import {
   copyCloudChatLink,
@@ -72,6 +73,7 @@ function SessionCopyItems({ chat }: { chat: ChatThread }) {
   const editable = !chat.archived && chat.kind !== "terminal" && !reader &&
     !!(findWorkspaceForFolder(chat.folder, live) ?? plainFolderWorkspace(chat.folder, projects));
   const unread = useChatUnread(chat.id);
+  const toWorkspace = useForkToWorkspace(chat);
   // The chords act on the focused session only.
   const focused = useWorkspaceStore((state) => state.activeChatId === chat.id);
   return (
@@ -89,6 +91,18 @@ function SessionCopyItems({ chat }: { chat: ChatThread }) {
             <span>Fork to new tab</span>
             {focused && <KbdKeys keys="⌥⌘↵" className="ml-auto" />}
           </ContextMenuItem>
+          {toWorkspace && (
+            <ContextMenuItem
+              disabled={toWorkspace.disabled}
+              disabledReason={toWorkspace.disabledReason}
+              onPointerEnter={toWorkspace.warm}
+              onFocus={toWorkspace.warm}
+              onSelect={toWorkspace.fork}
+            >
+              <Laptop />
+              <span>Fork to new workspace</span>
+            </ContextMenuItem>
+          )}
           <ContextMenuSeparator />
         </>
       )}

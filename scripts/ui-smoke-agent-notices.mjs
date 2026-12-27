@@ -246,4 +246,38 @@ export async function runAgentNoticesSmoke({ page, check }) {
     return getComputedStyle(element).color === expected && card.scrollWidth <= card.clientWidth;
   });
   check("An older custom binary adds one quiet line and a keyboard-reachable provider Settings action", quietBinary);
+
+  for (const [provider, company, statusPage] of [
+    ["claude", "Claude", "https://status.claude.com"],
+    ["codex", "OpenAI", "https://status.openai.com"],
+    ["cursor", "Cursor", "https://status.cursor.com"],
+  ]) {
+    for (const place of ["local", "cloud"]) {
+      const outage = page.locator(`[data-outage="${place}-${provider}"] [data-turn-failure-card]`);
+      const link = outage.getByRole("link");
+      // Claude's own words in Local already hold its link.
+      await expect(link).toHaveCount(1);
+      await expect(link).toHaveAttribute("href", statusPage);
+      await expect(link).toHaveAttribute("target", "_blank");
+      if (place === "cloud" || provider !== "claude") {
+        await expect(link).toHaveAccessibleName(`Check ${company}’s status`);
+        await link.focus();
+        await expect(link).toBeFocused();
+      }
+      await expect(outage.getByRole("button", { name: "Retry", exact: true })).toBeEnabled();
+      if (place === "cloud") {
+        const agent = provider === "codex" ? "Codex" : company;
+        await expect(outage.getByText(`${agent} could not be reached or is temporarily unavailable. Try again later.`)).toBeVisible();
+      }
+    }
+  }
+  const outageLayout = await page.locator("#provider-outage-failures [data-turn-failure-card]").evaluateAll((cards) =>
+    cards.every((card) => {
+      const action = [...card.querySelectorAll("a")].find((link) => link.textContent.startsWith("Check "));
+      const retry = card.querySelector("button");
+      return card.scrollWidth <= card.clientWidth &&
+        (!action || (getComputedStyle(action).color === getComputedStyle(retry).color &&
+          Math.abs(action.getBoundingClientRect().top - retry.getBoundingClientRect().top) < 1));
+    }));
+  check("An agent that is down names its company and has one status page link beside Retry, in Local and Cloud", outageLayout);
 }

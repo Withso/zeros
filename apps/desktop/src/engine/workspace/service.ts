@@ -174,6 +174,8 @@ import {
   getRepositoryOwnerAvatar,
   getWorkspaceRepoAccess,
   createWorkspace,
+  checkWorkspaceFork,
+  forkWorkspace,
   prepareWorkspaceCreate,
   enterDesignMode,
   exitDesignMode,
@@ -221,6 +223,8 @@ import {
   type DiffMode,
   type SetupInfo,
   type SetupTarget,
+  type CreateWorkspaceInput,
+  type WorkspaceForkRequest,
 } from "../git";
 import { resolveRepoScript, resolveRunActions } from "../settings/repo-scripts";
 import { isRunSessionId, runActionOneShot } from "@zeros/protocol/run-actions";
@@ -1456,6 +1460,18 @@ function localCreatePullRequest(value: unknown) {
     ...(headRepository !== undefined ? { headRepository } : {}),
   };
 }
+
+/** A fork names only the workspace it copies. The engine finds the commit, the base branch and the files itself. */
+function localCreateFork(params: Params): WorkspaceForkRequest | undefined {
+  if (params.fork === undefined) return undefined;
+  const own = ["baseBranch", "basePullRequest", "continueSource", "targetBranch", "setupScript", "copyPaths", "symlinkPaths"];
+  if (!params.fork || typeof params.fork !== "object" || Array.isArray(params.fork) ||
+      own.some((name) => params[name] !== undefined) || workspaceKind(params) === "design") {
+    throw new GitError({ code: "VALIDATION_FAILED", message: "Invalid workspace fork" });
+  }
+  const fork = params.fork as Params;
+  return { workspaceId: reqStr(fork, "workspaceId"), leaveBehind: optStrArr(fork, "leaveBehind") ?? [] };
+}
 const strArr = (p: Params, k: string): string[] =>
   Array.isArray(p[k])
     ? (p[k] as unknown[]).filter((x): x is string => typeof x === "string")
@@ -2023,6 +2039,8 @@ export class WorkspaceService {
    * archive/delete drains before snapshot/removal. Rowless local-main targets
    * are returned too but harmless: no workspace lifecycle ever reaps them. */
   lifecycleMutationWorkspaceId(op: string, params: Params = {}): string | null {
+    // A fork reads the whole checkout it copies, which must not be archived meanwhile.
+    if (op === "workspace.create") return optStr((params.fork ?? {}) as Params, "workspaceId") ?? null;
     if (!LIFECYCLE_GATED_WORKSPACE_OPS.has(op)) return null;
     if (
       op === "turns.reset" ||
@@ -3025,6 +3043,9 @@ export class WorkspaceService {
                 "That repository isn't open in Zeros — open the folder first, then create a workspace.",
             });
           }
+          if (params.fork !== undefined) {
+            throw new GitError({ code: "REMOTE_RESTRICTED", message: "Workspaces can only be forked on their own computer." });
+          }
           const created = await createWorkspace({
             repoRoot,
             repoSlug: optStr(params, "repoSlug"),
@@ -3036,7 +3057,8 @@ export class WorkspaceService {
           });
           return created;
         }
-        const created = await createWorkspace({
+        const fork = localCreateFork(params);
+        const input: CreateWorkspaceInput = {
           repoRoot,
           kind: workspaceKind(params),
           organizationId: optStr(params, "organizationId"),
@@ -3062,8 +3084,18 @@ export class WorkspaceService {
           // remote branch above never sets this, so a remote client can't make a
           // repo-resident script run.
           allowAutoSetup: true,
-        });
-        return created;
+        };
+        return fork ? forkWorkspace(input, fork) : createWorkspace(input);
+      }
+
+      // LOCAL-ONLY, like the fork it precedes: what the person should know first.
+      case "workspace.forkCheck": {
+        if (remote) {
+          throw new GitError({ code: "REMOTE_RESTRICTED", message: "Workspaces can only be forked on their own computer." });
+        }
+        const workspaceId = reqStr(params, "workspaceId");
+        const { repositories } = params.agentsOnly === true ? { repositories: [] } : await checkWorkspaceFork(workspaceId);
+        return { repositories, agentsWorking: this.agentsAtWork?.(workspaceId) ?? false };
       }
 
       // LOCAL-ONLY ownership repair after a confirmed organization leave or

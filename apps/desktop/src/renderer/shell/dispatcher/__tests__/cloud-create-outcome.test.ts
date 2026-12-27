@@ -26,6 +26,9 @@ const mocks = vi.hoisted(() => ({
   activeFolder: vi.fn(),
   success: vi.fn(),
   subscribe: vi.fn(),
+  section: vi.fn(),
+  restoreSection: vi.fn(),
+  forget: vi.fn(),
 }));
 
 vi.mock("../../../shared/ui/primitives/elements", () => ({ toast: { error: mocks.toast, success: mocks.success } }));
@@ -55,7 +58,9 @@ vi.mock("../../../state/workspace-store", () => ({
     dispatch: mocks.dispatch,
   }) },
 }));
+vi.mock("../../../state/sidebar-sections", () => ({ forgetSectionWorkspaces: mocks.forget }));
 vi.mock("../create-placement", () => ({ rememberCreatePlacement: vi.fn() }));
+vi.mock("../create-section", () => ({ openCreateSection: mocks.section, restoreCreateSection: mocks.restoreSection }));
 
 const original = { text: "Original prompt", attachments: [] };
 const originalRecord = { revision: 1, draft: original };
@@ -136,6 +141,30 @@ it("restores the draft typed in a prepared default chat after a prompt-free Crea
   mocks.getDraft.mockReturnValue({ revision: 2, draft: edits });
   outcome.getCloudCreateRecovery(key)?.confirmVisible();
   expect(mocks.manage).toHaveBeenCalledWith(target, "delete");
+});
+
+it("opens Create again with the section it was given", async () => {
+  outcome.watchCloudCreateOutcome({ target, repository: "example/repository", chatId, payload, sectionId: "own-week" });
+  await Promise.resolve();
+  expect(mocks.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "OPEN_CREATE_PAGE" }));
+  // The section comes with the prompt.
+  expect(mocks.restoreSection).toHaveBeenCalledExactlyOnceWith(payload.draft?.key, "own-week");
+  expect(mocks.section).toHaveBeenCalledExactlyOnceWith();
+  // Without a prompt the page opens with it, and the workspace leaves its section.
+  mocks.section.mockClear();
+  mocks.forget.mockClear();
+  outcome.watchCloudCreateOutcome({ target, repository: "example/repository", sectionId: "own-week" });
+  await Promise.resolve();
+  expect(mocks.section).toHaveBeenCalledExactlyOnceWith("own-week");
+  expect(mocks.forget).toHaveBeenCalledExactlyOnceWith([folder]);
+});
+
+it("gives the section back with the prompt to a Create that is on screen already", async () => {
+  mocks.page.mockReturnValue("create");
+  outcome.watchCloudCreateOutcome({ target, repository: "example/repository", chatId, payload, sectionId: "own-week" });
+  await Promise.resolve();
+  expect(mocks.restoreSection).toHaveBeenCalledExactlyOnceWith(payload.draft?.key, "own-week");
+  expect(mocks.section).not.toHaveBeenCalled();
 });
 
 it("saves the original project's draft and removes only its failed workspace while a different project is showing", async () => {

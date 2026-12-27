@@ -2225,6 +2225,25 @@ async function handle(m) {
       ok(id, Array.isArray(list) ? list : []);
       return;
     }
+    case "store.checkpoint": {
+      // A terminal run can precede its final checkpoint. Confirm both
+      // references and read the root blob here, never send history over IPC.
+      const store = localStoreFor(args.cwd);
+      const { agentId, runId } = args;
+      const agent = await store?.agents.get({ agentId });
+      const run = await store?.runs.get({ agentId, runId });
+      const blobId = agent?.latestCheckpoint?.rootBlobId;
+      const saved = agent?.agentId === agentId && agent.cwd === args.cwd &&
+        agent.status === "idle" && !agent.activeRunId &&
+        run?.agentId === agentId && run.runId === runId && run.status === "finished" &&
+        agent.latestCheckpoint?.schemaVersion === 1 && run.latestCheckpointRef?.schemaVersion === 1 &&
+        // At creation the SDK copies the previous checkpoint into both fields.
+        typeof blobId === "string" && blobId && run.startCheckpointRef?.rootBlobId !== blobId &&
+        run.latestCheckpointRef.rootBlobId === blobId &&
+        (await store.checkpoints.get({ agentId, blobId }))?.byteLength > 0;
+      ok(id, saved ? blobId : null);
+      return;
+    }
     case "store.open": {
       // Hand back a handle to the SAME store the agents write through, so the
       // adapter's readRunError() reads the agent's own rows. Before 1.0.26 this

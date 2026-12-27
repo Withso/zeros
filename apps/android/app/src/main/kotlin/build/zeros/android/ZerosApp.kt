@@ -74,7 +74,7 @@ class ZerosApp : Application() {
         accountPictures = pictures,
         saved = accounts,
         savedChats = accounts,
-        savedSends = NoSavedSends,
+        savedSends = accounts,
         sends = false,
         isOnline = isOnline(this),
         scope = scope,

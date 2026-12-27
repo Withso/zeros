@@ -55,6 +55,9 @@ internal class SendPhone(
     val chat = mutableSetOf<String>()
     var isChatReadable = true
     var files = MessageFiles { _, content -> content }
+
+    /** Takes messages out of the session, as the workspace does it. */
+    var takeOut: suspend (messageId: String) -> Unit = { chat -= server.takeOut(it) }
     private var ids = 0
     private var scope: CoroutineScope? = null
     lateinit var sender: ChatSender
@@ -90,6 +93,7 @@ internal class SendPhone(
                 saved = saved,
                 signs = SendSigns(live, workspace, isOnline) { (it.id in chat).takeIf { isChatReadable } },
                 files = { address, content -> files.prepare(address, content) },
+                takeOut = { takeOut(it) },
                 sends = sends,
                 scope = scope,
                 clock = clock,
@@ -132,6 +136,16 @@ internal class SendPhone(
         text: String,
         place: SendPlace = SendPlace.Last,
     ): String = assertIs<SendResult.Saved>(tap { send(MessageContent(text), OPTIONS, place) }, "$text can't be sent").id
+
+    /** Says a message of the session in other words. */
+    fun sayAgain(
+        text: String,
+        to: String,
+    ): String {
+        val replaced = server[text].id
+        val result = tap { send(MessageContent(to), OPTIONS, replaces = replaced) }
+        return assertIs<SendResult.Saved>(result, "$to can't be sent").id
+    }
 
     /** The agent takes the message and works on it. */
     fun begin(text: String) {

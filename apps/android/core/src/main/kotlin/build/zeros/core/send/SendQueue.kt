@@ -60,6 +60,8 @@ public data class SendQueue internal constructor(
     internal fun next(isBusy: Boolean): QueuedMessage? {
         if (stop != null) return null
         val ready = messages.filter { it.state == State.Waiting && it.id != editing }
+        // It also ends what runs, and nothing may go before it that it would take out of the session again.
+        ready.find { it.mustReplace && !isPaused }?.let { return it }
         ready.find { it.joinsTurn }?.let { return it }
         if (isBusy || messages.any { !it.isHere }) return null
         ready.find { it.isFirst || (it.planReview != null && !isPaused) }?.let { return it }
@@ -74,6 +76,7 @@ public data class SendQueue internal constructor(
         place: SendPlace,
     ): SendQueue {
         if (get(message.id) != null) return this
+        if (message.replaces != null) return with(message, firstPlace).resumed()
         val placed = message.copy(isFirst = place == SendPlace.First, joinsTurn = place == SendPlace.ThisTurn)
         val queue = copy(messages = messages + placed)
         // A new message means "go on". An answer says nothing about what else waits.
@@ -149,6 +152,15 @@ public data class SendQueue internal constructor(
         content: MessageContent,
     ): SendQueue = changed(id) { it.copy(content = content.copy(waitsForFiles = false)) }
 
+    /** From now on the session may go on from an earlier message, which ends all that the server has. */
+    internal fun cut(begun: Collection<String>): SendQueue =
+        begun(begun).let { queue ->
+            queue.copy(messages = queue.messages.map { if (it.state == State.Delivered) it.copy(isCut = true) else it })
+        }
+
+    /** What [id] is said instead of has left the session, which waits for these words now, unless someone stopped it. */
+    internal fun replaced(id: String): SendQueue = changed(id) { it.copy(hasReplaced = true, isFirst = !isPaused) }
+
     /** Another ID, because the server ended this one, or has something else under it. */
     internal fun renamed(
         id: String,
@@ -169,6 +181,7 @@ public data class SendQueue internal constructor(
                     deliveredAt = null,
                     hasBegun = false,
                     stoppedThrough = null,
+                    isCut = false,
                     // What it said before doesn't stand for it.
                     earlierIds = if (problem == SendProblem.EarlierVersionArrived) emptyList() else it.earlierIds + id,
                 )
@@ -219,7 +232,7 @@ public data class SendQueue internal constructor(
         if (get(id)?.state != State.Waiting) return this
         return changed(id) {
             // The answer to a plan is always a turn of its own.
-            val joins = isTurn && it.planReview == null
+            val joins = isTurn && it.planReview == null && !it.mustReplace
             it.copy(joinsTurn = joins, isFirst = !joins)
         }.resumed()
     }
