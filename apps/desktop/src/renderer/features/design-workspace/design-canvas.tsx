@@ -7392,21 +7392,29 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         if (!current() || !designSelectionUnchangedSince(workspaceId, destinationView)) return null;
         if (!appearance) throw new Error("The copied layer was not ready. Copy it again.");
         if (kept !== undefined && appearance.oid === DESIGN_RUNTIME_DOCUMENT_BODY_ID) throw new Error("The copied frame changed. Copy it again.");
-        const runtime = designFrameRuntime(workspaceId, destination.file);
-        if (!runtime) throw new Error("The destination frame is still loading.");
-        const selected = destinationView.selectedNodeId;
-        const target = selected ? await runtime.getNodeDetails(selected) : (await runtime.getSnapshot()).frame;
-        if (!current() || !designSelectionUnchangedSince(workspaceId, destinationView)) return null;
-        const same = clip.frame.file === destination.file && selected === clip.nodeId || !!selected && clip.pasted.has(selected);
-        const parentId = target && designPasteParent(target, same, canInsertDesignFrame(target) || target.tag === "body");
-        if (!parentId) throw new Error("Select a container to paste into.");
         const duplicateNodeId = `copy-${crypto.randomUUID()}`;
-        clip.pasted.add(duplicateNodeId);
-        const pasted = await transferDesignLayerOnCanvas({ workspaceId, folder, frame: clip.frame, frames, details: appearance,
-          duplicateNodeId, componentCopy: clip.component?.componentCopy, cutSource: clip.cut?.source ?? kept,
-          statePreview: clip.component?.statePreview, destination, pasteParentId: parentId, origin: destination,
-          detach: false, requireRelocation: true, isCurrent: current,
-          presented: async next => { await waitForDesignFrameRuntime(workspaceId, next.file, 2_000, { sourceVersion: next.sourceVersion }); } });
+        // A cut can leave only the picture. Keep the editor open until the
+        // transfer finishes and its selection can keep it open on its own.
+        const pasted = await readOpenedDesignFrame(workspaceId, destination.file, ownsPaste, async opened => {
+          const runtime = designFrameRuntime(workspaceId, opened.file);
+          if (!runtime) return null;
+          const selected = destinationView.selectedNodeId;
+          const target = selected ? await runtime.getNodeDetails(selected) : (await runtime.getSnapshot()).frame;
+          if (!ownsPaste()) return null;
+          const same = clip.frame.file === opened.file && selected === clip.nodeId || !!selected && clip.pasted.has(selected);
+          const parentId = target && designPasteParent(target, same, canInsertDesignFrame(target) || target.tag === "body");
+          if (!parentId) throw new Error("Select a container to paste into.");
+          clip.pasted.add(duplicateNodeId);
+          return transferDesignLayerOnCanvas({ workspaceId, folder, frame: clip.frame, frames: readFrames(), details: appearance,
+            duplicateNodeId, componentCopy: clip.component?.componentCopy, cutSource: clip.cut?.source ?? kept,
+            statePreview: clip.component?.statePreview, destination: opened, pasteParentId: parentId, origin: opened,
+            detach: false, requireRelocation: true, isCurrent: current,
+            presented: async next => { await waitForDesignFrameRuntime(workspaceId, next.file, 2_000, { sourceVersion: next.sourceVersion }); } });
+        });
+        if (pasted === null) {
+          if (ownsPaste()) throw new Error("The destination frame is still loading.");
+          return null;
+        }
         if (!pasted && current()) throw new Error("The paste destination changed.");
         const advanced = designClipboardFollowedFrame({ frame: clip.frame.file, nodeId: clip.nodeId, cut: !!clip.cut || kept !== undefined }, destination.file, pasted,
           designFrameViews(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data));
