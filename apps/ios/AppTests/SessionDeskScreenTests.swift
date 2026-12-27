@@ -44,6 +44,7 @@ import ZerosCore
         try await sessionWait { screen.cards == [.ask] }
         #expect(SessionAnswering.placeholder(model) == "Your answer")
         #expect(SessionAnswering.take(model.store.draft, files: SendContent(text: "", attachments: [SessionAsksRoom.picture]), in: model))
+        #expect(SessionAnswering.placeholder(model) == nil, "The empty field doesn't ask again while the answer is on its way")
         try await sessionWait { screen.cards.contains(.ask) == false && !model.desk.outgoing.isEmpty }
         #expect(model.desk.outgoing.count == 1)
         await screen.close()

@@ -345,9 +345,10 @@ final class SessionDesk {
 
     // MARK: Words from the field
 
-    /// What the empty field asks for: nil for its usual words, which also stand under a question until you write.
+    /// What the empty field asks for: nil for its usual words, which also stand under a question until you write and as
+    /// soon as your answer is on its way.
     func placeholder(writing: Bool) -> String? {
-        guard takesWords, sender.editing == nil else { return nil }
+        guard takesWords, sender.editing == nil, state != .sending else { return nil }
         guard case .question(let question) = front else { return String(localized: "Say what to change") }
         let page = SessionQuestionWords.page(draft(for: question), of: question)
         return writing || question.items[page].options.isEmpty ? String(localized: "Your answer") : nil
