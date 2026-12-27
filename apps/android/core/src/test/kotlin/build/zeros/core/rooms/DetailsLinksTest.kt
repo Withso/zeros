@@ -43,6 +43,6 @@ class DetailsLinksTest {
     fun `an ID that doesn't belong into an address makes no link`() {
         assertNull(links("withso").chat(workspace, "a chat"))
         assertNull(links("withso").chat(workspace, ""))
-        assertNull(links(null).workspace(workspace.copy(id = "../account")))
+        assertNull(links(null).workspace(workspace.copy(id = "account/keys")))
     }
 }

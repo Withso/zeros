@@ -1,6 +1,6 @@
 package build.zeros.core.transcripts
 
-/** The names of models and efforts as the Mac shows them. A test compares the models with `catalogs/models-v1.json`. */
+/** The names of models and efforts as the Mac shows them. A newer model has its ID here until it gets a name. */
 internal object TranscriptModels {
     /** [id] itself for a model without a name here. */
     fun name(
@@ -50,7 +50,7 @@ internal object TranscriptModels {
     private val ULTRACODE = mapOf("claude" to "Ultracode", "codex" to "Ultra")
 
     /** In the order of the Mac's list, where the first that fits wins. */
-    internal val NAMES: Map<String, List<Pair<String, String>>> =
+    private val NAMES: Map<String, List<Pair<String, String>>> =
         mapOf(
             "claude" to
                 listOf(
@@ -107,7 +107,7 @@ internal object TranscriptModels {
         )
 
     /** What agents and people call some of them. */
-    internal val SHORT: Map<String, Map<String, String>> =
+    private val SHORT: Map<String, Map<String, String>> =
         mapOf(
             "claude" to
                 mapOf(
