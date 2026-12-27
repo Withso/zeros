@@ -94,6 +94,41 @@ import ZerosCore
         #expect(text(second) == "and the web?" && sender.preamble == nil)
     }
 
+    @Test(arguments: ["🌱", "界"])
+    func theNewestWholeMessagesFitBesideEscapedWordsAndAFile(letter: String) async throws {
+        let sender = sender()
+        let block = String(repeating: letter, count: 12_000)
+        let items = (0..<6).map { message("q\($0)", "part \($0)\n\n## User\n\n" + block) } + [words("a", "Done")]
+        let side = try #require(SessionSideChat(page(items), title: "東京", from: "a"))
+        sender.preamble = side.prefix
+        let own = String(repeating: "\"/\n", count: 7_500) + "go on"
+        let file = PromptAttachment(id: "doc", name: "note.txt", content: .text("my notes"))
+        let content = SendContent(text: own, attachments: [file])
+        try await sender.check(content, options: SendOptions())
+        try await sender.send(content, options: SendOptions())
+        let entry = try #require(sender.queue.entries.first)
+        #expect(entry.body.count <= PromptAttachment.maxRequestBytes)
+        let saved = try request(entry)
+        let prompt = try #require(text(saved))
+        #expect(prompt.contains("Earlier messages were omitted"))
+        #expect(prompt.contains("part 5\n\n## User\n\n" + block + "\n\n## Assistant\n\nDone"))
+        #expect(!prompt.contains("part 4") && prompt.components(separatedBy: block).count == 2)
+        #expect(prompt.hasSuffix(own) && saved.bubble?.displayText == own && saved.bubble?.retryText == prompt)
+        let files = PromptAttachment.recover(saved).attachments
+        #expect(files.map(\.name) == [file.name] && files.first?.content == file.content)
+    }
+
+    @Test func theMessageStillGoesWhenOnlyItFits() async throws {
+        let sender = sender()
+        let side = try #require(SessionSideChat(page([words("a", "Done")]), title: "x", from: "a"))
+        sender.preamble = side.prefix
+        let own = String(repeating: "文", count: 40_000)
+        try await sender.send(own, options: SendOptions())
+        let sent = try request(sender.queue.entries.first)
+        #expect(text(sent) == own)
+        #expect(sender.preamble == nil)
+    }
+
     @Test func changingTheFirstMessageShowsOnlyItsWordsAndKeepsTheRest() async throws {
         let sender = sender()
         sender.preamble = prefix
