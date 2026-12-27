@@ -1,5 +1,6 @@
 package build.zeros.session
 
+import build.zeros.core.send.SendProblem
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.isImeVisible
@@ -147,7 +148,9 @@ internal class SessionCards(
                 tell { asked.await()?.let { leaveEdit(it.id) } }
                 throw left
             }
-        change(message.id, message.content.asDraft, message.options)
+        val draft = message.content.asDraft
+        val next = if (message.problem == SendProblem.HistoryChanged) draft.copy(expectedRevision = session.revision) else draft
+        change(message.id, next, message.options)
         return true
     }
 
@@ -202,7 +205,7 @@ internal class SessionCards(
     override fun dismiss(notice: AskNotice): Unit = desk.dismiss(notice)
 
     /** Brings a message of the session back into the field. Sent, the session goes on from there. */
-    fun change(asked: Asked): Unit = sayAgain(asked.id, asked.asDraft)
+    fun change(asked: Asked): Unit = sayAgain(asked.id, asked.asDraft.copy(expectedRevision = session.revision))
 
     private fun sayAgain(
         id: String,

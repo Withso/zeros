@@ -688,4 +688,22 @@ class AnswerFlowTest : AboveFlow() {
         assertTrue("Removed words left hidden in the replacement",prompts.single().text==prefix+"Replacement")
     }
 
+
+    @Test fun noticeActiveTruncation() {
+        val user=SampleMessages.person("An older question",retryText=prefix+"An older question",turn="completed")
+        app.cloud.say(chat,user,SampleMessages.agent("Start here"))
+        open()
+        hold("An older question")
+        press("Edit and send again")
+        field.performTextReplacement("My replacement")
+        compose.runOnIdle { app.cloud.say(chat,SampleMessages.person("Written on the Mac"),SampleMessages.agent("Mac answer")) }
+        waitFor(hasText("Mac answer"))
+        press("Send")
+        app.closeKeyboard()
+        app.waitUntil { prompts.isNotEmpty() || compose.onAllNodesWithText("Chat changed since editing began").fetchSemanticsNodes().isNotEmpty() }
+        assertTrue(prompts.isEmpty())
+        assertTrue("Other device text silently truncated",chat.range(0,100).toString().contains("Written on the Mac"))
+    }
+
+
 }

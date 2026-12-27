@@ -11,6 +11,7 @@ public data class Draft(
     val tiles: List<Tile> = emptyList(),
     val handoff: Handoff? = null,
     val revision: DraftRevision? = null,
+    val expectedRevision: Long? = null,
 ) {
     /** Spaces and empty lines alone are no message, as on the Mac. */
     public val isEmpty: Boolean

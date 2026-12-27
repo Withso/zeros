@@ -45,6 +45,7 @@ public suspend fun Draft.message(
         draft = WireJson.encodeToString(copy(handoff = null)),
         handoff = handoff,
         waitsForFiles = !isWhole,
+        expectedRevision = expectedRevision,
     )
 }
 
@@ -167,7 +168,7 @@ internal class AttachedChats(
         content.asDraft
             .outgoing(LocalDateTime.now(clock), checkoutPath(chat.workspace.workspaceId), ::transcript)
             .content
-            .copy(draft = content.draft, handoff = content.handoff)
+            .copy(draft = content.draft, handoff = content.handoff, expectedRevision = content.expectedRevision)
 
     private suspend fun transcript(
         content: TileContent.Chat,

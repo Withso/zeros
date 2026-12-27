@@ -227,6 +227,8 @@ internal class OpenSession(
         }
     }
 
+    val revision: Long get() = home.chats.open(workspaceId, chat.chatId).state.value.transcript?.revision ?: -1
+
     /** Says the message [id] of the session in other words. The session goes on from there. */
     fun sayAgain(
         id: String,

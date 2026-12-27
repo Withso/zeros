@@ -852,6 +852,10 @@ public class ChatSender internal constructor(
         if (message.isTooLarge) return fail(message, SendProblem.TooLarge)
         val open = queue.delivered.filter { !it.hasBegun }
         val begun = open.filter { isInChat(it) ?: throw CloudFailure(CloudFailure.Reason.Unreachable) }.map { it.id }
+        // The worker truncates by message ID alone. Recheck even after an offline wait or a restart.
+        message.content.expectedRevision?.let { expected ->
+            if (client.messages(chat, 0 until 1).revision != expected) return fail(message, SendProblem.HistoryChanged)
+        }
         if (!change { it.cut(begun) }) return hold(Hold.Busy, SAVE_AGAIN)
         // The person tapped Stop, closed the session or changed it meanwhile.
         if (stop == StopState.Stopping || isHeld || queue.next(isBusy) != message) return

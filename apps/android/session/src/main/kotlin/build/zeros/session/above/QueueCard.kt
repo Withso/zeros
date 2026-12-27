@@ -321,7 +321,7 @@ private val SendProblem.help: QueueHelp?
 
             SendProblem.AgentNotSetUp, SendProblem.OtherAgent -> QueueHelp.ChooseAgent
 
-            SendProblem.TooLarge -> QueueHelp.Edit
+            SendProblem.TooLarge, SendProblem.HistoryChanged -> QueueHelp.Edit
 
             // Somebody else has to do something first, or nobody can.
             SendProblem.CreatorNotSetUp, SendProblem.CreatorMissing, SendProblem.SessionDeleted -> null
@@ -509,6 +509,8 @@ private fun WaitReason.Problem.words(
         SendProblem.NoAccess -> {
             stringResource(R.string.above_queue_no_access)
         }
+
+        SendProblem.HistoryChanged -> stringResource(R.string.above_queue_history_changed)
 
         SendProblem.TooLarge -> {
             stringResource(if (one) R.string.above_queue_too_large_one else R.string.above_queue_too_large)

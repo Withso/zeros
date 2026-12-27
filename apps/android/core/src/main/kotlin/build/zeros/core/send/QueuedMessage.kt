@@ -18,6 +18,7 @@ public data class MessageContent(
     /** Its files have to be in the workspace before it can go. [MessageFiles] brings them there. */
     val waitsForFiles: Boolean = false,
     val handoff: Handoff? = null,
+    val expectedRevision: Long? = null,
 ) {
     public val isEmpty: Boolean
         get() = text.isBlank() && !waitsForFiles && parts.all { it is PromptPart.Text && it.text.isBlank() }
@@ -63,6 +64,7 @@ public enum class SendProblem {
 
     /** What it said before it was changed had arrived after all. */
     EarlierVersionArrived,
+    HistoryChanged,
     Refused,
 }
 
