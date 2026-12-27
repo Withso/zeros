@@ -159,7 +159,7 @@ final class ChatSender {
     @ObservationIgnored var pausesAfterError = false
     /// What the first message takes along unseen, such as the chat a side chat was started from. It goes with the next
     /// message, once.
-    @ObservationIgnored var preamble: String?
+    @ObservationIgnored var preamble: SessionSideChat.Preamble?
     /// The phone has a network path.
     var pathOnline = true
     private(set) var checking = false
@@ -362,16 +362,25 @@ final class ChatSender {
 
     /// The message as it is posted, behind what the chat before it hands on.
     private func pending(_ content: SendContent, id: String, options: SendOptions, at created: Date) throws -> CloudPendingSend {
-        let content = preamble.map { content.continued($0, shown: content.text) } ?? content
-        // A plan answer is a prompt the worker only admits in prompt mode; ordinary sends leave the mode to the server.
-        let request = CloudPromptRequest(chatId: key.chatID, userMessageId: id, agentId: options.agent, model: options.model,
-                                         effort: options.effort, mode: options.planReview == nil ? nil : .prompt,
-                                         permissionMode: options.permissionMode,
-                                         planReview: options.planReview,
-                                         prompt: content.prompt,
-                                         startedAt: Self.milliseconds(created),
-                                         bubble: content.bubble)
-        do { return try CloudPendingSend(request) } catch CloudPromptValidationError.tooLarge { throw SendError.tooLarge }
+        func encode(_ prefix: String?) throws -> CloudPendingSend {
+            let content = prefix.map { content.continued($0, shown: content.text) } ?? content
+            // A plan answer is a prompt the worker only admits in prompt mode; ordinary sends leave the mode to the server.
+            let request = CloudPromptRequest(chatId: key.chatID, userMessageId: id, agentId: options.agent, model: options.model,
+                                             effort: options.effort, mode: options.planReview == nil ? nil : .prompt,
+                                             permissionMode: options.permissionMode,
+                                             planReview: options.planReview,
+                                             prompt: content.prompt,
+                                             startedAt: Self.milliseconds(created),
+                                             bubble: content.bubble)
+            return try CloudPendingSend(request)
+        }
+        do {
+            switch preamble {
+            case .sideChat(let side): return try side.fitting(encode)
+            case .saved(let text): return try encode(text)
+            case nil: return try encode(nil)
+            }
+        } catch CloudPromptValidationError.tooLarge { throw SendError.tooLarge }
     }
 
     /// Sends what can go now, one message at a time.
@@ -783,7 +792,7 @@ final class ChatSender {
         guard valid else { return nil }
         guard let request = try? JSONDecoder().decode(CloudPromptRequest.self, from: removed.body) else { return (removed.text, []) }
         // Sent again from the field, it takes along what it did.
-        if let carried = request.preamble { preamble = carried }
+        if let carried = request.preamble { preamble = .saved(carried) }
         return PromptAttachment.recover(request.withoutPreamble)
     }
 

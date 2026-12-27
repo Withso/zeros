@@ -10,13 +10,18 @@ nonisolated struct SessionSideChat: Equatable, Sendable {
     /// The longest words of one message, and of one step's input or output.
     static let longestWords = 20_000
     static let longestPayload = 2_000
-    /// Of the whole text. What is older is left out first.
-    static let longest = 400_000
+    /// Even before JSON escaping, any more history than this cannot fit.
+    static let longest = PromptAttachment.maxRequestBytes
+
+    nonisolated enum Preamble: Equatable, Sendable {
+        case sideChat(SessionSideChat)
+        case saved(String)
+    }
 
     let title: String
     /// The answer it starts from.
     let quote: String
-    let transcript: String
+    private let sections: [String]
     /// It begins with the chat's first message.
     let isComplete: Bool
 
@@ -28,21 +33,28 @@ nonisolated struct SessionSideChat: Equatable, Sendable {
         quote = Self.quote(words.text)
         var kept: [String] = [], length = 0, whole = true
         for section in Self.sections(items).reversed() {
-            guard kept.isEmpty || length + section.count <= Self.longest else {
+            guard kept.isEmpty || length + section.utf8.count <= Self.longest else {
                 whole = false
                 break
             }
             kept.append(section)
-            length += section.count + 2
+            length += section.utf8.count + 2
         }
-        transcript = (["# \(title)\n\nhandoff transcript\n\n---"] + kept.reversed()).joined(separator: "\n\n")
+        sections = kept.reversed()
         isComplete = whole && page.startsHere
     }
 
+    private func transcript(dropping count: Int) -> String {
+        (["# \(title)\n\nhandoff transcript\n\n---"] + sections.dropFirst(count)).joined(separator: "\n\n")
+    }
+
+    var transcript: String { transcript(dropping: 0) }
+    var prefix: String { prefix(dropping: 0) }
+
     /// Stands before the first message's own words.
-    var prefix: String {
+    private func prefix(dropping count: Int) -> String {
         let quoted = quote.components(separatedBy: "\n").map { "> " + $0 }.joined(separator: "\n")
-        let omitted = isComplete ? ""
+        let omitted = isComplete && count == 0 ? ""
             : "\n\nEarlier messages were omitted because the conversation exceeded the transcript read limit."
         return """
             \(Self.opening) from="\(title.replacing("\"", with: "'"))" kind="side_chat">
@@ -51,14 +63,33 @@ nonisolated struct SessionSideChat: Equatable, Sendable {
             Branched from:
             \(quoted)
 
-            \(transcript)\(omitted)
+            \(transcript(dropping: count))\(omitted)
             \(Self.closing)
             """
     }
 
+    /// Keep the longest suffix of whole messages the actual request can carry, including the copy in retryText.
+    /// Try the complete chat first, since shortening it also adds an omission notice.
+    func fitting(_ encode: (String?) throws -> CloudPendingSend) throws -> CloudPendingSend {
+        do { return try encode(prefix) } catch CloudPromptValidationError.tooLarge {}
+        var low = 1, high = sections.count
+        var best: CloudPendingSend?
+        while low <= high {
+            let count = (low + high) / 2
+            do {
+                best = try encode(prefix(dropping: count))
+                high = count - 1
+            } catch CloudPromptValidationError.tooLarge {
+                low = count + 1
+            }
+        }
+        // Even the quote can be too much. The original message still has to pass the same check.
+        return try best ?? encode(nil)
+    }
+
     /// Worked out away from the screen, because a chat can be long.
-    @concurrent static func prefix(_ page: SessionPage, title: String, from answer: String) async -> String? {
-        SessionSideChat(page, title: title, from: answer)?.prefix
+    @concurrent static func prepare(_ page: SessionPage, title: String, from answer: String) async -> SessionSideChat? {
+        SessionSideChat(page, title: title, from: answer)
     }
 
     static let opening = "<context_handoff"
@@ -151,10 +182,10 @@ extension SessionModel {
         guard let page = chat.page else { return }
         let title = store.metadata.map(sessionTitle) ?? String(localized: "New chat"), choice = store.picked ?? store.lastRun
         Task {
-            guard let prefix = await SessionSideChat.prefix(page, title: title, from: answer),
+            guard let side = await SessionSideChat.prepare(page, title: title, from: answer),
                   let next = workspaces.startSession(in: workspace, from: store.key.chatID, fresh: true),
                   let target = scope.chats.store(for: next) else { return }
-            target.sender.preamble = prefix
+            target.sender.preamble = .sideChat(side)
             target.picked = choice
             open(chat: next)
         }

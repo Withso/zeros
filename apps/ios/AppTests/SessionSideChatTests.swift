@@ -84,7 +84,7 @@ import ZerosCore
 
     @Test func theFirstMessageTakesItAlongUnseenAndTheNextDoesNot() async throws {
         let sender = sender()
-        sender.preamble = prefix
+        sender.preamble = .saved(prefix)
         try await sender.send("what about Android?", options: SendOptions())
         try await sender.send("and the web?", options: SendOptions())
         let first = try request(sender.queue.entries.first)
@@ -100,7 +100,7 @@ import ZerosCore
         let block = String(repeating: letter, count: 12_000)
         let items = (0..<6).map { message("q\($0)", "part \($0)\n\n## User\n\n" + block) } + [words("a", "Done")]
         let side = try #require(SessionSideChat(page(items), title: "東京", from: "a"))
-        sender.preamble = side.prefix
+        sender.preamble = .sideChat(side)
         let own = String(repeating: "\"/\n", count: 7_500) + "go on"
         let file = PromptAttachment(id: "doc", name: "note.txt", content: .text("my notes"))
         let content = SendContent(text: own, attachments: [file])
@@ -121,7 +121,11 @@ import ZerosCore
     @Test func theMessageStillGoesWhenOnlyItFits() async throws {
         let sender = sender()
         let side = try #require(SessionSideChat(page([words("a", "Done")]), title: "x", from: "a"))
-        sender.preamble = side.prefix
+        sender.preamble = .sideChat(side)
+        await #expect(throws: SendError.tooLarge) {
+            try await sender.send(String(repeating: "文", count: 90_000), options: SendOptions())
+        }
+        #expect(sender.preamble == .sideChat(side) && sender.queue.entries.isEmpty)
         let own = String(repeating: "文", count: 40_000)
         try await sender.send(own, options: SendOptions())
         let sent = try request(sender.queue.entries.first)
@@ -131,7 +135,7 @@ import ZerosCore
 
     @Test func changingTheFirstMessageShowsOnlyItsWordsAndKeepsTheRest() async throws {
         let sender = sender()
-        sender.preamble = prefix
+        sender.preamble = .saved(prefix)
         try await sender.send("what about Android?", options: SendOptions())
         let id = try #require(sender.queue.entries.first?.id)
         let edited = try #require(sender.edit(id))
@@ -143,10 +147,10 @@ import ZerosCore
 
     @Test func takenBackItGoesAlongWithTheNextTry() async throws {
         let sender = sender()
-        sender.preamble = prefix
+        sender.preamble = .saved(prefix)
         try await sender.send("what about Android?", options: SendOptions())
         let id = try #require(sender.queue.entries.first?.id)
         #expect(await sender.remove(id)?.text == "what about Android?")
-        #expect(sender.preamble == prefix && sender.queue.entries.isEmpty)
+        #expect(sender.preamble == .saved(prefix) && sender.queue.entries.isEmpty)
     }
 }
