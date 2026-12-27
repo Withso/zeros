@@ -449,7 +449,8 @@ final class LaunchTests: XCTestCase {
         app.open(link)
         XCTAssertTrue(app.staticTexts["This chat is no longer available"].waitForExistence(timeout: 20))
         try auditNamingIssues(app)
-        app.open(link)
+        // `app.open` starts the app anew on iOS 27, where it doesn't know yet that the workspace is gone.
+        XCUIDevice.shared.system.open(link)
         XCTAssertTrue(app.staticTexts["This workspace is no longer available"].waitForExistence(timeout: 10))
         try auditNamingIssues(app)
         app.buttons["Back to Home"].tap()

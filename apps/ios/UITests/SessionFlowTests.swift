@@ -152,10 +152,12 @@ final class SessionFlowTests: SessionAsksCase {
         let app = try open("Long session", in: Self.readOnly)
         let last = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Notebook entry 503'")).firstMatch
         XCTAssertTrue(last.waitForExistence(timeout: 10))
-        for _ in 0..<2 {
-            app.open(try link(Self.readOnly))
+        // Twice to the same workspace, then to another one and back. `app.open` would start the app anew on iOS 27.
+        for workspace in [Self.readOnly, Self.readOnly, Self.own, Self.readOnly, Self.own, Self.readOnly] {
+            XCUIDevice.shared.system.open(try link(workspace))
             RunLoop.current.run(until: Date().addingTimeInterval(1))
-            XCTAssertTrue(last.waitForExistence(timeout: 10), "The link didn’t lead to the chat")
+            XCTAssertTrue(element(app, "session-timeline").waitForExistence(timeout: 10), "The link didn’t lead to a chat")
+            XCTAssertEqual(last.waitForExistence(timeout: workspace == Self.readOnly ? 10 : 0), workspace == Self.readOnly)
         }
         press(app.navigationBars.firstMatch.buttons.element(boundBy: 0))
         let row = app.buttons["workspace-" + Self.readOnly]

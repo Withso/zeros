@@ -31,8 +31,9 @@ enum SessionOpening {
 struct SessionOpener: View {
     let scope: OrganizationStores
     let key: ChatCacheKey.Workspace
-    /// The chat that comes was open until now. Put back in the same update, the path ends as it began and nothing moves. From
-    /// Home it comes at once instead: a chat that takes this screen's place while it slides in would end the slide.
+    /// This screen took the place of another one, which the stack has to show before a chat can take its place in turn: a chat
+    /// that comes in the same update never shows. From Home it does, and there it has to be the same update, for a chat that
+    /// comes while this screen slides in would end the slide.
     var waits = false
     let open: (ChatCacheKey) -> Void
     @State private var safeBottom = BottomGap.ofWindow
