@@ -250,29 +250,36 @@ database("private Bot conversations", () => {
     expect(await choose(bot.revision + 2, "cursor", "default")).toBe(1);
   });
 
-  it.each(["missing", "deleted", "failed", "foreign", "creating", "starting", "stopping", "deleting", "pending"])(
-    "checks a %s machine under the application role before changing the model", async state => {
-      expect((await send()).status).toBe(202);
-      const [{ id }] = await parent();
-      const bot = await profile();
-      if (state !== "pending")
-        await pool.query("UPDATE cloud_v2_prompt_outbox SET state='cancelled',terminal_at=now() WHERE workspace_id=$1", [id]);
-      if (state === "missing" || state === "foreign") {
-        await pool.query("UPDATE cloud_v2_bots SET parent_workspace_id=$1 WHERE id=$2",
-          [state === "foreign" ? f.workspace.id : randomUUID(), bot.id]);
-      } else {
-        await pool.query("UPDATE cloud_v2_workspaces SET state=$2 WHERE id=$1", [id, state === "pending" ? "running" : state]);
-      }
-      const change = withSystemTx(pool, async tx => {
-        expect((await tx.query("SELECT current_user")).rows[0].current_user).toBe("zeros_app");
-        await tx.query("SELECT set_config('app.user_id',$1,true),set_config('app.bot_org_id',$2,true),set_config('app.bot_model_change',$3,true)",
-          [f.creator.id, f.organizationId, bot.id + ":" + bot.revision]);
-        return (await tx.query(`UPDATE cloud_v2_bots SET agent='claude',model='claude-haiku-5-5',effort='low',fast=false,
-          revision=revision+1,updated_at=now() WHERE id=$1`, [bot.id])).rowCount;
-      });
-      if (["missing", "deleted", "failed"].includes(state)) expect(await change).toBe(1);
-      else await expect(change).rejects.toMatchObject({ code: "42501" });
+  it.each([
+    ...["missing", "deleted", "failed", "foreign", "deleting", "archived"].map(state => ({ state, change: "agent" })),
+    ...["creating", "starting", "stopping", "pending"].flatMap(state =>
+      ["agent", "fast", "model"].map(change => ({ state, change }))),
+  ])("checks a $state machine under the application role before changing $change", async ({ state, change }) => {
+    expect((await send()).status).toBe(202);
+    const [{ id }] = await parent();
+    const bot = await profile();
+    if (state !== "pending")
+      await pool.query("UPDATE cloud_v2_prompt_outbox SET state='cancelled',terminal_at=now() WHERE workspace_id=$1", [id]);
+    if (state === "missing" || state === "foreign") {
+      await pool.query("UPDATE cloud_v2_bots SET parent_workspace_id=$1 WHERE id=$2",
+        [state === "foreign" ? f.workspace.id : randomUUID(), bot.id]);
+    } else if (state === "archived") {
+      await pool.query("UPDATE cloud_v2_workspaces SET state='stopped',archived_at=now() WHERE id=$1", [id]);
+    } else {
+      await pool.query("UPDATE cloud_v2_workspaces SET state=$2 WHERE id=$1", [id, state === "pending" ? "running" : state]);
+    }
+    const write = withSystemTx(pool, async tx => {
+      expect((await tx.query("SELECT current_user")).rows[0].current_user).toBe("zeros_app");
+      await tx.query("SELECT set_config('app.user_id',$1,true),set_config('app.bot_org_id',$2,true),set_config('app.bot_model_change',$3,true)",
+        [f.creator.id, f.organizationId, bot.id + ":" + bot.revision]);
+      return (await tx.query(`UPDATE cloud_v2_bots SET agent=$2,model=$3,effort=NULL,fast=$4,
+        revision=revision+1,updated_at=now() WHERE id=$1`, [bot.id, change === "agent" ? "claude" : bot.agent,
+        change === "model" ? "grok-4.7" : bot.model, change === "fast" ? !bot.fast : bot.fast])).rowCount;
     });
+    if (["missing", "deleted", "failed", "starting", "stopping"].includes(state) || (state === "creating" && change === "model"))
+      expect(await write).toBe(1);
+    else await expect(write).rejects.toMatchObject({ code: "42501" });
+  });
 
   it("retries an unverified Claude 5.6 runtime without disarming a queued send", async () => {
     const { id } = await f.login(f.creator, "claude");
