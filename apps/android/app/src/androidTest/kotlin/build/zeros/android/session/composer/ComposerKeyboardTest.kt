@@ -27,6 +27,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleCallback
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
+import build.zeros.android.ScreenKeyboard
 import build.zeros.android.pressBack
 import build.zeros.android.useWholeScreen
 import build.zeros.composer.Composer
@@ -46,7 +47,10 @@ import org.junit.runner.RunWith
 /** The field and the keyboard of the phone. Robolectric and small emulators have none, so there only the cursor counts. */
 @RunWith(AndroidJUnit4::class)
 class ComposerKeyboardTest {
-    @get:Rule
+    @get:Rule(order = 0)
+    val screenKeyboard = ScreenKeyboard()
+
+    @get:Rule(order = 1)
     val rule = createAndroidComposeRule<ComponentActivity>()
 
     private lateinit var desk: FakeDesk
@@ -58,10 +62,7 @@ class ComposerKeyboardTest {
             .isNotEmpty()
     }
 
-    /**
-     * As the field knows it. Android itself says it a moment earlier, and a keyboard that goes again in this moment never
-     * came for the field.
-     */
+    /** As the field knows it, which is a moment later than Android. */
     private var isKeyboardThere = false
 
     /** How often the person went back out of the chat. */
