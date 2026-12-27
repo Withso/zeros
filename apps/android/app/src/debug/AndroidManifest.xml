@@ -36,14 +36,12 @@
             </intent-filter>
         </activity>
 
-        <!--
-            Android looks at the first screen of the app for this. It moves to src/main together with
-            BuildConfig.SESSIONS, as composer_share_targets.
-        -->
+        <!-- In debug builds the chats in Android's share window lead to the sample. -->
         <activity android:name=".MainActivity">
             <meta-data
                 android:name="android.app.shortcuts"
-                android:resource="@xml/share_targets" />
+                android:resource="@xml/share_targets"
+                tools:replace="android:resource" />
         </activity>
     </application>
 </manifest>

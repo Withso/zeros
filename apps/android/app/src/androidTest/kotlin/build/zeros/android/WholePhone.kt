@@ -183,18 +183,23 @@ internal class WholePhone {
 
     fun placeOfField(): Rect = field().place
 
-    /** Of the letter at [index] in the field that has the cursor. */
+    /** Of the letter at [index] in the field that has the cursor. While the field is laid out, its letters have no place. */
     fun placeOfLetter(index: Int): Rect {
         val asked =
             Bundle().apply {
                 putInt(EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_START_INDEX, index)
                 putInt(EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_LENGTH, 1)
             }
-        val field = field()
-        check(field.refreshWithExtraData(EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY, asked))
-        @Suppress("DEPRECATION")
-        val letters = checkNotNull(field.extras.getParcelableArray(EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY))
-        return Rect().also { (letters.single() as RectF).roundOut(it) }
+        var before: Rect? = null
+        waitUntil({ "letter $index of “${field().text}” has no place" }) {
+            val field = field()
+            field.refreshWithExtraData(EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY, asked)
+            @Suppress("DEPRECATION")
+            val letters = field.extras.getParcelableArray(EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY)
+            val now = (letters?.singleOrNull() as? RectF)?.let { letter -> Rect().also(letter::roundOut) }
+            (now != null && now == before).also { before = now }
+        }
+        return checkNotNull(before)
     }
 
     private companion object {

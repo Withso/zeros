@@ -9,10 +9,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ShortcutManager
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import android.os.PersistableBundle
 import android.provider.MediaStore
+import android.view.WindowInsets
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
@@ -104,8 +106,23 @@ class AndroidsWindowsTest {
         type: String,
     ): Uri = keep(name, type, DOWNLOADS, "Working rows\n".byteInputStream())
 
+    /** With its keyboard, because what opens while that still comes moves away under the finger. */
     private fun openField() {
         phone.tapUntil("Send", HINT)
+        var before: Rect? = null
+        phone.waitUntil({ "the keyboard never stands still" }) {
+            val now = phone.placeOfField().takeIf { keyboardHeight() > 0 }
+            (now != null && now == before).also { before = now }
+        }
+    }
+
+    private fun keyboardHeight(): Int {
+        val screens = activities().map { it.window.decorView }
+        var height = 0
+        instrumentation.runOnMainSync {
+            height = screens.maxOf { it.rootWindowInsets?.getInsets(WindowInsets.Type.ime())?.bottom ?: 0 }
+        }
+        return height
     }
 
     private fun openPlus(row: String) {
