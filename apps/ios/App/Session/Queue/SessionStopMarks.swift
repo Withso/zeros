@@ -37,7 +37,7 @@ nonisolated enum SessionStopMarks {
     static func marks(turns: [Turn], stops: [Date], elsewhere: Set<String>) -> [String: Words] {
         var own: [Int: Int] = [:]
         for stop in stops.map(milliseconds) {
-            if let turn = holder(of: stop, in: turns) { own[turn] = max(stop, own[turn] ?? stop) }
+            if let turn = holder(of: stop, in: turns, elsewhere: elsewhere) { own[turn] = max(stop, own[turn] ?? stop) }
         }
         var marks: [String: Words] = [:]
         for (index, turn) in turns.enumerated() {
@@ -53,11 +53,13 @@ nonisolated enum SessionStopMarks {
     private static func milliseconds(_ date: Date) -> Int { Int((date.timeIntervalSince1970 * 1000).rounded(.down)) }
 
     /// The newest turn with a row stored by then. Nil for one before everything the chat has loaded. You can tap Stop
-    /// while your message is still on its way: then it ended the turn that began a moment later.
-    private static func holder(of time: Int, in turns: [Turn]) -> Int? {
+    /// while your message is still on its way: then it ended the turn that began a moment later,
+    /// unless another device is known to have ended that one.
+    private static func holder(of time: Int, in turns: [Turn], elsewhere: Set<String>) -> Int? {
         let last = turns.lastIndex { $0.entries.contains { ($0.at ?? .max) <= time } }, next = last.map { $0 + 1 } ?? 0
         guard last.map({ !turns[$0].cancelled }) ?? true, next < turns.count, turns[next].cancelled,
-              let began = turns[next].entries.first?.at, began - time < 10_000 else { return last }
+              let began = turns[next].entries.first?.at, began - time < 10_000,
+              !turns[next].entries.contains(where: { elsewhere.contains($0.id) }) else { return last }
         return next
     }
 

@@ -184,6 +184,16 @@ final class ComposerModel {
         selection = NSRange(location: new.string.utf16.count, length: 0)
     }
 
+    /// Words that went. What you wrote meanwhile is the next message, also when it stands right behind them, and what you
+    /// selected there stays selected.
+    private func takeAway(_ sent: ComposerText) {
+        guard !sent.string.isEmpty, let next = text.behind(sent) else { return }
+        let gone = sent.string.utf16.count
+        let start = max(0, selection.location - gone), end = max(start, NSMaxRange(selection) - gone)
+        text = next
+        selection = NSRange(location: start, length: end - start)
+    }
+
     // MARK: What you bring
 
     /// Keeps a place for one that is being read. False when the message is full.
@@ -348,6 +358,7 @@ final class ComposerModel {
             note = .words(String(localized: "This message is too long to send."))
             return
         }
+        let wasChanging = isChanging
         do {
             try await deliver(SendContent(text: message.text, prompt: message.prompt, bubble: message.bubble,
                                           names: message.attachments.map(\.name)))
@@ -364,8 +375,8 @@ final class ComposerModel {
             return
         }
         guard !ended else { return }
-        // What you wrote meanwhile is the next message, also when it stands right behind this one's words.
-        if !sent.text.string.isEmpty, let next = text.behind(sent.text) { set(next) }
+        // A waiting message that you changed is away already, and what stood here before is back.
+        if isChanging == wasChanging { takeAway(sent.text) }
         // One that can't go stays for you to see.
         let gone = Set(sent.items.filter { !$0.staysBehind }.map(\.id))
         items.removeAll { gone.contains($0.id) }

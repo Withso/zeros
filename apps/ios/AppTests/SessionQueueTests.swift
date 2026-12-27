@@ -190,6 +190,8 @@ import ZerosCore
         let first = turn([("me1", 10), ("a1", 20)], endedAt: 21), stopped = turn([("me2", 30)], cancelled: true, endedAt: 31)
         #expect(SessionStopMarks.marks(turns: [first, stopped], stops: [at(29.5)], elsewhere: []) == ["me2": .byYou])
         #expect(SessionStopMarks.marks(turns: [stopped], stops: [at(29.5)], elsewhere: []) == ["me2": .byYou])
+        // Another device ended that one: yours came just as the turn before it was done.
+        #expect(SessionStopMarks.marks(turns: [first, stopped], stops: [at(29.5)], elsewhere: ["me2"]) == ["a1": .byYou, "me2": .elsewhere])
         // Long before it, or with a turn of its own to end, it is another one.
         #expect(SessionStopMarks.marks(turns: [first, stopped], stops: [at(18)], elsewhere: []) == ["a1": .byYou, "me2": .stopped])
         let both = [turn([("me1", 10), ("a1", 20)], cancelled: true, endedAt: 29), stopped]
