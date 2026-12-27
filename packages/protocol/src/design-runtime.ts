@@ -6235,7 +6235,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
         // Its copy owns the sheet. Rewrite selectors in that sheet alone,
         // leaving values and the original layer's rules untouched.
         var local = new CSSStyleSheet();
-        local.replaceSync(owner.textContent);
+        local.replaceSync(Array.from(sheet.cssRules, function (rule) { return rule.cssText; }).join("\n"));
         var remap = function (rules) {
           for (var rule of rules) {
             if (rule.selectorText) rule.selectorText = mapped(rule.selectorText);

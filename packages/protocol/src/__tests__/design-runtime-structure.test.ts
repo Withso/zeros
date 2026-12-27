@@ -184,6 +184,20 @@ describe("in-place structural generation adoption", () => {
     expect(result).toEqual({ refused: true, empty: true, admitted: true });
   });
 
+  it("copies the current declarations of an embedded sheet after a canvas edit", async () => {
+    const result = await page.evaluate(async () => {
+      const ask = (window as unknown as StructureWindow).structureRequest;
+      const sheet = document.createElement("style");
+      sheet.textContent = "[data-oid=a]{padding:8px}";
+      document.querySelector('[data-oid="a"]')!.append(sheet);
+      await ask("commitStyles", { updates: [{ nodeId: "a", styles: { padding: "30px" } }], nextSourceVersion: "b".repeat(24) });
+      await ask("commitStructure", { updates: [], nextSourceVersion: "c".repeat(24),
+        patch: { structure: [{ type: "duplicate", nodeId: "a", duplicateNodeId: "copy" }] } });
+      return ["a", "copy"].map(id => getComputedStyle(document.querySelector(`[data-oid="${id}"]`)!).padding);
+    });
+    expect(result).toEqual(["30px", "30px"]);
+  });
+
   it.each(["head", "layer"])("keeps nested rules from the %s through preview and drop", async where => {
     const css = "[data-oid=a]{background:teal; & b{color:red} & [data-oid=child]{padding:5px}}";
     const result = await page.evaluate(async ({ where, css }) => {
