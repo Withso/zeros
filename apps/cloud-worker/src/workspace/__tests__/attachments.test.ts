@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { operationEnvironment } from "../../sharing/operation-environment";
 import { mkdir, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { ATTACHMENT_CHUNK_BYTES } from "@zeros/protocol/attachment-policy";
 import { WorkspaceService } from "../service";
 import { repositoryFixture } from "./repository-fixture";
@@ -143,4 +143,19 @@ it("recovers a lost final reply only for the same owner, upload and verified byt
   await expect(send("a", probe)).rejects.toThrow();
   await expect(send("a", last)).rejects.toThrow();
   expect(await readFile(path)).toEqual(Buffer.from([1, 2, 4]));
+});
+
+it("bounds completed receipts by count and time without removing saved files", async () => {
+  const { service, args, root } = await fixture();
+  const send = (n: number, probe = false) => service.handle("attachment.write", {
+    ...args, attachmentId: "item-" + n, uploadId: "id-" + n, base64: undefined,
+    resume: { sha256, ...(probe ? { probe: true } : { chunk: "AQID" }) },
+  });
+  for (let i = 0; i <= 64; i++) await send(i);
+  expect(await send(0, true)).toMatchObject({ pending: true, bytes: 0 });
+  expect(await send(64, true)).toMatchObject({ bytes: 3 });
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 300_001);
+  try { expect(await send(64, true)).toMatchObject({ pending: true, bytes: 0 }); }
+  finally { clock.mockRestore(); }
+  expect(await readFile(join(root, ".context/attachments/item-64/clip.mp4"))).toEqual(Buffer.from([1, 2, 3]));
 });

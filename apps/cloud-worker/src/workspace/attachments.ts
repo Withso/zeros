@@ -25,6 +25,10 @@ async function verify(file: FileHandle, total: number, expected: string): Promis
   if (hash.digest("hex") !== expected) throw invalid("Attachment checksum mismatch. Start the upload again.");
 }
 
+type Completion = Pick<Upload, "attachmentId" | "filename" | "mimeType" | "total" | "owner"> & {
+  sha256: string; offset: number; lastChunkHash: string; expires: number; checking?: Promise<AttachmentWriteResult>;
+};
+
 interface Upload {
   sha256?: string; owner?: string;
   attachmentId: string; filename: string; mimeType: string; total: number; offset: number;
@@ -38,6 +42,7 @@ const invalid = (message: string) => new WorkspaceError("ATTACHMENT_INVALID", me
  * One bounded chunk per upload, four transfers per VM, private partial files,
  * atomic no-clobber publication. Nothing stores file bytes in prompt/history. */
 export class AttachmentTransfers {
+  private readonly completed = new Map<string, Completion>();
   private readonly uploads = new Map<string, Upload>();
   private readonly checked: CheckedFiles;
   private storage?: Promise<void>;
@@ -94,6 +99,7 @@ export class AttachmentTransfers {
   async dispose(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
+    this.completed.clear();
     await Promise.allSettled([...this.uploads.values()].map(upload => upload.done));
     await Promise.all([...this.uploads].map(([id, upload]) => this.remove(id, upload)));
   }
@@ -125,6 +131,24 @@ export class AttachmentTransfers {
     return result;
   }
 
+  // A receipt proves who published the attachment. The checkout can change
+  // afterwards, so verify the current file again before confirming completion.
+  private async replay(receipt: Completion): Promise<AttachmentWriteResult> {
+    const { attachmentId, filename, mimeType, total, sha256 } = receipt;
+    const relativePath = contextAttachmentPath(attachmentId, safeAttachmentFilename(filename));
+    const file = await this.checked.file(relativePath);
+    try {
+      await this.assertRecordLocation(file, relativePath);
+      const before = await file.stat();
+      if (!before.isFile() || before.size !== total) throw invalid("The saved attachment changed.");
+      await verify(file, total, sha256);
+      await this.assertRecordLocation(file, relativePath);
+      const after = await file.stat();
+      if (after.size !== total || after.ctimeMs !== before.ctimeMs) throw invalid("The saved attachment changed.");
+      return { absolutePath: this.scope.path(relativePath), relativePath, mimeType, bytes: total };
+    } finally { await file.close(); }
+  }
+
   async write(params: Record<string, unknown>): Promise<AttachmentWriteResult> {
     if (this.disposed) throw invalid("The workspace is closing.");
     const attachmentId = reqString(params, "attachmentId"), filename = reqString(params, "filename"), mimeType = reqString(params, "mimeType");
@@ -140,6 +164,16 @@ export class AttachmentTransfers {
     const id = reqString(params, "uploadId");
     if (!ID.test(id)) throw invalid("Invalid upload identity.");
     const owner = resume ? operationEnvironment.getStore()?.requester?.userId : undefined;
+    const completed = resume && this.completed.get(id);
+    if (completed && completed.expires > Date.now()) {
+      if (completed.owner !== owner || completed.sha256 !== resume.sha256 || completed.attachmentId !== attachmentId ||
+          completed.filename !== filename || completed.mimeType !== mimeType || completed.total !== params.totalBytes)
+        throw invalid("Attachment transfer changed.");
+      if (params.abort === true) throw invalid("The attachment is already saved.");
+      if (!resume.probe && (completed.offset !== params.offset ||
+          completed.lastChunkHash !== createHash("sha256").update(base64).digest("hex"))) throw invalid("Unexpected final chunk.");
+      return completed.checking ??= this.replay(completed).finally(() => { delete completed.checking; });
+    }
     let upload = this.uploads.get(id);
     if (upload && (upload.sha256 !== resume?.sha256 || upload.owner !== owner)) throw invalid("Attachment transfer changed.");
     if (upload && (upload.attachmentId !== attachmentId || upload.filename !== filename || upload.mimeType !== mimeType)) throw invalid("Attachment metadata changed.");
@@ -201,6 +235,13 @@ export class AttachmentTransfers {
           });
           await parent.sync();
           await this.assertRecordLocation(parent, dirname(relativePath));
+          if (resume && !this.disposed) {
+            const now = Date.now();
+            for (const [key, receipt] of this.completed) if (receipt.expires <= now) this.completed.delete(key);
+            if (this.completed.size >= 64) this.completed.delete(this.completed.keys().next().value!);
+            this.completed.set(id, { attachmentId, filename, mimeType, total, offset, owner, sha256: resume.sha256,
+              lastChunkHash: createHash("sha256").update(base64).digest("hex"), expires: now + IDLE_MS });
+          }
           this.changed();
           return { absolutePath: this.scope.path(relativePath), relativePath, mimeType, bytes: total };
         } finally { await parent.close(); }
