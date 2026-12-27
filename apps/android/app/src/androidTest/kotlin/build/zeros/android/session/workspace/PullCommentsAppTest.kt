@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasContentDescription
@@ -494,6 +495,19 @@ class PullCommentsAppTest {
         )
     }
 
+    private fun assertSavedWords() {
+        val original = compose.onNodeWithText("use the shared timing from", substring = true)
+        app.waitUntil { original.isDisplayed() }
+        // AnswerWords puts invisible joiners on both sides of inline code.
+        val shown =
+            original
+                .fetchSemanticsNode()
+                .config[SemanticsProperties.Text]
+                .single()
+                .text
+        assertEquals(FIRST.replace("`", ""), shown.replace("\u2060", ""))
+    }
+
     private fun openEditedComment(restore: StateRestorationTester? = null) {
         comments()
         open(restoration = restore)
@@ -505,7 +519,7 @@ class PullCommentsAppTest {
         pull.threads[0] = JsonObject(row + ("comments" to JsonArray(listOf(edited) + messages.drop(1))))
         tile.performClick()
         waitFor(LAST)
-        compose.onNodeWithText("use the shared timing from Easing, not a number of its own").assertIsDisplayed()
+        assertSavedWords()
     }
 
     @Test
@@ -523,7 +537,7 @@ class PullCommentsAppTest {
         openEditedComment(restore)
         restore.emulateSavedInstanceStateRestore()
         waitFor(LAST)
-        compose.onNodeWithText("use the shared timing from Easing, not a number of its own").assertIsDisplayed()
+        assertSavedWords()
         compose.pressBack()
         waitFor("Comments")
         compose.pressBack()
