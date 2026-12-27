@@ -109,10 +109,10 @@ internal class SampleComposer {
         val FILES =
             listOf(
                 "desktop/src/renderer/shared/ui/run-stream.tsx",
-                "desktop/src/renderer/shared/ui/loading/agent-puzzle.tsx",
                 "desktop/src/renderer/shared/ui/loading/loader.tsx",
                 "ios/App/Loading/RunStream.swift",
                 "ios/App/Loading/AgentPuzzle.swift",
+                "desktop/src/renderer/shared/ui/loading/agent-puzzle.tsx",
                 "android/design/src/main/kotlin/build/zeros/design/RunStream.kt",
                 "design/tokens/base.tokens.json",
                 "README.md",
@@ -122,10 +122,14 @@ internal class SampleComposer {
             json(
                 """
                 {"skills": [
-                  {"id": "review", "name": "Review", "description": "Look over a change", "path": null},
                   {"id": "parity", "name": "Parity", "description": "Compare both phones with the desktop",
-                   "path": "/home/user/.claude/skills/parity/SKILL.md", "icon": "FileText",
-                   "content": "Match each phone to the desktop.", "body": "Match each phone to the desktop."}
+                   "icon": "FileText", "path": "/home/user/.claude/skills/parity/SKILL.md",
+                   "content": "---\nname: Parity\ndescription: Compare both phones with the desktop\n---\nMatch each phone to the desktop.",
+                   "body": "Match each phone to the desktop."},
+                  {"id": "review", "name": "Review", "description": "Look over a change",
+                   "icon": "FileText", "path": "/home/user/.claude/skills/review/SKILL.md",
+                   "content": "---\nname: Review\ndescription: Look over a change\n---\nRead the change.",
+                   "body": "Read the change."}
                 ]}
                 """,
             )

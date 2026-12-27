@@ -115,6 +115,6 @@ class OpenPillFlowTest : AboveFlow() {
 
     @Test
     fun aFileReturnsToTheField() {
-        show("@run-s", "run-stream.tsx", "run-stream.tsx", "file")
+        show("@run-stream", "run-stream.tsx", "run-stream.tsx", "file")
     }
 }

@@ -152,7 +152,7 @@ class FieldMenuFlowTest : AboveFlow() {
     }
 
     private fun file() {
-        begin("use @run-s")
+        begin("use @run-stream")
         val row = hasText("run-stream.tsx") and !hasSetTextAction()
         waitFor(row)
         compose.onNode(row).performClick()
