@@ -305,6 +305,8 @@ internal class SampleChat(
             put("msgId", row.message.id)
             put("kind", row.message.kind)
             put("payload", "${row.message.payload(row.createdAt)}")
+            row.message.permission?.let { put("permission", it) }
+            row.message.result?.let { put("result", it) }
             put("createdAt", row.createdAt)
         }
 
