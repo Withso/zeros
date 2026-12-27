@@ -10,12 +10,22 @@ export const INPUT_STOPPED = "dismissed when the workspace stopped";
 export const INPUT_TIMEOUT = "dismissed after 15 minutes without an answer";
 export const INPUT_CANCELLED = "dismissed when the turn stopped";
 
+/** Legacy frames and transcript payloads carry only the original field copy. */
+export function releasedForm(request: QuestionRequest): QuestionRequest {
+  if (!request.mcpForm) return request;
+  return { ...request, questions: request.questions.map(question => {
+    if (!question.mcpField) return question;
+    const { label, description } = question.mcpField;
+    return { ...question, mcpField: { label, ...(description !== undefined && { description }) } };
+  }) };
+}
+
 export function interactionStarted(value: SavedInteraction): SessionNotification {
   const request = value.request;
   return { sessionId: request.sessionId, update: value.kind === "question" ? {
     sessionUpdate: "tool_call", toolCallId: value.request.toolCallId ?? value.id,
     nativeToolCallId: value.request.nativeRequestId, title: "User input", kind: "question", status: "in_progress",
-    rawInput: { questions: value.request.questions.map(question => ({ ...question, question: question.prompt })) },
+    rawInput: { questions: releasedForm(value.request).questions.map(question => ({ ...question, question: question.prompt })) },
   } : { ...value.request.toolCall, sessionUpdate: "tool_call", status: "pending" } };
 }
 

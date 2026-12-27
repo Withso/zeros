@@ -24,6 +24,7 @@ import { safeParseClientBridgeMessage } from "@zeros/protocol/schemas";
 import { CodeReviewError, CODE_REVIEW_DELETE_CAPABILITY, CODE_REVIEW_FILE_EDIT_CAPABILITY } from "@zeros/protocol/code-review";
 import { MIN_SUPPORTED_PROTOCOL, PROTOCOL_VERSION } from "@zeros/protocol/version";
 import { prepareBotHome } from "./bot-parent";
+import { releasedForm } from "./sessions/interaction-history";
 import { Agents, type AppClient, type DriverFactories } from "./agents";
 import { CLOUD_ANSWER_RECEIPTS_FEATURE, CLOUD_PLAN_REVIEW_FEATURE } from "@zeros/protocol/cloud-v2-prompts";
 import type { TimingObserver } from "./agent-timings";
@@ -143,7 +144,7 @@ interface WorkerOptions {
   onSync?: (line: string) => void;
 }
 /** passive (Order 3): a syncing Mac; never activity, never in the census, sync reads only. */
-interface Client extends AppClient { rejected: boolean; passive?: boolean; device?: string; served?: number;
+interface Client extends AppClient { mcpFormFields?: boolean; rejected: boolean; passive?: boolean; device?: string; served?: number;
   /** sync-repositories-v1: the one repository a syncing client's grant names (inbound bridge). */
   repository?: SyncRepositoryClaim;
   /** direct-terminals-v1: a Mac's direct terminal socket; `PTY_*` frames only. */
@@ -766,14 +767,15 @@ export class CloudWorker {
           this.clients.delete(message.clientId);
         });
       }
-      const client: Client = { id: message.clientId, rejected: false, ...(message.passive ? { passive: true } : {}), ...(message.terminal ? { terminal: true } : {}), ...(message.reader ? { reader: true } : {}),
+      const client: Client = { id: message.clientId, mcpFormFields: message.mcpFormFields === true, rejected: false, ...(message.passive ? { passive: true } : {}), ...(message.terminal ? { terminal: true } : {}), ...(message.reader ? { reader: true } : {}),
         ...(message.passive && message.device ? { device: message.device } : {}),
         ...(message.passive && message.repository ? { repository: message.repository } : {}),
         ...(message.link ? { link: { id: message.link.id, role: message.link.role, paths: new Set(message.link.paths), folders: new Set(message.link.folders), each: message.link.v === 2, reads: 0, writes: 0,
           ...(message.link.repository ? { repository: message.link.repository } : {}) } } : {}),
         ...(message.userId && message.contextId ? { userId: message.userId, contextId: message.contextId } : {}),
         ...(message.authorityClientId ? { authorityId: message.authorityClientId } : {}), send: async (frame) => {
-        if (this.clients.get(client.id) === client && !client.rejected) await this.send({ t: "frame", clientId: client.id, frame });
+        if (this.clients.get(client.id) === client && !client.rejected) await this.send({ t: "frame", clientId: client.id,
+          frame: !client.mcpFormFields && frame.type === "AGENT_QUESTION_REQUEST" ? { ...frame, request: releasedForm(frame.request) } : frame });
       } };
       this.clients.set(client.id, client);
       await this.configuring;
@@ -1890,7 +1892,17 @@ export class CloudWorker {
     }
   }
 
-  private broadcast(frame: BridgeMessage): Promise<void> { return this.send({ t: "frame", clientId: "*", frame }).then(() => {}); }
+  private async broadcast(frame: BridgeMessage): Promise<void> {
+    if (frame.type === "AGENT_QUESTION_REQUEST" && frame.request.mcpForm) {
+      const clients = [...this.clients.values()];
+      if (clients.some(client => client.mcpFormFields)) {
+        await Promise.all(clients.filter(client => !client.passive && !client.link && !client.reader && !client.terminal).map(client => client.send(frame)));
+        return;
+      }
+      frame = { ...frame, request: releasedForm(frame.request) };
+    }
+    await this.send({ t: "frame", clientId: "*", frame });
+  }
   private readyFrame(): BridgeMessage {
     const ready = this.baseReadyFrame();
     return { ...ready, capabilities: [...(ready.capabilities ?? []), CLOUD_ANSWER_RECEIPTS_FEATURE,

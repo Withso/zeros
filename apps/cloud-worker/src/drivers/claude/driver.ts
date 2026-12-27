@@ -557,13 +557,13 @@ export class ClaudeDriver implements Driver {
     const session = this.input!, questionId = randomUUID();
     const nativeRequestId = native.elicitationId || `${native.serverName || "mcp"}:${questionId}`;
     const request = buildMcpElicitationQuestion({ sessionId: session.sessionId, questionId, nativeRequestId,
-      toolCallId: `mcp-elicitation:${nativeRequestId}`, request: native, expiresAt: Date.now() + CLOUD_INPUT_TIMEOUT_MS });
+      toolCallId: `mcp-elicitation:${nativeRequestId}`, request: native, fieldHints: true, expiresAt: Date.now() + CLOUD_INPUT_TIMEOUT_MS });
     request.toolCallId = this.mapper!.emitBlockingQuestionToolCall(request.toolCallId!, "MCP input requested", mcpElicitationAuditInput(native), request.toolCallId);
     const combined = signal ? AbortSignal.any([signal, process.abort.signal]) : process.abort.signal;
     const dismissed = { outcome: { outcome: "dismissed" } } as QuestionResponse;
     const response = await nativeInputResponse(() => this.process === process && !this.disposed && !combined.aborted
       ? session.onQuestion!(cleanInteraction(request, session), combined) : Promise.resolve(dismissed), combined, dismissed);
-    const answer = answerMcpElicitation(native, response);
+    const answer = answerMcpElicitation(native, response, true);
     // The cloud can't open a link on the person's device; an accepted link request is cancelled.
     if (answer.openUrl) return { action: "cancel" };
     return { action: answer.response.action, ...(answer.response.content ? { content: answer.response.content as ElicitationResult["content"] } : {}) };

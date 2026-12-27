@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { QuestionRequest } from "@zeros/protocol/agent-events";
 import type { BridgeMessage } from "@zeros/protocol/messages";
+import { answerMcpElicitation, buildMcpElicitationQuestion } from "@zeros/protocol/mcp-elicitation";
 import { CloudWorker } from "../worker";
 import type { Agents } from "../agents";
 import { SessionStore } from "../sessions/session-store";
@@ -40,6 +41,54 @@ async function fixture(enabled = true) {
   return { directory, relay, driver, worker, executionId, created, request, history, answer,
     replaceDriver: () => (nextDriver = new FakeDriver()) };
 }
+
+const form = (properties: Record<string, unknown>, fieldHints = true) => buildMcpElicitationQuestion({
+  sessionId: "session", questionId: "q", nativeRequestId: "native", toolCallId: "tool", fieldHints,
+  request: { mode: "form", requestedSchema: { type: "object", properties } },
+});
+
+it("offers checked tool form fields on the opted-in socket and replay, with the original text form on other devices", async () => {
+  const f = await fixture();
+  await f.relay.receive({ t: "open", clientId: CLIENT_B, mcpFormFields: true });
+  const fields = {
+    date: { type: "string", format: "date" }, at: { type: "string", format: "date-time" },
+    email: { type: "string", format: "email", minLength: 4, maxLength: 80 },
+    count: { type: "integer", minimum: 0, maximum: 10 }, cost: { type: "number", minimum: -1.5, maximum: 2 },
+  };
+  const request = form(fields), original = form(fields, false);
+  const pending = f.driver.opened!.onQuestion!(request);
+  const asks = () => f.relay.bridge("AGENT_QUESTION_REQUEST");
+  await until(() => asks().length).toBe(2);
+  expect(asks().find(r => r.clientId === CLIENT_A)?.frame).toMatchObject({ request: { questions: original.questions } });
+  const first = asks().find(r => r.clientId === CLIENT_A)!.frame;
+  if (first.type !== "AGENT_QUESTION_REQUEST") throw new Error("Expected question");
+  expect(first.request.questions).toEqual(original.questions);
+  const expected = { request: { questions: Object.values(fields).map(field => ({ mcpField: field })) } };
+  expect(asks().find(r => r.clientId === CLIENT_B)?.frame).toMatchObject(expected);
+  await f.relay.request(CLIENT_B, browserFrame("AGENT_LOAD_SESSION", { chatId: "chat", agentId: "codex", sessionId: f.executionId,
+    executionId: f.executionId, cwd: config.workspace.checkoutPath }));
+  expect(asks().at(-1)?.frame).toMatchObject(expected);
+  expect(JSON.stringify((await f.history()).rows)).not.toContain("minimum");
+  await f.answer({ questionId: request.questionId, response: { outcome: { outcome: "declined" } } });
+  await pending;
+  f.driver.complete();
+});
+
+it("does not forward arbitrary schema content or unsafe limits, and validates time before delivery", () => {
+  const at = { type: "string", format: "time" };
+  expect(form({ at }).questions[0].mcpField).toEqual({ label: "At", ...at });
+  const answer = (freeText: string) => answerMcpElicitation({ mode: "form", requestedSchema: { type: "object", properties: { at } } },
+    { outcome: { outcome: "answered", answers: [{ questionId: "at", selectedOptionIds: [], freeText }] } }, true).response;
+  expect(answer("10:15:30Z")).toEqual({ _meta: null, action: "accept", content: { at: "10:15:30Z" } });
+  expect(answer("25:99:00Z").action).toBe("cancel");
+  expect(form({ n: { type: "number", minimum: -1e90, maximum: 1e90 } }).questions[0].mcpField).toEqual({ label: "N", type: "number" });
+  expect(form({ n: { type: "number", minimum: 2, maximum: 1 } }).mcpForm).toBeUndefined();
+  expect(form({ n: { type: "integer", maximum: Infinity } }).mcpForm).toBeUndefined();
+  expect(form({ n: { type: "string", minLength: -1 } }).mcpForm).toBeUndefined();
+  expect(form({ n: { type: "string", format: ["date"] } }).mcpForm).toBeUndefined();
+  expect(form({ n: { type: "string", format: "unknown" } }).mcpForm).toBeUndefined();
+  expect(form({ n: { type: "string", maxLength: 99999999, pattern: "^[a-z]+$" } }).questions[0].mcpField).toEqual({ label: "N", type: "string" });
+});
 
 it("saves a pending question before publication, replays it on reconnect and settles only its exact owner", async () => {
   const f = await fixture();

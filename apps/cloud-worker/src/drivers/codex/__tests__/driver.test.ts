@@ -498,7 +498,7 @@ it("asks an MCP server's form in the chat's question card and sends the answer b
   await expect.poll(() => prose(events)).toContain("waiting");
   expect(onQuestion).toHaveBeenCalledOnce();
   expect(onQuestion.mock.calls[0]![0]).toMatchObject({ toolCallId: "mcp-elicitation:request-elicitation", nativeRequestId: "request-elicitation",
-    blocking: true, allowDecline: true, questions: [{ id: "file", header: "Figma" }] });
+    blocking: true, allowDecline: true, questions: [{ id: "file", header: "Figma", mcpField: { type: "string" } }] });
   answer({ outcome: { outcome: "answered", answers: [{ questionId: "file", selectedOptionIds: [], freeText: "Design system v2" }] } });
   await turn;
   expect(prose(events)).toBe('waiting{"action":"accept","content":{"file":"Design system v2"},"_meta":null}');
