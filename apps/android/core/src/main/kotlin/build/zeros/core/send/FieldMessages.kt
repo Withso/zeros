@@ -150,7 +150,7 @@ public val AgentChoice.options: SendOptions?
         return SendOptions(agent, model.ifBlank { null }, effort, mode)
     }
 
-internal val SendOptions.choice: AgentChoice get() =
+public val SendOptions.choice: AgentChoice get() =
     AgentChoice(agent.wireName, model.orEmpty(), effort, permissionMode?.wireName ?: AgentChoice.FULL)
 
 private val PermissionMode.wireName get() = PermissionMode.serializer().descriptor.getElementName(ordinal)

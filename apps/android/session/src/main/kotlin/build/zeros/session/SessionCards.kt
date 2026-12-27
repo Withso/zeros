@@ -39,6 +39,7 @@ import build.zeros.core.send.ChatSender
 import build.zeros.core.send.SendOptions
 import build.zeros.core.send.SendProblem
 import build.zeros.core.send.asDraft
+import build.zeros.core.send.choice
 import build.zeros.core.send.options
 import build.zeros.core.sharedCheckoutPath
 import build.zeros.core.trouble.Trouble
@@ -165,12 +166,14 @@ internal class SessionCards(
         id: String,
         words: Draft,
         options: SendOptions,
+        selected: AgentChoice = options.choice,
     ) {
         composer.edit(
             MessageToChange(
                 restorable = true,
                 id = id,
                 message = words,
+                choice = selected,
                 onSave = { changed, choice, release ->
                     val now = choice?.options ?: options
                     session.save(id, changed, now, release) { refused ->
@@ -252,7 +255,7 @@ internal class SessionCards(
             } else {
                 val held = session.edit(saved.id).await()
                 if (held != null) {
-                    change(held.id, saved.message, held.options)
+                    change(held.id, saved.message, held.options, saved.choice ?: held.options.choice)
                 } else {
                     composer.returnRevision(saved)
                 }

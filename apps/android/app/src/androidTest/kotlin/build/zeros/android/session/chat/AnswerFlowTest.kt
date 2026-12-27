@@ -818,4 +818,34 @@ class AnswerFlowTest : AboveFlow() {
         app.waitUntil { prompts.isNotEmpty() }
         assertEquals("Can this still be read?", prompts.single().shown)
     }
+
+    @Test
+    fun editingOnlyTheWordingKeepsTheModeChosenWhenSent() {
+        open()
+        field.performClick()
+        waitFor(hasText("Full access"))
+        compose.onNodeWithText("Full access").performClick()
+        compose.onAllNodesWithText("Reads and plans, changes nothing", useUnmergedTree = true).onFirst().performClick()
+        app.closeKeyboard()
+        branch()
+        compose.runOnIdle { app.cloud.isOnline = false }
+        send("My question")
+        app.closeKeyboard()
+        waitFor(hasText("Waiting for connection"))
+        field.performClick()
+        waitFor(hasText("Plan"))
+        compose.onNodeWithText("Plan").performClick()
+        compose.onAllNodesWithText("Changes files and runs commands", useUnmergedTree = true).onFirst().performClick()
+        app.closeKeyboard()
+        press("More for this message")
+        press("Edit")
+        waitFor(hasText("Editing queued message"))
+        field.performTextReplacement("More precise question")
+        press("Save")
+        waitUntilGone(hasText("Editing queued message"))
+        compose.runOnIdle { app.cloud.isOnline = true }
+        app.waitUntil { prompts.isNotEmpty() }
+        assertEquals("More precise question", prompts.single().shown)
+        assertEquals("plan", prompts.single().body.text("permissionMode"))
+    }
 }

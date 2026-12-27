@@ -452,6 +452,7 @@ public class Composer internal constructor(
     override fun choose(choice: AgentChoice) {
         val keeps = session.news.value.agent
         if (keeps == null || keeps == choice.agent) {
+            draft.choose(choice)
             desk.choices.choose(chatId, choice)
         } else {
             session.startChat(choice)
@@ -498,13 +499,13 @@ public class Composer internal constructor(
     /** What the next message runs with. */
     private fun choice(): AgentChoice? {
         val news = session.news.value
-        val chosen =
-            desk.choices.chats.value[chatId] ?: news.last ?: draft.now.handoff?.choice ?: desk.choices.last.value
+        val bound =
+            draft.changing.value?.choice ?: desk.choices.chats.value[chatId] ?: news.last ?: draft.now.handoff?.choice
+        val chosen = bound ?: desk.choices.last.value
         val options = desk.agents.state.value.options
         return if (options == null) {
             chosen?.takeIf { news.agent == null || it.agent == news.agent }
         } else {
-            val bound = desk.choices.chats.value[chatId] ?: news.last ?: draft.now.handoff?.choice
             if (bound != null && (news.agent == null || bound.agent == news.agent)) {
                 options.choice(bound, bound.agent) ?: bound
             } else {

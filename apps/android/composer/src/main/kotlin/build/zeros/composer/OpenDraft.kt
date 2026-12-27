@@ -1,6 +1,7 @@
 package build.zeros.composer
 
 import build.zeros.core.chat.ChatAddress
+import build.zeros.core.composer.AgentChoice
 import build.zeros.core.composer.Draft
 import build.zeros.core.composer.DraftRevision
 import build.zeros.core.composer.Drafts
@@ -24,6 +25,7 @@ internal class OpenDraft(
     data class Changing(
         val asked: MessageToChange,
         val draft: Draft = asked.message,
+        val choice: AgentChoice? = asked.choice,
     )
 
     private val mutableChanging = MutableStateFlow<Changing?>(null)
@@ -69,8 +71,14 @@ internal class OpenDraft(
         if (message?.restorable == true || previous?.restorable == true) saveRevision()
     }
 
+    fun choose(choice: AgentChoice) {
+        val edit = changing.value ?: return
+        mutableChanging.value = edit.copy(choice = choice)
+        if (edit.asked.restorable) saveRevision()
+    }
+
     private fun saveRevision() {
-        val revision = changing.value?.let { DraftRevision(it.asked.id, it.asked.isInSession, it.draft) }
+        val revision = changing.value?.let { DraftRevision(it.asked.id, it.asked.isInSession, it.draft, it.choice) }
         drafts.change(chat) { it.copy(revision = revision) }
     }
 

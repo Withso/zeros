@@ -24,6 +24,7 @@ public data class DraftRevision(
     val id: String,
     val isInSession: Boolean,
     val message: Draft,
+    val choice: AgentChoice? = null,
 )
 
 /**

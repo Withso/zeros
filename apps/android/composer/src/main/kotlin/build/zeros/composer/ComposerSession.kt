@@ -71,6 +71,7 @@ public class MessageToChange(
     /** The session has it, so the new words are sent, and nothing is only saved. */
     internal val isInSession: Boolean = false,
     internal val restorable: Boolean = false,
+    internal val choice: AgentChoice? = null,
     internal val onSave: (Draft, AgentChoice?, () -> Unit) -> Unit,
     internal val onStop: () -> Unit = {},
 )
