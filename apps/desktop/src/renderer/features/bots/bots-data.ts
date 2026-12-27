@@ -152,8 +152,8 @@ const readHistory = (org: string, id: string): Promise<HistoryRead> =>
     throw error;
   });
 
-/** Null data: this Bot has read from a repository its owner can't read any
- * more. Only this Bot is closed; what the owner wrote to it stays. */
+/** Null closes only this Bot while repository access is denied or unverified.
+ * The owner's drafts and pending sends stay available after a successful check. */
 export function useBotHistory(scope: BotsScope | null, botId: string | null) {
   const read = useRecoveringRead(
     botHistoryCache,
@@ -197,8 +197,8 @@ export function useNewBotModels(scope: BotsScope) {
     options: ready,
     error: ready ? null : options.readError,
     retry: refresh,
-    /** Only for an empty list; null while the connections are unknown. */
-    missing: ready && none && connected ? missingBotAgent(connected) : null,
+    /** Only for an empty list, once the connections are known. */
+    missing: !!ready && none && !!connected && missingBotAgent(connected),
   };
 }
 

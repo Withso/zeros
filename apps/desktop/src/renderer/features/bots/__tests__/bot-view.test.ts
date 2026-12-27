@@ -99,7 +99,8 @@ describe("BotView", () => {
       expect(label).not.toBeNull();
       expect(label!.querySelector("button")).toBeNull();
     }
-    expect(host.querySelector('[aria-description*="Cloud workspaces need Pro"]')).not.toBeNull();
+    expect(host.querySelector("[data-bot-pro-ended]")?.textContent).toBe("You no longer have access to BotsUpgrade");
+    expect(host.querySelector("[data-bot-composer]")).toBeNull();
     act(() => host.querySelector<HTMLButtonElement>("[data-bot-file] button")!.click());
     await settle();
     expect(document.body.textContent).toContain("Saved report");
@@ -589,13 +590,12 @@ describe("BotView", () => {
 
   it("keeps the failed wake message in Personal history while Pro is inactive", async () => {
     client.getBotMessages.mockResolvedValue({ ...failedWake("restart"), proRequired: true });
-    const input = await renderView();
+    await renderView();
     expect(wakeCard()).toBeNull();
     expect(host.querySelector("[data-bot-user-message]")?.textContent).toContain(wakeRequest.text);
     expect(host.querySelector("[data-bot-turn-retry]")).toBeNull();
-    typeInto(input, "Draft");
-    pressEnter(input);
-    await settle();
+    expect(host.querySelector("[data-bot-pro-ended]")).not.toBeNull();
+    expect(host.querySelector("[data-bot-input]")).toBeNull();
     expect(client.sendBotMessage).not.toHaveBeenCalled();
     expect(client.retryBotWake).not.toHaveBeenCalled();
   });

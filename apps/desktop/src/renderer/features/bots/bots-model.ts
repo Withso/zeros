@@ -56,18 +56,23 @@ export function botIsBusy(activity: BotActivity): boolean {
   return activity === "waking" || activity === "working";
 }
 
+/** A closed conversation can occur with or without Pro. Until history
+ * confirms the current state, use the account for actions like New Bot. */
+export function proEnded(history: BotHistory | null | undefined, needsPro: boolean): boolean {
+  return history ? !!history.proRequired : needsPro;
+}
+
 /** The service says that the machine didn't come up for the newest message. */
 export function wakeFailed(state: { failureReason?: string | null } | null | undefined): boolean {
   return state?.failureReason === "wake_failed";
 }
 
-/** All Bots tile metadata: what the Bot did last, never a status sentence. */
-export function lastActiveLabel(bot: Pick<BotSummary, "activity" | "updatedAt" | "hasRun">, now = Date.now()): string {
-  if (botIsBusy(bot.activity)) return "Active now";
-  // Only a service that knows says so; an older one sends nothing.
-  if (bot.hasRun === false) return "Not started";
-  const age = formatCompactAge(Date.parse(bot.updatedAt), now);
-  return !age || age === "now" ? "Just now" : `${age} ago`;
+/** All Bots tile metadata: only the time; a Bot that was never used counts from when it was made. */
+export function lastActiveLabel(bot: Pick<BotSummary, "updatedAt">, now = Date.now()): string {
+  const at = Date.parse(bot.updatedAt);
+  const age = formatCompactAge(at, now);
+  // A tile doesn't count seconds.
+  return !age || now - at < 60_000 ? "Just now" : `${age} ago`;
 }
 
 /** The sidebar row's trailing word: only states the owner must act on. */
@@ -257,18 +262,9 @@ export function modelsDiffer(options: BotOptions, connections: readonly AgentCon
 }
 
 /** Why New Bot has no model, from the owner's own connections: none that a Bot
- * runs on. Null when one is connected, so the cause is something else. */
-export function missingBotAgent(connections: readonly AgentConnection[]): "codex-only" | "none" | null {
-  if (BOT_AGENTS.some((id) => isConnected(connections, id))) return null;
-  return isConnected(connections, "codex") ? "codex-only" : "none";
-}
-
-/** `organization` is null in Personal, which isn't named. */
-export function missingBotAgentText(missing: "codex-only" | "none", organization: string | null): string {
-  const where = organization ? ` in ${organization}` : "";
-  return missing === "codex-only"
-    ? `You have only Codex connected${where}, and Bots don’t run on it.`
-    : `You have no agent connected${where} yet.`;
+ * runs on. False when one is connected, so the cause is something else. */
+export function missingBotAgent(connections: readonly AgentConnection[]): boolean {
+  return !BOT_AGENTS.some((id) => isConnected(connections, id));
 }
 
 export function modelLabel(options: BotOptions | undefined, agent: string, model: string): string {

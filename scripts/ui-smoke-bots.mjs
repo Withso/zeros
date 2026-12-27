@@ -294,8 +294,8 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     await page.locator("[data-rail-bots]").click();
     await page.locator("[data-bots-new]").first().click();
     const connect = creator.locator("[data-bots-connect-agent]");
-    await expect(connect).toHaveText("Connect Claude or Cursor");
-    await expect(creator.locator("[data-bots-creator-hint]")).toContainText("only Codex connected");
+    await expect(connect).toHaveText("Connect agents");
+    await expect(creator.locator("[data-bots-creator-hint]")).toHaveText("Bots run on Claude or Cursor.");
     await expect(creator.locator("[data-bots-create]")).toHaveAttribute("aria-disabled", "true");
     await creator.locator("[data-bots-creator-name]").fill("Ledger watch");
     const shape = await shapes.locator("[role='radio'][aria-checked='true']").getAttribute("data-value");

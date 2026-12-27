@@ -368,8 +368,8 @@ describe("Pro that ended", () => {
     expect(host.textContent).toContain("Scout found it in ledger.");
     expect(host.querySelector("[data-bot-session]")?.textContent).toContain("Trace for Scout");
     expect(host.querySelector("[data-bot-session] button")).toBeNull();
-    expect(input().value).toBe("Draft for Scout");
-    expect(host.querySelector<HTMLButtonElement>("[data-bot-send]")!.disabled).toBe(true);
+    expect(input()).toBeNull();
+    expect(host.textContent).toContain("Unsent to Scout");
     server.refused.add(SCOUT);
     for (const pro of [false, true]) {
       server.pro = pro;
@@ -382,6 +382,7 @@ describe("Pro that ended", () => {
     await readAgain();
     expect(host.textContent).toContain("Scout found it in ledger.");
     expect(host.querySelector("[data-bot-session] button")).not.toBeNull();
+    expect(input().value).toBe("Draft for Scout");
     expect(client.sendBotMessage).not.toHaveBeenCalled();
     expect(written()).toEqual(all);
   });
@@ -413,6 +414,206 @@ describe("Pro that ended", () => {
     await wait(100);
     expect(host.querySelector("[data-bot-file-denied]")).toBeNull();
     expect(written()).toEqual(all);
+  });
+});
+
+describe("Personal without Pro", () => {
+  const NO_ACCESS = "You no longer have access to Bots";
+  const BILLING = new RegExp(`organization=${ACME}&section=billing$`);
+  const bar = () => host.querySelector("[data-bot-pro-ended]");
+  const upgrade = () => bar()!.querySelector<HTMLButtonElement>("[data-bot-upgrade]")!;
+  const waiting = () => host.querySelector("[data-bot-pending='queue']");
+  let opened: ReturnType<typeof vi.spyOn>;
+  /** The account's word on Pro, which is read less often than a Bot. */
+  const seat = async (value: "free" | "pro", isPersonal = true) => {
+    vi.mocked(controlPlane.me).mockImplementation(async () => account({ ...acme, isPersonal, isDefault: isPersonal, seat: value }, harbor));
+    await act(async () => { await refreshTeams(); });
+  };
+  const end = async () => { server.pro = false; await seat("free"); await readAgain(); };
+  const renew = async () => { server.pro = true; await seat("pro"); await readAgain(); };
+  const type = (text: string) => act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input(), text);
+    input().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  beforeEach(async () => {
+    opened = vi.spyOn(window, "open").mockReturnValue(null);
+    await seat("pro");
+  });
+
+  it.each([403, 503])("shows the repository error alone while Pro is off (%i)", async status => {
+    await open();
+    await end();
+    expect(bar()).not.toBeNull();
+    if (status === 403) server.refused.add(SCOUT);
+    else client.getBotMessages.mockRejectedValue(new ControlPlaneError(503, "bot_source_unverified", "Try again"));
+    await readAgain();
+    expect(line()?.textContent).toBe(status === 403 ? `${REFUSED}Retry` : "Couldn’t verify repository accessRetry");
+    expect(bar()).toBeNull();
+    expect(host.textContent).not.toContain("found it in ledger");
+    // A closed conversation says nothing about the account's ability to create another Bot.
+    act(() => host.querySelector<HTMLButtonElement>("[data-bots-sidebar] [data-bots-new]")!.click());
+    expect(opened).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers Upgrade where the writing field was, and brings the field back with its draft", async () => {
+    server.queue = [{ id: "queued", text: "Check refunds", revision: 1, editing: false }];
+    await write();
+    await open();
+    expect(bar()).toBeNull();
+    await end();
+    expect(bar()?.textContent).toBe(`${NO_ACCESS}Upgrade`);
+    expect(host.querySelector("[data-bot-composer]")).toBeNull();
+    // What waits stays above it, to read only.
+    expect(waiting()?.textContent).toBe("2 queued messagesUnsent to ScoutCheck refunds");
+    expect([...waiting()!.querySelectorAll("button")].map((entry) => entry.getAttribute("aria-label"))).toEqual(["Hide messages"]);
+    expect(waiting()!.compareDocumentPosition(bar()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    act(() => upgrade().click());
+    expect(opened).toHaveBeenCalledTimes(1);
+    expect(String(opened.mock.calls[0]![0])).toMatch(BILLING);
+    await renew();
+    expect(bar()).toBeNull();
+    expect(input().value).toBe("Draft for Scout");
+    expect(host.textContent).toContain("Unsent to Scout");
+    // Nothing starts by itself.
+    expect(client.sendBotMessage).not.toHaveBeenCalled();
+    expect(client.performBotAction).not.toHaveBeenCalled();
+    expect(written()).toEqual(all);
+  });
+
+  it("never shows a writing field first when the account already says so", async () => {
+    server.pro = false;
+    await seat("free");
+    client.getBotMessages.mockImplementation(() => new Promise(() => {}));
+    await open();
+    expect(input()).toBeNull();
+    expect(bar()?.textContent).toBe(`${NO_ACCESS}Upgrade`);
+    expect(host.textContent).not.toContain("What should Scout look into?");
+  });
+
+  it("asks for nothing in an empty conversation", async () => {
+    client.getBotMessages.mockImplementation(async (_org: string, id: string) => ({ ...historyOf(id), messages: [], ...(server.pro ? {} : { proRequired: true }) }));
+    await open();
+    expect(host.textContent).toContain("What should Scout look into?");
+    await end();
+    expect(host.textContent).not.toContain("What should Scout look into?");
+  });
+
+  it("leads every New Bot there, and opens it again with Pro", async () => {
+    await open();
+    await end();
+    const creator = () => document.querySelector("[data-bots-creator]");
+    const press = (element: Element | null | undefined) => act(() => (element as HTMLButtonElement).click());
+    press(host.querySelector("[data-bots-sidebar] [data-bots-new]"));
+    press(host.querySelector("[data-bots-all-toggle]"));
+    press(host.querySelector("[data-bots-all] [data-bots-new]"));
+    server.bots = [];
+    await readAgain();
+    press(button("New Bot", host.querySelector("[data-bots-empty]")!));
+    await wait(100);
+    expect(opened.mock.calls.map((call: unknown[]) => BILLING.test(String(call[0])))).toEqual([true, true, true]);
+    expect(creator()).toBeNull();
+    await renew();
+    press(button("New Bot", host.querySelector("[data-bots-empty]")!));
+    await wait(100);
+    expect(creator()).not.toBeNull();
+    expect(opened).toHaveBeenCalledTimes(3);
+  });
+
+  it("believes the conversation when the account is behind, and asks the account again", async () => {
+    await open();
+    const plus = () => act(() => host.querySelector<HTMLButtonElement>("[data-bots-sidebar] [data-bots-new]")!.click());
+    // Pro ended while the window stayed open: the account isn't read then.
+    server.pro = false;
+    vi.mocked(controlPlane.me).mockClear();
+    vi.mocked(controlPlane.me).mockImplementation(async () => account({ ...acme, isPersonal: true, isDefault: true, seat: "free" }, harbor));
+    await readAgain();
+    expect(controlPlane.me).toHaveBeenCalledTimes(1);
+    plus();
+    expect(opened).toHaveBeenCalledTimes(1);
+    act(() => host.querySelector<HTMLButtonElement>("[data-bots-all-toggle]")!.click());
+    plus();
+    expect(opened).toHaveBeenCalledTimes(2);
+    act(() => host.querySelector<HTMLButtonElement>("[data-bots-all-toggle]")!.click());
+    await wait(100);
+    // And the other way round.
+    server.pro = true;
+    vi.mocked(controlPlane.me).mockClear();
+    vi.mocked(controlPlane.me).mockImplementation(async () => account({ ...acme, isPersonal: true, isDefault: true, seat: "pro" }, harbor));
+    await readAgain();
+    expect(controlPlane.me).toHaveBeenCalledTimes(1);
+    plus();
+    await wait(100);
+    expect(document.querySelector("[data-bots-creator]")).not.toBeNull();
+    expect(opened).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps an organization's Bots for a member on a free seat", async () => {
+    await seat("free", false);
+    const read = client.getBotMessages.getMockImplementation()!;
+    client.getBotMessages.mockImplementation(() => new Promise(() => {}));
+    await open();
+    expect(bar()).toBeNull();
+    client.getBotMessages.mockImplementation(read);
+    await readAgain();
+    expect(bar()).toBeNull();
+    expect(input().disabled).toBe(false);
+    act(() => host.querySelector<HTMLButtonElement>("[data-bots-all-toggle]")!.click());
+    act(() => host.querySelector<HTMLButtonElement>("[data-bots-all] [data-bots-new]")!.click());
+    await wait(100);
+    expect(document.querySelector("[data-bots-creator]")).not.toBeNull();
+    expect(opened).not.toHaveBeenCalled();
+  });
+
+  it("can still stop what runs, which the service allows without Pro", async () => {
+    server.bots = [bot(SCOUT, "Scout", { activity: "working" }), bot(HERALD, "Herald")];
+    await open();
+    await end();
+    expect(host.querySelector("[data-bot-composer]")).toBeNull();
+    const stop = () => bar()!.querySelector<HTMLButtonElement>("[data-bot-stop]");
+    act(() => stop()!.click());
+    await wait(100);
+    expect(client.performBotAction).toHaveBeenCalledWith(ACME, SCOUT, "stop", 1);
+    await wait(11_000);
+    expect(host.querySelector("[data-bot-pending='stop']")?.textContent).toContain("Stop not confirmedCheck again");
+    expect(bar()?.textContent).toBe(`${NO_ACCESS}Upgrade`);
+    expect(stop()).toBeNull();
+    server.bots = [bot(SCOUT, "Scout", { activity: "idle", revision: 2 }), bot(HERALD, "Herald")];
+    act(() => host.querySelector<HTMLButtonElement>("[data-bot-pending-action='check']")!.click());
+    await readAgain();
+    expect(bar()?.textContent).toBe(`${NO_ACCESS}Upgrade`);
+    expect(stop()).toBeNull();
+  });
+
+  it("keeps the text of a queued message that was being changed, without its buttons", async () => {
+    server.queue = [{ id: "queued", text: "Check refunds", revision: 1, editing: false }, { id: "second", text: "Compare taxes", revision: 1, editing: false }];
+    setBotDraft(scout, "Draft for Scout");
+    await open();
+    act(() => host.querySelector<HTMLButtonElement>("[data-bot-queue-edit]")!.click());
+    await wait(100);
+    type("Check refunds of last week");
+    await end();
+    expect(waiting()?.textContent).toBe("2 queued messagesCheck refundsCompare taxes");
+    expect(waiting()!.querySelectorAll("button")).toHaveLength(1);
+    await renew();
+    expect(input().value).toBe("Check refunds of last week");
+    expect(waiting()?.textContent).toContain("save");
+    await end();
+    act(() => openBot(key, HERALD));
+    client.updateBotQueue.mockImplementation(async () => needPro());
+    await wait(100);
+    expect(botDraft(scout)).toContain("Draft for Scout");
+    expect(client.sendBotMessage).not.toHaveBeenCalled();
+  });
+
+  it("offers Upgrade instead of a Restore that would be refused", async () => {
+    server.bots = [bot(SCOUT, "Scout", { lifecycle: "archived" }), bot(HERALD, "Herald")];
+    await open();
+    expect(host.querySelector("[data-bot-restore]")).not.toBeNull();
+    await end();
+    expect(host.querySelector("[data-bot-restore]")).toBeNull();
+    expect(bar()?.textContent).toBe(`${NO_ACCESS}Upgrade`);
+    await renew();
+    expect(host.querySelector("[data-bot-restore]")).not.toBeNull();
   });
 });
 

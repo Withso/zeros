@@ -44,6 +44,26 @@ export interface BotComposerProps {
   hint?: string;
 }
 
+/** Ends only the current request. */
+export function BotStopButton({ stopping, onStop }: { stopping: boolean; onStop: () => void }) {
+  return (
+    <Tooltip label="Stop">
+      <Button
+        type="button"
+        variant="secondary"
+        size="icon"
+        className={cn(COMPOSER_SEND_CLS, "rounded-full")}
+        aria-label="Stop"
+        loading={stopping}
+        onClick={onStop}
+        data-bot-stop=""
+      >
+        <Square className="size-3 fill-current" />
+      </Button>
+    </Tooltip>
+  );
+}
+
 export const BotComposer = forwardRef<HTMLTextAreaElement, BotComposerProps>(function BotComposer(props, ref) {
   const { value, editing, running } = props;
   const canSubmit = value.trim().length > 0 && !props.disabledReason && !props.closed;
@@ -94,22 +114,7 @@ export const BotComposer = forwardRef<HTMLTextAreaElement, BotComposerProps>(fun
             </span>
           </PromptInputTools>
           <span className="flex items-center gap-1.5">
-            {running && !editing && (
-              <Tooltip label="Stop">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="icon"
-                  className={cn(COMPOSER_SEND_CLS, "rounded-full")}
-                  aria-label="Stop"
-                  loading={props.stopping}
-                  onClick={props.onStop}
-                  data-bot-stop=""
-                >
-                  <Square className="size-3 fill-current" />
-                </Button>
-              </Tooltip>
-            )}
+            {running && !editing && <BotStopButton stopping={props.stopping} onStop={props.onStop} />}
             <PromptInputSubmit
               className={COMPOSER_SEND_CLS}
               disabled={!canSubmit}

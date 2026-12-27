@@ -13,6 +13,7 @@ import { SkeletonLine } from "../../shared/ui/primitives/skeleton";
 import { restoreOrganizationDestination } from "../../state/organization-navigation";
 import { useWorkspaceDispatch } from "../../state/workspace-store";
 import { useIsInternalUser } from "../settings/internal-features";
+import { canUpgradeToPro, openUpgradeToPro } from "../team/organization-plan";
 import { OrganizationSwitcher } from "../team/organization-switcher";
 import { refreshTeams, useActiveOrganizationContext, useTeams } from "../team/team-store";
 import { BotCreator } from "./bot-creator";
@@ -23,7 +24,7 @@ import { BotView } from "./bot-view";
 import { BotRetryLine } from "./bot-retry-line";
 import { BotsDirectory } from "./bots-directory";
 import { BotsEmpty } from "./bots-empty";
-import { botSessions, errorText, isMissing, membershipEnded, selectedBot, sidebarBots, type BotSessionRef } from "./bots-model";
+import { botSessions, errorText, isMissing, membershipEnded, proEnded, selectedBot, sidebarBots, type BotSessionRef } from "./bots-model";
 import {
   botKey,
   leaveBotsScope,
@@ -124,7 +125,7 @@ export function BotsPage({ active }: { active: boolean }) {
       key={scopeKey(scope)}
       scope={scope}
       organizationName={organizationName}
-      personal={!!organization?.isPersonal}
+      needsPro={!!organization?.isPersonal && canUpgradeToPro(organization)}
       active={active}
       sidebarSlot={sidebarSlot}
       onReconnect={onReconnect}
@@ -135,8 +136,8 @@ export function BotsPage({ active }: { active: boolean }) {
 export interface BotsPageContentProps {
   scope: BotsScope;
   organizationName: string;
-  /** Personal's own Cloud, which New Bot doesn't name. */
-  personal?: boolean;
+  /** Personal's own Cloud without Pro: its Bots can only be read. An organization's free seat keeps them. */
+  needsPro?: boolean;
   /** Only the active page follows its Bot, portals its sidebar and handles keys. */
   active: boolean;
   sidebarSlot: HTMLElement | null;
@@ -144,7 +145,7 @@ export interface BotsPageContentProps {
   onReconnect: () => void;
 }
 
-export function BotsPageContent({ scope, organizationName, personal = false, active, sidebarSlot, onReconnect }: BotsPageContentProps) {
+export function BotsPageContent({ scope, organizationName, needsPro = false, active, sidebarSlot, onReconnect }: BotsPageContentProps) {
   const key = scopeKey(scope);
   const list = useBotsList(scope);
   const nav = useBotsNav(key);
@@ -218,6 +219,15 @@ export function BotsPageContent({ scope, organizationName, personal = false, act
     }
   }, [scope]);
 
+  // The account is read less often than a Bot: when they disagree on Pro, it is asked again.
+  const withoutPro = proEnded(sessionsSource.data, needsPro);
+  const accountBehind = withoutPro !== needsPro;
+  useEffect(() => { if (accountBehind) void refreshTeams(); }, [accountBehind]);
+  const newBot = () => {
+    if (withoutPro) openUpgradeToPro(scope.organizationId);
+    else updateBotsNav(key, { creator: true });
+  };
+
   const onCreated = useCallback((created: BotProfile) => {
     updateBotsNav(key, { creator: false, selected: created.id, view: "bot" });
   }, [key]);
@@ -241,12 +251,12 @@ export function BotsPageContent({ scope, organizationName, personal = false, act
       selectedId={selected?.id ?? null}
       allOpen={allOpen}
       onSelect={(id) => openBot(key, id)}
-      onNew={() => updateBotsNav(key, { creator: true })}
+      onNew={newBot}
       onToggleAll={toggleAll}
       sessions={hidden ? undefined : sessions}
       sessionsError={!hidden && !closed && !sessionsSource.data && !!sessionsSource.readError}
       onRetrySessions={sessionsSource.refresh}
-      onOpenSession={sessionsSource.data?.proRequired ? undefined : openSession}
+      onOpenSession={withoutPro ? undefined : openSession}
       agent={hidden ? null : profile.data?.agent ?? null}
     />
   );
@@ -261,7 +271,7 @@ export function BotsPageContent({ scope, organizationName, personal = false, act
   } else if (bots.length === 0) {
     main = (
       <div className="flex flex-1 items-center justify-center pb-12">
-        <BotsEmpty onNew={() => updateBotsNav(key, { creator: true })} />
+        <BotsEmpty onNew={newBot} />
       </div>
     );
   } else if (allOpen || !selected) {
@@ -276,7 +286,7 @@ export function BotsPageContent({ scope, organizationName, personal = false, act
           onQuery={(query) => updateBotsNav(key, { query })}
           onOpen={(id) => openBot(key, id)}
           onUnarchive={(bot) => void unarchive(bot)}
-          onNew={() => updateBotsNav(key, { creator: true })}
+          onNew={newBot}
           onClose={() => closeAllBots(key, (id) => bots.some((bot) => bot.id === id))}
         />
       </div>
@@ -296,6 +306,7 @@ export function BotsPageContent({ scope, organizationName, personal = false, act
         scope={scope}
         summary={selected}
         active={active}
+        needsPro={needsPro}
         onOpenGeneral={() => updateBotsNav(key, { general: selected.id })}
         onReconnect={onReconnect}
       />
@@ -308,7 +319,6 @@ export function BotsPageContent({ scope, organizationName, personal = false, act
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">{main}</div>
       <BotCreator
         scope={scope}
-        organizationName={personal ? null : organizationName}
         open={active && nav.creator}
         onOpenChange={(open) => updateBotsNav(key, { creator: open })}
         onCreated={onCreated}
