@@ -801,6 +801,19 @@ import ZerosCore
         #expect(reference.contains("files/view.jpg") && request.bubble?.displayText == "Continue")
     }
 
+    @Test func continuingAPhotoFromHistoryKeepsOneInstruction() async throws {
+        let instruction = String(decoding: try JSONEncoder().encode(ChatSender.continuation), as: UTF8.self)
+        let screen = try await screen([.said("Continue", more: #"""
+        ,"retryText":\#(instruction),"turnSummary":{"status":"failed"},"attachments":[{"name":"view.jpg",
+        "mimeType":"image/jpeg","kind":"image","attachmentId":"photo","delivery":"reference","diskPath":"files/view.jpg"}]
+        """#), .agent("I’ll look")])
+        screen.desk.act(.tryAgain, on: try trouble(screen))
+        try await sessionWait { await server.accepted.count == 1 }
+        let sent = try #require(await server.accepted.first)
+        #expect(sent.said == ChatSender.continuation && sent.bubble?.retryText == ChatSender.continuation)
+        #expect(sent.prompt.count == 2 && PromptAttachment.recover(sent).attachments.map(\.id) == ["photo"])
+    }
+
     @Test func aMissingFileStopsTheWholeRetry() async throws {
         let screen = try await screen([.said("Compare", more: #"""
         ,"turnSummary":{"status":"failed"},"attachments":[
@@ -862,6 +875,26 @@ import ZerosCore
         screen.desk.act(.tryAgain, on: try trouble(screen))
         try await sessionWait { await server.accepted.count == 2 }
         #expect(await server.accepted.last?.said == (worked ? ChatSender.continuation : "") + "Two")
+    }
+
+    @Test(arguments: [false, true]) func anInterruptedTurnWithoutASummaryChecksForWorkBeforeRetry(worked: Bool) async throws {
+        let screen = try await screen([.said("Earlier")])
+        let id = try await screen.sender.send(SendContent(text: "Check the notebook"), options: SendOptions())
+        try await sessionWait { screen.sender.queue.delivered != nil }
+        await server.append(.said("Check the notebook", id: id))
+        await screen.store.open()
+        await server.end(id, "interrupted")
+        await screen.sender.refreshDelivered()
+        if worked { await server.append(.agent("Done")) }
+        let reads = screen.store.transcript.ended
+        screen.desk.act(.tryAgain, on: try trouble(screen))
+        try await sessionWait { !screen.desk.acting }
+        await sessionSettle()
+        #expect(screen.store.transcript.ended > reads)
+        #expect(await server.accepted.count == 2)
+        let sent = try #require(await server.accepted.last)
+        #expect(sent.userMessageId != id && sent.bubble?.displayText == "Continue")
+        #expect(sent.said == (worked ? ChatSender.continuation : "") + "Check the notebook")
     }
 
     @Test func anUnresolvedFailureDoesNotRestartTheAgent() async throws {
