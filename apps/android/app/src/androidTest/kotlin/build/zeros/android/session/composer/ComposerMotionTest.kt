@@ -1,5 +1,6 @@
 package build.zeros.android.session.composer
 
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.test.ComposeUiTestConfig
@@ -48,6 +49,8 @@ class ComposerMotionTest {
 
         screen.write()
         val writing = rule.places()
+        // Nobody goes back in the moment the keyboard comes.
+        SystemClock.sleep(LATER)
         rule.mainClock.autoAdvance = false
         screen.keyboard = 0.dp
         rule.goOn(HALFWAY)
@@ -161,6 +164,7 @@ private fun AndroidComposeTestRule<*, *>.goOn(pictures: Int) =
 
 private const val HALFWAY = 6
 private const val REST = 40
+private const val LATER = 1_000L
 
 private fun AndroidComposeTestRule<*, *>.places(): Places {
     val words = onNode(hasSetTextAction()).getUnclippedBoundsInRoot()

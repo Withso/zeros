@@ -78,7 +78,7 @@ interface Process {
   autoCompactWindow?: number;
   contextReadAt?: number;
 }
-interface Turn extends Deferred<PromptResponse> { uuids: Set<string>; model?: string; observed?: boolean }
+interface Turn extends Deferred<PromptResponse> { uuids: Set<string>; model?: string; observed?: boolean; botFailed?: boolean }
 interface Receipt extends Deferred<SteerOutcome> { timer?: ReturnType<typeof setTimeout> }
 /** Local's edit family: the SDK suggests only a mode change for these, so the
  * workspace choice saves one explicit allow rule per edit tool. Bash and other
@@ -510,6 +510,14 @@ export class ClaudeDriver implements Driver {
     if (session.botParent) {
       requireBotGrant({ ...session, modeId: this.modeId });
       const allowedTools = (session.botParent === "projectless" ? PROJECT_TOOLS : BOT_TOOLS).map(name => "mcp__zeros_workspace__" + name);
+      // StopFailure and Interrupt are separate SDK events. A stale Stop must never reopen a retired turn.
+      options.hooks!.Stop = [{ hooks: [async (hook, _id, { signal }) => {
+        if (hook.hook_event_name !== "Stop" || hook.stop_hook_active || hook.agent_id || signal.aborted ||
+            !process || process !== this.process || process.abort.signal.aborted || this.disposed || this.stopping ||
+            !this.active || this.active.botFailed) return {};
+        const reason = session.botReplyReminder?.();
+        return reason ? { decision: "block", reason } : {};
+      }] }];
       options.systemPrompt = botParentRole(session.botParent);
       options.tools = [];
       options.settingSources = [];
@@ -627,6 +635,8 @@ export class ClaudeDriver implements Driver {
       for await (const raw of process.query) {
         if (this.process !== process || this.disposed) break;
         const frame = record(raw), root = !frame.parent_tool_use_id && !frame.agent_id;
+        if (this.input?.botParent && this.active && root && (frame.type === "assistant" && frame.error ||
+            frame.type === "rate_limit_event" && record(frame.rate_limit_info).status === "rejected")) this.active.botFailed = true;
         if (frame.type === "system" && frame.subtype === "init") {
           if (frame.session_id !== this.nativeSessionId) throw new Error("Claude resumed a different native session.");
           driverTiming(this.input, "process_ready");

@@ -3,7 +3,7 @@
 // can never paint another account's Bots. Reads keep their last confirmed
 // snapshot while revalidating; writes refresh the keys they affect.
 
-import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 
 import {
   getBot,
@@ -15,6 +15,7 @@ import {
   type BotMessage,
   type BotOptions,
   type BotProfile,
+  type BotQueueItem,
   type BotSummary,
 } from "../../platform/cloud-bots";
 import { getCloudProjects, type CloudProjects } from "../../platform/cloud-github-levels";
@@ -31,7 +32,7 @@ import { forgetBotEdits } from "./bot-edits";
 import { forgetRefusedFiles } from "./bot-files";
 import { discardPendingSend, forgetPendingSends } from "./bot-send";
 import { forgetStops } from "./bot-stop";
-import { botsOffered, fitChoice, isRefused, missingBotAgent, modelsDiffer } from "./bots-model";
+import { botsOffered, fitChoice, isDisconnected, isRefused, missingBotAgent, modelsDiffer, type ModelChoice } from "./bots-model";
 import { forgetBotsScope } from "./bots-nav";
 
 export interface BotsScope {
@@ -173,24 +174,32 @@ export function useBotOptions(scope: BotsScope | null) {
   );
 }
 
-/** What New Bot can run on, and why there is nothing: the models, and the
- * owner's agent connections through Settings' own keyed read. */
-export function useNewBotModels(scope: BotsScope) {
+/** The models, and the owner's agent connections through Settings' own keyed read. A connection
+ * made or removed there changes the models: they are read again, once per answer. */
+function useConnectedModels(scope: BotsScope | null, agents?: readonly ModelChoice["agent"][]) {
   const options = useBotOptions(scope);
   const connections = useRecoveringRead(
     cloudOrganizationConnectionsCache,
-    settingsOwnerKey(scope.userId, scope.organizationId),
+    scope ? settingsOwnerKey(scope.userId, scope.organizationId) : null,
     (key) => { const [, org] = parseKey(key); return readCloudOrganizationConnections(org); },
     { maxAgeMs: 30_000 },
   );
-  // A connection made or removed in Settings changes the models: read them again, once per answer.
   const connected = connections.readError ? undefined : connections.data?.connections;
-  const outdated = !!options.data && !!connected && options.updatedAt < connections.updatedAt && modelsDiffer(options.data, connected);
-  const outdatedRef = useRef(outdated);
-  outdatedRef.current = outdated;
-  const { refresh } = options;
-  useEffect(() => { if (outdatedRef.current) refresh(); }, [connections.updatedAt, refresh]);
+  const outdated = !!options.data && !!connected && options.updatedAt < connections.updatedAt && modelsDiffer(options.data, connected, agents);
+  const { refresh: readModels } = options;
+  const { refresh: readConnections } = connections;
+  useEffect(() => { if (outdated) readModels(); }, [connections.updatedAt, outdated, readModels]);
+  const unknown = !connected;
+  const refresh = useCallback(() => {
+    readModels();
+    if (unknown) readConnections();
+  }, [readConnections, readModels, unknown]);
+  return { options, connected, outdated, refresh };
+}
 
+/** What New Bot can run on, and why there is nothing. */
+export function useNewBotModels(scope: BotsScope) {
+  const { options, connected, outdated, refresh } = useConnectedModels(scope);
   const none = !!options.data && !fitChoice(options.data);
   const ready = none && outdated ? null : options.data ?? null;
   return {
@@ -200,6 +209,32 @@ export function useNewBotModels(scope: BotsScope) {
     /** Only for an empty list, once the connections are known. */
     missing: !!ready && none && !!connected && missingBotAgent(connected),
   };
+}
+
+/** What a Bot's messages can go out with, and why there is nothing. Only its own agent's connection counts. */
+export function useBotModels(scope: BotsScope | null, agent: ModelChoice["agent"] | undefined) {
+  const { options, connected, outdated, refresh } = useConnectedModels(scope, agent ? [agent] : []);
+  return {
+    options: options.data,
+    readError: options.readError,
+    busy: options.loading || options.refreshing,
+    refresh,
+    /** The agent was connected or disconnected since: its models are being read. */
+    outdated: outdated && !options.readError,
+    disconnected: !!agent && !!options.data && !!connected && isDisconnected(options.data, connected, agent),
+  };
+}
+
+/** Read the organization's choices again: one of them was refused. The agent's connection may be why. */
+export function refreshBotOptions(scope: BotsScope): void {
+  optionsCache.invalidate(scopeKey(scope));
+  cloudOrganizationConnectionsCache.invalidate(settingsOwnerKey(scope.userId, scope.organizationId));
+}
+
+/** The same, and what the choices are now. Null when they can't be read. */
+export function rereadBotOptions(scope: BotsScope): Promise<BotOptions | null> {
+  refreshBotOptions(scope);
+  return optionsCache.load(scopeKey(scope), () => getBotOptions(scope.organizationId)).catch(() => null);
 }
 
 export function useBotProjects(scope: BotsScope | null, enabled = true) {
@@ -235,6 +270,16 @@ export async function rereadBot(scope: BotsScope, botId: string): Promise<BotHis
 
 export function refreshBotsList(scope: BotsScope): void {
   botsListCache.invalidate(scopeKey(scope));
+}
+
+/** The service took a message. Its model, or its place among the waiting
+ * ones, shows at once, while the Bot is read again. */
+export function publishTaken(scope: BotsScope, botId: string, choice: ModelChoice | undefined, waiting?: BotQueueItem): void {
+  const key = botKey(scope, botId);
+  const history = waiting && botHistoryCache.peekSnapshot(key).data;
+  if (history && history !== unverifiedHistory && !history.queue.some((item) => item.id === waiting.id)) botHistoryCache.patchData(key, { ...history, queue: [...history.queue, waiting] });
+  const profile = !waiting && choice && botProfileCache.peekSnapshot(key).data;
+  if (profile) botProfileCache.patchData(key, { ...profile, ...choice });
 }
 
 /** A saved profile shown at once, while its row is read again. */
