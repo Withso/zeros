@@ -147,9 +147,9 @@ internal class SamplePrompts(
     ): JsonObject {
         val chat = workspace.chat(body.text("chatId"))
         stop(chat)
-        chat.takeOut(checkNotNull(body.text("fromMsgId")))
-        cloud.say(chat)
-        return buildJsonObject { put("removed", 1) }
+        val removed = chat.takeOut(checkNotNull(body.text("fromMsgId")), workspace.feed.removed(chat), chat.epoch)
+        if (removed > 0) cloud.replaced(chat)
+        return buildJsonObject { put("removed", removed) }
     }
 
     /** The agent of [chat] is free, so what it worked on is over and the next message begins. */

@@ -23,6 +23,8 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import org.junit.After
@@ -79,6 +81,50 @@ class SampleCloudTest {
         screen.launch { link.stayOpen(chat.id, chat.agentId) }
         app.waitUntil { link.state.value == LinkState.Open }
         return link
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun aWindowIncludesTheTurnAndAChangeSendsOnlyWhatChanged() {
+        val connection = link()
+
+        fun read(after: JsonObject? = null): JsonObject {
+            val request =
+                screen.async {
+                    val params =
+                        buildJsonObject {
+                            put("chatId", chat.id)
+                            put("limit", 1)
+                            if (after != null) {
+                                put("epoch", after.getValue("epoch"))
+                                put("after", after.getValue("sequence"))
+                            }
+                        }
+                    connection.request(if (after == null) "messages.window" else "messages.changes", params)
+                }
+            app.waitUntil { request.isCompleted }
+            return request.getCompleted().jsonObject
+        }
+
+        fun JsonObject.rows() = getValue("messages").jsonArray.map { it.jsonObject.text("msgId") }
+
+        cloud.say(chat, SampleMessages.person("Question", "ask"))
+        cloud.stream(chat, SampleMessages.agent("A", "answer"))
+        val window = read()
+        assertEquals(listOf("ask", "answer"), window.rows())
+        val feed = window.getValue("messageFeed").jsonObject
+        cloud.stream(workspace.chats.last(), SampleMessages.agent("Elsewhere"))
+        assertEquals(JsonPrimitive(true), read(feed)["unchanged"])
+        cloud.stream(chat, SampleMessages.agent("A word", "answer"))
+        val delta = read(feed)
+        assertEquals(listOf("ask", "answer").map(::JsonPrimitive), delta.getValue("ids").jsonArray)
+        assertEquals(listOf("answer"), delta.rows())
+        cloud.sleep(workspace)
+        app.waitUntil { connection.state.value != LinkState.Open }
+        cloud.wake(workspace)
+        app.waitUntil { connection.state.value == LinkState.Open }
+        assertEquals(JsonPrimitive(true), read(feed)["reset"])
+        assertEquals(listOf("ask", "answer"), read().rows())
     }
 
     @Test

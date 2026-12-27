@@ -80,7 +80,7 @@ private class Sample(
     context: Context,
 ) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private val cloud = SampleCloud()
+    private val cloud = SampleCloud { scope }
     val scenes = SampleScenes(cloud, scope)
     val phone = SamplePhone(cloud, scope, Dispatchers.Main, context).also { it.start() }
 }

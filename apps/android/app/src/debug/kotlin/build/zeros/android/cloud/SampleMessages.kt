@@ -94,14 +94,19 @@ internal object SampleMessages {
         description: String,
         output: String,
         id: String = newId(),
-    ) = tool(id, "execute", "Running $command") {
+        isDone: Boolean = true,
+    ) = tool(id, "execute", "Running $command", if (isDone) "completed" else "in_progress") {
         putJsonObject("rawInput") {
             put("command", command)
             put("description", description)
         }
-        putJsonObject("rawOutput") {
-            put("stdout", output)
-            put("exitCode", 0)
+        if (isDone) {
+            putJsonObject("rawOutput") {
+                put("stdout", output)
+                put("exitCode", 0)
+            }
+        } else {
+            put("rawOutput", output)
         }
     }
 
