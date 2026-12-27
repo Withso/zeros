@@ -170,16 +170,47 @@ import ZerosCore
         #expect(model.items.map(\.id) == ["big"] && !model.canSend)
     }
 
-    @Test func whatYouWriteMeanwhileIsTheNextMessage() async {
+    /// Typed on right after Send, or something else instead of it.
+    @Test(arguments: [("one", "onetwo", "two"), ("one", "one", ""), ("one", "two", "two"), ("one", "on", "on")])
+    func whatYouWriteMeanwhileIsTheNextMessage(first: String, meanwhile: String, next: String) async {
+        let model = model()
+        await model.load()
+        model.text = ComposerText(first)
+        model.send { content in
+            model.text = ComposerText(meanwhile)
+            try self.post.take(content)
+        }
+        await until("it went") { !model.isLeaving }
+        #expect(post.sent.map(\.text) == [first] && model.text == ComposerText(next))
+    }
+
+    @Test func whatYouSelectedMeanwhileStaysSelected() async {
         let model = model()
         await model.load()
         model.text = ComposerText("one")
         model.send { content in
-            model.text = ComposerText("one more")
+            model.text = ComposerText("one two three")
+            model.selection = NSRange(location: 4, length: 3)
             try self.post.take(content)
         }
         await until("it went") { !model.isLeaving }
-        #expect(post.sent.map(\.text) == ["one"] && model.text == ComposerText("one more"))
+        #expect(model.text == ComposerText(" two three") && model.selection == NSRange(location: 1, length: 3))
+    }
+
+    /// The chat puts back what stood in the field as soon as the change is away. It may begin with the same words.
+    @Test(arguments: ["one more", "one", ""])
+    func aChangedMessageLeavesWhatYouWroteBefore(draft: String) async {
+        let model = model()
+        await model.load()
+        model.text = ComposerText(draft)
+        model.beginEditing("a waiting message")
+        model.text = ComposerText("one")
+        model.send { content in
+            try self.post.take(content)
+            model.endEditing()
+        }
+        await until("it went") { !model.isLeaving }
+        #expect(post.sent.map(\.text) == ["one"] && model.text == ComposerText(draft))
     }
 
     @Test func aMessageThatCannotGoStays() async {

@@ -85,7 +85,7 @@ internal class SampleApp(
     }
 
     private companion object {
-        /** In milliseconds, for the slowest emulator. */
-        const val LONGEST_WAIT = 10_000L
+        /** In milliseconds. The clock of a test goes on with each frame, so on a slow emulator it is far behind. */
+        const val LONGEST_WAIT = 60_000L
     }
 }

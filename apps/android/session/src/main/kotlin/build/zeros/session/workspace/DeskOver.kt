@@ -101,10 +101,7 @@ private fun WorkspaceDesk.SessionsPage(around: OpenWorkspace) {
 @Composable
 private fun WorkspaceDesk.Changes(around: OpenWorkspace) {
     val workspace = workspace ?: return
-    DisposableEffect(around) {
-        around.changes.reopen()
-        onDispose { around.changes.close() }
-    }
+    FollowChanges(around, isPage = true)
     ChangesScreen(
         opened = around,
         workspace = workspace,
@@ -114,6 +111,23 @@ private fun WorkspaceDesk.Changes(around: OpenWorkspace) {
         onLink = ::browse,
         onBack = ::closePage,
     )
+}
+
+/** Reads what changed as long as this is there. The page fades away while what comes after it is there already. */
+@Composable
+private fun WorkspaceDesk.FollowChanges(
+    around: OpenWorkspace,
+    isPage: Boolean = false,
+) {
+    DisposableEffect(around) {
+        changesFollowed++
+        if (isPage) around.changes.reopen() else around.changes.open()
+        onDispose {
+            changesFollowed--
+            val isPageNext = !isPage && DeskPage.Changes in opened.pages
+            if (changesFollowed == 0 && !isPageNext) around.changes.close()
+        }
+    }
 }
 
 @Composable
@@ -137,10 +151,7 @@ private fun WorkspaceDesk.PullRequest(around: OpenWorkspace) {
     }
     if (state.pull?.hasConflicts == true && opened.pages.lastOrNull() == DeskPage.PullRequest) {
         // Only the computer of the workspace knows the files.
-        DisposableEffect(around) {
-            around.changes.open()
-            onDispose { if (DeskPage.Changes !in opened.pages) around.changes.close() }
-        }
+        FollowChanges(around)
     }
     PullRequestPage(
         state = state,
@@ -202,10 +213,7 @@ private fun WorkspaceDesk.Menus() {
     val isMoreOpen = opened.menu == DeskMenu.More
     if (isMoreOpen && around != null && DeskPage.Changes !in opened.pages) {
         // The number of files is only read while somebody can see it.
-        DisposableEffect(around) {
-            around.changes.open()
-            onDispose { if (DeskPage.Changes !in opened.pages) around.changes.close() }
-        }
+        FollowChanges(around)
     }
     val room = sessions.current
     ChatMenu(
@@ -246,13 +254,7 @@ private fun WorkspaceDesk.menuActions(room: Room?) =
             around?.details?.forget()
             open(DeskSheet.Details)
         },
-        onUnarchive = {
-            launch {
-                val workspace = workspace ?: return@launch
-                // The details say why it didn't go.
-                if (around?.details?.make(DetailsChange.Unarchive, workspace) != true) open(DeskSheet.Details)
-            }
-        },
+        onUnarchive = { workspace?.let { around?.details?.ask(DetailsChange.Unarchive, it) } },
         onClose = { room?.let { rooms.close(it.id) } },
     )
 

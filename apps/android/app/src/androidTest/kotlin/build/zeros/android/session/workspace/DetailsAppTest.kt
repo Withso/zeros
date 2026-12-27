@@ -51,6 +51,7 @@ import build.zeros.core.live.LiveState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.After
@@ -341,6 +342,57 @@ class DetailsAppTest {
         assertFalse(running.isArchived)
     }
 
+    @Test
+    fun aTurnedPhoneStillSaysWhyAWorkspaceStaysArchived() {
+        app.start()
+        showArchived()
+        enter()
+        openDetails()
+        tap("Archive")
+        waitFor("Archived")
+        setup.refusal = SampleRefusal(409, "actor_changed")
+        var hold = CompletableDeferred<Unit>()
+        val start = app.cloud.routes.getValue(START)
+        app.cloud.routes[START] = { request -> hold.await().let { start(request) } }
+        val before = count("/start")
+        openMenu()
+        tap("Unarchive")
+        app.waitUntil { count("/start") > before }
+        compose.activityRule.scenario.recreate()
+        open()
+        hold.complete(Unit)
+        waitFor("Couldn’t unarchive this workspace")
+
+        // It is said once.
+        compose.pressBack()
+        waitForSession()
+        compose.activityRule.scenario.recreate()
+        open()
+        text("Couldn’t unarchive this workspace").assertDoesNotExist()
+
+        // Somebody else brings it back before the person is here again.
+        hold = CompletableDeferred()
+        openMenu()
+        tap("Unarchive")
+        compose.pressBack()
+        waitFor(app.cloud.asleep.name)
+        hold.complete(Unit)
+        running.fields["archivedAt"] = JsonNull
+        app.cloud.change(running)
+        enter(place = "zeros · Asleep")
+        text("Couldn’t unarchive this workspace").assertDoesNotExist()
+    }
+
+    /** The list at Home leaves them out at first. */
+    private fun showArchived() {
+        waitFor(running.name)
+        button("Filter workspaces").performClick()
+        waitFor("Show archived")
+        tap("Show archived")
+        compose.pressBack()
+        waitWithout("Show archived")
+    }
+
     // The setup.
 
     @Test
@@ -625,13 +677,20 @@ class DetailsAppTest {
         text("Too long to copy or share").assertDoesNotExist()
     }
 
-    @Test
-    fun shareOpensAndroidsSheetAndTheLinkLeadsToTheSession() {
+    /** What Android would open for sharing. A test needs the other windows itself, to send the app to the back. */
+    private fun keepShareWindowsAway(): List<Intent> {
         val opened = mutableListOf<Intent>()
-        IntentStubberRegistry.load {
-            opened += it
+        IntentStubberRegistry.load { intent ->
+            if (intent.action != Intent.ACTION_CHOOSER) return@load null
+            opened += intent
             ActivityResult(Activity.RESULT_CANCELED, null)
         }
+        return opened
+    }
+
+    @Test
+    fun shareOpensAndroidsSheetAndTheLinkLeadsToTheSession() {
+        val opened = keepShareWindowsAway()
         emptyClipboard()
         open()
         openShare()
@@ -686,11 +745,7 @@ class DetailsAppTest {
 
     @Test
     fun whatIsSharedWaitsForTheAppAndIsForgottenWithTheSession() {
-        val opened = mutableListOf<Intent>()
-        IntentStubberRegistry.load {
-            opened += it
-            ActivityResult(Activity.RESULT_CANCELED, null)
-        }
+        val opened = keepShareWindowsAway()
         makeLong()
         open()
         app.waitUntil { pages() > 0 && app.cloud.isConnected(running) }
@@ -936,6 +991,7 @@ class DetailsAppTest {
 
     private companion object {
         const val HISTORY = "POST /v1/cloud-v2/workspaces/{id}/history"
+        const val START = "POST /v1/cloud-v2/workspaces/{id}/start"
         const val STOP = "POST /v1/cloud-v2/workspaces/{id}/prompts/stop"
         const val NOT_LOADED = "Couldn’t load more"
         const val NOT_STOPPED = "Couldn’t stop"

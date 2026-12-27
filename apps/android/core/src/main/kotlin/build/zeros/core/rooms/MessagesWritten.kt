@@ -5,12 +5,15 @@ import build.zeros.core.WireJson
 import build.zeros.core.chat.Chat
 import build.zeros.core.chat.ChatState
 import build.zeros.core.chat.Message
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.serialization.Serializable
 import java.time.Instant
 import java.util.IdentityHashMap
+import kotlin.coroutines.CoroutineContext
 
 /** One message of a person in a session, to find the place again. */
 public data class WrittenMessage(
@@ -35,12 +38,16 @@ public data class WrittenMessages(
     val failure: CloudFailure? = null,
 )
 
-/** Follows a session. [Chat.loadOlder] brings what is missing, one page after the other. */
-public fun Chat.written(): Flow<WrittenMessages> =
+/**
+ * Follows a session. [Chat.loadOlder] brings what is missing, one page after the other. The messages are read in [work],
+ * because a long session has thousands.
+ */
+public fun Chat.written(work: CoroutineContext = Dispatchers.Default): Flow<WrittenMessages> =
     flow {
         val reader = WrittenReader()
         state.collect { emit(reader.read(it)) }
     }.distinctUntilChanged()
+        .flowOn(work)
 
 /** Every page brings the messages before it again. This reads only the new ones. */
 internal class WrittenReader {

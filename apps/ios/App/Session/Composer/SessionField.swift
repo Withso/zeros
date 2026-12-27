@@ -34,7 +34,7 @@ final class SessionField {
     @ObservationIgnored var frame = CGRect.zero
     @ObservationIgnored var words = CGRect.zero
     /// The photos panel's height, from the screen's bottom.
-    var panel: CGFloat = ComposerPhotosPanel.height
+    var panel: CGFloat = ComposerPhotosPanel.top
 
     /// The field stands above the panel, and the keyboard's own room doesn't count: that is gone at once when the panel
     /// opens, while its height is told a moment later, and the chat fell into the room between.

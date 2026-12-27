@@ -64,6 +64,7 @@ public class WorkspaceRooms internal constructor(
     private val agents: Flow<Map<String, LiveState>>,
     private val unread: RoomUnread,
     private val waiting: WaitingMessages,
+    private val edits: RoomEdits,
     /** Its own, because [end] ends it. */
     private val scope: CoroutineScope,
     private val clock: Clock = Clock.systemUTC(),
@@ -102,8 +103,6 @@ public class WorkspaceRooms internal constructor(
 
     /** Sessions the server spoke of, although its list doesn't have them. */
     private val unlisted = mutableSetOf<String>()
-
-    private val edits = RoomEdits(client, address, ::publish)
 
     /** Closed sessions that are being opened again. On this phone they are open already. */
     private val openings = mutableMapOf<String, Deferred<CloudFailure?>>()
@@ -155,6 +154,7 @@ public class WorkspaceRooms internal constructor(
     public val state: StateFlow<RoomsState> = mutableState.asStateFlow()
 
     init {
+        scope.launch { edits.tell(::publish) }
         scope.launch {
             live.value = agents.first()
             rights = rightsIn(workspace.first())

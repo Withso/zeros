@@ -43,7 +43,7 @@ nonisolated struct SessionTimelineRow: Identifiable, Equatable, Sendable {
             let sent = SessionMessage(id: message.id, text: message.text, attachments: files[message.id] ?? [], sentAt: nil,
                                       canEdit: false)
             if !sent.text.isEmpty || !sent.attachments.isEmpty {
-                rows.append(SessionTimelineRow(item: .message(sent), isOnItsWay: message.sending))
+                rows.append(SessionTimelineRow(item: .message(sent), isOnItsWay: message.sending, stopped: stopped[message.id]))
             }
         }
         return rows
@@ -79,8 +79,18 @@ enum SessionOutgoing {
         let items = model.chat.page?.items ?? []
         let inChat = delivered.map { id in items.contains { $0.id == id } } ?? false
         let outgoing = SendQueueFace.outgoing(sender.queue, sender.surroundings(inChat: inChat, running: !model.isAsleep))
+        let unread = sender.unread.map { OutgoingMessage(id: $0.id, text: $0.text) }
         // The workspace can have one before the server said that it took it.
-        return (sender.unread + outgoing).filter { message in !items.contains { $0.id == message.id } }
+        return (unread + outgoing).filter { message in !items.contains { $0.id == message.id } }
+    }
+
+    /// Those of them that the server took, and when: a Stop's line stands under them too.
+    static func taken(_ model: SessionModel) -> [SessionItem] {
+        let sender = model.store.sender, shown = Set(messages(model).map(\.id))
+        return (sender.unread + sender.queue.unsettled).filter { shown.contains($0.id) }.map { sent in
+            .message(SessionMessage(id: sent.id, text: sent.text, attachments: [],
+                                    sentAt: Int(sent.deliveredAt.timeIntervalSince1970 * 1000), canEdit: false))
+        }
     }
 
     /// What was sent along with the messages on their way, by their id. It is read out of the saved requests, away from

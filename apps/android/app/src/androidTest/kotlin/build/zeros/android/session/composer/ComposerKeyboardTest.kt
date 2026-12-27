@@ -3,17 +3,20 @@ package build.zeros.android.session.composer
 import android.app.UiAutomation.FLAG_DONT_USE_ACCESSIBILITY
 import android.os.ParcelFileDescriptor.AutoCloseInputStream
 import android.os.SystemClock
-import android.view.WindowInsets
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -55,6 +58,12 @@ class ComposerKeyboardTest {
             .isNotEmpty()
     }
 
+    /**
+     * As the field knows it. Android itself says it a moment earlier, and a keyboard that goes again in this moment never
+     * came for the field.
+     */
+    private var isKeyboardThere = false
+
     /** How often the person went back out of the chat. */
     private var left = 0
 
@@ -81,10 +90,12 @@ class ComposerKeyboardTest {
             desk.close()
         }
 
+    @OptIn(ExperimentalLayoutApi::class)
     private fun show(activity: ComponentActivity) {
         activity.useWholeScreen()
         activity.setContent {
             BackHandler { left++ }
+            isKeyboardThere = WindowInsets.imeAnimationTarget.getBottom(LocalDensity.current) > 0
             val composer = rememberComposer(desk.composers, desk.chat, desk.link, desk.place, desk.session)
             this.composer = composer
             val look by composer.look.collectAsState()
@@ -102,14 +113,8 @@ class ComposerKeyboardTest {
         waitFor { composer !== before }
     }
 
-    private fun isKeyboardThere(): Boolean =
-        rule.runOnUiThread<Boolean> {
-            rule.activity.window.decorView.rootWindowInsets
-                ?.isVisible(WindowInsets.Type.ime()) == true
-        }
-
     private fun waitForKeyboard(isThere: Boolean) {
-        if (hasKeyboard) waitFor { isKeyboardThere() == isThere }
+        if (hasKeyboard) waitFor { rule.runOnUiThread<Boolean> { isKeyboardThere } == isThere }
         rule.waitForIdle()
     }
 

@@ -100,6 +100,14 @@ struct ComposerTextEditingTests {
         #expect(left("one\n\(mark) two", 4) == "one\n two")
     }
 
+    @Test func whatStandsBehindTheSentWordsIsLeft() {
+        let sent = ComposerText("see \(mark)", pills: [file])
+        #expect(ComposerText("see \(mark) and \(mark)", pills: [file, folder]).behind(sent) == ComposerText(" and \(mark)", pills: [folder]))
+        #expect(sent.behind(sent) == ComposerText())
+        #expect(ComposerText("see \(mark) and", pills: [folder]).behind(sent) == nil)
+        #expect(ComposerText("se").behind(sent) == nil)
+    }
+
     @Test func aPieceKeepsItsOwnPills() {
         let text = ComposerText("\(mark) and \(mark) or \(mark)", pills: [file, folder, review])
         #expect(text[NSRange(location: 1, length: 8)] == ComposerText(" and \(mark) o", pills: [folder]))

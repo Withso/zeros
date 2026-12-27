@@ -27,6 +27,7 @@ import build.zeros.core.link.WorkspaceLinks
 import build.zeros.core.link.takeOut
 import build.zeros.core.live.LiveNotice
 import build.zeros.core.live.LiveState
+import build.zeros.core.rooms.AccountEdits
 import build.zeros.core.rooms.Rooms
 import build.zeros.core.rooms.WaitingMessages
 import build.zeros.core.send.AttachedChats
@@ -79,6 +80,7 @@ public class OrganizationHome internal constructor(
     public val sends: Boolean,
     isOnline: StateFlow<Boolean>,
     private val saves: OrderedSaves,
+    edits: AccountEdits,
     private val scope: CoroutineScope,
     clock: Clock,
     /** Someone turned cloud workspaces off for the organization. */
@@ -149,6 +151,7 @@ public class OrganizationHome internal constructor(
             ::workspace,
             ::agents,
             SenderMessages(),
+            edits,
             scope,
             clock,
         )

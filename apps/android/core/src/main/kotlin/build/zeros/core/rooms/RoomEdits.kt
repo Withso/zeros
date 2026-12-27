@@ -4,11 +4,31 @@ import build.zeros.core.CloudClient
 import build.zeros.core.CloudFailure
 import build.zeros.core.WorkspaceAddress
 import build.zeros.core.chat.ChatAddress
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
+
+/**
+ * The changes in every workspace of the account. They stay when the person goes to another organization, so one that was
+ * begun there still ends, and who comes back meanwhile finds it.
+ */
+internal class AccountEdits(
+    private val client: CloudClient,
+    /** The one of the account. */
+    private val scope: CoroutineScope,
+) {
+    private val opened = HashMap<WorkspaceAddress, RoomEdits>()
+
+    /** Always the same one for a workspace. */
+    fun open(address: WorkspaceAddress): RoomEdits =
+        synchronized(opened) { opened.getOrPut(address) { RoomEdits(client, address, scope) } }
+}
 
 /**
  * Names and closings that this phone changed. They show at once, and until a list that was asked for later has them
@@ -17,8 +37,10 @@ import kotlin.time.Duration.Companion.seconds
 internal class RoomEdits(
     private val client: CloudClient,
     private val address: WorkspaceAddress,
-    private val changed: () -> Unit,
+    private val scope: CoroutineScope,
 ) {
+    private var changed: () -> Unit = {}
+
     private class Edit<T>(
         val value: T,
         var before: Edit<T>?,
@@ -33,6 +55,16 @@ internal class RoomEdits(
     /** The server keeps what comes last, so the changes of one session go one after the other. */
     private val lanes = mutableMapOf<String, Mutex>()
     private var requests = 0
+
+    /** Tells [changed] of each change until it is cancelled. Only the last one who asks is told. */
+    suspend fun tell(changed: () -> Unit) {
+        this.changed = changed
+        try {
+            awaitCancellation()
+        } finally {
+            if (this.changed === changed) this.changed = {}
+        }
+    }
 
     fun title(id: String): String? = titles[id]?.value
 
@@ -98,7 +130,17 @@ internal class RoomEdits(
         val edit = Edit(value, edits[id])
         edits[id] = edit
         changed()
-        return lanes.getOrPut(id, ::Mutex).withLock {
+        val sent = scope.async(start = CoroutineStart.UNDISPATCHED) { carryOut(id, edits, edit, send) }
+        return sent.await()
+    }
+
+    private suspend fun <T> carryOut(
+        id: String,
+        edits: MutableMap<String, Edit<T>>,
+        edit: Edit<T>,
+        send: suspend (isWanted: () -> Boolean) -> Boolean,
+    ): CloudFailure? =
+        lanes.getOrPut(id, ::Mutex).withLock {
             val isWanted = { edits[id] === edit }
             if (!isWanted()) return@withLock null
             try {
@@ -115,7 +157,6 @@ internal class RoomEdits(
                 failure
             }
         }
-    }
 
     internal companion object {
         const val BUSY = "session_busy"

@@ -82,7 +82,8 @@ final class ComposerTilesTests: XCTestCase {
         XCTAssertTrue(tile(app, "Screenshot").waitForExistence(timeout: 10))
         let from = tile(app, "Screenshot").coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.7))
         let to = tile(app, "Photo 7").coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.7))
-        from.press(forDuration: 0.8, thenDragTo: to, withVelocity: 200, thenHoldForDuration: 1)
+        // The menu has to stand before the finger moves, and a busy Mac takes most of a second for it.
+        from.press(forDuration: 1.5, thenDragTo: to, withVelocity: 200, thenHoldForDuration: 1)
         waitFor("the tile stands somewhere else") { events(app).contains { $0.hasPrefix("move shot") } }
         waitFor("behind the ones it was dragged over") { names(app).prefix(3) == ["Photo 1", "Photo 7", "Screenshot"] }
         shoot("36-another-order")
@@ -149,7 +150,7 @@ final class ComposerTilesTests: XCTestCase {
         let first = tile(app, "Screenshot")
         XCTAssertTrue(first.waitForExistence(timeout: 10))
         tapLeft(first)
-        waitFor("the viewer covers the tiles") { !first.isShown }
+        waitFor("the viewer covers the tiles") { app.showsTheViewer || !first.isShown }
         // The picture and the pen come a moment later. A swipe before that counts as a tap for Apple, and hides the ×.
         app.waitForTheViewersPicture()
         shoot("41-opened")
@@ -160,11 +161,11 @@ final class ComposerTilesTests: XCTestCase {
         app.swipeLeft()
         shoot("41-the-next-one")
         app.closeOfTheViewer()?.tap()
-        waitFor("the × closes it") { first.isShown }
+        waitFor("the × closes it") { !app.showsTheViewer && first.isShown }
         XCTAssertEqual(events(app), ["open shot"])
         shoot("41-closed")
         tapLeft(tile(app, "Photo 1"))
-        waitFor("it opens a second time") { !first.isShown }
+        waitFor("it opens a second time") { app.showsTheViewer || !first.isShown }
         app.waitForTheViewersPicture()
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).press(
             forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
@@ -178,7 +179,7 @@ final class ComposerTilesTests: XCTestCase {
         XCTAssertTrue(tile(app, "Motion spec").waitForExistence(timeout: 20))
         for _ in 0..<8 where !(text.exists && text.frame.midX < row.frame.maxX - 60) { row.swipeLeft(velocity: 200) }
         tapLeft(text)
-        waitFor("the viewer covers the tiles") { !text.isShown }
+        waitFor("the viewer covers the tiles") { app.showsTheViewer || !text.isShown }
         shoot("37-text-opened")
     }
 
@@ -206,10 +207,10 @@ final class ComposerTilesTests: XCTestCase {
             let finger = first.coordinate(withNormalizedOffset: place)
             XCTAssertFalse(cross.frame.contains(finger.screenPoint), "\(place) is on the ×, \(cross.frame)")
             finger.tap()
-            waitFor("\(place) opens it") { !first.isShown }
+            waitFor("\(place) opens it") { app.showsTheViewer || !first.isShown }
             app.waitForTheViewersPicture()
             app.closeOfTheViewer()?.tap()
-            waitFor("the viewer has closed") { first.isShown }
+            waitFor("the viewer has closed") { !app.showsTheViewer && first.isShown }
             XCTAssertEqual(events(app), Array(repeating: "open shot", count: times + 1))
             XCTAssertEqual(names(app), ["Screenshot", "Photo 1", "Photo 3"])
         }
@@ -317,9 +318,14 @@ extension XCUIApplication {
         RunLoop.current.run(until: Date().addingTimeInterval(1.5))
     }
 
+    /// Its bars are there: they come with it, and go after a while or with a tap. The chat behind it has a bar too.
+    @MainActor var showsTheViewer: Bool { cross.exists }
+
+    @MainActor private var cross: XCUIElement { buttons["QLOverlayDoneButtonAccessibilityIdentifier"].firstMatch }
+
     /// Its ×, for which a tap brings the bars back.
     @MainActor func closeOfTheViewer() -> XCUIElement? {
-        let close = navigationBars.buttons.firstMatch
+        let close = cross
         for _ in 0..<6 {
             if close.waitForExistence(timeout: 2), close.isHittable { return close }
             coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()

@@ -5,6 +5,7 @@ import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
@@ -27,7 +28,7 @@ import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.unit.dp
 import build.zeros.core.Workspace
 import build.zeros.core.changes.TurnChanges
-import build.zeros.core.changes.turnChanges
+import build.zeros.core.changes.TurnChangesReader
 import build.zeros.core.changes.turnPullRequest
 import build.zeros.core.chat.Chat
 import build.zeros.core.composer.UnsentDraft
@@ -37,6 +38,7 @@ import build.zeros.core.home.OrganizationHome
 import build.zeros.core.home.hasOpenTurn
 import build.zeros.core.live.LiveState
 import build.zeros.core.pulls.AgentJob
+import build.zeros.core.pulls.JobOutcome
 import build.zeros.core.pulls.MergedPullRequest
 import build.zeros.core.pulls.PullRequestPageState
 import build.zeros.core.pulls.merged
@@ -101,6 +103,11 @@ public class WorkspaceDesk internal constructor(
     /** The session on screen, once the server knows it. */
     internal val chat: Chat?
         get() = sessions.current?.takeUnless(Room::isNew)?.let { home.chats.open(workspaceId, it.id) }
+
+    /** How many places on the screen show something of the changes. */
+    internal var changesFollowed: Int = 0
+
+    private val turns = TurnChangesReader()
 
     // For the frame of the session.
 
@@ -184,11 +191,14 @@ public class WorkspaceDesk internal constructor(
         // It began before the first loaded message.
         val opening = transcript?.opening?.takeIf { it.id == turnId }?.payload
         val payload = transcript?.messages?.find { it.id == turnId }?.payload ?: opening ?: return
-        val changes = remember(turnId, payload) { turnChanges(chat.address.chatId, turnId, payload) } ?: return
+        val chatId = chat.address.chatId
+        var changes by remember(turnId, payload) { mutableStateOf(turns.known(chatId, turnId, payload)) }
+        LaunchedEffect(turnId, payload) { changes = turns.read(chatId, turnId, payload) }
+        val turn = changes ?: return
         TurnChangesBox(
-            files = changes.files,
+            files = turn.files,
             pullRequest = if (isLast) workspace?.turnPullRequest(pull()) else null,
-            onChanges = { openChanges(changes) },
+            onChanges = { openChanges(turn) },
             onPullRequest = { open(DeskPage.PullRequest) },
             modifier = modifier,
         )
@@ -301,9 +311,9 @@ public class WorkspaceDesk internal constructor(
                 // The server takes a while, and the person can be somewhere else by then.
                 val asked = sessions.current
                 around.carryOut {
-                    val job = around.changes.createPullRequest() ?: return@carryOut
-                    if (DeskPage.Changes in opened.pages) closeAll()
-                    say(send(agentSession(asked?.let { sessions.room(it.id) }), job))
+                    around.changes.createPullRequest { job ->
+                        send(agentSession(asked?.let { sessions.room(it.id) }), job)
+                    }
                 }
             }
         }
@@ -313,12 +323,21 @@ public class WorkspaceDesk internal constructor(
         val send = requests.send ?: return
         closeAll()
         val session = agentSession()
-        around.carryOut { say(send(session, job(around))) }
+        around.carryOut { around.changes.giveJob { send(session, job(around)) } }
     }
 
-    /** The page with the button is closed by then. */
-    private fun say(isGiven: Boolean) {
-        if (!isGiven) notices.say(SessionNotice.NotGiven)
+    /** Shows what became of a job. The phone can have been turned since the person asked for it. */
+    internal fun tell(outcome: JobOutcome) {
+        around?.changes?.forgetOutcome()
+        if (outcome.createsPullRequest && DeskPage.Changes in opened.pages) closeAll()
+        if (!outcome.isGiven) notices.say(SessionNotice.NotGiven)
+    }
+
+    /** The details say why something of the menu didn't happen. */
+    internal fun openMissed() {
+        around?.details?.forgetMissed()
+        // Somebody else can have brought it back by then.
+        if (rights?.isArchived == true) open(DeskSheet.Details)
     }
 
     /** The one on screen works on it, where it still can. */
@@ -476,6 +495,16 @@ public fun rememberWorkspaceDesk(
             around.transcript.read
                 .filterNotNull()
                 .collect(desk::handOver)
+        }
+        WhileStarted(around, desk) {
+            around.changes.outcome
+                .filterNotNull()
+                .collect(desk::tell)
+        }
+        WhileStarted(around, desk) {
+            around.details.missed
+                .filterNotNull()
+                .collect { desk.openMissed() }
         }
         val activity = LocalActivity.current
         DisposableEffect(around, activity) {

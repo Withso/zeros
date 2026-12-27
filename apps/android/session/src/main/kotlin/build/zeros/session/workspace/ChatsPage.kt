@@ -170,7 +170,10 @@ private fun NothingYet(
 ) {
     var isAsked by rememberSaveable { mutableStateOf(false) }
     if (state.failure == null) {
-        Box(Modifier.fillMaxSize(), Alignment.Center) { ZerosLoader() }
+        val loading = stringResource(R.string.workspace_chats_loading)
+        Box(Modifier.fillMaxSize(), Alignment.Center) {
+            ZerosLoader(Modifier.semantics { contentDescription = loading })
+        }
         return
     }
     val isOffline = connection == Connection.Offline
@@ -374,7 +377,12 @@ private fun LazyListScope.messages(
     if (search.failure != null) {
         item(FAILURE) { NotSearched(search, connection, actions.onSearchAgain) }
     } else if (search.isSearching && search.hits.isEmpty()) {
-        item(LOADER) { Box(Modifier.fillMaxWidth().heightIn(min = 56.dp), Alignment.Center) { ZerosLoader() } }
+        item(LOADER) {
+            val searching = stringResource(R.string.workspace_chats_searching)
+            Box(Modifier.fillMaxWidth().heightIn(min = 56.dp), Alignment.Center) {
+                ZerosLoader(Modifier.semantics { contentDescription = searching })
+            }
+        }
     }
 }
 

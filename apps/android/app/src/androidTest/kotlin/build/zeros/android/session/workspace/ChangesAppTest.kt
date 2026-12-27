@@ -35,7 +35,11 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -249,6 +253,54 @@ class ChangesAppTest {
         waitFor(BRANCH)
     }
 
+    @Test
+    fun filesInConflictAreFollowedAfterALookAtTheChanges() {
+        val inConflict = mutableListOf("web/first.ts", "web/second.ts")
+        app.cloud.github
+            .of(running)
+            .hasConflicts = true
+        app.cloud.operations["git.status"] = { _, _ -> conflicts(inConflict) }
+        open()
+        waitForLine("#412")
+        line("#412").performClick()
+        waitForLine("first.ts and second.ts were changed on both sides.")
+        tap("5 files changed")
+        waitFor("Whole branch")
+        compose.pressBack()
+        waitWithout("Whole branch")
+        waitForLine("first.ts and second.ts were changed on both sides.")
+
+        // The agent repairs one of them.
+        inConflict -= "web/first.ts"
+        app.cloud.git.write(running, SampleChange.new("web/notes.txt", "Done"))
+        waitForLine("second.ts was changed on both sides.")
+
+        // Nobody sees them any more.
+        compose.pressBack()
+        waitForSession()
+        val asked = app.cloud.frames.count { "git.status" in "$it" }
+        app.cloud.git.write(running, SampleChange.new("web/more.txt", "Done"))
+        compose.mainClock.advanceTimeBy(5_000)
+        compose.waitForIdle()
+        assertEquals(asked, app.cloud.frames.count { "git.status" in "$it" })
+    }
+
+    private fun conflicts(paths: List<String>) =
+        buildJsonObject {
+            putJsonArray("staged") { }
+            putJsonArray("unstaged") { }
+            putJsonArray("untracked") { }
+            putJsonArray("conflicted") {
+                for (path in paths) {
+                    addJsonObject {
+                        put("path", path)
+                        put("status", "conflicted")
+                    }
+                }
+            }
+            put("conflictState", "merge")
+        }
+
     // Asleep, or without a network.
 
     @Test
@@ -299,6 +351,7 @@ class ChangesAppTest {
         waitFor(BRANCH)
         app.cloud.isOnline = false
         tap(LEAD)
+        compose.mainClock.advanceTimeBy(PATIENCE)
         waitFor("Couldn’t load the file")
         save("offline")
         app.cloud.isOnline = true
@@ -314,6 +367,7 @@ class ChangesAppTest {
         app.waitUntil { app.cloud.isConnected(running) }
         app.cloud.isOnline = false
         openChanges(row = "Changes")
+        compose.mainClock.advanceTimeBy(PATIENCE)
         waitFor("Couldn’t load the changes")
         app.cloud.isOnline = true
         waitFor(BRANCH)
@@ -496,6 +550,20 @@ class ChangesAppTest {
     }
 
     @Test
+    fun aTurnWithThousandsOfFilesHasItsBoxAsWell() {
+        val files =
+            List(
+                3_000,
+            ) { SampleChange("web/part-${it % 50}/file-$it.ts", "modified", listOf("@@ -1 +1 @@", "-a", "+b")) }
+        app.cloud.git.endTurn(running.chats.first(), files)
+        open()
+        waitForLine("3000 files changed")
+        line("3000 files changed").performClick()
+        waitForLine("3000 files · +3000")
+        text("This turn").assertIsSelected()
+    }
+
+    @Test
     fun theTurnOfAColleagueShowsItsFilesAndNoMore() {
         app.cloud.git.endTurn(
             app.cloud.viewOnly.chats
@@ -515,5 +583,8 @@ class ChangesAppTest {
 
     private companion object {
         const val GITHUB = "POST /v1/cloud-v2/workspaces/{id}/github"
+
+        /** In milliseconds, longer than the app waits for a connection. */
+        const val PATIENCE = 11_000L
     }
 }
