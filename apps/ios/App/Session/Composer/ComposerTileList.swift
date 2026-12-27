@@ -40,7 +40,7 @@ struct ComposerTileList: UIViewRepresentable {
         init(_ list: ComposerTileList) { self.list = list }
 
         func fill(_ row: UICollectionView) {
-            let cell = UICollectionView.CellRegistration<UICollectionViewCell, String> { [weak self] cell, _, id in
+            let cell = UICollectionView.CellRegistration<ComposerTileCell, String> { [weak self] cell, _, id in
                 self?.draw(id, in: cell)
             }
             source = UICollectionViewDiffableDataSource(collectionView: row) { row, path, id in
@@ -53,8 +53,9 @@ struct ComposerTileList: UIViewRepresentable {
             row.dragInteractionEnabled = true
         }
 
-        private func draw(_ id: String, in cell: UICollectionViewCell) {
+        private func draw(_ id: String, in cell: ComposerTileCell) {
             guard let tile = tile(id) else { return }
+            cell.face = tile.face
             cell.contentConfiguration = UIHostingConfiguration {
                 ComposerTileView(tile: tile, press: { [weak self] in self?.press(id) },
                                  remove: { [weak self] in self?.list.actions.remove(id) },
@@ -215,6 +216,17 @@ struct ComposerTileList: UIViewRepresentable {
             coordinator.drop(item, toItemAt: IndexPath(item: to, section: 0))
             if to != from { list.actions.move(id, to) }
         }
+    }
+}
+
+/// A SwiftUI button also answers a touch some points beside it, which over a small picture is nearly everywhere. So the
+/// cell says itself what is for the buttons, and keeps every other touch for opening, holding and dragging.
+final class ComposerTileCell: UICollectionViewCell {
+    var face: ComposerTileFace?
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard let hit = super.hitTest(point, with: event), let face else { return nil }
+        return ComposerTileView.buttons(face, in: bounds).contains(point) ? hit : self
     }
 }
 
