@@ -6,10 +6,12 @@ import org.commonmark.ext.gfm.tables.TableBlock
 import org.commonmark.ext.gfm.tables.TablesExtension
 import org.commonmark.ext.task.list.items.TaskListItemMarker
 import org.commonmark.ext.task.list.items.TaskListItemsExtension
+import org.commonmark.node.AbstractVisitor
 import org.commonmark.node.BlockQuote
 import org.commonmark.node.FencedCodeBlock
 import org.commonmark.node.Heading
 import org.commonmark.node.HtmlBlock
+import org.commonmark.node.HtmlInline
 import org.commonmark.node.IndentedCodeBlock
 import org.commonmark.node.ListBlock
 import org.commonmark.node.Node
@@ -52,11 +54,36 @@ private val parser =
 public fun blocksOf(
     text: String,
     isBeingWritten: Boolean = false,
+): List<Block> = readBlocks(text, isBeingWritten, null)
+
+/** GitHub images are descriptions. Only the Markdown parser can tell HTML from literal example code. */
+internal fun reviewBlocks(
+    text: String,
+    describe: (String) -> String,
+): List<Block> = readBlocks(text, false, describe)
+
+private fun readBlocks(
+    text: String,
+    isBeingWritten: Boolean,
+    describe: ((String) -> String)?,
 ): List<Block> {
     val whole = text.replace("\r\n", "\n").replace('\r', '\n')
     val markdown = whole.substring(0, endOfMarkdown(whole))
     if (cellsIn(markdown) > MOST_CELLS || looksAtBrackets(markdown) > MOST_LOOKS_AT_BRACKETS) return plain(whole)
     val document = parser.parse(markdown)
+    if (describe != null) {
+        document.accept(
+            object : AbstractVisitor() {
+                override fun visit(htmlBlock: HtmlBlock) {
+                    htmlBlock.literal = describe(htmlBlock.literal)
+                }
+
+                override fun visit(htmlInline: HtmlInline) {
+                    htmlInline.literal = describe(htmlInline.literal)
+                }
+            },
+        )
+    }
     if (markdown.length < whole.length) return blocksIn(document) + plain(whole.substring(markdown.length))
     val ready = if (isBeingWritten) readyPart(markdown, document) else markdown
     return blocksIn(if (ready == markdown) document else parser.parse(ready))

@@ -294,7 +294,8 @@ public class PullRequestPage internal constructor(
                 if ((timeline != null && timeline != reviews) || (matching != null && matching != inline)) {
                     reviews = timeline ?: reviews
                     inline = matching ?: inline
-                    comments = comments(place.repository, current.result.number, reviews, inline)
+                    comments =
+                        comments(place.repository, current.result.number, reviews, inline, current.repositoryName)
                 }
             }
         }
@@ -330,7 +331,7 @@ public class PullRequestPage internal constructor(
             clearComments()
         } else if (last.headSha != new.headSha || last.baseSha != new.baseSha) {
             inline = null
-            comments = comments(place.repository, new.number, reviews, null)
+            comments = comments(place.repository, new.number, reviews, null, next.repositoryName)
         }
         // GitHub can be a moment behind its own merge, and nothing takes a merge back.
         val isBehind = last?.isMerged == true && last.number == new.number && !new.isMerged
@@ -475,6 +476,12 @@ public class PullRequestPage internal constructor(
         val AFTERWARDS: List<Duration> = listOf(Duration.ZERO, 3.seconds, 10.seconds, 20.seconds)
     }
 }
+
+private val GithubReply<GithubPull>.repositoryName: String?
+    get() =
+        runCatching { java.net.URI(result.url).path }.getOrNull()?.let {
+            Regex("^/([^/]+/[^/]+)/pull/[0-9]+(?:/|$)").find(it)?.groupValues?.get(1)
+        } ?: (authority["repository"] as? kotlinx.serialization.json.JsonPrimitive)?.content
 
 private const val VIEW_ONLY = "workspace_read_only"
 

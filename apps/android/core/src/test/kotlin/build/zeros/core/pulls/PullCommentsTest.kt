@@ -187,4 +187,13 @@ class PullCommentsTest {
             assertTrue(row.first.blocks().none { it is Block.Picture })
             assertTrue(body in row.tile().document)
         }
+
+    @Test
+    fun codeKeepsHtmlAndHiddenMarkersLiterally() {
+        val literal = "<!-- keep -->\n<img src=\"example.png\">"
+        for (fence in listOf("```suggestion", "~~~html", "```")) {
+            val message = CommentMessage("name", "$fence\n$literal\n${fence.take(3)}")
+            assertEquals(literal, (message.blocks().single() as Block.Code).text)
+        }
+    }
 }

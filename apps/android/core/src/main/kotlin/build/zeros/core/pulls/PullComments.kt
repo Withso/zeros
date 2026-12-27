@@ -5,7 +5,7 @@ import build.zeros.core.composer.TileContent
 import build.zeros.core.known
 import build.zeros.core.markdown.Block
 import build.zeros.core.markdown.Span
-import build.zeros.core.markdown.blocksOf
+import build.zeros.core.markdown.reviewBlocks
 
 public class PullComments internal constructor(
     public val items: List<PullComment>,
@@ -29,6 +29,7 @@ public class PullComment internal constructor(
     public val url: String?,
     internal val createdAt: Long,
     private val bot: Boolean,
+    private val canonical: String,
     public val path: String? = null,
     public val line: Int? = null,
     private val start: Int? = null,
@@ -38,7 +39,7 @@ public class PullComment internal constructor(
 ) {
     /** Only visible rows parse Markdown, and replies are read only in the sheet. */
     public val preview: List<Span> by lazy {
-        val visible = first.body.withoutHiddenText()
+        val visible = first.body.afterMarkers()
         val text = visible.take(PREVIEW_LIMIT).dropLastWhile { it.isHighSurrogate() }
         commentBlocks(text).readingText().ifEmpty { listOf(Span("Comment")) }
     }
@@ -54,6 +55,8 @@ public class PullComment internal constructor(
             lineOfText.trim().split(spaces, limit = 5).take(4).joinToString(" ").take(160).dropLastWhile {
                 it.isHighSurrogate()
             }
+        val starts = mutableListOf<Int>()
+        val document = document(starts)
         return TileContent.Comment(
             id,
             first.author,
@@ -61,12 +64,12 @@ public class PullComment internal constructor(
             path,
             line,
             url,
-            CommentSource(repository, number, document()),
+            CommentSource(repository, number, document, starts),
         )
     }
 
     /** The file format is shared with reviewCommentDocument on the Mac, including the line breaks in a quoted reply. */
-    private fun document(): String =
+    private fun document(starts: MutableList<Int>): String =
         buildString {
             val kind =
                 when {
@@ -74,7 +77,7 @@ public class PullComment internal constructor(
                     id.startsWith("review:") -> "review"
                     else -> "conversation comment"
                 }
-            append("# GitHub PR $repository#$number $kind by ${first.author}")
+            append("# GitHub PR $canonical#$number $kind by ${first.author}")
             if (bot) append(" (bot)")
             append("\n\n")
             if (path != null && line != null) {
@@ -88,6 +91,7 @@ public class PullComment internal constructor(
             append('\n').append(first.body.trim()).append('\n')
             if (replies.isNotEmpty()) append("\n## Replies\n")
             for (reply in replies) {
+                starts += length
                 append("\n**${reply.author}**:\n")
                 for (line in reply.body.trim().splitToSequence('\n')) {
                     append('>')
@@ -103,6 +107,7 @@ internal fun comments(
     number: Int,
     timeline: List<GithubReview>?,
     inline: GithubInlineReview?,
+    canonical: String?,
 ): PullComments {
     val ordinary =
         timeline.orEmpty().mapNotNull { review ->
@@ -123,6 +128,7 @@ internal fun comments(
                 review.url?.takeIf { it.isWebAddress },
                 review.createdAt,
                 bot,
+                canonical ?: repository,
             )
         }
     val threads =
@@ -138,6 +144,7 @@ internal fun comments(
                 first.createdAt,
                 first.author.kind.known == GithubAuthorKind.Bot ||
                     first.author.login.endsWith("[bot]", ignoreCase = true),
+                canonical = canonical ?: repository,
                 path = thread.path,
                 line = thread.line,
                 start = thread.startLine ?: thread.originalStartLine,
@@ -163,19 +170,18 @@ private val description = Regex("""\balt\s*=\s*["']([^"']*)["']""", RegexOption.
 
 private fun String.withoutHiddenText(): String = if ("<!--" in this) replace(hidden, "\n") else this
 
-private fun commentBlocks(body: String): List<Block> {
-    val visible =
-        body.withoutHiddenText().replace(image) {
+private fun commentBlocks(body: String): List<Block> =
+    reviewBlocks(body) { html ->
+        html.withoutHiddenText().replace(image) {
             description
                 .find(it.value)
                 ?.groupValues
                 ?.get(1)
                 ?.ifBlank { null } ?: "Image"
         }
-    return blocksOf(visible).map {
+    }.map {
         if (it is Block.Picture) Block.Paragraph(listOf(Span(it.description.ifBlank { "Image" }))) else it
     }
-}
 
 private fun List<Block>.readingText(): List<Span> =
     buildList<Span> {
@@ -228,3 +234,15 @@ private fun List<Block>.readingText(): List<Span> =
         }
         words(this@readingText)
     }.map { Span(it.text, isCode = it.isCode) }
+
+private fun String.afterMarkers(): String {
+    var offset = 0
+    while (true) {
+        val begin = offset
+        while (offset < length && this[offset].isWhitespace()) offset++
+        if (!startsWith("<!--", offset)) return substring(begin)
+        val end = indexOf("-->", offset + 4)
+        if (end == -1) return ""
+        offset = end + 3
+    }
+}
