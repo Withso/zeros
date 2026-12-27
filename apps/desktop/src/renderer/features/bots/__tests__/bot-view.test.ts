@@ -272,6 +272,28 @@ describe("BotView", () => {
     expect(host.querySelector<HTMLButtonElement>("[data-bot-send]")!.disabled).toBe(false);
   });
 
+  it("says when Restore failed, wakes and sends nothing, and restores on Retry", async () => {
+    const archived = { ...summary, organizationId: ORG, ownerUserId: "user", projectId: null, instructions: null, lifecycle: "archived" as const,
+      agent: "claude", model: "claude-opus-5-5", effort: "high", fast: false, createdAt: summary.updatedAt };
+    client.getBot.mockResolvedValue(archived as never);
+    client.getBotMessages.mockResolvedValue({ messages: [], nextAfter: null, queue: [], lifecycle: "archived", activity: "sleeping" });
+    client.performBotAction.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    act(() => root.render(createElement(TooltipProvider, null, createElement(BotView, {
+      scope, summary: { ...summary, lifecycle: "archived" }, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(), onGone: vi.fn(),
+    }))));
+    await settle();
+    const bar = () => host.querySelector("[data-bot-restore]");
+    act(() => { bar()!.querySelector<HTMLButtonElement>("[data-bot-restore-action]")!.click(); });
+    await settle();
+    expect(bar()!.textContent).toBe("Couldn’t restore ScoutRetry");
+    expect(toast.error).not.toHaveBeenCalled();
+    act(() => { bar()!.querySelector("button")!.click(); });
+    await settle();
+    expect(client.performBotAction.mock.calls).toEqual([[ORG, BOT, "restore", 4], [ORG, BOT, "restore", 4]]);
+    expect(client.sendBotMessage).not.toHaveBeenCalled();
+    expect(bar()!.textContent).toBe("Scout is archivedRestore");
+  });
+
   it("still saves an edit to a queued message while the machine needs recovery", async () => {
     const queued = { id: "66666666-6666-4666-8666-666666666666", text: "Check refunds", revision: 5, editing: false };
     client.getBotMessages.mockResolvedValue(lostHistory("replace", [queued]));

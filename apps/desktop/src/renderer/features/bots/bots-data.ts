@@ -26,6 +26,7 @@ import { useInternalFeatureActive, useIsInternalUser } from "../settings/interna
 import { settingsOwnerKey } from "../settings/settings-scope";
 import { ControlPlaneError } from "../team/control-plane";
 import { useActiveOrganizationContext, useTeams } from "../team/team-store";
+import { forgetBotEdits } from "./bot-edits";
 import { discardPendingSend, forgetPendingSends } from "./bot-send";
 import { botsOffered, fitChoice, missingBotAgent, modelsDiffer } from "./bots-model";
 
@@ -84,7 +85,9 @@ export function useBotsList(scope: BotsScope | null) {
   // Only a successful list for this owner can confirm deletion in another window.
   useEffect(() => {
     if (!key || !scope || !list.data || list.readError || botsListCache.owesRead(key)) return;
-    forgetPendingSends(key.slice(0, -1), new Set(list.data.map(bot => botKey(scope, bot.id))));
+    const known = new Set(list.data.map(bot => botKey(scope, bot.id)));
+    forgetPendingSends(key.slice(0, -1), known);
+    forgetBotEdits(key.slice(0, -1), known);
   }, [key, scope, list.data, list.readError]);
   return list;
 }
@@ -213,6 +216,7 @@ export function forgetBot(scope: BotsScope, botId: string): void {
   const list = botsListCache.peekSnapshot(key).data;
   if (list) botsListCache.setData(key, list.filter((bot) => bot.id !== botId));
   discardPendingSend(botKey(scope, botId));
+  forgetBotEdits(botKey(scope, botId));
   botProfileCache.forget(botKey(scope, botId));
   botHistoryCache.forget(botKey(scope, botId));
   botsListCache.invalidate(key);
@@ -224,6 +228,7 @@ export function clearBotsScope(scope: BotsScope): void {
   for (const cache of [botsListCache, botProfileCache, botHistoryCache, optionsCache, projectsCache] as unknown as KeyedAsyncCache<unknown>[]) {
     for (const key of cache.keys()) if (key === scopeKey(scope) || key.startsWith(prefix + ",")) cache.forget(key);
   }
+  forgetBotEdits(prefix + ",");
 }
 
 /** Follow the Bot on screen only; changes refetch its row, profile and history. */

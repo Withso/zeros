@@ -38,7 +38,7 @@ import { BotRetryLine } from "./bot-retry-line";
 import { discardPendingSend, sendToBot, settlePendingSend, takePendingSend, usePendingSend } from "./bot-send";
 import { BotThread } from "./bot-thread";
 import { openBotResult, useCurrentGate } from "./bot-open";
-import { LifecycleConfirm, lifecycleErrorText, runBotAction } from "./bot-general";
+import { LifecycleConfirm, lifecycleErrorText, runBotAction, settleBotAction } from "./bot-general";
 import { mergeDrafts, QueueEdit, type QueueEditDeps } from "./bot-queue-edit";
 import {
   blockerTitle,
@@ -130,10 +130,16 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
   // Leaving the page closes what this Bot opened over it.
   useEffect(() => { if (!active) { setFile(null); setArchiving(false); } }, [active]);
 
+  const [restoreFailed, setRestoreFailed] = useState(false);
+  useEffect(() => { if (!archived) setRestoreFailed(false); }, [archived]);
   const runAction = useCallback(async (action: BotAction) => {
     setBusy(action);
     try {
-      await runBotAction(scope, id, action, revision);
+      if (action === "restore") {
+        const outcome = await settleBotAction(scope, id, action, revision);
+        setRestoreFailed(outcome === "failed");
+        if (outcome === "changed") toast.error(`${profile.data?.name ?? summary.name} changed. Check it and try again.`);
+      } else await runBotAction(scope, id, action, revision);
     } catch (error) {
       toast.error(lifecycleErrorText(error, profile.data?.name ?? summary.name, action === "stop" ? "Couldn’t stop" : "Couldn’t update the Bot"));
     } finally {
@@ -333,7 +339,7 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
   const shownMessages = useMemo(() => (unanswered ? messages.slice(0, -1) : messages), [messages, unanswered]);
   let dock: ReactNode = null;
   if (kind === "restore") {
-    dock = <RestoreBar name={name} busy={busy === "restore"} onRestore={() => void runAction("restore")} />;
+    dock = <RestoreBar name={name} busy={busy === "restore"} failed={restoreFailed} onRestore={() => void runAction("restore")} />;
   } else if (kind === "blocker" && blocked?.blocker) {
     dock = (
       <PendingCard
