@@ -144,17 +144,38 @@ database("private Cloud Bot identity", () => {
     expect((await bots.get(org, member, first.id)).repositories).toEqual(first.repositories);
   });
 
-  it("does not treat a Personal organization as a collaborative one even with Personal Cloud enabled", async () => {
+  it("requires the Personal Cloud switch even for a Pro owner", async () => {
     const personal = randomUUID();
     await pool.query(`INSERT INTO organizations (id,slug,name,created_by,is_personal,cloud_workspaces_allowed)
       VALUES ($1,$2,'Personal',$3,true,false)`, [personal, "personal-" + personal, member]);
     await pool.query("INSERT INTO organization_members (org_id,user_id,role) VALUES ($1,$2,'owner')", [personal, member]);
     configureCloudPersonal(pool, true);
     try {
+      await new CloudRepositoryLevels(pool).connect(personal, member, { installationId: 801, accountLogin: "example", level: "organization" });
+      const scoped = await projects.create(personal, member, { level: "organization", name: "Web",
+        repositories: [{ repository: "example/web", repositoryId: "151" }] });
+      await expect(bots.create(personal, member, key, { ...input, projectId: scoped.id }, scoped))
+        .rejects.toMatchObject({ status: 422, code: "invalid_request" });
+      expect(await bots.list(personal, member)).toEqual([]);
+      await expect(bots.list(personal, admin)).rejects.toMatchObject(hidden);
+      configureCloudPersonal(pool, false);
       await expect(bots.list(personal, member)).rejects.toMatchObject(hidden);
     } finally {
       configureCloudPersonal(pool, false);
     }
+  });
+
+  it.each(["account", "organization"])("cascades a hard %s deletion to the Bot, turns and queue", async target => {
+    const { projectId: _id, ...settings } = input;
+    const { id } = await bots.create(elsewhere, member, key, settings);
+    await pool.query(`INSERT INTO cloud_v2_bot_turns (bot_id,ordinal,request_id,id,workspace_id,chat_id,profile_revision,message)
+      VALUES ($1,1,'first',gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),1,'Question')`, [id]);
+    await pool.query(`INSERT INTO cloud_v2_bot_queue (bot_id,id,request_id,request_hash,message)
+      VALUES ($1,gen_random_uuid(),'second',repeat('a',64),'Waiting')`, [id]);
+    if (target === "account") await pool.query("DELETE FROM users WHERE id=$1", [member]);
+    else await pool.query("DELETE FROM organizations WHERE id=$1", [elsewhere]);
+    expect((await pool.query(`SELECT id FROM cloud_v2_bots WHERE id=$1 UNION ALL
+      SELECT id FROM cloud_v2_bot_turns WHERE bot_id=$1 UNION ALL SELECT id FROM cloud_v2_bot_queue WHERE bot_id=$1`, [id])).rowCount).toBe(0);
   });
 
   it("refuses invalid writes before reserving a request or changing a revision", async () => {

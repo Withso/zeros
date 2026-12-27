@@ -84,7 +84,7 @@ export function BotThread(props: BotThreadProps) {
                 <UserBubble
                   key={entry.key}
                   text={entry.message.text}
-                  outcome={turnOutcome(entry.message)}
+                  outcome={entry.withheldEnd ? "These answers show again when Pro is active." : turnOutcome(entry.message)}
                   onRetry={props.retry?.messageId === entry.message.id ? props.retry.onRetry : undefined}
                 />
               ) : (

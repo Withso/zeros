@@ -38,7 +38,7 @@ const summary: BotSummary = {
 };
 const request = (id: string, text: string): BotMessage => ({ id, role: "user", text, createdAt: summary.updatedAt, status: "working" });
 
-let server: { revision: number; lifecycle: BotLifecycle; messages: BotMessage[]; queue: BotQueueItem[]; older: boolean };
+let server: { revision: number; lifecycle: BotLifecycle; messages: BotMessage[]; queue: BotQueueItem[]; older: boolean; proRequired?: boolean };
 /** What happens to the next Stop's request or answer. */
 let faults: ("never arrived" | "answer lost" | number)[];
 let reachable: boolean;
@@ -113,7 +113,7 @@ beforeEach(() => {
   client.getBotMessages.mockReset().mockImplementation(async () => {
     if (!reachable) throw new TypeError("Failed to fetch");
     return {
-      messages: server.messages, nextAfter: null, queue: server.queue, lifecycle: server.lifecycle,
+      proRequired: server.proRequired, messages: server.messages, nextAfter: null, queue: server.queue, lifecycle: server.lifecycle,
       activity: running() ? "working" : "idle", recovery: null,
     };
   });
@@ -261,6 +261,25 @@ describe("a Stop that isn't confirmed", () => {
     await hint();
     expect(card()).toBeNull();
     expect(find<HTMLButtonElement>("[data-bot-send]")!.disabled).toBe(false);
+  });
+
+  it("keeps Check again available when Pro ends and blocks Send after Stop is confirmed", async () => {
+    faults = ["never arrived"];
+    await open();
+    await click(stopButton());
+    server.proRequired = true;
+    await pass(10_250);
+    const send = () => find<HTMLButtonElement>("[data-bot-send]")!;
+    expect(card()?.textContent).toContain("Stop not confirmed");
+    expect(send().getAttribute("aria-description")).toContain("Stop not confirmed");
+    await checkAgain();
+    expect(revisions()).toEqual([4, 4]);
+    confirm();
+    await hint();
+    expect(card()).toBeNull();
+    expect(send().getAttribute("aria-description")).toContain("Cloud workspaces need Pro");
+    expect(send().disabled).toBe(true);
+    expect(client.sendBotMessage).not.toHaveBeenCalled();
   });
 
   it("only reads on Check again while the service knows of the Stop", async () => {

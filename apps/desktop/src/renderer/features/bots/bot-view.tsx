@@ -103,21 +103,22 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
   const revision = profile.data?.revision ?? summary.revision;
   const queue = history.data?.queue ?? [];
   const messages = history.data?.messages ?? NO_MESSAGES;
+  const proReason = history.data?.proRequired ? "Cloud workspaces need Pro. This workspace opens again when Pro is active." : undefined;
   const archived = lifecycle === "archived";
+  const stop = useBotStop(key);
+  const stopOverdue = !!stop?.overdue && !archived;
   const recovery = recoveryOf(history.data);
   // A failed first setup and a lost machine both need replacement. Only the
   // former has a request that the service can safely retry on a new machine.
   const last = messages[messages.length - 1];
   const setupFailed = recovery === "replace" && history.data?.failureReason === "start_failed" && last?.failureReason === "start_failed";
-  const unanswered = lifecycle === "active" && last?.role === "user" &&
+  const unanswered = !stopOverdue && !proReason && lifecycle === "active" && last?.role === "user" &&
     (setupFailed || recovery !== "replace" && wakeFailed(history.data) && wakeFailed(last)) ? last : null;
   const didntWake = !!unanswered;
-  const stop = useBotStop(key);
-  const stopOverdue = !!stop?.overdue;
   // A paused Bot, a lost machine, one that didn't wake and an unconfirmed Stop refuse new sends:
   // the draft stays editable until Resume, Recover, Retry or Check again.
   const refusesSendRef = useRef(false);
-  refusesSendRef.current = lifecycle === "paused" || recovery !== null || didntWake || stopOverdue;
+  refusesSendRef.current = !!proReason || lifecycle === "paused" || recovery !== null || didntWake || stopOverdue;
 
   const readError = profile.readError ?? history.readError;
   useEffect(() => {
@@ -358,9 +359,10 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
 
   // ── Dock: one surface above the composer (bots-model dockKind) ──
   const blocked = pending?.state === "blocked" && pending.blocker ? pending : null;
-  const kind = setupFailed && unanswered ? "wake" : dockKind({ lifecycle, blocked: !!blocked, recovery, wakeFailed: didntWake, stopUnconfirmed: stopOverdue, queueLength: queue.length });
+  const kind = proReason && !stopOverdue ? (queue.length || blocked ? "queue" : null) :
+    setupFailed && unanswered ? "wake" : dockKind({ lifecycle, blocked: !!blocked, recovery, wakeFailed: didntWake, stopUnconfirmed: stopOverdue, queueLength: queue.length });
   const action = queueAction(queue, lifecycle, activity);
-  const editingReason = editing ? "Finish editing first" : undefined;
+  const editingReason = proReason ?? (editing ? "Finish editing first" : undefined);
   // Only the read profile confirms scope: undefined until then. A legacy project-scoped Bot names its
   // project; a confirmed project-free Bot never reads the project list.
   const projectScope = profile.data ? profile.data.projectId : undefined;
@@ -372,7 +374,7 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
   const scopeReason = recovery === "replace" && projectScope === undefined
     ? (profile.readError ? `Couldn’t load ${name}’s details` : `Loading ${name}’s details`)
     : undefined;
-  const queueRows: PendingRow[] = queue.map((item) => ({ id: item.id, text: item.text, editable: true }));
+  const queueRows: PendingRow[] = queue.map((item) => ({ id: item.id, text: item.text, editable: !proReason }));
   const rowHandlers = {
     editingId: editing?.id ?? null,
     selectedId: selectedRow,
@@ -385,7 +387,7 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
   // A message a blocker kept heads the queue in every card. While another row
   // is edited it stays put: taking it back would mix it into that row's text.
   const keptRows: PendingRow[] = blocked
-    ? [{ id: "held", text: blocked.text, editable: !editing && blocked.blocker?.kind !== "unconfirmed" }, ...queueRows]
+    ? [{ id: "held", text: blocked.text, editable: !proReason && !editing && blocked.blocker?.kind !== "unconfirmed" }, ...queueRows]
     : queueRows;
   const keptRowHandlers = {
     ...rowHandlers,
@@ -481,7 +483,7 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
     );
   } else if (kind === "queue") {
     const first = queue[0]!;
-    const pendingAction: PendingAction | null = action === "resume" || lifecycle === "paused"
+    const pendingAction: PendingAction | null = proReason ? null : action === "resume" || lifecycle === "paused"
       ? { label: "Resume", icon: "resume", busy: busy === "resume", onClick: () => void runAction("resume") }
       : action === "send"
         ? {
@@ -511,8 +513,9 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
 
   // A turn that ended without an answer on a healthy machine: its outcome note
   // in the thread carries Retry, which sends the request again as a new send.
-  const retry = retryableTurn(messages, { lifecycle, activity, queueLength: queue.length, recovery, pending: !!pending || didntWake });
+  const retry = proReason ? null : retryableTurn(messages, { lifecycle, activity, queueLength: queue.length, recovery, pending: !!pending || didntWake });
 
+  const editingQueue = !!editing && !proReason;
   const recoverHint = recovery && !didntWake ? "Recover to send" : undefined;
   const wakeReason = didntWake ? `${failureTitle}.${recovery ? " Retry to send." : ""}` : undefined;
   const firstLoad = history.data === undefined;
@@ -573,18 +576,18 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
             running={botIsBusy(activity) && !stopOverdue}
             stopping={!!stop}
             onStop={() => void requestStop()}
-            editing={!!editing}
+            editing={editingQueue}
             onCancelEdit={() => void endEdit(false)}
             onArrowUpEmpty={queue.length ? () => setSelectedRow(queue[queue.length - 1]!.id) : undefined}
-            disabledReason={editing ? undefined
+            disabledReason={editingQueue ? undefined
               : stopOverdue ? "Stop not confirmed. Check it first."
-              : lifecycle === "paused" ? `${name} is paused. Resume to send.`
-                : recoverHint ?? wakeReason ?? (blocked?.blocker?.kind === "unconfirmed" ? "Check the pending message first" : undefined)}
-            hint={recoverHint}
+              : proReason ?? (lifecycle === "paused" ? `${name} is paused. Resume to send.`
+                : recoverHint ?? wakeReason ?? (blocked?.blocker?.kind === "unconfirmed" ? "Check the pending message first" : undefined))}
+            hint={stopOverdue ? undefined : proReason ?? recoverHint}
           />
         )}
       </div>
-      <FileDialog file={active ? file : null} onClose={() => setFile(null)} />
+      <FileDialog file={active && !proReason ? file : null} onClose={() => setFile(null)} />
       <LifecycleConfirm
         kind={archiving ? "archive" : null}
         name={name}

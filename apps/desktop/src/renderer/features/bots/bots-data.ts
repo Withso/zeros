@@ -25,6 +25,7 @@ import { cloudOrganizationConnectionsCache, readCloudOrganizationConnections } f
 import { useInternalFeatureActive, useIsInternalUser } from "../settings/internal-features";
 import { settingsOwnerKey } from "../settings/settings-scope";
 import { ControlPlaneError } from "../team/control-plane";
+import { cloudOrganizationFor } from "../team/cloud-owner";
 import { useActiveOrganizationContext, useTeams } from "../team/team-store";
 import { forgetBotEdits } from "./bot-edits";
 import { discardPendingSend, forgetPendingSends } from "./bot-send";
@@ -40,14 +41,14 @@ export function useBotsOffered(): boolean {
   return botsOffered(CHANNEL, useIsInternalUser(), useInternalFeatureActive("bots"));
 }
 
-/** Bots exist only for a signed-in member of a non-personal Cloud organization. */
+/** A Personal Cloud owner keeps their history when Pro ends. */
 export function useBotsScope(): BotsScope | null {
   const { me } = useTeams();
   const { organization } = useActiveOrganizationContext();
   const offered = useBotsOffered();
   const userId = me?.user.id ?? null;
-  const organizationId = offered && organization && !organization.isPersonal && isFeatureEnabled("cloud-workspaces")
-    ? organization.id
+  const organizationId = offered && isFeatureEnabled("cloud-workspaces")
+    ? cloudOrganizationFor(organization)?.id
     : null;
   return useMemo(
     () => (userId && organizationId ? { userId, organizationId } : null),
@@ -114,9 +115,16 @@ export function useBotProfile(scope: BotsScope | null, botId: string | null) {
 /** Every page of one Bot's history, oldest first. Passive: reading never wakes it. */
 export async function readWholeHistory(org: string, id: string): Promise<BotHistory> {
   const messages: BotMessage[] = [];
-  let after = 0;
+  let after = 0, expired = false;
   for (let page = 0; page < 200; page++) {
     const result = await getBotMessages(org, id, after);
+    // A renewal or expiry between pages changes which replies are readable.
+    if (after && expired !== !!result.proRequired) {
+      messages.length = 0;
+      after = 0;
+      continue;
+    }
+    expired = !!result.proRequired;
     messages.push(...result.messages);
     if (result.nextAfter === null || result.nextAfter <= after) return { ...result, messages };
     after = result.nextAfter;

@@ -75,6 +75,10 @@ type Row = {
   name: string; instructions: string | null; avatar: CloudBotAvatar; agent: CloudBot["agent"];
   model: string; effort: string | null; fast: boolean; revision: number; created_at: Date; updated_at: Date;
 };
+// An expired completion cancels only the queued continuation. A real Stop
+// records its cause even when the outstanding turn later reports completion.
+export const botStoppedSql = "p.cancel_requested AND (p.state<>'completed' OR p.cancel_cause IS NOT NULL)";
+
 // Only a delivery that never began and was not stopped by its owner can be retried.
 const neverBeganSql = `p.begun_at IS NULL AND p.cancel_cause IS NULL AND t.reply IS NULL
   AND (p.start_failed OR (w.state='failed' AND p.state IN ('queued','inboxed') AND NOT p.cancel_requested))`;
@@ -97,7 +101,7 @@ export const botActivitySql = `coalesce((
     WHEN w.state IN ('failed','deleting','deleted') OR w.archived_at IS NOT NULL THEN 'failed'
     WHEN w.state IN ('creating','starting') THEN 'waking'
     WHEN ${botStopPendingSql} THEN 'working'
-    WHEN p.cancel_requested THEN CASE WHEN w.state IN ('stopping','stopped') THEN 'sleeping' ELSE 'idle' END
+    WHEN ${botStoppedSql} THEN CASE WHEN w.state IN ('stopping','stopped') THEN 'sleeping' ELSE 'idle' END
     WHEN p.state IN ('queued','inboxed','dispatching','accepted') THEN CASE WHEN w.state='running' THEN 'working' ELSE 'waking' END
     WHEN t.workspace_id=w.id AND NOT t.answered AND (p.state IS NULL OR p.state IN ('failed','interrupted','completed')) THEN 'failed'
     WHEN w.state IN ('stopping','stopped') THEN 'sleeping'
@@ -127,15 +131,20 @@ function bot(row: Row): CloudBot {
 
 // Project ACLs and seat checks need a system transaction. Bind the actor too so Bot RLS
 // still enforces private ownership, including across successive uses of the same connection.
-export async function authorizeCloudBotOwner(tx: Tx, org: string, user: string, write: boolean) {
+export async function authorizeCloudBotOwner(tx: Tx, org: string, user: string, write: boolean, access: "active" | "history" | "stop" = "active") {
   if (!uuid.safeParse(org).success || !uuid.safeParse(user).success) throw notFound();
-  const result = await tx.query(`SELECT set_config('app.user_id',u.id::text,true),set_config('app.bot_org_id',o.id::text,true)
+  const result = await tx.query<{ enabled: boolean }>(`SELECT cloud_organization_enabled(o) AS enabled, set_config('app.user_id',u.id::text,true),set_config('app.bot_org_id',o.id::text,true)
     FROM organization_members m JOIN users u ON u.id=m.user_id JOIN organizations o ON o.id=m.org_id
     WHERE m.org_id=$1 AND m.user_id=$2 AND u.auth_status='active' AND u.deleted_at IS NULL
-      AND o.deleted_at IS NULL AND o.lifecycle_status='active' AND NOT o.is_personal AND cloud_organization_enabled(o)
+      AND o.deleted_at IS NULL AND o.lifecycle_status='active' AND CASE WHEN o.is_personal THEN o.created_by=m.user_id AND current_setting('app.cloud_personal',true)='1'
+               ELSE cloud_organization_enabled(o) END
       AND ${memberNotOnHoldSql("m.org_id", "m.user_id")}
     ${write ? "FOR SHARE OF m,o,u" : ""}`, [org, user]);
-  if (!result.rowCount) throw notFound();
+  const row = result.rows[0];
+  if (!row) throw notFound();
+  if (!row.enabled && access === "active")
+    throw new HttpError(403, "pro_required", "Cloud workspaces need Pro. This workspace opens again when Pro is active.");
+  return !row.enabled;
 }
 
 export async function approvedScope(tx: Tx, org: string, user: string, projectId: string, approved: CloudProject): Promise<Repository[]> {
@@ -167,6 +176,10 @@ export class CloudBots {
     return withSystemTx(this.pool, async tx => {
       await authorizeCloudBotOwner(tx, organizationId, userId, true);
       if (settings.projectId !== project?.id) throw invalid();
+      // A legacy project binding cannot separate private replies from ordinary
+      // history after Pro ends. Personal Bots always record reads per turn.
+      if (project && (await tx.query("SELECT 1 FROM organizations WHERE id=$1 AND is_personal", [organizationId])).rowCount)
+        throw invalid();
       const repositories = project ? await approvedScope(tx, organizationId, userId, project.id, project) : [];
       const hash = createHash("sha256").update(JSON.stringify({ settings, repositories })).digest("hex");
       const scope = [organizationId, userId, requestId];
@@ -189,7 +202,7 @@ export class CloudBots {
 
   async list(organizationId: string, userId: string): Promise<CloudBotSummary[]> {
     return withSystemTx(this.pool, async tx => {
-      await authorizeCloudBotOwner(tx, organizationId, userId, false);
+      await authorizeCloudBotOwner(tx, organizationId, userId, false, "history");
       const result = await tx.query<Pick<Row, "id" | "name" | "avatar" | "revision" | "updated_at" | "lifecycle" | "activity" | "hasRun" | "failureReason">>(
         `SELECT id,name,avatar,revision,updated_at,lifecycle,${botActivitySql} FROM cloud_v2_bots b
         WHERE org_id=$1 AND owner_user_id=$2 ORDER BY created_at DESC,id`, [organizationId, userId]);
@@ -200,7 +213,7 @@ export class CloudBots {
   async get(organizationId: string, userId: string, botId: string): Promise<CloudBot> {
     if (!uuid.safeParse(botId).success) throw notFound();
     return withSystemTx(this.pool, async tx => {
-      await authorizeCloudBotOwner(tx, organizationId, userId, false);
+      await authorizeCloudBotOwner(tx, organizationId, userId, false, "history");
       const row = (await tx.query<Row>(`SELECT ${columns} FROM cloud_v2_bots b
         WHERE org_id=$1 AND owner_user_id=$2 AND id=$3`, [organizationId, userId, botId])).rows[0];
       if (!row) throw notFound();

@@ -38,7 +38,7 @@ export class CloudBotEvents {
   private async snapshot(org: string, user: AuthedUser, id: string) {
     return withSystemTx(this.pool, async tx => {
       await checkUser(tx, user);
-      await authorizeCloudBotOwner(tx, org, user.id, false);
+      const proRequired = await authorizeCloudBotOwner(tx, org, user.id, false, "history");
       // A failed request and a lost machine both read as failed. Include the
       // recovery inputs so an open conversation can switch actions immediately.
       const row = (await tx.query<{ workspace: string | null }>(`SELECT b.revision,b.lifecycle,${botActivitySql},
@@ -57,7 +57,7 @@ export class CloudBotEvents {
         LEFT JOIN cloud_v2_prompt_outbox p ON p.workspace_id=t.workspace_id AND p.user_message_id=t.id::text
         WHERE b.id=$1 AND b.org_id=$2 AND b.owner_user_id=$3`, [id, org, user.id])).rows[0];
       if (!row) throw new HttpError(404, "not_found", "Bot not found");
-      return { workspace: row.workspace, cursor: createHash("sha256").update(JSON.stringify(row)).digest("hex") };
+      return { workspace: row.workspace, cursor: createHash("sha256").update(JSON.stringify([row, proRequired])).digest("hex") };
     });
   }
 
