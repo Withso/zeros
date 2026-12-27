@@ -28,6 +28,16 @@ describe("personal app preference ownership", () => {
     delete process.env.ZEROS_USER_SETTINGS_DIR;
     rmSync(root, { recursive: true, force: true });
   });
+  it("keeps the Mac font through old appearance writes and protects newer formats", () => {
+    const code_font = { v: 1, family: "Menlo" };
+    syncPersonalPreferences({}, { code_font });
+    expect(syncPersonalPreferences({}, { appearance: { mode: "light" } }).code_font).toEqual(code_font);
+    expect(syncPersonalPreferences({}, { code_font: null })).not.toHaveProperty("code_font");
+    opSettingsWrite("user", { preferences: { code_font: { v: 2, family: "Future" } } });
+    expect(syncPersonalPreferences({}, { code_font })).not.toHaveProperty("code_font");
+    expect(storedUserLayer()).toContain("Future");
+  });
+
   it("imports existing choices once, with file values winning, and never resurrects deleted preferences", () => {
     opSettingsWrite("user", { preferences: { analytics_opt_out: true } });
     expect(

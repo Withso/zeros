@@ -401,7 +401,7 @@
   mask: var(--callout-icon) no-repeat center / contain;
 }
 [data-Zeros-root] .zeros-agent-md code {
-  font-family: var(--font-mono);
+  font-family: var(--code-stack);
   font-size: 13px;
   padding: 1px 5px; /* check:ui ignore-line — compact inline-code geometry */
   background: var(--bg1);
@@ -551,7 +551,7 @@
   border: 1px solid var(--border2);
   border-radius: 8px;
   overflow-x: auto;
-  font-family: var(--font-mono);
+  font-family: var(--code-stack);
   font-size: 13px;
   line-height: 20px;
 }

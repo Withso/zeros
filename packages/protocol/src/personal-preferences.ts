@@ -6,6 +6,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 /** The highest version of each versioned preference this build reads. A value
  * written by a newer build is treated as absent here and is never overwritten. */
 export const PERSONAL_PREFERENCE_VERSIONS = {
+  code_font: 1,
   color_theme: 1,
   model_favorites: 2,
 } as const;
@@ -65,6 +66,17 @@ function tidyModelFavorites(value: unknown): unknown {
     : [];
   return { ...raw, entries, seeded };
 }
+
+// Keep the dependency-free prepaint in index.html in sync. Quoted CSS strings
+// and JSON strings share escaping once controls and lone surrogates are excluded.
+export const codeFontFamilySchema = z.string().min(1).max(128).refine(
+  name => name === name.trim() && !name.startsWith(".") && !/^Geist Mono( Variable)?$/i.test(name) &&
+    !/[\p{Cc}\p{Cs}\u2028\u2029;{}]/u.test(name),
+);
+export const codeFontPreferenceSchema = z.object({
+  v: z.literal(PERSONAL_PREFERENCE_VERSIONS.code_font),
+  family: codeFontFamilySchema,
+});
 
 export const colorThemePreferenceSchema = z.preprocess(
   unversioned(PERSONAL_PREFERENCE_VERSIONS.color_theme),
@@ -149,6 +161,7 @@ export const personalPreferencesSchema = z
     analytics_notice_seen: z.boolean(),
     // This Mac's colour theme from Settings → Appearance; the token values
     // generated from it are a paint cache in browser storage, never stored here.
+    code_font: codeFontPreferenceSchema,
     color_theme: colorThemePreferenceSchema,
     // Model Favorites in the picker's order. The Default stamp is not stored
     // here: it is the default model in the agent preferences (`models.default`).
@@ -181,6 +194,7 @@ export const PERSONAL_PREFERENCE_STORAGE: Readonly<
   removed_terminal_agents: "zeros-terminal-agents:removed",
   analytics_opt_out: "zeros-analytics:opt-out",
   analytics_notice_seen: "zeros-analytics:notice-seen",
+  code_font: "zeros.appearance.codeFont",
   color_theme: "zeros.appearance.colorTheme",
   model_favorites: "zeros-model-dock",
 };

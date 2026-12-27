@@ -61,7 +61,7 @@ export const BackgroundTaskRecord: Renderer<AgentToolMessage> = memo(
           <div className={DETAIL_BODY_CLS}>
             <strong className="text-fg1 font-medium">{name}</strong>
             {command ? (
-              <InfoRow label="Command" value={command} mono />
+              <InfoRow label="Command" value={command} mono="code" />
             ) : null}
             <InfoRow label="Task ID" value={taskId ?? "Unknown"} mono />
             {runOrdinal !== null ? <InfoRow label="Run" value={String(runOrdinal)} run /> : null}
@@ -91,7 +91,7 @@ function InfoRow({
 }: {
   label: string;
   value: string;
-  mono?: boolean;
+  mono?: boolean | "code";
   run?: boolean;
 }) {
   return (
@@ -99,7 +99,7 @@ function InfoRow({
       <span data-find-skip="" className="text-fg3">{label}</span>
       <span
         className={
-          mono
+          mono === "code" ? "text-fg1 font-code text-xs break-words" : mono
             ? "text-fg1 font-mono text-xs break-words"
             : "text-fg1 break-words"
         }

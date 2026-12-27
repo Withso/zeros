@@ -96,3 +96,13 @@ samp {
   font-family: var(--font-mono);
   font-size: 0.75rem;
 }
+
+:is(code, pre, samp):not(.font-mono) {
+  font-family: var(--code-stack);
+}
+
+:is(code, pre, samp):not(.font-mono),
+.xterm {
+  font-variant-ligatures: none;
+  font-synthesis: var(--code-synthesis, initial);
+}
