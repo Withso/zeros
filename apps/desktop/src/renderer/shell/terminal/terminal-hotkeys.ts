@@ -27,16 +27,18 @@ export function workbenchTerminalTarget(target: EventTarget | null): string | nu
   return target.closest<HTMLElement>(PANEL_TAB_SELECTOR)?.dataset.terminalId || null;
 }
 
-/** Focus, the panel, ⇧⌘1–9 panel tab, and, only inside a terminal, ⌘W close
- * and ⌘T new. ⌘W and ⌘T match exactly as the workspace-tab and new-chat
+/** Dialogs and menus keep their keys. */
+export function terminalKeysAllowed(event: Pick<KeyboardEvent, "target">): boolean {
+  return !(event.target instanceof Element && event.target.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]'));
+}
+
+/** ⇧⌘1–9 panel tab, and, only inside a terminal, ⌘W close and ⌘T new. ⌘W and ⌘T match exactly as the workspace-tab and new-chat
  * handlers they take over from, so one of the two always owns the key. */
 export function resolveTerminalHotkey(
   event: TerminalHotkeyEvent,
   inTerminal: boolean,
 ): TerminalHotkey | null {
   if (event.isComposing) return null;
-  if (isShortcut(event, "focus-terminal")) return { kind: "focus" };
-  if (isShortcut(event, "toggle-terminal-panel")) return { kind: "toggle-panel" };
   if (!event.metaKey || event.ctrlKey || event.altKey) return null;
   if (event.shiftKey) {
     return /^Digit[1-9]$/.test(event.code)

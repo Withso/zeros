@@ -146,7 +146,7 @@ import {
   saveStickyDefaults,
 } from "./shell/sticky-defaults";
 import { isEditableHotkeyTarget } from "./shell/editable-target";
-import { handleShortcut } from "./state/shortcuts";
+import { useShortcut } from "./state/shortcuts";
 import { getSetting, setSetting } from "./platform/settings";
 import {
   useInviteDeepLink,
@@ -748,18 +748,11 @@ function ShellRouter() {
 
   // Toggle theme flips the resolved variant, not the stored mode: with the OS in
   // dark mode, "system" and "dark" look identical, so cycling modes could look dead.
-  React.useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      // Skipped inside editable surfaces, but pass through a focused
-      // terminal (see apps/desktop/src/renderer/shell/editable-target.ts).
-      if (isEditableHotkeyTarget(e.target)) return;
-      handleShortcut(e, "toggle-theme", () => {
-        setPrefs({ mode: getVariant() === "dark" ? "light" : "dark" });
-      });
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, []);
+  useShortcut("toggle-theme", () => setPrefs({ mode: getVariant() === "dark" ? "light" : "dark" }), {
+    // Skipped inside editable surfaces, but pass through a focused
+    // terminal (see apps/desktop/src/renderer/shell/editable-target.ts).
+    when: (event) => !isEditableHotkeyTarget(event.target),
+  });
 
   // Send feedback opens the app's single feedback dialog; other surfaces summon it
   // through feedback-controller. Its key fires inside editable surfaces too: the chord types
@@ -769,14 +762,7 @@ function ShellRouter() {
     () => onFeedbackDialogRequest(() => setFeedbackOpen(true)),
     [],
   );
-  React.useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if (!isFeedbackConfigured()) return;
-      handleShortcut(e, "send-feedback", () => setFeedbackOpen(true));
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, []);
+  useShortcut("send-feedback", () => setFeedbackOpen(true), { when: isFeedbackConfigured });
 
   const [palette, setPalette] = React.useState<"commands" | "files" | "shortcuts" | null>(null);
   const toggleShortcuts = React.useCallback(

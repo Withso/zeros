@@ -442,15 +442,17 @@ export function browserInputStopsAgent(input: {
 }
 
 /** ⌘B, ⌥⌘B or ⌘. with the focus in a page. The page has it first, as in any browser, and the menu gets what the page
- * leaves. While an agent works on the page, its keys are locked: then Zeros' sides have it at once. */
+ * leaves. While an agent works on the page, its keys are locked: then Zeros' sides have it at once, as they do when the
+ * menu bar can't take the key. */
 export function browserSideKeyDisposition(input: {
   actor: "agent" | "user";
   agentDispatched: boolean;
   held: boolean;
+  inMenuBar: boolean;
 }): "pass" | "ignore" | "toggle" {
   if (input.agentDispatched) return "pass";
   if (input.held) return "ignore";
-  return input.actor === "agent" ? "toggle" : "pass";
+  return input.actor === "agent" || !input.inMenuBar ? "toggle" : "pass";
 }
 
 export function browserSurfaceIsPictureInPicture(
