@@ -240,8 +240,14 @@ final class SessionComposerTests: SessionCase {
         XCTAssertTrue(app.buttons["photos-close"].waitForExistence(timeout: 10))
         // Apple says once on every iPhone that the app sees only what you pick.
         if app.buttons["OK"].waitForExistence(timeout: 4) { app.buttons["OK"].tap() }
-        let pictures = app.scrollViews.images
-        waitFor("the pictures are there", seconds: 20) { pictures.count > 2 }
+        // The chat behind the panel has images too, such as a step's arrow.
+        let field = composer(app).frame
+        var pictures: [CGRect] = []
+        waitFor("the pictures are there", seconds: 20) {
+            pictures = app.scrollViews.images.allElementsBoundByIndex.map(\.frame).filter { $0.minY > field.maxY && $0.width > 60 }
+            return pictures.count > 3
+        }
+        guard pictures.count > 3 else { return }
         shoot(app, "composer-16-photos", settled: composer(app))
         // The × stands in the panel's corner, also once the pictures are there.
         let close = app.buttons["photos-close"].frame
@@ -249,15 +255,14 @@ final class SessionComposerTests: SessionCase {
         XCTAssertGreaterThan(close.minX, 14)
 
         // Dragged up into the chat.
-        let first = pictures.element(boundBy: 1).frame, origin = app.coordinate(withNormalizedOffset: .zero)
+        let first = pictures[1], origin = app.coordinate(withNormalizedOffset: .zero)
         origin.withOffset(CGVector(dx: first.midX, dy: first.midY)).press(
             forDuration: 1, thenDragTo: origin.withOffset(CGVector(dx: 200, dy: 300)), withVelocity: 250, thenHoldForDuration: 1)
         waitFor("the picture became a tile") { tiles(app).count == 1 }
         shoot(app, "composer-26-dropped", settled: composer(app))
         // Tapped: they come in the order of the taps.
         for index in [2, 3] {
-            let place = pictures.element(boundBy: index).frame
-            origin.withOffset(CGVector(dx: place.midX, dy: place.midY)).tap()
+            origin.withOffset(CGVector(dx: pictures[index].midX, dy: pictures[index].midY)).tap()
             RunLoop.current.run(until: Date().addingTimeInterval(0.5))
         }
         waitFor("two more tiles") { tiles(app).count == 3 }
