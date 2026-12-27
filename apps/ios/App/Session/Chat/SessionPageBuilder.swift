@@ -93,8 +93,9 @@ nonisolated struct SessionPageBuilder {
         for stretch in scope.stretches {
             let isWorking = scope.isWorking && stretch == scope.stretches.last
             let isOver = !isWorking || stretch.endedAt != nil || (inputs.waitsForTasks && !scope.isHelper)
+            let shown = Set(stretch.rows.filter { memory.shown(scope.rows[$0]) != nil })
             var place = Place(stretch: stretch, isWorking: isWorking,
-                              answers: SessionAnswers(scope.rows, in: stretch.rows, isOver: isOver))
+                              answers: SessionAnswers(scope.rows, in: stretch.rows, isOver: isOver, shown: shown))
             // While a card waits for you the agent writes nothing: its last words are whole.
             if !isOver, scope.isHelper || !inputs.waitsForYou, let last = stretch.rows.last, isWritten(scope.rows[last]) { place.writing = last }
             for index in stretch.rows { read(scope.rows[index], at: index, of: scope, &place, &todos, into: &feed) }
@@ -204,6 +205,10 @@ nonisolated struct SessionPageBuilder {
                 feed.add(helper)
             }
             return
+        }
+        if let blocks = memory.shown(row) {
+            return feed.add(shown: SessionWords(id: "shown-" + row.id, text: SessionPlainText(blocks).text, blocks: blocks,
+                                                turn: place.stretch.turn, isAnswer: false, isWriting: false))
         }
         guard var step = memory.step(row) else { return }
         let task = row.toolKind == "background_task" ? row.input.words("taskId") : nil

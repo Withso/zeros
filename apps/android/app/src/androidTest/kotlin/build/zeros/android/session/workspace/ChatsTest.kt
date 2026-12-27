@@ -39,6 +39,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.pressBack
 import build.zeros.android.session.above.HUGE_WORD
 import build.zeros.android.session.above.assertHugeWordIsBroken
+import build.zeros.core.composer.TileContent
+import build.zeros.core.composer.UnsentDraft
 import build.zeros.core.home.Connection
 import build.zeros.core.rooms.Room
 import build.zeros.core.rooms.RoomHit
@@ -164,6 +166,31 @@ class ChatsTest {
         compose.onNodeWithContentDescription("New chat").performClick()
         compose.onNodeWithContentDescription("Back").performClick()
         assertEquals(listOf("refresh", "open 4", "new", "back"), done)
+    }
+
+    @Test
+    fun aRowShowsWhatWaitsToBeSent() {
+        val quiet = List(3) { Room("$it", "Chat $it", "Said last") }
+        chats.state = chats.state.copy(open = quiet + ChatsSamples.easing, current = quiet[2])
+        val photo = TileContent.File("sketch.png", "image/png", 1, "/")
+        val quote = TileContent.Quote("m", "The curve\nhas four numbers.")
+        chats.drafts =
+            mapOf(
+                "0" to UnsentDraft("Match this layout", emptyList()),
+                "1" to UnsentDraft("", listOf(photo, photo, quote)),
+                "2" to UnsentDraft("In the field", emptyList()),
+                "3" to UnsentDraft("Below what is done", emptyList()),
+            )
+        stage.show { chats.Page() }
+        row("Chat 0").assertSays("Unsent draft").assert(hasText("Match this layout"))
+        row("Chat 1").assertSays("Unsent draft").assert(hasText("2 pictures, The curve has four numbers."))
+        // The one on screen has its words in the field, and news come first.
+        row("Chat 2").assertSays("On screen").assert(hasText("Said last"))
+        row("Easing on the desktop").assertSays("Done")
+        gone("Below what is done")
+        chats.drafts = emptyMap()
+        row("Chat 0").assert(hasText("Said last"))
+        gone("Match this layout")
     }
 
     @Test

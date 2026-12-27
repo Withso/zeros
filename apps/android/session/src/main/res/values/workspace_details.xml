@@ -33,7 +33,6 @@
     <string name="workspace_details_change_unarchive">Couldn’t unarchive this workspace</string>
     <string name="workspace_details_change_unreachable">Couldn’t reach Zeros</string>
 
-    <string name="workspace_setup_copy">Copy the output</string>
     <string name="workspace_setup_cut">It printed too much to keep, so the end is missing</string>
     <string name="workspace_setup_ended_today">%1$s, today at %2$s</string>
     <string name="workspace_setup_ended_only_today">Today at %1$s</string>

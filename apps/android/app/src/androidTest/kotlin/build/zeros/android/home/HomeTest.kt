@@ -561,14 +561,20 @@ class HomeTest {
         seen("Palette export")
         press("Home")
         compose.onNodeWithText(COORDINATOR).performTouchInput { swipeUp(centerY, centerY - 300.dp.toPx()) }
-        gone(COORDINATOR)
+        compose.waitForIdle()
+
+        fun place() = compose.onNodeWithText(REMOTE).getUnclippedBoundsInRoot().top
+        val place = place()
         press(VIEW)
         tap("Sort")
         screens.emulateSavedInstanceStateRestore()
         seen("Newest first")
         repeat(2) { compose.pressBack() }
-        gone(COORDINATOR)
         seen(REMOTE)
+        assertEquals(place, place())
+        compose.onNodeWithText(REMOTE).performTouchInput { swipeDown(centerY, centerY + 300.dp.toPx()) }
+        compose.waitForIdle()
+        assertNotEquals(place, place())
     }
 
     @Test

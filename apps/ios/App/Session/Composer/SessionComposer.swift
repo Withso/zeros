@@ -42,12 +42,18 @@ struct SessionComposer: View {
         .onChange(of: composer.text) { changed() }
         .onChange(of: composer.selection) { follow() }
         .onChange(of: model.fieldFocused) { _, focused in
-            if focused { field.showsPhotos = false } else {
+            if focused { field.closePhotosForKeyboard() } else {
                 field.isFull = false
                 field.picking?.close()
             }
         }
         .onChange(of: field.showsPhotos) { _, shows in if shows { model.fieldFocused = false } }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            field.hasKeyboard = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            field.hasKeyboard = false
+        }
         .onDisappear(perform: leave)
         .fullScreenCover(isPresented: $showsCamera) {
             ComposerCamera { composer.add(camera: $0) }.ignoresSafeArea()

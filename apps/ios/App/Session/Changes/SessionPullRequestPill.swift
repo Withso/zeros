@@ -55,17 +55,21 @@ private struct SessionPullRequestWords: View {
     let face: SessionPullRequestFace
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            if let number = face.number {
+        if let number = face.number {
+            ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline, spacing: 9) {
                     words.lineLimit(1)
                     Text(verbatim: "#\(number)").font(.subheadline).foregroundStyle(ZerosColor.secondary).lineLimit(1)
                 }
+                whole
             }
-            words.lineLimit(1)
-            words.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+        } else {
+            whole
         }
     }
+
+    /// In as many lines as it takes.
+    private var whole: some View { words.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true) }
 
     private var words: some View { Text(verbatim: face.words).font(.callout).foregroundStyle(ZerosColor.ink) }
 }

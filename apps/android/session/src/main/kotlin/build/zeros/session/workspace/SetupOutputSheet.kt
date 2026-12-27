@@ -47,11 +47,11 @@ import build.zeros.design.ZerosSmallSheet
 import build.zeros.design.ZerosType
 import build.zeros.design.withShortWords
 import build.zeros.session.R
+import build.zeros.session.chat.BoxTitle
 import java.time.Clock
 
 /** What a tap in the output of a setup does. */
 public class SetupOutputActions(
-    public val onCopy: (String) -> Unit,
     /** Asks the computer again at once. */
     public val onReadAgain: () -> Unit,
     /** Null where nothing can be sent. */
@@ -84,7 +84,15 @@ public fun SetupOutputSheet(
             Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
             Arrangement.spacedBy(8.dp),
         ) {
-            SetupNote(run, shown.command, clock, ZerosColors.fg3, ZerosType.small)
+            Column {
+                SetupNote(run, shown.command, clock, ZerosColors.fg3, ZerosType.small)
+                // As above the output of an agent's step.
+                BoxTitle(
+                    title = stringResource(R.string.chat_box_output),
+                    isError = false,
+                    text = remember(lines) { lines.joinToString("\n").ifEmpty { null } },
+                )
+            }
             Box(
                 Modifier
                     .weight(1f, fill = false)
@@ -92,7 +100,7 @@ public fun SetupOutputSheet(
                     // The same height for every output, so the sheet doesn't grow with each line.
                     .height(LocalWindowInfo.current.containerDpSize.height * HEIGHT)
                     .clip(OutputShape)
-                    .background(ZerosColors.bg1)
+                    .background(ZerosColors.bg2)
                     .border(1.dp, ZerosColors.border2, OutputShape),
                 Alignment.Center,
             ) {
@@ -102,7 +110,7 @@ public fun SetupOutputSheet(
                 Text(stringResource(R.string.workspace_setup_cut), color = ZerosColors.fg3, style = ZerosType.small)
             }
             if (shown.failure != null && lines.isNotEmpty()) ReadAgain(actions.onReadAgain)
-            Buttons(shown, run, lines, actions, onClose)
+            RepairButton(shown, run, actions, onClose)
         }
     }
 }
@@ -115,7 +123,7 @@ private fun Lines(output: SetupOutput) {
     LaunchedEffect(output) { if (wasAtEnd) list.scrollToItem(output.lines.lastIndex) }
     LazyColumn(Modifier.fillMaxSize(), list, PaddingValues(12.dp, 10.dp)) {
         itemsIndexed(output.lines, key = { index, _ -> output.before + index }) { _, line ->
-            Text(line.withShortWords(), color = ZerosColors.fg2, style = ZerosType.code)
+            Text(line.withShortWords(), color = ZerosColors.fg1, style = ZerosType.code)
         }
     }
 }
@@ -174,12 +182,11 @@ private fun ReadAgain(onReadAgain: () -> Unit) {
     }
 }
 
-/** What can be done with the lines and about the setup. */
+/** Lets the agent of the session look at a setup that failed. */
 @Composable
-private fun Buttons(
+private fun RepairButton(
     state: SetupState,
     run: SetupRun,
-    lines: List<String>,
     actions: SetupOutputActions,
     onClose: () -> Unit,
 ) {
@@ -200,15 +207,9 @@ private fun Buttons(
             style = ZerosType.small,
         )
     }
-    val buttons: @Composable () -> Unit = {
-        if (lines.isNotEmpty()) {
-            ZerosSmallButton(
-                stringResource(R.string.workspace_setup_copy),
-                { actions.onCopy(lines.joinToString("\n")) },
-            )
-        }
-        val onRepair = actions.onRepair
-        if (canRepair && onRepair != null) {
+    val onRepair = actions.onRepair
+    if (canRepair && onRepair != null) {
+        Box(Modifier.fillMaxWidth(), Alignment.CenterEnd) {
             ZerosSmallButton(
                 stringResource(R.string.workspace_let_agent_fix),
                 onRepair,
@@ -216,11 +217,6 @@ private fun Buttons(
                 busy = state.repair == SetupState.Repair.Sending,
             )
         }
-    }
-    if (isLargeType()) {
-        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) { buttons() }
-    } else {
-        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp, Alignment.End)) { buttons() }
     }
 }
 

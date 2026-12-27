@@ -153,13 +153,33 @@ class ChatPickerTest {
     }
 
     @Test
+    fun `no last chats are known before the workspaces are`() =
+        runTest {
+            val phone = HomePhone(this)
+            phone.isOnline = false
+            phone.start()
+            val seen = mutableListOf<List<NamedChat>?>()
+            backgroundScope.launch { phone.home.lastChats().collect { seen += it } }
+            runCurrent()
+            assertEquals(listOf<List<NamedChat>?>(null), seen)
+        }
+
+    @Test
     fun `the last chats are from the workspaces that were opened here`() {
         chats("a", "Which port?", "")
         chats("b", "Working rows")
         chats("c", "Never opened")
         home(mine("a", hour = 1), mine("b", hour = 2), mine("c", hour = 3)) { phone ->
-            var last = emptyList<NamedChat>()
-            backgroundScope.launch { phone.home.lastChats().collect { last = it } }
+            val seen = mutableListOf<List<NamedChat>?>()
+            backgroundScope.launch { phone.home.lastChats().collect { seen += it } }
+            runCurrent()
+            assertEquals(listOf<List<NamedChat>?>(emptyList()), seen, "none was opened")
+            val slow = CompletableDeferred<Unit>()
+            servers.getValue("a").holds["chats"] = slow
+            phone.home.show(id("a"))
+            runCurrent()
+            assertNull(seen.last(), "its chats aren't known yet")
+            slow.complete(Unit)
             for (name in listOf("a", "b")) {
                 phone.home.show(id(name))
                 phone.home.rooms
@@ -169,10 +189,10 @@ class ChatPickerTest {
             }
             assertEquals(
                 setOf("Which port?", "Working rows"),
-                last.map { it.name }.toSet(),
+                seen.last()?.map { it.name }?.toSet(),
                 "without a name it stays out",
             )
-            assertEquals(setOf(id("a"), id("b")), last.map { it.address.workspace.workspaceId }.toSet())
+            assertEquals(setOf(id("a"), id("b")), seen.last()?.map { it.address.workspace.workspaceId }?.toSet())
         }
     }
 }

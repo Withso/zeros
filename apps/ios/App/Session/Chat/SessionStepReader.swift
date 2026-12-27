@@ -158,6 +158,7 @@ nonisolated enum SessionToolReader {
     // MARK: Tools
 
     private static func connector(_ row: SessionRow) -> SessionStepName {
+        if let shown = SessionShown.name(row) { return shown }
         guard let (server, tool) = SessionConnector.identity(row) else { return other(row, kind: .connector) }
         return SessionStepName(.connector, "\(server): \(tool)")
     }

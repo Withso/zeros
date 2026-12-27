@@ -64,6 +64,7 @@ import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -152,8 +153,8 @@ public fun ChatContent(
     Box(modifier.fillMaxSize()) {
         if (state is ChatContentState.Messages) {
             val parts =
-                remember(pictures, answer, helpers, changes, clock) {
-                    ChatParts(pictures, answer, helpers, changes, clock)
+                remember(pictures, answer, helpers, changes, state.canChange, clock) {
+                    ChatParts(pictures, answer, helpers, changes, state.canChange, clock)
                 }
             Messages(state, actions, held, parts, padding, goal)
         } else {
@@ -169,6 +170,7 @@ private class ChatParts(
     val answer: @Composable (Said, SelectionState?) -> Unit,
     val helpers: @Composable (Helpers) -> Unit,
     val changes: @Composable (TurnEnd) -> Unit,
+    val canChange: Boolean,
     val clock: () -> Long,
 )
 
@@ -333,16 +335,13 @@ private fun Line(
                 },
                 pictures = parts.pictures,
                 onOpen = { actions.open(item, it) },
+                onShare = actions::share,
+                onMenu =
+                    { finger: Offset, bubble: LayoutCoordinates ->
+                        val edge = bubble.boundsInRoot()
+                        held.open(OpenMenu(line.key, item, item.text, null, finger, edge.right))
+                    }.takeIf { item.hasMenu(parts.canChange) },
                 modifier = Modifier.padding(horizontal = 16.dp),
-                bubble =
-                    if (selection == null) {
-                        Modifier.opensMenu { finger, bubble ->
-                            val edge = bubble.boundsInRoot()
-                            held.open(OpenMenu(line.key, item, item.text, null, finger, edge.right))
-                        }
-                    } else {
-                        Modifier.sharesSelection(selection, actions::share)
-                    },
             )
         }
 
@@ -398,7 +397,7 @@ private fun selectionOf(
 
 /** The phone's bar over selected words offers only Copy by itself. */
 @Composable
-private fun Modifier.sharesSelection(
+internal fun Modifier.sharesSelection(
     selection: SelectionState,
     onShare: (String) -> Unit,
 ): Modifier {

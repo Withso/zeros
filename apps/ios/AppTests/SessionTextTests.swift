@@ -13,6 +13,8 @@ private func outline(_ blocks: [SessionBlock], _ indent: String = "") -> [String
         case .quote(let inner): return [indent + "quote"] + outline(inner, indent + "  ")
         case .table(let rows): return rows.map { indent + "row " + $0.map(words).joined(separator: " | ") }
         case .picture(let picture): return [indent + "picture \(picture.name) \(picture.source)"]
+        case .chart(let chart): return [indent + "chart " + chart.title]
+        case .page(let page): return [indent + "page " + page.title]
         case .list(let items):
             return items.flatMap { item -> [String] in
                 let box = item.checked.map { $0 ? "☑" : "☐" } ?? ""

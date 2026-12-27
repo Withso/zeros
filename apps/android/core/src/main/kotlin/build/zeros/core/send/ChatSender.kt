@@ -123,7 +123,7 @@ public class ChatSender internal constructor(
     private var isArchived = false
     private var stop = StopState.Idle
 
-    /** How often someone stopped the session while the app was open. */
+    /** How often someone stopped or closed the session while the app was open. */
     private var stops = 0
     private var stopNotice: StopNotice? = null
 
@@ -322,14 +322,19 @@ public class ChatSender internal constructor(
 
     /**
      * The person closed the session, so what waits in it needs them, as after a Stop. Unlike [hold] this is saved.
-     * False if it was so already, or nothing waits.
+     * False if [resume] shouldn't follow when they think better of it: it was so already, or nothing would have gone.
      */
     public suspend fun pause(): Boolean =
         here {
-            if (queue.isPaused || queue.waiting.isEmpty()) return@here false
+            var isNew = false
+            stops++
             preparing?.job?.cancel()
-            change(mustSave = false) { it.held().copy(goesOn = it.goesOn) }
-            true
+            change(mustSave = false) {
+                // What the server has can come back after a Stop, and would go again.
+                isNew = !it.isPaused && (it.waiting.any() || it.goesOn == true)
+                it.shut()
+            }
+            isNew
         } ?: false
 
     /**
@@ -689,7 +694,7 @@ public class ChatSender internal constructor(
         }
         if (queue[message.id]?.state != State.Sending) return
         // The person tapped Stop or closed the session while that was saved, or someone put the workspace away.
-        if (stop == StopState.Stopping || isHeld || signs.workspace.value?.archivedAt != null) {
+        if (stops != stopsBefore || isHeld || signs.workspace.value?.archivedAt != null) {
             return notNow(message, stopsBefore)
         }
         val before = signs.workspace.value
