@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -205,4 +205,19 @@ it("launches the chosen copy of a known editor, including after restarting detec
   await list();
   await launch(app.id);
   expect(spawn).toHaveBeenCalledWith("open", ["-a", path, root], expect.anything());
+});
+
+it("finds a renamed app by bundle ID before Launch Services has indexed it", async () => {
+  const before = join(root, "Old.app");
+  const after = join(root, "Renamed.app");
+  const { app } = await pick(before);
+  mac.bundles.delete(before);
+  mac.registered.set(bundle, before);
+  for (const candidate of [join(root, "Other.app"), after]) {
+    mkdirSync(candidate);
+    mac.bundles.set(candidate, candidate === after ? bundle : "org.example.Other");
+  }
+  expect(await list()).toContainEqual(expect.objectContaining({ id: app.id, name: "Renamed" }));
+  await launch(app.id);
+  expect(spawn).toHaveBeenCalledWith("open", ["-a", after, root], expect.anything());
 });

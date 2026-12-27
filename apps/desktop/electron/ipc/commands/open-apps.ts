@@ -456,11 +456,25 @@ async function appPathByBundleId(bundleId: string): Promise<string | null> {
   // Spotlight can be disabled or omit system apps. Launch Services owns the
   // installed-app registry and this AppKit query neither launches an app nor
   // sends Apple Events to it. The identifier stays a separate argv value.
-  const registered = await execFileText("/usr/bin/osascript", ["-l", "JavaScript", "-e", 'ObjC.import("AppKit"); function run(argv) { const url = $.NSWorkspace.sharedWorkspace.URLForApplicationWithBundleIdentifier(argv[0]); return url.isNil() ? "" : ObjC.unwrap(url.path); }', bundleId], 2000).then((value) => value.trim()).catch(() => "");
-  if (registered.endsWith(".app") && path.isAbsolute(registered) &&
-      (await appBundleIdentifier(registered))?.toLowerCase() === bundleId.toLowerCase()) return registered;
-  const candidates = (await mdfind(bundleId)).slice(0, 8);
-  for (const candidate of candidates) {
+  const registered = await execFileText("/usr/bin/osascript", [
+    "-l", "JavaScript", "-e",
+    `ObjC.import("AppKit");
+     function run(argv) {
+       const urls = $.NSWorkspace.sharedWorkspace.URLsForApplicationsWithBundleIdentifier(argv[0]);
+       const paths = [];
+       for (let i = 0; i < Math.min(urls.count, 8); i++) {
+         paths.push(ObjC.unwrap(urls.objectAtIndex(i).path));
+       }
+       return paths.join("\\n");
+     }`,
+    "--", bundleId,
+  ], 2000).catch(() => "");
+  const match = await verifiedBundlePath(bundleId, registered.trim().split("\n"));
+  return match ?? verifiedBundlePath(bundleId, await mdfind(bundleId));
+}
+
+async function verifiedBundlePath(bundleId: string, candidates: string[]) {
+  for (const candidate of candidates.slice(0, 8)) {
     if (!candidate.endsWith(".app") || !path.isAbsolute(candidate)) continue;
     const actual = await appBundleIdentifier(candidate);
     if (actual?.toLowerCase() === bundleId.toLowerCase()) return candidate;
@@ -546,7 +560,15 @@ async function locate(row: SavedOpenApp): Promise<SavedOpenApp | null> {
   return bounded((async () => {
     const current = await appBundleIdentifier(row.path);
     if (current?.toLowerCase() === row.bundleId.toLowerCase()) return row;
-    const location = await appPathByBundleId(row.bundleId);
+    let location = await appPathByBundleId(row.bundleId);
+    if (!location) {
+      // Launch Services can still name the old path immediately after a rename,
+      // especially in a folder Spotlight doesn't index. Never search recursively.
+      const parent = path.dirname(row.path);
+      const names = await readdir(parent, { withFileTypes: true });
+      const neighbors = names.filter(entry => entry.isDirectory() && entry.name.endsWith(".app"));
+      location = await verifiedBundlePath(row.bundleId, neighbors.map(entry => path.join(parent, entry.name)));
+    }
     return location ? { ...row, path: location, name: appBundleName(location) } : null;
   })());
 }

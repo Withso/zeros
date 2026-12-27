@@ -30,11 +30,13 @@ it.skipIf(process.platform !== "darwin")("opens a folder in a moved Mac droplet,
     execFileSync("/usr/bin/plutil", ["-replace", "CFBundleIdentifier", "-string", "org.example.receiver-" + randomUUID(), join(path, "Contents/Info.plist")]);
     execFileSync("/usr/bin/codesign", ["-f", "-s", "-", path]);
     picker.mockResolvedValue({ canceled: false, filePaths: [path] });
-    const { app } = await chooseOpenApp({}, event) as { app: { id: string } };
+    const choice = await chooseOpenApp({}, event) as { app: { id: string }; unsaved?: boolean };
+    expect(choice.unsaved).not.toBe(true);
+    const { app } = choice;
     renameSync(path, moved);
     execFileSync(register, ["-f", moved]);
     const find = async () => (await detectOpenApps({}, event) as { id: string; name: string }[]).find(row => row.id === app.id);
-    expect((await find())?.name).toBe("Moved");
+    await vi.waitFor(async () => expect((await find())?.name).toBe("Moved"), { timeout: 10_000, interval: 500 });
     await openInApp({ appId: app.id, path: folder }, event);
     await vi.waitFor(() => expect(readFileSync(receipt, "utf8").replace(/\/$/, "")).toBe(folder), { timeout: 15000 });
     execFileSync(register, ["-u", moved]);
