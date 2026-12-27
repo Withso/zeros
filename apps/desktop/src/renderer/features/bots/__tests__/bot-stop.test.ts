@@ -84,7 +84,7 @@ const checkAgain = () => click(find("[data-bot-pending='stop'] [data-bot-pending
 const revisions = () => client.performBotAction.mock.calls.map((call) => call[3]);
 const open = async (active = true) => {
   act(() => root.render(createElement(TooltipProvider, null, createElement(BotView, {
-    scope, summary: { ...summary, lifecycle: server.lifecycle }, active, onOpenGeneral: vi.fn(), onReconnect: vi.fn(), onGone: vi.fn(),
+    scope, summary: { ...summary, lifecycle: server.lifecycle }, active, onOpenGeneral: vi.fn(), onReconnect: vi.fn(),
   }))));
   await settle();
 };

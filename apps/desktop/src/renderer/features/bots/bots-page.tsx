@@ -3,7 +3,7 @@
 // empty state. Bots exist only in a Cloud organization whose
 // control plane serves them; everything is keyed by owner and organization.
 
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { EyeOff } from "lucide-react";
 
@@ -14,19 +14,19 @@ import { restoreOrganizationDestination } from "../../state/organization-navigat
 import { useWorkspaceDispatch } from "../../state/workspace-store";
 import { useIsInternalUser } from "../settings/internal-features";
 import { OrganizationSwitcher } from "../team/organization-switcher";
-import { useActiveOrganizationContext } from "../team/team-store";
+import { refreshTeams, useActiveOrganizationContext, useTeams } from "../team/team-store";
 import { BotCreator } from "./bot-creator";
 import { BotGeneral, lifecycleErrorText, runBotAction } from "./bot-general";
 import { openBotResult, useCurrentGate } from "./bot-open";
-import { forgetPendingSends, usePendingSend } from "./bot-send";
+import { usePendingSend } from "./bot-send";
 import { BotView } from "./bot-view";
 import { BotRetryLine } from "./bot-retry-line";
 import { BotsDirectory } from "./bots-directory";
 import { BotsEmpty } from "./bots-empty";
-import { botSessions, errorText, isAccessLost, isMissing, selectedBot, sidebarBots, type BotSessionRef } from "./bots-model";
+import { botSessions, errorText, isMissing, membershipEnded, selectedBot, sidebarBots, type BotSessionRef } from "./bots-model";
 import {
   botKey,
-  clearBotsScope,
+  leaveBotsScope,
   refreshBot,
   scopeKey,
   useBotHistory,
@@ -36,7 +36,7 @@ import {
   useBotsScope,
   type BotsScope,
 } from "./bots-data";
-import { closeAllBots, forgetBotsScope, openAllBots, openBot, updateBotsNav, useBotsNav } from "./bots-nav";
+import { closeAllBots, openAllBots, openBot, updateBotsNav, useBotsNav } from "./bots-nav";
 import { BotsSidebar } from "./bots-sidebar";
 
 // ── The sidebar column ──────────────────────────────────────────────
@@ -67,6 +67,26 @@ export function useBotsAvailable(): boolean {
   return !!scope && Array.isArray(list.data);
 }
 
+/** The name of the organization shown here, once the account itself no longer
+ * lists it. Zeros moves on to another organization by itself then, so this
+ * page says so until the owner leaves it or chooses one. */
+function useEndedMembership(scope: BotsScope | null, name: string, active: boolean): string | null {
+  const { me } = useTeams();
+  const { organization } = useActiveOrganizationContext();
+  const now = organization?.id ?? null;
+  const last = useRef<{ scope: BotsScope; name: string; movedTo?: string | null } | null>(null);
+  const ended = last.current && membershipEnded(me, last.current.scope) ? last.current : null;
+  if (ended && ended.movedTo === undefined) ended.movedTo = now;
+  const told = !!ended && active && ended.movedTo === now;
+  useEffect(() => { if (ended) leaveBotsScope(ended.scope); }, [ended]);
+  useEffect(() => {
+    if (told) return;
+    if (scope) last.current = { scope, name };
+    else if (!active) last.current = null;
+  });
+  return told ? ended.name : null;
+}
+
 // ── The page ────────────────────────────────────────────────────────
 
 export function BotsPage({ active }: { active: boolean }) {
@@ -77,6 +97,18 @@ export function BotsPage({ active }: { active: boolean }) {
   const onReconnect = useCallback(() => dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" }), [dispatch]);
   const offered = useBotsOffered();
   const internalUser = useIsInternalUser();
+  const organizationName = organization?.name ?? "this organization";
+  const left = useEndedMembership(scope, organizationName, active);
+  if (left !== null) {
+    return (
+      <PageMessage
+        icon
+        title={`You’re no longer in ${left}`}
+        detail="Its Bots and their history are hidden. Ask an admin to add you back."
+        action={<OrganizationSwitcher variant="action" onOpenSettings={onReconnect} onOrganizationChanged={restoreOrganizationDestination} />}
+      />
+    );
+  }
   if (!offered) {
     return internalUser
       ? <PageMessage title="Bots are turned off" detail="Turn on Bots in Settings, under Internal." />
@@ -91,7 +123,7 @@ export function BotsPage({ active }: { active: boolean }) {
     <BotsPageContent
       key={scopeKey(scope)}
       scope={scope}
-      organizationName={organization?.name ?? "this organization"}
+      organizationName={organizationName}
       personal={!!organization?.isPersonal}
       active={active}
       sidebarSlot={sidebarSlot}
@@ -116,7 +148,6 @@ export function BotsPageContent({ scope, organizationName, personal = false, act
   const key = scopeKey(scope);
   const list = useBotsList(scope);
   const nav = useBotsNav(key);
-  const [accessLost, setAccessLost] = useState(false);
   const [unarchiving, setUnarchiving] = useState<ReadonlySet<string>>(() => new Set());
 
   const bots = list.data ?? undefined;
@@ -131,26 +162,20 @@ export function BotsPageContent({ scope, organizationName, personal = false, act
     updateBotsNav(key, { selected: listed?.[0]?.id ?? null });
   }, [bots, key, listed, nav.selected]);
 
-  const loseAccess = useCallback(() => {
-    clearBotsScope(scope);
-    forgetBotsScope(key);
-    forgetPendingSends(key.slice(0, -1));
-    setAccessLost(true);
-  }, [key, scope]);
-
-  const onGone = useCallback((reason: "access" | "missing") => {
-    if (reason === "access") loseAccess();
-  }, [loseAccess]);
+  // Someone who was removed gets the same answer as where Bots don't exist: the organization itself has to say which.
+  const absent = list.data === null;
+  const [asking, setAsking] = useState(true);
+  useEffect(() => {
+    if (!absent) return;
+    let current = true;
+    void refreshTeams().finally(() => { if (current) setAsking(false); });
+    return () => { current = false; setAsking(true); };
+  }, [absent]);
 
   const id = !allOpen ? selected?.id ?? null : null;
   const sessionsSource = useBotHistory(scope, id);
   const profile = useBotProfile(scope, id);
   const pending = usePendingSend(id ? botKey(scope, id) : "");
-  const denied = [list.readError, profile.readError, sessionsSource.readError].some(isAccessLost);
-  useEffect(() => {
-    if (denied && !accessLost) loseAccess();
-  }, [accessLost, denied, loseAccess]);
-
   const [missingId, setMissingId] = useState<string | null>(null);
   const missing = isMissing(profile.readError) || isMissing(sessionsSource.readError);
   const confirmed = !!profile.data && !!sessionsSource.data && !profile.readError && !sessionsSource.readError;
@@ -163,9 +188,11 @@ export function BotsPageContent({ scope, organizationName, personal = false, act
       refreshList();
     } else if (confirmed) setMissingId(null);
   }, [id, missing, confirmed, refreshList]);
-  const hidden = missing || (!!id && id === missingId && !confirmed) || (!!pending && (!profile.data || !sessionsSource.data));
+  // Closed for one Bot only (bots-data): it says so itself, and General stays in reach.
+  const closed = sessionsSource.data === null;
+  const hidden = !closed && (missing || (!!id && id === missingId && !confirmed) || (!!pending && (!profile.data || !sessionsSource.data)));
   const sessions = useMemo(
-    () => (sessionsSource.data ? botSessions(sessionsSource.data.messages) : undefined),
+    () => (sessionsSource.data ? botSessions(sessionsSource.data.messages) : sessionsSource.data),
     [sessionsSource.data],
   );
 
@@ -200,17 +227,8 @@ export function BotsPageContent({ scope, organizationName, personal = false, act
     else openAllBots(key);
   };
 
-  if (accessLost || denied) {
-    return (
-      <PageMessage
-        icon
-        title={`You’re no longer in ${organizationName}`}
-        detail="Its Bots and their history are hidden. Ask an admin to add you back."
-        action={<OrganizationSwitcher variant="action" onOpenSettings={onReconnect} onOrganizationChanged={restoreOrganizationDestination} />}
-      />
-    );
-  }
-  if (list.data === null) {
+  if (absent) {
+    if (asking) return <div className="bg-bg1 flex h-full min-h-0 w-full flex-1 flex-col"><BotsLoading /></div>;
     return <PageMessage title="Bots aren’t available here yet" detail={`${organizationName}’s Cloud doesn’t offer Bots.`} />;
   }
 
@@ -226,7 +244,7 @@ export function BotsPageContent({ scope, organizationName, personal = false, act
       onNew={() => updateBotsNav(key, { creator: true })}
       onToggleAll={toggleAll}
       sessions={hidden ? undefined : sessions}
-      sessionsError={!hidden && !sessionsSource.data && !!sessionsSource.readError}
+      sessionsError={!hidden && !closed && !sessionsSource.data && !!sessionsSource.readError}
       onRetrySessions={sessionsSource.refresh}
       onOpenSession={openSession}
       agent={hidden ? null : profile.data?.agent ?? null}
@@ -239,12 +257,7 @@ export function BotsPageContent({ scope, organizationName, personal = false, act
       <div className="flex flex-1 items-center justify-center px-8">
         <BotRetryLine cause="Couldn’t load your Bots" onRetry={list.refresh} />
       </div>
-    ) : (
-      <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col items-center gap-3 pt-6" aria-busy="true" aria-label="Loading Bots">
-        <div className="bg-bg2 size-11 rounded-2xl" aria-hidden="true" />
-        <SkeletonLine className="w-24" />
-      </div>
-    );
+    ) : <BotsLoading />;
   } else if (bots.length === 0) {
     main = (
       <div className="flex flex-1 items-center justify-center pb-12">
@@ -285,7 +298,6 @@ export function BotsPageContent({ scope, organizationName, personal = false, act
         active={active}
         onOpenGeneral={() => updateBotsNav(key, { general: selected.id })}
         onReconnect={onReconnect}
-        onGone={onGone}
       />
     );
   }
@@ -310,6 +322,15 @@ export function BotsPageContent({ scope, organizationName, personal = false, act
           selected: listed?.find((bot) => bot.id !== id)?.id ?? null,
         })}
       />
+    </div>
+  );
+}
+
+function BotsLoading() {
+  return (
+    <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col items-center gap-3 pt-6" aria-busy="true" aria-label="Loading Bots">
+      <div className="bg-bg2 size-11 rounded-2xl" aria-hidden="true" />
+      <SkeletonLine className="w-24" />
     </div>
   );
 }

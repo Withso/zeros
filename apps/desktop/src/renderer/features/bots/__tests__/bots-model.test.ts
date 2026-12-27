@@ -15,7 +15,7 @@ import {
   fastHint,
   fitChoice,
   fitEffort,
-  isAccessLost,
+  isRefused,
   isRevisionConflict,
   lastActiveLabel,
   liveActivity,
@@ -203,9 +203,12 @@ describe("send blockers", () => {
     expect(blockerTitle({ kind: "reconnect", agent: "claude" })).toBe("Claude is disconnected");
   });
 
-  it("recognises lost access and stale revisions", () => {
-    expect(isAccessLost(new ControlPlaneError(403, "forbidden", ""))).toBe(true);
-    expect(isAccessLost(new ControlPlaneError(404, "not_found", ""))).toBe(false);
+  it("recognises refused access and stale revisions", () => {
+    expect(isRefused(new ControlPlaneError(403, "github_cloud_access_denied", ""))).toBe(true);
+    // A sign-in that ended says nothing about access, and 404 is also the answer to someone who was removed.
+    expect(isRefused(new ControlPlaneError(401, "session_revoked", ""))).toBe(false);
+    expect(isRefused(new ControlPlaneError(403, "pro_required", ""))).toBe(false);
+    expect(isRefused(new ControlPlaneError(404, "not_found", ""))).toBe(false);
     expect(isRevisionConflict(new ControlPlaneError(409, "bot_revision_conflict", ""))).toBe(true);
     expect(isRevisionConflict(new ControlPlaneError(409, "bot_busy", ""))).toBe(false);
   });
