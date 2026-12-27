@@ -747,10 +747,16 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
     availableSectionIds,
   );
 
-  // Hiding a panel clamps the shared scroller, so restore offsets by section.
-  const detailScrollRef = useScrollMemoryRef(
-    activeSection ? `settings:${owner}:${activeSection.id}` : null,
-  );
+  // One scroller hosts every page, and hiding a panel clamps it, so restore offsets by page.
+  // A repository's second folder is a page of its own; its default folder is the project's.
+  const otherFolder = projectFolderId !== currentProject?.local[0]?.id ? projectFolderId : null;
+  // A saved project whose list is still loading shows no page yet.
+  const detailPage = activeSection ? selection.scope === "user" ? activeSection.id : null
+    : currentProject ? `project:${currentProject.key}${otherFolder ? `|${otherFolder}` : ""}`
+    : currentCloudProject ? `project:cloud:${currentCloudProject.id}`
+    : selection.scope === "cloud-repo" ? `cloud-repo:${selection.repository}:${selection.tab}`
+    : null;
+  const detailScrollRef = useScrollMemoryRef(detailPage && `settings:${owner}:${detailPage}`, !activeSection);
 
   const handleBack = () => {
     if (!leaveSettingsInShellTab()) dispatch({ type: "RETURN_FROM_SETTINGS" });
