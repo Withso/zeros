@@ -124,7 +124,7 @@ describe("canvas node commands", () => {
 
   describe("a command that measures first", () => {
     const seen: string[][] = [];
-    const run = () => runDesignLayersCommand("local", () => true, async (_, layers) => { seen.push([...layers.selectedNodeIds]); return null; });
+    const run = () => runDesignLayersCommand("local", () => true, async (_, layers) => { seen.push([...layers.selectedNodeIds]); return undefined; });
     beforeEach(() => {
       seen.length = 0;
       mocks.measured.mockImplementation(async (_: string, file: unknown, __: unknown, measure: (file: unknown) => Promise<void>) => {

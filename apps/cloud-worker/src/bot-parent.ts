@@ -35,7 +35,7 @@ const reply = z.strictObject({
     z.strictObject({ kind: z.literal("session"), chatId: z.uuid() }),
     z.strictObject({ kind: z.literal("git"), repository: z.string().max(201).regex(/^[\w.-]+\/[\w.-]+$/), revision: revisionId }),
   ])).max(10).optional(),
-  file: z.strictObject({ name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,114}\.md$/), markdown: validText(65536) }).optional(),
+  file: z.strictObject({ name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,114}\.md$/), markdown: validText(65536).refine(value => !!value.trim()) }).optional(),
 });
 type Turn = { chatId: string; userMessageId: string; deliveryId: string };
 export type BotReply = Turn & z.infer<typeof reply>;
@@ -109,23 +109,65 @@ async function files(scope: WorkspaceScope, index: number, signal: AbortSignal) 
 const revisionKey = (ref: { repository: string; revision: string }) => ref.repository + "@" + ref.revision;
 const result = (text: string, isError = false) => ({ content: [{ type: "text" as const, text }], isError });
 
+// Zod messages may include argument values. Describe only the field and its contract.
+function replyProblem(error: z.ZodError): string {
+  const issue = error.issues.find(i => i.code === "unrecognized_keys") ?? error.issues[0];
+  const path = issue.path.join(".");
+  const extra = issue.code === "unrecognized_keys" ? issue.keys[0] : undefined;
+  const unknown = extra === undefined ? "" : /^[a-zA-Z_][a-zA-Z0-9_]{0,39}$/.test(extra)
+    ? `Unknown field ${extra}. ` : "Unknown field. ";
+  if (path === "text") return "text must be nonblank Unicode text up to 32768 characters without NUL.";
+  if (path === "file.name") return "file.name must end in .md and start with a letter or digit. Use only letters A-Z or a-z, digits, dots, dashes and underscores, up to 118 characters.";
+  if (path === "file.markdown") return "file.markdown must be nonblank Unicode text up to 65536 characters without NUL.";
+  if (path === "file") return unknown + "Use file.name and file.markdown for a Markdown attachment.";
+  if (path === "results") return "results must be an array of at most 10 session or git references.";
+  if (path.startsWith("results.")) {
+    if (path.endsWith(".chatId")) return path + " must be a UUID.";
+    if (path.endsWith(".repository")) return path + " must be an owner/repository name.";
+    if (path.endsWith(".revision")) return path + " must be a 40-character lowercase hexadecimal commit ID.";
+    return unknown + "Each results entry needs kind session with chatId or kind git with repository and revision.";
+  }
+  return unknown + "Use text for the answer, with optional file and results.";
+}
+
 export class BotParentTools implements AgentToolSet {
   readonly includesReview = false;
   private readonly seen = new Set<string>();
   private intent?: string;
   private pending?: Promise<void>;
   private delivered = false;
+  private attempted = false;
+  private replying = 0;
+  private reminded = false;
   constructor(private readonly parent: BotParent, private readonly turn: Turn, readonly assertCurrent: () => void,
     private readonly assertRunning: () => void) {}
 
   listTools() { return this.parent.source ? projectTools : tools; }
 
+  takeReminder(): string | undefined {
+    if (this.reminded || this.delivered || this.replying) return;
+    try { this.assertRunning(); } catch { return; }
+    this.reminded = true;
+    return this.intent ? "Reply not confirmed. Retry only the identical ReplyToOwner arguments."
+      : "The owner hasn't received an answer. Send it now with ReplyToOwner.";
+  }
+
+  static missingReplyLog(tools?: BotParentTools): string | undefined {
+    if (tools?.delivered) return;
+    const reason = tools?.intent ? "delivery_unconfirmed" : tools?.attempted ? "invalid_arguments" : "no_reply_call";
+    return `[bot] reply=${reason} reminder=${tools?.reminded ? "used" : "unused"}`;
+  }
+
   async callTool(name: string, raw: unknown, signal: AbortSignal) {
+    if (name === "ReplyToOwner") this.replying++;
     try {
       this.assertRunning();
       signal.throwIfAborted();
       if (name === "ReplyToOwner") {
-        const answer = reply.parse(raw);
+        this.attempted = true;
+        const parsed = reply.safeParse(raw);
+        if (!parsed.success) return result(replyProblem(parsed.error), true);
+        const answer = parsed.data;
         for (const ref of answer.results ?? []) {
           if (ref.kind !== "git") continue;
           if (this.parent.source) {
@@ -138,7 +180,7 @@ export class BotParentTools implements AgentToolSet {
           this.assertRunning();
         }
         const intent = JSON.stringify(answer);
-        if (this.intent && this.intent !== intent) return result("A different reply was already attempted.", true);
+        if (this.intent && this.intent !== intent) return result("A different reply was already attempted. Retry only the identical arguments.", true);
         this.intent = intent;
         if (!this.delivered) {
           this.pending ??= this.parent.send({ ...this.turn, ...answer }, signal)
@@ -185,8 +227,11 @@ export class BotParentTools implements AgentToolSet {
       if (!rows.length) throw new Error();
       return result(JSON.stringify(rows));
     } catch {
-      return result(name === "ReplyToOwner" ? "Reply not confirmed. Check arguments. Retry only the same valid reply."
-        : "This project read is unavailable.", true);
+      if (name !== "ReplyToOwner") return result("This project read is unavailable.", true);
+      return result(this.intent ? "Reply not confirmed. Retry only the identical arguments."
+        : "Use only results with a repository and revision verified in this turn.", true);
+    } finally {
+      if (name === "ReplyToOwner") this.replying--;
     }
   }
 }

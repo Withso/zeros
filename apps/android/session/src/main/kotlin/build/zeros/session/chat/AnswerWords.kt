@@ -140,7 +140,7 @@ internal fun words(
                 appendInlineContent(id, words)
             }
 
-            fun gap() = place(GAP, GAP) { InlineTextContent(gap(density)) {} }
+            fun gap() = place(JOIN, JOIN) { InlineTextContent(gap(density)) {} }
 
             var target: Target? = null
             for (span in spans.withShortWords()) {
@@ -159,7 +159,7 @@ internal fun words(
                     span.isCode && target == null -> {
                         val start = length
                         gap()
-                        withStyle(span.look.merge(CODE)) { append(span.text) }
+                        withStyle(span.look.merge(CODE)) { append("$JOIN${span.text}$JOIN") }
                         gap()
                         code += TextRange(start, length)
                     }
@@ -273,11 +273,14 @@ private fun DrawScope.drawGrounds(
     }
 }
 
-/** Holds the place beside code. It joins the letters around it, so a line never ends between code and its ground. */
-internal const val GAP = "\u2060"
+/**
+ * Joins what is around it, so a line never ends between code and the gap beside it. Android looks at a gap as at a
+ * picture, before and after which a line may end, whatever letter holds its place.
+ */
+internal const val JOIN = "\u2060"
 
 /** Words that a person selected, without what is only there to draw them. */
-internal fun String.asWritten(): String = replace(GAP, "").withoutHairSpaces()
+internal fun String.asWritten(): String = replace(JOIN, "").withoutHairSpaces()
 
 private const val CODE_SIZE = .9f
 private val CODE =

@@ -67,6 +67,9 @@ export async function runDesignCopySmoke({ page: parent, check }) {
     await page.route(origin, route => route.fulfill({ contentType: "text/html", body: "<!doctype html><title>Copy smoke origin</title>" }), { times: 1 });
     await page.goto(origin);
     await runDesignCopyChecks({ page, check });
+    await runDesignCopyOrderChecks({ page, check });
+    await runDesignCopyAfterPaddingChecks({ page, check });
+    await runDesignPasteAfterChangeChecks({ page, check });
     await runDesignGroupClipboardChecks(page, check);
     expect(errors).toEqual([]);
   } finally { await page.close(); }
@@ -509,7 +512,26 @@ async function runDesignCopyChecks({ page, check }) {
 }
 
 async function runDesignGroupClipboardChecks(page, check) {
-  let frame = await load(page);
+  let frame = await load(page, "home-heading", "autoLayout&layoutGestures");
+  // Ungroup leaves every layer of the group selected, as before Group.
+  const nodes = () => page.evaluate(id => window.__zerosHarnessDesignSurface.ui.getState().byWorkspace[id].selectedNodeIds.toSorted().join(), workspaceId);
+  const second = await designFrameElementBox(page.locator(displayed), frame.locator('[data-oid="home-copy"]'));
+  await page.keyboard.down("Shift");
+  await page.mouse.click(second.x + 8, second.y + 8);
+  await page.keyboard.up("Shift");
+  await expect.poll(nodes).toBe("home-copy,home-heading");
+  await settled(page);
+  await page.locator("[data-design-canvas-viewport]").focus();
+  await page.keyboard.press("ControlOrMeta+g");
+  await expect(frame.locator("[data-zeros-selection-wrapper]")).toHaveCount(1);
+  await expect.poll(nodes).toMatch(/^selection-group-[^,]+$/);
+  await settled(page);
+  await page.keyboard.press("ControlOrMeta+Shift+g");
+  await expect(frame.locator("[data-zeros-selection-wrapper]")).toHaveCount(0);
+  await expect.poll(nodes).toBe("home-copy,home-heading");
+  check("Ungroup selects all the layers that were in the group", true);
+
+  frame = await load(page);
   const copyAndPasteGroup = async (nativeKeyboard) => {
     await hold(page);
     await page.locator("[data-design-canvas-viewport]").focus();
@@ -575,4 +597,196 @@ async function runDesignGroupClipboardChecks(page, check) {
   await release(page);
   await expect(frame.locator("[data-zeros-selection-wrapper]")).toHaveCount(2);
   check("Keyboard Copy uses the system text clipboard when native Copy is unavailable", true);
+}
+
+/** A copy lies right above its original, as with Duplicate, and nothing
+ * measures while it is in the hand. */
+async function runDesignCopyOrderChecks({ page, check }) {
+  const order = (frame, parent) => frame.locator(`[data-oid="${parent}"] > [data-oid]`)
+    .evaluateAll(nodes => nodes.map(node => node.getAttribute("data-oid").replace(/^copy-.*/, "copy")));
+  const drag = async (frame, node, by, during, { grip = { x: 0.5, y: 0.5 } } = {}) => {
+    const box = await designFrameElementBox(page.locator(displayed), frame.locator(`[data-oid="${node}"]`));
+    const from = { x: box.x + box.width * grip.x, y: box.y + box.height * grip.y };
+    await page.mouse.move(from.x, from.y);
+    await page.keyboard.down("Alt");
+    await during?.("held");
+    await page.mouse.down();
+    await page.mouse.move(from.x + by.x, from.y + by.y, { steps: 10 });
+    await expect(frame.locator('[data-oid^="copy-"]').first()).toBeAttached();
+    await during?.("dragged");
+    await page.mouse.up();
+    await page.keyboard.up("Alt");
+    await settled(page);
+    await expect.poll(() => selection(page)).toMatch(/^copy-/);
+  };
+  const undo = async frame => {
+    await page.locator("[data-design-canvas-viewport]").focus();
+    await page.keyboard.press("Control+z");
+    await expect(frame.locator('[data-oid^="copy-"]')).toHaveCount(0);
+    await settled(page);
+  };
+
+  const lines = page.locator("[data-design-measure-overlay]");
+  let frame = await load(page, "home-copy", "autoLayout&layoutGestures");
+  await drag(frame, "home-copy", { x: 24, y: 10 }, async (when) => {
+    if (when === "held") await expect(lines).toHaveCount(1);
+    else await expect(lines).toHaveCount(0);
+  });
+  check("the distance lines go away while Option drags a copy", true);
+  expect(await order(frame, "home-hero")).toEqual(["home-heading", "home-copy", "copy", "home-action"]);
+  await undo(frame);
+  expect(await order(frame, "home-hero")).toEqual(["home-heading", "home-copy", "home-action"]);
+  check("a copy of a free layer lies right above its original", true);
+
+  frame = await load(page, "home-action", "autoLayout&layoutGestures");
+  await drag(frame, "home-action", { x: 6, y: 24 });
+  expect(await order(frame, "home-hero")).toEqual(["home-heading", "home-copy", "home-action", "copy"]);
+  await undo(frame);
+  check("a copy of the topmost layer stays on top", true);
+
+  // Outside its parent it lies above everything else there.
+  frame = await load(page, "home-heading", "autoLayout&layoutGestures");
+  await drag(frame, "home-heading", { x: 300, y: 160 });
+  expect(await order(frame, "home-hero")).toEqual(["home-heading", "home-copy", "home-action"]);
+  expect(await frame.locator('[data-oid^="copy-"]').evaluate(node => node.nextElementSibling)).toBeNull();
+  await undo(frame);
+  check("a copy dropped into another parent lies on top there", true);
+
+  // Two containers, one of free layers and one with auto layout: a copy a few
+  // pixels away still covers its original, and must not end up inside it.
+  for (const fixture of ["autoLayout&layoutGestures", "layoutGestures"]) {
+    frame = await load(page, "home-hero", fixture);
+    await drag(frame, "home-hero", { x: 8, y: 6 }, undefined, { grip: { x: 0.9, y: 0.8 } });
+    expect(await order(frame, "home-hero")).toEqual(["home-heading", "home-copy", "home-action"]);
+    expect(await order(frame, "home-main")).toEqual(["home-hero", "copy"]);
+    await undo(frame);
+  }
+  check("a copy close to its original stays beside it", true);
+}
+
+/** A padding drag leaves nothing behind that keeps the next copy away. */
+async function runDesignCopyAfterPaddingChecks({ page, check }) {
+  const sides = ["top", "right", "bottom", "left"].map(side => `padding-${side}`);
+  const paddings = (frame) => frame.locator('[data-oid="home-hero"]').evaluate(
+    (node, names) => names.map(name => Math.round(parseFloat(getComputedStyle(node).getPropertyValue(name)))), sides);
+  for (const [name, keys, during] of [
+    ["one side", [], undefined],
+    ["the opposite side, let go again", ["Alt"], "release"],
+  ]) {
+    const frame = await load(page, "home-hero", "layoutGestures");
+    const handle = page.locator(`[data-design-frame] button[data-design-inline-spacing="padding-top"]`).first();
+    await expect(handle).toBeVisible();
+    const before = await paddings(frame), grip = await handle.boundingBox();
+    const from = { x: grip.x + grip.width / 2, y: grip.y + grip.height / 2 };
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    for (const key of keys) await page.keyboard.down(key);
+    await page.mouse.move(from.x, from.y + 12, { steps: 6 });
+    if (during) {
+      await expect.poll(async () => (await paddings(frame))[2]).toBeGreaterThan(before[2]);
+      for (const key of keys) await page.keyboard.up(key);
+      await expect.poll(async () => (await paddings(frame))[2]).toBe(before[2]);
+    }
+    await page.mouse.up();
+    await settled(page);
+    const after = await paddings(frame);
+    expect(after[0]).toBeGreaterThan(before[0]);
+    expect(after.slice(1)).toEqual(before.slice(1));
+
+    const box = await designFrameElementBox(page.locator(displayed), frame.locator('[data-oid="home-hero"]'));
+    await page.mouse.move(box.x + box.width * 0.9, box.y + box.height * 0.8);
+    await page.keyboard.down("Alt");
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.9 + 20, box.y + box.height * 0.8 + 60, { steps: 8 });
+    await page.mouse.up();
+    await page.keyboard.up("Alt");
+    await settled(page);
+    await expect.poll(() => selection(page)).toMatch(/^copy-/);
+    await expect(frame.locator('[data-oid^="copy-"]').first()).toBeAttached();
+    check(`Option-drag makes a copy after the padding was dragged: ${name}`, true);
+  }
+}
+
+/** A copy keeps what was copied, whatever changes before the paste. */
+async function runDesignPasteAfterChangeChecks({ page, check }) {
+  const fixture = "autoLayout&layoutGestures", viewport = page.locator("[data-design-canvas-viewport]");
+  const row = (node) => page.locator(`[data-design-sidebar-panel] [data-design-layer-id="${node}"]`);
+  const press = async (...keys) => { await viewport.focus(); for (const key of keys) await page.keyboard.press(key); };
+  const copy = async () => {
+    const read = () => page.evaluate(() => navigator.clipboard.readText());
+    const before = await read();
+    await press("ControlOrMeta+c");
+    await expect.poll(read).not.toBe(before);
+  };
+  const pasted = (frame) => frame.locator('[data-oid^="copy-"]');
+  const color = (node) => getComputedStyle(node).color;
+  const refused = page.getByText("The copied source changed", { exact: false });
+
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  let frame = await load(page, "home-copy", fixture);
+  await copy();
+  await editLayer(page, row("home-action"));
+  await press("ArrowRight", "ArrowRight");
+  await settled(page);
+  await press("ControlOrMeta+v");
+  await expect(pasted(frame)).toHaveCount(1);
+  await settled(page);
+  const text = await frame.locator('[data-oid="home-copy"]').innerText();
+  expect(await pasted(frame).innerText()).toBe(text);
+  await press("ControlOrMeta+v");
+  await expect(pasted(frame)).toHaveCount(2);
+  await settled(page);
+  await press("ControlOrMeta+z");
+  await expect(pasted(frame)).toHaveCount(1);
+  await settled(page);
+  check("a copied layer can be pasted after another layer changed, and again", true);
+
+  // Two quick ones: neither is lost, and a container goes beside its copy, not into it.
+  frame = await load(page, "home-hero", "layoutGestures");
+  await copy();
+  await press("ControlOrMeta+v", "ControlOrMeta+v");
+  await expect(frame.locator('[data-oid="home-main"] > [data-oid^="copy-"]:has([data-oid$="home-heading"])')).toHaveCount(2, { timeout: 15_000 });
+  await settled(page);
+  check("two quick pastes make two copies beside each other", true);
+
+  frame = await load(page, "home-copy", fixture);
+  const before = await frame.locator('[data-oid="home-copy"]').evaluate(color);
+  await copy();
+  await press("Backspace");
+  await expect(frame.locator('[data-oid="home-copy"]')).toHaveCount(0);
+  await settled(page);
+  await press("ControlOrMeta+v");
+  await expect(pasted(frame)).toHaveCount(1);
+  await settled(page);
+  expect(await pasted(frame).innerText()).toBe(text);
+  expect(await pasted(frame).evaluate(color)).toBe(before);
+  check("a copied layer can be pasted after it was deleted", true);
+
+  // The save of the change before the copy is still under way.
+  frame = await load(page, "home-copy", fixture);
+  await hold(page);
+  await press("ArrowRight");
+  await copy();
+  await release(page);
+  await settled(page);
+  await press("ControlOrMeta+v");
+  await expect(pasted(frame)).toHaveCount(1);
+  await settled(page);
+  check("a layer copied while its change is saved can be pasted", true);
+
+  frame = await load(page, "home-copy", fixture);
+  await editLayer(page, page.locator('[data-design-frame-row="home.html"]'));
+  await copy();
+  await editLayer(page, row("home-copy"));
+  await press("Backspace");
+  await expect(frame.locator('[data-oid="home-copy"]')).toHaveCount(0);
+  await settled(page);
+  await editLayer(page, page.locator('[data-design-frame-row="home.html"]'));
+  await press("ControlOrMeta+v");
+  const copied = page.locator('[data-design-frame^="copy-"]').first();
+  await expect(copied).toBeAttached();
+  await expect(copied.frameLocator("iframe").first().locator('[data-oid="home-copy"]')).toHaveCount(1);
+  await settled(page);
+  check("a copied frame is pasted as it was when it was copied", true);
+  await expect(refused).toHaveCount(0);
 }

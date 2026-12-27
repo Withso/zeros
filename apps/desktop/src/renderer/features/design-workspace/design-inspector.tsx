@@ -4320,7 +4320,7 @@ export const DesignInspector = React.memo(function DesignInspector({
           renderField={(field) => (
             <InspectorStyleField key={field.property} workspaceId={workspaceId} frame={frame.file} active={active} originLabel={styleOriginLabel} {...field} />
           )}
-          onFlow={(flow) => commitLayoutAction({ type: "auto-layout", flow }, { nodeIds: [aroundId] })}
+          onFlow={(flow) => commitLayoutAction({ type: "auto-layout", flow, drawn: true }, { nodeIds: [aroundId] })}
           onAskAgent={askAgentToChange}
           onSelect={() => void selectDesignTargets({ workspaceId, folder, targets: [{ frame: frame.file, ...(aroundId === layoutRootId ? {} : { nodeId: aroundId }) }] })
             .catch((error) => toast.error("Couldn’t select that layer", { description: errorMessage(error) }))}

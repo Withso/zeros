@@ -176,8 +176,10 @@ export async function designDrawnPlace(
 export function createDesignLayoutDropResolver(
   node: DesignRuntimeNodeDetails,
   targets: readonly DesignRuntimeNodeDetails[],
-  options?: { zoom: () => number; preserveFreePosition?: boolean },
+  options?: { zoom: () => number; preserveFreePosition?: boolean; copyOf?: string },
 ): (point: Point, origin: Point) => DesignLayoutDrop | null {
+  // The targets were measured before a copy existed: its original stands there.
+  const measuredId = options?.copyOf ?? node.oid;
   const byId = new Map(targets.map((target) => [target.oid, target]));
   const byParent = new Map<string, DesignRuntimeNodeDetails[]>();
   for (const target of targets) {
@@ -226,7 +228,7 @@ export function createDesignLayoutDropResolver(
     const visited = new Set<string>();
     let current: DesignRuntimeNodeDetails | undefined = target;
     while (current && !visited.has(current.oid)) {
-      if (current.oid === node.oid) return true;
+      if (current.oid === measuredId) return true;
       visited.add(current.oid);
       current = byId.get(current.layout?.parentId ?? "");
     }
@@ -385,7 +387,7 @@ export function createDesignLayoutDropResolver(
       }
       const siblings = byParent.get(parent.oid) ?? [];
       const beforeId = sameParent
-        ? (siblings[siblings.findIndex((target) => target.oid === node.oid) + 1]
+        ? (siblings[siblings.findIndex((target) => target.oid === measuredId) + 1]
             ?.oid ?? null)
         : null;
       if (!sameParent && node.relocationContext) {

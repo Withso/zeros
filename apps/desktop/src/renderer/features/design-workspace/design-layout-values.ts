@@ -20,6 +20,8 @@ export type DesignLayoutAction =
       /** Shift+A: add auto layout only where there is none yet, in the
        * direction the children already sit; `flow` is the fallback. */
       infer?: boolean;
+      /** Free layers bring the spacing they were drawn with, as Shift+A does. */
+      drawn?: boolean;
     }
   | {
       type: "sizing";

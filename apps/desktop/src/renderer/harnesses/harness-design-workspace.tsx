@@ -46,7 +46,7 @@ import {
   readDesignKeyframes,
   type DesignKeyframeInput,
 } from "@zeros/design-web/css";
-import { designRelocationSchema, designRelocationStyles } from "@zeros/protocol/design-relocation";
+import { DESIGN_CUT_PASTE_CAPABILITY, designRelocationSchema, designRelocationStyles } from "@zeros/protocol/design-relocation";
 import type {
   DesignFoundationOpenWire,
   DesignWorkspaceSnapshotWire,
@@ -1554,6 +1554,7 @@ async function main() {
       return () => { connection.listeners.delete(listener); };
     },
     supportsEngineCapability: (capability: string) => capability === "design.copy-placement.v1" ||
+      capability === DESIGN_CUT_PASTE_CAPABILITY ||
       capability === "design.linked-component-copy.v1" ||
       capability === DESIGN_COMPONENT_IDENTITY_CAPABILITY ||
       !noBindingsHarness && capability === DESIGN_COMPONENT_BINDINGS_CAPABILITY ||
@@ -1754,14 +1755,15 @@ async function main() {
       if (layoutGestureHarness && message.op === "design.frame.duplicate") {
         const params = message.params!;
         const original = currentWorkspaceSnapshot.frames.find(frame => frame.file === params.frame)!;
-        if (params.sourceVersion && params.sourceVersion !== original.sourceVersion) throw new Error("The copied source changed.");
+        const kept = typeof params.cutSource === "string" ? params.cutSource : undefined;
+        if (kept === undefined && params.sourceVersion && params.sourceVersion !== original.sourceVersion) throw new Error("The copied source changed.");
         if ((window as Window & { __zerosHarnessRejectFrameDuplicate?: boolean }).__zerosHarnessRejectFrameDuplicate)
           throw new Error("The copy was refused.");
         const file = `copy-${++nestedFrameCounter}.html`;
         layoutUndo.push({ source: currentHomeSource, snapshot: currentWorkspaceSnapshot, kind: "frame", frame: file });
         layoutRedo.length = 0;
         const sourceVersion = nextStyleSourceVersion();
-        const source = original.file === "home.html" ? currentHomeSource : currentPricingSource;
+        const source = kept ?? (original.file === "home.html" ? currentHomeSource : currentPricingSource);
         const geometry = params.geometry as { x: number; y: number; w: number; h: number; z: number } | undefined;
         const frame = { ...original, file, frameId: `copy_${nestedFrameCounter}`, title: `${original.title} copy`, sourceVersion,
           ...(() => {
@@ -1835,7 +1837,9 @@ async function main() {
             if (file === "home.html") currentHomeSource = html;
             else currentPricingSource = html;
           };
-          const moved = new DOMParser().parseFromString(read(sourceFile), "text/html");
+          if (params.cutSource === undefined && params.sourceVersion !== currentWorkspaceSnapshot.frames.find(({ file }) => file === sourceFile)?.sourceVersion)
+            throw new Error("The source frame changed before the layer move.");
+          const moved = new DOMParser().parseFromString(String(params.cutSource ?? read(sourceFile)), "text/html");
           const destinationDocument = new DOMParser().parseFromString(read(destinationFile), "text/html");
           const wholeFrame = params.nodeId === DESIGN_RUNTIME_DOCUMENT_BODY_ID;
           let nodeId = String(params.nodeId);
@@ -2403,10 +2407,12 @@ async function main() {
             ),
           });
           let transactionSource = frameFile === "home.html" ? currentHomeSource : frameFile === "pricing.html" ? currentPricingSource : performanceSources.get(frameFile)!;
+          // Ungroup moves the layers out before it deletes their group.
+          const movesFirst = transaction?.operations?.some(({ type }) => type === "node.move");
           for (const operation of transaction?.operations ?? []) {
             if (operation.type === "node.duplicate" && operation.nodeId && operation.duplicateNodeId)
               transactionSource = mutateDesignNodeDuplicateSource(transactionSource, operation.nodeId, operation.duplicateNodeId);
-            if (operation.type === "node.delete" && operation.nodeId)
+            if (operation.type === "node.delete" && operation.nodeId && !movesFirst)
               transactionSource = mutateDesignNodeDeleteSource(transactionSource, operation.nodeId);
             if (
               operation.type === "keyframes.set" &&
@@ -2453,6 +2459,8 @@ async function main() {
               if (operation.value === null) target.removeAttribute(operation.attribute);
               else target.setAttribute(operation.attribute, operation.value ?? "");
             }
+            if (operation.type === "node.delete" && operation.nodeId && movesFirst)
+              parsed.querySelector(`[data-oid="${CSS.escape(operation.nodeId)}"]`)?.remove();
             if (
               operation.type === "node.move" &&
               operation.nodeId &&
