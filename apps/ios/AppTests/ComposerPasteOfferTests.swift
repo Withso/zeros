@@ -70,6 +70,36 @@ import Testing
         #expect(offer.isShown)
     }
 
+    @Test func theUnusedPictureIsStillOfferedAfterRelaunch() async {
+        let first = offer()
+        await first.look().value
+        clipboard.copy(picture: true)
+        await first.look().value
+        #expect(first.isShown)
+        await first.leave().value
+        let next = offer()
+        await next.look().value
+        #expect(next.isShown)
+        next.close()
+        let last = offer()
+        await last.look().value
+        #expect(!last.isShown)
+    }
+
+    @Test func aLateDepartureCannotConsumeTheNextCopy() async {
+        let offer = offer()
+        await offer.look().value
+        let (gate, open) = AsyncStream.makeStream(of: Void.self)
+        clipboard.wait = Task { for await _ in gate {} }
+        let departure = offer.leave()
+        clipboard.copy(picture: true)
+        let returned = offer.look()
+        open.finish()
+        await departure.value
+        await returned.value
+        #expect(offer.isShown)
+    }
+
     @Test func aReplacementWhileLeavingDoesNotInheritTheOffer() async {
         let offer = offer()
         await offer.look().value

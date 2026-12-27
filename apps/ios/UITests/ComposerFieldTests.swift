@@ -3,15 +3,39 @@ import XCTest
 final class ComposerFieldTests: SessionAsksCase {
     override func setUp() { continueAfterFailure = false }
 
-    @MainActor func testPullingTheTopShrinksOnlyTheField() {
+    @MainActor private func planning(_ arguments: String...) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-fixture-account"]
+        app.launchArguments = ["-fixture-account"] + arguments
         app.launch()
         let workspace = app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"]
         XCTAssertTrue(workspace.waitForExistence(timeout: 15))
         press(workspace)
         press(app.buttons["session-title"].firstMatch)
         press(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Planning session'")).firstMatch)
+        XCTAssertTrue(app.buttons["All chats"].waitForNonExistence(timeout: 5))
+        return app
+    }
+
+    @MainActor func testCopyingAMessageReplacesThePicture() {
+        let app = planning("-fixture-copied-picture")
+        let paste = app.descendants(matching: .any)["Paste"].firstMatch
+        XCTAssertTrue(paste.waitForExistence(timeout: 10))
+        let message = element(app, "message-text")
+        for _ in 0..<3 where !message.exists || !message.isHittable { app.swipeDown(velocity: .fast) }
+        hold(message)
+        press(app.buttons["Copy"].firstMatch)
+        XCTAssertTrue(app.buttons["Select text"].firstMatch.waitForNonExistence(timeout: 5))
+        shoot(app, "composer-25-after-copy")
+        XCTAssertTrue(paste.waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor private func pullTop(_ field: XCUIElement) {
+        let top = field.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).withOffset(CGVector(dx: 0, dy: 6))
+        top.press(forDuration: 0.05, thenDragTo: top.withOffset(CGVector(dx: 0, dy: 100)))
+    }
+
+    @MainActor func testPullingTheTopShrinksOnlyTheField() {
+        let app = planning()
         press(app.buttons["composer-add"])
         press(app.buttons["Another chat"])
         press(app.buttons["chat-chat-2"].firstMatch)
@@ -19,25 +43,69 @@ final class ComposerFieldTests: SessionAsksCase {
         let tile = element(app, "composer-tile")
         XCTAssertTrue(tile.waitForExistence(timeout: 10))
         let text = app.textViews["composer-text"]
-        type((1...22).map(String.init).joined(separator: "\n"), into: text)
-        let draft = text.value as? String
+        let lines = (2...30).map(String.init).joined(separator: "\n")
+        type("12345\n" + lines, into: text)
         let field = element(app, "composer"), size = app.buttons["composer-size"]
         XCTAssertTrue(size.waitForExistence(timeout: 5))
         let small = field.frame.height
         press(size)
         XCTAssertTrue(eventually { field.frame.height > small + 40 })
         shoot(app, "composer-05-open", settled: field)
-        let pull = CGVector(dx: 0, dy: 100)
-        let inside = text.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
-        inside.press(forDuration: 0.05, thenDragTo: inside.withOffset(pull))
+        // Only scrolling the words all the way up can bring the first number within reach.
+        text.swipeDown(velocity: .fast)
+        text.swipeDown(velocity: .fast)
+        shoot(app, "composer-05-scrolled")
         XCTAssertEqual(size.label, "Make the field smaller")
-        let top = field.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).withOffset(CGVector(dx: 0, dy: 6))
-        top.press(forDuration: 0.05, thenDragTo: top.withOffset(pull))
+        text.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 36, dy: 12)).doubleTap()
+        text.typeText("8")
+        let draft = "8\n" + lines
+        XCTAssertEqual(text.value as? String, draft)
+        pullTop(field)
         XCTAssertTrue(eventually { abs(field.frame.height - small) < 1 }, "A pull at the top should shrink the field")
         XCTAssertEqual(size.label, "Make the field larger")
         XCTAssertEqual(text.value as? String, draft)
         XCTAssertTrue(tile.exists && app.showsKeyboard)
         shoot(app, "composer-05-pulled", settled: field)
+    }
+
+    @MainActor func testTheFirstSelectionHandleAboveTheWordsMovesWithoutATile() {
+        let app = planning()
+        if app.buttons["composer-field"].exists { app.buttons["composer-field"].tap() }
+        let text = app.textViews["composer-text"]
+        type("1111 2222 3333\n2\n3\n4\n5\n6\n7\n8", into: text)
+        let size = app.buttons["composer-size"], field = element(app, "composer")
+        press(size)
+        XCTAssertTrue(eventually { text.frame.height > 175 })
+        XCTAssertFalse(element(app, "composer-tile").exists)
+        let start = text.coordinate(withNormalizedOffset: .zero)
+        let left = 16 + ("1111 " as NSString).size(withAttributes: [.font: UIFont.preferredFont(forTextStyle: .body)]).width
+        start.withOffset(CGVector(dx: left + 13, dy: 12)).doubleTap()
+        shoot(app, "composer-05-handle")
+        let handle = start.withOffset(CGVector(dx: left, dy: -5))
+        handle.press(forDuration: 0.2, thenDragTo: start.withOffset(CGVector(dx: 16, dy: 10)))
+        shoot(app, "composer-05-moved")
+        text.typeText("9")
+        XCTAssertEqual(text.value as? String, "9 3333\n2\n3\n4\n5\n6\n7\n8")
+        XCTAssertEqual(size.label, "Make the field smaller")
+        pullTop(field)
+        XCTAssertTrue(eventually { size.label == "Make the field larger" && app.showsKeyboard })
+    }
+
+    @MainActor func testPullingTheTopWithSuggestionsOpen() {
+        let app = launch("composer-5")
+        let field = element(app, "composer"), size = app.buttons["composer-size"]
+        let text = app.textViews["composer-text"], list = element(app, "composer-list")
+        press(size)
+        XCTAssertTrue(eventually { text.frame.height > 180 })
+        app.typeText(" @act")
+        XCTAssertTrue(list.waitForExistence(timeout: 10))
+        shoot(app, "composer-05-open-list", settled: field)
+        let draft = text.value as? String
+        pullTop(field)
+        XCTAssertTrue(eventually { size.label == "Make the field larger" })
+        XCTAssertTrue(list.exists && app.showsKeyboard)
+        XCTAssertEqual(text.value as? String, draft)
+        shoot(app, "composer-05-pulled-list", settled: field)
     }
 
     @MainActor func testDotsStayInsideTheButtonAtTheLargestSize() throws {
