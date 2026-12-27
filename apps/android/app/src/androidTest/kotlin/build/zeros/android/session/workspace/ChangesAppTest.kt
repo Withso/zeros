@@ -548,6 +548,20 @@ class ChangesAppTest {
     }
 
     @Test
+    fun aTurnWithThousandsOfFilesHasItsBoxAsWell() {
+        val files =
+            List(
+                3_000,
+            ) { SampleChange("web/part-${it % 50}/file-$it.ts", "modified", listOf("@@ -1 +1 @@", "-a", "+b")) }
+        app.cloud.git.endTurn(running.chats.first(), files)
+        open()
+        waitForLine("3000 files changed")
+        line("3000 files changed").performClick()
+        waitForLine("3000 files · +3000")
+        text("This turn").assertIsSelected()
+    }
+
+    @Test
     fun theTurnOfAColleagueShowsItsFilesAndNoMore() {
         app.cloud.git.endTurn(
             app.cloud.viewOnly.chats

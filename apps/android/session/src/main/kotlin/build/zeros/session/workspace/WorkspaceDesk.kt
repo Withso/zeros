@@ -5,6 +5,7 @@ import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
@@ -27,7 +28,7 @@ import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.unit.dp
 import build.zeros.core.Workspace
 import build.zeros.core.changes.TurnChanges
-import build.zeros.core.changes.turnChanges
+import build.zeros.core.changes.TurnChangesReader
 import build.zeros.core.changes.turnPullRequest
 import build.zeros.core.chat.Chat
 import build.zeros.core.composer.UnsentDraft
@@ -104,6 +105,8 @@ public class WorkspaceDesk internal constructor(
 
     /** How many places on the screen show something of the changes. */
     internal var changesFollowed: Int = 0
+
+    private val turns = TurnChangesReader()
 
     // For the frame of the session.
 
@@ -187,11 +190,14 @@ public class WorkspaceDesk internal constructor(
         // It began before the first loaded message.
         val opening = transcript?.opening?.takeIf { it.id == turnId }?.payload
         val payload = transcript?.messages?.find { it.id == turnId }?.payload ?: opening ?: return
-        val changes = remember(turnId, payload) { turnChanges(chat.address.chatId, turnId, payload) } ?: return
+        val chatId = chat.address.chatId
+        var changes by remember(turnId, payload) { mutableStateOf(turns.known(chatId, turnId, payload)) }
+        LaunchedEffect(turnId, payload) { changes = turns.read(chatId, turnId, payload) }
+        val turn = changes ?: return
         TurnChangesBox(
-            files = changes.files,
+            files = turn.files,
             pullRequest = if (isLast) workspace?.turnPullRequest(pull()) else null,
-            onChanges = { openChanges(changes) },
+            onChanges = { openChanges(turn) },
             onPullRequest = { open(DeskPage.PullRequest) },
             modifier = modifier,
         )
