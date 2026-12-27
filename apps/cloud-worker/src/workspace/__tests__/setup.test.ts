@@ -308,3 +308,24 @@ it("guards a setup rerun across retries, simultaneous requests, a restart and a 
   await expect(restarted.rerun(initial)).rejects.toMatchObject({ code: "SETUP_CHANGED" });
   expect(runner).toHaveBeenCalledTimes(3);
 });
+
+it("rechecks startup admission if it begins while a manual rerun reads the prior result", async () => {
+  const f = await fixture("true", async () => 0);
+  f.setup.start(true);
+  await f.setup.done();
+  const prior = Date.parse(JSON.parse(await readFile(f.statusPath, "utf8")).startedAt);
+  let release!: () => void;
+  const admitted = new Promise<void>(resolve => { release = resolve; });
+  const runner = vi.fn<SetupRunner>(async () => 0);
+  const setup = new WorkspaceSetup({ directory: f.directory, gitEnvironment: {}, runner, onAdmitted: () => admitted,
+    workspace: { ...config.workspace, checkoutPath: f.directory, setup: "true" }, activity() {} });
+  try {
+    const pending = setup.rerun(prior);
+    setup.start(true);
+    await expect(pending).rejects.toMatchObject({ code: "SETUP_BUSY" });
+    expect(runner).not.toHaveBeenCalled();
+  } finally {
+    release();
+    await setup.dispose();
+  }
+});
