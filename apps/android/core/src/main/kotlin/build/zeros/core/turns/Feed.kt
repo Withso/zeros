@@ -86,7 +86,9 @@ internal class FeedReader(
                     }
 
                     entry.isReadable -> {
-                        val author = entry.from?.ifBlank { null }?.let { Author(it) } ?: page.state.authors[row.id]
+                        val author =
+                            entry.from?.ifBlank { null }?.let { Author(it) }
+                                ?: page.state.authors.getOrDefault(row.id, page.state.unknownWriter)
                         put(
                             Asked(
                                 id = row.id,
@@ -94,7 +96,7 @@ internal class FeedReader(
                                 at = entry.at,
                                 attachments = entry.attachments,
                                 author = author,
-                                canChange = entry.canChange,
+                                canChange = entry.canChange && author == null,
                             ),
                         )
                     }

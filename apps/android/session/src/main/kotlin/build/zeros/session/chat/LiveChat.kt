@@ -52,8 +52,9 @@ public data class ChatFacts(
     val isAskingPerson: Boolean = false,
     /** The setting "In-between messages". */
     val showsInBetween: Boolean = true,
-    /** Who wrote a message, by its id. Only other people than the one who reads. */
-    val authors: Map<String, Author> = emptyMap(),
+    /** Who wrote a message, by its id. A present key with no author is the viewer. */
+    val authors: Map<String, Author?> = emptyMap(),
+    val unknownWriter: Author? = null,
     /** Messages of this phone that the chat doesn't have yet. */
     val outgoing: List<Asked> = emptyList(),
     /** The message that the first of them is said instead of. That one and all after it are gone. */
@@ -103,10 +104,13 @@ public fun rememberLiveChat(
     val pages = remember(chat) { Pages() }
     LaunchedEffect(opened, pages, chat, agent, link, lifecycle, facts.isNew) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            val shown = if (current.isNew) chat.state else chat.showing(link)
+            val shown = if (current.isNew) chat.state else chat.showing(link, pages.hasSeenLiveRows)
             combine(shown, agent?.now ?: flowOf(AgentNow()), snapshotFlow { current }, ::Triple)
                 .conflate()
-                .collect { (state, now, known) -> opened.show(pages.contentOf(state, now, known)) }
+                .collect { (state, now, known) ->
+                    if (link != null && !known.isNew) pages.hasSeenLiveRows = true
+                    opened.show(pages.contentOf(state, now, known))
+                }
         }
     }
     return opened
@@ -114,6 +118,8 @@ public fun rememberLiveChat(
 
 /** A selection belongs to the laid out words of one row. Its offsets can become invalid when Markdown closes. */
 private fun OpenedChat.show(next: ChatContentState) {
+    val asked = held.menu?.item as? Asked
+    if (asked != null && (next as? ChatContentState.Messages)?.chat?.page?.asked(asked.id) != asked) held.close()
     val key = held.selecting
     if (key != null) {
         fun ChatContentState.selected() =
@@ -125,6 +131,8 @@ private fun OpenedChat.show(next: ChatContentState) {
 
 /** Makes the pages of one chat, each from the one before. Another agent may come while one is being made. */
 private class Pages {
+    // Losing write access during this visit must not discard a visible answer.
+    var hasSeenLiveRows = false
     private val reader = ChatReader()
     private var last: Page? = null
     private val turn = Mutex()
@@ -158,6 +166,7 @@ private class Pages {
                 isAskingPerson = facts.isAskingPerson,
                 showsInBetween = facts.showsInBetween,
                 authors = facts.authors,
+                unknownWriter = facts.unknownWriter,
                 background = now.background,
                 merges = facts.merges,
                 stopped = facts.stopped,

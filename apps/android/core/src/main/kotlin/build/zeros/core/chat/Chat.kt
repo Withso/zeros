@@ -47,7 +47,15 @@ public class Chat internal constructor(
     private val live = LiveRows(address.chatId, state, scope, ::askAgain)
 
     /** The chat as it appears on screen, including words that the history server hasn't received yet. */
-    public fun showing(link: WorkspaceLink?): Flow<ChatState> = if (link == null) state else live.showing(link)
+    public fun showing(
+        link: WorkspaceLink?,
+        keepVisible: Boolean = false,
+    ): Flow<ChatState> = if (link == null && !keepVisible) state else live.showing(link)
+
+    internal val forWriters: Flow<Transcript?> =
+        combine(live.shown, state) { visible, saved ->
+            visible ?: saved.transcript
+        }
 
     internal fun removed(id: String) {
         live.removed(id)
