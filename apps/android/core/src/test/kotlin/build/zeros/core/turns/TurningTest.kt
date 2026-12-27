@@ -170,7 +170,7 @@ class TurningTest {
             listOf("-- ChatFinished", "end", "-- ToMode(mode=Plan)"),
             line {
                 hearsOfWork("cloud:one", hasChanges = true)
-                switches("plan")
+                agentSwitches("plan")
             },
         )
 
@@ -179,11 +179,11 @@ class TurningTest {
         val story =
             Story().apply {
                 asks("plan it first")
-                switches("plan")
+                agentSwitches("plan")
                 reads("a.kt")
                 says("The plan has four steps.")
                 decides("Look")
-                switches("bypassPermissions")
+                agentSwitches("bypassPermissions")
                 edits("a.kt")
                 says("All four steps are done.")
                 switchesTo("claude-sonnet-5-6[1m]")
@@ -272,11 +272,11 @@ class TurningTest {
 
     @Test
     fun `only the plan and full access are worth a line`() {
-        assertEquals(listOf("-- ToMode(mode=FullAccess)"), line { switches("full-access") })
-        assertEquals(listOf("-- ToMode(mode=Plan)"), line { switches("read-only") })
-        assertEquals(emptyList(), line { switches("acceptEdits") })
-        assertEquals(emptyList(), line { switches("plan", from = "plan") })
-        assertEquals(emptyList(), line { switches("plan", axis = "tier") })
+        assertEquals(listOf("-- ToMode(mode=FullAccess)"), line { agentSwitches("full-access") })
+        assertEquals(listOf("-- ToMode(mode=Plan)"), line { agentSwitches("read-only") })
+        assertEquals(emptyList(), line { agentSwitches("acceptEdits") })
+        assertEquals(emptyList(), line { agentSwitches("plan", from = "plan") })
+        assertEquals(emptyList(), line { agentSwitches("plan", axis = "tier") })
         val applied = fields("provider" to "claude", "fromModeId" to "auto", "toModeId" to "default")
         assertEquals(emptyList(), line { calls("harness_switch", "applied", applied) })
     }

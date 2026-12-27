@@ -186,11 +186,11 @@ internal class Story(
         id: String = "compact",
     ) = calls("compaction", id, fields("trigger" to trigger), status)
 
-    fun switches(
+    fun agentSwitches(
         to: String,
         from: String = "other",
         axis: String = "permission",
-    ) = add(Entry.Switch("switch-$to", next(), axis, from, to, isByPerson = true))
+    ) = add(Entry.Switch("switch-$to", next(), axis, from, to, isByPerson = false))
 
     fun warns(code: String? = null) = add(Entry.Notice("notice-$code", next(), null, code, "Something is wrong"))
 

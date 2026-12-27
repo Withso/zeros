@@ -159,6 +159,34 @@ class PeopleFlowTest : AboveFlow() {
     }
 
     @Test
+    fun switchingPlanOnAndOffDoesNotChangeTheModel() {
+        fun toggle(
+            from: String,
+            to: String,
+        ) = SampleMessage("mode-$to", "mode_switch") { time ->
+            buildJsonObject {
+                put("id", "mode-$to")
+                put("kind", "mode_switch")
+                put("axis", "permission")
+                put("from", from)
+                put("to", to)
+                put("source", "user")
+                put("createdAt", time)
+            }
+        }
+        app.cloud.say(
+            chat,
+            person("Just check"),
+            toggle("full-access", "plan"),
+            toggle("plan", "full-access"),
+            agent("Done."),
+        )
+        open()
+        waitFor(hasText("Just check"))
+        compose.onAllNodesWithText("Switched to", substring = true).assertCountEquals(0)
+    }
+
+    @Test
     fun aFormerMemberHasNoNameOrPicture() {
         val other = person("One change")
         app.cloud.senders[other.id] = "former"
