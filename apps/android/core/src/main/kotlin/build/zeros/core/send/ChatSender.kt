@@ -279,7 +279,11 @@ public class ChatSender internal constructor(
             val message = queue[id] ?: return@here SendResult.NotSaved
             if (content.isEmpty) return@here SendResult.Empty
             if (message.copy(content = content, options = options).isTooLarge) return@here SendResult.TooLarge
-            val updated = content.copy(handoff = message.content.handoff)
+            val updated =
+                content.copy(
+                    handoff = message.content.handoff,
+                    expectedRevision = content.expectedRevision ?: message.content.expectedRevision,
+                )
             val isSaved = change { it.edited(id, updated, options) }
             if (isSaved && queue[id] != null) SendResult.Saved(id) else SendResult.NotSaved
         } ?: SendResult.NotSaved
@@ -862,9 +866,8 @@ public class ChatSender internal constructor(
         val open = queue.delivered.filter { !it.hasBegun }
         val begun = open.filter { isInChat(it) ?: throw CloudFailure(CloudFailure.Reason.Unreachable) }.map { it.id }
         // The worker truncates by message ID alone. Recheck even after an offline wait or a restart.
-        message.content.expectedRevision?.let { expected ->
-            if (client.messages(chat, 0 until 1).revision != expected) return fail(message, SendProblem.HistoryChanged)
-        }
+        val expected = message.content.expectedRevision ?: return fail(message, SendProblem.HistoryChanged)
+        if (client.messages(chat, 0 until 1).revision != expected) return fail(message, SendProblem.HistoryChanged)
         if (!change { it.cut(begun) }) return hold(Hold.Busy, SAVE_AGAIN)
         // The person tapped Stop, closed the session or changed it meanwhile.
         if (stop == StopState.Stopping || isHeld || queue.next(isBusy) != message) return

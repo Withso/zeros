@@ -172,7 +172,10 @@ public data class SendQueue internal constructor(
     internal fun prepared(
         id: String,
         content: MessageContent,
-    ): SendQueue = changed(id) { it.copy(content = content.copy(waitsForFiles = false)) }
+    ): SendQueue =
+        changed(id) {
+            it.copy(content = content.copy(waitsForFiles = false, expectedRevision = it.content.expectedRevision))
+        }
 
     /** From now on the session may go on from an earlier message, which ends all that the server has. */
     internal fun cut(begun: Collection<String>): SendQueue =

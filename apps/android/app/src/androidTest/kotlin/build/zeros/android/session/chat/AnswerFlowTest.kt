@@ -42,7 +42,13 @@ import build.zeros.android.cloud.SampleScenes
 import build.zeros.android.cloud.text
 import build.zeros.android.session.above.AboveFlow
 import build.zeros.android.session.composer.OtherApp
+import build.zeros.core.Placement
+import build.zeros.core.WorkspaceAddress
+import build.zeros.core.auth.AccountKey
+import build.zeros.core.chat.ChatAddress
 import build.zeros.core.live.LiveState
+import build.zeros.core.send.SendQueueChange
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -868,5 +874,39 @@ class AnswerFlowTest : AboveFlow() {
         app.waitUntil { prompts.isNotEmpty() }
         assertEquals("More precise question", prompts.single().shown)
         assertEquals("plan", prompts.single().body.text("permissionMode"))
+    }
+
+    private val owner = AccountKey("alpha", SampleAccount.ID)
+
+    @Test
+    fun anOlderOfflineCorrectionNeedsReviewBeforeRemovingHistory() {
+        val original = UUID.randomUUID().toString()
+        val correction = UUID.randomUUID().toString()
+        val address = ChatAddress(WorkspaceAddress(Placement.Cloud, SampleAccount.ORGANIZATION, workspace.id), chat.id)
+        val head = """{"order":["$correction"],"isPaused":false,"stoppedTurns":[],"readFrom":0}"""
+        val row = """{"id":"$correction","content":{"text":"Older pending correction"},
+            "options":{"agent":"claude","model":"claude-opus-5-6","effort":"high","permissionMode":"bypass"},
+            "createdAt":1,"replaces":"$original"}"""
+        runBlocking {
+            assertTrue(
+                app.sends.save(owner, address, SendQueueChange(head, mapOf(correction to row), emptySet())),
+            )
+        }
+        app.cloud.say(
+            chat,
+            SampleMessages.person("Ancient question", original, turn = "completed"),
+            SampleMessages.agent("Initial answer"),
+            SampleMessages.person("Mac wrote this"),
+            SampleMessages.agent("Mac reply"),
+        )
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
+        open()
+        app.waitUntil {
+            prompts.isNotEmpty() ||
+                compose.onAllNodesWithText("Chat changed since editing began").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertTrue(prompts.isEmpty())
+        assertTrue("Mac wrote this" in chat.range(0, 100).toString())
     }
 }
