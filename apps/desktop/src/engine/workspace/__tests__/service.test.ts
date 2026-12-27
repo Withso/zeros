@@ -5747,6 +5747,22 @@ describe("WorkspaceService", () => {
       expect(list).not.toHaveBeenCalled();
     } finally { list.mockRestore(); }
   });
+  it("reads the issues of a repository on GitHub locally and keeps them from remote clients", async () => {
+    const list = vi.spyOn(git, "listIssues").mockResolvedValue({ issues: [] }), one = vi.spyOn(git, "getIssue").mockResolvedValue({ number: 128 } as never);
+    const originUrl = "git@github.com:acme/atlas.git";
+    try {
+      expect(await svc.handle("gh.issueList", { originUrl })).toEqual({ issues: [] });
+      await svc.handle("gh.issueList", { originUrl, search: "login" });
+      expect(await svc.handle("gh.issueGet", { originUrl, number: 128 })).toEqual({ number: 128 });
+      expect([list.mock.calls, one.mock.calls]).toEqual([[[{ owner: "acme", repo: "atlas" }], [{ owner: "acme", repo: "atlas", search: "login" }]], [[{ owner: "acme", repo: "atlas", number: 128 }]]]);
+      list.mockClear();
+      one.mockClear();
+      await expect(svc.handle("gh.issueList", { originUrl: "https://gitlab.com/acme/atlas" })).rejects.toThrow();
+      await expect(svc.handle("gh.issueList", { originUrl, search: "x".repeat(201) })).rejects.toThrow();
+      await expect(svc.handle("gh.issueGet", { originUrl, number: "128/comments" })).rejects.toThrow();
+      expect([svc.isRemoteAllowed("gh.issueList"), svc.isRemoteAllowed("gh.issueGet"), list.mock.calls, one.mock.calls]).toEqual([false, false, [], []]);
+    } finally { list.mockRestore(); one.mockRestore(); }
+  });
   it("preserves the Local create-from repository PR discovery contract", async () => {
     const list = vi.spyOn(git, "listPrs").mockResolvedValue([]);
     try {
