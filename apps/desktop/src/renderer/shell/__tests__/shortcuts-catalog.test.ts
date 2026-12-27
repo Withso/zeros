@@ -121,6 +121,11 @@ describe("SHORTCUT_CATEGORIES", () => {
     expect(shortcuts.get("new-terminal")?.label).toBe("New terminal (in a terminal)");
   });
 
+  it("lists the arrows that bring earlier prompts back, beside the caret's own", () => {
+    const shortcut = SHORTCUT_CATEGORIES.find(category => category.id === "chats")!.shortcuts.find(entry => entry.id === "recall-prompts");
+    expect(shortcut).toMatchObject({ label: "Bring back earlier prompts (in empty composer)", keys: ["↑", "↓"] });
+  });
+
   it("lists every chord the command palette shows", () => {
     const listed = new Set(SHORTCUT_CATEGORIES.flatMap((category) => category.shortcuts.flatMap((shortcut) => shortcut.keys)));
     expect(PALETTE_ACTION_SHORTCUTS.length).toBeGreaterThan(0);

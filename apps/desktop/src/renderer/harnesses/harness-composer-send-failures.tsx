@@ -7,6 +7,7 @@ import { createRoot } from "react-dom/client";
 import { AgentChat } from "../features/agent/agent-chat";
 import { ActionsCtx, type SessionsActions } from "../features/agent/sessions-context";
 import { useChatSession } from "../features/agent/sessions-hooks";
+import type { AgentTextMessage } from "../features/agent/use-agent-session";
 import { BLANK, useSessionsStore } from "../features/agent/sessions-store";
 import { closeActivityForSession } from "../features/agent/session-close-lifecycle";
 import { getLiveChatDraft } from "../features/agent/composer-live-drafts";
@@ -207,11 +208,12 @@ Object.assign(window, { composerSendFailureFixture: {
   },
   // A sent message straight into the transcript, so a smoke can size it by
   // its lines.
-  post(index: number, text: string) {
+  post(index: number, text: string, more: Pick<AgentTextMessage, "autoAction"> = {}) {
     const chatId = chats[index].id, store = useSessionsStore.getState(), slot = store.sessions[chatId];
     store.patchSession(chatId, { status: "ready", messages: [...slot.messages,
-      { id: `posted-${crypto.randomUUID()}`, kind: "text" as const, role: "user" as const, text, createdAt: Date.now() }] });
+      { id: `posted-${crypto.randomUUID()}`, kind: "text" as const, role: "user" as const, text, createdAt: Date.now(), ...more }] });
   },
+  draft: (index: number) => getLiveChatDraft(chats[index].id)?.text ?? "",
   refreshCloud() { cloudRuntime?.refresh(chats[0].id); },
   cloudNative(state: "running" | "completed" | "failed" | "cancelled") {
     const chatId = chats[0].id, store = useSessionsStore.getState(), slot = store.sessions[chatId], turnId = slot.foregroundTurnId;
