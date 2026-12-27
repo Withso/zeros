@@ -346,7 +346,7 @@ export function ChatSelectionPopup({ root, active, ownsKeyboard = active, onAddS
     const target = latest.current.shown;
     if (!target || latest.current.reply) return;
     // A failed stage leaves the bar up, so the same selection can be retried.
-    if (latest.current.onAddSelection(target.markdown ?? target.text, target.text)) setDismissed(target);
+    if (latest.current.onAddSelection(target.markdown ?? target.text, target.quote ?? target.text)) setDismissed(target);
   }, []);
 
   const startReply = useCallback(() => {
@@ -364,7 +364,7 @@ export function ChatSelectionPopup({ root, active, ownsKeyboard = active, onAddS
     if (send) {
       setSending(true);
       try {
-        done = await sendReply(target.text, text);
+        done = await sendReply(target.quote ?? target.text, text);
       } catch {
         done = false;
       }
@@ -372,7 +372,7 @@ export function ChatSelectionPopup({ root, active, ownsKeyboard = active, onAddS
       if (latest.current.reply !== target) return;
       setSending(false);
     } else {
-      done = addReply(target.text, text);
+      done = addReply(target.quote ?? target.text, text);
     }
     if (!done) return;
     setDismissed(target);
@@ -489,7 +489,7 @@ export function ChatSelectionPopup({ root, active, ownsKeyboard = active, onAddS
               data-chat-reply-quote=""
               className="border-border3 text-fg3 line-clamp-2 shrink-0 border-l-2 pl-2 text-xs wrap-anywhere"
             >
-              {previewText(reply.text)}
+              {previewText(reply.quote ?? reply.text)}
             </blockquote>
             <div className="flex min-h-0 items-end gap-2">
               <Textarea

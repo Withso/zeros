@@ -90,6 +90,9 @@ describe("the words of a row, in the data and in the page", () => {
       ["Thinking", "The cookie is late. | Move it before the redirect."]],
     ["an answer with a list, a table and code", [text({ text: "I kept **both** cookies.\nThe `Session` one:\n\n- lasts 30 days\n- renews\n\n| Name | Days |\n| --- | --- |\n| cookie | 30 |\n\n```ts\nconst cookie = \"a & b\";\n```\n\nDone &amp; dusted." })],
       ["I kept both cookies. | The Session one: | lasts 30 days | renews | Name | Days | cookie | 30 | const cookie = \"a & b\"; | Done & dusted."]],
+    // A formula's letters are its drawing, so Find leaves it out on both sides.
+    ["an answer with formulas", [text({ text: "The cookie of try $n$ waits\n\n\\[\nd_n = 2^{n} \\text{ cookie}\n\\]\n\nand \\cancel stays. A bad one: \\(\\cancel{x}\\), for $5 a cookie." })],
+      ["The cookie of try  waits | and \\cancel stays. A bad one: , for $5 a cookie."]],
     ["a tool from a server", [tool({ title: "mcp__linear__create_issue", toolKind: "mcp", rawInput: { title: "Fix cookie" }, rawOutput: "Created issue 12" })],
       ["linear · create issue", "{\n  \"title\": \"Fix cookie\"\n} | Created issue 12"]],
     ["a question", [tool({ title: "Question", toolKind: "question", rawInput: { questions: [{ question: "Which **cookie**?", header: "Pick", options: [{ label: "Session", description: "thirty days" }, { label: "Device" }] }] } })],
