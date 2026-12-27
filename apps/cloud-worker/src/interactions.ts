@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { CloudV2Agent } from "@zeros/protocol/cloud-v2-relay";
+import type { CloudV2Agent, InteractionResult } from "@zeros/protocol/cloud-v2-relay";
 import type { QuestionRequest, QuestionResponse, RequestPermissionRequest, RequestPermissionResponse, SessionNotification } from "@zeros/protocol/agent-events";
 import { createMessage, type BridgeMessage } from "@zeros/protocol/messages";
 import { CLOUD_INPUT_TIMEOUT_MS } from "./drivers/shared/native-input";
 import type { SessionStore } from "./sessions/session-store";
-import { cancelledInteraction, INPUT_CANCELLED, INPUT_STOPPED, INPUT_TIMEOUT, interactionSettled, interactionStarted, type InteractionResponse, type SavedInteraction } from "./sessions/interaction-history";
+import { cancelledInteraction, INPUT_CANCELLED, INPUT_STOPPED, INPUT_TIMEOUT, interactionRecord, interactionSettled, interactionStarted, type InteractionResponse, type SavedInteraction } from "./sessions/interaction-history";
 import { WorkspaceError } from "./workspace/scope";
 
 interface Pending {
@@ -95,14 +95,15 @@ export class AgentInteractions {
     }
   }
 
-  async reply(kind: SavedInteraction["kind"], id: string, response: InteractionResponse, nativeRequestId?: string, userId?: string): Promise<void> {
+  async reply(kind: SavedInteraction["kind"], id: string, response: InteractionResponse, nativeRequestId?: string, userId?: string, replyId?: string): Promise<void> {
     const key = `${kind}:${id}`;
     const pending = this.pending.get(id);
     const matchesRequest = (native: string | undefined) => nativeRequestId === undefined || nativeRequestId === native;
     const matchesUser = (owner: string | undefined) => owner === userId;
     if (pending?.value.kind === kind && matchesRequest(pending.value.request.nativeRequestId) && matchesUser(pending.value.userId)) {
       if (!validResponse(pending.value, response)) throw new WorkspaceError("invalid-params", "This answer is not one of the requested choices.");
-      await this.finish(pending, response, undefined, false, true);
+      await this.finish(pending, response, undefined, false, { reason: "answered",
+        ...(replyId && replyId.length <= 256 ? { replyId } : {}) });
     }
     const receipt = this.settled.get(key);
     if (!receipt || !matchesRequest(receipt.nativeRequestId) || !matchesUser(receipt.userId) || receipt.answer !== answerDigest(response))
@@ -121,15 +122,17 @@ export class AgentInteractions {
     }));
   }
 
-  async dismiss(reason: string): Promise<void> {
+  async dismiss(reason: string, byPerson = false): Promise<void> {
     const parkPlan = this.owner.agentId === "claude" && (reason === INPUT_STOPPED || reason === INPUT_TIMEOUT);
-    await Promise.all([...this.pending.values()].map(pending => this.finish(pending, cancelledInteraction(pending.value, true), reason, parkPlan)));
+    const result: InteractionResult = { reason: byPerson || reason === INPUT_STOPPED ? "stopped" : reason === INPUT_TIMEOUT ? "expired" : "turn-ended" };
+    await Promise.all([...this.pending.values()].map(pending => this.finish(pending, cancelledInteraction(pending.value, true), reason, parkPlan, result)));
   }
 
-  private finish(pending: Pending, response: InteractionResponse, reason?: string, parkPlan = false, directReply = false): Promise<void> {
+  private finish(pending: Pending, response: InteractionResponse, reason?: string, parkPlan = false,
+    result: InteractionResult = { reason: !reason ? "rule" : reason === INPUT_TIMEOUT ? "expired" : "turn-ended" }): Promise<void> {
     if (pending.finishing) return reason
       ? pending.finishing.catch(() => {
-        if (this.pending.get(pending.value.id) === pending) return this.finish(pending, response, reason, parkPlan);
+        if (this.pending.get(pending.value.id) === pending) return this.finish(pending, response, reason, parkPlan, result);
       })
       : pending.finishing;
     clearTimeout(pending.timer);
@@ -142,24 +145,25 @@ export class AgentInteractions {
         if (parked) {
           await this.owner.update(parked);
           await this.owner.publish(createMessage({ type: "AGENT_PERMISSION_SETTLED", source: "engine",
-            agentId: this.owner.agentId, chatId: this.owner.chatId, permissionId: value.id,
+            agentId: this.owner.agentId, chatId: this.owner.chatId, permissionId: value.id, result: { reason: "parked" },
             sessionId: this.owner.executionId, executionId: this.owner.executionId }));
           return;
         }
       }
       const notification = interactionSettled(value, response, reason);
+      const record = interactionRecord(value, response, result);
       try {
-        await this.store.finishInteraction(this.owner.chatId, value, notification);
+        await this.store.finishInteraction(this.owner.chatId, value, notification, record);
       } catch (error) {
-        if (!directReply || !this.owner.current() || this.pending.get(value.id) !== pending) throw error;
+        if (result.reason !== "answered" || !this.owner.current() || this.pending.get(value.id) !== pending) throw error;
         retry.error = error instanceof Error ? error : new Error("Cannot save the answer.");
         return;
       }
       committed = true;
       const frame = value.kind === "question" ? createMessage({ type: "AGENT_QUESTION_SETTLED", source: "engine", agentId: this.owner.agentId,
-        chatId: this.owner.chatId, questionId: value.id, outcome: publicQuestionResponse(value.request, response as QuestionResponse).outcome })
+        chatId: this.owner.chatId, questionId: value.id, result, outcome: publicQuestionResponse(value.request, response as QuestionResponse).outcome })
         : createMessage({ type: "AGENT_PERMISSION_SETTLED", source: "engine", agentId: this.owner.agentId, chatId: this.owner.chatId,
-            permissionId: value.id, sessionId: this.owner.executionId, executionId: this.owner.executionId });
+            permissionId: value.id, ...record, sessionId: this.owner.executionId, executionId: this.owner.executionId });
       this.settled.set(`${value.kind}:${value.id}`, { frame, userId: value.userId, nativeRequestId: value.request.nativeRequestId,
         ...(reason ? {} : { answer: answerDigest(response) }) });
       if (this.settled.size > 256) this.settled.delete(this.settled.keys().next().value!);
@@ -182,8 +186,8 @@ export class AgentInteractions {
 
   private requestFrame(value: SavedInteraction): BridgeMessage {
     return value.kind === "question" ? createMessage({ type: "AGENT_QUESTION_REQUEST", source: "engine", agentId: this.owner.agentId,
-      chatId: this.owner.chatId, questionId: value.id, request: value.request }) : createMessage({ type: "AGENT_PERMISSION_REQUEST", source: "engine",
-      agentId: this.owner.agentId, chatId: this.owner.chatId, permissionId: value.id, request: value.request });
+      chatId: this.owner.chatId, questionId: value.id, ...(value.userId ? { actingUserId: value.userId } : {}), request: value.request }) : createMessage({ type: "AGENT_PERMISSION_REQUEST", source: "engine",
+      agentId: this.owner.agentId, chatId: this.owner.chatId, permissionId: value.id, ...(value.userId ? { actingUserId: value.userId } : {}), request: value.request });
   }
 }
 

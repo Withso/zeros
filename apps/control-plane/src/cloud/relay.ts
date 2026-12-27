@@ -18,7 +18,7 @@ import { isCloudV2Token } from "./tokens.js";
 import type { CloudExecutionContexts } from "./execution/store.js";
 import { ExecutionContextRevoked } from "./execution/errors.js";
 import { cloudClientReadFrame } from "./execution/clients.js";
-import { dialWorker, WorkerConnectionFailure, workerSupportsActingUser, workerSupportsCreatorLogins, workerSupportsCreatorModels, workerSupportsCreatorCommitIdentity, workerSupportsApi, workerSupportsLocalCommands, workerSupportsLocalCommandReason, workerSupportsDeviceCommands, workerSupportsWorkspaceCommands, workerSupportsAgentHandovers, workerSupportsNotifyUser, workerSupportsCheckout, workerSupportsCheckoutSource, workerSupportsMcp, workerSupportsMcpKeepRunning, workerSupportsMcpOffHere, workerSupportsMcpToolPermissions, workerSupportsMcpToolAccount, workerSupportsSetup, workerSupportsRepositoryBehavior, workerSupportsRepositoryRunActions, workerSupportsRepositorySetup, workerSupportsGithub, workerSupportsGitIdentity, workerSupportsGithubUserTokens, workerSupportsAgentInteractions, workerSupportsCodeReview, workerSupportsHistoryReplacement, workerSupportsHistoryDigests, workerSupportsHistoryBatch, workerSupportsSetupRerun, workerSupportsTurnEvents, workerSupportsLiveWaiting, workerSupportsBootTimings, workerSupportsCheckoutFailureCause, workerSupportsCheckoutUpstream, workerSupportsDirectGithub, workerSupportsEnvironment, workerSupportsEnvironmentReload, workerSupportsRuntimeUpdate, workerSupportsPushSignals, workerSupportsPush, type WorkerRoute, workerSupportsMcpMemberToolRules } from "./worker-connection.js";
+import { dialWorker, WorkerConnectionFailure, workerSupportsActingUser, workerSupportsCreatorLogins, workerSupportsCreatorModels, workerSupportsCreatorCommitIdentity, workerSupportsApi, workerSupportsLocalCommands, workerSupportsLocalCommandReason, workerSupportsDeviceCommands, workerSupportsWorkspaceCommands, workerSupportsAgentHandovers, workerSupportsNotifyUser, workerSupportsCheckout, workerSupportsCheckoutSource, workerSupportsMcp, workerSupportsMcpKeepRunning, workerSupportsMcpOffHere, workerSupportsMcpToolPermissions, workerSupportsMcpToolAccount, workerSupportsSetup, workerSupportsRepositoryBehavior, workerSupportsRepositoryRunActions, workerSupportsRepositorySetup, workerSupportsGithub, workerSupportsGitIdentity, workerSupportsGithubUserTokens, workerSupportsAgentInteractions, workerSupportsCodeReview, workerSupportsHistoryReplacement, workerSupportsHistoryDigests, workerSupportsHistoryBatch, workerSupportsContextCompact, workerSupportsSetupRerun, workerSupportsMergePreview, workerSupportsInteractionResults, workerSupportsFileSizes, workerSupportsAttachmentResume, workerSupportsTurnEvents, workerSupportsLiveWaiting, workerSupportsBootTimings, workerSupportsCheckoutFailureCause, workerSupportsCheckoutUpstream, workerSupportsDirectGithub, workerSupportsEnvironment, workerSupportsEnvironmentReload, workerSupportsRuntimeUpdate, workerSupportsPushSignals, workerSupportsPush, type WorkerRoute, workerSupportsMcpMemberToolRules } from "./worker-connection.js";
 import { LIVE_CONNECTION_UNAVAILABLE, type CloudLiveRecovery } from "./live-recovery.js";
 import { WorkerDialBackoff } from "./worker-dial-backoff.js";
 import { workerGitIdentity } from "./worker-git-identity.js";
@@ -146,7 +146,7 @@ type ConfigFlight = { worker: WebSocket; requested: boolean; force: boolean; pro
 type DeliveredPrompt = { worker: WebSocket; agentId?: string };
 type Authority = "allowed" | "revoked" | "unavailable";
 type ClientReadProof = { worker: WebSocket; contextId: string; revision: number; until: number };
-type RelayClient = { ws: WebSocket; setupRerun?: boolean; sessionId: string | null; grant?: CloudV2AppGrant; contextId?: string; tokenTimer?: NodeJS.Timeout;
+type RelayClient = { ws: WebSocket; attachmentResume?: boolean; fileSizes?: boolean; interactionResults?: boolean; mergePreview?: boolean; setupRerun?: boolean; contextCompact?: boolean; sessionId: string | null; grant?: CloudV2AppGrant; contextId?: string; tokenTimer?: NodeJS.Timeout;
   rollover?: boolean; authSent?: boolean; readProof?: ClientReadProof; openedOn?: WebSocket; opening?: Promise<boolean>;
   /** Offered prompt-receipts-v1; `receiptsAdmitted` once its admission completed and its stream frame was sent. */
   receipts?: boolean; receiptsAdmitted?: boolean;
@@ -1161,7 +1161,7 @@ export class CloudV2Relay implements PromptReceiptSink {
       if (await this.current(room) !== "allowed" || room.worker !== ws) return false;
       if (revision !== await this.deps.store.loginRevision(room.workspace.id)) { flight.requested = true; flight.force = true; continue; }
       if (room.worker !== ws || room.revoked) return false;
-      const { api: _api, agentLogins, agentModels, localCommands: _localCommands, localCommandReason: _localCommandReason, deviceCommands: _deviceCommands, notifyUser, mcpServers, mcpKeepRunning, mcpOffHere, githubPullRequests, githubUserTokens, gitIdentity: _gitIdentity, gitIdentitySource: _gitIdentitySource, agentInteractions, codeReview, historyReplacement: _historyReplacement, historyDigest: _historyDigest, historyBatch: _historyBatch, turnEvents: _turnEvents, liveWaiting: _liveWaiting, bootTimings: _bootTimings, environment, environmentReload, runtimeUpdate, pushSignals, ...legacy } = config;
+      const { api: _api, agentLogins, agentModels, localCommands: _localCommands, localCommandReason: _localCommandReason, deviceCommands: _deviceCommands, notifyUser, mcpServers, mcpKeepRunning, mcpOffHere, githubPullRequests, githubUserTokens, gitIdentity: _gitIdentity, gitIdentitySource: _gitIdentitySource, agentInteractions, codeReview, historyReplacement: _historyReplacement, historyDigest: _historyDigest, historyBatch: _historyBatch, turnEvents: _turnEvents, interactionResults: _interactionResults, liveWaiting: _liveWaiting, bootTimings: _bootTimings, environment, environmentReload, runtimeUpdate, pushSignals, ...legacy } = config;
       if (environment && !workerSupportsEnvironment(ws)) throw new Error("Cloud environment runtime support is required.");
       if (config.workspace.devFixture && !workerSupportsDevFixtureGit(ws)) throw new Error("Dev fixture Git runtime support is required.");
       const { setup, setupScript, baseCommit, github, behavior, repositories, sourceExisting, ...workspaceConfig } = config.workspace;
@@ -1193,6 +1193,7 @@ export class CloudV2Relay implements PromptReceiptSink {
         ...(workerSupportsHistoryReplacement(ws) && workerSupportsHistoryDigests(ws) ? { historyDigest: 1 } : {}),
         // history-batch-v1: offered on the dial like on HTTP, or each dial would switch batching off again.
         ...(workerSupportsHistoryBatch(ws) && this.deps.historyBatch ? { historyBatch: 1 } : {}),
+        ...(workerSupportsInteractionResults(ws) ? { interactionResults: 1 } : {}),
         ...(workerSupportsHistoryBatch(ws) && workerSupportsTurnEvents(ws) && this.deps.historyBatch && this.deps.turnEvents ? { turnEvents: 1 } : {}),
         ...(workerSupportsLiveWaiting(ws) && this.deps.liveWaiting ? { liveWaiting: 1 } : {}),
         // Offered on the dial like on HTTP: each configuration the worker applies sets or clears its cadence.
@@ -1245,9 +1246,9 @@ export class CloudV2Relay implements PromptReceiptSink {
     if (!workspace || this.closed) return reject(socket);
     const admitted = workspace;
     this.server.handleUpgrade(request, socket, head, ws => this.attachApp(admitted, epoch!, wake, sessionId, ws, executionGrant,
-      offered.includes(CLOUD_CLIENT_ROLLOVER_PROTOCOL), String(request.headers["x-zeros-client-features"] ?? "").split(",").some(v => v.trim() === "setup-rerun-v1")));
+      offered.includes(CLOUD_CLIENT_ROLLOVER_PROTOCOL), new Set(String(request.headers["x-zeros-client-features"] ?? "").split(",").map(v => v.trim()))));
   }
-  private attachApp(workspace: CloudV2Workspace, epoch: string, wake: boolean, sessionId: string | null, ws: WebSocket, grant?: CloudV2AppGrant, rollover = false, setupRerun = false): void {
+  private attachApp(workspace: CloudV2Workspace, epoch: string, wake: boolean, sessionId: string | null, ws: WebSocket, grant?: CloudV2AppGrant, rollover = false, requested: ReadonlySet<string> = new Set()): void {
     const room = this.room(workspace, epoch);
     if (!room) { ws.close(1013, "workspace_verification_unavailable"); return; }
     if (grant?.execution) room.acting = true;
@@ -1279,7 +1280,15 @@ export class CloudV2Relay implements PromptReceiptSink {
       clearTimeout(room.idleTimer); delete room.idleTimer;
       if (room.worker && workspace.state !== "running") { room.worker.terminate(); room.worker = null; room.ready = false; }
       if (!room.worker) room.workspace = workspace;
-      const client: RelayClient = { ws, sessionId, setupRerun, ...(grant ? { grant } : {}),
+      const client: RelayClient = { ws,
+        sessionId,
+        contextCompact: requested.has("context-compact-v1"),
+        attachmentResume: requested.has("attachment-resume-v1"),
+        fileSizes: requested.has("file-sizes-v1"),
+        interactionResults: requested.has("interaction-result-v1"),
+        mergePreview: requested.has("merge-preview-v1"),
+        setupRerun: requested.has("setup-rerun-v1"),
+        ...(grant ? { grant } : {}),
         rollover: rollover && !!grant?.execution?.clientInstanceId, receipts: ws.protocol === CLOUD_PROMPT_RECEIPTS_PROTOCOL };
       room.clients.set(clientId, client);
       this.metrics.count(workspace.id, "attaches"); this.metrics.max(workspace.id, "clients", room.clients.size);
@@ -1398,7 +1407,13 @@ export class CloudV2Relay implements PromptReceiptSink {
   }
 
   private async openOnWorker(room: Room, worker: WebSocket, clientId: string, client: RelayClient): Promise<boolean> {
-    const features = client.setupRerun && workerSupportsSetupRerun(worker) ? { setupRerun: true as const } : {};
+    const features = {
+      ...(client.contextCompact && workerSupportsContextCompact(worker) ? { contextCompact: true as const } : {}),
+      ...(client.attachmentResume && workerSupportsAttachmentResume(worker) ? { attachmentResume: true as const } : {}),
+      ...(client.fileSizes && workerSupportsFileSizes(worker) ? { fileSizes: true as const } : {}),
+      ...(client.interactionResults && workerSupportsInteractionResults(worker) ? { interactionResults: true as const } : {}),
+      ...(client.setupRerun && workerSupportsSetupRerun(worker) ? { setupRerun: true as const } : {}),
+    };
     if (!room.acting) {
       if (!send(worker, { t: "open", clientId, ...features })) return false;
       client.openedOn = worker;
@@ -1504,6 +1519,16 @@ export class CloudV2Relay implements PromptReceiptSink {
     // The worker ignores this empty transport frame too. It cannot release
     // data, wake a VM or turn socket keepalive into a database permission poll.
     if ((frame as { type?: unknown } | null)?.type === "HEARTBEAT") return;
+    const request = frame as { type?: string; op?: string; id?: unknown } | null;
+    const preview = request?.type === "WORKSPACE_REQUEST" && request.op === "git.mergePreview";
+    const unknown = () => {
+      if (typeof request?.id === "string" && request.id.length <= 256)
+        send(ws, { type: "WORKSPACE_RESPONSE", source: "engine", id: randomUUID(), timestamp: Date.now(),
+          requestId: request.id, op: request.op, result: { state: "unknown" } });
+    };
+    // A preview must never join the startup queue or grant permission to wake.
+    if (preview && (!room.clients.get(clientId)?.mergePreview || !room.ready || !room.worker ||
+        !workerSupportsMergePreview(room.worker))) return unknown();
     const kind = frameClass(frame);
     this.metrics.count(room.workspace.id, `app${kind}`);
     // A recent allowance covers the next app frames, so interactive requests
@@ -1516,6 +1541,7 @@ export class CloudV2Relay implements PromptReceiptSink {
     const allowed = await this.authorized(room, null, false, kind);
     this.metrics.duration(room.workspace.id, "authority", this.clock() - waited);
     if (allowed !== "allowed" || !room.clients.has(clientId)) return;
+    if (preview && (!room.ready || !room.worker || !workerSupportsMergePreview(room.worker))) return unknown();
     if (room.ready && room.worker) { await this.forward(room, room.worker, clientId, frame); return; }
     // Connection housekeeping is not explicit workspace activity. Bridge
     // payload validation still belongs to the worker when it is online.

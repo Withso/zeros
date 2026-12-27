@@ -2532,6 +2532,70 @@ describe("cloud v2 relay", () => {
     expect(activity).not.toHaveBeenCalled();
   });
 
+  it("negotiates setup and merge preview together without adding preview to the worker open frame", async () => {
+    const features = "setup-rerun-v1, merge-preview-v1, file-sizes-v1";
+    workerServer.on("headers", headers => headers.push("X-Zeros-Worker-Features: " + features));
+    const w = await worker();
+    const opening = nextMessage(w);
+    const a = await app(false, features);
+    expect(await opening).toEqual({ t: "open", clientId: expect.any(String), setupRerun: true, fileSizes: true });
+    const forwarded = nextMessage(w);
+    a.send(JSON.stringify({ type: "WORKSPACE_REQUEST", id: "preview", op: "git.mergePreview" }));
+    expect(await forwarded).toMatchObject({ t: "frame", frame: { id: "preview", op: "git.mergePreview" } });
+  });
+
+  it("answers a stopped merge preview without waking or queuing it", async () => {
+    state = "stopped"; ticketWake = false;
+    const a = await app(false, "merge-preview-v1");
+    const replies: unknown[] = [];
+    a.on("message", raw => replies.push(JSON.parse(String(raw))));
+    a.send(JSON.stringify({ type: "WORKSPACE_REQUEST", id: "preview", op: "git.mergePreview" }));
+    await vi.waitFor(() => expect(replies.length || vi.mocked(deps.wake).mock.calls.length).toBeTruthy());
+    expect(deps.wake).not.toHaveBeenCalled();
+    expect(replies[0]).toMatchObject({ type: "WORKSPACE_RESPONSE", requestId: "preview", result: { state: "unknown" } });
+    expect(connectedWorkers).toHaveLength(0);
+  });
+
+  it.each([[true, true], [false, true], [true, false]])("requires both merge preview peers (worker=%s, app=%s)", async (workerOpt, appOpt) => {
+    if (workerOpt) workerServer.on("headers", headers => headers.push("X-Zeros-Worker-Features: merge-preview-v1"));
+    const frames: any[] = [];
+    workerServer.on("connection", socket => socket.on("message", data => frames.push(JSON.parse(String(data)))));
+    const a = await app(false, appOpt ? "other, merge-preview-v1" : "merge-preview-v10");
+    await vi.waitFor(() => expect(frames.some(f => f.t === "open")).toBe(true));
+    const replies: any[] = [];
+    a.on("message", raw => replies.push(JSON.parse(String(raw))));
+    a.send(JSON.stringify({ type: "WORKSPACE_REQUEST", id: "preview", op: "git.mergePreview" }));
+    await vi.waitFor(() => expect(frames.some(f => f.t === "frame") || replies.length > 0).toBe(true));
+    expect(frames.some(f => f.t === "frame")).toBe(workerOpt && appOpt);
+    if (!workerOpt || !appOpt) expect(replies[0]).toMatchObject({ requestId: "preview", result: { state: "unknown" } });
+  });
+
+  it.each([false, true])("requests file-sizes-v1 only for an opted-in socket and worker (worker=%s)", async supported => {
+    if (supported) workerServer.on("headers", headers => headers.push("X-Zeros-Worker-Features: file-sizes-v1"));
+    const opens: unknown[] = [];
+    workerServer.on("connection", socket => socket.on("message", data => {
+      const frame = JSON.parse(String(data));
+      if (frame.t === "open") opens.push(frame);
+    }));
+    await app(false, "file-sizes-v10");
+    await vi.waitFor(() => expect(opens).toEqual([{ t: "open", clientId: expect.any(String) }]));
+    await app(false, "other, file-sizes-v1");
+    await vi.waitFor(() => expect(opens[1]).toEqual({
+      t: "open", clientId: expect.any(String), ...(supported ? { fileSizes: true } : {}),
+    }));
+  });
+
+  it.each([false, true])("requests interaction results only for an opted-in socket and worker (worker=%s)", async supported => {
+    if (supported) workerServer.on("headers", headers => headers.push("X-Zeros-Worker-Features: interaction-result-v1"));
+    const w = await worker();
+    for (const features of ["interaction-result-v10", "other, interaction-result-v1"]) {
+      const opening = nextMessage(w);
+      await app(false, features);
+      const open = await opening;
+      expect(open).toEqual({ t: "open", clientId: expect.any(String), ...(features.startsWith("other") && supported ? { interactionResults: true } : {}) });
+    }
+  });
+
   it.each([false, true])("requests setup-rerun-v1 only for an opted-in socket and worker (worker=%s)", async supported => {
     if (supported) workerServer.on("headers", headers => headers.push("X-Zeros-Worker-Features: setup-rerun-v1"));
     const opens: unknown[] = [];
@@ -2544,6 +2608,32 @@ describe("cloud v2 relay", () => {
     await app(false, "other, setup-rerun-v1");
     await vi.waitFor(() => expect(opens[1]).toEqual({
       t: "open", clientId: expect.any(String), ...(supported ? { setupRerun: true } : {}),
+    }));
+  });
+
+  it.each([false, true])("requests context-compact-v1 only for an opted-in socket and worker (worker=%s)", async supported => {
+    if (supported) workerServer.on("headers", headers => headers.push("X-Zeros-Worker-Features: context-compact-v1"));
+    const w = await worker();
+    for (const features of ["context-compact-v10", "other, context-compact-v1"]) {
+      const opening = nextMessage(w);
+      await app(false, features);
+      const open = await opening;
+      expect(open).toEqual({ t: "open", clientId: expect.any(String), ...(features.startsWith("other") && supported ? { contextCompact: true } : {}) });
+    }
+  });
+
+  it.each([false, true])("requests attachment-resume-v1 only for an opted-in socket and worker (worker=%s)", async supported => {
+    if (supported) workerServer.on("headers", headers => headers.push("X-Zeros-Worker-Features: attachment-resume-v1"));
+    const opens: unknown[] = [];
+    workerServer.on("connection", socket => socket.on("message", data => {
+      const frame = JSON.parse(String(data));
+      if (frame.t === "open") opens.push(frame);
+    }));
+    await app(false, "attachment-resume-v10");
+    await vi.waitFor(() => expect(opens).toEqual([{ t: "open", clientId: expect.any(String) }]));
+    await app(false, "other, attachment-resume-v1");
+    await vi.waitFor(() => expect(opens[1]).toEqual({
+      t: "open", clientId: expect.any(String), ...(supported ? { attachmentResume: true } : {}),
     }));
   });
 
