@@ -38,6 +38,7 @@ import React, {
 import "./settings-page.css";
 import { useRetainedViewKeys } from "../../shell/use-retained-view-keys";
 import { useScrollMemoryRef } from "../../shell/scroll-memory";
+import { getLastInputModality } from "../../shared/ui/overlay-focus";
 import { useInstantViewSwitch } from "../../shared/ui/use-instant-view-switch";
 import { useSettingsEscape } from "./settings-escape";
 import {
@@ -169,7 +170,7 @@ import {
 import { isAnalyticsOptedOut } from "../../platform/observability/analytics/consent";
 import { setAnalyticsEnabled } from "../../platform/observability/analytics/posthog";
 import { useAuth } from "../auth";
-import { accountSessionKey } from "../team/control-plane";
+import { accountSessionKey, type OrganizationSummary } from "../team/control-plane";
 import { AccountSessionsGroup } from "./account-sessions-group";
 import {
   accountAuthenticationProvider,
@@ -497,12 +498,29 @@ export function SettingsPage() {
   const { me } = useTeams();
   const organizationId = organization ? isDeviceOrganizationEntry(organization) ? null : organization.id : getActiveOrganizationIdSnapshot();
   const owner = settingsOwnerKey(me?.user.id ?? "pending", organizationId);
+  // The remount below takes the menu that made the choice with it, so its own focus return finds no button.
+  const activeId = organization?.id;
+  const organizationTrigger = useRef<HTMLButtonElement>(null), refocusFrom = useRef<string | null>(null);
+  const organizationChosen = useCallback((chosen: OrganizationSummary) => {
+    keepSettingsInShellTab();
+    refocusFrom.current = chosen.id !== activeId && getLastInputModality() === "keyboard" ? owner : null;
+  }, [activeId, owner]);
+  useEffect(() => {
+    const from = refocusFrom.current;
+    refocusFrom.current = null;
+    if (from !== null && from !== owner && (!document.activeElement || document.activeElement === document.body))
+      organizationTrigger.current?.focus({ preventScroll: true });
+  }, [activeId, owner]);
   // Remount on owner changes so retained panels, secrets and drafts cannot cross owners.
   // Only the device entry is Personal; a default organization has an organization's pages.
-  return <ScopedSettingsPage key={owner} owner={owner} personal={owner === "local"} />;
+  return <ScopedSettingsPage key={owner} owner={owner} personal={owner === "local"}
+    organizationTrigger={organizationTrigger} onOrganizationChosen={organizationChosen} />;
 }
 
-function ScopedSettingsPage({ owner, personal }: { owner: string; personal: boolean }) {
+function ScopedSettingsPage({ owner, personal, organizationTrigger, onOrganizationChosen }: {
+  owner: string; personal: boolean;
+  organizationTrigger: React.RefObject<HTMLButtonElement>; onOrganizationChosen(organization: OrganizationSummary): void;
+}) {
   const local = personal;
   const cloudEnabled = isFeatureEnabled("cloud-workspaces");
   const unified = isFeatureEnabled("unified-workspaces");
@@ -841,7 +859,7 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
             role="tablist"
             aria-label="Settings sections"
           >
-            <OrganizationSwitcher onOrganizationChanged={keepSettingsInShellTab} />
+            <OrganizationSwitcher triggerRef={organizationTrigger} onOrganizationChanged={onOrganizationChosen} />
             {unified ? (
               <>
                 {unifiedGroups.map((group) => {

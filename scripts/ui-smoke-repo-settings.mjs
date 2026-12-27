@@ -2,11 +2,13 @@ import { join } from "node:path";
 import { expect } from "@playwright/test";
 import { runCloudEnvironmentSmoke } from "./ui-smoke-cloud-environment.mjs";
 import { runCloudProjectSettingsSmoke } from "./ui-smoke-cloud-project-settings.mjs";
+import { runSettingsOrganizationFocusSmoke } from "./ui-smoke-settings-organization-focus.mjs";
 
 export async function runRepoSettingsSmoke({ page, check }) {
   await page.goto(
     `${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-repo-settings.html`,
   );
+  await runSettingsOrganizationFocusSmoke({ page, check });
   const navigation = page.locator("[data-repo-settings-navigation]");
   const tab = (name) => navigation.getByRole("tab", { name, exact: true });
   const repositories = page.getByRole("navigation", {

@@ -126,14 +126,18 @@ export function OrganizationSwitcher({
   onOrganizationChanged,
   variant = "row",
   triggerClassName,
+  triggerRef,
 }: {
   onOpenSettings?: () => void;
-  onOrganizationChanged?: () => void;
+  /** After a choice, also of the organization already active. */
+  onOrganizationChanged?: (organization: OrganizationSummary) => void;
   /** row: Settings' 32px nav row. rail: the icon rail's 24px tile; Settings
    * and Log out live on their own rail items there. action: a button that
    * says "Switch organization", for a page this organization can't show. */
   variant?: "row" | "rail" | "action";
   triggerClassName?: string;
+  /** The row variant's button. */
+  triggerRef?: React.Ref<HTMLButtonElement>;
 }) {
   const [open, setOpen] = useState(false);
   const {
@@ -234,6 +238,7 @@ export function OrganizationSwitcher({
         // stay whole.
         <DropdownMenuTrigger asChild>
           <Button
+            ref={triggerRef}
             type="button"
             variant="ghost"
             className="text-fg1 hover:bg-(--surface-hover) data-[state=open]:bg-(--surface-hover) [&_svg]:text-fg3 h-8 w-fit max-w-full min-w-0 self-start justify-start gap-2 rounded-md border-0 px-2 py-0 text-xs leading-4.5 font-medium [&_svg]:size-3.5 [&_svg]:shrink-0"
@@ -269,7 +274,7 @@ export function OrganizationSwitcher({
                   organization.id,
                   organization.isPersonal,
                 );
-                onOrganizationChanged?.();
+                onOrganizationChanged?.(organization);
               }}
             >
               <OrganizationIcon organization={organization} />
