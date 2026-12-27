@@ -92,6 +92,7 @@ const gatewayState = new URLSearchParams(location.search).get("gatewayState") ==
   ? "needs-auth" : "error";
 const inventoryProviders: string[] = [];
 Object.defineProperty(RuntimeClient.prototype, "status", {
+  configurable: true,
   get: () => "connected",
 });
 RuntimeClient.prototype.connect = () => Promise.resolve();

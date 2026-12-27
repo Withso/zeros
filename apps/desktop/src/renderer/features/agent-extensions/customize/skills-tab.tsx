@@ -40,6 +40,7 @@ import { useRecoveringRead } from "../../../state/use-recovering-read";
 import { createExtensionResource, extensionResource } from "../extensions-cache";
 import { AttentionDot } from "./customize-view-picker";
 import { ListSection } from "./list-section";
+import { CUSTOMIZE_ROW, CUSTOMIZE_ROW_QUIET_TEXT } from "./row-text";
 import { ReadOnlySkillDrawerContent, SkillDrawerContent } from "./skill-drawer";
 import { copyInput, mineKey, skillLists, skillRowLine, skillWhere, type SkillRepository, type SkillRow } from "./skills-view-model";
 
@@ -357,6 +358,7 @@ export function useCustomizeSkills({ repoRoot, repositories = NO_REPOSITORIES, o
         <ListRow
           ref={(node) => { if (node) rowButtons.current.set(row.key, node); else rowButtons.current.delete(row.key); }}
           variant="settings"
+          className={CUSTOMIZE_ROW}
           selected={selected}
           aria-haspopup="dialog"
           aria-expanded={selected}
@@ -371,8 +373,8 @@ export function useCustomizeSkills({ repoRoot, repositories = NO_REPOSITORIES, o
         >
           <span aria-hidden="true" className={cn("bg-selected-bg text-fg2 flex size-7 shrink-0 items-center justify-center rounded-md", dimmed && "opacity-50")}><Book className="size-3.5" /></span>
           <span className="flex min-w-0 flex-1 flex-col gap-px">
-            <span data-skill-name="" className={cn("truncate text-xs leading-4.5", dimmed ? "text-fg3" : "text-fg1")}>{row.entry.name}</span>
-            <span className={cn("truncate text-3xxs leading-4", row.attention ? "text-yellow-text" : "text-fg3")}>{skillRowLine(row)}</span>
+            <span data-skill-name="" className={cn("truncate text-xs leading-4.5", dimmed ? CUSTOMIZE_ROW_QUIET_TEXT : "text-fg1")}>{row.entry.name}</span>
+            <span className={cn("truncate text-3xxs leading-4", row.attention ? "text-yellow-text" : CUSTOMIZE_ROW_QUIET_TEXT)}>{skillRowLine(row)}</span>
           </span>
         </ListRow>
         {trailing}
