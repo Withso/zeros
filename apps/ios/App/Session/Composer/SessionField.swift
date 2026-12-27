@@ -110,8 +110,8 @@ extension SessionModel {
         return ComposerTiles(items: composer.items, waits: composer.waits, thumbnails: composer.thumbnails,
                              flying: composer.flying, actions: ComposerTileActions(
                                 open: { [weak self] id in
-                                    if let review = composer.items.first(where: { $0.id == id })?.review {
-                                        self?.openReview(review)
+                                    if let item = composer.items.first(where: { $0.id == id }), item.review != nil {
+                                        self?.openReview(item)
                                     } else { field.viewing = id }
                                 },
                                 remove: { [weak self] in self?.remove(tile: $0) },
