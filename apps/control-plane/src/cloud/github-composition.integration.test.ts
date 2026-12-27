@@ -197,6 +197,32 @@ database("cloud GitHub composition", () => {
     expect((await history(workspace.id)).status).toBe(404);
   });
 
+  it("returns the latest verified name for a merged repository after transfer", async () => {
+    owner = "former";
+    const { workspace } = await fixture();
+    const read = async () => {
+      fetcher.mockImplementation(async (value, init) => new URL(String(value)).pathname.endsWith("/pulls/7")
+        ? Response.json({ ...pull(), state: "closed", merged_at: "2026-02-02T01:02:03Z" })
+        : defaultFetch(value, init));
+      await services.service.execute(workspace.id, userId, { op: "gh.prGet", params: { prNumber: 7 } });
+      return (await services.mergedPulls(workspace.id, userId)).items;
+    };
+    expect(await read()).toMatchObject([{ repository: "former/project", number: 7 }]);
+    owner = "current";
+    expect(await read()).toMatchObject([{ repository: "current/project", number: 7 }]);
+  });
+
+  it("removes merged records only when workspace history is revoked", async () => {
+    const { workspace } = await fixture();
+    await pool.query(`INSERT INTO cloud_v2_merged_pulls(workspace_id,repository_id,repository,pr_number,merged_at,head_sha)
+      VALUES ($1,42,'current/project',7,now(),$2)`, [workspace.id, head]);
+    const count = async () => (await pool.query("SELECT 1 FROM cloud_v2_merged_pulls WHERE workspace_id=$1", [workspace.id])).rowCount;
+    await workspaces.revoke(workspace.id, false);
+    expect(await count()).toBe(1);
+    await workspaces.revoke(workspace.id, true);
+    expect(await count()).toBe(0);
+  });
+
   it("omits a reused branch's unrelated merge and pages by number inside the verified repository", async () => {
     const { workspace } = await fixture();
     fetcher.mockImplementation(async (value, init) => new URL(String(value)).pathname.endsWith("/pulls/7")
