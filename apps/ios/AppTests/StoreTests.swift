@@ -1668,6 +1668,36 @@ struct StoreTests {
         #expect(!open.sender.atWork && !open.sender.canStop && !later.sender.atWork)
     }
 
+    /// The chat you looked at last in a workspace is still known after the app was closed, until you lose the workspace.
+    @Test func theLastChatOfAWorkspaceIsKeptPastTheLaunch() throws {
+        let name = "last-chats-\(UUID().uuidString)", settings = try #require(UserDefaults(suiteName: name))
+        defer { settings.removePersistentDomain(forName: name) }
+        let owner = OrganizationKey(account: FixtureTransport.account, organizationID: "org")
+        func launched(_ settings: UserDefaults?) -> ChatRegistry {
+            ChatRegistry(owner: owner, cache: GRDBChatCache.inMemory(), transport: FixtureTransport(), metadata: { _ in nil },
+                         settings: settings)
+        }
+        let one = owner.workspace("ONE"), two = owner.workspace("two")
+        let first = launched(settings)
+        for (workspace, chat) in [(one, "a"), (two, "b"), (one, "c")] { first.shown(ChatCacheKey(workspace: workspace, chatID: chat)) }
+        #expect(first.lastShown(in: one) == "c" && first.lastShown(in: two) == "b")
+
+        // Leaving the organization or signing in again keeps them.
+        first.invalidate()
+        let second = launched(settings)
+        #expect(second.lastShown(in: one) == "c" && second.lastShown(in: two) == "b")
+        second.invalidate(workspace: one)
+        #expect(second.lastShown(in: one) == nil && launched(settings).lastShown(in: one) == nil)
+        #expect(launched(settings).lastShown(in: two) == "b" && launched(nil).lastShown(in: two) == nil)
+
+        // Only so many, and the oldest goes first.
+        let third = launched(settings)
+        for number in 0..<130 { third.shown(ChatCacheKey(workspace: owner.workspace("w\(number)"), chatID: "x")) }
+        #expect(settings.stringArray(forKey: ChatRegistry.lastChatsKey)?.count == 128)
+        #expect(third.lastShown(in: two) == nil && third.lastShown(in: owner.workspace("w1")) == nil)
+        #expect(third.lastShown(in: owner.workspace("w2")) == "x")
+    }
+
     @Test func chatRetentionDoesNotDuplicateLiveStoresOrMixOwners() async throws {
         let owner = OrganizationKey(account: FixtureTransport.account, organizationID: "org")
         let registry = ChatRegistry(owner: owner, cache: GRDBChatCache.inMemory(), transport: FixtureTransport(),
