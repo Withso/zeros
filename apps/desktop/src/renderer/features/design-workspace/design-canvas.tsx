@@ -302,7 +302,7 @@ import {
 import { designRuntimeFrameState, useDesignRuntimeStore, waitForDesignRuntimeFrame } from "./state/design-runtime-store";
 import { cancelDesignFrameIntentDwell, clearDesignFrameIntent, noteDesignFrameIntent, noteDesignPointerMoved, primeDesignFrameIntent,
   useDesignFrameIntent } from "./state/design-frame-intent";
-import { useDesignFramesToRead } from "./state/design-frame-roots";
+import { readOpenedDesignFrame, useDesignFramesToRead } from "./state/design-frame-roots";
 import { useDesignFrameResidency } from "./state/use-design-frame-residency";
 import { designFramePreparationProblem, designFrameViews, designFramesAtPresentedGeometry, designPresentedFrame, isPreparedDesignFrame, type DesignFrameView } from "./state/design-frame-view";
 import { DesignPassiveSelectionPublisher } from "./state/design-passive-selection";
@@ -6910,7 +6910,27 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         loop.author(latestStyles);
       };
 
+      // A source change can replace the document while the pointer is still.
+      // Feed the held size through the same preview and measurement as a move
+      // once the new document has measured this layer.
+      const owner = captureDesignPageOwner(workspaceId);
+      const selection = designWorkspaceView(workspaceId);
+      const stopFollowing = gestureMode === "move" ? undefined : useDesignRuntimeStore.subscribe(({ byWorkspace }) => {
+        if (!moved) return;
+        const next = byWorkspace[workspaceId]?.frames[frame.file]?.detailsByNode[details.oid];
+        if (!next || next.sourceVersion === previewInput.sourceVersion) return;
+        const runtime = designFrameRuntime(workspaceId, frame.file);
+        if (runtime?.sourceVersion !== next.sourceVersion || runtime.isActive?.() === false) return;
+        const current = designWorkspaceView(workspaceId);
+        if (!isCurrentDesignPageOwner(owner) || current.activeTheme !== selection.activeTheme ||
+          current.selectionEvent !== selection.selectionEvent || next.tag !== details.tag ||
+          next.layout?.parentId !== details.layout?.parentId || !overlay.isConnected) return;
+        previewInput.sourceVersion = next.sourceVersion;
+        loop.author(latestStyles);
+      });
+
       const cleanup = (committing = false) => {
+        stopFollowing?.();
         if (committing) loop.finish();
         else loop.stop();
         paintGuides({});
@@ -9928,6 +9948,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             ? "deepest"
             : "plain",
         additive: pointer.shiftKey,
+        open: (wanted, press) => readOpenedDesignFrame(workspaceId, frame.file, wanted, press),
         owner: canvasPageOwner,
       });
       void selection
@@ -9988,6 +10009,23 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const selectUnpreparedFrame = useLatestCallback((event: React.PointerEvent<HTMLElement>, description: DesignFrameView) => {
     if (!active || !workspaceId || spacePressedRef.current || handToolRef.current) return;
     event.stopPropagation();
+    const shown = designPresentedFrame(description);
+    if (shown && folder && event.button === 0 && (event.metaKey || event.ctrlKey)) {
+      const bounds = event.currentTarget.getBoundingClientRect();
+      void selectDesignFrameBodyAtLocation({
+        workspaceId,
+        folder,
+        frame: shown,
+        reading: true,
+        x: ((event.clientX - bounds.left) * shown.width) / bounds.width,
+        y: ((event.clientY - bounds.top) * shown.height) / bounds.height,
+        intent: "deepest",
+        additive: event.shiftKey,
+        open: (wanted, press) => readOpenedDesignFrame(workspaceId, shown.file, wanted, press),
+        owner: canvasPageOwner,
+      }).catch(() => {});
+      return;
+    }
     void selectDesignFrame(workspaceId, description, { selected: true, additive: event.shiftKey, owner: canvasPageOwner }).catch(() => {});
   });
   const enterFrame = useLatestCallback((event: React.MouseEvent<HTMLElement>, frame: DesignCanvasFrameWire) => {
