@@ -37,7 +37,7 @@ import { OfflineLine, PausedLine, PendingCard, ProEndedBar, RestoreBar, blockerL
 import { BotComposer } from "./bot-composer";
 import { BotRetryLine } from "./bot-retry-line";
 import { allowFile, refuseFile, refusedFiles, useRefusedFiles } from "./bot-files";
-import { discardPendingSend, sendToBot, settlePendingSend, takePendingSend, usePendingSend } from "./bot-send";
+import { discardPendingSend, pendingSend, sendToBot, settlePendingSend, takePendingSend, usePendingSend, type PendingSend } from "./bot-send";
 import { STOP_WAIT_MS, checkStop, endStop, noteStop, runningRequest, stopBot, stopOutcome, tellOverdue, useBotStop, type BotStopDeps, type BotStopResult } from "./bot-stop";
 import { BotThread } from "./bot-thread";
 import { openBotResult, useCurrentGate } from "./bot-open";
@@ -45,7 +45,14 @@ import { LifecycleConfirm, lifecycleErrorText, runBotAction, settleBotAction } f
 import { mergeDrafts, QueueEdit, type QueueEditDeps } from "./bot-queue-edit";
 import {
   blockerTitle,
+  changeableOptions,
+  choiceOf,
   dockKind,
+  fieldChoice,
+  isModelGone,
+  isOffered,
+  lostItsModel,
+  modelName,
   recoveryOf,
   retryableTurn,
   botIsBusy,
@@ -58,11 +65,15 @@ import {
   profileModelSummary,
   queueAction,
   queueCountLabel,
+  sameChoice,
+  sameModel,
+  takesChoice,
   wakeFailed,
+  type ModelChoice,
   type SendBlocker,
 } from "./bots-model";
-import { botHistoryCache, botKey, readWholeHistory, refreshBot, rereadBot, useBotHistory, useBotProfile, useBotProjects, useOnline, useWatchBot, type BotsScope } from "./bots-data";
-import { botDraft, setBotDraft } from "./bots-nav";
+import { botHistoryCache, botKey, botProfileCache, publishTaken, readWholeHistory, refreshBot, refreshBotOptions, rereadBot, useBotHistory, useBotOptions, useBotProfile, useBotProjects, useOnline, useWatchBot, type BotsScope } from "./bots-data";
+import { botDraft, botPick, setBotDraft, setBotPick, useBotPick } from "./bots-nav";
 
 const NO_MESSAGES: BotMessage[] = [];
 /** Before a Stop is called unconfirmed, the conversation is read once more: a missed change is no reason. */
@@ -121,6 +132,28 @@ export function BotView({ scope, summary, active, needsPro = false, onOpenGenera
   const unanswered = !stopOverdue && !withoutPro && lifecycle === "active" && last?.role === "user" &&
     (setupFailed || recovery !== "replace" && wakeFailed(history.data) && wakeFailed(last)) ? last : null;
   const didntWake = !!unanswered;
+
+  // ── The model of the next message ──
+  // Each message carries the one the field shows. An older service takes none: every message goes to the Bot's own.
+  const choices = useBotOptions(closed || archived || withoutPro ? null : scope);
+  const options = choices.data;
+  const own = useMemo(() => (profile.data ? choiceOf(profile.data) : null), [profile.data]);
+  const picked = useBotPick(key);
+  const namesModel = takesChoice(options, history.data) || (!options && !!picked);
+  const changeable = useMemo(() => changeableOptions(options, own?.agent), [options, own?.agent]);
+  const chosen = own && namesModel ? fieldChoice({ picked, queue, own, options: changeable }) : null;
+  const noModel = !!own && namesModel && !chosen ? "No models are available to this organization" : undefined;
+  const pickModel = useCallback((choice: ModelChoice) => setBotPick(key, choice), [key]);
+  /** A message that never started keeps its model, unless the person picked another one since or its own is gone. */
+  const retryModel = (message: BotMessage): ModelChoice | undefined => {
+    const before = message.choice ?? own;
+    return chosen && (picked || (changeable && before && !isOffered(changeable, before))) ? chosen : undefined;
+  };
+  /** The service took a message with this model: a pick that was for it is used up. */
+  const pickSent = useCallback((choice: ModelChoice | undefined) => {
+    if (sameChoice(botPick(key), choice)) setBotPick(key, null);
+  }, [key]);
+
   // A paused Bot, a lost machine, one that didn't wake and an unconfirmed Stop refuse new sends:
   // the draft stays editable until Resume, Recover, Retry or Check again. A closed conversation and one without Pro take none.
   const refusesSendRef = useRef(false);
@@ -226,14 +259,16 @@ export function BotView({ scope, summary, active, needsPro = false, onOpenGenera
 
   /** The service sends the named request again, once; this window never sends it. */
   const retryingRef = useRef(false);
-  const retryWake = useCallback(async (messageId: string) => {
+  const retryWake = useCallback(async (messageId: string, choice?: ModelChoice) => {
     if (retryingRef.current) return;
     retryingRef.current = true;
     setBusy("recover");
-    const failed = await retryBotWake(scope.organizationId, id, revision, messageId).then(() => null, (error: unknown) => ({ error }));
+    const failed = await retryBotWake(scope.organizationId, id, revision, messageId, ...(choice ? [choice] as const : [])).then(() => null, (error: unknown) => ({ error }));
+    if (failed && isModelGone(failed.error)) refreshBotOptions(scope);
     // Read what happened before anything is offered again: an answer may be lost, or another window was first.
     const fresh = await rereadBot(scope, id);
     if (!fresh) refresh();
+    if (!failed || sameChoice(botProfileCache.peekSnapshot(key).data, choice)) pickSent(choice);
     if (failed && (!fresh || wakeFailed(fresh) || fresh.failureReason === "start_failed")) {
       const botName = profile.data?.name ?? summary.name;
       // A service that doesn't know this Retry answers 400, in words for developers.
@@ -242,15 +277,24 @@ export function BotView({ scope, summary, active, needsPro = false, onOpenGenera
     }
     retryingRef.current = false;
     setBusy(null);
-  }, [id, profile.data?.name, refresh, revision, scope, setupFailed, summary.name]);
+  }, [id, key, pickSent, profile.data?.name, refresh, revision, scope, setupFailed, summary.name]);
 
-  const send = useCallback(async (text: string, retry?: "same-key" | "new-key", options: { keepDraft?: boolean } = {}) => {
-    if (refusesSendRef.current) return;
-    if (!retry && !options.keepDraft) setDraft("");
-    await sendToBot(scope.organizationId, id, key, text, retry ? { retry } : {});
+  const send = async (text: string, retry?: "same-key" | "new-key", { keepDraft = false } = {}) => {
+    // Without a model only the request that already went out can be asked for again.
+    if (refusesSendRef.current || (noModel && retry !== "same-key") || (!retry && isUnsent(pendingSend(key)))) return;
+    if (!retry && !keepDraft) setDraft("");
+    // A pick that is gone was already replaced on screen: that one is what is sent now, and what it's for.
+    if (retry !== "same-key" && chosen && picked && !sameChoice(picked, chosen)) setBotPick(key, chosen);
+    const outcome = await sendToBot(scope.organizationId, id, key, text, { retry, choice: chosen ?? undefined });
+    if (outcome.kind === "blocked") {
+      if (outcome.blocker.kind === "failed") refreshBotOptions(scope);
+    } else {
+      publishTaken(scope, id, outcome.choice, outcome.kind === "queued" ? outcome.item : undefined);
+      pickSent(outcome.choice);
+    }
     // Dispatch advances the Bot's revision even when the send is refused.
     refresh();
-  }, [id, key, refresh, scope.organizationId, setDraft]);
+  };
 
   const itemOf = (itemId: string): BotQueueItem | undefined => queue.find((item) => item.id === itemId);
 
@@ -263,6 +307,27 @@ export function BotView({ scope, summary, active, needsPro = false, onOpenGenera
       refresh();
     }
   }, [refresh]);
+
+  /** The first waiting message goes out with its own model. One that lost it takes the field's. */
+  const sendWaiting = async (item: BotQueueItem) => {
+    const choice = lostItsModel(item) ? chosen : null;
+    setBusy("send-queue");
+    try {
+      await sendBotQueueItem(scope.organizationId, id, item.id, item.revision, ...(choice ? [choice] as const : []));
+      if (choice) {
+        publishTaken(scope, id, choice);
+        pickSent(choice);
+      }
+    } catch (error) {
+      if (isModelGone(error)) refreshBotOptions(scope);
+      // The card itself says that its model is gone, unless it already did.
+      const fresh = isModelGone(error) && !choice ? await rereadBot(scope, id) : null;
+      if (!lostItsModel(fresh?.queue.find((entry) => entry.id === item.id))) toast.error(errorText(error, "Couldn’t send"));
+    } finally {
+      refresh();
+      setBusy(null);
+    }
+  };
 
   // ── Editing a queued message ──
   const editRef = useRef<QueueEdit | null>(null);
@@ -369,9 +434,12 @@ export function BotView({ scope, summary, active, needsPro = false, onOpenGenera
   const live = !running || stopOverdue ? null : stop ? { ...running, label: "Stopping" } : running;
   const name = profile.data?.name ?? summary.name;
   const avatar = profile.data?.avatar ?? summary.avatar;
-  const modelText = profile.data
-    ? profileModelSummary(profile.data.agent, profile.data.model, profile.data.effort, profile.data.fast)
-    : "";
+  const summaryOf = (choice: ModelChoice | null) => (choice ? profileModelSummary(choice.agent, choice.model, choice.effort, choice.fast) : "");
+  const modelText = summaryOf(own);
+  // A message that is edited keeps its model.
+  const editedItem = editing ? itemOf(editing.id) : undefined;
+  const shownModel = editedItem ? editedItem.choice ?? own : chosen ?? own;
+  const modelMenu = changeable?.agents.length && shownModel && !editing && !closed ? { options: changeable, choice: shownModel, onChange: pickModel } : null;
 
   // ── Dock: one surface above the composer (bots-model dockKind) ──
   const blocked = pending?.state === "blocked" && pending.blocker ? pending : null;
@@ -391,7 +459,11 @@ export function BotView({ scope, summary, active, needsPro = false, onOpenGenera
   const scopeReason = recovery === "replace" && projectScope === undefined
     ? (profile.readError ? `Couldn’t load ${name}’s details` : `Loading ${name}’s details`)
     : undefined;
-  const queueRows: PendingRow[] = queue.map((item) => ({ id: item.id, text: item.text, editable: !withoutPro }));
+  const markOf = (choice: ModelChoice | null | undefined) =>
+    (choice && own && !sameModel(choice, own) ? { agent: choice.agent, name: modelName(options, choice) } : undefined);
+  const queueRows: PendingRow[] = queue.map((item) => ({
+    id: item.id, text: item.text, editable: !withoutPro, model: lostItsModel(item) ? undefined : markOf(item.choice),
+  }));
   const rowHandlers = {
     // A change begun before Pro ended waits with its text, and goes on with Pro.
     editingId: withoutPro ? null : editing?.id ?? null,
@@ -405,7 +477,11 @@ export function BotView({ scope, summary, active, needsPro = false, onOpenGenera
   // A message a blocker kept heads the queue in every card. While another row
   // is edited it stays put: taking it back would mix it into that row's text.
   const keptRows: PendingRow[] = blocked
-    ? [{ id: "held", text: blocked.text, editable: !withoutPro && !editing && blocked.blocker?.kind !== "unconfirmed" }, ...queueRows]
+    ? [{
+        id: "held", text: blocked.text, editable: !withoutPro && !editing && blocked.blocker?.kind !== "unconfirmed",
+        // Only a message that is asked for again keeps the model it was sent with.
+        model: repeatsItself(blocked.blocker) ? markOf(blocked.choice) : undefined,
+      }, ...queueRows]
     : queueRows;
   const keptRowHandlers = {
     ...rowHandlers,
@@ -445,6 +521,7 @@ export function BotView({ scope, summary, active, needsPro = false, onOpenGenera
           check: () => void send(blocked.text, "same-key"),
           reconnect: onReconnect,
           review: onOpenGeneral,
+          noModel,
         })}
         {...keptRowHandlers}
       />
@@ -465,8 +542,8 @@ export function BotView({ scope, summary, active, needsPro = false, onOpenGenera
           label: "Retry",
           icon: "retry",
           busy: busy === "recover",
-          disabledReason: editingReason,
-          onClick: () => void retryWake(unanswered.id),
+          disabledReason: editingReason ?? noModel,
+          onClick: () => void retryWake(unanswered.id, retryModel(unanswered)),
         } : null}
         {...keptRowHandlers}
       />
@@ -501,6 +578,8 @@ export function BotView({ scope, summary, active, needsPro = false, onOpenGenera
     );
   } else if (kind === "queue") {
     const first = queue[0]!;
+    const lost = !withoutPro && lifecycle === "active" && lostItsModel(first);
+    const lostModel = lost ? first.choice ?? own : null;
     const pendingAction: PendingAction | null = withoutPro ? null : action === "resume" || lifecycle === "paused"
       ? { label: "Resume", icon: "resume", busy: busy === "resume", onClick: () => void runAction("resume") }
       : action === "send"
@@ -508,18 +587,16 @@ export function BotView({ scope, summary, active, needsPro = false, onOpenGenera
             label: "Send",
             icon: "send",
             busy: busy === "send-queue",
-            disabledReason: editingReason,
-            onClick: () => {
-              setBusy("send-queue");
-              void queueWrite("Couldn’t send", () => sendBotQueueItem(scope.organizationId, id, first.id, first.revision))
-                .finally(() => setBusy(null));
-            },
+            // Which model it takes has to be on screen first.
+            disabledReason: editingReason ?? (lost ? noModel ?? (chosen && options ? undefined : choices.readError ? "Couldn’t load models" : "Loading models") : undefined),
+            onClick: () => void sendWaiting(first),
           }
         : null;
     dock = (
       <PendingCard
         kind="queue"
-        title={queueCountLabel(keptRows.length)}
+        title={lostModel ? `${modelName(options, lostModel)} isn’t available any more` : queueCountLabel(keptRows.length)}
+        lead={lost ? <TriangleAlert className="text-red-text size-3.5" strokeWidth={1.5} aria-hidden="true" /> : undefined}
         rows={keptRows}
         action={pendingAction}
         {...keptRowHandlers}
@@ -531,7 +608,7 @@ export function BotView({ scope, summary, active, needsPro = false, onOpenGenera
 
   // A turn that ended without an answer on a healthy machine: its outcome note
   // in the thread carries Retry, which sends the request again as a new send.
-  const retry = withoutPro ? null : retryableTurn(messages, { lifecycle, activity, queueLength: queue.length, recovery, pending: !!pending || didntWake });
+  const retry = withoutPro || noModel ? null : retryableTurn(messages, { lifecycle, activity, queueLength: queue.length, recovery, pending: !!pending || didntWake });
 
   const recoverHint = recovery && !didntWake ? "Recover to send" : undefined;
   const wakeReason = didntWake ? `${failureTitle}.${recovery ? " Retry to send." : ""}` : undefined;
@@ -584,6 +661,7 @@ export function BotView({ scope, summary, active, needsPro = false, onOpenGenera
         ) : history.error && (
           <BotRetryLine cause="Couldn’t refresh" tone="yellow" onRetry={history.refresh} />
         ))}
+        {noModel && !closed && !archived && <BotRetryLine cause={noModel} busy={choices.loading || choices.refreshing} onRetry={choices.refresh} />}
         {dock}
         {withoutPro ? (
           <ProEndedBar
@@ -599,8 +677,9 @@ export function BotView({ scope, summary, active, needsPro = false, onOpenGenera
             value={draft}
             onChange={setDraft}
             onSubmit={() => void (editing ? endEdit(true) : send(draft))}
-            agent={profile.data?.agent ?? ""}
-            modelSummary={modelText}
+            agent={shownModel?.agent ?? ""}
+            modelSummary={summaryOf(shownModel)}
+            modelMenu={modelMenu}
             running={botIsBusy(activity) && !stopOverdue}
             stopping={!!stop}
             onStop={() => void requestStop()}
@@ -611,7 +690,7 @@ export function BotView({ scope, summary, active, needsPro = false, onOpenGenera
             disabledReason={editing ? undefined
               : stopOverdue ? "Stop not confirmed. Check it first."
               : lifecycle === "paused" ? `${name} is paused. Resume to send.`
-                : recoverHint ?? wakeReason ?? (blocked?.blocker?.kind === "unconfirmed" ? "Check the pending message first" : undefined)}
+                : recoverHint ?? wakeReason ?? (blocked ? "Check the pending message first" : isUnsent(pending) ? "Sending the last message" : noModel)}
             hint={stopOverdue ? undefined : recoverHint}
           />
         )}
@@ -628,9 +707,15 @@ export function BotView({ scope, summary, active, needsPro = false, onOpenGenera
   );
 }
 
+/** Kept, or still on its way: it may come back, and there is room for one. */
+const isUnsent = (pending: PendingSend | null): boolean => !!pending && pending.state !== "accepted";
+
+/** Its answer may be lost: only the same request, with the same model, finds out. */
+const repeatsItself = (blocker: SendBlocker | null): boolean => blocker?.kind === "unconfirmed" || blocker?.kind === "offline";
+
 function blockerAction(
   blocker: SendBlocker,
-  handlers: { retry: () => void; check: () => void; reconnect: () => void; review: () => void },
+  handlers: { retry: () => void; check: () => void; reconnect: () => void; review: () => void; noModel?: string },
 ): PendingAction | null {
   switch (blocker.kind) {
     // Sending is switched off in the service: a retry can only be refused again.
@@ -639,7 +724,7 @@ function blockerAction(
     case "offline": return { label: "Retry", icon: "retry", onClick: handlers.check };
     case "reconnect": return { label: "Reconnect", icon: "reconnect", onClick: handlers.reconnect };
     case "project": return { label: "Review", icon: "review", onClick: handlers.review };
-    default: return { label: "Retry", icon: "retry", onClick: handlers.retry };
+    default: return { label: "Retry", icon: "retry", disabledReason: handlers.noModel, onClick: handlers.retry };
   }
 }
 

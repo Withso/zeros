@@ -15,6 +15,7 @@ import {
   type BotMessage,
   type BotOptions,
   type BotProfile,
+  type BotQueueItem,
   type BotSummary,
 } from "../../platform/cloud-bots";
 import { getCloudProjects, type CloudProjects } from "../../platform/cloud-github-levels";
@@ -31,7 +32,7 @@ import { forgetBotEdits } from "./bot-edits";
 import { forgetRefusedFiles } from "./bot-files";
 import { discardPendingSend, forgetPendingSends } from "./bot-send";
 import { forgetStops } from "./bot-stop";
-import { botsOffered, fitChoice, isRefused, missingBotAgent, modelsDiffer } from "./bots-model";
+import { botsOffered, fitChoice, isRefused, missingBotAgent, modelsDiffer, type ModelChoice } from "./bots-model";
 import { forgetBotsScope } from "./bots-nav";
 
 export interface BotsScope {
@@ -235,6 +236,16 @@ export async function rereadBot(scope: BotsScope, botId: string): Promise<BotHis
 
 export function refreshBotsList(scope: BotsScope): void {
   botsListCache.invalidate(scopeKey(scope));
+}
+
+/** The service took a message. Its model, or its place among the waiting
+ * ones, shows at once, while the Bot is read again. */
+export function publishTaken(scope: BotsScope, botId: string, choice: ModelChoice | undefined, waiting?: BotQueueItem): void {
+  const key = botKey(scope, botId);
+  const history = waiting && botHistoryCache.peekSnapshot(key).data;
+  if (history && !history.queue.some((item) => item.id === waiting.id)) botHistoryCache.patchData(key, { ...history, queue: [...history.queue, waiting] });
+  const profile = !waiting && choice && botProfileCache.peekSnapshot(key).data;
+  if (profile) botProfileCache.patchData(key, { ...profile, ...choice });
 }
 
 /** A saved profile shown at once, while its row is read again. */

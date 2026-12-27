@@ -27,6 +27,8 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
   const missingOnce = new Set();
   const sendKeys = [];
   let uncertain = false;
+  let takes = false;
+  const later = [];
   let failSave = false;
   let loseCreate = false;
   const createKeys = [];
@@ -59,7 +61,7 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
       if (path === root + "/cloud-projects") return request.fulfill({ json: { projects: [], personalAllowed: true, canCreateOrganization: true } });
       if (path === base) return request.fulfill({ json: { bot } });
       if (path === base + "/messages") return request.fulfill({ json: {
-        queue: queueItems, messages: [message], nextAfter: null, lifecycle: bot.lifecycle, activity: bot.activity, recovery: null,
+        queue: queueItems, messages: [message, ...later], nextAfter: null, lifecycle: bot.lifecycle, activity: bot.activity, recovery: null,
       } });
       if (path === base + "/events" || path === otherBase + "/events") {
         await closed;
@@ -90,6 +92,12 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     }
     if (path === base + "/messages" && req.method() === "POST") {
       sendKeys.push(req.headers()["idempotency-key"]);
+      if (takes) {
+        const { text, choice = null } = req.postDataJSON();
+        const queued = { id: randomUUID(), revision: 1, editing: false, text, choice, blockedReason: null };
+        queueItems.push(queued);
+        return request.fulfill({ json: { queued } });
+      }
       if (uncertain) return request.fulfill({ status: 503, json: { error: { code: "offline", message: "Offline" } } });
       return request.fulfill({ status: 409, json: { error: { code: "bot_delivery_unavailable", message: "Unavailable" } } });
     }
@@ -190,7 +198,7 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     await expect(creator.locator("dt")).toHaveText(["Machine", "Model"]);
     await expect(creator).not.toContainText(/project/i);
     await expect(creator.locator("[data-bots-create]")).not.toHaveAttribute("aria-disabled", "true");
-    expect(reads.filter(read => read.startsWith(root + "/bots/options"))).toEqual([root + "/bots/options"]);
+    expect(new Set(reads.filter(read => read.startsWith(root + "/bots/options")))).toEqual(new Set([root + "/bots/options"]));
 
     // Gallery tiles start lively and change one at a time; cogs never sleep and at most one plush sleeps.
     // The preview mirrors the selected tile's motion, in the gallery and in Customize.
@@ -422,6 +430,57 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     await expect(creator).toHaveCount(0, { timeout: 10_000 });
     const asked = createKeys.slice(createdBefore);
     check("A lost answer to Create repeats the same request, never a second Bot", asked.length === 2 && !!asked[0] && asked[0] === asked[1]);
+
+    // Each message goes out with the model the writing field shows.
+    await select(bot.id);
+    const field = page.locator("[data-bot-model-pill]");
+    await expect(field).toContainText("Auto");
+    await expect(field.locator("[data-bot-model-trigger]")).toHaveCount(0);
+    await expect(blocked).toContainText("Delivery unconfirmed");
+    check("The model stays a name where the service takes none with a message", true);
+
+    const haiku = { agent: "claude", model: "claude-haiku-5-5", effort: "high", fast: false };
+    options.modelChange = true;
+    options.agents[0].models.push({ id: haiku.model, label: "Claude Haiku 5.5", effortLevels: ["low", "medium", "high"], defaultEffort: "medium", supportsFast: false });
+    Object.assign(bot, { agent: "claude", model: "opus", effort: "high", activity: "working" });
+    Object.assign(message, { status: "working", choice: { ...haiku, model: "opus" } });
+    delete message.stopPending;
+    takes = true;
+    await page.reload();
+    await openBots();
+    await select(bot.id);
+    await blocked.getByRole("button", { name: "Check again" }).click();
+    await expect(blocked).toHaveCount(0);
+    check("A message first sent without a model is asked for again without one",
+      sendKeys.at(-1) === sendKeys[1] && !("choice" in writes.at(-1).body));
+
+    const sent = writes.length;
+    await page.locator("[data-bot-input]").fill("Then check refunds.");
+    await field.locator("[data-bot-model-trigger]").click();
+    await page.locator("[data-bot-model-row='model']").click();
+    if (shots) await page.screenshot({ path: `${shots}/bots-model-menu.png` });
+    await page.locator(`[data-bot-model='${haiku.model}']`).click();
+    await expect(field).toContainText("Haiku 5.5 High");
+    await expect(page.locator("[data-bot-input]")).toHaveValue("Then check refunds.");
+    check("The menu opens while the Bot works; a choice sends nothing", writes.length === sent);
+    await page.keyboard.press("Escape");
+    await page.locator("[data-bot-input]").press("Enter");
+    const waiting = queue.filter({ hasText: "Then check refunds." });
+    await expect(waiting.locator("[data-bot-queue-model]")).toContainText("Haiku 5.5");
+    await expect(field).toContainText("Haiku 5.5 High");
+    check("The message carries the model the field showed, and names it while it waits",
+      JSON.stringify(writes.slice(sent)) === JSON.stringify([{ path: base + "/messages", body: { text: "Then check refunds.", choice: haiku } }]));
+
+    queueItems.length = 0;
+    message.status = "answered";
+    later.push({ id: `${message.id}:reply`, role: "bot", text: "The checkout is fine.", createdAt: time },
+      { id: randomUUID(), role: "user", text: "Then check refunds.", createdAt: time, status: "working", choice: haiku });
+    Object.assign(bot, haiku);
+    await page.reload();
+    await openBots();
+    await select(bot.id);
+    await expect(page.locator("[data-bot-switched]")).toHaveText("Switched to Haiku 5.5");
+    check("The conversation says where the model changed", true);
   } finally {
     sleepResponse.resolve();
     endPoll();

@@ -3,7 +3,7 @@
 // while a turn runs. Past portraits stay still; only the live line moves.
 
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
-import { FileText, GitBranch, Lock, RotateCw, SquareTerminal } from "lucide-react";
+import { ArrowLeftRight, FileText, GitBranch, Lock, RotateCw, SquareTerminal } from "lucide-react";
 
 import type { BotMessage, BotResult } from "../../platform/cloud-bots";
 import { cn } from "../../shared/ui/cn";
@@ -11,8 +11,9 @@ import { Button } from "../../shared/ui/primitives/button";
 import { PROMPT_SURFACE_RADIUS } from "../agent/composer-shell";
 import { LocalLinkHtml } from "../agent/local-links/text";
 import { renderMarkdown } from "../agent/markdown";
+import { ToolName } from "../agent/renderers/tool-label";
 import { BotAvatar, normalizeAvatar, type BotAvatarConfig, type LooseBotAvatar } from "./avatar";
-import { threadEntries, turnOutcome } from "./bots-model";
+import { modelName, threadEntries, turnOutcome } from "./bots-model";
 import type { PendingSend } from "./bot-send";
 
 export interface BotThreadProps {
@@ -80,6 +81,8 @@ export function BotThread(props: BotThreadProps) {
             {entries.map((entry) =>
               entry.kind === "stamp" ? (
                 <p key={entry.key} className="text-fg3 m-0 mt-3 text-center text-3xxs leading-4">{entry.label}</p>
+              ) : entry.kind === "switch" ? (
+                <SwitchLine key={entry.key} name={modelName(undefined, entry.choice)} />
               ) : entry.message.role === "user" ? (
                 <UserBubble
                   key={entry.key}
@@ -107,6 +110,16 @@ export function BotThread(props: BotThreadProps) {
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+/** The chat's own row for another model, in line with the Bot's answers. */
+function SwitchLine({ name }: { name: string }) {
+  return (
+    <div className="flex min-h-7 min-w-0 items-center gap-2 pl-8" data-bot-switched="">
+      <ArrowLeftRight className="text-fg3 size-3 shrink-0" aria-hidden="true" />
+      <ToolName label={`Switched to ${name}`} capped={false} className="text-fg1" />
     </div>
   );
 }

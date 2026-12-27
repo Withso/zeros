@@ -4,6 +4,7 @@
 
 import type {
   BotActivity,
+  BotChoice,
   BotHistory,
   BotLifecycle,
   BotMessage,
@@ -210,12 +211,7 @@ export function fitFast(model: BotModel | undefined, fast: boolean): boolean {
   return fast && model?.supportsFast === true;
 }
 
-export interface ModelChoice {
-  agent: BotOptions["agents"][number]["id"];
-  model: string;
-  effort: string | null;
-  fast: boolean;
-}
+export type ModelChoice = BotChoice;
 
 export function modelOf(options: BotOptions | undefined, agent: string, model: string): BotModel | undefined {
   return options?.agents.find((entry) => entry.id === agent)?.models.find((entry) => entry.id === model);
@@ -237,6 +233,59 @@ export function fitChoice(options: BotOptions, previous: Partial<ModelChoice> = 
     fast: fitFast(model, previous.fast ?? false),
   };
 }
+
+// ── The model of the next message ───────────────────────────
+
+export const choiceOf = ({ agent, model, effort, fast }: ModelChoice): ModelChoice => ({ agent, model, effort, fast });
+
+export const sameChoice = (a: ModelChoice | null | undefined, b: ModelChoice | null | undefined): boolean =>
+  !!a && !!b && sameModel(a, b) && a.effort === b.effort && a.fast === b.fast;
+
+/** Effort and Fast are settings of one model; only another model is named in the conversation. */
+export const sameModel = (a: ModelChoice, b: ModelChoice): boolean => a.agent === b.agent && a.model === b.model;
+
+/** The service holds this message: its model is gone, and Send may give it another one. */
+export const lostItsModel = (item: BotQueueItem | undefined): boolean => item?.blockedReason === "model_unavailable";
+
+/** What the next message can go out with: the models of the Bot's own agent, or every agent's where
+ * the service can change that too. Null where it can't change, or isn't known to. */
+export function changeableOptions(options: BotOptions | undefined, agent: ModelChoice["agent"] | undefined): BotOptions | null {
+  if (!options?.modelChange || !agent) return null;
+  return options.agentChange ? options : { ...options, agents: options.agents.filter((entry) => entry.id === agent) };
+}
+
+/** Whether a request may name its model. Until the options are read, a model
+ * in the conversation shows it; an older service gets none. */
+export function takesChoice(options: BotOptions | undefined, history: Pick<BotHistory, "messages" | "queue"> | null | undefined): boolean {
+  if (options) return !!options.modelChange;
+  return [...history?.queue ?? [], ...history?.messages ?? []].some((entry) => entry.choice);
+}
+
+export function isOffered(options: BotOptions, choice: ModelChoice): boolean {
+  const model = modelOf(options, choice.agent, choice.model);
+  return !!model && (choice.effort === null || model.effortLevels.includes(choice.effort)) && (!choice.fast || model.supportsFast);
+}
+
+/** The model the writing field shows, and every send from it takes: what the person picked, else that
+ * of the last waiting message that isn't held, else the Bot's own. One that is gone gives way to what
+ * New Bot would take from the Bot's own agent; null when that agent has none left. */
+export function fieldChoice(state: {
+  picked: ModelChoice | null;
+  queue: readonly BotQueueItem[];
+  own: ModelChoice;
+  options: BotOptions | null;
+}): ModelChoice | null {
+  const { options, own } = state;
+  const last = [...state.queue].reverse().find((item) => item.choice && !item.blockedReason)?.choice;
+  const wanted = state.picked ?? last ?? own;
+  if (!options || isOffered(options, wanted)) return wanted;
+  const agents = options.agents.filter((entry) => entry.id === own.agent);
+  return agents.length ? fitChoice({ agents }, wanted) : null;
+}
+
+/** A model in a card or a line of the conversation: "Opus 5.5". */
+export const modelName = (options: BotOptions | undefined, choice: ModelChoice): string =>
+  displayModelLabel(choice.agent, modelLabel(options, choice.agent, choice.model));
 
 export function changeAgent(options: BotOptions, choice: ModelChoice, agent: ModelChoice["agent"]): ModelChoice {
   if (agent === choice.agent) return choice;
@@ -367,6 +416,11 @@ export function isMissing(error: unknown): boolean {
   return error instanceof ControlPlaneError && error.status === 404;
 }
 
+/** The service no longer offers the model a request names. */
+export function isModelGone(error: unknown): boolean {
+  return error instanceof ControlPlaneError && error.code === "bot_model_unavailable";
+}
+
 export function isRevisionConflict(error: unknown): boolean {
   return error instanceof ControlPlaneError && error.status === 409 &&
     (error.code === "bot_revision_conflict" || error.code === "revision_conflict" || error.code === "conflict");
@@ -392,11 +446,14 @@ export function errorText(error: unknown, fallback: string): string {
 /** Thread entries in order, with a day stamp before the first message of each day. */
 export type ThreadEntry =
   | { kind: "stamp"; key: string; label: string }
-  | { kind: "message"; key: string; message: BotMessage; lastOfRun: boolean; withheldEnd?: true };
+  | { kind: "message"; key: string; message: BotMessage; lastOfRun: boolean; withheldEnd?: true }
+  /** This request went out with another model than the one before it. */
+  | { kind: "switch"; key: string; choice: ModelChoice };
 
 export function threadEntries(messages: readonly BotMessage[], now = Date.now()): ThreadEntry[] {
   const out: ThreadEntry[] = [];
   let day = "";
+  let previous: ModelChoice | null | undefined;
   messages.forEach((message, index) => {
     const at = new Date(message.createdAt);
     const thisDay = Number.isNaN(at.getTime()) ? "" : at.toDateString();
@@ -407,6 +464,11 @@ export function threadEntries(messages: readonly BotMessage[], now = Date.now())
     const next = messages[index + 1];
     out.push({ kind: "message", key: message.id, message, lastOfRun: !next || next.role !== message.role,
       ...(message.replyWithheld && !next?.replyWithheld ? { withheldEnd: true as const } : {}) });
+    if (message.role !== "user") return;
+    // Said only when both are known.
+    if (previous && message.choice && !sameModel(previous, message.choice))
+      out.push({ kind: "switch", key: `switch:${message.id}`, choice: message.choice });
+    previous = message.choice;
   });
   return out;
 }
