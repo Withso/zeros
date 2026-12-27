@@ -117,6 +117,20 @@ internal class WholePhone {
         }
     }
 
+    /** Again as long as [screen] is there, and never on the next one: that can show the same words. */
+    fun tapToLeave(
+        screen: String,
+        words: String,
+    ) {
+        val pattern = Regex(words)
+        waitFor(screen)
+        waitUntil({ "a tap on “$words” never leaves “$screen”" }) {
+            if (isThere(screen)) places(pattern).firstOrNull()?.let(::tap)
+            SystemClock.sleep(ANSWER)
+            !isThere(screen)
+        }
+    }
+
     fun tap(place: Rect) {
         run("input tap ${place.centerX()} ${place.centerY()}")
     }
