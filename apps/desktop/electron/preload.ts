@@ -122,6 +122,7 @@ const ALLOWED_COMMANDS = new Set<string>([
   "cloud_account_stream_live",
   "cloud_workspace_capability",
   "cloud_chat_cache",
+  "list_code_fonts",
   "detect_open_apps",
   "choose_open_app",
   "remove_open_app",

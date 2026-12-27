@@ -116,7 +116,7 @@ function langForTool(tool: AgentToolMessage): string {
 // monospace, fg1 code surface (shiki tokens override fg1 when highlighted).
 // The one code style in chat: 13/20 mono, as in markdown blocks and Read.
 const OUTPUT_CLASS =
-  "px-3 py-2 font-mono text-xs leading-5 text-fg1 [&_pre]:whitespace-pre-wrap [&_pre]:break-words";
+  "px-3 py-2 font-code text-xs leading-5 text-fg1 [&_pre]:whitespace-pre-wrap [&_pre]:break-words";
 
 /** A failed MCP call of the agent's own, one waiting for sign-in (D36) or a call
  * to a removed server shows once as the chat's toast above the composer

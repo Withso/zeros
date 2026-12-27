@@ -191,7 +191,7 @@ export const CodeWithGutter = memo(function CodeWithGutter({
   return (
     <div
       className={cn(
-        "flex min-w-0 font-mono text-xs",
+        "flex min-w-0 font-code text-xs",
         CODE_LEADING,
         className,
       )}

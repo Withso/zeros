@@ -80,7 +80,7 @@ function SkillProblem({ tone, title, detail, code, reload }: {
         {reload}
       </div>
       {code ? (
-        <pre className="bg-bg1 text-fg2 m-0 max-h-40 overflow-auto rounded-md px-3 py-2 font-mono text-3xxs leading-4 whitespace-pre">{code}</pre>
+        <pre className="bg-bg1 text-fg2 m-0 max-h-40 overflow-auto rounded-md px-3 py-2 font-code text-3xxs leading-4 whitespace-pre">{code}</pre>
       ) : null}
     </div>
   );

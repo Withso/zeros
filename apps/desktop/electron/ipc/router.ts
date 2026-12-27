@@ -134,6 +134,7 @@ const commandTable: Record<string, CommandHandler> = {
   open_in_terminal: notImpl("open_in_terminal", 3),
   open_agent_config: notImpl("open_agent_config", 3),
   open_install_terminal: notImpl("open_install_terminal", 3),
+  list_code_fonts: notImpl("list_code_fonts", 1),
   detect_open_apps: notImpl("detect_open_apps", 3),
   choose_open_app: notImpl("choose_open_app", 3),
   remove_open_app: notImpl("remove_open_app", 3),
