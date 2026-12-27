@@ -27,6 +27,7 @@ struct StoreTests {
         #expect(read.value == 1 && read.failed)
         await read.load { throw CancellationError() }
         #expect(read.value == 1 && !read.failed)
+        #expect(read.ended == 3, "However a read ends, it is told")
     }
 
     @Test func homeStatusesFollowLiveTurnsAndAFinishIsUnreadUntilOpened() async throws {

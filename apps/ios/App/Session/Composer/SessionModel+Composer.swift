@@ -42,7 +42,7 @@ extension SessionModel {
 
     private func showFile(_ path: String) {
         fieldFocused = false
-        present("file-" + path) { SessionPillFileSheet(path: path, requests: self.requests) }
+        open(file: path)
     }
 
     // MARK: Another chat
@@ -151,41 +151,6 @@ struct SessionChatsToAdd: View {
                     for key in [here] + keys { group.addTask { await workspaces.loadSessions(in: key) } }
                 }
             }
-    }
-}
-
-/// A file of the workspace, to read.
-private struct SessionPillFileSheet: View {
-    let path: String
-    let requests: any WorkspaceRequests
-    @State private var text: String?
-    @State private var problem: String?
-
-    var body: some View {
-        SessionSheet(title: (path as NSString).lastPathComponent) {
-            ScrollView {
-                if let text {
-                    Text(verbatim: text).font(.custom("GeistMono-Regular", size: 13, relativeTo: .footnote))
-                        .foregroundStyle(ZerosColor.ink).textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(20)
-                } else if let problem {
-                    Text(verbatim: problem).font(.body).foregroundStyle(ZerosColor.secondary)
-                        .frame(maxWidth: .infinity).padding(.top, 120)
-                } else {
-                    ProgressView().padding(.top, 120)
-                }
-            }
-        }
-        .task {
-            do {
-                let answer = try await requests.request("file.read", ["path": .string(path)], timeout: .seconds(20))
-                if case .object(let fields) = answer, case .string(let words) = fields["content"] { text = words } else {
-                    problem = String(localized: "This file can’t be shown")
-                }
-            } catch WorkspaceRequestFailure.asleep {
-                problem = String(localized: "The workspace is asleep")
-            } catch { problem = String(localized: "Couldn’t open this file") }
-        }
     }
 }
 

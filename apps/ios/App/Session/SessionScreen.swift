@@ -6,7 +6,7 @@ import ZerosCore
 struct SessionScreen: View {
     @State private var model: SessionModel
     /// The screen's own bottom inset: the home indicator's, or the keyboard's while it shows.
-    @State private var safeBottom: CGFloat = 0
+    @State private var safeBottom = BottomGap.ofWindow
     @Environment(\.scenePhase) private var scenePhase
 
     init(store: ChatStore, scope: OrganizationStores, showStatus: @escaping () -> Void,
@@ -25,7 +25,10 @@ struct SessionScreen: View {
             .scrollEdgeEffectHidden(true, for: .bottom)
             .safeAreaInset(edge: .top, spacing: 0) { SessionNoticeBar(model: model) }
             // Not a safeAreaBar: on iOS 26.5 the field in one never learns that it has the keyboard.
-            .safeAreaInset(edge: .bottom, spacing: 0) { bottom.background(alignment: .bottom) { fade } }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                // A chat that can't be shown has nothing to write to.
+                if !SessionTimelineState.current(model).isQuiet { bottom.background { fade } }
+            }
             .readsBottomInset(into: $safeBottom)
             .background(ZerosColor.canvas)
             .sessionDrop(model: model)
@@ -37,14 +40,17 @@ struct SessionScreen: View {
                 ToolbarItem(placement: .topBarTrailing) { SessionMoreMenu(model: model) }
             }
             .sessionWorkspace(model)
-            .sheet(item: $model.sheet) { $0.content() }
+            .sheet(item: $model.sheet) { $0.content().sessionOver(model, inSheet: true) }
+            .sessionOver(model, inSheet: false)
             .navigationDestination(item: $model.pushed) { $0.content() }
+            .environment(model)
             // Live questions, while a turn runs. Going to the background closes the connection, and coming back opens it
             // again, when the workspace sends what it still waits on.
             .task(id: scenePhase == .background ? nil : model.listensTo) {
                 guard scenePhase != .background, let agent = model.listensTo else { return }
                 await store.asks.run(store.key, agentId: agent)
             }
+            .sessionFollowsTasks(model)
             .task(id: store.key) {
                 let workspaces = model.workspaces, workspace = model.workspace
                 async let options: Void = workspaces.loadAgentOptions(workspace)
@@ -65,15 +71,26 @@ struct SessionScreen: View {
         .animation(.snappy(duration: 0.25), value: model.fieldIsOpen)
         .animation(.snappy(duration: 0.3), value: model.field.gap(safeBottom))
     }
-    /// The chat fades out behind the message field, from a little above it. It goes on past the screen's edges: with the
-    /// iPhone on its side the safe area leaves the sides open.
+
+    /// The chat fades out behind the message field and what stands above it, from a little higher, so no line of it shows
+    /// between two of them. It goes on past the screen's edges: with the iPhone on its side the safe area leaves the
+    /// sides open.
     private var fade: some View {
         VStack(spacing: 0) {
             LinearGradient(colors: [ZerosColor.canvas.opacity(0), ZerosColor.canvas], startPoint: .top, endPoint: .bottom)
                 .frame(height: 55)
-            ZerosColor.canvas.frame(height: 101)
+            ZerosColor.canvas
         }
-        .padding(EdgeInsets(top: 0, leading: -80, bottom: -80, trailing: -80))
+        .padding(EdgeInsets(top: -16, leading: -80, bottom: -80, trailing: -80))
         .allowsHitTesting(false)
+    }
+}
+
+extension BottomGap {
+    /// The home indicator's inset, before a screen has measured its own: what stands at its bottom is then right from
+    /// the first picture on.
+    @MainActor static var ofWindow: CGFloat {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        return scenes.first?.keyWindow?.safeAreaInsets.bottom.rounded() ?? 0
     }
 }

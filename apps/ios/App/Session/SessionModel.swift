@@ -32,6 +32,11 @@ final class SessionModel {
     @ObservationIgnored private let select: (ChatCacheKey) -> Void
     @ObservationIgnored let showStatus: () -> Void
 
+    /// The chat as it is shown, and the workspace's background tasks.
+    let chat = SessionChat()
+    /// The pictures and files of the workspace.
+    @ObservationIgnored lazy var files = SessionFiles.shared(by: self)
+
     /// The message field has the keyboard.
     var fieldFocused = false { didSet { if fieldFocused { showsCards = false } } }
     let field = SessionField()
@@ -46,6 +51,10 @@ final class SessionModel {
 
     var sheet: SessionDestination?
     var pushed: SessionDestination?
+    /// Pictures over the whole screen.
+    var cover: SessionPictureShow?
+    /// A second sheet over the first, such as a file opened from a group's steps.
+    var over: SessionDestination?
 
     /// A small card asked for its whole self: your words stay in the field, and the cards are whole until you write on.
     private var showsCards = false
@@ -78,15 +87,12 @@ final class SessionModel {
     var isArchived: Bool { row?.archivedAt != nil }
     var isAsleep: Bool { row?.state == .known(.stopped) }
     /// You may read here and not write.
-    var isViewOnly: Bool {
-        guard let row else { return false }
-        return scope.organization()?.viewOnly == true || !row.access(for: workspace.account.accountID).allowsExecution
-    }
+    var isViewOnly: Bool { scope.isViewOnly(workspace) }
     /// The organization turned Cloud workspaces off. What is there can still be read.
-    var isCloudOff: Bool { scope.organization()?.workspaceCapabilities.cloud == false }
+    var isCloudOff: Bool { scope.isCloudOff }
     /// Whether there is a message field. An archived workspace, a closed chat and one you may only read have none, and
     /// questions there show without buttons.
-    var canWrite: Bool { row != nil && !isArchived && !isViewOnly && !isCloudOff && !isClosed }
+    var canWrite: Bool { scope.mayWrite(in: workspace) && !isClosed }
 
     /// The agent works on this chat, or your message is on its way to it.
     var isWorking: Bool { store.sender.atWork }
@@ -168,4 +174,19 @@ final class SessionModel {
 
     /// The one notice under the title: what just happened, else how the chat stands.
     var notice: SessionNotice? { said ?? SessionNotices.current(self) }
+}
+
+/// What you may do in a workspace, also before one of its chats is open.
+extension OrganizationStores {
+    var isCloudOff: Bool { organization()?.workspaceCapabilities.cloud == false }
+
+    func isViewOnly(_ workspace: ChatCacheKey.Workspace) -> Bool {
+        guard let row = workspaces.document(workspace) else { return false }
+        return organization()?.viewOnly == true || !row.access(for: workspace.account.accountID).allowsExecution
+    }
+
+    func mayWrite(in workspace: ChatCacheKey.Workspace) -> Bool {
+        guard let row = workspaces.document(workspace) else { return false }
+        return row.archivedAt == nil && !isViewOnly(workspace) && !isCloudOff
+    }
 }

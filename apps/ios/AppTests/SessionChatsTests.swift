@@ -137,7 +137,9 @@ import ZerosCore
 
     @Test func aNewChatStandsOnTopUntilTheServerListsIt() async throws {
         let place = try await Place("chats-idle", chat: "brand-new"), model = place.model
-        #expect(!model.isListed && model.chat.name == "New chat" && place.open.first == "brand-new" && place.open.count == 3)
+        #expect(!model.isListed && model.listedChat.name == "New chat" && place.open.first == "brand-new" && place.open.count == 3)
+        let words = SessionTitleMenu.words(model)
+        #expect(words.title == "New chat" && words.place == SessionTitleMenu.title(model) && words.detail == model.row?.repository.repositoryName)
         #expect(model.isBlank)
         model.newChat()
         #expect(place.gone.isEmpty, "An empty new chat is there already")
@@ -195,13 +197,13 @@ import ZerosCore
 
     @Test func closingTheChatOnScreenGoesToTheLastOneUsed() async throws {
         let place = try await Place("chats") { $0.live = .idle }, model = place.model
-        await model.close(model.chat).value
+        await model.close(model.listedChat).value
         #expect(place.gone == ["bottom-bar"] && model.isClosed)
     }
 
     @Test func closingTheOnlyChatStartsANewOne() async throws {
         let place = try await Place("chats-idle") { $0.otherChats = [] }, model = place.model
-        await model.close(model.chat).value
+        await model.close(model.listedChat).value
         #expect(place.gone.count == 1 && model.isClosed)
         let next = try #require(place.gone.first)
         #expect(model.workspaces.isStarted(ChatCacheKey(workspace: model.workspace, chatID: next)))
@@ -209,18 +211,18 @@ import ZerosCore
 
     @Test func aChatNeverSentIsJustLeft() async throws {
         let place = try await Place("chats-idle", chat: "brand-new"), model = place.model
-        #expect(model.canClose(model.chat))
-        await model.close(model.chat).value
+        #expect(model.canClose(model.listedChat))
+        await model.close(model.listedChat).value
         #expect(place.gone == [SessionSample.chatID] && model.work.closed == nil)
         #expect(await place.told.isEmpty)
 
         let alone = try await Place("chats-idle", chat: "brand-new") { $0.chat["archived"] = true; $0.otherChats = [] }
-        #expect(!alone.model.canClose(alone.model.chat), "There is nothing to go to")
+        #expect(!alone.model.canClose(alone.model.listedChat), "There is nothing to go to")
     }
 
     @Test func aWorkingChatAsksFirstAndThenStops() async throws {
         let place = try await Place("chats"), model = place.model
-        let chat = model.chat
+        let chat = model.listedChat
         await model.close(chat).value
         #expect(model.work.question == .close(chat) && place.open.count == 5)
         #expect(await place.told.isEmpty)
@@ -263,9 +265,9 @@ import ZerosCore
 
     @Test func whereYouOnlyReadNothingIsChanged() async throws {
         let place = try await Place("chats-idle") { $0.workspace["readOnly"] = true }, model = place.model
-        #expect(!model.canStartChat && !model.canEditChats && !model.canClose(model.chat))
+        #expect(!model.canStartChat && !model.canEditChats && !model.canClose(model.listedChat))
         let older = try await Place("chats-idle") { $0.workspace["chatEdits"] = .null }
-        #expect(older.model.canStartChat && !older.model.canEditChats && !older.model.canClose(older.model.chat))
+        #expect(older.model.canStartChat && !older.model.canEditChats && !older.model.canClose(older.model.listedChat))
     }
 
     // MARK: Archiving

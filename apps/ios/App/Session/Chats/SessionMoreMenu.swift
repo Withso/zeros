@@ -33,7 +33,7 @@ struct SessionMoreMenu: View {
     }
 
     @ViewBuilder private var chat: some View {
-        let chat = model.chat
+        let chat = model.listedChat
         if model.isListed {
             if model.canEditChats, !chat.isClosed { item("Rename", "lucide-pencil") { model.askForName(of: chat) } }
             SessionShareMenu(model: model)
@@ -67,7 +67,7 @@ private struct SessionShareMenu: View {
             Section {
                 if let link = model.chatLink {
                     Button { model.copyLink() } label: { Label { Text("Copy link") } icon: { Image("lucide-link") } }
-                    ShareLink(item: link, subject: Text(verbatim: model.chat.name), preview: SharePreview(model.chat.name)) { share }
+                    ShareLink(item: link, subject: Text(verbatim: model.listedChat.name), preview: SharePreview(model.listedChat.name)) { share }
                 } else {
                     Button { model.shareTranscript() } label: { share }
                 }

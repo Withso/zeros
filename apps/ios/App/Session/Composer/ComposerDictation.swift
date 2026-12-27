@@ -28,7 +28,7 @@ struct ComposerDictationBar: View {
         }
         .padding(.horizontal, 10)
         .frame(height: ComposerSize.closedHeight)
-        .glassEffect(.regular, in: .capsule)
+        .glassEffect(.board, in: .capsule)
         .onChange(of: isListening, initial: true) { _, isListening in waitingSince = isListening ? nil : .now }
         .sensoryFeedback(.start, trigger: isListening) { _, isListening in isListening }
     }

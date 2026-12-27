@@ -527,7 +527,7 @@ final class SessionDesk {
         case .continueThen(let time): perform { try await self.goOn(from: trouble, at: time) }
         // The button's menu has set the model before.
         case .chooseModel: perform { try await self.goOn(from: trouble) }
-        case .compact:
+        case .compact, .compactAgain:
             perform {
                 guard await self.asks.compact() else { return self.hooks.say(String(localized: "Couldn’t compact this chat")) }
                 self.close(trouble)

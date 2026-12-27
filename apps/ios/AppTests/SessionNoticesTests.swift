@@ -42,6 +42,25 @@ import ZerosCore
         #expect(asleep.notice == nil && asleep.isAsleep && asleep.canWrite)
     }
 
+    /// A workspace that needs a newer app opens on its chat, to read.
+    @Test func aWorkspaceForANewerAppCanBeRead() async throws {
+        let app = AppDependencies(transport: FixtureTransport(), credentials: { FixtureTransport.account },
+                                  cache: GRDBChatCache.inMemory(), now: { .now }, uuid: UUID.init)
+        await app.session.open()
+        held.append(app)
+        let scope = try #require(app.session.scope)
+        for id in [FixtureTransport.teamLinkID, FixtureTransport.refusedLinkID] {
+            let workspace = scope.key.workspace(id)
+            await scope.workspaces.openWorkspace(workspace)
+            let chats = try #require(scope.workspaces.sessions(in: workspace)?.value?.chats)
+            let chat = try #require(SessionOpening.chat(of: chats, waiting: [], last: nil))
+            let store = try #require(scope.chats.store(for: ChatCacheKey(workspace: workspace, chatID: chat)))
+            await store.open()
+            let model = SessionModel(store: store, scope: scope)
+            #expect(model.notice?.spoken == "Not available in this version" && !model.canWrite && model.page != nil)
+        }
+    }
+
     /// Only the connection's notices pass by themselves, so they come before what you may do here.
     @Test func theConnectionComesFirst() async throws {
         let model = try await open("view-only")
