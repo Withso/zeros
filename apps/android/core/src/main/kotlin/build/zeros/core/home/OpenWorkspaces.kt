@@ -146,6 +146,7 @@ public class OpenWorkspaces internal constructor(
     private val scope: CoroutineScope,
     private val clock: Clock,
     private val parsing: CoroutineContext = Dispatchers.Default,
+    private val delivered: suspend (String, String, String) -> Boolean,
 ) {
     private class Opened(
         val workspace: OpenWorkspace,
@@ -196,7 +197,10 @@ public class OpenWorkspaces internal constructor(
                 parsing = parsing,
             )
         scope.launch { link.frames.collect { frame -> heard(frame, changes) } }
-        val repairs = SetupRepairs(account, address, known.repository, saved, scope, clock)
+        val repairs =
+            SetupRepairs(account, address, known.repository, saved, scope, clock) { chat, message ->
+                delivered(known.id, chat, message)
+            }
         val setups = MutableStateFlow<List<Setup>>(emptyList())
         scope.launch {
             workspace.map { it.setupRepositories }.distinctUntilChanged().collectLatest { names ->

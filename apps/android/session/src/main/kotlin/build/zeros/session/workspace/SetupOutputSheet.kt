@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -58,6 +59,7 @@ public class SetupOutputActions(
     public val onRepair: (() -> Unit)?,
     /** Wakes the workspace. Nothing else here does that. */
     public val onStart: () -> Unit,
+    public val onHide: (() -> Unit)? = null,
 )
 
 /**
@@ -199,20 +201,28 @@ private fun RepairButton(
     }
     val hasEnded = run.state == SetupRun.State.Failed || run.state == SetupRun.State.Interrupted
     val canRepair = hasEnded && state.repair != SetupState.Repair.Given && state.rights?.mayWrite == true
-    if (canRepair && state.repair == SetupState.Repair.Failed) {
+    val failure = state.repairFailure
+    if (canRepair && failure != null) {
         Text(
-            stringResource(R.string.workspace_setup_not_given),
+            stringResource(failure),
             Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             ZerosColors.redText,
             style = ZerosType.small,
         )
     }
-    val onRepair = actions.onRepair
-    if (canRepair && onRepair != null) {
-        Box(Modifier.fillMaxWidth(), Alignment.CenterEnd) {
+    val onRepair = actions.onRepair.takeIf { canRepair }
+    val onHide = actions.onHide.takeIf { hasEnded && !state.isHidden }
+    if (onRepair == null && onHide == null) return
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+        if (onHide != null) {
+            val label = stringResource(R.string.workspace_setup_hide)
+            ZerosSmallButton(label, onHide, Modifier.setupAction(run, label), look = ZerosButtonLook.Plain)
+        }
+        if (onRepair != null) {
             ZerosSmallButton(
                 stringResource(R.string.workspace_let_agent_fix),
                 onRepair,
+                Modifier.setupAction(run, stringResource(R.string.workspace_let_agent_fix)),
                 look = ZerosButtonLook.Main,
                 busy = state.repair == SetupState.Repair.Sending,
             )

@@ -69,7 +69,8 @@ class SetupTest {
             scope.cancel()
             scope = test.backgroundScope + SupervisorJob()
             val address = checkNotNull(workspace.value.address)
-            val repairs = SetupRepairs(ACCOUNT, address, workspace.value.repository, saved, scope, CLOCK)
+            val repairs =
+                SetupRepairs(ACCOUNT, address, workspace.value.repository, saved, scope, CLOCK) { _, _ -> true }
             setup = Setup(ACCOUNT, address, workspace, this, repairs, scope)
             test.runCurrent()
         }
@@ -85,7 +86,8 @@ class SetupTest {
             return screen
         }
 
-        suspend fun repairs(send: suspend (AgentJob) -> Boolean = { jobs.add(it) }) = setup.repair(send)
+        suspend fun repairs(send: suspend (AgentJob) -> Boolean = { jobs.add(it) }) =
+            setup.repair("chat", { true }, send)
 
         override suspend fun ask(
             name: String,
@@ -337,7 +339,8 @@ class SetupTest {
 
             val address = checkNotNull(first.address)
 
-            fun read() = SetupRepairs(ACCOUNT, address, first.repository, phone.saved, backgroundScope, CLOCK)
+            fun read() =
+                SetupRepairs(ACCOUNT, address, first.repository, phone.saved, backgroundScope, CLOCK) { _, _ -> true }
             val assignments = read()
             assertEquals(STARTED.toString(), assignments.last(first.repository))
             assertNull(assignments.last("example/tools"))

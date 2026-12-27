@@ -33,6 +33,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import java.io.File
@@ -98,6 +99,15 @@ public class Composers(
             val waiting = waiting() ?: return@launch
             intake.forgetAllBut((drafts.all.value.values + waiting).ids)
         }
+    }
+
+    /** Waits only for sends already awaiting files in this chat. Returns whether there was one. */
+    public suspend fun awaitUploads(chat: ChatAddress): Boolean {
+        val address = chat.lowercase()
+        val waiting = open[address.workspace]?.desk?.waiting ?: return false
+        if (waiting.value.none { it.chat == address }) return false
+        waiting.first { messages -> messages.none { it.chat == address } }
+        return true
     }
 
     /**

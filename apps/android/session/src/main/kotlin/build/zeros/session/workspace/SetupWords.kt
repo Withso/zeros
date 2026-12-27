@@ -1,14 +1,21 @@
 package build.zeros.session.workspace
 
 import androidx.annotation.StringRes
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import build.zeros.core.rooms.SetupRun
+import build.zeros.core.rooms.SetupState
 import build.zeros.design.withShortWords
 import build.zeros.session.R
 import java.time.Clock
@@ -62,24 +69,73 @@ internal fun SetupNote(
             code == null || run.state != SetupRun.State.Failed -> name
             else -> stringResource(R.string.workspace_setup_exit_command, name, code)
         }
-    val note = run.named(words) ?: return
-    val lines = if (isLargeType()) Int.MAX_VALUE else 1
-    // How the command ended stands at the end, so that stays.
+    SetupCaption(run, words, color, style)
+}
+
+/** The exit code must not take the place of a distinguishing repository suffix. */
+@Composable
+internal fun SetupCaption(
+    run: SetupRun,
+    words: String?,
+    color: Color,
+    style: TextStyle,
+) {
+    val repository = run.repositoryName
+    if (repository == null) {
+        if (words != null) Caption(words, color, style)
+        return
+    }
+    BoxWithConstraints {
+        val name = repository.withShortWords()
+        val width = rememberTextMeasurer().measure(name, style, maxLines = 1).size.width
+        if (width > constraints.maxWidth / 2) {
+            Column {
+                Text(name, color = color, overflow = TextOverflow.MiddleEllipsis, maxLines = 1, style = style)
+                if (words != null) Caption(words, color, style)
+            }
+        } else {
+            val note = if (words == null) name else stringResource(R.string.chat_task_for, name, words)
+            Caption(note, color, style)
+        }
+    }
+}
+
+@Composable
+private fun Caption(
+    words: String,
+    color: Color,
+    style: TextStyle,
+) {
     Text(
-        note.withShortWords(),
+        words.withShortWords(),
         color = color,
         overflow = TextOverflow.MiddleEllipsis,
-        maxLines = lines,
+        maxLines = if (isLargeType()) Int.MAX_VALUE else 1,
         style = style,
     )
 }
 
 @Composable
-@ReadOnlyComposable
-internal fun SetupRun.named(note: String?): String? {
-    val name = repositoryName ?: return note
-    return if (note == null) name else stringResource(R.string.chat_task_for, name, note)
+internal fun SetupRun.action(label: String): String =
+    repository?.let { stringResource(R.string.workspace_setup_action, label, it) } ?: label
+
+@Composable
+internal fun Modifier.setupAction(
+    run: SetupRun,
+    label: String,
+): Modifier {
+    if (run.repository == null) return this
+    val description = run.action(label)
+    return semantics { contentDescription = description }
 }
+
+internal val SetupState.repairFailure: Int?
+    get() =
+        when (repair) {
+            SetupState.Repair.ChatGone -> R.string.above_queue_chat_deleted
+            SetupState.Repair.Failed -> R.string.workspace_setup_not_given
+            else -> null
+        }
 
 /** What went wrong, without the command. */
 @Composable

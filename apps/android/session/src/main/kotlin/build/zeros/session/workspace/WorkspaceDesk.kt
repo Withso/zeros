@@ -22,6 +22,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusManager
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
@@ -165,6 +166,12 @@ public class WorkspaceDesk internal constructor(
     @Composable
     public fun Cards(modifier: Modifier = Modifier) {
         val all = around ?: return
+        // This weighted slot gets the room left after the title and field have been measured.
+        val place =
+            modifier.layout { cards, room ->
+                val card = cards.measure(room.copy(maxHeight = room.maxHeight / 3))
+                layout(card.width, card.height) { card.place(0, 0) }
+            }
         val setups by all.setups.collectAsState()
         val setup = setups.singleOrNull()
         if (setup == null) {
@@ -173,7 +180,7 @@ public class WorkspaceDesk internal constructor(
                 cards,
                 ::showSetup,
                 { name -> setups.find { it.repository == name }?.let(::repair) },
-                modifier,
+                place,
             )
             return
         }
@@ -184,7 +191,7 @@ public class WorkspaceDesk internal constructor(
             onRepair = repair(setup),
             // Each card in this place leaves that much below itself.
             modifier = Modifier.padding(bottom = 6.dp),
-            place = modifier,
+            place = place,
         )
     }
 
@@ -309,11 +316,13 @@ public class WorkspaceDesk internal constructor(
     internal fun repair(setup: Setup): (() -> Unit)? {
         val send = requests.send ?: return null
         val around = around ?: return null
+        val id = sessions.current?.id ?: return null
         return {
-            // The computer is asked for the output first, and the person can be somewhere else by then.
-            val asked = sessions.current
+            // Only the session on screen when the person tapped. Never open a replacement for a repair.
             around.carryOut {
-                setup.repair { job -> send(agentSession(asked?.let { sessions.room(it.id) }), job) }
+                setup.repair(id, { rooms.state.value.run { !isGone && room(id)?.isClosed == false } }) { job ->
+                    send(id, job)
+                }
                 if (setup.state.value.repair == SetupState.Repair.Given && opened.sheet == DeskSheet.SetupOutput &&
                     opened.repository == setup.repository
                 ) {

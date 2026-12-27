@@ -5,6 +5,7 @@ import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import build.zeros.android.OnPhone
+import build.zeros.android.SMALL_TEXT
 import build.zeros.android.useAppWindow
 import build.zeros.design.ZerosTheme
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -29,6 +30,7 @@ internal class SampleApp(
 
     /** Before [start]: false for the app as it is until messages may leave the phone. */
     var canSend = true
+    var fontScale = SMALL_TEXT
 
     private val crashes = mutableListOf<Throwable>()
     private val dispatcher by lazy { StandardTestDispatcher(compose.mainClock.scheduler) }
@@ -73,7 +75,7 @@ internal class SampleApp(
         phone.start()
         compose.setContent {
             focus = LocalFocusManager.current
-            ZerosTheme { OnPhone { phone.Screen(onLeave = { left++ }) } }
+            ZerosTheme { OnPhone(fontScale = fontScale) { phone.Screen(onLeave = { left++ }) } }
         }
     }
 

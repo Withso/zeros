@@ -314,6 +314,15 @@ private fun WorkspaceDesk.Sheets() {
             ?.value
             .orEmpty()
     val selected = setups.find { it.repository == opened.repository }
+    // A sheet can lose its content without a dismissal gesture. Release the covered session too.
+    val missing =
+        when (sheet) {
+            DeskSheet.Details -> details == null
+            DeskSheet.Messages -> chat == null
+            DeskSheet.SetupOutput -> details?.setups?.none { it.repository == opened.repository } != false
+            null -> false
+        }
+    if (missing) LaunchedEffect(sheet) { if (opened.sheet == sheet) close() }
     if (around != null && selected != null) {
         key(selected) {
             val setup by selected.state.collectAsState()
@@ -326,12 +335,14 @@ private fun WorkspaceDesk.Sheets() {
                         onReadAgain = selected::readAgain,
                         onRepair = repair(selected),
                         onStart = around.sleep::start,
+                        onHide = {
+                            selected.hide()
+                            close()
+                        },
                     ),
                 onClose = close,
             )
         }
-    } else if (sheet == DeskSheet.SetupOutput && setups.isNotEmpty()) {
-        LaunchedEffect(opened.repository) { close() }
     }
     Messages(sheet == DeskSheet.Messages, close)
 }

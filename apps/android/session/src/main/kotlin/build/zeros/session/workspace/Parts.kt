@@ -113,6 +113,7 @@ internal fun WorkspaceRow(
     /** Only for a row that ends with a button of its own, whose empty rim reaches further out. */
     endPadding: Dp = 16.dp,
     start: (@Composable () -> Unit)? = null,
+    caption: (@Composable () -> Unit)? = null,
     end: @Composable RowScope.() -> Unit = {},
 ) {
     val inset = if (isChosen) 8.dp else 0.dp
@@ -122,7 +123,7 @@ internal fun WorkspaceRow(
             .padding(horizontal = inset)
             .then(if (isChosen) Modifier.clip(ChosenShape).background(ZerosColors.border2) else Modifier)
             .then(if (onClick == null) Modifier else Modifier.clickable(role = Role.Button, onClick = onClick))
-            .heightIn(min = if (note == null) 48.dp else 56.dp)
+            .heightIn(min = if (note == null && caption == null) 48.dp else 56.dp)
             .padding(start = 16.dp - inset, top = 4.dp, end = endPadding - inset, bottom = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -131,6 +132,7 @@ internal fun WorkspaceRow(
         Column(Modifier.weight(1f)) {
             OneLine(text, color = color, style = ZerosType.body)
             if (note != null) OneLine(note, color = ZerosColors.fg3, style = ZerosType.small)
+            caption?.invoke()
         }
         end()
     }

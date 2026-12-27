@@ -236,11 +236,20 @@ private fun SetupRow(
     clock: Clock,
     onClick: (() -> Unit)?,
 ) {
-    Entry(
-        R.drawable.ic_workspace_terminal,
-        stringResource(run.state.entry),
-        run.named(setupNote(run, clock)),
-        onClick,
+    val label = stringResource(run.state.entry)
+    val note = setupNote(run, clock)
+    WorkspaceRow(
+        label,
+        Read.setupAction(run, label),
+        note = note.takeIf { run.repositoryName == null },
+        onClick = onClick,
+        start = { EntryIcon(R.drawable.ic_workspace_terminal) },
+        caption =
+            if (run.repositoryName == null) {
+                null
+            } else {
+                { SetupCaption(run, note, ZerosColors.fg3, ZerosType.small) }
+            },
     ) { if (onClick != null) Opens() }
 }
 

@@ -134,7 +134,7 @@ private fun RunningLine(
     clock: Clock,
     onShow: (() -> Unit)?,
 ) {
-    val label = stringResource(R.string.workspace_setup_show_output)
+    val label = run.action(stringResource(R.string.workspace_setup_show_output))
     Row(
         Modifier
             .fillMaxWidth()
@@ -182,12 +182,9 @@ private fun FailedCard(
     val words: @Composable (Modifier) -> Unit = { modifier ->
         Column(modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
             OneLine(stringResource(run.state.title), color = ZerosColors.redText, style = FailedTitle)
-            if (state.repair == SetupState.Repair.Failed) {
-                OneLine(
-                    run.named(stringResource(R.string.workspace_setup_not_given)).orEmpty(),
-                    color = ZerosColors.fg3,
-                    style = CardNote,
-                )
+            val failure = state.repairFailure
+            if (failure != null) {
+                SetupCaption(run, stringResource(failure), ZerosColors.fg3, CardNote)
             } else {
                 SetupNote(run, state.command, clock, ZerosColors.fg3, CardNote)
             }
@@ -198,13 +195,14 @@ private fun FailedCard(
             stringResource(R.string.above_trouble_show),
             onShow,
             // Google makes every button at least 58 wide, which is more than a short word needs.
-            Modifier.widthIn(min = 48.dp),
+            Modifier.widthIn(min = 48.dp).setupAction(run, stringResource(R.string.above_trouble_show)),
             ZerosButtonLook.Plain,
         )
         if (onRepair != null) {
             ZerosSmallButton(
                 stringResource(R.string.chat_try_again),
                 onRepair,
+                Modifier.setupAction(run, stringResource(R.string.chat_try_again)),
                 busy = state.repair == SetupState.Repair.Sending,
                 isEnabled = state.repair != SetupState.Repair.Given,
             )

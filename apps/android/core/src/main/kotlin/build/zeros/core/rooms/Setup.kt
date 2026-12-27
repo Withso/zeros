@@ -28,9 +28,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.time.Clock
+import java.util.UUID
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -49,6 +51,7 @@ public data class SetupState(
     /** Why the last read of the output brought nothing. */
     val failure: CloudFailure? = null,
     val repair: Repair = Repair.None,
+    val isHidden: Boolean = false,
     val rights: SessionRights? = null,
 ) {
     /** Giving an agent the job to repair it. */
@@ -58,6 +61,7 @@ public data class SetupState(
 
         /** It didn't reach the session. */
         Failed,
+        ChatGone,
 
         /** The agent already has the job for this run. */
         Given,
@@ -65,8 +69,15 @@ public data class SetupState(
 
     /** It has something to say above the message field: that it runs, or that it didn't get to its end. */
     public val needsCard: Boolean
-        get() = run != null && run.state != SetupRun.State.Succeeded && rights?.isArchived != true
+        get() = !isHidden && run != null && run.state != SetupRun.State.Succeeded && rights?.isArchived != true
 }
+
+@Serializable
+internal data class PendingRepair(
+    val run: String,
+    val chat: String,
+    val message: String,
+)
 
 internal class SetupRepairs(
     private val account: AccountKey,
@@ -75,6 +86,7 @@ internal class SetupRepairs(
     private val saved: SavedReads,
     scope: CoroutineScope,
     clock: Clock,
+    val delivered: suspend (String, String) -> Boolean,
 ) {
     private val owner = SavedReadOwner.Workspace(address)
     private val saves = OrderedSaves(account, saved, scope, clock)
@@ -88,6 +100,30 @@ internal class SetupRepairs(
             }
         }
     }
+
+    private fun key(repository: String?) = (repository ?: primary).lowercase()
+
+    suspend fun pending(repository: String?): PendingRepair? {
+        val value = saved.read(account, owner, "setup.pending.${key(repository)}")?.value ?: return null
+        return try {
+            WireJson.decodeFromString<PendingRepair>(value)
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+    }
+
+    fun pending(
+        repository: String?,
+        value: PendingRepair?,
+    ) = saves.save(owner, "setup.pending.${key(repository)}", value?.let { WireJson.encodeToString(it) })
+
+    suspend fun hidden(repository: String?): String? =
+        saved.read(account, owner, "setup.hidden.${key(repository)}")?.value
+
+    fun hide(
+        repository: String?,
+        run: String,
+    ) = saves.save(owner, "setup.hidden.${key(repository)}", run)
 
     suspend fun last(repository: String?): String? =
         if (repository == null || repository.equals(primary, ignoreCase = true)) {
@@ -130,6 +166,8 @@ public class Setup internal constructor(
 
     /** The run that an agent was given to repair. */
     private var given: String? = null
+    private var hidden: String? = null
+    private var watching: Job? = null
 
     /** How the run ended, from the computer, which knows it a moment before the document. */
     private var ended: SetupRun.State? = null
@@ -140,7 +178,9 @@ public class Setup internal constructor(
 
     init {
         scope.launch {
+            hidden = repairs.hidden(repository)
             given = repairs.last(repository)
+            repairs.pending(repository)?.let(::follow)
             workspace.collect(::heard)
         }
     }
@@ -157,6 +197,7 @@ public class Setup internal constructor(
         mutableState.update {
             it.copy(
                 run = run?.settled,
+                isHidden = run != null && run.name == hidden,
                 isReadable = rights.mayWrite && workspace.state.known == WorkspaceState.Running,
                 workspace = DetailsState.of(workspace),
                 rights = rights,
@@ -217,28 +258,59 @@ public class Setup internal constructor(
     /** The person doesn't want to wait for the next try. */
     public fun readAgain(): Unit = asked.update { it + 1 }
 
-    public suspend fun repair(send: suspend (AgentJob) -> Boolean) {
+    /** Hides only this result above the field. Details keeps the result and its output. */
+    public fun hide() {
+        val run = state.value.run ?: return
+        if (run.state != SetupRun.State.Failed && run.state != SetupRun.State.Interrupted) return
+        hidden = run.name
+        repairs.hide(repository, run.name)
+        mutableState.update { if (it.run?.name == run.name) it.copy(isHidden = true) else it }
+    }
+
+    private fun follow(job: PendingRepair) {
+        watching?.cancel()
+        given = job.run
+        watching =
+            scope.launch {
+                if (repairs.delivered(job.chat, job.message)) {
+                    repairs.remember(repository, job.run)
+                } else {
+                    given = null
+                    mark(job.run, SetupState.Repair.None)
+                }
+                repairs.pending(repository, null)
+            }
+    }
+
+    public suspend fun repair(
+        chat: String,
+        stillOpen: () -> Boolean,
+        send: suspend (AgentJob) -> Boolean,
+    ) {
         scope
             .async {
                 val run = state.value.run ?: return@async
                 if (!state.value.canRepair) return@async
-                mark(run, SetupState.Repair.Sending)
+                mark(run.name, SetupState.Repair.Sending)
                 var end = SetupState.Repair.None
                 try {
                     // The agent can read the output itself, so the job doesn't wait long for it.
                     if (state.value.isReadable) withTimeoutOrNull(PATIENCE) { read(withOutput = true) }
                     val current = state.value
                     if (current.run?.name != run.name || !current.hasFailure) return@async
-                    val isGiven = send(setupJob(run.state, current.command, current.output, repository))
-                    if (isGiven) {
-                        given = run.name
-                        repairs.remember(repository, run.name)
+                    val pending = PendingRepair(run.name, chat, UUID.randomUUID().toString())
+                    val job = setupJob(run.state, current.command, current.output, repository)
+                    if (stillOpen() && send(job.copy(messageId = pending.message))) {
+                        repairs.pending(repository, pending)
+                        follow(pending)
+                        end = SetupState.Repair.Given
+                    } else {
+                        end = if (stillOpen()) SetupState.Repair.Failed else SetupState.Repair.ChatGone
                     }
-                    end = if (isGiven) SetupState.Repair.Given else SetupState.Repair.Failed
                 } catch (_: CloudFailure) {
                     end = SetupState.Repair.Failed
                 } finally {
-                    mark(run, end)
+                    mark(run.name, end)
                 }
             }.await()
     }
@@ -249,12 +321,12 @@ public class Setup internal constructor(
                 (run?.state == SetupRun.State.Failed || run?.state == SetupRun.State.Interrupted)
 
     private val SetupState.canRepair: Boolean
-        get() = hasFailure && (repair == SetupState.Repair.None || repair == SetupState.Repair.Failed)
+        get() = hasFailure && repair != SetupState.Repair.Sending && repair != SetupState.Repair.Given
 
     private fun mark(
-        run: SetupRun,
+        name: String,
         repair: SetupState.Repair,
-    ): Unit = mutableState.update { if (it.run?.name == run.name) it.copy(repair = repair) else it }
+    ): Unit = mutableState.update { if (it.run?.name == name) it.copy(repair = repair) else it }
 
     /** Asks the computer. Null once it answered. */
     private suspend fun read(withOutput: Boolean): CloudFailure? {
