@@ -306,7 +306,8 @@ function ActiveCloudWorkspaceLifecycle() {
     const interact = (event: Event) => {
       if (!event.isTrusted || !(event.target instanceof Element)) return;
       if (event instanceof KeyboardEvent && !wakingKey(event)) return;
-      if (event.target.closest('[inert], [hidden], [aria-hidden="true"]')) return;
+      // A find bar searches what is already on this computer.
+      if (event.target.closest('[inert], [hidden], [aria-hidden="true"], [data-find-bar]')) return;
       const key = event.target.closest("[data-cloud-workspace-surface]")?.getAttribute("data-cloud-workspace-surface");
       if (key && ownsView(key)) requestCloudWorkspaceOpen(key, "interaction");
     };

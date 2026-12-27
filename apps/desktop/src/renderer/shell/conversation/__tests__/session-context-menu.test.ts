@@ -49,6 +49,8 @@ vi.mock("../../../state/cloud-workspace-link-actions", () => ({
   isCloudChatOfWorkspace: () => fixture.cloudChat,
 }));
 
+import { useWorkspaceStore } from "../../../state/store";
+import { SHORTCUT_CATEGORIES } from "../../shortcuts-catalog";
 import { SessionContextMenu } from "../session-context-menu";
 
 beforeAll(() => {
@@ -124,6 +126,19 @@ describe("a session's right-click menu", () => {
     openOn(chat(CLOUD));
     choose("Copy link");
     expect(copies.cloud).toHaveBeenCalledWith(fixture.live[0], "chat-1");
+  });
+
+  it("shows the focused session the keys the shortcuts list gives Copy link and Fork", () => {
+    const listed = (id: string) => SHORTCUT_CATEGORIES.flatMap((category) => category.shortcuts).find((entry) => entry.id === id)!.keys.join("");
+    fixture.live = [workspace("/repo/w")];
+    useWorkspaceStore.setState({ activeChatId: "chat-1" });
+    try {
+      const items = openOn(chat("/repo/w"))();
+      expect(items).toContain(`Copy link${listed("copy-link")}`);
+      expect(items).toContain(`Fork to new tab${listed("fork-chat")}`);
+    } finally {
+      useWorkspaceStore.setState({ activeChatId: null });
+    }
   });
 
   // Archived workspaces and closed chats still copy their transcripts; a link

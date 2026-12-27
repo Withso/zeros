@@ -125,6 +125,7 @@ import { forgetPrCachesForWorkspace } from "../../shell/pr/pr-cache-forget";
 import { forgetViewedWorkspaces } from "../../shell/workbench/tabs/use-viewed-files";
 import { forgetLastRunActions } from "../../shell/terminal/last-run-action";
 import { forgetPinnedWorkspaces } from "../../state/pinned-workspaces";
+import { forgetSectionWorkspaces } from "../../state/sidebar-sections";
 import { forgetReviewCachesForFolders } from "../code-review/review-cache-forget";
 import { clearTerminalFolders } from "../../shell/terminal/terminal-store";
 import { clearChatPaneFolders } from "../../state/chat-panes-store";
@@ -1865,6 +1866,7 @@ export function RemoveRepositoryDialog({
       forgetViewedWorkspaces(deletedWorkspaces);
       forgetLastRunActions(deletedWorkspaceIds);
       forgetPinnedWorkspaces(deletedWorkspaceIds);
+      forgetSectionWorkspaces(deletedWorkspaceIds);
 
       // 4. Delete this repo's chats — from the renderer store, the engine DB,
       //    and the localStorage cache. The user expects a removed repo's data

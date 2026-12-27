@@ -354,4 +354,62 @@ describe("BotView", () => {
     expect(document.querySelector("[data-bot-details] [aria-busy='true']")).toBeNull();
     expect(projects.getCloudProjects).not.toHaveBeenCalled();
   });
+
+  it("offers Archive beside a new machine, asks first, and keeps the queue", async () => {
+    client.getBot.mockResolvedValue(profileWith(null));
+    client.getBotMessages.mockResolvedValue(lostHistory("replace", [{ id: "66666666-6666-4666-8666-666666666666", text: "Check refunds", revision: 5, editing: false }]));
+    await renderView();
+    const archive = host.querySelector<HTMLButtonElement>("[data-bot-pending='recovery'] [data-bot-pending-action='archive']")!;
+    expect(archive.textContent).toBe("Archive");
+    act(() => archive.click());
+    expect(client.performBotAction).not.toHaveBeenCalled();
+    const confirm = document.querySelector("[data-bot-confirm='archive']")!;
+    expect(confirm.textContent).toContain("its queued messages are kept");
+    act(() => { confirm.querySelector<HTMLButtonElement>("[data-bot-confirm-action='archive']")!.click(); });
+    await settle();
+    expect(client.performBotAction.mock.calls).toEqual([[ORG, BOT, "archive", 4]]);
+    expect(client.removeBotQueueItem).not.toHaveBeenCalled();
+    expect(document.querySelector("[data-bot-confirm='archive']")).toBeNull();
+  });
+
+  it("offers only Recover while the same machine can come back", async () => {
+    client.getBotMessages.mockResolvedValue(lostHistory("restart"));
+    await renderView();
+    expect(host.querySelector("[data-bot-pending-action='retry']")).not.toBeNull();
+    expect(host.querySelector("[data-bot-pending-action='archive']")).toBeNull();
+  });
+
+  it("offers no Retry while sending is switched off, and puts the message back beside what was typed since", async () => {
+    client.getBotMessages.mockResolvedValue(lostHistory(null));
+    const input = await renderView();
+    client.sendBotMessage.mockRejectedValue(new ControlPlaneError(409, "bot_delivery_unavailable", ""));
+    typeInto(input, "Also check taxes");
+    pressEnter(input);
+    await settle();
+    const card = host.querySelector("[data-bot-pending='blocker']")!;
+    expect(card.querySelector("[data-bot-pending-title]")!.textContent).toBe("Delivery isn’t available");
+    expect(card.querySelector("[data-bot-pending-action]")).toBeNull();
+
+    typeInto(input, "And refunds");
+    act(() => { card.querySelector<HTMLElement>("[data-bot-queue-row='held'] [data-bot-queue-edit]")!.click(); });
+    expect(input.value).toBe("And refunds\n\nAlso check taxes");
+    expect(client.sendBotMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("never mixes a kept message into the queued one being edited", async () => {
+    const queued = { id: "66666666-6666-4666-8666-666666666666", text: "Check refunds", revision: 5, editing: false };
+    client.getBotMessages.mockResolvedValue(lostHistory(null, [queued]));
+    const input = await renderView();
+    client.sendBotMessage.mockRejectedValue(new ControlPlaneError(409, "bot_delivery_unavailable", ""));
+    typeInto(input, "Also check taxes");
+    pressEnter(input);
+    await settle();
+    const held = () => host.querySelector("[data-bot-queue-row='held']")!;
+    expect(held().querySelector("[data-bot-queue-edit]")).not.toBeNull();
+    act(() => { host.querySelector<HTMLElement>(`[data-bot-queue-row='${queued.id}'] [data-bot-queue-edit]`)!.click(); });
+    await settle();
+    expect(input.value).toBe("Check refunds");
+    expect(held().textContent).toContain("Also check taxes");
+    expect(held().querySelector("[data-bot-queue-edit]")).toBeNull();
+  });
 });
