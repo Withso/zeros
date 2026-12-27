@@ -78,7 +78,6 @@ import {
   isNativeHistoryTarget,
   registerDesignHistoryCommand,
 } from "./state/design-history-commands";
-import { useDesignWordsStore } from "./state/design-words";
 import { useDesignHistoryStep } from "./use-design-history-step";
 import { designShiftAConvertsInPlace } from "./design-frame-insertion";
 import {
@@ -114,7 +113,7 @@ import {
 } from "./design-token-picker";
 import { DesignFieldOverlays, readDesignCardField } from "./design-style-card";
 import { DesignShowCodeContext } from "./design-show-code";
-import { designInputResetsOnAltBackspace, useDesignFieldOverlays, type DesignFieldOverlaysApi } from "./design-field-overlays";
+import { designInputResetsOnAltBackspace, finishDesignFieldInput, inspectorCanvasViewport, useDesignFieldOverlays, type DesignFieldOverlaysApi } from "./design-field-overlays";
 import { designComputedValueBrief, designControlBoundValueBrief, designCreateComponentBrief, designForcedValueBrief } from "./design-agent-brief";
 import { DesignStyledByLine } from "./design-styled-by";
 import { DesignHeldStateNote, DesignStateVariantNote, useDesignHeldReadOnly } from "./design-state-picker";
@@ -445,17 +444,6 @@ export function designStyleTargetNodeId({
   if (!frameSelected) return null;
   return explicitFrameIdentityNodeId ?? legacyExactInstanceNodeId ??
     (details && details.oid === layoutRootId ? details.oid : null);
-}
-
-/** Where the keys go after a value: the text whose words it styles, else the canvas. */
-function inspectorCanvasViewport(from: Element): HTMLElement | null {
-  if (from.closest('[data-design-card="words"]')) return useDesignWordsStore.getState().edit?.field.element ?? null;
-  return (from.closest("[data-design-workspace-surface]") ?? document.querySelector("[data-design-workspace-surface]:not([inert])"))
-    ?.querySelector<HTMLElement>("[data-design-canvas-viewport]") ?? null;
-}
-
-function focusInspectorCanvasViewport(from: Element): void {
-  inspectorCanvasViewport(from)?.focus({ preventScroll: true });
 }
 
 /** In a row of the style card the value has the box, not the whole field. */
@@ -1151,9 +1139,7 @@ export function InspectorEditField({
               event.preventDefault();
               const input = event.currentTarget;
               void commit();
-              // Fields inside a popover keep it open, like the unit menu beside them.
-              if (input.closest("[data-design-popover]")) input.blur();
-              else focusInspectorCanvasViewport(input);
+              finishDesignFieldInput(input);
             } else if ((event.key === "ArrowUp" || event.key === "ArrowDown") && mixed && mixedSteps) {
               event.preventDefault();
               const current = mixedStepsRef.current ?? { steps: 0, fine: false };
