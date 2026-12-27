@@ -1,5 +1,6 @@
 package build.zeros.composer.intake
 
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -10,7 +11,6 @@ import android.app.job.JobService
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.IBinder
@@ -64,15 +64,15 @@ internal class UploadService : Service() {
     private val scope = MainScope()
     private var following: Job? = null
 
+    // Only Android 14 and newer want a type, and there it never starts.
+    @SuppressLint("ForegroundServiceType")
     override fun onStartCommand(
         intent: Intent?,
         flags: Int,
         startId: Int,
     ): Int {
         // Also when the upload is already over: Android insists on a notification after every start.
-        Shown.now.value?.let {
-            startForeground(NOTICE_ID, notice(this, it), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        }
+        Shown.now.value?.let { startForeground(NOTICE_ID, notice(this, it)) }
         val notices = getSystemService(NotificationManager::class.java)
         following =
             scope.launch {

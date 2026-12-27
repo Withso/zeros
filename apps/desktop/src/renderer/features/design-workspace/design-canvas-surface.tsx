@@ -4,7 +4,7 @@ import { DesignFloatingPanel } from "./design-floating-panel";
 import { useDesignSurfaceChord } from "./design-canvas-controls";
 import "./design-workspace-ui.css";
 
-type Panel = Pick<React.ComponentProps<typeof DesignFloatingPanel>, "inspector" | "card" | "layersExpanded" | "layers" | "info">;
+type Panel = Pick<React.ComponentProps<typeof DesignFloatingPanel>, "inspector" | "card" | "calm" | "layersExpanded" | "layers" | "info">;
 
 /** One workbench layout. The document owner supplies the available actions,
  * inspector content and painting backend. */

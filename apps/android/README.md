@@ -80,7 +80,7 @@ certificate, both as PEM. Only the job that signs sees it, on a machine where ne
 - Back leads one step up, through `ZerosBack` or `ZerosMenu`, which show where it leads while a finger swipes. A plain
   `BackHandler` shows nothing until it is too late to turn round.
 - What is not finished stays behind a constant in `app/build.gradle.kts`, because every merge reaches the testers.
-  `SESSIONS` opens a workspace, and only the debug build has it. `SENDS` sends a message, and no build has it yet.
+  `SENDS` is on in every build. Without it, what a person sends waits on the phone for a build that has it.
 - The app is dark only. A light look has not been designed for the phone.
 
 ## Differences from iPhone

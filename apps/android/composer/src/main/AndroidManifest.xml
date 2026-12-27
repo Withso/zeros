@@ -2,17 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!--
-        Only for debug builds as long as no build for testers opens a session, so that nobody is asked for a right that
-        nothing uses. This file moves to src/main together with BuildConfig.SESSIONS.
-    -->
-
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission
         android:name="android.permission.FOREGROUND_SERVICE"
-        android:maxSdkVersion="33" />
-    <uses-permission
-        android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"
         android:maxSdkVersion="33" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -31,10 +23,8 @@
     </queries>
 
     <application>
-        <!-- Off until the app can take what is shared. -->
         <activity
             android:name=".intake.ShareActivity"
-            android:enabled="false"
             android:excludeFromRecents="true"
             android:exported="true"
             android:theme="@android:style/Theme.NoDisplay">
@@ -68,10 +58,10 @@
             android:permission="android.permission.BIND_JOB_SERVICE"
             tools:targetApi="34" />
 
+        <!-- It never starts since Android 14, so it names no type, which Google Play wants to have explained. -->
         <service
             android:name=".intake.UploadService"
-            android:exported="false"
-            android:foregroundServiceType="dataSync" />
+            android:exported="false" />
 
         <receiver
             android:name=".intake.CancelUpload"

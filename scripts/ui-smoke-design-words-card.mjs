@@ -134,7 +134,7 @@ export async function runDesignWordsCardSmoke({ page, check }) {
   const pulled = (await look("launch")).split("rgb")[1];
   await page.mouse.up();
   await page.waitForTimeout(150);
-  check("a color pulled in the field is on the words at once, and the page stays open", pulled !== "(105, 105, 105)" && (await look("launch")).endsWith(pulled) &&
+  check("a color pulled in the field is on the words at once, and its card stays open", pulled !== "(105, 105, 105)" && (await look("launch")).endsWith(pulled) &&
     await card.getByLabel("Color saturation and brightness").isVisible(), pulled);
   await card.getByRole("textbox", { name: "Color value" }).fill("4169e1");
   await press("Enter");
@@ -146,9 +146,9 @@ export async function runDesignWordsCardSmoke({ page, check }) {
   await card.getByText("accent", { exact: true }).click();
   await frame();
   await shot("7-token");
-  await card.getByRole("button", { name: "Back" }).click();
+  await card.getByRole("button", { name: "Close" }).click();
   await expect(field).toBeFocused();
-  check("a token can be the color, and the way back leads to the text", await card.locator('[data-design-style-token="--accent"], [data-design-color-token="--accent"]').count() === 1 && await marked() === "launch");
+  check("a token can be the color, and closing it leads to the text", await card.locator('[data-design-style-token="--accent"], [data-design-color-token="--accent"]').count() === 1 && await marked() === "launch");
   await card.getByRole("combobox", { name: "Weight" }).click();
   await page.getByRole("option", { name: "Medium" }).click();
   await expect(field).toBeFocused();
