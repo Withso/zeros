@@ -379,6 +379,7 @@ export function createDesignLayoutDropResolver(
             parent: parent.childCoordinateSpace,
             delta,
             margin,
+            snapToPixels: true,
           }),
         );
       }
