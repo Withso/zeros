@@ -70,14 +70,22 @@ class LaunchTest {
 
     @Test
     fun anAnswerNobodyWaitsForSaysNothing() {
+        assumeTrue("Robolectric starts nothing", Build.FINGERPRINT != "robolectric")
         waitForTheWayIn()
         val screen = compose.activity
         val answer = "https://app-alpha.zeros.build/auth/android/callback?code=stray&state=stray".toUri()
-        screen.startActivity(Intent(Intent.ACTION_VIEW, answer, screen, SignInAnswerActivity::class.java))
-        compose.waitForIdle()
-        compose.onNodeWithText("Continue").assertIsEnabled()
-        compose.onNodeWithText("Sign-in didn’t finish").assertDoesNotExist()
-        assertFalse(screen.isFinishing)
+        val answers = getInstrumentation().addMonitor(SignInAnswerActivity::class.java.name, null, false)
+        try {
+            screen.startActivity(Intent(Intent.ACTION_VIEW, answer, screen, SignInAnswerActivity::class.java))
+            // It lies above the screen for a moment, and nothing of the screen can be read then.
+            val above = checkNotNull(answers.waitForActivityWithTimeout(WAIT)) { "Android started nothing" }
+            compose.waitUntil(WAIT) { above.isDestroyed }
+            compose.onNodeWithText("Continue").assertIsEnabled()
+            compose.onNodeWithText("Sign-in didn’t finish").assertDoesNotExist()
+            assertFalse(screen.isFinishing)
+        } finally {
+            getInstrumentation().removeMonitor(answers)
+        }
     }
 
     /** With another launch mode, a tap on the app's icon closes the sign-in page that is open above the screen. */
