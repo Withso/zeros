@@ -364,8 +364,8 @@ final class ComposerModel {
             return
         }
         guard !ended else { return }
-        // What you wrote meanwhile is the next message.
-        if text == sent.text { set(ComposerText()) }
+        // What you wrote meanwhile is the next message, also when it stands right behind this one's words.
+        if !sent.text.string.isEmpty, let next = text.behind(sent.text) { set(next) }
         // One that can't go stays for you to see.
         let gone = Set(sent.items.filter { !$0.staysBehind }.map(\.id))
         items.removeAll { gone.contains($0.id) }

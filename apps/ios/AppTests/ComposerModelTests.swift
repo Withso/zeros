@@ -170,16 +170,18 @@ import ZerosCore
         #expect(model.items.map(\.id) == ["big"] && !model.canSend)
     }
 
-    @Test func whatYouWriteMeanwhileIsTheNextMessage() async {
+    /// Typed on right after Send, or something else instead of it.
+    @Test(arguments: [("one", "onetwo", "two"), ("one", "one", ""), ("one", "two", "two"), ("one", "on", "on")])
+    func whatYouWriteMeanwhileIsTheNextMessage(first: String, meanwhile: String, next: String) async {
         let model = model()
         await model.load()
-        model.text = ComposerText("one")
+        model.text = ComposerText(first)
         model.send { content in
-            model.text = ComposerText("one more")
+            model.text = ComposerText(meanwhile)
             try self.post.take(content)
         }
         await until("it went") { !model.isLeaving }
-        #expect(post.sent.map(\.text) == ["one"] && model.text == ComposerText("one more"))
+        #expect(post.sent.map(\.text) == [first] && model.text == ComposerText(next))
     }
 
     @Test func aMessageThatCannotGoStays() async {
