@@ -544,6 +544,16 @@ import ZerosCore
         }
     }
 
+    @Test func aLongRequestStillFitsOnRetry() async throws {
+        let words = String(repeating: "a", count: 135_000)
+        let sender = sender()
+        try await sender.tryAgain(continuing: false, original: words, options: SendOptions())
+        try await waitUntil { sender.queue.delivered != nil }
+        let request = try #require(await server.accepted.first)
+        #expect(request.words == words && request.bubble == nil)
+        #expect(sender.queue.delivered?.text == words)
+    }
+
     @Test func goingOnTellsTheAgentNotToRepeatItsWorkAndShowsOneWord() async throws {
         let sender = try await waiting("fix the loader")
         sender.live = nil

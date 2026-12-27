@@ -782,15 +782,98 @@ import ZerosCore
             == ["Check the notebook", "Check the notebook", "Continue", "Continue"])
     }
 
-    @Test(.timeLimit(.minutes(1))) func aFailureAheadOfHistoryDoesNotContinueAnOlderTurnsWork() async throws {
+    @Test(arguments: ["Look", ""]) func aRetryOnAnotherPhoneRebuildsThePhoto(words: String) async throws {
+        let screen = try await screen([.said(words, more: #"""
+        ,"turnSummary":{"status":"failed"},"attachments":[{"name":"view.jpg","mimeType":"image/jpeg","kind":"image",
+        "attachmentId":"photo","delivery":"reference","diskPath":"files/view.jpg","size":123}]
+        """#)])
+        screen.desk.act(.tryAgain, on: try trouble(screen))
+        try await sessionWait { !screen.desk.acting }
+        await sessionSettle()
+        let request = try #require(await server.accepted.first)
+        let saved = PromptAttachment.recover(request)
+        #expect(saved.text == words && saved.attachments.map(\.id) == ["photo"])
+        #expect(request.prompt.count == (words.isEmpty ? 1 : 2))
+        guard case .text(let reference, _)? = request.prompt.last else {
+            Issue.record("Missing reference")
+            return
+        }
+        #expect(reference.contains("files/view.jpg") && request.bubble?.displayText == "Continue")
+    }
+
+    @Test func aMissingFileStopsTheWholeRetry() async throws {
+        let screen = try await screen([.said("Compare", more: #"""
+        ,"turnSummary":{"status":"failed"},"attachments":[
+        {"name":"one.jpg","mimeType":"image/jpeg","kind":"image","diskPath":"one.jpg"},
+        {"name":"two.jpg","mimeType":"image/jpeg","kind":"image"}]
+        """#)])
+        screen.desk.act(.tryAgain, on: try trouble(screen))
+        try await sessionWait { !screen.desk.acting }
+        #expect(screen.said.first?.contains("file") == true)
+        #expect(screen.sender.queue.isEmpty && screen.desk.trouble != nil)
+        #expect(await server.accepted.isEmpty)
+    }
+
+    @Test func aSteerAtThePageBoundaryDoesNotReplaceTheOriginalRequest() async throws {
+        let steer = SessionTestRow.said("Also this", id: "steer", more: #","steeredTurnId":"yours""#)
+        let work = (1...498).map { SessionTestRow.tool("tool-\($0)", #""status":"completed","rawInput":{}"#) }
+        let screen = try await screen([.failed("First request"), steer] + work + [.notice("protocol-error")])
+        #expect(screen.store.transcript.value?.read.snapshot?.rows[0] == nil)
+        screen.desk.act(.tryAgain, on: try trouble(screen))
+        try await sessionWait { await server.accepted.count == 1 }
+        #expect(await server.accepted.first?.said == ChatSender.continuation + "First request")
+    }
+
+    @Test func theInstructionAloneCannotBeSent() async throws {
+        let screen = try await screen([.agent("Done"), .notice("protocol-error")])
+        screen.desk.act(.tryAgain, on: try trouble(screen))
+        try await sessionWait { !screen.desk.acting }
+        #expect(!screen.said.isEmpty && screen.sender.queue.isEmpty)
+        #expect(await server.accepted.isEmpty)
+    }
+
+    @Test func liveWorkCountsBeforeHistoryCatchesUp() async throws {
+        let screen = try await screen([.failed("Check the notebook")])
+        let scope = OrganizationStores(key: SessionTestServer.owner, generation: UUID(), transport: server,
+                                       cache: screen.journal, isPersonal: false, now: Date.init)
+        await scope.workspaces.openWorkspace(SessionTestServer.key.workspace)
+        let model = SessionModel(store: screen.store, scope: scope)
+        let rows = [SessionTestRow.failed("Check the notebook"), .agent("Done")].map { row in
+            CloudJSONValue.object(["msgId": .string(row.id), "kind": .string(row.kind), "createdAt": 1,
+                                   "payload": .string(row.payload)])
+        }
+        let feed: CloudJSONValue = ["epoch": "run", "sequence": 1]
+        model.chat.newest = SessionNewestRows(window: try #require(TranscriptLiveWindow(
+            .object(["messages": .array(rows), "messageFeed": feed]))), isHeard: true)
+        model.desk.act(.tryAgain, on: try #require(model.desk.trouble))
+        try await sessionWait { await server.accepted.count == 1 }
+        #expect(await server.accepted.first?.said == ChatSender.continuation + "Check the notebook")
+    }
+
+    @Test(arguments: [true, false]) func aFailureAheadOfHistoryChecksTheFailedTurnsWork(worked: Bool) async throws {
         let screen = try await screen([.said("One"), .agent("Done")])
         try await screen.sender.send("Two", options: SendOptions())
         try await sessionWait { screen.sender.queue.delivered != nil }
-        await server.end(try #require(screen.sender.queue.delivered?.id), "failed", ["begun": true])
+        let id = try #require(screen.sender.queue.delivered?.id)
+        await server.end(id, "failed", ["begun": true])
         await screen.sender.refreshDelivered()
+        await server.append(.said("Two", id: id, more: #","turnSummary":{"status":"failed"}"#))
+        if worked { await server.append(.tool("step", #""status":"completed","rawInput":{}"#)) }
         screen.desk.act(.tryAgain, on: try trouble(screen))
         try await sessionWait { await server.accepted.count == 2 }
-        #expect(await server.accepted.last?.said == "Two")
+        #expect(await server.accepted.last?.said == (worked ? ChatSender.continuation : "") + "Two")
+    }
+
+    @Test func anUnresolvedFailureDoesNotRestartTheAgent() async throws {
+        let screen = try await screen([.said("Old")])
+        let id = try await screen.sender.send(SendContent(text: "New"), options: SendOptions())
+        try await sessionWait { screen.sender.queue.delivered != nil }
+        await server.end(id, "failed", ["begun": true])
+        await screen.sender.refreshDelivered()
+        screen.desk.act(.tryAgain, on: try trouble(screen))
+        try await sessionWait { !screen.desk.acting }
+        #expect(screen.desk.trouble != nil && !screen.said.isEmpty)
+        #expect(await server.accepted.count == 1)
     }
 
     /// The second tap of a person comes a tenth of a second later, while the card is fading away.
