@@ -138,11 +138,14 @@ export const designCardPlace = (element: HTMLElement): DesignCanvasRect | null =
 export function standDesignCard(element: HTMLElement, { x, y }: { x: number; y: number }, softly = false, size?: { width: number; height: number },
   within: { x: number; y: number } = { x: 0, y: 0 }): void {
   const stand = standOf(element), before = stand.place;
-  window.clearTimeout(stand.gliding);
-  const glides = softly && before !== null && (before.x !== x || before.y !== y) && !element.hasAttribute("data-aside") &&
-    !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  element.toggleAttribute("data-gliding", glides);
-  if (glides) stand.gliding = window.setTimeout(() => element.removeAttribute("data-gliding"), GLIDE_MS);
+  // Placed again where it is on its way to, it goes on softly.
+  if (before?.x !== x || before.y !== y) {
+    window.clearTimeout(stand.gliding);
+    const glides = softly && before !== null && !element.hasAttribute("data-aside") &&
+      !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    element.toggleAttribute("data-gliding", glides);
+    if (glides) stand.gliding = window.setTimeout(() => element.removeAttribute("data-gliding"), GLIDE_MS);
+  }
   stand.place = { x, y, width: size?.width ?? before?.width ?? element.offsetWidth, height: size?.height ?? before?.height ?? element.offsetHeight };
   element.style.transform = `translate(${x - within.x}px, ${y - within.y}px)`;
   tell(element);

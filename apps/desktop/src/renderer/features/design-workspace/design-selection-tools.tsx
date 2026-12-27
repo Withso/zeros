@@ -6,7 +6,7 @@ import { getLastInputModality } from "../../shared/ui/overlay-focus";
 import { IconButton, Toolbar, Tooltip } from "../../shared/ui/primitives";
 import { observeDesignCanvasPaint, readDesignCanvasFrameBounds } from "./design-canvas-camera";
 import { measureDesignCanvasInsets } from "./design-canvas-insets";
-import type { DesignCanvasRect, DesignViewport } from "./design-canvas-math";
+import { designLayerIsDrawn, type DesignCanvasRect, type DesignViewport } from "./design-canvas-math";
 import { isDesignCanvasGliding } from "./design-canvas-room";
 import { DESIGN_REST_AFTER_CAMERA_MS, designCardMovesAtOnce, designCardPlace, moveDesignCardAlong, standDesignCard } from "./design-card-frame";
 import { DesignComponentSign } from "./design-component-sign";
@@ -150,19 +150,22 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
   const layersShown = useDesignCard(workspaceId, "layers") !== null;
   const styleShown = useDesignCard(workspaceId, "style") !== null;
   const framesByFile = useMemo(() => new Map(frames.map((frame) => [frame.file, frame])), [frames]);
-  // One rect per target; a layer without measured details has none yet.
-  const layerRects = useDesignRuntimeStore(useShallow((state) => targets.map((target) => target.nodeId
-    ? state.byWorkspace[workspaceId]?.frames[target.frame]?.detailsByNode[target.nodeId]?.rect
-    : undefined)));
+  // One rect per target; a layer without measured details has none yet, and a
+  // hidden one never has: the tools then stand at its frame.
+  const layerRects = useDesignRuntimeStore(useShallow((state) => targets.map((target) => {
+    const details = target.nodeId ? state.byWorkspace[workspaceId]?.frames[target.frame]?.detailsByNode[target.nodeId] : undefined;
+    return details && !designLayerIsDrawn(details) ? null : details?.rect;
+  })));
   /** In different frames the tools stand at what was selected last. */
   const front = designSelectionSpansFrames(targets) ? targets[0]!.frame : null;
   /** The box around the rect of each member, or null until all are measured. */
-  const boundsOf = (rectOf: (frame: CanvasFrame, nodeId: string | undefined, layer: DesignCanvasRect | undefined) => DesignCanvasRect) => {
+  const boundsOf = (rectOf: (frame: CanvasFrame, nodeId: string | undefined, layer: DesignCanvasRect | null | undefined) => DesignCanvasRect) => {
     const rects: DesignCanvasRect[] = [];
     for (const [index, target] of targets.entries()) {
       if (front && target.frame !== front) continue;
       const frame = framesByFile.get(target.frame), layer = layerRects[index];
-      if (!frame || (target.nodeId && !layer)) return null;
+      if (!frame || (target.nodeId && layer === undefined)) return null;
+      if (layer === null && layerRects.some(Boolean)) continue;
       rects.push(rectOf(frame, target.nodeId, layer));
     }
     return designBoundsOf(rects);
@@ -196,8 +199,8 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
         width: rect.width * camera.zoom, height: rect.height * camera.zoom };
     });
     if (!bounds) return false;
-    const framed = targets.every((target) => front && target.frame !== front || framesByFile.get(target.frame)?.kind !== "text" &&
-      (!target.nodeId || frameElement(target.frame)?.querySelector(FRAME_PROBLEM)));
+    const framed = targets.every((target, index) => front && target.frame !== front || framesByFile.get(target.frame)?.kind !== "text" &&
+      (!target.nodeId || layerRects[index] === null || frameElement(target.frame)?.querySelector(FRAME_PROBLEM)));
     const insets = measureDesignCanvasInsets(canvas);
     const size = { width: element.offsetWidth, height: element.offsetHeight };
     const area = { left: insets.left + EDGE, top: insets.top + EDGE,
@@ -559,6 +562,16 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
   // React may have replaced an outline without moving it.
   useLayoutEffect(() => { watchRef.current?.(); });
 
+  // With Shift or Command held a click adds or enters a layer, also one that
+  // lies under the tools.
+  useLayoutEffect(() => {
+    const reach = (event: Event) => elementRef.current?.toggleAttribute("data-reaching",
+      (event instanceof KeyboardEvent || event instanceof PointerEvent) && (event.shiftKey || event.metaKey || event.ctrlKey));
+    const options = { capture: true, passive: true } as const, types = ["keydown", "keyup", "pointermove", "blur"] as const;
+    for (const type of types) window.addEventListener(type, reach, options);
+    return () => { for (const type of types) window.removeEventListener(type, reach, options); };
+  }, []);
+
   return (
     <Toolbar
       ref={elementRef}
@@ -569,7 +582,7 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
       data-measuring={measuring ? "" : undefined}
       // A click leaves the keyboard with the canvas.
       onMouseDown={(event) => event.preventDefault()}
-      className="z-chrome ease-standard data-instant:transition-none data-aside:pointer-events-none data-aside:opacity-0 data-aside:transition-none data-moving-along:pointer-events-none data-out:pointer-events-none data-out:opacity-0 data-measuring:pointer-events-none data-measuring:opacity-0 data-measuring:transition-none data-yielding:pointer-events-none absolute top-0 left-0 transition-opacity duration-fast motion-reduce:transition-none"
+      className="z-chrome ease-standard data-instant:transition-none data-aside:pointer-events-none data-aside:opacity-0 data-aside:transition-none data-moving-along:pointer-events-none data-out:pointer-events-none data-out:opacity-0 data-measuring:pointer-events-none data-measuring:opacity-0 data-measuring:transition-none data-yielding:pointer-events-none data-reaching:pointer-events-none absolute top-0 left-0 transition-opacity duration-fast motion-reduce:transition-none"
     >
       {mainAction ? (
         <Tooltip label={mainName ? `${mainName} · ${mainAction}` : mainAction} side="bottom">

@@ -155,13 +155,13 @@ export async function applyDesignNodeAction(input: DesignNodeActionInput): Promi
  * while it is measured and saved doesn't stop it. `follows` says whether what
  * it makes may still be selected, `selects` whether it was. */
 export function runDesignLayersCommand(workspaceId: string, isCurrent: () => boolean,
-  measure: (frame: DesignCanvasFrameWire, layers: DesignCommandLayers["view"]) => Promise<string | null | undefined>): { done: Promise<void>; follows: () => boolean; selects: Promise<boolean> } {
-  let since: DesignCommandLayers["view"] | null = designWorkspaceView(workspaceId), wrapper: string | null | undefined;
+  measure: (frame: DesignCanvasFrameWire, layers: DesignCommandLayers["view"]) => Promise<readonly string[] | undefined>): { done: Promise<void>; follows: () => boolean; selects: Promise<boolean> } {
+  let since: DesignCommandLayers["view"] | null = designWorkspaceView(workspaceId), made: readonly string[] | undefined;
   const run = async (layers: DesignCommandLayers["view"]) => {
     const frame = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.frames.find(({ file }) => file === layers.selectedFrame);
     if (frame && layers.selectedNodeIds.length) await runDesignMeasuredCommand(workspaceId, frame, isCurrent, async (measured) => {
-      wrapper = await measure(measured, layers);
-      if (wrapper) noteMade(workspaceId, measured.file, [wrapper]);
+      made = await measure(measured, layers);
+      if (made?.length) noteMade(workspaceId, measured.file, made);
     });
   };
   const waiting = layersAfterEarlier(workspaceId, true);
@@ -172,7 +172,7 @@ export function runDesignLayersCommand(workspaceId: string, isCurrent: () => boo
   }) : run(since);
   if (waiting) holdDesignHistory(workspaceId, done);
   runs(measuring, workspaceId, done);
-  return { done, selects: done.then(() => !!wrapper && designWorkspaceView(workspaceId).selectedNodeIds.join() === wrapper), follows: () => isCurrent() && since !== null && !designPressIsLooking(workspaceId) && designSelectionUnchangedSince(workspaceId, since) };
+  return { done, selects: done.then(() => !!made?.length && designWorkspaceView(workspaceId).selectedNodeIds.join() === made.join()), follows: () => isCurrent() && since !== null && !designPressIsLooking(workspaceId) && designSelectionUnchangedSince(workspaceId, since) };
 }
 
 /** Keyboard actions resolve semantic identity at the input boundary. React's

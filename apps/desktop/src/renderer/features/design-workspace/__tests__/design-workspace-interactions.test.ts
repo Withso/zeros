@@ -964,7 +964,7 @@ describe("design workspace interaction wiring", () => {
     const editing = readFileSync(resolve(process.cwd(), "apps/desktop/src/renderer/features/design-workspace/design-canvas-editing.ts"), "utf8");
     expect(editing).toContain("designInferredAutoLayoutFlow(children)");
     // Only Shift+A turns drawn offsets into gap and padding.
-    expect(editing).toContain("{ drawnSpacing: action.infer === true })");
+    expect(editing).toContain("{ drawnSpacing: action.infer || action.drawn })");
     expect(source).not.toContain('aria-keyshortcuts="Shift+M"');
     expect(source).not.toContain('aria-keyshortcuts="Shift+A"');
   });

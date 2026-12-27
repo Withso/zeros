@@ -63,6 +63,14 @@ const DESIGN_TEXT_TAGS = new Set([
   "u",
 ]);
 
+/** Without words these are drawn shapes: a dot, a line, an icon's ground. */
+const DESIGN_SHAPE_TAGS = new Set(["b", "em", "i", "mark", "span"]);
+
+/** Whether HTML keeps this tag for words, whatever the layer looks like. */
+export function isDesignTextTag(tag: string): boolean {
+  return DESIGN_TEXT_TAGS.has(tag.trim().toLocaleLowerCase());
+}
+
 /** Collapse source-specific HTML into the small vocabulary designers use.
  * Runtime ids, tags, and names remain unchanged; this is presentation only. */
 export function designRuntimeLayerLabel(
@@ -71,10 +79,11 @@ export function designRuntimeLayerLabel(
   const tag = layer.tag.trim().toLocaleLowerCase();
   if (DESIGN_IMAGE_TAGS.has(tag)) return "Image";
   if (DESIGN_VECTOR_TAGS.has(tag)) return "Vector Path";
-  if (DESIGN_TEXT_TAGS.has(tag)) return "Text";
-
   const directText = Boolean(layer.text?.trim());
   const knownLeaf = layer.children?.length === 0;
+  if (DESIGN_SHAPE_TAGS.has(tag) && !directText && layer.text !== undefined && (knownLeaf || layer.textEditable === true)) return "Frame";
+  if (DESIGN_TEXT_TAGS.has(tag)) return "Text";
+
   if (directText && (knownLeaf || layer.textEditable === true)) return "Text";
   return "Frame";
 }
