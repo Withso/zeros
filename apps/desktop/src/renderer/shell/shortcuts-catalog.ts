@@ -455,6 +455,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keywords: ["switch", "down", "sidebar", "sort", "composer"],
       },
       {
+        id: "archive-workspace",
+        label: "Archive workspace",
+        keys: ["⇧⌘A"],
+        keywords: ["close", "finish", "done", "remove", "clear"],
+      },
+      {
         id: "run",
         label: "Run",
         keys: ["⌘R"],

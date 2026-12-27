@@ -505,6 +505,7 @@ const ACTIONS = [
     label: "Archive workspace",
     group: "Workspace actions",
     icon: "archive",
+    shortcut: "⇧⌘A",
     when: "archive",
     keywords: ["done", "finish", "close"],
   },

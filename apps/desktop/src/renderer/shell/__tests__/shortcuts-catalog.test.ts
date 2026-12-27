@@ -74,6 +74,7 @@ describe("SHORTCUT_CATEGORIES", () => {
       ["toggle-sidebar", ["⌘B"]],
       ["previous-workspace", ["⌥⌘↑"]],
       ["next-workspace", ["⌥⌘↓"]],
+      ["archive-workspace", ["⇧⌘A"]],
       ["previous-chat", ["⌘←"]],
       ["next-chat", ["⌘→"]],
       ["cycle-chat-tabs", ["⇧⌘[", "⇧⌘]"]],

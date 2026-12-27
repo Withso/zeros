@@ -194,6 +194,8 @@ describe("sidebar archive presentation", () => {
       children: ReactElement<{ children: string; onClick(): void }>[];
     }>;
     expect(actions.props.children.map(button => button.props.children)).toEqual(["Archive and keep branch", "Archive and delete branch"]);
+    // The question can come up over another workspace.
+    expect(vi.mocked(toast.info).mock.lastCall?.[1]?.description).toContain('"target" has unpushed commits.');
     actions.props.children[keepBranch ? 0 : 1].props.onClick();
     expect(workspaceArchive).toHaveBeenLastCalledWith({
       workspaceId: target.id, stashUncommitted: true, confirmedUnpushedHead: unpushedHead, ...(keepBranch ? { keepBranch: true } : {}),
@@ -208,7 +210,7 @@ describe("sidebar archive presentation", () => {
     await archiveWorkspaceWithFeedback(target, dispatch);
     const [title, options] = vi.mocked(toast.info).mock.lastCall!;
     expect(title).toBe(`Archive workspace with unsaved work in ${shown}?`);
-    expect(options?.description).toBe("An archive can't keep files or commits that exist only in a submodule.");
+    expect(options?.description).toBe('An archive of "target" can\'t keep files or commits that exist only in a submodule.');
     // Nothing is archived until the person says so.
     expect(visible()).toContainEqual(target);
     expect(workspaceArchive).toHaveBeenCalledOnce();
