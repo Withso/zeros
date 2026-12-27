@@ -350,7 +350,8 @@ nonisolated final class WebSocketBridge: BridgeSocket, @unchecked Sendable {
 
     init(url: URL, protocols: [String], session: URLSession = .shared) {
         task = session.webSocketTask(with: url, protocols: protocols)
-        task.maximumMessageSize = 4 << 20
+        // The largest frame the workspace sends.
+        task.maximumMessageSize = 16 << 20
         task.resume()
     }
 

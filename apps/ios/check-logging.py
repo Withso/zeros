@@ -88,7 +88,7 @@ for index, (expected, fixture) in enumerate(fixtures, 1):
     if check("-", fixture) != expected:
         print(f"Logging guard self-test failed: fixture {index}", file=sys.stderr)
         failed = True
-for directory in ("App", "Sources", "AppTests", "Tests", "UITests"):
+for directory in ("App", "ShareExtension", "Sources", "AppTests", "Tests", "UITests"):
     for source in (root / directory).rglob("*.swift"):
         if check(source) is not False:
             print(f"{source.relative_to(root)}: parse error or disallowed logging call", file=sys.stderr)

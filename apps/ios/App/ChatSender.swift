@@ -278,10 +278,11 @@ final class ChatSender {
     }
 
     /// `at`: it waits in the queue until then. It goes when the app is open, or as soon as it is opened after that.
-    /// `joins`: it goes to the agent at work, as Send now does. `first`: before what waits. Returns the message's id.
+    /// `joins`: it goes to the agent at work, as Send now does. `first`: before what waits. `id`: one that has its id
+    /// already never stands in the queue twice, and the server takes it once. Returns the message's id.
     @discardableResult
     func send(_ content: SendContent, options: SendOptions, at time: Date? = nil, joins: Bool = false,
-              first: Bool = false, waits: Bool = false) async throws -> String {
+              first: Bool = false, waits: Bool = false, id known: String? = nil) async throws -> String {
         while waits, submitting { await withCheckedContinuation { inLine.append($0) } }
         guard !content.isEmpty else { throw SendError.empty }
         guard !submitting else { throw SendError.inProgress }
@@ -289,7 +290,8 @@ final class ChatSender {
         defer { submitting = false }
         if !loaded { await load() }
         guard loaded, valid else { throw SendError.notSaved }
-        let id = uuid().uuidString.lowercased()
+        let id = known ?? uuid().uuidString.lowercased()
+        guard !queue.entries.contains(where: { $0.id == id }) else { return id }
         let created = now()
         // A plan answer is a prompt the worker only admits in prompt mode; ordinary sends leave the mode to the server.
         let request = CloudPromptRequest(chatId: key.chatID, userMessageId: id, agentId: options.agent, model: options.model,

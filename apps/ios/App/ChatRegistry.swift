@@ -26,12 +26,19 @@ final class ChatStore {
     var picked: AgentChoice?
     /// Text typed in this chat's composer and not sent yet.
     var draft = "" {
-        didSet { if draft != oldValue { drafted(draft, !attachments.isEmpty) } }
+        didSet {
+            guard draft != oldValue else { return }
+            drafted(draft, hasFiles)
+            composer.adopt(draft)
+        }
     }
+    /// The same message in the new session screen, with its pills and uploads. It keeps `draft` equal to its words.
+    let composer: ComposerModel
     /// Photos and files in the composer. Kept only in memory, and dropped with the chat's access.
     var attachments: [DraftAttachment] = [] {
-        didSet { if attachments.isEmpty != oldValue.isEmpty { drafted(draft, !attachments.isEmpty) } }
+        didSet { if attachments.isEmpty != oldValue.isEmpty { drafted(draft, hasFiles) } }
     }
+    private var hasFiles: Bool { !attachments.isEmpty || !composer.items.isEmpty }
     /// Keeps the text past this store and this launch, and says whether files wait beside it.
     @ObservationIgnored var drafted: @MainActor (String, Bool) -> Void = { _, _ in }
     /// Only the chat on screen reads on a change notice; a hidden one catches up when it is opened.
@@ -44,7 +51,7 @@ final class ChatStore {
     @ObservationIgnored private(set) var summaryLookup: Task<Void, Never>?
     var metadata: CloudChatSummary? { lookup(key) }
     private let cache: any AppCache
-    private let transport: any ShellTransport
+    let transport: any ShellTransport
     private let lookup: (ChatCacheKey) -> CloudChatSummary?
     private let findSummary: @MainActor (ChatCacheKey) async -> Void
     private let now: () -> Date
@@ -53,9 +60,10 @@ final class ChatStore {
     init(key: ChatCacheKey, cache: any AppCache, transport: any ShellTransport,
          metadata: @escaping (ChatCacheKey) -> CloudChatSummary?,
          findSummary: (@MainActor (ChatCacheKey) async -> Void)? = nil,
-         now: @escaping () -> Date = Date.init, uuid: @escaping () -> UUID = UUID.init) {
+         bridge: WorkspaceBridge? = nil, now: @escaping () -> Date = Date.init, uuid: @escaping () -> UUID = UUID.init) {
         self.key = key
         self.cache = cache
+        composer = ComposerModel(key: key, files: cache.attachments, bridge: bridge, now: now)
         self.transport = transport
         lookup = metadata
         self.findSummary = findSummary ?? { _ in }
@@ -66,6 +74,11 @@ final class ChatStore {
             guard let self else { return }
             summaryLookup = Task { await self.accepted() }
         }
+        composer.mirrored = { [weak self] words, _ in
+            guard let self else { return }
+            if draft != words { draft = words } else { drafted(words, hasFiles) }
+        }
+        composer.wake = { _ = try await transport.startWorkspace(key.workspace) }
     }
 
     /// A message was accepted. In a session started here, the first one creates it on the server: read it from the
@@ -173,6 +186,7 @@ final class ChatStore {
         queue.invalidate()
         picked = nil
         attachments = []
+        composer.invalidate()
         isVisible = false
         wantedRevision = 0
         sender.invalidate()
@@ -211,6 +225,9 @@ final class ChatRegistry {
     let connection: HomeConnection
     var online: Bool { connection.online }
     private var valid = true
+    private let began: Date
+    /// The live connection of each workspace, for requests and for its news.
+    let bridges: WorkspaceBridges
 
     init(owner: OrganizationKey, cache: any AppCache, transport: any ShellTransport,
          metadata: @escaping (ChatCacheKey) -> CloudChatSummary?,
@@ -225,6 +242,8 @@ final class ChatRegistry {
         self.findSummary = findSummary ?? { _ in }
         self.cache = cache
         self.capacity = max(1, capacity)
+        began = now()
+        bridges = WorkspaceBridges { try await transport.openBridge($0) }
     }
 
     func store(for key: ChatCacheKey) -> ChatStore? {
@@ -236,14 +255,15 @@ final class ChatRegistry {
         if store.sender.pathOnline != online { store.sender.pathOnline = online }
         recent.removeAll { $0 === store }
         recent.append(store)
-        if recent.count > capacity { recent.removeFirst() }
+        // One whose message still waits for its files sends it first.
+        if recent.count > capacity, let oldest = recent.firstIndex(where: { !$0.composer.isLeaving }) { recent.remove(at: oldest) }
         entries[key] = WeakStore(store: store)
         return store
     }
 
     private func made(_ key: ChatCacheKey) -> ChatStore {
         let store = ChatStore(key: key, cache: cache, transport: transport, metadata: metadata, findSummary: findSummary,
-                              now: now)
+                              bridge: bridges[key.workspace], now: now)
         store.place = places[key]
         store.draft = drafts.text(key)
         // A store whose access ended, or one this registry no longer holds, keeps nothing.
@@ -304,6 +324,12 @@ final class ChatRegistry {
             guard let store = entry.store, store.draft.isEmpty else { continue }
             store.draft = drafts.text(key)
         }
+        // Files wait beside the words. What no message needs any more, an earlier launch left behind.
+        for (key, draft) in (try? await cache.attachments.drafts(of: owner.account)) ?? [:] where !draft.items.isEmpty {
+            guard valid, owner.workspace(key.workspace.workspaceID) == key.workspace, entries[key]?.store == nil else { continue }
+            drafts.keep(drafts.text(key), files: true, for: key)
+        }
+        try? await cache.attachments.sweep(owner.account, before: began)
     }
 
     /// Chats with messages saved from an earlier launch keep going without being opened.
@@ -346,6 +372,7 @@ final class ChatRegistry {
         places = places.filter { !matches($0.key) }
         lastShown = lastShown.filter { $0.key.workspaceID.lowercased() != id }
         drafts.forget(id)
+        bridges.close { $0.account == workspace.account && $0.workspaceID.lowercased() == id }
     }
 
     func invalidate() {
@@ -355,6 +382,7 @@ final class ChatRegistry {
         recent.removeAll()
         live.removeAll()
         places.removeAll()
+        bridges.close()
         lastShown.removeAll()
     }
 }
