@@ -335,10 +335,26 @@ internal class SampleCloud :
             }
         }
 
+    private var unavailable: String? = null
+
+    fun interrupt(
+        workspace: SampleWorkspace?,
+        code: Int,
+        reason: String,
+    ) {
+        unavailable = if (workspace == null) NEWS else LINK
+        streams.filter { it.request.route == unavailable }.forEach { it.end(SocketClosed(code, reason)) }
+    }
+
+    fun restoreLinks() {
+        unavailable = null
+    }
+
     private fun open(
         stream: SampleStream,
         protocols: List<String>,
     ) {
+        if (stream.request.route == unavailable) throw IOException(NO_NETWORK)
         when (stream.request.route) {
             EVENTS -> openEvents(stream)
             NEWS -> openNews(stream)

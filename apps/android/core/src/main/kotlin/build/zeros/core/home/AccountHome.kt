@@ -40,8 +40,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.time.Clock
-import kotlin.time.Duration
-import kotlin.time.Duration.Companion.seconds
 
 /** Where a signed-in person is in the app. */
 public sealed interface AccountPlace {
@@ -101,14 +99,16 @@ public class AccountHome(
 
     @OptIn(ExperimentalCoroutinesApi::class)
     public val connection: StateFlow<Connection> =
-        combine(isOnline, live.isAway, ::Pair)
+        combine(isOnline, live.isAway, live.updating) { online, away, updating -> online to (away || updating) }
             .distinctUntilChanged()
             .transformLatest { (isOnline, isAway) ->
                 emit(if (isOnline) Connection.Live else Connection.Offline)
                 if (isOnline && isAway) {
-                    delay(PATIENCE)
+                    delay(Connection.PATIENCE)
                     emit(Connection.Reconnecting)
                 }
+            }.combine(live.updating) { state, updating ->
+                if (state == Connection.Reconnecting && updating) Connection.Updating else state
             }.stateIn(scope, SharingStarted.Eagerly, Connection.Live)
 
     private var inside: CoroutineScope? = null
@@ -247,6 +247,5 @@ public class AccountHome(
 
     private companion object {
         const val ORGANIZATION = "organization"
-        val PATIENCE: Duration = 5.seconds
     }
 }

@@ -2,6 +2,7 @@ package build.zeros.session
 
 import android.text.format.DateUtils
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -22,13 +23,16 @@ import build.zeros.core.above.DeskState
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.composer.SuggestionPlace
 import build.zeros.core.composer.TileContent
+import build.zeros.core.home.Connection
 import build.zeros.core.home.OrganizationHome
 import build.zeros.core.rooms.Room
 import build.zeros.core.rooms.RoomsState
+import build.zeros.core.send.WaitReason
 import build.zeros.core.turns.Asked
 import build.zeros.session.above.AboveMenuLayer
 import build.zeros.session.above.abovePill
 import build.zeros.session.chat.OpenedChat
+import kotlinx.coroutines.delay
 
 /** The message field of the session on screen, in the places that the frame has for it. */
 @Stable
@@ -91,6 +95,7 @@ internal fun rememberField(
     room: Room,
     /** The messages that it writes to. */
     opened: OpenedChat,
+    connection: Connection,
 ): SessionField {
     val workspaceId = chat.workspace.workspaceId
     val session = remember(home, fields, chat) { fields.session(home, chat) }
@@ -108,7 +113,49 @@ internal fun rememberField(
     val look by composer.look.collectAsState()
     val desk by session.desk.state.collectAsState()
     val cards = rememberCards(session, composer, opened, room)
-    return SessionField(session, composer, look, addable(chat, sessions), cards, desk, opened, workspace, room)
+    val link by home.links
+        .open(workspaceId)
+        .interruption
+        .collectAsState()
+    val waiting = link != Connection.Live || desk.send.isUpdating
+    var lasting by remember(session, waiting) { mutableStateOf(false) }
+    LaunchedEffect(session, waiting) {
+        if (waiting) {
+            delay(Connection.PATIENCE)
+            lasting = true
+        }
+    }
+    val shown = desk.showConnection(connection, link, lasting)
+    return SessionField(session, composer, look, addable(chat, sessions), cards, shown, opened, workspace, room)
+}
+
+/** A lost live link explains a wait, but says nothing about whether a message reached the server. */
+private fun DeskState.showConnection(
+    account: Connection,
+    link: Connection,
+    lasting: Boolean,
+): DeskState {
+    val server = lasting && (link == Connection.Updating || send.isUpdating)
+    val updating = account != Connection.Offline && (account == Connection.Updating || server)
+    if (!lasting && account == Connection.Live) {
+        return if (send.isUpdating) copy(send = send.copy(isUpdating = false)) else this
+    }
+    val wait = if (updating) WaitReason.Update else WaitReason.Connection
+    val rows =
+        send.rows.map { row ->
+            when (row.reason) {
+                WaitReason.Agent, WaitReason.Nothing, WaitReason.Connection, WaitReason.Update -> {
+                    row.copy(
+                        reason = wait,
+                    )
+                }
+
+                else -> {
+                    row
+                }
+            }
+        }
+    return copy(send = send.copy(rows = rows, isUpdating = updating))
 }
 
 /** What the names of files belong to in a copied message. */

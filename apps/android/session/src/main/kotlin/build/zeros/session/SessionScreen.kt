@@ -53,6 +53,10 @@ import build.zeros.core.turns.Author
 import build.zeros.core.turns.Merge
 import build.zeros.core.turns.Said
 import build.zeros.core.turns.TurnEnd
+import build.zeros.session.above.AboveMenuLayer
+import build.zeros.session.above.QueueCard
+import build.zeros.session.above.QueueNames
+import build.zeros.session.above.abovePill
 import build.zeros.session.chat.ChatBackground
 import build.zeros.session.chat.ChatContentState
 import build.zeros.session.chat.ChatFacts
@@ -137,7 +141,8 @@ public fun SessionScreen(
         val desk = remember(home, chat) { home.desk(workspaceId, room.id) }
         val sending by desk.sender.state.collectAsState()
         val known by desk.state.collectAsState()
-        val changing = remember(home, fields, chat) { fields.session(home, chat.address) }.above.changing
+        val session = remember(home, fields, chat) { fields.session(home, chat.address) }
+        val changing = session.above.changing
         val canWrite = mayWrite && (!room.isClosed || sessions.rights.canEdit)
         val writers by remember(home, chat) { home.writers(chat) }.collectAsState(emptyMap())
         val live =
@@ -169,9 +174,19 @@ public fun SessionScreen(
             )
         val field =
             if (canWrite) {
-                rememberField(home, fields, chat.address, workspace, sessions, room, live)
+                rememberField(home, fields, chat.address, workspace, sessions, room, live, connection)
             } else {
                 null
+            }
+        val archived =
+            if (rights?.mayUnarchive == true) {
+                remember(session, live) { SessionQueue(session, live) }
+            } else {
+                null
+            }
+        val undo =
+            archived?.takeIf { sending.deleted != null }?.let {
+                abovePill(known.copy(send = sending), it.above, it)
             }
         SideEffect {
             requests.field = field
@@ -204,15 +219,26 @@ public fun SessionScreen(
                     onBack = onBack,
                     onSessions = around.onSessions?.takeIf { missing == null },
                     onMore = around.onMore?.takeIf { missing == null },
-                    isCovered = field?.isCovered == true || around.isCovered,
+                    isCovered = field?.isCovered == true || archived?.above?.menu?.isOpen == true || around.isCovered,
                     veil = field?.let { Modifier.dropVeil(it.composer.state.drop) } ?: Modifier,
                     // What passes comes before what lasts, or its Undo is gone before anybody saw it.
-                    notice = field?.notice ?: noticeOf(live) ?: deskNotice,
+                    notice = field?.notice ?: undo ?: noticeOf(live) ?: deskNotice,
                     above = {
                         // It gets what the others and the field leave.
                         around.Cards(Modifier.weight(1f, fill = false))
                         ChatBackground(live)
                         field?.Above()
+                        if (archived != null) {
+                            QueueCard(
+                                state = sending,
+                                isTyping = false,
+                                isOpen = archived.above.isQueueOpen,
+                                onOpen = { archived.above.isQueueOpen = it },
+                                actions = archived,
+                                names = QueueNames(),
+                                menu = archived.above.menu,
+                            )
+                        }
                     },
                     // What can't be read can't be answered.
                     field = field?.takeIf { missing == null && !it.isHidden() }?.let { { it.Field() } },
@@ -220,6 +246,7 @@ public fun SessionScreen(
                     isWriting = field?.composer?.state?.run { isFocused || hasPhotos } == true,
                     over = {
                         field?.Over()
+                        if (archived != null) AboveMenuLayer(archived.above.menu)
                         around.Over()
                     },
                 ) { padding ->

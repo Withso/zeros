@@ -263,6 +263,7 @@ class SendingTest {
                 conflict("workspace_creator_required") to SendProblem.CreatorMissing,
                 conflict("chat_agent_mismatch") to SendProblem.OtherAgent,
                 conflict("conversation_deleted") to SendProblem.SessionDeleted,
+                conflict("workspace_archived") to SendProblem.Archived,
                 conflict("workspace_read_only") to SendProblem.NoAccess,
                 conflict("something_new") to SendProblem.Refused,
             )

@@ -236,7 +236,7 @@ class ChatSendersTest {
                 assertEquals(emptyList(), phone.prompts.asked, "$isRestarted")
                 assertEquals(listOf("one", "two"), phone.sender.texts(), "$isRestarted")
                 assertEquals(
-                    setOf(WaitReason.Workspace),
+                    setOf(WaitReason.Problem(SendProblem.Archived, null)),
                     phone.sender.state.value.rows
                         .map { it.reason }
                         .toSet(),

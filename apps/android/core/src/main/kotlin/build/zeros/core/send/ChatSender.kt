@@ -7,6 +7,7 @@ import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceState
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.chat.ChatAddress
+import build.zeros.core.isServerUpdate
 import build.zeros.core.known
 import build.zeros.core.link.LinkProtocol
 import build.zeros.core.live.LiveState
@@ -546,20 +547,18 @@ public class ChatSender internal constructor(
         val waits = queue.delivered.filter { !it.hasBegun }
         val workspace = signs.workspace.value
         val state = workspace?.state?.known
+        val archived = isArchived || workspace?.archivedAt != null
+        // Keep the notice through the next attempt, until its answer is known.
+        val updating =
+            hold == Hold.Update && !archived &&
+                queue.messages.any { it.state == State.Waiting || it.state == State.Sending }
         val facts =
             SendFacts(
                 live = signs.live.value,
-                // In the archive nothing is about to go.
-                isAwake =
-                    if (isArchived ||
-                        workspace?.archivedAt != null
-                    ) {
-                        false
-                    } else {
-                        state?.let { it == WorkspaceState.Running }
-                    },
+                isArchived = archived,
+                isAwake = if (archived) false else state?.let { it == WorkspaceState.Running },
                 hasNotStarted = !isStarting && waits.any { hasNotStarted(it) },
-                hold = hold.takeIf { trying.isOn },
+                hold = hold.takeIf { trying.isOn || updating },
                 isOnline = signs.isOnline.value,
                 isChecking = isChecking,
                 isStopping = isStopping,
@@ -573,7 +572,7 @@ public class ChatSender internal constructor(
                 outgoing = outgoing,
                 isPaused = queue.isPaused,
                 isFull = queue.isFull,
-                isUpdating = trying.isOn && hold == Hold.Update,
+                isUpdating = updating,
                 isPhoneFull = isPhoneFull,
                 editing = queue.editing,
                 deleted = deleted?.message?.id,
@@ -699,7 +698,10 @@ public class ChatSender internal constructor(
         }
         val before = signs.workspace.value
         val posted = client.post(chat, message.id, body)
-        if (posted !is Posted.NotNow) trying.end()
+        if (posted !is Posted.NotNow) {
+            hold = null
+            trying.end()
+        }
         when (posted) {
             is Posted.Accepted -> {
                 workspaceBefore = before
@@ -806,7 +808,10 @@ public class ChatSender internal constructor(
         preparing = Preparing(message.id, work)
         work.join()
         preparing = null
-        if (isReady) trying.end()
+        if (isReady) {
+            hold = null
+            trying.end()
+        }
         failure?.let { failure ->
             val isAboutFiles = message.content.waitsForFiles
             when {
@@ -868,7 +873,7 @@ public class ChatSender internal constructor(
         get() =
             when {
                 reason == CloudFailure.Reason.SignIn -> Hold.SignIn
-                Posted.isUpdate(code) -> Hold.Update
+                isServerUpdate(code) -> Hold.Update
                 status == null -> Hold.Connection
                 else -> Hold.Busy
             }
@@ -884,6 +889,7 @@ public class ChatSender internal constructor(
     }
 
     private fun release() {
+        hold = null
         trying.end()
         asking.end()
         hasListened = false

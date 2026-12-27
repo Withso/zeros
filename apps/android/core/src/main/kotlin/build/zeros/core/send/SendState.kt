@@ -157,6 +157,7 @@ internal data class SendFacts(
     val live: LiveState? = null,
     /** Null when the workspace isn't known. */
     val isAwake: Boolean? = null,
+    val isArchived: Boolean = false,
     /** The workspace failed, or sleeps although a message waits in it. */
     val hasNotStarted: Boolean = false,
     val hold: Hold? = null,
@@ -228,7 +229,7 @@ private fun SendQueue.reason(
         }
 
         State.Sending -> {
-            WaitReason.Workspace.takeIf { facts.isAwake == false }
+            if (facts.hold == Hold.Update) WaitReason.Update else WaitReason.Workspace.takeIf { facts.isAwake == false }
         }
 
         State.Unsure -> {
@@ -236,11 +237,16 @@ private fun SendQueue.reason(
         }
 
         State.NotSent -> {
-            WaitReason.Problem(message.problem ?: SendProblem.Refused, message.agent)
+            if (facts.isArchived) {
+                WaitReason.Problem(SendProblem.Archived, null)
+            } else {
+                WaitReason.Problem(message.problem ?: SendProblem.Refused, message.agent)
+            }
         }
 
         State.Waiting -> {
             when {
+                facts.isArchived -> WaitReason.Problem(SendProblem.Archived, null)
                 message.id == editing -> WaitReason.Editing
                 isPaused && !message.isFirst && !message.joinsTurn -> WaitReason.Paused
                 facts.waits != null -> facts.waits
