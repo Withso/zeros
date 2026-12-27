@@ -72,6 +72,7 @@ import { DesignAcrossInspector } from "./design-across-inspector";
 import { DesignFramesInspector } from "./design-frames-inspector";
 import { DesignInspector } from "./design-inspector";
 import { DesignLayersCard } from "./design-layers-card";
+import { useDesignFieldLeftFirst } from "./design-leave-field";
 import { DesignStyleCardPlace } from "./design-style-card-place";
 import { DesignWarningsCard } from "./design-warnings-card";
 import { DesignWordsCard } from "./design-words-card";
@@ -116,7 +117,8 @@ export function DesignWorkspaceColumn({
   // A selected tab can outlive its visible native window. Suspend optional
   // work at the shared boundary while caches and protected edits retain their
   // existing ownership; showing the app must not activate a hidden tab.
-  const surfaceActive = useDocumentActive(tabActive);
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const surfaceActive = useDocumentActive(useDesignFieldLeftFirst(tabActive, sectionRef));
   const deletingFrameFilesRef = useRef(new Set<string>());
   const [frameDeleteConfirmation, setFrameDeleteConfirmation] = useState<{
     frames: readonly Pick<DesignCanvasFrameWire, "file">[];
@@ -125,7 +127,6 @@ export function DesignWorkspaceColumn({
   } | null>(null);
   const zoomActionsRef = useRef<DesignCanvasZoomActions | null>(null);
   const [headerActions, setHeaderActions] = useState<HTMLElement | null>(null);
-  const sectionRef = useRef<HTMLElement | null>(null);
   const workspaceId = workspace?.id ?? null;
   const agentPageFollowRef = useRef<DesignAgentPageFollowMemory | null>(null);
   const panelVisible = useDesignWorkspaceUiStore((state) =>
@@ -663,6 +664,7 @@ export function DesignWorkspaceColumn({
       } : null}
       panel={{
         card: styleCardShown,
+        calm: newDesignTab,
         layersExpanded,
         info: (
           workspaceId && folder && selectedFrame && frameSelected && !selectedNodeId && surfaceActive && panelShown ? (

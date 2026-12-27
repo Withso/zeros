@@ -261,7 +261,7 @@ private fun BoxScope.Messages(
             val row = loader.measure(constraints.copy(minHeight = 0))
             val above = (row.height * news.value).roundToInt()
             val size = IntSize(constraints.maxWidth, maxOf(0, constraints.maxHeight - above))
-            place.resize(size, above)
+            place.resize(size, above + padding.calculateTopPadding().roundToPx())
             val messages = list.measure(Constraints.fixed(size.width, size.height))
             layout(constraints.maxWidth, constraints.maxHeight) {
                 messages.place(0, above)

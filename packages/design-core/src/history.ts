@@ -15,6 +15,7 @@ import {
   type DesignTransactionAdapter,
   type DesignTransactionOutcome,
   type DesignTransactionReceipt,
+  type DesignWrittenContent,
 } from "./transaction";
 
 export interface DesignHistoryOptions {
@@ -46,6 +47,9 @@ interface DesignHistoryEntry {
   coalesceKey?: string;
   operations: DesignOperation[];
   inverseOperations: DesignOperation[];
+  /** What this step wrote over and what it left there. */
+  before: DesignWrittenContent;
+  after: DesignWrittenContent;
   beforeRevision: string;
   afterRevision: string;
   bytes: number;
@@ -66,6 +70,23 @@ interface DesignTransactionSessionCheckpoint<State> {
   retainedReceiptBytes: number;
   sequence: number;
   lastReconciliationReason: string | null;
+}
+
+/** The newest `steps` steps are dropped: what they wrote was changed since by
+ * something else, which taking them back would undo as well. */
+export class DesignHistoryStepLostError extends Error {
+  readonly code = "DESIGN_HISTORY_STEP_LOST";
+
+  constructor(
+    readonly documentId: string,
+    readonly mode: "undo" | "redo",
+    readonly steps: number,
+  ) {
+    super(
+      `Design document ${documentId} was changed by something else since, so this step cannot be ${mode === "undo" ? "undone" : "redone"}.`,
+    );
+    this.name = "DesignHistoryStepLostError";
+  }
 }
 
 const DEFAULT_MAX_ENTRIES = 100;
@@ -118,8 +139,9 @@ function retainedReceiptBytes(
   return signature.length * 2 + canonicalDesignJson(receipt).length * 2;
 }
 
-/** Bounded, exact-revision editing session. It stores semantic operations and
- * inverses, never full rendered snapshots or screenshots. */
+/** Bounded editing session. It stores semantic operations and inverses, never
+ * full rendered snapshots or screenshots. A step is taken back or brought back
+ * only onto exactly the content it left; other content may have changed. */
 export class DesignTransactionSession<State> {
   private state: State;
   private readonly undoStack: DesignHistoryEntry[] = [];
@@ -229,8 +251,8 @@ export class DesignTransactionSession<State> {
 
   status(): DesignHistoryStatus {
     return {
-      canUndo: this.undoStack.length > 0,
-      canRedo: this.redoStack.length > 0,
+      canUndo: this.holds(this.undoStack.at(-1), "after"),
+      canRedo: this.holds(this.redoStack.at(-1), "before"),
       undoDepth: this.undoStack.length,
       redoDepth: this.redoStack.length,
       retainedBytes: this.retainedBytes,
@@ -257,8 +279,9 @@ export class DesignTransactionSession<State> {
       };
     }
 
+    const previousState = this.state;
     const outcome = applyDesignTransaction(
-      this.state,
+      previousState,
       transaction,
       this.adapter,
     );
@@ -269,7 +292,11 @@ export class DesignTransactionSession<State> {
     });
     if (outcome.receipt.status === "applied") {
       this.clearRedo();
-      this.record(transaction, outcome);
+      this.record(
+        { ...transaction, operations: outcome.changedOperations },
+        previousState,
+        outcome,
+      );
     }
     this.lastReconciliationReason = null;
     return outcome;
@@ -284,6 +311,7 @@ export class DesignTransactionSession<State> {
     ) {
       return null;
     }
+    this.dropLost("undo", entry.documentId);
     const history = this.applyHistoryAction(
       "undo",
       entry,
@@ -309,6 +337,7 @@ export class DesignTransactionSession<State> {
     ) {
       return null;
     }
+    this.dropLost("redo", entry.documentId);
     const history = this.applyHistoryAction(
       "redo",
       entry,
@@ -326,26 +355,14 @@ export class DesignTransactionSession<State> {
     return history.outcome;
   }
 
-  /** Reconcile an external source generation. Exact-equal revisions retain
-   * history; a different revision clears history that could no longer be
-   * inverted safely. */
-  reconcile(
-    nextState: State,
-    reason: string,
-  ): { changed: boolean; historyCleared: boolean } {
-    const previousRevision = this.adapter.revision(this.state);
-    const nextRevision = this.adapter.revision(nextState);
+  /** Take over an external source generation. The steps stay: each is checked
+   * against what it wrote when it is taken back. */
+  reconcile(nextState: State, reason: string): { changed: boolean } {
+    const changed =
+      this.adapter.revision(this.state) !== this.adapter.revision(nextState);
     this.state = nextState;
-    if (previousRevision === nextRevision) {
-      return { changed: false, historyCleared: false };
-    }
-    const historyCleared =
-      this.undoStack.length > 0 || this.redoStack.length > 0;
-    this.undoStack.length = 0;
-    this.redoStack.length = 0;
-    this.retainedBytes = 0;
-    this.lastReconciliationReason = reason.slice(0, 1_000);
-    return { changed: true, historyCleared };
+    if (changed) this.lastReconciliationReason = reason.slice(0, 1_000);
+    return { changed };
   }
 
   clear(): void {
@@ -357,12 +374,40 @@ export class DesignTransactionSession<State> {
     this.lastReconciliationReason = null;
   }
 
+  private holds(
+    entry: DesignHistoryEntry | undefined,
+    side: "before" | "after",
+    state = this.state,
+  ): boolean {
+    if (!entry) return false;
+    const content = this.adapter.written(state, entry.inverseOperations);
+    return Object.entries(entry[side]).every(
+      ([name, value]) => content[name] === value,
+    );
+  }
+
+  private dropLost(mode: "undo" | "redo", documentId: string): void {
+    const [stack, side] =
+      mode === "undo"
+        ? ([this.undoStack, "after"] as const)
+        : ([this.redoStack, "before"] as const);
+    let steps = 0;
+    while (stack.length > 0 && !this.holds(stack.at(-1), side)) {
+      this.retainedBytes -= stack.pop()!.bytes;
+      steps += 1;
+    }
+    if (steps === 0) return;
+    this.retainedBytes = Math.max(0, this.retainedBytes);
+    throw new DesignHistoryStepLostError(documentId, mode, steps);
+  }
+
   private record(
     transaction: DesignTransaction,
+    previousState: State,
     outcome: DesignTransactionOutcome<State>,
   ): void {
     const previous = this.undoStack.at(-1);
-    if (
+    const joins =
       previous &&
       transaction.coalesceKey &&
       previous.coalesceKey === transaction.coalesceKey &&
@@ -372,14 +417,22 @@ export class DesignTransactionSession<State> {
       transaction.createdAt >= previous.createdAt &&
       transaction.createdAt - previous.createdAt <= this.coalesceWindowMs &&
       previous.operations.length + transaction.operations.length <=
-        DESIGN_TRANSACTION_MAX_OPERATIONS
-    ) {
+        DESIGN_TRANSACTION_MAX_OPERATIONS;
+    if (joins && this.holds(previous, "after", previousState)) {
       this.retainedBytes -= previous.bytes;
       previous.transactionId = transaction.transactionId;
       previous.intent = transaction.intent;
       previous.createdAt = transaction.createdAt;
       previous.operations.push(...transaction.operations);
       previous.inverseOperations.unshift(...outcome.inverseOperations);
+      previous.before = {
+        ...this.adapter.written(previousState, outcome.inverseOperations),
+        ...previous.before,
+      };
+      previous.after = this.adapter.written(
+        outcome.state,
+        previous.inverseOperations,
+      );
       previous.afterRevision = outcome.receipt.afterRevision;
       previous.bytes = historyEntryBytes({
         transactionId: previous.transactionId,
@@ -390,12 +443,20 @@ export class DesignTransactionSession<State> {
         ...(previous.coalesceKey ? { coalesceKey: previous.coalesceKey } : {}),
         operations: previous.operations,
         inverseOperations: previous.inverseOperations,
+        before: previous.before,
+        after: previous.after,
         beforeRevision: previous.beforeRevision,
         afterRevision: previous.afterRevision,
       });
       this.retainedBytes += previous.bytes;
       this.pruneHistory();
       return;
+    }
+    if (joins) {
+      // Whoever counts the steps counts these two as one, and the earlier one
+      // can never be taken back.
+      this.undoStack.pop();
+      this.retainedBytes -= previous.bytes;
     }
 
     const base: Omit<DesignHistoryEntry, "bytes"> = {
@@ -409,6 +470,8 @@ export class DesignTransactionSession<State> {
         : {}),
       operations: [...transaction.operations],
       inverseOperations: [...outcome.inverseOperations],
+      before: this.adapter.written(previousState, outcome.inverseOperations),
+      after: this.adapter.written(outcome.state, outcome.inverseOperations),
       beforeRevision: outcome.receipt.beforeRevision,
       afterRevision: outcome.receipt.afterRevision,
     };

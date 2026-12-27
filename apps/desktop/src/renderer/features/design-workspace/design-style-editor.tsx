@@ -293,7 +293,7 @@ export function DesignStyleEditor({
     textLayer ? "currentColor" : "transparent",
   );
   const [pendingFill, showAddedFill] = useDesignAddedRow(
-    details.oid, designFillIsEmpty(confirmedFillColor, editableFillImage) ? NO_FILL : FILL,
+    details.oid, designFillIsEmpty(textBackgroundColor, editableFillImage) ? NO_FILL : FILL,
   );
   const fillAdding = !textLayer && pendingFill !== null;
   const fillColor = fillAdding ? NEW_FILL_COLOR : confirmedFillColor;
@@ -334,6 +334,14 @@ export function DesignStyleEditor({
     if (fillEmpty) showAddedFill("fill", save);
   };
 
+  // The ground under a text's words, as a button or a badge has one.
+  const groundAdding = textLayer && pendingFill !== null;
+  const groundEmpty = textLayer && !groundAdding && !textBackgroundSet && !textBackgroundMixed && designFillIsEmpty(textBackgroundColor, editableFillImage);
+  const addGround = () => {
+    requestDesignPaintPicker("background-color");
+    showAddedFill("fill", commit({ "background-color": NEW_FILL_COLOR }, "background"));
+  };
+
   const removeFill = () => commit(designPaintRemovalStyles("fill", details.authoredStyleProperties), "fill");
 
   // What the card leaves out is offered by the plus in its head.
@@ -343,7 +351,8 @@ export function DesignStyleEditor({
     && !isAuthored("border-top-left-radius") && !DESIGN_OBJECT_FIT_TAGS.has(details.tag);
   const opacityUnused = styleValue(details, "opacity", "1") === "1" && !designStyleMixed(selection, selectionCount, "opacity");
   useDesignSectionHidden(rows && fillCanAdd ? { id: "fill", written: true, onAdd: addFill } : undefined, fillEmpty, "Fill");
-  const radiusHidden = useDesignSectionHidden(rows && !textLayer ? { id: "radius", field: "border-radius" } : undefined, radiusUnused, "Radius");
+  useDesignSectionHidden(rows && textLayer ? { id: "background", written: true, onAdd: addGround } : undefined, groundEmpty, "Background");
+  const radiusHidden = useDesignSectionHidden(rows ? { id: "radius", field: "border-radius" } : undefined, radiusUnused, "Radius");
   const opacityHidden = useDesignSectionHidden(rows ? { id: "opacity", field: "opacity" } : undefined, opacityUnused, "Opacity");
 
   const transitionDuration = styleValue(details, "transition-duration", "0s");
@@ -447,6 +456,14 @@ export function DesignStyleEditor({
       repeat={styleValue(details, "background-repeat", "repeat")} disabled={disabled} mixed={fillMixed} onRemove={() => void removeFill()}
       onPreview={preview} onCancelPreview={cancelPreview} onCommit={(styles) => commit(styles, "fill")} />
   );
+  const ground = (
+    <DesignFillEditor color={groundAdding ? NEW_FILL_COLOR : textBackgroundColor} image={fillImage} editableImage={editableFillImage} {...textBackgroundToken}
+      position={styleValue(details, "background-position", "0% 0%")} size={styleValue(details, "background-size", "auto")}
+      repeat={styleValue(details, "background-repeat", "repeat")} disabled={disabled} mixed={textBackgroundMixed} onRemove={() => void removeFill()} name="Background"
+      onPreview={preview} onCancelPreview={cancelPreview}
+      // A color replaces a gradient. Where there is none, it alone is written.
+      onCommit={({ "background-image": painted, ...styles }) => commit(painted === undefined || painted === "none" && fillImage === "none" ? styles : { ...styles, "background-image": painted }, "background")} />
+  );
   if (form === "panel") {
     const layout = <DesignAutoLayoutControls {...layoutProps} only={only === "size" ? "panel-size" : "panel"} arrange={arrangeMenu} onCommit={(styles) => commit(styles, "layout")} />;
     if (only === "size") return <div data-design-style-editor="" className="contents">{layout}</div>;
@@ -482,19 +499,11 @@ export function DesignStyleEditor({
           </>
         )}
         <DesignPanelGroup title="Look" data-design-appearance-section="">
-          {textLayer ? textBackgroundSet || textBackgroundMixed ? (
+          {textLayer ? groundEmpty ? <DesignPanelAddRow label="Background" disabled={disabled} onAdd={addGround} /> : (
             <DesignCardRow label="Background">
-              <DesignColorField value={textBackgroundColor} label="Background" property="background-color" disabled={disabled} mixed={textBackgroundMixed} {...textBackgroundToken}
-                onPreview={(color) => preview({ "background-color": color })} onCancelPreview={cancelPreview}
-                onCommit={(color) => commit({ "background-color": color }, "background")} />
-              <DesignPanelMark kind="remove" label="Background" disabled={disabled}
-                onClick={() => commit(designPaintRemovalStyles("background-color", details.authoredStyleProperties), "background")} />
+              {ground}
+              <DesignPanelMark kind="remove" label="Background" disabled={disabled} onClick={() => void removeFill()} />
             </DesignCardRow>
-          ) : (
-            <DesignPanelAddRow label="Background" disabled={disabled} onAdd={() => {
-              requestDesignPaintPicker("background-color");
-              void commit({ "background-color": NEW_FILL_COLOR }, "background");
-            }} />
           ) : fillEmpty ? <DesignPanelAddRow label="Fill" disabled={disabled || !fillCanAdd} onAdd={addFill} /> : (
             <DesignCardRow label="Fill">
               {fillEditor}
@@ -566,7 +575,8 @@ export function DesignStyleEditor({
             ) : fillEmpty ? null : (
               <DesignCardRow label="Fill">{fillEditor}</DesignCardRow>
             )}
-            {textLayer || radiusHidden ? null
+            {groundEmpty || !textLayer ? null : <DesignCardRow label="Background">{ground}</DesignCardRow>}
+            {radiusHidden ? null
               : cornersDiffer ? (
                 <DesignCardRow label="Radius">
                   {CORNERS.map(([label, property]) => (

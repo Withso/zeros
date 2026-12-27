@@ -56,7 +56,9 @@ export type GitErrorCode =
   // Searching text in files (packages/protocol/src/file-search.ts).
   | "FILE_SEARCH_ENDED"
   | "FILE_SEARCH_PATTERN"
-  | "SETTINGS_REMOTE_SECRET_ENV";
+  | "SETTINGS_REMOTE_SECRET_ENV"
+  // Undo or redo in Design: what the step wrote was changed since by something else. Nothing was changed.
+  | "DESIGN_STEP_LOST";
 
 export interface GitErrorOptions {
   code: GitErrorCode;

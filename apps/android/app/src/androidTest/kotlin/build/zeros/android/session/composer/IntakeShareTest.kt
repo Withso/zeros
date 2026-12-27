@@ -4,7 +4,6 @@ import android.app.Activity
 import android.app.Instrumentation
 import android.content.ComponentName
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.content.pm.ShortcutManager
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.net.Uri
@@ -19,9 +18,7 @@ import build.zeros.composer.intake.ShareTarget
 import build.zeros.composer.intake.ShareTargets
 import build.zeros.composer.intake.Source
 import build.zeros.composer.intake.shared
-import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -42,45 +39,24 @@ class IntakeShareTest {
     private val one = Uri.parse("content://photos/1")
     private val two = Uri.parse("content://photos/2")
 
-    @After
-    fun clean() {
-        packages.setComponentEnabledSetting(
-            door,
-            PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
-            PackageManager.DONT_KILL_APP,
-        )
-    }
-
     private fun takes(
         action: String,
         kind: String,
-        flags: Int = 0,
     ): Boolean {
         val intent = Intent(action).setType(kind).setPackage(context.packageName)
-        return packages.queryIntentActivities(intent, flags).any { it.activityInfo.name == door.className }
+        return packages.queryIntentActivities(intent, 0).any { it.activityInfo.name == door.className }
     }
 
     @Test
-    fun theAppIsntInTheShareWindowYet() {
-        assertFalse(packages.getActivityInfo(door, PackageManager.MATCH_DISABLED_COMPONENTS).enabled)
-        assertFalse(takes(Intent.ACTION_SEND, "image/png"))
-    }
-
-    @Test
-    fun onceItIsItTakesEverything() {
+    fun theShareWindowOffersTheAppForEverything() {
         for (kind in listOf("image/png", "video/mp4", "application/pdf", "text/plain")) {
-            assertTrue(kind, takes(Intent.ACTION_SEND, kind, PackageManager.MATCH_DISABLED_COMPONENTS))
-            assertTrue(kind, takes(Intent.ACTION_SEND_MULTIPLE, kind, PackageManager.MATCH_DISABLED_COMPONENTS))
+            assertTrue(kind, takes(Intent.ACTION_SEND, kind))
+            assertTrue(kind, takes(Intent.ACTION_SEND_MULTIPLE, kind))
         }
     }
 
     @Test
     fun aPictureSharedWithAChatGoesToTheScreenOfTheApp() {
-        packages.setComponentEnabledSetting(
-            door,
-            PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-            PackageManager.DONT_KILL_APP,
-        )
         val started = mutableListOf<Intent>()
         shareOne { started += it }
         val intent = started.single()
@@ -95,11 +71,6 @@ class IntakeShareTest {
 
     @Test
     fun aFileThatTheOtherAppMayNotReadItselfEndsQuietly() {
-        packages.setComponentEnabledSetting(
-            door,
-            PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-            PackageManager.DONT_KILL_APP,
-        )
         var asked = 0
         shareOne {
             asked++

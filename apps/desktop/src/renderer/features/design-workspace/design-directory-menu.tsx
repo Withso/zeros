@@ -22,6 +22,7 @@ import {
   invalidateDesignWorkspaceSnapshot,
   waitForPendingDesignEdits,
 } from "./state/design-workspace-cache";
+import { focusDesignCanvas } from "./design-canvas-controls";
 import { useOfferedDesignCommands } from "./state/design-offered-commands";
 import { triggerGitRefresh } from "../../shell/use-git-refresh-key";
 import { useDesignDirectoryChanges } from "./design-directory-changes";
@@ -137,6 +138,7 @@ export function DesignDirectoryPicker({
   /** What else can be done with the folders. */
   lines?: React.ReactNode;
 }) {
+  const nameRef = useRef<HTMLSpanElement>(null), chosen = useRef(false);
   useOfferedDesignCommands(active, () =>
     [{ id: "folder", label: "Switch Design folder", keywords: ["directory", "project", "open", "change"], run: () => setOpen(true) }]);
   return (
@@ -152,7 +154,7 @@ export function DesignDirectoryPicker({
           data-design-directory-trigger=""
         >
           <Folder aria-hidden="true" />
-          <span data-design-directory-name="" className="min-w-0 truncate">
+          <span ref={nameRef} data-design-directory-name="" className="min-w-0 truncate">
             {name}
           </span>
           <ChevronDown aria-hidden="true" />
@@ -163,6 +165,11 @@ export function DesignDirectoryPicker({
         if (event.key !== "Escape" || event.defaultPrevented) return;
         event.preventDefault();
         setOpen(false);
+      }} onCloseAutoFocus={(event) => {
+        if (!chosen.current) return;
+        chosen.current = false;
+        event.preventDefault();
+        focusDesignCanvas(nameRef.current);
       }}>
         {retry && (
           <DropdownMenuItem onSelect={retry}>
@@ -176,7 +183,10 @@ export function DesignDirectoryPicker({
           <DropdownMenuItem
             key={directory}
             disabled={busy || disabled}
-            onSelect={() => choose(directory)}
+            onSelect={() => {
+              chosen.current = true;
+              choose(directory);
+            }}
           >
             <span className="truncate">{directory}</span>
             {directory === name && <Check className="size-3" />}

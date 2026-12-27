@@ -56,6 +56,8 @@ interface DesignFillEditorProps {
   mixed?: boolean;
   /** In the style card: takes the fill off the layer again. */
   onRemove?: () => void;
+  /** What the fill is called beside it: the ground under a text's words is its background. */
+  name?: string;
   onPreview?: (styles: Record<string, string | null>) => void;
   onCancelPreview?: () => void;
   onCommit: (styles: Record<string, string | null>) => void;
@@ -137,6 +139,7 @@ export function DesignFillEditor({
   onDetachToken,
   mixed = false,
   onRemove,
+  name = "Fill",
   onPreview,
   onCancelPreview,
   onCommit,
@@ -172,6 +175,7 @@ export function DesignFillEditor({
       resolvedGradient={resolvedGradient}
       resolvedImage={image}
       tokenName={tokenName}
+      name={name}
       onRemove={onRemove}
       onPreview={onPreview}
       onCancelPreview={onCancelPreview}
@@ -195,7 +199,7 @@ export function DesignFillEditor({
     <div
       data-design-color-field=""
       data-design-style-property={painted}
-      data-design-field-label="Fill"
+      data-design-field-label={name}
       // A token chosen from the card or Alt+Down is a colour, and lands as a
       // solid fill would.
       data-design-token-property="background-color"
@@ -209,7 +213,7 @@ export function DesignFillEditor({
       {fillType === "solid" ? (
         <DesignColorValueInputs
           value={color}
-          label="Fill"
+          label={name}
           disabled={disabled}
           tokenName={tokenName}
           tokenMissing={tokenMissing}
@@ -247,6 +251,7 @@ function DesignFillPopover({
   trigger,
   triggerWide = false,
   onRemove,
+  name = "Fill",
   onPreview,
   onCancelPreview,
   onCommit,
@@ -423,7 +428,7 @@ function DesignFillPopover({
         <button
           type="button"
           disabled={disabled}
-          aria-label="Edit fill"
+          aria-label={`Edit ${name.toLowerCase()}`}
           className={cn(
             "focus-visible:ring-accent flex items-center rounded-sm focus-visible:ring-1 focus-visible:outline-none disabled:opacity-50",
             triggerWide ? "h-5 min-w-0 flex-1" : "size-5 shrink-0 justify-center",
@@ -434,7 +439,7 @@ function DesignFillPopover({
       </PopoverTrigger>
       <InspectorPopoverAnchor />
       <DesignPropertyPopover
-        cardTitle="Fill"
+        cardTitle={name}
         disabled={disabled}
         onRemove={onRemove}
         size="sm"
@@ -457,7 +462,7 @@ function DesignFillPopover({
         {type === "solid" ? (
           <DesignColorPickerBody
             value={color}
-            label="Fill"
+            label={name}
             disabled={disabled}
             tokenName={tokenName}
             panelRef={panelRef}

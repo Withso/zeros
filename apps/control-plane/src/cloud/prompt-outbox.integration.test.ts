@@ -731,6 +731,21 @@ suite("durable cloud prompt delivery", () => {
       .toEqual([{ state, start_failed: startFailed }]);
   });
 
+  it("says of a failed workspace's messages that they never ran only when no worker had begun them", async () => {
+    expect((await submit()).status).toBe(201);
+    const item = await inbox();
+    expect((await worker("begin", { userMessageId: item.receipt.userMessageId, deliveryId: item.deliveryId, dispatchId: randomUUID() })).status).toBe(200);
+    expect((await submit()).status).toBe(201);
+    // As the environment's report does when it fails on a running workspace.
+    await pool.query("UPDATE cloud_v2_workspaces SET state='failed',error_code='environment_failed',access_epoch=access_epoch+1 WHERE id=$1", [workspace.id]);
+    expect((await pool.query("SELECT state,cancel_requested,start_failed FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 ORDER BY sequence", [workspace.id])).rows)
+      .toEqual([{ state: "interrupted", cancel_requested: false, start_failed: false },
+        { state: "cancelled", cancel_requested: true, start_failed: true }]);
+    // The chat's last message never ran, so that is what the chat says.
+    expect((await pool.query("SELECT state,turn->>'reason' AS reason FROM cloud_v2_chat_live WHERE workspace_id=$1", [workspace.id])).rows)
+      .toEqual([{ state: "failed", reason: "start_failed" }]);
+  });
+
   it("ends what a rights change cuts off as interrupted, and what a person had stopped as cancelled", async () => {
     const begin = async () => {
       const item = await inbox(), dispatchId = randomUUID();
