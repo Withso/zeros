@@ -210,9 +210,10 @@ internal class OpenSession(
         choice: AgentChoice?,
         asked: String?,
         unavailable: Boolean,
+        release: () -> Unit,
     ) {
         val selected = choice?.options ?: options()
-        deliver(message) {
+        deliver(message, release) {
             val content = message.message(checkoutPath())
             val front =
                 desk.state.value.asks.waiting
@@ -231,9 +232,10 @@ internal class OpenSession(
         id: String,
         message: Draft,
         choice: AgentChoice?,
+        release: () -> Unit,
         onRefused: (Draft) -> Boolean,
     ): Unit =
-        deliver(message, onRefused) {
+        deliver(message, release, onRefused) {
             isSent(message.message(checkoutPath()), choice?.options ?: options(), replaces = id)
         }
 
@@ -246,12 +248,14 @@ internal class OpenSession(
     /** Puts [message] back into the field unless [work] says that it is in good hands. */
     private fun deliver(
         message: Draft,
+        release: () -> Unit,
         /** What couldn't be sent is changed further. False when nobody can, because the screen was left. */
         onRefused: (Draft) -> Boolean = { false },
         work: suspend () -> Boolean,
     ) {
         lasting.launch {
             if (!unlessLeft(false, work) && !onRefused(message)) giveBack(message)
+            release()
         }
     }
 
@@ -304,6 +308,7 @@ internal class OpenSession(
         id: String,
         message: Draft,
         options: SendOptions,
+        release: () -> Unit,
         /** What couldn't be saved is changed further. False when nobody can, because the screen was left. */
         onRefused: (Draft) -> Boolean,
     ) {
@@ -312,13 +317,17 @@ internal class OpenSession(
                 unlessLeft(SendResult.NotSaved) {
                     desk.sender.saveEdit(message.message(checkoutPath()), options, id)
                 }
-            if (result is SendResult.Saved) return@launch
+            if (result is SendResult.Saved) {
+                release()
+                return@launch
+            }
             // Meanwhile the message can have gone, or the person changes another one.
             val isOpen = with(desk.sender.state.value) { editing == id && rows.any { it.message.id == id } }
             if (!isOpen || !onRefused(message)) {
                 giveBack(message)
                 unlessLeft(Unit) { desk.sender.leaveEdit(id) }
             }
+            release()
             when (result) {
                 SendResult.TooLarge -> above.say(AboveNotice.TooLarge)
                 SendResult.NotSaved -> above.isNotSaved = desk.state.value.send.isPhoneFull

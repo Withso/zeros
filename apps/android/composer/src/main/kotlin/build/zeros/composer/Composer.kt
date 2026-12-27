@@ -279,16 +279,17 @@ public class Composer internal constructor(
                 tiles = current.tiles.filterNot { it.id in ids },
                 handoff = null,
             )
+        val release = draft.retain(sent.message, changed)
         if (changed == null) {
             // First out of the field, because what can't be sent comes back into it.
             draft.changeOwn { rest.copy(revision = it.revision) }
-            session.send(sent.message, choice, asked, unavailable)
+            session.send(sent.message, choice, asked, unavailable, release)
         } else {
             val message = draft.changing.value?.asked
             draft.begin(null)
             attaching.settle()
             if (!rest.isEmpty) draft.changeOwn { it.followedBy(rest) }
-            message?.onSave(sent.message, choice)
+            message?.onSave(sent.message, choice, release) ?: release()
         }
         takeWords(draft.now.words)
     }

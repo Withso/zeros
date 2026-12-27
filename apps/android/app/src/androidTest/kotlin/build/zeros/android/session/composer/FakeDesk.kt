@@ -212,9 +212,11 @@ internal class RecordedSession : ComposerSession {
         choice: AgentChoice?,
         asked: String?,
         unavailable: Boolean,
+        release: () -> Unit,
     ) {
         sent += message to choice
         answered += asked
+        release()
     }
 
     override fun stopAgent() {

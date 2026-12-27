@@ -587,4 +587,29 @@ class AnswerFlowTest : AboveFlow() {
                     .isNotEmpty(),
         )
     }
+
+    @Test fun restartStalledStorage() {
+        open()
+        branch()
+        write("When storage stalls")
+        compose.mainClock.advanceTimeBy(1500)
+        compose.waitForIdle()
+        app.sends.isStuck = true
+        press("Send")
+        app.closeKeyboard()
+        compose.mainClock.advanceTimeBy(1500)
+        compose.waitForIdle()
+        app.resetPhone()
+        app.sends.isStuck = false
+        waitFor(hasText(workspace.name))
+        open()
+        compose.mainClock.advanceTimeBy(1500)
+        compose.waitForIdle()
+        assertTrue(
+            "Draft and queue both lost",
+            prompts.any { it.shown == "When storage stalls" } ||
+                app.drafts.all.value.values
+                    .any { it.handoff != null && it.words.text == "When storage stalls" },
+        )
+    }
 }

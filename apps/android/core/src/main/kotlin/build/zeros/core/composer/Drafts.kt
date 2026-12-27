@@ -73,6 +73,25 @@ public class Drafts(
     private var written = emptyMap<ChatAddress, Draft>()
     private val ended = mutableListOf<Pair<Placement, String>>()
     private var saving: Job? = null
+    private val transfers = mutableMapOf<ChatAddress, MutableList<(Draft) -> Draft>>()
+
+    /** Until the queue has saved this submission, its only durable copy belongs to the draft. */
+    public fun retain(
+        chat: ChatAddress,
+        include: (Draft) -> Draft,
+    ): () -> Unit {
+        val address = chat.lowercase()
+        val pending = transfers.getOrPut(address) { mutableListOf() }
+        pending += include
+        return {
+            pending.remove(include)
+            if (pending.isEmpty()) transfers.remove(address)
+            save()
+        }
+    }
+
+    private fun lasting(chat: ChatAddress): Draft? =
+        transfers[chat].orEmpty().foldRight(all.value[chat] ?: Draft()) { include, draft -> include(draft) }.lasting
 
     /** Made before the saved ones were read, to be made on them again. Null from then on. */
     private var early: MutableList<(Map<ChatAddress, Draft>) -> Map<ChatAddress, Draft>>? = mutableListOf()
@@ -120,6 +139,7 @@ public class Drafts(
         workspaceId: String,
     ) {
         val id = workspaceId.lowercase()
+        transfers.keys.removeAll { it.isIn(placement, id) }
         ended += placement to id
         update { drafts -> drafts.filterKeys { !it.isIn(placement, id) } }
     }
@@ -177,9 +197,9 @@ public class Drafts(
                         saved.eraseWorkspace(account, placement, workspaceId)
                         written = written.filterKeys { !it.isIn(placement, workspaceId) }
                     }
-                    val chat = (all.value.keys + written.keys).find { all.value[it]?.lasting != written[it] }
+                    val chat = (all.value.keys + written.keys + transfers.keys).find { lasting(it) != written[it] }
                     if (chat != null) {
-                        val draft = all.value[chat]?.lasting
+                        val draft = lasting(chat)
                         val text = draft?.let { withContext(encoding) { it.encoded() } }
                         saved.save(account, chat, text)
                         written = if (draft == null) written - chat else written + (chat to draft)

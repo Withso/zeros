@@ -8,6 +8,7 @@ import build.zeros.core.composer.Placed
 import build.zeros.core.composer.Tile
 import build.zeros.core.composer.find
 import build.zeros.core.composer.replace
+import build.zeros.core.send.followedBy
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -46,6 +47,16 @@ internal class OpenDraft(
     suspend fun savedRevision(): DraftRevision? {
         restored()
         return drafts[chat].revision
+    }
+
+    fun retain(
+        message: Draft,
+        changed: String?,
+    ): () -> Unit {
+        val revision = drafts[chat].revision?.takeIf { it.id == changed }
+        return drafts.retain(chat) { next ->
+            if (revision == null) message.followedBy(next) else next.copy(revision = next.revision ?: revision)
+        }
     }
 
     fun detach() {
