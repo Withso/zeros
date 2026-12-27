@@ -31,6 +31,20 @@ export function sidebarBots(bots: readonly BotSummary[]): BotSummary[] {
   return bots.filter((bot) => bot.lifecycle !== "archived");
 }
 
+/** The Bot the page shows: a remembered or chosen one that is still listed,
+ * else the first active Bot. */
+export function selectedBot(bots: readonly BotSummary[] | null | undefined, selected: string | null): BotSummary | null {
+  return bots?.find((bot) => bot.id === selected) ?? bots?.find((bot) => bot.lifecycle !== "archived") ?? null;
+}
+
+/** The Bot in the main area; null in All Bots and where there is none to show. */
+export function shownBot(
+  bots: readonly BotSummary[] | null | undefined,
+  nav: { selected: string | null; view: "bot" | "all" },
+): BotSummary | null {
+  return nav.view === "all" ? null : selectedBot(bots, nav.selected);
+}
+
 export function directoryBots(bots: readonly BotSummary[], tab: BotsTab, query: string): BotSummary[] {
   const needle = query.trim().toLocaleLowerCase();
   return bots.filter((bot) =>
@@ -102,8 +116,8 @@ export function recoveryOf(history: unknown): BotRecovery | null {
 }
 
 /** What sits above the composer, in priority order: one surface at a time.
- * A paused Bot refuses new sends, so nothing may cover its Resume: a message
- * a blocker kept joins the queue card, whose action is Resume. */
+ * A paused Bot and a lost machine refuse new sends, so nothing may cover
+ * Resume or Recover: a message a blocker kept joins that card instead. */
 export type DockKind = "restore" | "blocker" | "recovery" | "queue" | "paused" | null;
 
 export function dockKind(state: {
@@ -114,8 +128,8 @@ export function dockKind(state: {
 }): DockKind {
   if (state.lifecycle === "archived") return "restore";
   if (state.lifecycle === "paused") return state.queueLength > 0 || state.blocked ? "queue" : "paused";
-  if (state.blocked) return "blocker";
   if (state.recovery) return "recovery";
+  if (state.blocked) return "blocker";
   if (state.queueLength > 0) return "queue";
   return null;
 }
@@ -215,14 +229,55 @@ export function changeModel(options: BotOptions, choice: ModelChoice, model: str
 
 export const AGENT_LABEL: Record<ModelChoice["agent"], string> = { claude: "Claude", cursor: "Cursor" };
 
+const BOT_AGENTS = Object.keys(AGENT_LABEL) as ModelChoice["agent"][];
+type AgentConnection = { provider: string; connected: boolean };
+const isConnected = (connections: readonly AgentConnection[], provider: string) =>
+  connections.some((entry) => entry.provider === provider && entry.connected);
+
+/** The models were read before a connection a Bot runs on came or went. */
+export function modelsDiffer(options: BotOptions, connections: readonly AgentConnection[]): boolean {
+  return BOT_AGENTS.some((id) => isConnected(connections, id) !== options.agents.some((entry) => entry.id === id));
+}
+
+/** Why New Bot has no model, from the owner's own connections: none that a Bot
+ * runs on. Null when one is connected, so the cause is something else. */
+export function missingBotAgent(connections: readonly AgentConnection[]): "codex-only" | "none" | null {
+  if (BOT_AGENTS.some((id) => isConnected(connections, id))) return null;
+  return isConnected(connections, "codex") ? "codex-only" : "none";
+}
+
+/** `organization` is null in Personal, which isn't named. */
+export function missingBotAgentText(missing: "codex-only" | "none", organization: string | null): string {
+  const where = organization ? ` in ${organization}` : "";
+  return missing === "codex-only"
+    ? `You have only Codex connected${where}, and Bots don’t run on it.`
+    : `You have no agent connected${where} yet.`;
+}
+
 export function modelLabel(options: BotOptions | undefined, agent: string, model: string): string {
   return modelOf(options, agent, model)?.label ?? model;
 }
 
+const shortModelLabel = (label: string) => label.replace(/^Claude\s+/i, "");
+const modelFamily = (label: string) => shortModelLabel(label).replace(/\s+[\d.]+$/, "");
+
+/** Beside a Fast switch that cannot be used: "Opus only". It names the chosen
+ * agent's Fast models, or any agent's when that one has none, and a whole
+ * family once when all of it is Fast. Null when there are too many to name. */
+export function fastHint(options: BotOptions, agent: ModelChoice["agent"]): string | null {
+  const own = options.agents.find((entry) => entry.id === agent)?.models ?? [];
+  const models = own.some((model) => model.supportsFast) ? own : options.agents.flatMap((entry) => entry.models);
+  const wholeFamily = (family: string) => models.every((model) => model.supportsFast || modelFamily(model.label) !== family);
+  const names = new Set(models.filter((model) => model.supportsFast).map((model) => {
+    const family = modelFamily(model.label);
+    return wholeFamily(family) ? family : shortModelLabel(model.label);
+  }));
+  return names.size === 1 || names.size === 2 ? `${[...names].join(" and ")} only` : null;
+}
+
 /** The model pill: the short model name, its effort and Fast. */
 export function modelSummary(label: string, effort: string | null, fast: boolean, agent: string | null = null): string {
-  const short = label.replace(/^Claude\s+/i, "");
-  return [short, effort ? botEffortLabel(agent, effort) : null, fast ? "Fast" : null].filter(Boolean).join(" ");
+  return [shortModelLabel(label), effort ? botEffortLabel(agent, effort) : null, fast ? "Fast" : null].filter(Boolean).join(" ");
 }
 
 /** A saved Bot's model in the chat catalog's words, without waiting on the

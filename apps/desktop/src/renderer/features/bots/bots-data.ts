@@ -3,7 +3,7 @@
 // can never paint another account's Bots. Reads keep their last confirmed
 // snapshot while revalidating; writes refresh the keys they affect.
 
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 
 import {
   getBot,
@@ -21,11 +21,14 @@ import { getCloudProjects, type CloudProjects } from "../../platform/cloud-githu
 import { CHANNEL, isFeatureEnabled } from "../../config/release-channel";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
 import { useRecoveringRead } from "../../state/use-recovering-read";
+import { cloudOrganizationConnectionsCache, readCloudOrganizationConnections } from "../settings/cloud-provider-connection";
 import { useInternalFeatureActive, useIsInternalUser } from "../settings/internal-features";
+import { settingsOwnerKey } from "../settings/settings-scope";
 import { ControlPlaneError } from "../team/control-plane";
 import { cloudOrganizationFor } from "../team/cloud-owner";
 import { useActiveOrganizationContext, useTeams } from "../team/team-store";
-import { botsOffered } from "./bots-model";
+import { discardPendingSend } from "./bot-send";
+import { botsOffered, fitChoice, missingBotAgent, modelsDiffer } from "./bots-model";
 
 export interface BotsScope {
   userId: string;
@@ -127,6 +130,35 @@ export function useBotOptions(scope: BotsScope | null) {
   );
 }
 
+/** What New Bot can run on, and why there is nothing: the models, and the
+ * owner's agent connections through Settings' own keyed read. */
+export function useNewBotModels(scope: BotsScope) {
+  const options = useBotOptions(scope);
+  const connections = useRecoveringRead(
+    cloudOrganizationConnectionsCache,
+    settingsOwnerKey(scope.userId, scope.organizationId),
+    (key) => { const [, org] = parseKey(key); return readCloudOrganizationConnections(org); },
+    { maxAgeMs: 30_000 },
+  );
+  // A connection made or removed in Settings changes the models: read them again, once per answer.
+  const connected = connections.readError ? undefined : connections.data?.connections;
+  const outdated = !!options.data && !!connected && options.updatedAt < connections.updatedAt && modelsDiffer(options.data, connected);
+  const outdatedRef = useRef(outdated);
+  outdatedRef.current = outdated;
+  const { refresh } = options;
+  useEffect(() => { if (outdatedRef.current) refresh(); }, [connections.updatedAt, refresh]);
+
+  const none = !!options.data && !fitChoice(options.data);
+  const ready = none && outdated ? null : options.data ?? null;
+  return {
+    options: ready,
+    error: ready ? null : options.readError,
+    retry: refresh,
+    /** Only for an empty list; null while the connections are unknown. */
+    missing: ready && none && connected ? missingBotAgent(connected) : null,
+  };
+}
+
 export function useBotProjects(scope: BotsScope | null, enabled = true) {
   return useRecoveringRead(
     projectsCache,
@@ -168,6 +200,7 @@ export function forgetBot(scope: BotsScope, botId: string): void {
   const key = scopeKey(scope);
   const list = botsListCache.peekSnapshot(key).data;
   if (list) botsListCache.setData(key, list.filter((bot) => bot.id !== botId));
+  discardPendingSend(botKey(scope, botId));
   botProfileCache.forget(botKey(scope, botId));
   botHistoryCache.forget(botKey(scope, botId));
   botsListCache.invalidate(key);

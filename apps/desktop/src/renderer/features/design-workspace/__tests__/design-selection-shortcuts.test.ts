@@ -96,6 +96,10 @@ describe("design selection shortcuts", () => {
     }
   });
 
+  it("leaves Control+Command+C to the workspace's Copy link", () => {
+    expect(resolveDesignSelectionShortcut(shortcutEvent({ ctrlKey: true }), false, true)).toBeNull();
+  });
+
   it("knows the keys that need a layer, so they can wait for one", () => {
     const key = (key: string, modifiers: Partial<KeyboardEvent> = {}, code = "") => designLayersShortcut({ ...shortcutEvent({ key, metaKey: false, ...modifiers }), code } as KeyboardEvent);
     expect([key("d", { metaKey: true }), key("Backspace"), key("g", { metaKey: true }), key("G", { metaKey: true, shiftKey: true }),

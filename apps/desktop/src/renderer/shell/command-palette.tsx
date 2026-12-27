@@ -19,6 +19,7 @@ import {
   Home,
   Image,
   Keyboard,
+  LayoutList,
   MessageCircle,
   Monitor,
   Moon,
@@ -77,6 +78,7 @@ import { resolveNavigationShortcut } from "../shared/lib/navigation-shortcuts";
 
 const ICONS: Record<PaletteIcon, LucideIcon | typeof CustomizeIcon | null> = {
   workspace: Folder,
+  section: LayoutList,
   cloud: Cloud,
   remote: Server,
   chat: MessageCircle,

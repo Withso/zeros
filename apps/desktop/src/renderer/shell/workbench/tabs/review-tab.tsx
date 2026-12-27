@@ -551,7 +551,7 @@ export function ReviewView({
     (body: string) => postComment(body, commentViewer),
     [postComment, commentViewer],
   );
-  const checksSummary = summarizeChecks(snap.checks);
+  const checksSummary = summarizeChecks(snap.checks, snap.pr?.mergeableState);
   const inlineSnapshot = githubReview.snapshot;
   const threadsComplete =
     !!inlineSnapshot &&
@@ -882,6 +882,8 @@ export function ReviewView({
               fixInstructions={fixInstructions}
               active={active}
               checkLogs={checkLogs}
+              mergeableState={pr.mergeableState}
+              checksUrl={`${pr.url || prUrl}/checks`}
             />
           </div>
         )}

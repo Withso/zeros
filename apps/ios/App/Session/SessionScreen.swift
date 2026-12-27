@@ -20,8 +20,12 @@ struct SessionScreen: View {
         @Bindable var model = model
         SessionTimeline(model: model)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // iOS 27 draws a lighter band with a line under the bar otherwise.
+            .scrollEdgeEffectStyle(.soft, for: .top)
+            .scrollEdgeEffectHidden(true, for: .bottom)
             .safeAreaInset(edge: .top, spacing: 0) { SessionNoticeBar(model: model) }
-            .safeAreaBar(edge: .bottom, spacing: 0) { bottom }
+            // Not a safeAreaBar: on iOS 26.5 the field in one never learns that it has the keyboard.
+            .safeAreaInset(edge: .bottom, spacing: 0) { bottom.background(alignment: .bottom) { fade } }
             .readsBottomInset(into: $safeBottom)
             .background(ZerosColor.canvas)
             .sessionDrop(model: model)
@@ -57,5 +61,16 @@ struct SessionScreen: View {
         .padding(.top, SessionMetrics.dockGap)
         .padding(.bottom, BottomGap.of(safeBottom))
         .animation(.snappy(duration: 0.25), value: model.fieldFocused)
+    }
+    /// The chat fades out behind the message field, from a little above it. It goes on past the screen's edges: with the
+    /// iPhone on its side the safe area leaves the sides open.
+    private var fade: some View {
+        VStack(spacing: 0) {
+            LinearGradient(colors: [ZerosColor.canvas.opacity(0), ZerosColor.canvas], startPoint: .top, endPoint: .bottom)
+                .frame(height: 55)
+            ZerosColor.canvas.frame(height: 101)
+        }
+        .padding(EdgeInsets(top: 0, leading: -80, bottom: -80, trailing: -80))
+        .allowsHitTesting(false)
     }
 }
