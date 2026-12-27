@@ -251,10 +251,10 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keywords: ["unread", "question", "approval", "attention", "waiting", "jump"],
       },
       {
-        id: "find-in-chat",
-        label: "Find in chat",
+        id: "find",
+        label: "Find in chat or terminal",
         keys: ["⌘F"],
-        keywords: ["search", "words", "text", "conversation", "output"],
+        keywords: ["search", "words", "text", "conversation", "terminal", "output", "log"],
       },
       {
         id: "find-step",

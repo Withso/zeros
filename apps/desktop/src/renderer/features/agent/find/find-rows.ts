@@ -2,6 +2,7 @@
 // each with its words. Built from the same turns, so folded, deferred and
 // scrolled away rows count too.
 
+import type { FindQuery } from "@/renderer/shared/lib/find-query";
 import { partitionTurnSequence } from "../turn-partition";
 import { groupMessagesIntoTurns, turnKey, type Turn } from "../turn-grouping";
 import { transcriptParentId } from "../transcript-parent";
@@ -12,7 +13,7 @@ import { agentReportText } from "../renderers/subagent";
 import { reportInChildren, SubagentCard } from "../renderers/tool-subagent";
 import type { FindPartName, FindTarget } from "./find-folds";
 import { messageFindParts, type FindPart } from "./find-message-text";
-import { findPartKey, type FindQuery, type FindSource } from "./find-text";
+import { findPartKey, type FindSource } from "./find-text";
 
 /** The words of one part of one row. Several matches share it. */
 export interface FindRow extends FindTarget {
