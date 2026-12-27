@@ -70,7 +70,7 @@ private struct ShareInboxLab: View {
         ComposerLabPage { Text(verbatim: arrived).accessibilityIdentifier("lab-inbox") }
             .task {
                 guard let inbox = Bundle.main.bundleIdentifier.flatMap(AppChannel.init(rawValue:))
-                    .flatMap(SharedInbox.init(channel:)) else { return arrived = "no share extension" }
+                    .flatMap({ SharedInbox(channel: $0) }) else { return arrived = "no share extension" }
                 let chats = ComposerShareLab.chats
                 for chat in chats.reversed() {
                     try? await inbox.use(chat)

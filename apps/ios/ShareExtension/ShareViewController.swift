@@ -9,7 +9,7 @@ import ZerosCore
 final class ShareViewController: UIViewController, UIAdaptivePresentationControllerDelegate {
     /// The extension's own name behind the app's: "build.zeros.ios.share".
     private let inbox = Bundle.main.bundleIdentifier
-        .flatMap { AppChannel(rawValue: String($0.dropLast(".share".count))) }.flatMap(SharedInbox.init(channel:))
+        .flatMap { AppChannel(rawValue: String($0.dropLast(".share".count))) }.flatMap { SharedInbox(channel: $0) }
     private var intake: ShareIntake?
     private var isSending = false
 
