@@ -50,6 +50,24 @@ final class SessionFlowTests: SessionAsksCase {
         press(app.buttons["composer-send"])
     }
 
+    @MainActor func testRecordedChangesInASleepingChat() throws {
+        let app = try open("Planning session", in: Self.own, "-fixture-asleep", "-fixture-recorded-files")
+        for visit in 1...2 {
+            XCTAssertTrue(app.buttons["copy-answer"].waitForExistence(timeout: 10))
+            let more = app.buttons["turn-changes-more"]
+            XCTAssertTrue(more.waitForExistence(timeout: 5))
+            XCTAssertEqual(more.label, "1 more")
+            let files = app.buttons.matching(identifier: "turn-change")
+            XCTAssertEqual(files.count, 3)
+            XCTAssertEqual(files.element(boundBy: 0).label, "Lead.swift, renamed, was Old.swift, 6 lines added, 2 removed")
+            if visit == 1 {
+                choose("Empty session", app)
+                XCTAssertTrue(more.waitForNonExistence(timeout: 5))
+                choose("Planning session", app)
+            }
+        }
+    }
+
     // MARK: Sending
 
     /// One message is on its way, the next one waits behind it, Stop holds what waits, and Resume lets it go.

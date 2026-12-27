@@ -321,7 +321,7 @@ actor FixtureTransport: ShellTransport {
         let bounds = min(from, history.messageCount)..<min(to, history.messageCount)
         let sample: [CloudMessageRow] = try decode(["chat-5": "FixtureAgentRun", "chat-6": "FixturePlanReview",
                                                      "chat-7": "FixtureNeedsYou"][key.chatID]
-            ?? "FixtureTranscript")
+            ?? (Self.slow.contains("-fixture-recorded-files") ? "FixtureRecordedFiles" : "FixtureTranscript"))
         let own = written.filter { $0.workspace == key.workspace.workspaceID && $0.chat == key.chatID }
         func row(_ index: Int) throws -> [String: Any] {
             let place = index - (history.messageCount - own.count)

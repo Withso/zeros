@@ -26,6 +26,33 @@ struct SessionPageMakerTests {
         return TranscriptSnapshot(revision: revision, messageCount: first + stored.count, rows: rows, historyState: nil, turnOpenings: openings)
     }
 
+    private func changes(_ snapshot: TranscriptSnapshot) -> [TurnChange] {
+        let key = ChatCacheKey(environment: "fixture", accountID: "a", organizationID: "o", workspaceID: "w", chatID: "c")
+        return TranscriptPage(read: .init(key: key, generation: UUID(), snapshot: snapshot)).changes
+    }
+
+    @Test func recordedFilesFollowTheOpeningAcrossASteer() {
+        let opening = Stored.you("Format it", id: "start", ["turnSummary": ["files": [
+            ["path": "src/B.swift", "oldPath": "src/A.swift", "status": "renamed", "additions": 6, "deletions": 2],
+            ["path": "C.swift", "status": "modified", "additions": 3, "deletions": 1]
+        ]]])
+        let tail: [Stored] = [.run("make format"), .you("And tests", ["steeredTurnId": "start"]), .agent("Done.")]
+        let files = changes(snapshot(tail, from: 40, opening: opening)).map(\.changed)
+        #expect(files == [
+            ChangedFile(repositoryPath: "src/B.swift", oldPath: "src/A.swift", kind: .renamed, additions: 6, deletions: 2),
+            ChangedFile(repositoryPath: "C.swift", kind: .modified, additions: 3, deletions: 1)
+        ])
+        #expect(changes(snapshot([opening] + tail + [.you("Next")])).isEmpty)
+    }
+
+    @Test func anEmptyRecordWinsOverEdits() {
+        let reverted: [Stored] = [.edit("row.swift"), .run("git restore row.swift"), .agent("Reverted.")]
+        let recorded = Stored.you("Try it", ["turnSummary": ["files": []]])
+        #expect(changes(snapshot([recorded] + reverted)).isEmpty)
+        let legacy = changes(snapshot([recorded, .agent("Done."), .you("Again")] + reverted))
+        #expect(legacy.map(\.path) == ["row.swift"])
+    }
+
     @Test func onlyWhatChangedIsReadAgain() async {
         let maker = SessionPageMaker()
         var stored: [Stored] = [.you("go"), .agent("One."), .read("a"), .agent("Two")]
