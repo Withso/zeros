@@ -1,8 +1,10 @@
 package build.zeros.android.session.chat
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -76,8 +78,11 @@ class ChatPlacesTest {
             ZerosTheme {
                 opened = rememberOpenedChat("chat", sources, requests, clock)
                 opened.state = this.state
-                ChatScreens(opened, "A chat", asleep = {}) {
-                    ChatMessages(opened, PaddingValues(), changes = { Text("2 files changed") })
+                // Android redraws a stretched end for as long as a finger holds it, so the screen would never be still.
+                CompositionLocalProvider(LocalOverscrollFactory provides null) {
+                    ChatScreens(opened, "A chat", asleep = {}) {
+                        ChatMessages(opened, PaddingValues(), changes = { Text("2 files changed") })
+                    }
                 }
             }
         }
