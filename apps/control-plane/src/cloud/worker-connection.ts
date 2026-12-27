@@ -45,6 +45,10 @@ export const workerSupportsHistoryDigests = (socket: WebSocket): boolean => peer
 export const workerSupportsHistoryBatch = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("history-batch-v1") ?? false;
 export const workerSupportsMergePreview = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("merge-preview-v1") ?? false;
 export const workerSupportsLiveWaiting = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("live-waiting-v1") ?? false;
+export const workerSupportsContextCompact = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("context-compact-v1") ?? false;
+export const workerSupportsAttachmentResume = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("attachment-resume-v1") ?? false;
+export const workerSupportsFileSizes = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("file-sizes-v1") ?? false;
+export const workerSupportsInteractionResults = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("interaction-result-v1") ?? false;
 export const workerSupportsTurnEvents = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("turn-events-v1") ?? false;
 export const workerSupportsGitIdentity = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("git-identity-v1") ?? false;
 export const workerSupportsCodeReview = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("code-review-v1") ?? false;

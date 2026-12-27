@@ -2558,6 +2558,58 @@ describe("cloud v2 relay", () => {
     if (!workerOpt || !appOpt) expect(replies[0]).toMatchObject({ requestId: "preview", result: { state: "unknown" } });
   });
 
+  it.each([false, true])("requests file-sizes-v1 only for an opted-in socket and worker (worker=%s)", async supported => {
+    if (supported) workerServer.on("headers", headers => headers.push("X-Zeros-Worker-Features: file-sizes-v1"));
+    const opens: unknown[] = [];
+    workerServer.on("connection", socket => socket.on("message", data => {
+      const frame = JSON.parse(String(data));
+      if (frame.t === "open") opens.push(frame);
+    }));
+    await app(false, "file-sizes-v10");
+    await vi.waitFor(() => expect(opens).toEqual([{ t: "open", clientId: expect.any(String) }]));
+    await app(false, "other, file-sizes-v1");
+    await vi.waitFor(() => expect(opens[1]).toEqual({
+      t: "open", clientId: expect.any(String), ...(supported ? { fileSizes: true } : {}),
+    }));
+  });
+
+  it.each([false, true])("requests interaction results only for an opted-in socket and worker (worker=%s)", async supported => {
+    if (supported) workerServer.on("headers", headers => headers.push("X-Zeros-Worker-Features: interaction-result-v1"));
+    const w = await worker();
+    for (const features of ["interaction-result-v10", "other, interaction-result-v1"]) {
+      const opening = nextMessage(w);
+      await app(false, features);
+      const open = await opening;
+      expect(open).toEqual({ t: "open", clientId: expect.any(String), ...(features.startsWith("other") && supported ? { interactionResults: true } : {}) });
+    }
+  });
+
+  it.each([false, true])("requests context-compact-v1 only for an opted-in socket and worker (worker=%s)", async supported => {
+    if (supported) workerServer.on("headers", headers => headers.push("X-Zeros-Worker-Features: context-compact-v1"));
+    const w = await worker();
+    for (const features of ["context-compact-v10", "other, context-compact-v1"]) {
+      const opening = nextMessage(w);
+      await app(false, features);
+      const open = await opening;
+      expect(open).toEqual({ t: "open", clientId: expect.any(String), ...(features.startsWith("other") && supported ? { contextCompact: true } : {}) });
+    }
+  });
+
+  it.each([false, true])("requests attachment-resume-v1 only for an opted-in socket and worker (worker=%s)", async supported => {
+    if (supported) workerServer.on("headers", headers => headers.push("X-Zeros-Worker-Features: attachment-resume-v1"));
+    const opens: unknown[] = [];
+    workerServer.on("connection", socket => socket.on("message", data => {
+      const frame = JSON.parse(String(data));
+      if (frame.t === "open") opens.push(frame);
+    }));
+    await app(false, "attachment-resume-v10");
+    await vi.waitFor(() => expect(opens).toEqual([{ t: "open", clientId: expect.any(String) }]));
+    await app(false, "other, attachment-resume-v1");
+    await vi.waitFor(() => expect(opens[1]).toEqual({
+      t: "open", clientId: expect.any(String), ...(supported ? { attachmentResume: true } : {}),
+    }));
+  });
+
   it("relays app frames to the worker verbatim and worker frames back", async () => {
     const w = await worker();
     const openFrame = nextMessage(w);

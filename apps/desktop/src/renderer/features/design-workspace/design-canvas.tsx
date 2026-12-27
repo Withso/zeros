@@ -6910,7 +6910,27 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         loop.author(latestStyles);
       };
 
+      // A source change can replace the document while the pointer is still.
+      // Feed the held size through the same preview and measurement as a move
+      // once the new document has measured this layer.
+      const owner = captureDesignPageOwner(workspaceId);
+      const selection = designWorkspaceView(workspaceId);
+      const stopFollowing = gestureMode === "move" ? undefined : useDesignRuntimeStore.subscribe(({ byWorkspace }) => {
+        if (!moved) return;
+        const next = byWorkspace[workspaceId]?.frames[frame.file]?.detailsByNode[details.oid];
+        if (!next || next.sourceVersion === previewInput.sourceVersion) return;
+        const runtime = designFrameRuntime(workspaceId, frame.file);
+        if (runtime?.sourceVersion !== next.sourceVersion || runtime.isActive?.() === false) return;
+        const current = designWorkspaceView(workspaceId);
+        if (!isCurrentDesignPageOwner(owner) || current.activeTheme !== selection.activeTheme ||
+          current.selectionEvent !== selection.selectionEvent || next.tag !== details.tag ||
+          next.layout?.parentId !== details.layout?.parentId || !overlay.isConnected) return;
+        previewInput.sourceVersion = next.sourceVersion;
+        loop.author(latestStyles);
+      });
+
       const cleanup = (committing = false) => {
+        stopFollowing?.();
         if (committing) loop.finish();
         else loop.stop();
         paintGuides({});

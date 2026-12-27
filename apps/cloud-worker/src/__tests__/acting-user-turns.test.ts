@@ -164,15 +164,20 @@ async function setup(options: { interactions?: boolean; identitySource?: "creato
   return { relay, drivers, home, root, directory, worker, socketPath: () => socketPath };
 }
 
-async function leasedPlanQuestion(captureTimeout?: (fire: () => void) => void) {
+async function leasedPlanQuestion(captureTimeout?: (fire: () => void) => void, results = false) {
   const f = await setup({ interactions: true });
-  await f.relay.receive({ t: "open", clientId: CLIENT_A, userId: ALEX, contextId: randomUUID() });
+  await f.relay.receive({ t: "open", clientId: CLIENT_A, userId: ALEX, contextId: randomUUID(), ...(results ? { interactionResults: true } : {}) });
   await f.relay.receive({ t: "open", clientId: CLIENT_B, userId: SAM, contextId: randomUUID() });
   const first: Delivery = delivery(ALEX);
   first.payload.permissionMode = "plan";
   f.relay.deliver(first);
   await until(() => f.drivers[0]?.prompts.length).toBe(1);
   const opened = f.drivers[0]!.opened!;
+  if (results) {
+    const load = browserFrame("AGENT_LOAD_SESSION", { chatId: "chat", agentId: "claude", sessionId: opened.sessionId, cwd: f.root });
+    await f.relay.request(CLIENT_A, load);
+    expect(f.relay.response(load.id)).toMatchObject({ type: "AGENT_SESSION_LOADED", actingUserId: ALEX });
+  }
   const timer = globalThis.setTimeout;
   const timeout = captureTimeout && vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, delay, ...args) => {
     if (delay && delay > CLOUD_INPUT_TIMEOUT_MS - 100 && delay <= CLOUD_INPUT_TIMEOUT_MS) captureTimeout(() => callback(...args));
@@ -188,6 +193,19 @@ async function leasedPlanQuestion(captureTimeout?: (fire: () => void) => void) {
   const store = (f.worker as unknown as { store: SessionStore }).store;
   return { ...f, result, frame, store, executionId: opened.sessionId };
 }
+
+it("names the lease actor before the first approval and distinguishes a parked plan on the opted-in device", async () => {
+  let fire!: () => void;
+  const f = await leasedPlanQuestion(callback => { fire = callback; }, true);
+  const asks = f.relay.bridge("AGENT_PERMISSION_REQUEST");
+  expect(asks.find(r => r.clientId === CLIENT_A)?.frame).toMatchObject({ actingUserId: ALEX });
+  expect(asks.find(r => r.clientId === CLIENT_B)?.frame).not.toHaveProperty("actingUserId");
+  fire();
+  await f.result;
+  const settled = f.relay.bridge("AGENT_PERMISSION_SETTLED");
+  expect(settled.find(r => r.clientId === CLIENT_A)?.frame).toMatchObject({ result: { reason: "parked" } });
+  expect(settled.find(r => r.clientId === CLIENT_B)?.frame).not.toHaveProperty("result");
+});
 
 it("actingUser: 1 binds pending and settled permission answers to the turn's lease user", async () => {
   const f = await leasedPlanQuestion();

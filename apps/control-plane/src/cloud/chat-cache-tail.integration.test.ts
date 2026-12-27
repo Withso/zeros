@@ -45,6 +45,22 @@ suite("a cold chat cache's latest page in one read (CLOUD_V2_HISTORY_TAIL_RANGE)
     expect((await c.call({ tail: 1 })).body.result.turnOpening).toMatchObject({ msgId: "m28" });
   });
 
+  it.each([true, false])("returns the original request when the page starts with a follow-up (team %s)", async team => {
+    const c = client(await teamSharingFixture(pool, { historyTailRange: true }));
+    const opening = row("opening", "user");
+    const steer = (id: string) => ({ ...row(id, "user"), payload: JSON.stringify({ role: "user", text: id, steeredTurnId: opening.msgId }) });
+    await c.mirror([row("previous", "user"), opening, steer("first"), steer("second"), row("answer")]);
+    for (const params of [{ tail: 2 }, { fromIndex: 3, toIndex: 5 }]) {
+      const page = await c.call(params, team);
+      expect(page.status).toBe(200);
+      expect(page.body.result.turnOpening).toEqual(opening);
+      expect(page.body.result.rows).toEqual([{ index: 3, ...steer("second") }, { index: 4, ...row("answer") }]);
+      if (team) expect(page.body.result.senders).toEqual({ opening: null, second: null });
+      else expect(page.body.result).not.toHaveProperty("senders");
+    }
+    expect((await c.call({ tail: 4 }, team)).body.result).not.toHaveProperty("turnOpening");
+  });
+
   it("orders rows that share an ord exactly as the ascending page does, across the tail's first row", async () => {
     const f = await teamSharingFixture(pool, { historyTailRange: true }), c = client(f);
     await c.mirror(rows(6));

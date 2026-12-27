@@ -2,6 +2,7 @@ import { Readable } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
 import type { S3Client } from "@aws-sdk/client-s3";
 import { activeRuntimeQualification, readRuntimeCapabilities, runtimeCapabilitiesKey } from "./runtime-capabilities.js";
+import { wakeRuntimeFeature } from "./wake-runtime-feature.js";
 import * as storage from "./runtime-source.js";
 import type { RuntimeCanaryAdmission } from "./runtime-canary.js";
 
@@ -125,4 +126,18 @@ it("never accepts a development pin override on a hosted channel", async () => {
   for (const channel of ["alpha", "production", undefined])
     await expect(activeRuntimeQualification(channel, { ...record, store, release })(undefined, record.sha256)).rejects.toMatchObject({ code: "worker_update_required" });
   expect(factory).not.toHaveBeenCalled();
+});
+
+it("requires explicit speed support in every possible wake archive and retries unavailable evidence", async () => {
+  const runtime = { sha256: "new", previousSha256: "old" }, feature = "prompt-speed-v1";
+  for (const missing of ["old", "new"]) {
+    const ready = wakeRuntimeFeature(runtime, async pin => pin === missing ? [] : [feature], feature);
+    expect(await ready()).toBe(false);
+  }
+  const read = vi.fn(async (_pin: string) => [feature]).mockRejectedValueOnce(new Error("offline"));
+  const ready = wakeRuntimeFeature(runtime, read, feature);
+  expect(await ready()).toBeUndefined();
+  expect(await ready()).toBe(true);
+  expect(await ready()).toBe(true);
+  expect(read).toHaveBeenCalledTimes(4);
 });

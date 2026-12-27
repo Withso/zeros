@@ -640,7 +640,7 @@ it("reports the committed login revision for poll repair and retains native hist
   expect(f.deps.store.markActive).toHaveBeenCalledTimes(1);
   const history = { t: "history", bootId: f.bootId, sequence: 1, chats: [{ id: "native-chat" }] };
   expect((await f.request("history", history)).status).toBe(200);
-  expect(f.deps.store.writeWorkerHistory).toHaveBeenCalledWith(f.token, f.bootId, 1, { chats: [{ id: "native-chat" }] }, false);
+  expect(f.deps.store.writeWorkerHistory).toHaveBeenCalledWith(f.token, f.bootId, 1, { chats: [{ id: "native-chat" }] }, false, false);
   expect((await f.request("history", { ...history, chats: Array.from({ length: 501 }, () => ({ id: "x" })) })).status).toBe(400);
 });
 
