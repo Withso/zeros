@@ -100,6 +100,7 @@ export function useSidebarRowDrag({ scrollerRef, active, placesOf, onDrop }: {
       target: button,
       pointerId,
       cursor: "grabbing",
+      recapture: true,
       onMove: (pointer) => {
         at = { x: pointer.clientX, y: pointer.clientY };
         if (!lifted) {

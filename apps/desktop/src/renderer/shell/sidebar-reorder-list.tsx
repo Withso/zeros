@@ -189,6 +189,7 @@ export function SidebarReorderList({
       target: toggle,
       pointerId: event.pointerId,
       cursor: "grabbing",
+      recapture: true,
       onMove: (pointer) => {
         at = { x: pointer.clientX, y: pointer.clientY };
         if (!lifted) {

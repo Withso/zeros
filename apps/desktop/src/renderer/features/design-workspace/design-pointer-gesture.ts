@@ -5,6 +5,7 @@ export function beginDesignPointerGesture({
   target,
   pointerId,
   cursor,
+  recapture = false,
   onMove,
   onFinish,
   onCancel,
@@ -12,6 +13,9 @@ export function beginDesignPointerGesture({
   target: HTMLElement;
   pointerId: number;
   cursor: string;
+  /** For an element that may move in its list while it is held, which loses the
+   * pointer: take it back. Otherwise a lost pointer cancels. */
+  recapture?: boolean;
   onMove: (event: PointerEvent) => void;
   onFinish: () => void;
   onCancel: () => void;
@@ -72,10 +76,9 @@ export function beginDesignPointerGesture({
   const pointerCancel = (event: PointerEvent) => {
     if (event.pointerId === pointerId) cancel();
   };
-  // An element that moves in its list while it is held loses the pointer too.
   const captureLost = (event: PointerEvent) => {
     if (event.pointerId !== pointerId) return;
-    if (!target.isConnected) return cancel();
+    if (!recapture || !target.isConnected) return cancel();
     try {
       target.setPointerCapture(pointerId);
     } catch {
