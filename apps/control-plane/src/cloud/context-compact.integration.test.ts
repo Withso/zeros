@@ -25,6 +25,18 @@ suite("a full context", () => {
     expect(response.status).toBe(200);
     return response.json();
   }
+  it.each([false, true])("marks the full prompt returned separately as turnOpening (shared=%s)", async shared => {
+    const prompt = { msgId: "full", kind: "text", createdAt: 1,
+      payload: JSON.stringify({ id: "full", role: "user", turnSummary: { stopReason: "prompt_too_long", status: "completed" } }) };
+    const tool = { msgId: "tool", kind: "tool", createdAt: 2, payload: "{}" };
+    await f.store.writeHistory(f.workspace.id, { messages: { chatId: "chat", rows: [prompt, tool] } });
+    const range = async (features: string) => (await post("history", {
+      op: "messages.range", params: { chatId: "chat", fromIndex: 1, toIndex: 2 },
+    }, shared, features)).result;
+    expect((await range("")).turnOpening).toEqual(prompt);
+    expect((await range(feature)).turnOpening).toEqual({ ...prompt, contextFull: true });
+  });
+
   it.each([false, true])("signals only native context endings in the matching turn (shared=%s)", async shared => {
     const prompt = (msgId: string, stopReason: string) => ({ msgId, kind: "text", createdAt: 1,
       payload: JSON.stringify({ id: msgId, role: "user", turnSummary: { stopReason, status: "completed" } }) });
