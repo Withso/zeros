@@ -53,6 +53,17 @@ describe.skipIf(process.platform === "win32")("a background command of Cursor's 
   const started = (chat: string) => vi.waitFor(async () => expect(await running(chat)).toEqual([true, true]), { timeout: 10_000 });
   const gone = (chat: string) => vi.waitFor(async () => expect(await running(chat)).toEqual([false, false]), { timeout: 5_000 });
 
+  async function retireWhenIdle(sessionId: string, [id, eligible, confirm, retire]: Parameters<LocalRuntimeClocks["arm"]>) {
+    expect(id).toBe(sessionId);
+    // Model discovery can start while the checkpoint is being read. Retry the whole idle check as the clock does.
+    await vi.waitUntil(async () => {
+      if (!eligible() || !await confirm() || !eligible()) return false;
+      clocks.cancel(id);
+      retire();
+      return true;
+    }, { timeout: 10_000 });
+  }
+
   it("resumes the saved checkpoint in a fresh Local SDK host through the gateway", async () => {
     const armed = vi.spyOn(clocks, "arm");
     const answer = { role: "assistant", content: "saved answer" };
@@ -65,13 +76,7 @@ describe.skipIf(process.platform === "win32")("a background command of Cursor's 
     const { sessionId } = await gateway.newSession("cursor", { cwd: checkout });
     const send = () => gateway.prompt("cursor", sessionId, [{ type: "text", text: "continue" }]);
     expect(await send()).toMatchObject({ stopReason: "end_turn" });
-    const [id, eligible, confirm, retire] = armed.mock.calls.at(-1)!;
-    expect(id).toBe(sessionId);
-    await vi.waitFor(() => expect(eligible()).toBe(true), { timeout: 10_000 });
-    expect(await confirm()).toBe(true);
-    expect(eligible()).toBe(true);
-    clocks.cancel(id);
-    retire();
+    await retireWhenIdle(sessionId, armed.mock.calls.at(-1)!);
     expect(await send()).toMatchObject({ stopReason: "end_turn" });
     expect(history).toEqual([false, true]);
   }, 60_000);
@@ -101,12 +106,7 @@ describe.skipIf(process.platform === "win32")("a background command of Cursor's 
     await gateway.cancel("cursor", sessionId);
     expect(await pending).toMatchObject({ stopReason: "cancelled" });
     expect(armed).toHaveBeenCalled();
-    const [id, eligible, confirm, retire] = armed.mock.calls.at(-1)!;
-    await vi.waitFor(() => expect(eligible()).toBe(true), { timeout: 10_000 });
-    await vi.waitFor(async () => expect(await confirm()).toBe(true), { timeout: 10_000 });
-    expect(eligible()).toBe(true);
-    clocks.cancel(id);
-    retire();
+    await retireWhenIdle(sessionId, armed.mock.calls.at(-1)!);
     expect(await send((retry ? TURN_CONTINUATION_PREAMBLE : "") + "resume-once")).toMatchObject({ stopReason: "end_turn" });
     expect(continuation).toBe(true);
   }, 60_000);
