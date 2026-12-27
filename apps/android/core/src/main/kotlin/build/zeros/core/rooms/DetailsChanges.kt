@@ -8,6 +8,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 /** What the details of a workspace can do to it. None of it needs the workspace awake. */
 public enum class DetailsChange {
@@ -60,6 +61,11 @@ public class DetailsChanges(
     private val mutableState = MutableStateFlow(DetailsProgress())
     public val state: StateFlow<DetailsProgress> = mutableState.asStateFlow()
 
+    private val mutableMissed = MutableStateFlow<DetailsChange?>(null)
+
+    /** What a menu asked for and didn't happen, until a screen takes it with [forgetMissed] and opens the details. */
+    public val missed: StateFlow<DetailsChange?> = mutableMissed.asStateFlow()
+
     /** True once the server did it. It goes on when nobody waits for it any more. */
     public suspend fun make(
         change: DetailsChange,
@@ -82,6 +88,18 @@ public class DetailsChanges(
                     mutableState.value = end
                 }
             }.await()
+
+    /** The same for a menu, which is gone when the answer comes. The phone can also have been turned by then. */
+    public fun ask(
+        change: DetailsChange,
+        workspace: Workspace,
+    ) {
+        scope.launch { if (!make(change, workspace)) mutableMissed.value = change }
+    }
+
+    public fun forgetMissed() {
+        mutableMissed.value = null
+    }
 
     /** The person saw what went wrong. */
     public fun forget() {

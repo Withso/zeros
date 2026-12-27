@@ -9,6 +9,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isDisplayed
@@ -64,6 +65,13 @@ private const val BOX = "#412 Working rows use the run stream"
 private const val LINE = "Pull request #412 merged"
 private const val BEHAVIOR = "GET /v1/cloud-v2/organizations/{id}/repository-behavior"
 private const val GITHUB = "POST /v1/cloud-v2/workspaces/{id}/github"
+private const val NOT_GIVEN = "Couldn’t give it to the agent"
+
+/** In milliseconds, longer than any notice stays. */
+private const val A_NOTICE = 7_000L
+
+/** Instructions that no message has room for. */
+private val TOO_LONG = "Keep it short. ".repeat(20_000)
 private const val CONFLICT = 409
 private const val BAD_GATEWAY = 502
 private const val CHANGED = "Not merged, because something changed since you looked. Check it, then merge again."
@@ -719,18 +727,107 @@ class PullsAppTest {
 
     @Test
     fun noPullRequestIsCreatedWhileAnAgentWaitsForAnAnswer() {
-        val capabilities = running.document().getValue("capabilities").jsonObject
-        running.fields["capabilities"] = JsonObject(capabilities + ("githubPullRequests" to JsonPrimitive(1)))
-        running.fields["github"] = JsonNull
+        allowPullRequest()
         open()
-        button("More").performClick()
-        waitFor("Changes, 5")
-        tap("Changes, 5")
-        waitFor("Create PR")
+        openChanges()
         ask()
         waitWithout("Create PR")
         goOn()
         waitFor("Create PR")
+        assertEquals(0, sent.size)
+    }
+
+    private fun allowPullRequest() {
+        val capabilities = running.document().getValue("capabilities").jsonObject
+        running.fields["capabilities"] = JsonObject(capabilities + ("githubPullRequests" to JsonPrimitive(1)))
+        running.fields["github"] = JsonNull
+    }
+
+    private fun openChanges() {
+        button("More").performClick()
+        waitFor("Changes, 5")
+        tap("Changes, 5")
+        waitFor("Create PR")
+    }
+
+    /** Android makes the activity anew, whose screens begin at Home in these tests. */
+    private fun turn() {
+        compose.activityRule.scenario.recreate()
+        open()
+    }
+
+    /** The answers of one [route] wait for this, where [isHeld]. */
+    private fun hold(
+        route: String,
+        isHeld: (SampleRequest) -> Boolean = { true },
+    ): CompletableDeferred<Unit> {
+        val answer = CompletableDeferred<Unit>()
+        val now = app.cloud.routes.getValue(route)
+        app.cloud.routes[route] = { request -> now(request).also { if (isHeld(request)) answer.await() } }
+        return answer
+    }
+
+    @Test
+    fun aTurnedPhoneAsksForAPullRequestOnceAndLeadsBackToTheSession() {
+        allowPullRequest()
+        val access = hold(GITHUB) { isAbout(it, "gh.repoAccess") }
+        open()
+        openChanges()
+        tap("Create PR")
+        app.waitUntil { count("gh.repoAccess") == 1 }
+        turn()
+        openChanges()
+        compose.onNode(hasStateDescription("Asking the agent")).assertIsDisplayed()
+
+        access.complete(Unit)
+        waitWithout("Whole branch")
+        waitForSession()
+        waitFor("Create a PR")
+        app.waitUntil { sent.isNotEmpty() }
+        assertTrue(sent.single().text, "The user requested a PR." in sent.single().text)
+        assertEquals(1, count("gh.repoAccess"))
+    }
+
+    @Test
+    fun aTurnedPhoneSaysThatNoSessionTookTheJobForAPullRequest() {
+        allowPullRequest()
+        github.prompts["create_pr"] = TOO_LONG
+        val access = hold(GITHUB) { isAbout(it, "gh.repoAccess") }
+        open()
+        openChanges()
+        tap("Create PR")
+        app.waitUntil { count("gh.repoAccess") == 1 }
+        turn()
+        openChanges()
+        access.complete(Unit)
+        waitFor(NOT_GIVEN)
+        waitForSession()
+        text("Whole branch").assertDoesNotExist()
+        assertEquals(0, sent.size)
+
+        // It is said once.
+        compose.mainClock.advanceTimeBy(A_NOTICE)
+        waitWithout(NOT_GIVEN)
+        turn()
+        text(NOT_GIVEN).assertDoesNotExist()
+        openChanges()
+        text("Create PR").assertIsEnabled()
+    }
+
+    @Test
+    fun aTurnedPhoneSaysThatNoSessionTookTheRepair() {
+        github.prompts["resolve_merge_conflicts"] = TOO_LONG
+        pull.hasConflicts = true
+        val behavior = hold(BEHAVIOR)
+        open()
+        openPage()
+        waitFor(FIX)
+        tap(FIX)
+        waitForSession()
+        turn()
+        // What is open by then stays open.
+        behavior.complete(Unit)
+        waitFor(NOT_GIVEN)
         assertEquals(0, sent.size)
     }
 

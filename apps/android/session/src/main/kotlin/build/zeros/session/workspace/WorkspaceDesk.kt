@@ -38,6 +38,7 @@ import build.zeros.core.home.OrganizationHome
 import build.zeros.core.home.hasOpenTurn
 import build.zeros.core.live.LiveState
 import build.zeros.core.pulls.AgentJob
+import build.zeros.core.pulls.JobOutcome
 import build.zeros.core.pulls.MergedPullRequest
 import build.zeros.core.pulls.PullRequestPageState
 import build.zeros.core.pulls.merged
@@ -310,9 +311,9 @@ public class WorkspaceDesk internal constructor(
                 // The server takes a while, and the person can be somewhere else by then.
                 val asked = sessions.current
                 around.carryOut {
-                    val job = around.changes.createPullRequest() ?: return@carryOut
-                    if (DeskPage.Changes in opened.pages) closeAll()
-                    say(send(agentSession(asked?.let { sessions.room(it.id) }), job))
+                    around.changes.createPullRequest { job ->
+                        send(agentSession(asked?.let { sessions.room(it.id) }), job)
+                    }
                 }
             }
         }
@@ -322,12 +323,21 @@ public class WorkspaceDesk internal constructor(
         val send = requests.send ?: return
         closeAll()
         val session = agentSession()
-        around.carryOut { say(send(session, job(around))) }
+        around.carryOut { around.changes.giveJob { send(session, job(around)) } }
     }
 
-    /** The page with the button is closed by then. */
-    private fun say(isGiven: Boolean) {
-        if (!isGiven) notices.say(SessionNotice.NotGiven)
+    /** Shows what became of a job. The phone can have been turned since the person asked for it. */
+    internal fun tell(outcome: JobOutcome) {
+        around?.changes?.forgetOutcome()
+        if (outcome.createsPullRequest && DeskPage.Changes in opened.pages) closeAll()
+        if (!outcome.isGiven) notices.say(SessionNotice.NotGiven)
+    }
+
+    /** The details say why something of the menu didn't happen. */
+    internal fun openMissed() {
+        around?.details?.forgetMissed()
+        // Somebody else can have brought it back by then.
+        if (rights?.isArchived == true) open(DeskSheet.Details)
     }
 
     /** The one on screen works on it, where it still can. */
@@ -485,6 +495,16 @@ public fun rememberWorkspaceDesk(
             around.transcript.read
                 .filterNotNull()
                 .collect(desk::handOver)
+        }
+        WhileStarted(around, desk) {
+            around.changes.outcome
+                .filterNotNull()
+                .collect(desk::tell)
+        }
+        WhileStarted(around, desk) {
+            around.details.missed
+                .filterNotNull()
+                .collect { desk.openMissed() }
         }
         val activity = LocalActivity.current
         DisposableEffect(around, activity) {

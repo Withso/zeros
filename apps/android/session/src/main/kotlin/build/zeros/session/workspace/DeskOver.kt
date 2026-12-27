@@ -254,13 +254,7 @@ private fun WorkspaceDesk.menuActions(room: Room?) =
             around?.details?.forget()
             open(DeskSheet.Details)
         },
-        onUnarchive = {
-            launch {
-                val workspace = workspace ?: return@launch
-                // The details say why it didn't go.
-                if (around?.details?.make(DetailsChange.Unarchive, workspace) != true) open(DeskSheet.Details)
-            }
-        },
+        onUnarchive = { workspace?.let { around?.details?.ask(DetailsChange.Unarchive, it) } },
         onClose = { room?.let { rooms.close(it.id) } },
     )
 
