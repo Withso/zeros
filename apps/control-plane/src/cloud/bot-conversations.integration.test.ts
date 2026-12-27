@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import pg from "pg";
+import { withSystemTx } from "../db.js";
 import { HttpError } from "../authz.js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { executionFixture, type ExecutionFixture } from "./execution/test-fixture.js";
@@ -217,6 +218,82 @@ database("private Bot conversations", () => {
     { token: boot.token, boot: boot.boot, features: f.features + ",bot-parent-v1,agent-interactions-v1,history-batch-v1,turn-events-v1" });
     return { ...boot, answer, finish, batch };
   }
+
+  it("rolls back a legacy server retiring a queued choice without delivering it", async () => {
+    const { id, config } = await running();
+    const queued = (await (await send("Later", randomUUID())).json()).queued;
+    const bot = await profile();
+    await pool.query("UPDATE cloud_v2_bot_queue SET choice=$2 WHERE id=$1",
+      [queued.id, { agent: "cursor", model: "default", effort: null, fast: true }]);
+    await expect(withSystemTx(pool, async tx => {
+      await tx.query("SELECT set_config('app.user_id',$1,true),set_config('app.bot_org_id',$2,true)", [f.creator.id, f.organizationId]);
+      await tx.query("UPDATE cloud_v2_bot_queue SET message=NULL WHERE id=$1", [queued.id]);
+      await tx.query(`INSERT INTO cloud_v2_bot_turns (bot_id,id,ordinal,request_id,workspace_id,chat_id,profile_revision,message)
+        VALUES ($1,$2,2,'legacy',$3,$4,1,'Later')`, [bot.id, queued.id, id, config.botParent.chatId]);
+    })).rejects.toMatchObject({ code: "42501" });
+    expect(await history()).toMatchObject({ queue: [{ id: queued.id, text: "Later" }] });
+  });
+
+  it("allows another choice before the next send even while the old machine names the previous provider", async () => {
+    const { answer, finish } = await running();
+    expect((await answer()).status).toBe(200);
+    expect((await finish()).status).toBe(200);
+    const bot = await profile();
+    const choose = (revision: number, agent: string, model: string) => withSystemTx(pool, async tx => {
+      await tx.query("SELECT set_config('app.user_id',$1,true),set_config('app.bot_org_id',$2,true),set_config('app.bot_model_change',$3,true)",
+        [f.creator.id, f.organizationId, bot.id + ":" + revision]);
+      return (await tx.query(`UPDATE cloud_v2_bots SET agent=$2,model=$3,fast=false,
+        revision=revision+1,updated_at=now() WHERE id=$1`, [bot.id, agent, model])).rowCount;
+    });
+    expect(await choose(bot.revision, "claude", "claude-haiku-5-5")).toBe(1);
+    expect(await choose(bot.revision + 1, "claude", "claude-opus-5-5[1m]")).toBe(1);
+    expect(await choose(bot.revision + 2, "cursor", "default")).toBe(1);
+  });
+
+  it.each(["user", "idle_stop", "worker_silent", null])("only treats an owner's Stop as closed for selection (%s)", async cause => {
+    const { id } = await running();
+    expect((await control("stop")).status).toBe(200);
+    if (cause !== "user") await pool.query("UPDATE cloud_v2_prompt_outbox SET cancel_cause=$2 WHERE workspace_id=$1", [id, cause]);
+    const bot = await profile();
+    const change = withSystemTx(pool, async tx => {
+      await tx.query("SELECT set_config('app.user_id',$1,true),set_config('app.bot_org_id',$2,true),set_config('app.bot_model_change',$3,true)",
+        [f.creator.id, f.organizationId, bot.id + ":" + bot.revision]);
+      return (await tx.query("UPDATE cloud_v2_bots SET fast=false,revision=revision+1 WHERE id=$1", [bot.id])).rowCount;
+    });
+    if (cause === "user") expect(await change).toBe(1);
+    else await expect(change).rejects.toMatchObject({ code: "42501" });
+  });
+
+  it.each([
+    ...["missing", "deleted", "failed", "foreign", "deleting", "archived"].map(state => ({ state, change: "agent" })),
+    ...["creating", "starting", "stopping", "pending"].flatMap(state =>
+      ["agent", "fast", "model"].map(change => ({ state, change }))),
+  ])("checks a $state machine under the application role before changing $change", async ({ state, change }) => {
+    expect((await send()).status).toBe(202);
+    const [{ id }] = await parent();
+    const bot = await profile();
+    if (state !== "pending")
+      await pool.query("UPDATE cloud_v2_prompt_outbox SET state='cancelled',terminal_at=now() WHERE workspace_id=$1", [id]);
+    if (state === "missing" || state === "foreign") {
+      await pool.query("UPDATE cloud_v2_bots SET parent_workspace_id=$1 WHERE id=$2",
+        [state === "foreign" ? f.workspace.id : randomUUID(), bot.id]);
+    } else if (state === "archived") {
+      await pool.query("UPDATE cloud_v2_workspaces SET state='stopped',archived_at=now() WHERE id=$1", [id]);
+    } else {
+      await pool.query("UPDATE cloud_v2_workspaces SET state=$2 WHERE id=$1", [id, state === "pending" ? "running" : state]);
+    }
+    const write = withSystemTx(pool, async tx => {
+      expect((await tx.query("SELECT current_user")).rows[0].current_user).toBe("zeros_app");
+      await tx.query("SELECT set_config('app.user_id',$1,true),set_config('app.bot_org_id',$2,true),set_config('app.bot_model_change',$3,true)",
+        [f.creator.id, f.organizationId, bot.id + ":" + bot.revision]);
+      return (await tx.query(`UPDATE cloud_v2_bots SET agent=$2,model=$3,effort=NULL,fast=$4,
+        revision=revision+1,updated_at=now() WHERE id=$1`, [bot.id, change === "agent" ? "claude" : bot.agent,
+        change === "model" ? "grok-4.7" : bot.model, change === "fast" ? !bot.fast : bot.fast])).rowCount;
+    });
+    if (["missing", "deleted", "failed", "starting", "stopping"].includes(state) || (state === "creating" && change === "model"))
+      expect(await write).toBe(1);
+    else await expect(write).rejects.toMatchObject({ code: "42501" });
+  });
 
   it("retries an unverified Claude 5.6 runtime without disarming a queued send", async () => {
     const { id } = await f.login(f.creator, "claude");
