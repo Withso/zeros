@@ -71,6 +71,21 @@ class RoomLinesTest {
         }
 
     @Test
+    fun `reads no lines behind another app, and goes on when the workspace is on screen again`() =
+        phone({ repeat(12) { add("chat-$it", "Chat $it").also { _ -> say("chat-$it", "line $it") } } }) { phone ->
+            phone.start()
+            phone.server.takes = 1.seconds
+            phone.wait(3.seconds)
+            phone.does { leave() }
+            phone.server.news()
+            phone.wait(1.minutes)
+            assertEquals(emptyList(), phone.ranges)
+            phone.does { appear() }
+            phone.wait(1.minutes)
+            assertEquals("line 11", phone.room("chat-11").line)
+        }
+
+    @Test
     fun `asks for a few at a time`() =
         phone({ repeat(12) { add("chat-$it", "Chat $it").also { _ -> say("chat-$it", "line $it") } } }) { phone ->
             phone.start()

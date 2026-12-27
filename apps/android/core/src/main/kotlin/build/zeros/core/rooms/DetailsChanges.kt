@@ -3,10 +3,6 @@ package build.zeros.core.rooms
 import build.zeros.core.CloudClient
 import build.zeros.core.CloudFailure
 import build.zeros.core.Workspace
-import build.zeros.core.WorkspaceAddress
-import build.zeros.core.WorkspaceResponse
-import build.zeros.core.WorkspaceState
-import build.zeros.core.known
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -56,7 +52,6 @@ public enum class DetailsProblem {
 
 /** Changes one workspace, one thing at a time. It runs on the one thread of [scope]. */
 public class DetailsChanges(
-    private val address: WorkspaceAddress,
     private val client: CloudClient,
     private val scope: CoroutineScope,
     /** Hears how the workspace is now. The live connection tells it a moment later as well. */
@@ -76,12 +71,9 @@ public class DetailsChanges(
                 mutableState.value = DetailsProgress(running = change)
                 var end = DetailsProgress()
                 try {
-                    val path = change.path(workspace)
-                    val now = client.post(address, path, "{}", WorkspaceResponse.serializer()).workspace
-                    if (!now.id.equals(address.workspaceId, ignoreCase = true)) {
-                        throw CloudFailure(CloudFailure.Reason.Unreadable)
-                    }
-                    onAnswer(now)
+                    // The server takes the mark of the archive away when it starts one.
+                    val isArchive = change == DetailsChange.Archive
+                    onAnswer(if (isArchive) client.archive(workspace.id) else client.start(workspace))
                     true
                 } catch (failure: CloudFailure) {
                     end = DetailsProgress(failed = change, problem = DetailsProblem.of(failure))
@@ -95,12 +87,4 @@ public class DetailsChanges(
     public fun forget() {
         if (state.value.running == null) mutableState.value = DetailsProgress()
     }
-
-    /** The server takes the mark of the archive away when it starts one. */
-    private fun DetailsChange.path(workspace: Workspace): String =
-        when {
-            this == DetailsChange.Archive -> "archive"
-            workspace.state.known == WorkspaceState.Failed && workspace.recoverable == true -> "recover"
-            else -> "start"
-        }
 }

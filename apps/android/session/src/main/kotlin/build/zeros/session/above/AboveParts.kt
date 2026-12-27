@@ -8,6 +8,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -56,6 +57,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -65,7 +67,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -78,6 +84,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.liveRegion
@@ -88,6 +95,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
@@ -106,6 +114,8 @@ import build.zeros.design.withShortWords
 import build.zeros.design.zerosMenuButton
 import build.zeros.design.zerosMenuClears
 import build.zeros.session.R
+import build.zeros.session.chat.LeftToRight
+import build.zeros.session.chat.fadesOut
 import kotlinx.coroutines.delay
 import build.zeros.design.R as DesignR
 
@@ -132,7 +142,8 @@ internal fun <T : Any> AbovePlace(
 
 /**
  * A card with a title. It is as wide as its place and keeps the space below it. Before it covers half of the screen, its
- * content scrolls and the [foot] stays, so the buttons are always in sight.
+ * content scrolls and the [foot] stays, so the buttons are in sight. Where they would leave no room to read what they
+ * are for, as with large type on a phone that lies on its side, they scroll along.
  */
 @Composable
 internal fun AboveCard(
@@ -144,16 +155,20 @@ internal fun AboveCard(
     foot: (@Composable ColumnScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val isLow = highestCard() < LOW * LocalDensity.current.fontScale
+    val hasFoot = foot != null && !isLow
     CardSurface(key, modifier, announcement) {
         Column(
             Modifier
                 .weight(1f, fill = false)
-                .verticalScroll(rememberScrollState())
-                .padding(start = 14.dp, top = 14.dp, end = 14.dp, bottom = if (foot == null) 14.dp else 0.dp),
+                .scrolls()
+                .padding(start = 14.dp, top = 14.dp, end = 14.dp, bottom = if (hasFoot) 0.dp else 14.dp),
             Arrangement.spacedBy(10.dp),
-            content = content,
-        )
-        if (foot != null) {
+        ) {
+            content()
+            if (!hasFoot) foot?.invoke(this)
+        }
+        if (foot != null && hasFoot) {
             Column(
                 Modifier.padding(start = 14.dp, top = 10.dp, end = 14.dp, bottom = 14.dp),
                 Arrangement.spacedBy(10.dp),
@@ -172,11 +187,32 @@ internal fun AboveLines(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     CardSurface(key, modifier, announcement) {
-        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), content = content)
+        Column(Modifier.weight(1f, fill = false).scrolls(), content = content)
     }
 }
 
-/** What all cards stand on. Its [content] says itself how it stays below half of the screen. */
+/** The lower edge fades as long as something follows below it. */
+@Composable
+private fun Modifier.scrolls(): Modifier {
+    val place = rememberScrollState()
+    return drawWithContent {
+        drawContent()
+        if (place.canScrollForward) {
+            val top = size.height - 32.dp.toPx()
+            val fade = listOf(ZerosColors.bg2.copy(alpha = 0f), ZerosColors.bg2)
+            drawRect(Brush.verticalGradient(fade, top, size.height), Offset(0f, top))
+        }
+    }.verticalScroll(place)
+}
+
+/** How much of the screen a card may cover. Less where two of them can be high. */
+internal val LocalCardShare = compositionLocalOf { HALF }
+
+@Composable
+@ReadOnlyComposable
+private fun highestCard(): Dp = LocalWindowInfo.current.containerDpSize.height * LocalCardShare.current
+
+/** What all cards stand on. Its [content] says itself how it stays below that share of the screen. */
 @Composable
 internal fun CardSurface(
     key: Any?,
@@ -185,7 +221,7 @@ internal fun CardSurface(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val anchor = remember { ZerosMenuAnchor() }
-    val half = LocalWindowInfo.current.containerDpSize.height / 2
+    val highest = highestCard()
     StillGuard(
         key,
         modifier
@@ -202,7 +238,7 @@ internal fun CardSurface(
     ) {
         CompositionLocalProvider(LocalCardAnchor provides anchor) {
             // One point for the edge, so that nothing scrolls over it.
-            ZerosCard(Modifier.heightIn(max = half), padding = 1.dp, content = content)
+            ZerosCard(Modifier.heightIn(max = highest), padding = 1.dp, content = content)
         }
     }
 }
@@ -224,6 +260,30 @@ internal fun StillGuard(
     }
     Box(modifier.then(if (isStill) Modifier else Modifier.ignoresTaps())) { content() }
 }
+
+/**
+ * Something in [content] was tapped and nothing has come back yet. Until then it is paler and takes no more taps, and a
+ * screen reader hears that its buttons are off.
+ */
+@Composable
+internal fun OnItsWay(
+    isOnItsWay: Boolean,
+    content: @Composable (Modifier) -> Unit,
+) {
+    val look = if (isOnItsWay) Modifier.alpha(ON_ITS_WAY).ignoresTaps().semantics { disabled() } else Modifier
+    CompositionLocalProvider(LocalIsOnItsWay provides isOnItsWay) { content(look) }
+}
+
+private val LocalIsOnItsWay = compositionLocalOf { false }
+
+/** For all that can be tapped in a card, because its [OnItsWay] doesn't say it of what stands in it. */
+@Composable
+@ReadOnlyComposable
+internal fun Modifier.offOnItsWay(): Modifier =
+    if (LocalIsOnItsWay.current) this then Modifier.semantics { disabled() } else this
+
+/** As a message that is on its way. */
+internal const val ON_ITS_WAY = .8f
 
 internal fun Modifier.ignoresTaps(): Modifier =
     pointerInput(Unit) {
@@ -250,16 +310,18 @@ internal fun CardTitle(
     align: Alignment.Vertical = Alignment.Top,
     content: (@Composable RowScope.() -> Unit)? = null,
 ) {
+    // The words need the room then.
+    val sign = icon.takeUnless { isLargeType() }
     val start =
         when {
-            icon == null -> 2.dp
+            sign == null -> 2.dp
             isFlat -> 0.dp
             else -> 12.dp
         }
     Row(modifier.fillMaxWidth().padding(start = start), Arrangement.spacedBy(12.dp), align) {
-        if (icon != null) {
+        if (sign != null) {
             Box(Modifier.width(20.dp).height(with(LocalDensity.current) { 22.sp.toDp() }), Alignment.Center) {
-                Icon(painterResource(icon), null, Modifier.size(17.dp), ZerosColors.fg2)
+                Icon(painterResource(sign), null, Modifier.size(17.dp), ZerosColors.fg2)
             }
         }
         Column(Modifier.weight(1f), Arrangement.spacedBy(4.dp)) {
@@ -399,7 +461,7 @@ internal fun QuietButton(
     modifier: Modifier = Modifier,
     isEnabled: Boolean = true,
 ) {
-    CardButton(text, onClick, modifier, buttonColors(ZerosColors.bg4, ZerosColors.fg1), isEnabled)
+    CardButton(text, onClick, modifier, quietColors(), isEnabled)
 }
 
 /** The small one at the end of a [CardLine]. */
@@ -420,18 +482,20 @@ internal fun LineButton(
 }
 
 /**
- * Two buttons of the same width beside each other, or one under the other in large type. Each gets the modifier that
- * gives it its width.
+ * Two buttons of the same width beside each other, or one under the other in large type, the white one on top. Each gets
+ * the modifier that gives it its width.
  */
 @Composable
 internal fun TwoButtons(
     first: @Composable (Modifier) -> Unit,
+    isFirstWhite: Boolean = false,
     second: @Composable (Modifier) -> Unit,
 ) {
     if (isLargeType()) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            first(Modifier.fillMaxWidth())
-            second(Modifier.fillMaxWidth())
+            val (upper, lower) = if (isFirstWhite) first to second else second to first
+            upper(Modifier.fillMaxWidth())
+            lower(Modifier.fillMaxWidth())
         }
     } else {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -451,7 +515,7 @@ internal fun ButtonAndSplit(
     split: @Composable (Modifier) -> Unit,
 ) {
     if (isLargeType()) {
-        TwoButtons(first, split)
+        TwoButtons(first, second = split)
         return
     }
     Layout({
@@ -497,11 +561,11 @@ internal fun SplitButton(
             leadingButton = {
                 SplitButtonDefaults.LeadingButton(
                     onClick = onClick,
-                    modifier = Modifier.heightIn(min = 40.dp).fillMaxWidth(),
+                    modifier = Modifier.offOnItsWay().heightIn(min = 40.dp).fillMaxWidth(),
                     enabled = isEnabled,
                     shapes = SplitButtonShapes(start, start, start),
                     colors = mainColors(),
-                    contentPadding = ButtonSpace,
+                    contentPadding = buttonSpace(),
                 ) { Text(text, textAlign = TextAlign.Center, style = AboveType.button) }
             },
             trailingButton = {
@@ -509,12 +573,14 @@ internal fun SplitButton(
                     onClick = { menu.page = page },
                     modifier =
                         Modifier
+                            .offOnItsWay()
                             .size(42.dp, 40.dp)
                             .opens(menu, page, shift = 5.dp)
                             .semantics { contentDescription = label },
                     enabled = hasChoices,
                     shapes = SplitButtonShapes(end, end, end),
-                    colors = mainColors(),
+                    // Beside a button that is off, it isn't what the person most likely wants.
+                    colors = if (isEnabled) mainColors() else quietColors(),
                     contentPadding = PaddingValues(),
                 ) { Icon(painterResource(DesignR.drawable.ic_chevron_down), null, Modifier.size(17.dp)) }
             },
@@ -533,7 +599,7 @@ private fun CardButton(
     isEnabled: Boolean,
     @DrawableRes icon: Int? = null,
 ) {
-    AboveButton(onClick, modifier.heightIn(min = 40.dp), colors, isEnabled, ButtonSpace) {
+    AboveButton(onClick, modifier.heightIn(min = 40.dp), colors, isEnabled, buttonSpace()) {
         Text(text, textAlign = TextAlign.Center, style = AboveType.button)
         if (icon != null) Icon(painterResource(icon), null, Modifier.padding(start = 8.dp).size(16.dp))
     }
@@ -550,12 +616,27 @@ private fun AboveButton(
 ) {
     // A finger still gets 48, but the space isn't kept free, for the buttons are lower than that in the drawing.
     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
-        Button(onClick, modifier, isEnabled, CircleShape, colors, contentPadding = space, content = content)
+        Button(
+            onClick,
+            modifier.offOnItsWay(),
+            isEnabled,
+            CircleShape,
+            colors,
+            contentPadding = space,
+            content = content,
+        )
     }
 }
 
 @Composable
+@ReadOnlyComposable
+private fun buttonSpace() = PaddingValues(horizontal = 12.dp, vertical = if (isLargeType()) 10.dp else 8.dp)
+
+@Composable
 private fun mainColors() = buttonColors(ZerosColors.fg1, ZerosColors.primaryButtonFg)
+
+@Composable
+private fun quietColors() = buttonColors(ZerosColors.bg4, ZerosColors.fg1)
 
 @Composable
 private fun buttonColors(
@@ -577,6 +658,7 @@ internal fun PlainIconButton(
 ) {
     Box(
         modifier
+            .offOnItsWay()
             .size(width, height)
             .clip(CircleShape)
             .clickable(role = Role.Button, onClick = onClick)
@@ -719,7 +801,7 @@ internal fun ChoiceRow(
     val recommended = stringResource(R.string.above_recommended)
     ChoiceGround(
         isChosen = isChosen,
-        modifier = modifier,
+        modifier = modifier.offOnItsWay(),
         touch = touch,
         lead = {
             if (several) {
@@ -795,29 +877,36 @@ internal fun CodeBox(
     var isWrapped by rememberSaveable(text) { mutableStateOf(false) }
     val label = stringResource(if (isWrapped) R.string.chat_show_less else R.string.above_show_all)
     val canUnfold = isWrapped || scroll.maxValue in 1..<Int.MAX_VALUE
-    Row(modifier.fillMaxWidth().clip(BoxShape).background(ZerosColors.bg1)) {
-        Text(
-            text.withShortWords(),
-            Modifier
-                .weight(1f)
-                .then(if (canUnfold) Modifier.clickable(onClickLabel = label) { isWrapped = !isWrapped } else Modifier)
-                .then(if (isWrapped) Modifier else Modifier.horizontalScroll(scroll))
-                .padding(horizontal = 12.dp, vertical = 9.dp),
-            color = ZerosColors.fg1,
-            softWrap = isWrapped,
-            style = AboveType.code,
-        )
-        if (onCopy != null) {
-            PlainIconButton(
-                R.drawable.ic_above_copy,
-                stringResource(R.string.chat_copy),
-                onCopy,
-                width = 38.dp,
-                height = 38.dp,
+    val unfolds = if (canUnfold) Modifier.clickable(onClickLabel = label) { isWrapped = !isWrapped } else Modifier
+    LeftToRight {
+        Row(modifier.fillMaxWidth().clip(BoxShape).background(ZerosColors.bg1)) {
+            Text(
+                text.withShortWords(),
+                Modifier
+                    .weight(1f)
+                    .then(unfolds)
+                    .then(if (isWrapped) Modifier else Modifier.movesSideways(scroll))
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                color = ZerosColors.fg1,
+                softWrap = isWrapped,
+                style = AboveType.code,
             )
+            if (onCopy != null) {
+                PlainIconButton(
+                    R.drawable.ic_above_copy,
+                    stringResource(R.string.chat_copy),
+                    onCopy,
+                    width = 38.dp,
+                    height = 38.dp,
+                )
+            }
         }
     }
 }
+
+/** The end of a line that goes on fades, so nobody takes it for all of it. */
+internal fun Modifier.movesSideways(place: ScrollState): Modifier =
+    fadesOut(place, isCut = false, ZerosColors.bg1).horizontalScroll(place)
 
 /** What a tool is called with, each value beside its name. More than [VALUES] unfold with a tap. */
 @Composable
@@ -882,7 +971,7 @@ internal object AboveType {
     val button: TextStyle = ZerosType.text.copy(fontWeight = FontWeight.Medium)
     val choice: TextStyle = ZerosType.text.copy(lineHeight = 22.sp)
     val choiceNote: TextStyle = note.copy(lineHeight = 19.sp)
-    val code: TextStyle = ZerosType.code.copy(fontSize = 13.sp)
+    val code: TextStyle = ZerosType.code.copy(fontSize = 13.sp, textDirection = TextDirection.Ltr)
 }
 
 /** From here on two things no longer fit beside each other. */
@@ -894,9 +983,12 @@ private val BoxShape = RoundedCornerShape(10.dp)
 
 /** The menu of three dots ends closer to them than their button does. */
 internal val UnderDots = (-4).dp
-private val ButtonSpace = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
 private const val VALUES = 4
-private const val STILL = 500L
+internal const val STILL = 500L
+internal const val HALF = .5f
+
+/** With usual type, the least height that has room for some lines and the buttons. */
+private val LOW = 170.dp
 
 // As the menus.
 private const val IN = 120

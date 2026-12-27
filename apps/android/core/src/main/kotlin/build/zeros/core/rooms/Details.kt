@@ -37,13 +37,6 @@ public enum class DetailsState {
                     WorkspaceState.Deleting, WorkspaceState.Deleted, null -> null
                 }
             }
-
-        /**
-         * What stands in the title of a session in place of its name. Null while the name stands there: a workspace that
-         * is awake needs no word, and that one is archived says the notice below.
-         */
-        public fun inTitle(workspace: Workspace): DetailsState? =
-            of(workspace).takeUnless { it == Awake || it == Archived }
     }
 }
 

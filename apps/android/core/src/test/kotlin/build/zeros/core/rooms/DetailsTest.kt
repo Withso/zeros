@@ -111,15 +111,6 @@ class DetailsTest {
     }
 
     @Test
-    fun `the title names the state only while it is worth a word`() {
-        fun word(state: WorkspaceState) = DetailsState.inTitle(ownWorkspace(state))
-        assertNull(word(WorkspaceState.Running))
-        assertEquals(DetailsState.Asleep, word(WorkspaceState.Stopped))
-        assertEquals(DetailsState.Failed, word(WorkspaceState.Failed))
-        assertNull(DetailsState.inTitle(ownWorkspace(WorkspaceState.Stopped).copy(archivedAt = ARCHIVED)))
-    }
-
-    @Test
     fun `a failure that a start repairs says so, unless its own words do`() {
         val failed = ownWorkspace(WorkspaceState.Failed)
 

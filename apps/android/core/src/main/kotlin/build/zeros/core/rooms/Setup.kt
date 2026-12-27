@@ -190,11 +190,11 @@ public class Setup(
     public fun readAgain(): Unit = asked.update { it + 1 }
 
     /**
-     * Gives an agent the job to repair it, with the last lines it printed. [send] puts that into a session, and throws
-     * [CloudFailure] when it can't. Once an agent has it, this run needs no card any more, on a later start of the app
+     * Gives an agent the job to repair it, with the last lines it printed. [send] puts that into a session, and says
+     * false when it can't. Once an agent has it, this run needs no card any more, on a later start of the app
      * neither.
      */
-    public suspend fun repair(send: suspend (AgentJob) -> Unit) {
+    public suspend fun repair(send: suspend (AgentJob) -> Boolean) {
         scope
             .async {
                 val run = state.value.run ?: return@async
@@ -204,10 +204,12 @@ public class Setup(
                 try {
                     // The agent can read the output itself, so the job doesn't wait long for it.
                     if (state.value.isReadable) withTimeoutOrNull(PATIENCE) { read(withOutput = true) }
-                    with(state.value) { send(setupJob(run.state, command, output)) }
-                    given = run.name
-                    saves.save(owner, GIVEN, run.name)
-                    end = SetupState.Repair.Given
+                    val isGiven = with(state.value) { send(setupJob(run.state, command, output)) }
+                    if (isGiven) {
+                        given = run.name
+                        saves.save(owner, GIVEN, run.name)
+                    }
+                    end = if (isGiven) SetupState.Repair.Given else SetupState.Repair.Failed
                 } catch (_: CloudFailure) {
                     end = SetupState.Repair.Failed
                 } finally {

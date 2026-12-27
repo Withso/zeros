@@ -22,6 +22,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -232,6 +233,8 @@ private fun WordsPlace(
     onLines: (Int) -> Unit,
 ) {
     val density = LocalDensity.current
+    // A field that goes with its focus tells nobody.
+    DisposableEffect(state) { onDispose { state.isFocused = false } }
     var held by remember { mutableStateOf(Rect.Zero) }
     val touches =
         WordsTouches(

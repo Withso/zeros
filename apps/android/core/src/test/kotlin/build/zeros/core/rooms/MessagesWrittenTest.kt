@@ -35,6 +35,7 @@ class MessagesWrittenTest {
         assertNull(written("""{"role":"assistant","text":"like this"}"""))
         assertNull(written("""{"role":"user","text":"Done","localNote":{"event":"done"}}"""))
         assertNull(written("""{"role":"user","text":"please look","localFrom":{"chatId":"other"}}"""))
+        assertNull(written("""{"role":"user","text":"Chat finished","autoAction":"handover-result"}"""))
         assertNull(written("""{"role":"user","text":"  "}"""))
         assertNull(written("""{"role":"user"}"""))
         assertNull(written("not json"))

@@ -24,7 +24,7 @@ public data class RoomHit(
 )
 
 public data class RoomSearchState(
-    /** Without the space around them. */
+    /** As [RoomSearch.words] gives them. */
     val words: String = "",
     /** The open and closed sessions that have the words in their name. */
     val rooms: List<Room> = emptyList(),
@@ -81,15 +81,9 @@ public class RoomSearch(
     }
 
     /** Only the last words count: what comes in for earlier ones is dropped. */
-    public fun ask(words: String) {
+    public fun ask(text: String) {
         scope.launch {
-            val next =
-                words
-                    .trim()
-                    .split(SPACES)
-                    .take(MOST_WORDS)
-                    .joinToString(" ")
-                    .cut(LONGEST)
+            val next = words(text)
             if (next != question.value.words) question.value = Question(next)
         }
     }
@@ -146,15 +140,24 @@ public class RoomSearch(
             )
     }
 
-    private companion object {
-        val SPACES = Regex("\\s+")
-        val PAUSE = 250.milliseconds
-        const val FEWEST = 3
-        const val MOST_HITS = 50
+    public companion object {
+        private val SPACES = Regex("\\s+")
+        private val PAUSE = 250.milliseconds
+        private const val FEWEST = 3
+        private const val MOST_HITS = 50
 
         /** What the server takes at most, and more than anyone types. */
-        const val MOST_WORDS = 64
-        const val LONGEST = 1_000
+        private const val MOST_WORDS = 64
+        private const val LONGEST = 1_000
+
+        /** What is searched for the [text] that somebody typed. */
+        public fun words(text: String): String =
+            text
+                .trim()
+                .split(SPACES)
+                .take(MOST_WORDS)
+                .joinToString(" ")
+                .cut(LONGEST)
     }
 }
 

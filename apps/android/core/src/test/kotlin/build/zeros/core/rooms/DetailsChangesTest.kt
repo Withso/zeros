@@ -26,11 +26,13 @@ import kotlin.test.assertTrue
 class DetailsChangesTest {
     private val asked = mutableListOf<String>()
     private val heard = mutableListOf<Workspace>()
-    private var answer = WireJson.encodeToString(WorkspaceResponse(ownWorkspace(WorkspaceState.Stopping)))
+    private var answer = answer(WorkspaceState.Starting)
     private var refusal: HttpResponse? = null
     private var isOnline = true
     private val hold = CompletableDeferred<Unit>().apply { complete(Unit) }
     private var arrives = hold
+
+    private fun answer(state: WorkspaceState) = WireJson.encodeToString(WorkspaceResponse(ownWorkspace(state)))
 
     private suspend fun send(request: HttpRequest): HttpResponse {
         asked += "${request.method} ${request.url.substringAfterLast('/')} ${request.body?.decodeToString()}"
@@ -41,11 +43,7 @@ class DetailsChangesTest {
     }
 
     private fun TestScope.changes() =
-        DetailsChanges(
-            checkNotNull(ownWorkspace().address),
-            CloudClient("https://api.example.com", ::send),
-            backgroundScope,
-        ) { heard += it }
+        DetailsChanges(CloudClient("https://api.example.com", ::send), backgroundScope) { heard += it }
 
     @Test
     fun `each change has its own way to the server`() =
@@ -64,6 +62,21 @@ class DetailsChangesTest {
             )
             assertEquals(5, heard.size)
             assertEquals(DetailsProgress(), changes.state.value)
+        }
+
+    @Test
+    fun `a workspace that still stops comes back all the way`() =
+        runTest {
+            val changes = changes()
+            answer = answer(WorkspaceState.Stopping)
+            assertTrue(changes.make(DetailsChange.Archive, ownWorkspace()))
+            assertEquals(listOf("POST archive {}"), asked)
+            asked.clear()
+
+            // Only the first of both would take the mark of the archive away, and leave it asleep.
+            assertTrue(changes.make(DetailsChange.Unarchive, ownWorkspace(WorkspaceState.Stopping)))
+            assertEquals(listOf("POST start {}", "POST restart {}"), asked)
+            assertEquals(2, heard.size)
         }
 
     @Test

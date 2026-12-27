@@ -874,6 +874,26 @@ class ComposerFlowTest {
     }
 
     @Test
+    fun nothingIsSentWhileNoOtherMessageCanWait() {
+        type("One more thing")
+        assertEquals(SendLook.On, composer.look.value.send)
+        onMain { desk.session.news.value = SessionNews(isFull = true) }
+        waitFor { composer.look.value.send == SendLook.Off }
+        onMain { composer.send() }
+        assertEquals(emptyList<String>(), desk.session.done)
+        rule.onNodeWithText("One more thing").assertIsDisplayed()
+        // Also not in the place of another one of the session, because it waits like all others.
+        val other = Draft(Words("Something else"))
+        onMain { composer.edit(MessageToChange("m1", other, isInSession = true, onSave = { _, _ -> })) }
+        assertEquals(SendLook.Off, composer.look.value.send)
+        onMain { composer.edit(MessageToChange("m2", other, onSave = { _, _ -> })) }
+        waitFor { composer.look.value.send == SendLook.On }
+        onMain { composer.stopChanging() }
+        onMain { desk.session.news.value = SessionNews() }
+        waitFor { composer.look.value.send == SendLook.On }
+    }
+
+    @Test
     fun theFieldComesBackAfterTheAppWasClosed() {
         attach("spec.md")
         type("Read this")

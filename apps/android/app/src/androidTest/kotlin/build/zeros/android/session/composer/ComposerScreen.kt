@@ -8,9 +8,7 @@ import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -65,6 +63,9 @@ internal class ComposerScreen(
     var state by mutableStateOf(ComposerState())
     var look by mutableStateOf(ComposerLook(agent = ComposerSamples.agent))
     var title by mutableStateOf(SessionSamples.title)
+
+    /** The messages above the field. */
+    var scene by mutableStateOf(SessionSamples.finished)
 
     /** One that isn't opened from the field. */
     var sheet by mutableStateOf<(@Composable () -> Unit)?>(null)
@@ -130,7 +131,7 @@ internal class ComposerScreen(
                 ComposerOver(look, state, actions, ComposerSamples.chats, photoWindow)
                 sheet?.invoke()
             },
-        ) { SessionSamples.Messages(Modifier.fillMaxSize().padding(it)) }
+        ) { SessionSamples.Chat(it, scene) }
     }
 
     @Composable

@@ -4,6 +4,8 @@ import build.zeros.core.AgentId
 import build.zeros.core.CloudFailure
 import build.zeros.core.ServerValue
 import build.zeros.core.Workspace
+import build.zeros.core.chat.ChatSummary
+import build.zeros.core.composer.AgentChoice
 import build.zeros.core.live.LiveNotice
 import build.zeros.core.live.LiveState
 import build.zeros.core.rooms.RoomPhone.Companion.ADDRESS
@@ -70,6 +72,36 @@ class WorkspaceRoomsTest {
         }
 
     @Test
+    fun `a session knows what its agent ran with last, also after a restart`() =
+        phone({
+            fun ran(
+                id: String,
+                change: (ChatSummary) -> ChatSummary,
+            ) = add(id, id).let { it.summary = change(it.summary) }
+            ran("all") { it.copy(agentId = "claude", model = "opus", effort = "high", permissionMode = "plan") }
+            // As a workspace stores full access, and a model that has no efforts.
+            ran("full access") { it.copy(agentId = "claude", model = "haiku", effort = "", permissionMode = "danger") }
+            ran("some") { it.copy(agentId = "newer", model = "one") }
+            ran("no model") { it.copy(agentId = "claude", effort = "high", permissionMode = "plan") }
+            ran("no agent") { it.copy(model = "opus", effort = "high", permissionMode = "plan") }
+        }) { phone ->
+            fun assertKnows() {
+                assertEquals(AgentChoice("claude", "opus", "high", "plan"), phone.room("all").last)
+                assertEquals(AgentChoice("claude", "haiku", null, "bypass"), phone.room("full access").last)
+                assertEquals(AgentChoice("newer", "one", null, "bypass"), phone.room("some").last)
+                assertNull(phone.room("no model").last)
+                assertNull(phone.room("no agent").last)
+            }
+            phone.start()
+            assertKnows()
+            phone.wait(5.seconds)
+            phone.server.isOnline = false
+            phone.start()
+            assertTrue(phone.state.isMissed)
+            assertKnows()
+        }
+
+    @Test
     fun `opens on what an earlier start saved, and says when a read fails`() =
         phone { phone ->
             phone.server.say("rows", "All green.", at = NOW)
@@ -116,6 +148,28 @@ class WorkspaceRoomsTest {
             phone.server.isOnline = false
             phone.start()
             assertNull(phone.state.open)
+        }
+
+    @Test
+    fun `the end of the access takes a new session along, and an outage doesn't hide it`() =
+        phone { phone ->
+            phone.start()
+            phone.does { start() }
+            phone.server.refusals += Triple("chats", 403, "forbidden")
+            phone.does { heard(LiveNotice.Everything) }
+            phone.wait(1.seconds)
+            assertTrue(phone.state.isGone)
+            assertNull(phone.current)
+
+            phone.server.isOnline = false
+            phone.does { heard(LiveNotice.Everything) }
+            phone.wait(1.seconds)
+            assertTrue(phone.state.isGone)
+
+            phone.server.isOnline = true
+            phone.wait(1.minutes)
+            assertFalse(phone.state.isGone)
+            assertEquals("rows", phone.current)
         }
 
     @Test
@@ -371,6 +425,24 @@ class WorkspaceRoomsTest {
         }
 
     @Test
+    fun `the session that a person picked elsewhere opens, whatever the others want`() =
+        phone { phone ->
+            phone.start()
+            phone.does { leave() }
+            phone.hear("easing" to LiveState.Waiting)
+            phone.does { show("note") }
+            phone.does { arrive() }
+            phone.does { appear() }
+            assertEquals("note", phone.current)
+
+            // Only this once, and not because of one that was picked in the workspace itself.
+            phone.does { show("rows") }
+            phone.does { leave() }
+            phone.does { arrive() }
+            assertEquals("easing", phone.current)
+        }
+
+    @Test
     fun `a workspace without open sessions opens on a new one, or on a closed one where nobody may write`() =
         phone({ add("film", "First try", isClosed = true) }) { phone ->
             phone.start()
@@ -379,6 +451,24 @@ class WorkspaceRoomsTest {
             phone.workspace.value = phone.workspace.value?.copy(readOnly = true)
             phone.start()
             assertEquals("film", phone.current)
+        }
+
+    @Test
+    fun `where all are closed it waits until it knows whether a new one may begin`() =
+        phone({ add("film", "First try", isClosed = true) }) { phone ->
+            phone.start()
+            phone.wait(5.seconds)
+            val mine = phone.workspace.value
+            for (rights in listOf(mine, mine?.copy(readOnly = true))) {
+                phone.workspace.value = null
+                phone.start()
+                assertNull(phone.current)
+                assertNull(phone.open)
+                phone.workspace.value = rights
+                phone.wait(1.seconds)
+                assertEquals(rights == mine, phone.state.current?.isNew)
+                assertEquals(rights != mine, phone.current == "film")
+            }
         }
 
     @Test

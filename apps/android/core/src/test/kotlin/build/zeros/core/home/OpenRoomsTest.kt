@@ -7,8 +7,14 @@ import build.zeros.core.live.LiveState
 import build.zeros.core.rooms.RoomPhone.Companion.addSix
 import build.zeros.core.rooms.RoomServer
 import build.zeros.core.rooms.RoomState
+import build.zeros.core.rooms.RoomsState
 import build.zeros.core.rooms.WorkspaceRooms
+import build.zeros.core.send.MessageContent
+import build.zeros.core.send.SendPhone
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -17,6 +23,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotSame
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
@@ -97,7 +104,79 @@ class OpenRoomsTest {
             rooms.heard(LiveNotice.Everything)
             advanceTimeBy(20.minutes)
             assertEquals(emptyList(), server.news())
-            assertNotSame(rooms, phone.home.rooms.open(id("a")))
+            val again = phone.home.rooms.open(id("a"))
+            assertNotSame(rooms, again)
+            assertFalse(again.state.value.isGone, "the access can come back")
+        }
+
+    @Test
+    fun `the end of the access is said at once, and nobody waits for the list any more`() =
+        home { phone ->
+            server.holds["chats"] = CompletableDeferred()
+            val rooms = show(phone)
+            assertNull(rooms.state.value.open)
+            assertTrue(rooms.state.value.isLoading)
+            val waiting = async { rooms.refresh() }
+            runCurrent()
+
+            phone.home.notice(LiveNotice.WorkspaceRemoved(id("a")))
+            assertEquals(RoomsState(failure = rooms.state.value.failure), rooms.state.value)
+            assertTrue(rooms.state.value.isGone)
+            assertFalse(waiting.await())
+            assertFalse(rooms.refresh())
+            assertFalse(rooms.reopen("film"))
+            rooms.follow("rows")
+            rooms.show(rooms.start())
+            rooms.appear()
+            runCurrent()
+            assertTrue(rooms.state.value.isGone)
+            assertNull(rooms.state.value.current)
+        }
+
+    /** A new session whose first message waits for the network, and then it is closed. */
+    private fun TestScope.closeUnsent(phone: HomePhone): WorkspaceRooms {
+        val rooms = show(phone)
+        phone.hasNetwork.value = false
+        backgroundScope.launch {
+            phone.home.senders
+                .open(id("a"), "chat")
+                .send(MessageContent("first"), SendPhone.OPTIONS)
+        }
+        runCurrent()
+        rooms.keep(setOf("chat"))
+        rooms.show("chat")
+        rooms.close("chat")
+        runCurrent()
+        assertFalse("chat" in rooms.open)
+        phone.hasNetwork.value = true
+        advanceTimeBy(5.seconds)
+        assertEquals(emptyList(), phone.prompts.texts)
+        return rooms
+    }
+
+    @Test
+    fun `the first message of a new session that is closed never goes, also after a restart`() =
+        home { phone ->
+            val rooms = closeUnsent(phone)
+            rooms.forgetClosed(checkNotNull(rooms.state.value.justClosed))
+            advanceTimeBy(1.minutes)
+            assertEquals(emptyList(), phone.prompts.texts)
+            assertFalse("chat" in rooms.open)
+            phone.start()
+            advanceTimeBy(1.minutes)
+            assertEquals(emptyList(), phone.prompts.texts)
+        }
+
+    @Test
+    fun `the first message goes once its session is brought back`() =
+        home { phone ->
+            val rooms = closeUnsent(phone)
+            rooms.undo()
+            advanceTimeBy(10.seconds)
+            assertEquals(listOf("first"), phone.prompts.texts)
+            assertTrue("chat" in rooms.open)
+            // Else it asks for ever how that ends.
+            phone.hasNetwork.value = false
         }
 
     private suspend fun HomePhone.copies(): List<String> =

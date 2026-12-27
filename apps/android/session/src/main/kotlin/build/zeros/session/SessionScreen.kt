@@ -111,7 +111,7 @@ private fun StayConnected(
 
 /** Runs [block] while the app is in front, from the start each time it comes back or one of [keys] changes. */
 @Composable
-private fun WhileStarted(
+internal fun WhileStarted(
     vararg keys: Any?,
     block: suspend CoroutineScope.() -> Unit,
 ) {

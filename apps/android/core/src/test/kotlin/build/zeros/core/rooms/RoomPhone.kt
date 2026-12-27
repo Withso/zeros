@@ -6,9 +6,11 @@ import build.zeros.core.Placement
 import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceAddress
 import build.zeros.core.auth.AccountKey
+import build.zeros.core.chat.ChatAddress
 import build.zeros.core.home.HomePhone
 import build.zeros.core.live.LiveNotice
 import build.zeros.core.live.LiveState
+import build.zeros.core.send.Cleared
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -57,6 +59,10 @@ internal class RoomPhone(
         private set
     lateinit var rooms: WorkspaceRooms
         private set
+
+    /** What became of the messages that wait in a session. */
+    val waiting = mutableMapOf<String, String>()
+    var isFull = false
     private var scope = newScope()
     private var made = 0
 
@@ -86,12 +92,42 @@ internal class RoomPhone(
                 workspace = workspace,
                 agents = agents,
                 unread = unread,
+                waiting = Waiting(),
                 scope = scope,
                 clock = clock,
                 newId = { "new-${++made}" },
             )
         if (isShown) rooms.appear()
         test.runCurrent()
+    }
+
+    private inner class Waiting : WaitingMessages {
+        override suspend fun hold(
+            chat: ChatAddress,
+            isHeld: Boolean,
+        ) = note(chat, if (isHeld) "held" else "free")
+
+        override suspend fun clear(chat: ChatAddress): Cleared {
+            if (isFull) return Cleared.NotSaved
+            note(chat, "deleted")
+            return Cleared.All
+        }
+
+        override suspend fun pause(chat: ChatAddress): Boolean {
+            val isNew = waiting[chat.chatId] == "waits"
+            if (isNew) note(chat, "paused")
+            return isNew
+        }
+
+        override suspend fun resume(chat: ChatAddress) = note(chat, "waits")
+
+        private fun note(
+            chat: ChatAddress,
+            now: String,
+        ) {
+            check(chat.workspace == ADDRESS)
+            waiting[chat.chatId] = now
+        }
     }
 
     /** What the agents do now, as the live connection says it to everyone. */

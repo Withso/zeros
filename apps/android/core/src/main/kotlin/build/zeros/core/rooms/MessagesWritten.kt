@@ -70,8 +70,11 @@ internal val Message.written: WrittenMessage?
             } catch (_: IllegalArgumentException) {
                 return null
             }
-        // Another agent's message and a note from its session also stand on the side of the person.
-        val isOwn = payload.role == "user" && payload.localNote == null && payload.localFrom == null
+        // Another agent's message, a note from its session and what Zeros tells the agent of work that it handed on also
+        // stand on the side of the person.
+        val isOwn =
+            payload.role == "user" && payload.localNote == null && payload.localFrom == null &&
+                payload.autoAction != "handover-result"
         if (!isOwn || payload.resumeBoundary == true) return null
         val text =
             (payload.displayText ?: payload.text)
@@ -96,6 +99,7 @@ private class WrittenPayload(
     val displayText: String?,
     val attachments: List<Attachment>?,
     val resumeBoundary: Boolean?,
+    val autoAction: String?,
     val localNote: Chat?,
     val localFrom: Chat?,
 ) {

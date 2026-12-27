@@ -58,6 +58,8 @@ public data class SessionNews(
     val commands: List<SlashCommand> = emptyList(),
     /** Null where nobody can ask for room, as in a workspace that is shared. */
     val compact: CompactLook? = null,
+    /** No other message can wait. One that waits can still be changed. */
+    val isFull: Boolean = false,
 )
 
 /** A message that waits, or one that was sent before, to be changed in the field. What stood there comes back after it. */

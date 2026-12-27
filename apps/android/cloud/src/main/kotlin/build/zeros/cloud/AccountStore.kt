@@ -251,6 +251,12 @@ public class AccountStore(
                 .mapNotNull { it.address }
         }
 
+    override suspend fun messages(account: AccountKey): List<String> =
+        inTurn {
+            if (account !in admitted) throw IOException("Not for this account")
+            namingFailure { database(account).sends().everything() }
+        }
+
     override suspend fun eraseSends(
         account: AccountKey,
         placement: Placement,

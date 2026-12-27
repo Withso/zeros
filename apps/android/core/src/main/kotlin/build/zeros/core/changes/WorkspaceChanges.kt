@@ -1,0 +1,447 @@
+package build.zeros.core.changes
+
+import build.zeros.core.CloudClient
+import build.zeros.core.CloudFailure
+import build.zeros.core.Workspace
+import build.zeros.core.pulls.AgentJob
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.CoroutineContext
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
+
+public data class ChangesState(
+    val comparison: Comparison,
+    /** The ones that this person can choose now. */
+    val comparisons: List<Comparison>,
+    val wakefulness: Wakefulness,
+    /** Null while nothing is known, which is never the same as none. */
+    val files: ChangedFiles? = null,
+    val isLoading: Boolean = false,
+    /** Why the last read brought nothing new. [files] is then what was read before. */
+    val failure: CloudFailure? = null,
+    /** Whether a file of the list leads to its lines. */
+    val opensFiles: Boolean = false,
+    /** The one that is open. */
+    val file: OpenFile? = null,
+    val offersPullRequest: Boolean = false,
+    /** The job for the agent is being written. */
+    val isAskingForPullRequest: Boolean = false,
+    /** Why the last job was not written. */
+    val refusal: PullRequestRefusal? = null,
+)
+
+/** One changed file with its lines. */
+public data class OpenFile(
+    val file: ChangedFile,
+    /** Its place in the list, from 1. Null once it is no longer in it. */
+    val position: Int? = null,
+    /** How many files the list has. */
+    val count: Int = 0,
+    /** The files above and below it. */
+    val before: ChangedFile? = null,
+    val next: ChangedFile? = null,
+    /** Null while nothing is known. */
+    val content: FileContent? = null,
+    val failure: CloudFailure? = null,
+)
+
+/**
+ * What changed in one workspace, for the page that shows it. It reads only while that page is open. Everything here
+ * runs on one thread, the one of [scope], so what a tap asks for is in the [state] a moment later.
+ */
+public class WorkspaceChanges(
+    private val workspace: StateFlow<Workspace>,
+    private val sleep: WorkspaceSleep,
+    private val client: CloudClient,
+    computer: WorkspaceComputer,
+    /** An agent works in this workspace, so what it changes isn't finished. */
+    private val isWorking: StateFlow<Boolean>,
+    /** What the repository tells an agent that creates a pull request, if anything. */
+    private val instructions: suspend () -> String?,
+    private val scope: CoroutineScope,
+    parsing: CoroutineContext = Dispatchers.Default,
+) {
+    private data class FileKey(
+        val comparison: Comparison,
+        val turnId: String?,
+        val path: String,
+    )
+
+    private class ReadContent(
+        val content: FileContent,
+        val revision: Int,
+    )
+
+    private val git = WorkspaceGit(computer, workspace.value.id, parsing)
+    private val job = PullRequestJob(workspace, git, client)
+
+    private var isOpen = false
+    private var turn: TurnChanges? = null
+    private var comparison = Comparison.WholeBranch
+
+    private val lists = mutableMapOf<Comparison, ChangedFiles>()
+    private val failures = mutableMapOf<Comparison, CloudFailure>()
+
+    /** One read of everything on the screen, from its beginning to its end. */
+    private var reading: Job? = null
+
+    /** Something changed after [reading] began. */
+    private var isStale = false
+
+    /** Goes up whenever something may have changed. */
+    private var revision = 0
+
+    /** The open file as the list named it last. */
+    private var file: ChangedFile? = null
+    private val contents = LinkedHashMap<FileKey, ReadContent>()
+    private var fileFailure: CloudFailure? = null
+    private var readingFile: Job? = null
+
+    /** What [readingFile] reads. */
+    private var askedFile: FileKey? = null
+
+    /** What the last read was about. */
+    private var baseBranch = workspace.value.baseBranch
+    private var wasAwake = false
+
+    private var hasChanges: Boolean? = null
+    private var isAsking = false
+    private var refusal: PullRequestRefusal? = null
+
+    private val mutableState = MutableStateFlow(now())
+    public val state: StateFlow<ChangesState> = mutableState.asStateFlow()
+
+    init {
+        scope.launch {
+            combine(workspace, sleep.state, isWorking) { _, _, _ -> }.collect { surroundingsChanged() }
+        }
+    }
+
+    /**
+     * The page opens, for the [turn] whose changes the person tapped if there is one. That turn is then what it shows
+     * first, because its numbers are the ones that were tapped.
+     */
+    public fun open(
+        turn: TurnChanges? = null,
+        comparison: Comparison = if (turn == null) Comparison.WholeBranch else Comparison.ThisTurn,
+    ): Unit =
+        here {
+            this.turn = turn
+            isOpen = true
+            refusal = null
+            show(comparison.takeIf { it in comparisons } ?: comparisons.firstOrNull() ?: comparison)
+        }
+
+    /** The page is on screen again as it was left, because the phone was turned for example. */
+    public fun reopen(): Unit =
+        here {
+            if (isOpen) return@here
+            isOpen = true
+            read(restarts = true)
+            readFile()
+        }
+
+    /**
+     * The page was left, and nothing is read any more. The [state] stays as it is, because the page is still seen while
+     * it goes away, and opens with the same list the next time.
+     */
+    public fun close(): Unit =
+        here {
+            isOpen = false
+            reading?.cancel()
+            readingFile?.cancel()
+            contents.clear()
+        }
+
+    public fun compare(comparison: Comparison): Unit =
+        here { if (comparison != this.comparison && comparison in comparisons) show(comparison) }
+
+    public fun openFile(file: ChangedFile): Unit =
+        here {
+            this.file = file
+            fileFailure = null
+            readFile()
+            publish()
+        }
+
+    /** Back to the list. */
+    public fun closeFile(): Unit =
+        here {
+            file = null
+            readingFile?.cancel()
+            publish()
+        }
+
+    /**
+     * Reads what is on the screen again, and returns when it is there or could not be read. What changes after that is
+     * read later, so files that change all the time don't hold it up.
+     */
+    public suspend fun refresh(): Unit =
+        withContext(scope.coroutineContext.minusKey(Job)) {
+            revision++
+            fileFailure = null
+            read(restarts = true)
+            awaitEnd { reading }
+            awaitEnd { readingFile }
+        }
+
+    /** Waits for the end of a read. When another one takes its place before that, it waits for that one. */
+    private suspend fun awaitEnd(read: () -> Job?) {
+        do {
+            val current = read() ?: return
+            current.join()
+        } while (current.isCancelled && read() !== current)
+    }
+
+    /** Files or branches of the workspace changed. Many changes in a row take one read after the other, not one each. */
+    public fun changed(): Unit =
+        here {
+            revision++
+            read(restarts = false)
+        }
+
+    /**
+     * The link opened, and nobody told what changed before. A read that is going on asked nothing yet, because it waited
+     * for the link: whatever was asked on the last one has failed.
+     */
+    internal fun connected(): Unit =
+        here {
+            revision++
+            if (reading?.isActive != true) read(restarts = false)
+        }
+
+    /**
+     * What the agent is to do so that there is a pull request. Null when it can't be done now, and the state then says
+     * why. Whoever calls it sends the job to the session.
+     */
+    public suspend fun createPullRequest(): AgentJob? =
+        withContext(scope.coroutineContext.minusKey(Job)) {
+            if (isAsking || !mutableState.value.offersPullRequest) return@withContext null
+            isAsking = true
+            refusal = null
+            publish()
+            try {
+                val result = job.write(instructions)
+                refusal = result.refusal
+                result.job
+            } finally {
+                isAsking = false
+                publish()
+            }
+        }
+
+    /** The person has read why there was no pull request. */
+    public fun forgetRefusal(): Unit =
+        here {
+            refusal = null
+            publish()
+        }
+
+    private fun here(work: () -> Unit) {
+        scope.launch { work() }
+    }
+
+    private val isAwake: Boolean get() = sleep.state.value == Wakefulness.Awake
+
+    /** Comparing files needs the computer of the workspace. What a turn changed is written in the session. */
+    private val comparisons: List<Comparison>
+        get() =
+            listOfNotNull(
+                Comparison.ThisTurn.takeIf { turn != null },
+                Comparison.WholeBranch.takeIf { hasGit },
+                Comparison.NotSaved.takeIf { hasGit },
+            )
+
+    private val hasGit: Boolean
+        get() = sleep.state.value != Wakefulness.Closed && workspace.value.capabilities.git
+
+    private fun show(comparison: Comparison) {
+        this.comparison = comparison
+        file = null
+        // It is read again now, so nobody knows yet that it fails.
+        failures -= comparison
+        publish()
+        read(restarts = true)
+    }
+
+    private fun surroundingsChanged() {
+        val isSameBase = baseBranch == workspace.value.baseBranch
+        val isSame = isSameBase && wasAwake == isAwake
+        baseBranch = workspace.value.baseBranch
+        wasAwake = isAwake
+        if (!isSameBase) {
+            lists -= Comparison.WholeBranch
+            contents.clear()
+        }
+        if (comparison !in comparisons) comparisons.firstOrNull()?.let { comparison = it }
+        publish()
+        if (isSame) return
+        revision++
+        read(restarts = true)
+    }
+
+    private fun read(restarts: Boolean) {
+        if (restarts) {
+            reading?.cancel()
+            readingFile?.cancel()
+        }
+        if (!isOpen || !isAwake || !hasGit) return
+        if (reading?.isActive == true) {
+            isStale = true
+            return
+        }
+        val next =
+            scope.launch {
+                if (!restarts) delay(PAUSE)
+                isStale = false
+                readAll()
+            }
+        reading = next
+        next.invokeOnCompletion { end ->
+            if (reading !== next) return@invokeOnCompletion
+            if (end == null && isStale) read(restarts = false)
+            publish()
+        }
+        publish()
+    }
+
+    private suspend fun readAll() {
+        val asked = comparison
+        if (asked != Comparison.ThisTurn) {
+            try {
+                keep(
+                    asked,
+                    git.files(asked, baseBranch) { names ->
+                        // An old list with numbers says more than a new one without.
+                        if (asked !in lists) keep(asked, names)
+                    },
+                )
+                failures -= asked
+            } catch (failure: CloudFailure) {
+                failures[asked] = failure
+            }
+        }
+        readFile()
+        if (asked != Comparison.WholeBranch && mayOffer(hasChanges = true)) {
+            // Without an answer the button stays as it was.
+            hasChanges =
+                try {
+                    git.hasChanges()
+                } catch (_: CloudFailure) {
+                    hasChanges
+                }
+        }
+        publish()
+    }
+
+    private fun keep(
+        asked: Comparison,
+        files: ChangedFiles,
+    ) {
+        lists[asked] = files
+        if (asked == Comparison.WholeBranch) hasChanges = files.files.isNotEmpty()
+        file = file?.let { open -> files.files.find { it.path == open.path } ?: open }
+        publish()
+    }
+
+    private fun readFile() {
+        val key = file?.let(::key)
+        // It goes on to its end, else a file that changes all the time never gets there.
+        if (key != null && key == askedFile && readingFile?.isActive == true) return
+        readingFile?.cancel()
+        val file = file ?: return
+        if (key == null) return
+        val known = contents[key]
+        // A turn that ended stays as it is.
+        val isNew = known != null && (known.revision == revision || comparison == Comparison.ThisTurn)
+        if (!isAwake || isNew) return
+        askedFile = key
+        val began = revision
+        val next =
+            scope.launch {
+                try {
+                    val content = git.content(file, comparison, baseBranch, turn)
+                    contents -= key
+                    contents[key] = ReadContent(content, began)
+                    if (contents.size > MAX_CONTENTS) contents -= contents.keys.first()
+                    fileFailure = null
+                } catch (failure: CloudFailure) {
+                    fileFailure = failure
+                }
+                publish()
+            }
+        readingFile = next
+        next.invokeOnCompletion { end ->
+            // The list is read again as well while something is new, and leads to the file by itself.
+            val isLast = end == null && readingFile === next && reading?.isActive != true
+            if (isLast && began != revision) readFile()
+        }
+    }
+
+    private fun key(file: ChangedFile): FileKey {
+        val turnId = if (comparison == Comparison.ThisTurn) turn?.turnId else null
+        return FileKey(comparison, turnId, file.path)
+    }
+
+    private fun mayOffer(hasChanges: Boolean?): Boolean =
+        offersPullRequest(
+            canExecute = hasGit,
+            isAwake = isAwake,
+            isWorking = isWorking.value,
+            canUsePullRequests = workspace.value.capabilities.githubPullRequests == 1,
+            number = workspace.value.mainPullRequest?.number,
+            hasChanges = hasChanges,
+        )
+
+    private fun publish() {
+        mutableState.value = now()
+    }
+
+    private fun now(): ChangesState {
+        val files = if (comparison == Comparison.ThisTurn) turn?.files else lists[comparison]
+        return ChangesState(
+            comparison = comparison,
+            comparisons = comparisons,
+            wakefulness = sleep.state.value,
+            files = files,
+            isLoading = comparison != Comparison.ThisTurn && reading?.isActive == true,
+            failure = failures[comparison],
+            opensFiles = hasGit,
+            file = file?.let { open(it, files?.files.orEmpty()) },
+            offersPullRequest = mayOffer(hasChanges),
+            isAskingForPullRequest = isAsking,
+            refusal = refusal,
+        )
+    }
+
+    private fun open(
+        file: ChangedFile,
+        files: List<ChangedFile>,
+    ): OpenFile {
+        val index = files.indexOfFirst { it.path == file.path }
+        return OpenFile(
+            file = file,
+            position = (index + 1).takeIf { it > 0 },
+            count = files.size,
+            before = files.getOrNull(index - 1),
+            next = files.getOrNull(index + 1).takeIf { index >= 0 },
+            content = contents[key(file)]?.content,
+            failure = fileFailure,
+        )
+    }
+
+    private companion object {
+        /** An agent that writes many files causes one change after the other. */
+        val PAUSE: Duration = 500.milliseconds
+        const val MAX_CONTENTS = 8
+    }
+}

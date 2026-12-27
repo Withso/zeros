@@ -83,7 +83,7 @@ class SetupTest {
             return screen
         }
 
-        suspend fun repairs(send: suspend (AgentJob) -> Unit = { jobs += it }) = setup.repair(send)
+        suspend fun repairs(send: suspend (AgentJob) -> Boolean = { jobs.add(it) }) = setup.repair(send)
 
         override suspend fun ask(
             name: String,
@@ -314,6 +314,11 @@ class SetupTest {
             assertEquals(SetupState.Repair.Failed, phone.state.repair)
             assertTrue(phone.state.needsCard)
 
+            // The queue is full, for example.
+            phone.repairs { false }
+            assertEquals(SetupState.Repair.Failed, phone.state.repair)
+            assertTrue(phone.state.needsCard)
+
             phone.repairs()
             assertEquals(1, phone.jobs.size)
             assertFalse(phone.state.needsCard)
@@ -324,9 +329,10 @@ class SetupTest {
         runTest {
             val phone = Phone(this, workspace("failed"))
             val arrives = CompletableDeferred<Unit>()
-            val send: suspend (AgentJob) -> Unit = {
+            val send: suspend (AgentJob) -> Boolean = {
                 phone.jobs += it
                 arrives.await()
+                true
             }
             backgroundScope.launch { phone.repairs(send) }
             runCurrent()

@@ -25,6 +25,8 @@ internal object NoSavedSends : SavedSends {
         organizationId: String,
     ): List<ChatAddress> = emptyList()
 
+    override suspend fun messages(account: AccountKey): List<String> = emptyList()
+
     override suspend fun eraseSends(
         account: AccountKey,
         placement: Placement,
