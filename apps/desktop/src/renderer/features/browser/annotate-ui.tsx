@@ -62,6 +62,7 @@ import type { AnnotateTool } from "./annotate-region";
 import { AnnotateRegionLayer } from "./annotate-region-layer";
 import { annotatePillClasses } from "./annotate-pill-classes";
 import { setAnnotateMultiEdit } from "./annotate-notes-store";
+import { useSendKeyNames } from "../settings/send-key";
 import type { AnnotateSession } from "./use-annotate-session";
 
 export const ANNOTATE_TOGGLE_LABEL = "Toggle Annotate Mode";
@@ -485,6 +486,7 @@ function NotePopover({ session, size }: { session: AnnotateSession; size: { widt
   const note = session.note;
   const open = note?.open === true;
   const editorRef = session.editorRef;
+  const sendKey = useSendKeyNames();
   // Esc hides the note without losing it; it comes back with the caret in it.
   React.useEffect(() => {
     if (open) editorRef.current?.focus();
@@ -556,7 +558,7 @@ function NotePopover({ session, size }: { session: AnnotateSession; size: { widt
           label={
             editing ? "Save note" : session.multiEdit ? "Save note" : "Add to chat"
           }
-          shortcut="↵"
+          shortcut={sendKey.glyph}
         >
           <Button
             variant="primary"

@@ -87,6 +87,8 @@ export interface ChatBoxProps {
   send: { label: string; shortcut: string | undefined; status: ComponentProps<typeof PromptInputSubmit>["status"]; disabled: boolean;
     /** Why nothing can be sent from here now, in place of the label. */
     blocked?: string };
+  /** The key that sends, as its tooltip and assistive tech name it. */
+  sendKey: { glyph: string; aria: string };
 }
 
 /**
@@ -97,8 +99,9 @@ export interface ChatBoxProps {
 export function ChatBox({
   place, composerDockRef, composerCardRef, surfaceActive, interactive, composerConcealed, ask, canvasComposerSlot, onBringBack, composerGuarded,
   composerEditorContent, composerSuggestionPopup, dragActive, dragHandlers, composerSubmit, submitComposer, edit, saveQueuedEdit,
-  send: { label: composerSendLabel, shortcut: composerSendShortcut, status, disabled, blocked },
+  send: { label: composerSendLabel, shortcut: hasSendKey, status, disabled, blocked }, sendKey,
 }: ChatBoxProps) {
+  const composerSendShortcut = hasSendKey && sendKey.aria;
   const { collapsed: askCollapsed, onActivate: activateAskPane } = ask;
   const { attach, tools } = place;
   const stopKeys = useShortcutText("stop-agent"), stopAriaKeys = useShortcutAriaKeys("stop-agent");
@@ -176,7 +179,7 @@ export function ChatBox({
             <PromptInputBody className="items-stretch rounded-none border-0 bg-transparent p-0 shadow-none has-[[data-slot=input-group-control]:focus-visible]:ring-0">
               {place.notice}
               {/* Queued-edit banner: the composer is temporarily holding a
-              QUEUED message. Cancel restores the stashed draft; Enter / the
+              QUEUED message. Cancel restores the stashed draft; the send key / the
               tick below saves back onto the queue entry. */}
               {/* A 32px row whose text sits on the editor's 14px column. */}
               {edit && (
@@ -245,7 +248,7 @@ export function ChatBox({
                       onClick={() => void saveQueuedEdit()}
                       disabled={!edit.canSave}
                       aria-label="Save queued message"
-                      aria-keyshortcuts="Enter"
+                      aria-keyshortcuts={sendKey.aria}
                       className="disabled:bg-bg2-hover disabled:text-fg2 size-8 shrink-0 rounded-sm p-0 disabled:opacity-100"
                     >
                       <Check className="size-4" />
@@ -265,7 +268,7 @@ export function ChatBox({
                       </IconButton>
                     </Tooltip>
                   )}
-                  <Tooltip label={blocked ?? composerSendLabel} shortcut={blocked ? undefined : composerSendShortcut && "↵"}>
+                  <Tooltip label={blocked ?? composerSendLabel} shortcut={blocked ? undefined : composerSendShortcut && sendKey.glyph}>
                     <PromptInputSubmit
                       aria-label={composerSendLabel}
                       aria-keyshortcuts={composerSendShortcut}

@@ -13,6 +13,7 @@ import { Kbd } from "../../shared/ui/primitives/kbd";
 import { DOCK_CARD_CLS } from "../agent/composer-shell";
 import { BotRetryLine } from "./bot-retry-line";
 import type { SendBlocker } from "./bots-model";
+import { useSendKeyNames } from "../settings/send-key";
 
 export interface PendingRow {
   id: string;
@@ -106,6 +107,7 @@ export function PendingCard({
   const [collapsed, setCollapsed] = useState(false);
   const several = rows.length > 1;
   const showRows = !collapsed || rows.length === 0;
+  const sendKey = useSendKeyNames();
   return (
     <div className={cn(DOCK_CARD_CLS, "overflow-hidden")} data-bot-pending={kind} aria-label={title} role="group">
       <div className="flex min-h-9 items-center gap-2 pr-1.5 pl-3">
@@ -168,7 +170,7 @@ export function PendingCard({
       )}
       {showRows && editingId && (
         <div className="border-border1 text-fg3 flex h-7 items-center gap-3 border-t px-3 text-3xxs leading-4">
-          <span className="flex items-center gap-1"><Kbd>↵</Kbd> save</span>
+          <span className="flex items-center gap-1"><Kbd>{sendKey.glyph}</Kbd> save</span>
           <span className="flex items-center gap-1"><Kbd>Esc</Kbd> cancel</span>
           <Button type="button" variant="ghost" size="inline" className="ml-auto" onClick={onCancelEdit}>Cancel</Button>
         </div>

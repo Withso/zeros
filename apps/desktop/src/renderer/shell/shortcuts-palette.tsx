@@ -51,6 +51,7 @@ import {
   matchesShortcutChord,
   registerShortcutChordRecorder,
 } from "./shortcut-chord";
+import { useSendKeyRows } from "./send-key-rows";
 import { ShortcutAction, ShortcutMessage, ShortcutRow } from "./shortcut-row";
 import { useShortcutEditor } from "./use-shortcut-editor";
 
@@ -148,7 +149,7 @@ function ShortcutsList({ stopChange }: { stopChange: React.MutableRefObject<() =
   };
 
   const newDesignTab = useInternalFeatureActive("newDesignTab");
-  const all = React.useMemo(() => allRows(states, newDesignTab), [states, newDesignTab]);
+  const all = useSendKeyRows(React.useMemo(() => allRows(states, newDesignTab), [states, newDesignTab]));
   const changed = all.filter(({ slots }) => slots.some(isShortcutChanged));
   const tabs = [...SHORTCUT_CATEGORIES, ...(canChange ? [{ id: CHANGED, label: changed.length ? `Changed ${changed.length}` : "Changed" }] : [])];
   // A search keeps its rows until it is changed: a row that was found by its keys stays when it gets others.

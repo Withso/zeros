@@ -22,6 +22,7 @@ import { acceptCloudWorkspaceDocument } from "../state/cloud-workspace-catalog";
 import type { CloudWorkspaceDocument } from "../platform/cloud-workspaces";
 import { useWorkspaceStore } from "../state/workspace-store";
 import { FollowUpBehaviorSetting } from "../features/settings/follow-up-behavior-setting";
+import { SendKeySetting } from "../features/settings/send-key-setting";
 import { SettingsGroup } from "../features/settings/settings-ui";
 import { CloudPromptRuntime } from "../features/agent/use-cloud-prompt-outbox";
 import { cloudScopedId, isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
@@ -43,6 +44,7 @@ let reconnects = 0;
 let preparations = 0;
 let modelRefreshes = 0;
 const followUpFixture = new URLSearchParams(location.search).has("follow-up");
+const sendKeyFixture = new URLSearchParams(location.search).has("send-key");
 const cloudFeedback = new URLSearchParams(location.search).has("cloud-feedback");
 const restoredPlan = new URLSearchParams(location.search).get("restored-plan");
 const scheduledWakeup = new URLSearchParams(location.search).has("scheduled-wakeup");
@@ -281,7 +283,7 @@ function Harness() {
     <TooltipProvider delayDuration={100}>
       <Toaster />
       <main className="bg-bg1 text-fg1 flex h-screen flex-col">
-        {followUpFixture && <div data-follow-up-setting className="p-4"><SettingsGroup><FollowUpBehaviorSetting /></SettingsGroup></div>}
+        {followUpFixture && <div data-follow-up-setting className="p-4"><SettingsGroup>{sendKeyFixture && <SendKeySetting />}<FollowUpBehaviorSetting /></SettingsGroup></div>}
         <nav className="flex gap-2 p-4">
           {["Cloud", "Local", "Organization local", ...(createFirstTurn ? ["New cloud workspace"] : [])].map((label, index) => <Button key={label} onClick={() => {
             useWorkspaceStore.setState({ activeChatId: chats[index].id });
