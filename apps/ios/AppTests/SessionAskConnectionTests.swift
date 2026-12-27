@@ -69,6 +69,58 @@ import ZerosCore
 
     // MARK: Allow for this chat
 
+    @Test func theChoiceOutlivesThirtyChatsButNotWorkspaceAccess() async throws {
+        let key = SessionTestServer.key
+        let chats = ChatRegistry(owner: SessionTestServer.owner, cache: GRDBChatCache.inMemory(), transport: server, metadata: { _ in nil })
+        func visitOtherChats() {
+            for index in 1...30 {
+                _ = chats.store(for: ChatCacheKey(workspace: key.workspace, chatID: "other-\(index)"))
+            }
+        }
+        let first = try #require(chats.store(for: key)?.asks)
+        let run = try await listen(first)
+        first.allowForChat(try await approval(first, .approval("first")))
+        try await sessionWait { worker.answers.count == 1 }
+        worker.take("first")
+        try await sessionWait { first.asks.isEmpty }
+        run.cancel()
+        await run.value
+        visitOtherChats()
+        #expect(chats.existing(key) == nil)
+        worker.ask(.approval("later"))
+        #expect(worker.answers.count == 1)
+
+        let next = try #require(chats.store(for: key)?.asks)
+        let again = try await listen(next)
+        try await sessionWait { !next.asks.isEmpty }
+        await sessionSettle()
+        #expect(next.waiting.isEmpty && worker.answers.last?.ask == "later")
+        again.cancel()
+        await again.value
+        visitOtherChats()
+        chats.invalidate(workspace: key.workspace)
+
+        let restored = try #require(chats.store(for: key)?.asks)
+        let last = try await listen(restored)
+        defer { last.cancel() }
+        try await sessionWait { !restored.asks.isEmpty }
+        #expect(restored.waiting.map(\.id) == ["p:later"])
+    }
+
+    @Test func aChoiceMadeAfterDisconnectionCannotAllowTheNextCall() async throws {
+        let connection = connection(), run = try await listen(connection)
+        let original = try await approval(connection, .approval("first"))
+        run.cancel()
+        await run.value
+        connection.allowForChat(original)
+        worker.forget("first")
+        worker.ask(.approval("next"))
+        let again = try await listen(connection)
+        defer { again.cancel() }
+        try await sessionWait { !connection.asks.isEmpty }
+        #expect(connection.waiting.map(\.id) == ["p:next"])
+    }
+
     @Test(.timeLimit(.minutes(1))) func allowingForTheChatAnswersLaterCallsOfTheToolWithoutACard() async throws {
         let connection = connection(), run = try await listen(connection)
         connection.allowForChat(try await approval(connection, .approval("a")))
