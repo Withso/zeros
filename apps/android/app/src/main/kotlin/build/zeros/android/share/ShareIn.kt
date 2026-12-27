@@ -32,7 +32,9 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.withContext
@@ -133,13 +135,21 @@ class ShareIn(
     @OptIn(ExperimentalCoroutinesApi::class)
     private suspend fun keepWindow(home: AccountHome) {
         home.place
-            .map { (it as? AccountPlace.Inside)?.home }
+            .flatMapLatest { place ->
+                when (place) {
+                    is AccountPlace.Inside -> place.home.lastChats()
+
+                    // The names go with the access.
+                    is AccountPlace.AccessEnded, AccountPlace.NoOrganization -> flowOf(emptyList())
+
+                    AccountPlace.Opening -> emptyFlow()
+                }
+            }
+            // Nothing is known at the start, and then the ones of the last time stay.
+            .filterNotNull()
             .distinctUntilChanged()
-            .flatMapLatest { it?.lastChats() ?: emptyFlow() }
             .conflate()
             .collect { chats ->
-                // Nothing is known at the start, and then the ones of the last time stay.
-                if (chats.isEmpty()) return@collect
                 withContext(io) { window.show(chats.map { it.address.shareTarget(it.name) }) }
                 delay(PAUSE)
             }

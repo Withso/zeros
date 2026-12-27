@@ -19,12 +19,18 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
 import build.zeros.android.cloud.SampleAccount
 import build.zeros.android.cloud.SampleApp
 import build.zeros.android.cloud.SampleChat
+import build.zeros.android.cloud.SampleRefusal
 import build.zeros.android.cloud.SampleWorkspace
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -216,5 +222,19 @@ class ShareInTest {
         waitFor(hasText("Sign out"))
         compose.onNodeWithText("Sign out").performClick()
         app.waitUntil { names().isEmpty() }
+    }
+
+    @Test
+    fun theLastChatsLeaveTheShareWindowWithTheAccessToTheirOrganization() {
+        val shortcuts = compose.activity.getSystemService(ShortcutManager::class.java)
+        compose.onNodeWithText(running.name).performClick()
+        app.waitUntil { shortcuts.dynamicShortcuts.any { it.shortLabel == running.chats.first().title } }
+        val nowhere = JsonObject(SampleAccount.me() + ("organizations" to JsonArray(emptyList())))
+        app.cloud.routes["GET /v1/me"] = { nowhere }
+        app.cloud.routes["GET /v1/cloud-v2/workspaces"] = { throw SampleRefusal(404, "NOT_FOUND") }
+        compose.onNodeWithContentDescription("Back").performClick()
+        waitFor(hasText(asleep.name))
+        compose.onNodeWithText(asleep.name).performTouchInput { swipeDown(endY = 400.dp.toPx()) }
+        app.waitUntil { shortcuts.dynamicShortcuts.isEmpty() }
     }
 }

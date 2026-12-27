@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Application.ActivityLifecycleCallbacks
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.os.Build
 import android.os.Bundle
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toPixelMap
@@ -26,6 +27,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -86,6 +88,25 @@ class LaunchTest {
         assertEquals(ActivityInfo.LAUNCH_MULTIPLE, info.launchMode)
     }
 
+    /** As Android does it once something else than the icon gave the app its intent. */
+    @Test
+    fun anotherStartFromTheIconBringsBackWhatWasThere() {
+        assumeTrue("Robolectric starts nothing", Build.FINGERPRINT != "robolectric")
+        waitForTheWayIn()
+        val screen = compose.activity
+        val again = getInstrumentation().addMonitor(MainActivity::class.java.name, null, false)
+        try {
+            val icon = checkNotNull(screen.packageManager.getLaunchIntentForPackage(screen.packageName))
+            screen.runOnUiThread { screen.startActivity(Intent(icon).setFlags(0)) }
+            val second = checkNotNull(again.waitForActivityWithTimeout(WAIT)) { "Android started nothing" }
+            compose.waitUntil(WAIT) { second.isDestroyed }
+            assertFalse(screen.isFinishing)
+            compose.onNodeWithText("Continue").assertIsDisplayed()
+        } finally {
+            getInstrumentation().removeMonitor(again)
+        }
+    }
+
     @Test
     fun whatWasSharedIsStillThereAfterAndroidEndedTheApp() {
         withAnApp(share("Look at this")) { screen ->
@@ -111,16 +132,17 @@ class LaunchTest {
         }
     }
 
-    /** Android ends an app that leaves more than it takes. */
+    /** Android ends an app that leaves more than it takes. More than twice this text can't even be shared with it. */
     @Test
     fun aWholeBookIsNotKept() {
-        withAnApp(share("A long sentence. ".repeat(20_000))) {
+        withAnApp(share("A long sentence. ".repeat(8_000))) {
             assertNotNull(app.share.sharing.look.value)
             assertNull(app.share.waiting)
         }
     }
 
-    private val app get() = compose.activity.application as ZerosApp
+    /** Not from the rule's own screen: Android closes that one for the next. */
+    private val app get() = getInstrumentation().targetContext.applicationContext as ZerosApp
 
     private val shared get() = app.share.waiting?.getStringExtra(Intent.EXTRA_TEXT)
 

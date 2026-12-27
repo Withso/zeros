@@ -36,6 +36,13 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         useWholeScreen()
         super.onCreate(savedInstanceState)
+        if (!isTaskRoot && intent.isFromIcon) {
+            // A share or the answer of a browser gave the app its intent. Then Android starts it once more over itself
+            // at each tap on the icon. What was there comes back, with the chat that was picked at the icon.
+            answer(intent)
+            finish()
+            return
+        }
         // The first frame shows the same mark at the same place, so the splash screen goes without a transition.
         splashScreen.setOnExitAnimationListener { it.remove() }
         val isFresh = savedInstanceState == null && !app.hasOpened
@@ -151,3 +158,6 @@ class MainActivity : ComponentActivity() {
         const val SHARING = "sharing"
     }
 }
+
+private val Intent.isFromIcon: Boolean
+    get() = action == Intent.ACTION_MAIN && hasCategory(Intent.CATEGORY_LAUNCHER)
