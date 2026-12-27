@@ -212,6 +212,30 @@ export async function runRepoSettingsSmoke({ page, check }) {
     true,
   );
 
+  // Without an origin or a saved name, a Git checkout takes both values from the folder.
+  const longName = `${"X".repeat(160)}-shop`;
+  await page.evaluate(async (name) => {
+    const { upsertProject } = await import("/apps/desktop/src/renderer/state/projects-store.ts");
+    const { notifyProjectsChanged } = await import("/apps/desktop/src/renderer/state/use-projects.ts");
+    upsertProject({ repoRoot: `/fixture/${name}`, isGitRepository: true });
+    notifyProjectsChanged();
+    await window.repoSettingsOpenProject("both-admin");
+  }, longName);
+  await page.getByRole("tab", { name: longName, exact: true }).click();
+  const title = page.getByRole("heading", { level: 1, name: longName, exact: true });
+  const nameValue = projectPage.getByText(longName, { exact: true });
+  const slugValue = projectPage.getByText(longName.toLowerCase(), { exact: true });
+  await expect(title).toBeVisible();
+  await expect(nameValue).toBeVisible();
+  await expect(slugValue).toBeVisible();
+  const fits = (node) => node.scrollWidth <= node.clientWidth;
+  expect({
+    heading: await title.evaluate(fits),
+    name: await nameValue.locator("../..").evaluate(fits),
+    slug: await slugValue.locator("../..").evaluate(fits),
+  }).toEqual({ heading: true, name: true, slug: true });
+  check("A long folder name and its derived slug fit in the heading and Identity", true);
+
   // The real app settings rail keeps Back at the top of the sidebar column,
   // below the title bar, for every owner and in both themes. Public agent controls no longer need staff access.
   for (const theme of ["dark", "light"]) {
