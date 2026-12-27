@@ -142,7 +142,7 @@ function inlineDeclarationKey(style: string): string | null {
 // IDs narrowly so authored names such as "frame-a" still count. A duplicate
 // includes the copy ID in every child's ID as well as its own.
 const CANVAS_UUID = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
-const DRAWN_LAYER = new RegExp(`^(?:frame|rectangle|flow|selection-group|selection-frame)-${CANVAS_UUID}$`);
+const DRAWN_LAYER = new RegExp(`^(?:frame|rectangle|text|flow|selection-group|selection-frame)-${CANVAS_UUID}$`);
 const COPIED_LAYER = new RegExp(`(?:^|-)copy-${CANVAS_UUID}(?:-|$)`);
 
 function hasCanvasLayerId(oid: string): boolean {

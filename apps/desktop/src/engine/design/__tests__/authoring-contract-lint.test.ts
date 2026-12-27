@@ -81,6 +81,7 @@ const CASES: Case[] = [
 <div data-oid="title" style="width:40px;height:20px"></div>
 <div data-oid="subtitle" style="width:40px;height:20px"></div>
 <div data-oid="text-4124014766e74dab" style="width:40px;height:20px"></div>
+<div data-oid="text-${randomUUID()}" style="width:40px;height:20px"></div>
 <div data-oid="frame-${randomUUID()}" style="width:40px;height:20px"></div>
 <div data-oid="rectangle-${randomUUID()}" style="width:40px;height:20px"></div>
 <div data-oid="copy-${randomUUID()}" style="width:40px;height:20px"></div>
