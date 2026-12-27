@@ -103,7 +103,7 @@ internal class SampleCloud :
             "POST /v1/cloud-v2/workspaces/{id}/history" to { history(it) },
             "POST /v1/cloud-v2/workspaces/{id}/connect" to { connect(it) },
             "POST /v1/cloud-v2/workspaces/{id}/start" to { start(workspace(it)) },
-            "POST /v1/cloud-v2/workspaces/{id}/prompts" to { prompts.take(workspace(it), it.body) },
+            POST_PROMPT to { prompts.take(workspace(it), it.body) },
             "GET /v1/cloud-v2/workspaces/{id}/prompts" to { prompts.list(workspace(it), it.query) },
             "POST /v1/cloud-v2/workspaces/{id}/prompts/stop" to { prompts.stop(workspace(it), it.body) },
             "GET /v1/cloud-v2/organizations/{id}/repository-icons" to { icons() },
@@ -281,13 +281,18 @@ internal class SampleCloud :
     }
 
     override suspend fun send(request: HttpRequest): HttpResponse {
+        if (request.url.endsWith("/prompts") && (request.body?.size ?: 0) > MOST_BYTES) {
+            return HttpResponse(TOO_LARGE, emptyMap(), "Payload Too Large".encodeToByteArray())
+        }
         val received = received(request)
         val route = routes[received.route] ?: unanswered("$received")
         return try {
+            val isFirst =
+                received.route == POST_PROMPT && prompts.sent.none { it.id == received.body.text("userMessageId") }
             val body = route(received)
             // It may have been held back until the network was gone.
             if (!isOnline) throw IOException(NO_NETWORK)
-            reply(OK, body)
+            reply(if (isFirst) CREATED else OK, body)
         } catch (refusal: SampleRefusal) {
             refusal.reply()
         }
@@ -732,10 +737,14 @@ internal class SampleCloud :
         const val LINK = "GET /v2/cloud/workspaces/{id}/bridge"
 
         const val NO_NETWORK = "no network"
+        const val POST_PROMPT = "POST /v1/cloud-v2/workspaces/{id}/prompts"
         const val OK = 200
+        const val CREATED = 201
         const val UNAUTHORIZED = 401
         const val NOT_FOUND = 404
         const val CONFLICT = 409
+        const val TOO_LARGE = 413
+        const val MOST_BYTES = 256 * 1024
 
         /** The code of a socket that closes because the machine stopped. */
         const val MACHINE_STOPPED = 4009

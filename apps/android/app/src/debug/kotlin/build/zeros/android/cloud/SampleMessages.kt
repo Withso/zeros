@@ -36,10 +36,16 @@ internal object SampleMessages {
         joins: String? = null,
         /** The files that went along. */
         attachments: JsonElement? = null,
+        retryText: String? = null,
+        segments: JsonElement? = null,
+        autoAction: String? = null,
     ) = text(id, "user", text) {
-        if (attachments != null) put("attachments", attachments)
-        if (turn != null) putTurn(turn, System.currentTimeMillis())
         if (joins != null) put("steeredTurnId", joins)
+        if (retryText != null) put("retryText", retryText)
+        if (segments != null) put("segments", segments)
+        if (attachments != null) put("attachments", attachments)
+        if (autoAction != null) put("autoAction", autoAction)
+        if (turn != null) putTurn(turn, System.currentTimeMillis())
     }
 
     fun agent(
@@ -256,8 +262,8 @@ internal object SampleMessages {
             put("kind", "text")
             put("role", role)
             put("text", text)
-            fields()
             put("createdAt", createdAt)
+            fields()
         }
     }
 

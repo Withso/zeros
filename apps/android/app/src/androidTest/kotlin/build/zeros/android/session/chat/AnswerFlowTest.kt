@@ -1,0 +1,386 @@
+package build.zeros.android.session.chat
+
+import android.view.ActionMode
+import android.view.Menu
+import android.view.Window
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextInputSelection
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.unit.dp
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import build.zeros.android.Screenshots
+import build.zeros.android.cloud.SampleMessages
+import build.zeros.android.cloud.SampleScenes
+import build.zeros.android.cloud.text
+import build.zeros.android.session.above.AboveFlow
+import build.zeros.core.live.LiveState
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.util.Base64
+
+@RunWith(AndroidJUnit4::class)
+class AnswerFlowTest : AboveFlow() {
+    private var bar: ActionMode? = null
+
+    @Before
+    fun watchSelection() {
+        compose.runOnUiThread {
+            val window = compose.activity.window
+            val previous = window.callback
+            window.callback =
+                object : Window.Callback by previous {
+                    override fun onActionModeStarted(mode: ActionMode) {
+                        bar = mode
+                        previous.onActionModeStarted(mode)
+                    }
+
+                    override fun onActionModeFinished(mode: ActionMode) {
+                        if (bar == mode) bar = null
+                        previous.onActionModeFinished(mode)
+                    }
+                }
+        }
+    }
+
+    private fun hold(words: String) {
+        val message = hasText(words, substring = true) and !hasSetTextAction()
+        waitFor(message)
+        compose.onNode(message).performTouchInput {
+            longClick(Offset(minOf(centerX, 68.dp.toPx()), centerY))
+        }
+        waitFor(hasText("Select text"))
+    }
+
+    private fun select(): Menu {
+        press("Select text")
+        app.waitUntil { bar != null }
+        return checkNotNull(bar).menu
+    }
+
+    private fun Menu.labels() = List(size()) { getItem(it).title.toString() }
+
+    private fun addToChat(narrow: (() -> Unit)? = null) {
+        select()
+        narrow?.invoke()
+        app.waitUntil { bar != null }
+        val menu = checkNotNull(bar).menu
+        val labels = menu.labels()
+        assertEquals(listOf("Add to chat", "Share"), labels.takeLast(2))
+        compose.runOnUiThread {
+            assertTrue(menu.performIdentifierAction(menu.getItem(labels.indexOf("Add to chat")).itemId, 0))
+        }
+        app.waitUntil { bar == null }
+    }
+
+    private fun lastFile(): JsonObject {
+        val parts =
+            prompts
+                .single()
+                .body
+                .getValue("prompt")
+                .jsonArray
+        return parts
+            .last()
+            .jsonObject
+            .getValue("resource")
+            .jsonObject
+    }
+
+    private fun picture(name: String) {
+        compose.mainClock.advanceTimeBy(600)
+        Screenshots.save(
+            compose
+                .onAllNodes(isRoot())
+                .onFirst()
+                .captureToImage()
+                .asAndroidBitmap(),
+            name,
+        )
+    }
+
+    @Test
+    fun aQuoteGoesAboveWhatWasAlreadyWritten() {
+        val quote = "with the same timing"
+        app.cloud.say(chat, SampleMessages.person("Which timing?"), SampleMessages.agent("It moves $quote every time."))
+        open()
+        write("why not the timing of the phone")
+        field.performTextInputSelection(TextRange(4))
+        app.closeKeyboard()
+        hold(quote)
+        addToChat {
+            compose.onNodeWithText(quote, substring = true).selectWords("with", "timing")
+        }
+        field.assertIsFocused().performTextInput("?")
+        field.assertTextContains("why not the timing of the phone?")
+        compose.onNodeWithText("Quote from this chat").assertIsDisplayed()
+        picture("composer-022-flow")
+        press("Send")
+        app.waitUntil { prompts.isNotEmpty() }
+        val prompt = prompts.single()
+        assertEquals("why not the timing of the phone?", prompt.text)
+        val file = lastFile()
+        assertEquals("text/plain", file.text("mimeType"))
+        assertTrue(checkNotNull(file.text("uri")).substringAfterLast('/').startsWith("chat-selection-"))
+        assertEquals(quote, Base64.getDecoder().decode(file.text("blob")).decodeToString())
+    }
+
+    @Test
+    fun twoQuotesKeepThePrintedWordsAndLineBreaks() {
+        app.cloud.say(
+            chat,
+            SampleMessages.person("First"),
+            SampleMessages.agent("**Bold words**\n\nMore words"),
+            SampleMessages.person("Second"),
+            SampleMessages.agent("Second answer"),
+            SampleMessages.person("Last"),
+            SampleMessages.agent("A later answer"),
+        )
+        open()
+        hold("Bold words")
+        val first = compose.onNodeWithText("Bold words", useUnmergedTree = true)
+        val top = first.getUnclippedBoundsInRoot().top
+        addToChat()
+        app.closeKeyboard()
+        assertEquals(top, first.getUnclippedBoundsInRoot().top)
+        hold("Second answer")
+        addToChat()
+        send("Compare")
+        app.waitUntil { prompts.isNotEmpty() }
+        val parts =
+            prompts
+                .single()
+                .body
+                .getValue("prompt")
+                .jsonArray
+        val files =
+            parts.drop(1).map {
+                val file = it.jsonObject.getValue("resource").jsonObject
+                Base64.getDecoder().decode(file.text("blob")).decodeToString()
+            }
+        assertEquals(listOf("Bold words\nMore words", "Second answer"), files)
+    }
+
+    @Test
+    fun theInvisibleBreaksInsideALongWordDoNotTravel() {
+        val word = "W".repeat(1_020)
+        app.cloud.say(chat, SampleMessages.person("Today"), SampleMessages.agent("Label $word"))
+        open()
+        hold("Label WWW")
+        addToChat()
+        send("How many?")
+        app.waitUntil { prompts.isNotEmpty() }
+        val file = lastFile()
+        assertTrue("Label $word" == Base64.getDecoder().decode(file.text("blob")).decodeToString())
+    }
+
+    @Test
+    fun aQuoteReturnsToTheAnswerAfterNewerMessagesFillThePage() {
+        val quote = "A distant answer"
+        app.cloud.say(chat, SampleMessages.person("Today"), SampleMessages.agent(quote))
+        open()
+        hold(quote)
+        addToChat()
+        app.closeKeyboard()
+        compose.onNodeWithContentDescription("Back").performClick()
+        waitFor(hasText(app.cloud.asleep.name))
+        app.cloud.say(chat, *SampleScenes.history(turns = 500))
+        open()
+        waitFor(hasText("answer 499"))
+        compose.onNodeWithText(quote).assertDoesNotExist()
+        compose.onNodeWithText("“$quote”").performClick()
+        app.waitUntil { compose.onNodeWithText(quote).isDisplayed() }
+    }
+
+    @Test
+    fun onlyAWriterCanQuoteOrBranch() {
+        val other = app.cloud.viewOnly
+        app.cloud.say(other.chats.first(), SampleMessages.agent("Only read this"))
+        compose.onNodeWithText(other.name).performClick()
+        hold("Only read this")
+        compose.onNodeWithText("Side chat from here").assertDoesNotExist()
+        val labels = select().labels()
+        assertTrue("Share" in labels)
+        assertFalse("Add to chat" in labels)
+    }
+
+    @Test
+    fun aSideChatKnowsOnlyThroughTheHeldAnswerAndOnlyOnItsFirstSend() {
+        val rows = chat.range(0, 1).getValue("rows").jsonArray
+        val questionId = checkNotNull(rows.single().jsonObject.text("msgId"))
+        val question = "how does the run stream loader work on iOS?"
+        app.cloud.say(chat, SampleMessages.person(question, questionId, turn = "completed"))
+        open()
+        hold("Cycle:")
+        compose.onNodeWithText("Details").assertIsDisplayed()
+        picture("session-024-flow")
+        compose.onNodeWithText("Side chat from here").assertIsDisplayed().performClick()
+        waitFor(hasText("Plan, ask, build…"))
+        assertTrue(prompts.isEmpty())
+        compose.onNodeWithText("Cycle:", substring = true).assertDoesNotExist()
+        send("How long?")
+        app.waitUntil { prompts.isNotEmpty() }
+        val first = prompts.single()
+        assertTrue(first.chat !== chat)
+        assertEquals("claude", first.body.text("agentId"))
+        assertEquals("claude-opus-5-6", first.body.text("model"))
+        assertEquals("high", first.body.text("effort"))
+        assertEquals("bypass", first.body.text("permissionMode"))
+        assertEquals("How long?", first.shown)
+        assertTrue(first.text.startsWith("<context_handoff from=\"Working rows\" kind=\"side_chat\">"))
+        assertTrue("how does the run stream loader work" in first.text)
+        assertTrue("1,520 ms for a full pass" in first.text)
+        assertFalse("match the desktop easing" in first.text)
+        assertTrue(first.text.endsWith("</context_handoff>\n\nUser message:\nHow long?"))
+        waitFor(hasText("How long?") and !hasSetTextAction())
+        compose.onNodeWithText("context_handoff", substring = true).assertDoesNotExist()
+        app.waitUntil { first.chat.state == LiveState.Working }
+        compose.runOnIdle {
+            app.cloud.say(first.chat, SampleMessages.agent("A short while"))
+            app.cloud.status(first.chat, LiveState.Idle)
+        }
+        waitFor(hasText("A short while"))
+        send("And why?")
+        app.waitUntil { prompts.size == 2 }
+        assertEquals("And why?", prompts.last().text)
+    }
+
+    @Test
+    fun anIncompletePageSaysWhatIsMissingAndStillFitsTheRequest() {
+        app.cloud.say(chat, *SampleScenes.history(turns = 500))
+        val long = "💡".repeat(2_100)
+        repeat(16) { app.cloud.say(chat, SampleMessages.person("Question $it"), SampleMessages.agent(long)) }
+        app.cloud.say(chat, SampleMessages.person("Next"), SampleMessages.agent("Keep this answer"))
+        open()
+        hold("Keep this answer")
+        press("Side chat from here")
+        waitFor(hasText("Plan, ask, build…"))
+        send("How about this?")
+        app.waitUntil { prompts.isNotEmpty() }
+        val prompt = prompts.single()
+        assertTrue(
+            prompt.body
+                .toString()
+                .encodeToByteArray()
+                .size <= 256 * 1024,
+        )
+        assertTrue("Earlier messages were omitted" in prompt.text)
+        assertTrue("Keep this answer" in prompt.text)
+        assertEquals("How about this?", prompt.shown)
+    }
+
+    @Test
+    fun aSideChatCanBranchAgainWithoutRepeatingTheEarlierHandoff() {
+        open()
+        field.performClick()
+        waitFor(hasText("Full access"))
+        compose.onNodeWithText("Full access").performClick()
+        compose.onAllNodesWithText("Reads and plans, changes nothing", useUnmergedTree = true).onFirst().performClick()
+        app.closeKeyboard()
+        hold("Cycle:")
+        press("Side chat from here")
+        waitFor(hasText("What should the agent plan?"))
+        send("What next?")
+        app.waitUntil { prompts.firstOrNull()?.chat?.state == LiveState.Working }
+        val first = prompts.single()
+        assertEquals("plan", first.body.text("permissionMode"))
+        compose.runOnIdle {
+            app.cloud.say(first.chat, SampleMessages.agent("Try a shorter cycle"))
+            app.cloud.status(first.chat, LiveState.Idle)
+        }
+        hold("Try a shorter cycle")
+        press("Side chat from here")
+        waitUntilGone(hasText("Try a shorter cycle"))
+        send("Show me")
+        app.waitUntil { prompts.size == 2 }
+        val second = prompts.last()
+        assertTrue(second.chat !== first.chat)
+        assertTrue("What next?" in second.text)
+        assertTrue("Try a shorter cycle" in second.text)
+        assertFalse("1,520 ms for a full pass" in second.text)
+    }
+
+    @Test
+    fun theFirstMessageCanComeBackToTheFieldAndBeChangedInTheQueue() {
+        open()
+        hold("Cycle:")
+        press("Side chat from here")
+        waitFor(hasText("Plan, ask, build…"))
+        app.sends.isFull = true
+        send("How long?")
+        waitFor(hasText("Phone is full, not saved"))
+        field.assertTextContains("How long?")
+        app.sends.isFull = false
+        compose.runOnIdle { app.cloud.isOnline = false }
+        press("Send")
+        app.closeKeyboard()
+        waitFor(hasText("Waiting for connection"))
+        compose.onNodeWithText("context_handoff", substring = true).assertDoesNotExist()
+        press("More for this message")
+        press("Edit")
+        waitFor(hasText("Editing queued message"))
+        field.assertTextContains("How long?").performTextReplacement("How often?")
+        press("Save")
+        waitUntilGone(hasText("Editing queued message"))
+        assertTrue(prompts.isEmpty())
+        compose.runOnIdle { app.cloud.isOnline = true }
+        app.waitUntil { prompts.isNotEmpty() }
+        val first = prompts.single()
+        assertTrue("1,520 ms for a full pass" in first.text)
+        assertFalse("How long?" in first.text)
+        assertEquals("How often?", first.shown)
+        assertEquals(
+            first.text,
+            first.body
+                .getValue("bubble")
+                .jsonObject
+                .text("retryText"),
+        )
+    }
+
+    @Test
+    fun editingTheFirstMessageFromAnotherDeviceKeepsItsContextHidden() {
+        val prefix =
+            "<context_handoff from=\"Work\" kind=\"side_chat\">\nEarlier words\n</context_handoff>\n\nUser message:\n"
+        app.cloud.say(
+            chat,
+            SampleMessages.person("Try again", retryText = prefix + "Try again"),
+            SampleMessages.agent("I will"),
+        )
+        open()
+        waitFor(hasText("I will"))
+        compose.onNodeWithText("Earlier words", substring = true).assertDoesNotExist()
+        hold("Try again")
+        press("Edit and send again")
+        field.assertTextContains("Try again").performTextReplacement("Use this")
+        press("Send")
+        app.waitUntil { prompts.isNotEmpty() }
+        assertEquals(prefix + "Use this", prompts.single().text)
+        assertEquals("Use this", prompts.single().shown)
+    }
+}
