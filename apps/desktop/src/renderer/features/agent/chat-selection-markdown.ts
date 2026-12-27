@@ -37,6 +37,8 @@ function list(render: RenderNode, element: Element): string {
     }).join("\n") + BLOCK_GAP;
 }
 
+const ALIGNMENT = new Map([["left", ":---"], ["center", ":-:"], ["right", "---:"]]);
+
 function table(render: RenderNode, element: Element): string {
   const rows = Array.from(element.querySelectorAll("tr"))
     .filter(row => row.closest("table") === element)
@@ -44,7 +46,9 @@ function table(render: RenderNode, element: Element): string {
   const columns = rows.reduce((width, row) => Math.max(width, row.length), 0);
   if (!columns) return "";
   if (!element.querySelector("tr:first-child > th")) rows.unshift([]);
-  rows.splice(1, 0, Array<string>(columns).fill("---"));
+  const header = element.querySelector("tr");
+  rows.splice(1, 0, Array.from({ length: columns }, (_, index) =>
+    ALIGNMENT.get(header?.cells[index]?.getAttribute("align") ?? "") ?? "---"));
   return BLOCK_GAP + rows.map(row =>
     `| ${Array.from({ length: columns }, (_, index) => row[index] ?? "").join(" | ")} |`,
   ).join("\n") + BLOCK_GAP;
@@ -67,7 +71,7 @@ function renderSelectionNode(render: RenderNode, node: Node, lineStart: boolean,
   }
   if (node.matches("button, script, style, [aria-hidden='true']")) return "";
   switch (node.localName) {
-    case "br": return "\n";
+    case "br": return node.closest("td, th") ? "<br>" : "\n";
     case "h1":
     case "h2":
     case "h3":
@@ -136,6 +140,11 @@ export function chatSelectionMarkdown(range: Range): string {
     fragment = wrapper;
   }
 
+  return renderedMarkdown(fragment);
+}
+
+/** Rendered chat content as Markdown. */
+export function renderedMarkdown(root: Node): string {
   // Whitespace lookahead can visit the same subtree as the main traversal.
   const rendered = new Map<Node, string[]>();
   function render(node: Node, lineStart = true, literal = true): string {
@@ -144,5 +153,5 @@ export function chatSelectionMarkdown(range: Range): string {
     if (!variants) rendered.set(node, variants = []);
     return variants[variant] ??= renderSelectionNode(render, node, lineStart, literal);
   }
-  return render(fragment).trim();
+  return render(root).trim();
 }

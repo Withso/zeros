@@ -149,11 +149,13 @@ vi.mock("../project-page", async (original) => ({
 }));
 vi.mock("../../../shell/add-project-provider", () => ({
   useAddProject: () => ({ openProject: vi.fn(), openGithubProject: vi.fn(), quickStart: vi.fn() }),
+  useOptionalAddProject: () => null,
 }));
 
 import { ShellFrame } from "../../../shell/shell-frame";
 import { setInternalFeatureEnabled } from "../internal-features";
 import { SettingsPage } from "../settings-page";
+import { clearScrollOffsets } from "../../../shell/scroll-memory";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 
 const ORGANIZATION = {
@@ -717,5 +719,109 @@ describe("saved selections across the unified-workspaces flag", () => {
     expect(text).not.toMatch(/Personal|Withso|Projects|Computer use|GitHub/);
     expect(text).toContain("Integrations");
     expect(heading()).toBe("Agents");
+  });
+});
+
+describe("the scroll position of a project's page", () => {
+  const entry = (label: string) => [...container.querySelectorAll<HTMLButtonElement>('nav [role="tab"]')].find(el => el.textContent === label)!;
+  const open = (label: string) => act(() => entry(label).click());
+  const scroller = () => container.querySelector<HTMLElement>(".settings-type-scale")!.parentElement!;
+  const scroll = (top: number) => act(() => {
+    // jsdom has no layout, and a scroller without a height counts as hidden.
+    Object.defineProperty(scroller(), "clientHeight", { configurable: true, value: 600 });
+    scroller().scrollTop = top;
+    scroller().dispatchEvent(new Event("scroll"));
+  });
+  const cloudProject = (id: string, name: string, ...repositories: string[]) => ({ id, name, level: "organization", ownerUserId: null, canEdit: true, canShare: false,
+    repositories: repositories.map((repository, position) => ({ repository, repositoryId: repository, connectionId: null, defaultBranch: null, setup: null, setupScript: null, position })) });
+  const cloudProjects = () => ({ projects: [cloudProject("shop", "Harbor Shop", "harbor/shop", "harbor/api"), cloudProject("site", "Harbor Site", "harbor/site", "harbor/docs")],
+    personalAllowed: true, canCreateOrganization: true, limits: { personal: 20, repositories: 10 } }) as never;
+  beforeEach(() => {
+    clearScrollOffsets();
+    state.organization = ORGANIZATION;
+    state.projects = [
+      { id: "tokens", name: "design-tokens", repoRoot: "/fixture/tokens", originUrl: "https://github.com/harbor/tokens.git" },
+      { id: "tokens-2", name: "design-tokens-2", repoRoot: "/fixture/tokens-2", originUrl: "https://github.com/harbor/tokens.git" },
+      { id: "notes", name: "notes", repoRoot: "/fixture/notes" },
+    ] as never;
+    state.cloudProjects = cloudProjects();
+  });
+
+  it("belongs to the project, on this Mac and in the cloud, and leaves the sections' own", () => {
+    render();
+    open("Environment");
+    scroll(288);
+    open("Harbor Shop");
+    expect(heading()).toBe("Harbor Shop");
+    expect(scroller().scrollTop).toBe(0);
+    scroll(221);
+    const page = scroller();
+    open("design-tokens");
+    expect(scroller().scrollTop).toBe(0);
+    scroll(377);
+    for (const [label, top] of [["Harbor Site", 0], ["notes", 0], ["Harbor Shop", 221], ["design-tokens", 377], ["Environment", 288]] as const) {
+      open(label);
+      expect([label, scroller().scrollTop]).toEqual([label, top]);
+    }
+    expect(scroller()).toBe(page);
+  });
+
+  it("belongs to the owner, and Back and a return keep it", () => {
+    render();
+    open("notes");
+    scroll(150);
+    state.organization = null;
+    render();
+    open("notes");
+    expect(scroller().scrollTop).toBe(0);
+    scroll(90);
+    state.organization = ORGANIZATION;
+    render();
+    expect(heading()).toBe("notes");
+    expect(scroller().scrollTop).toBe(150);
+  });
+
+  it("is each folder's own when a repository has two", () => {
+    render();
+    open("design-tokens");
+    scroll(200);
+    state.saved.set(`${ORGANIZATION_OWNER}:section`, "repo:tokens-2:overview");
+    render();
+    expect(heading()).toBe("design-tokens");
+    expect(scroller().scrollTop).toBe(0);
+    scroll(60);
+    // The default folder is the project's page, by either route.
+    for (const [selection, top] of [["repo:tokens:overview", 200], ["project:github:harbor/tokens", 200], ["repo:tokens-2:overview", 60]] as const) {
+      state.saved.set(`${ORGANIZATION_OWNER}:section`, selection);
+      render();
+      expect([selection, scroller().scrollTop]).toEqual([selection, top]);
+    }
+  });
+
+  it("stays put while a project's page fills in, until the person scrolls", () => {
+    render();
+    open("Harbor Shop");
+    expect(scroller().style.getPropertyValue("overflow-anchor")).toBe("none");
+    act(() => { scroller().dispatchEvent(new Event("wheel")); });
+    expect(scroller().style.getPropertyValue("overflow-anchor")).toBe("");
+    open("Harbor Site");
+    open("Environment");
+    expect(scroller().style.getPropertyValue("overflow-anchor")).toBe("");
+  });
+
+  it("waits for a late list of projects without saving a position meanwhile", () => {
+    render();
+    open("Harbor Shop");
+    scroll(221);
+    state.cloudProjects = undefined;
+    render();
+    expect(heading()).not.toBe("Harbor Shop");
+    scroll(40);
+    state.cloudProjects = cloudProjects();
+    render();
+    expect(heading()).toBe("Harbor Shop");
+    expect(scroller().scrollTop).toBe(221);
+    open("Agents");
+    expect(scroller().scrollTop).toBe(0);
   });
 });

@@ -74,6 +74,7 @@ describe("SHORTCUT_CATEGORIES", () => {
       ["toggle-sidebar", ["⌘B"]],
       ["previous-workspace", ["⌥⌘↑"]],
       ["next-workspace", ["⌥⌘↓"]],
+      ["archive-workspace", ["⇧⌘A"]],
       ["previous-chat", ["⌘←"]],
       ["next-chat", ["⌘→"]],
       ["cycle-chat-tabs", ["⇧⌘[", "⇧⌘]"]],
@@ -118,6 +119,11 @@ describe("SHORTCUT_CATEGORIES", () => {
     ] as const) expect(shortcuts.get(id)?.keys).toEqual(keys);
     expect(shortcuts.get("close-terminal")?.label).toBe("Close terminal (in a terminal)");
     expect(shortcuts.get("new-terminal")?.label).toBe("New terminal (in a terminal)");
+  });
+
+  it("lists the arrows that bring earlier prompts back, beside the caret's own", () => {
+    const shortcut = SHORTCUT_CATEGORIES.find(category => category.id === "chats")!.shortcuts.find(entry => entry.id === "recall-prompts");
+    expect(shortcut).toMatchObject({ label: "Bring back earlier prompts (in empty composer)", keys: ["↑", "↓"] });
   });
 
   it("lists every chord the command palette shows", () => {

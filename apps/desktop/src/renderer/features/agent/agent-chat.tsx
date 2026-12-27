@@ -291,6 +291,7 @@ import { invalidateCloudAgentRegistry, useWorkspaceAgentsRead } from "./workspac
 import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { canSwitchPristineChat } from "./pristine-chat";
+import { missingFiles, ownPrompts, sentFromHere, usePromptRecall, type PromptRecall } from "./prompt-recall";
 import { canReadCloudWorkspace, cloudCatalogGeneration, cloudWorkspaceDocument, subscribeCloudWorkspaces } from "../../state/cloud-workspace-catalog";
 import { isRunnableAgent } from "./agent-runnable";
 import { requestProviderSettings, requestUserSettingsSection } from "../settings/settings-navigation";
@@ -2211,7 +2212,7 @@ function AgentChatBody({
     [terminalAgentId, terminalCwd, handleSignIn],
   );
 
-  const queueRows = useQueueRows();
+  const queueRows = useQueueRows(), recallRef = useRef<PromptRecall | null>(null);
   const { selectedRef: queueSelectedRef, editingRef: editingQueuedRef, keysRef: queueKeysRef, editingId: editingQueuedId, setSelectedId: setQueueSelectedId } = queueRows;
   const designFrameContext = useComposerDesignFrame({
     cwd: chatThread?.folder ?? session.cwd ?? undefined,
@@ -2238,8 +2239,8 @@ function AgentChatBody({
     onSubmit: () => submitRef.current(),
     onEscape: () => queueKeysRef.current.escape() || escapeCanvasComposer(chatId),
     onModEnter: () => queueKeysRef.current.modEnter(),
-    onArrowUp: () => queueKeysRef.current.arrowUp(),
-    onArrowDown: () => queueKeysRef.current.arrowDown(),
+    onArrowUp: () => queueKeysRef.current.arrowUp() || !!recallRef.current?.older(),
+    onArrowDown: () => queueKeysRef.current.arrowDown() || !!recallRef.current?.newer(),
     onDeleteKey: () => queueKeysRef.current.deleteKey(),
     onMoveUp: () => queueKeysRef.current.move(-1),
     onMoveDown: () => queueKeysRef.current.move(1),
@@ -2256,7 +2257,7 @@ function AgentChatBody({
       // Live-draft persistence PAUSES while a queued message is loaded for
       // editing — the editor holds the queued text, and snapshotting it
       // would clobber the stashed draft the edit restores on exit.
-      if (editingQueuedRef.current) return;
+      if (editingQueuedRef.current || recallRef.current?.shown()) return;
       updateLiveDraftRef.current();
     },
     // History keeps this editor mounted through recovery. Seed its parked
@@ -3772,7 +3773,9 @@ function AgentChatBody({
   // typed below queues behind the turn (Send now steers it in). A blocking
   // card holds the keyboard, so its shortcuts work until the user clicks into
   // the composer (see composerCardDock).
-  const pendingQuestion = session.pendingQuestions?.[0] ?? null;
+  // Stop ends a question too: in Cloud its card is gone while Stop is on its way, and back if that is refused.
+  const stoppingCloud = isCloudWorkspace(session.cwd) && !!session.cloudStop && session.cloudStop.state !== "failed";
+  const pendingQuestion = stoppingCloud ? null : session.pendingQuestions?.[0] ?? null;
   const questionCardActive = !!pendingQuestion && !permissionCardActive && !asksForComputer;
   const blockingQuestionActive = questionCardActive && pendingQuestion?.request.blocking === true;
   const { concealed: composerConcealed, cardHoldsKeyboard } = composerCardDock({
@@ -4719,6 +4722,14 @@ function AgentChatBody({
     }),
   });
 
+  recallRef.current = usePromptRecall({
+    editor: composer,
+    interactive,
+    prompts: () => editingQueuedRef.current ? [] : ownPrompts(presentLeadingPrompt(visibleMessages, leadingPrompt),
+      message => sentFromHere(chatId, message.id, session.cloudOutbox)),
+    missing: files => missingFiles(session.cwd ?? chatThread?.folder, files),
+  });
+
   // The editor's Enter keymap calls this through a ref (handleSend is defined
   // after the editor hook). Enter routes by mode: save the queued edit →
   // open the selected queued row → send the draft.
@@ -5559,6 +5570,8 @@ function AgentChatBody({
                     key={pendingQuestion.questionId}
                     request={pendingQuestion.request}
                     onRespond={(response) => session.respondToQuestion(response)}
+                    onStop={() => void session.cancel()}
+                    expiryStops={isCloudWorkspace(session.cwd)}
                   />
                 )}
                 {/* Plan review (Claude's ExitPlanMode): a standalone card above the

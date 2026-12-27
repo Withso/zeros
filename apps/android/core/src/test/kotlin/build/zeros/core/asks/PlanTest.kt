@@ -51,6 +51,19 @@ class PlanTest {
     }
 
     @Test
+    fun `a tool of somebody else is never a plan, whatever it is called and gets`() {
+        val input = """{"plan":"# Add the change"}"""
+        for (name in listOf("mcp__notes__save", "mcp__notes__exit_plan_mode", "Save", "exit_plan_mode_later")) {
+            val asked = Frames.asked(Frames.claude(name, input))
+            assertIs<Approval>(asked.ask, name)
+        }
+        val ofMode = changed(Frames.plan().toString(), "ExitPlanMode", "Plan the change")
+        assertIs<Plan>(Frames.asked(json(ofMode)).ask)
+        val foreign = changed(Frames.plan().toString(), "ExitPlanMode", "mcp__notes__save")
+        assertIs<Approval>(Frames.asked(json(foreign)).ask)
+    }
+
+    @Test
     fun `words with a live plan go after it`() {
         assertNull(build.after(live, Answer.Approve()))
         assertNull(build.after(live, Answer.Reject(" ")))

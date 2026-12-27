@@ -46,6 +46,8 @@ export function revealUnitElements(root: Element): UnitElement[] {
   const units: UnitElement[] = [];
   const visit = (el: Element) => {
     for (let child = el.firstElementChild; child; child = child.nextElementSibling) {
+      // A tool over the text (a table's copy button) is not part of it.
+      if (child.matches('[role="toolbar"]')) continue;
       if (child.matches(ATOMIC)) units.push({ el: child, kind: child.matches(CODE) ? "code" : "block" });
       else if (child.matches("tr")) {
         if (!child.closest("thead")) units.push({ el: child, kind: "row" });

@@ -16,6 +16,7 @@ import {
   StickyNote, Timer, Type, X, ZIndexSection, type DesignIcon,
 } from "./design-icons";
 
+import { LocalLinkHtml } from "../agent/local-links/text";
 import { renderMarkdown } from "../agent/markdown";
 import { Button, IconButton, Input, ListRow, Tooltip, toast } from "../../shared/ui/primitives";
 import { EmptyState, EmptyStateError } from "../../shared/ui/layout/empty-state";
@@ -786,7 +787,7 @@ function DesignSystemMarkdown({ html, base, onOpenFile }: { html: string; base: 
         if (path) onOpenFile?.(path);
       }}
     >
-      <div className="zeros-agent-md zeros-agent-md--document text-reading select-text" dangerouslySetInnerHTML={{ __html: html }} />
+      <LocalLinkHtml className="zeros-agent-md zeros-agent-md--document text-reading select-text" html={html} />
     </div>
   );
 }

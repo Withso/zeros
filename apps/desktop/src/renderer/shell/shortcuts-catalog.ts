@@ -317,6 +317,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keywords: ["permission", "plan", "mode", "approval", "bypass"],
       },
       {
+        id: "recall-prompts",
+        label: "Bring back earlier prompts (in empty composer)",
+        keys: ["↑", "↓"],
+        keywords: ["history", "last", "previous", "message", "resend", "again"],
+      },
+      {
         id: "composer-line-boundary",
         label: "Move caret to start or end of line",
         keys: ["⌘←", "⌘→"],
@@ -453,6 +459,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         label: "Next workspace",
         keys: ["⌥⌘↓"],
         keywords: ["switch", "down", "sidebar", "sort", "composer"],
+      },
+      {
+        id: "archive-workspace",
+        label: "Archive workspace",
+        keys: ["⇧⌘A"],
+        keywords: ["close", "finish", "done", "remove", "clear"],
       },
       {
         id: "run",

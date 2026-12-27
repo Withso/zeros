@@ -132,7 +132,8 @@ export function formulaSourceCopy(range: Range): { text: string; html: string } 
     formula.textContent = formula.dataset.formula ?? "";
     formula.style.whiteSpace = "pre";
   }
-  for (const frame of contents.querySelectorAll("iframe")) frame.remove();
+  // A table's copy button is a tool over the text, not part of it.
+  for (const extra of contents.querySelectorAll("iframe, [role='toolbar']")) extra.remove();
   // Laid out for a moment, out of sight and of the flow, where the text was:
   // only layout says where lines break and what can be selected. Turns skip
   // theirs while they are out of sight.

@@ -605,8 +605,16 @@
    that `markdown.ts > wrapTablesInScroller` injects around every
    `<table>`. The wrapper handles overflow for wide tables; the
    table itself stays a normal table. */
-[data-Zeros-root] .zeros-md-table-wrap {
+[data-Zeros-root] .zeros-md-table {
   margin: 12px 0;
+}
+/* A table's copy button rides its top edge. A table that opens the text makes
+   room for it: the message clips what leaves it, and its own bar sits above. */
+[data-Zeros-root] .zeros-agent-md > .zeros-md-table:first-child,
+[data-Zeros-root] .zeros-agent-md .zeros-md-prose:first-child > .zeros-md-table:first-child {
+  padding-top: 16px;
+}
+[data-Zeros-root] .zeros-md-table-wrap {
   width: 100%;
   overflow-x: auto;
   border: 1px solid var(--border2);

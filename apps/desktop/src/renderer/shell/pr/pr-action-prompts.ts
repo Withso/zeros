@@ -84,6 +84,16 @@ export function buildActionPrompt(
   }
 }
 
+const BUTTON_REQUESTS = [
+  /^Open a (?:draft )?pull request\.$/,
+  /^Commit (?:and push )?all changes\.?(?:$| This workspace publishes to | Don't push: )/,
+  /^Resolve the merge conflicts in this workspace\. Then, commit your changes\./,
+  /^Merge the remote branch \(.+?\) into your branch and resolve conflicts\. /,
+  /^Merge \S+ into this branch and resolve conflicts if any\. /,
+];
+/** Another computer keeps only the words of a message, so they alone tell that a button wrote it. */
+export const isButtonRequest = (text: string): boolean => BUTTON_REQUESTS.some(request => request.test(text));
+
 /** The short label an auto-sent action bubble shows (the agent receives the
  *  full {@link buildActionPrompt} text) + the `autoAction` kind stamped on the
  *  message so the renderer picks the matching icon. Null for non-prompt

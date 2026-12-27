@@ -48,6 +48,7 @@ import {
   type SidebarHistoryNavigator,
   type SidebarHistoryScope,
 } from "./sidebar-navigation-history";
+import { openCreateSection } from "./dispatcher/create-section";
 import { registerShellTabsActions, type ReopenTabs } from "./shell-tabs-actions";
 import type { WorkspaceNavigationTarget } from "./prefetch-workspace-surface";
 import { SHELL_TABS_STORAGE_PREFIX } from "./shell-tabs-storage";
@@ -345,6 +346,7 @@ export function closeShellTabById(id: string): void {
     closing = null;
     if (!result.show) return;
     applyLayout(result.show);
+    if (result.show.destination === NEW_TAB_DESTINATION) openCreateSection();
     const opened = open(result.show.destination);
     pendingOpenId = opened === "waiting" ? result.show.id : null;
     if (opened === "missing" && result.show.destination !== NEW_TAB_DESTINATION) closing = result.show.id;
@@ -358,6 +360,7 @@ export function closeActiveShellTab(): void {
 /** + and ⌘N: a new tab on the Create page, in the current layout. */
 export function openNewShellTab(projectId: string | null = null): void {
   if (!navigator) return;
+  openCreateSection();
   pendingNewTab = true;
   navigator.dispatch({ type: "OPEN_CREATE_PAGE", projectId });
   // Already on Create: the store published nothing to follow.
@@ -404,6 +407,7 @@ export function showLastWorkspaceTab(): void {
     if (tab.id !== state.activeId) showShellTab(tab.id);
     return;
   }
+  openCreateSection();
   navigator?.dispatch({ type: "OPEN_CREATE_PAGE", projectId: null });
 }
 

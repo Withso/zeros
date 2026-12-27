@@ -158,6 +158,17 @@ describe("copying formulas", () => {
     expect(document.getSelection()!.toString()).not.toBe("");
   });
 
+  it("copies a table with its formulas as written, without its copy button", async () => {
+    const writeText = vi.fn(async (_text: string) => {});
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Table actions"] button')!.click());
+    expect(writeText).toHaveBeenCalledWith("| Name | Value |\n| - | - |\n| \\(b\\) | base |");
+    all(prose());
+    const html = copy(prose()).data.get("text/html");
+    expect(html).toContain("<table>");
+    expect(html).not.toContain("<button");
+  });
+
   it("leaves a selection without a formula to the browser", () => {
     const last = prose().lastElementChild!;
     all(last);

@@ -175,6 +175,11 @@ describe("settledTurnFailurePresentation", () => {
     expect(settledTurnFailurePresentation({ ...failure, kind: "protocol-error", contextFull: true }, false))
       .toEqual({ card: null, label: "PROMPT TOO LONG" });
   });
+  it("names an older turn's outage, never a rate limit", () => {
+    expect(settledTurnFailurePresentation({ ...failure, kind: "rate-limited", outage: {} }, false))
+      .toEqual({ card: null, label: "PROVIDER UNAVAILABLE" });
+    expect(settledTurnFailurePresentation({ ...failure, kind: "rate-limited" }, false)).toEqual({ card: null, label: "RATE LIMITED" });
+  });
   it("shows nothing for a turn without a failure", () => {
     expect(settledTurnFailurePresentation(null, false)).toEqual({ card: null, label: null });
   });
