@@ -27,6 +27,8 @@ export interface OwnSection {
   /** Its own Group, Sort and Filter; absent while all three follow the list. */
   view?: OwnSectionView;
 }
+/** One section, named apart from the list on screen: a workspace that is still being made keeps it. */
+export interface SectionPlace { owner: string; sectionId: OwnSectionId }
 /** Why a change was refused, in the words the person reads. */
 export type SectionResult<T = OwnSection> = { ok: true; value: T } | { ok: false; reason: string };
 
@@ -168,14 +170,15 @@ export function restoreOwnSection(owner: string, { section, index }: DeletedOwnS
   return writeOwner(owner, [...sections.slice(0, index), restored, ...sections.slice(index)]) ? { ok: true, value: restored } : { ok: false, reason: NOT_SAVED };
 }
 
-/** Put a workspace in a section, or in none with null. */
-export function placeInOwnSection(owner: string, workspaceId: string, id: OwnSectionId | null): boolean {
-  const sections = ownSections(owner);
-  if (!validId(workspaceId) || (id !== null && !sections.some(section => section.id === id))) return false;
-  const now = sections.find(section => section.workspaceIds.includes(workspaceId))?.id ?? null;
-  if (now === id) return true;
-  return writeOwner(owner, without(sections, new Set([workspaceId])).map(section => section.id === id
-    ? { ...section, workspaceIds: [...section.workspaceIds, workspaceId].slice(-MAX_ROWS) } : section));
+/** Put a workspace, or several at once, in a section, or in none with null. */
+export function placeInOwnSection(owner: string, workspaceIds: string | readonly string[], id: OwnSectionId | null): boolean {
+  const sections = ownSections(owner), ids = typeof workspaceIds === "string" ? [workspaceIds] : workspaceIds;
+  if (!ids.every(validId) || (id !== null && !sections.some(section => section.id === id))) return false;
+  const now = new Map(sections.flatMap(section => section.workspaceIds.map(row => [row, section.id] as const)));
+  const moving = new Set(ids.filter(row => (now.get(row) ?? null) !== id));
+  if (moving.size === 0) return true;
+  return writeOwner(owner, without(sections, moving).map(section => section.id === id
+    ? { ...section, workspaceIds: [...section.workspaceIds, ...moving].slice(-MAX_ROWS) } : section));
 }
 
 export function setOwnSectionCollapsed(owner: string, id: string, collapsed: boolean): void {

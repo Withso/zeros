@@ -18,6 +18,7 @@ import {
   DropdownMenuTrigger,
 } from "../shared/ui/primitives/dropdown-menu";
 import { initialsOf } from "../shared/lib/initials";
+import { shortcutText } from "../state/shortcuts";
 import { Avatar, AvatarFallback } from "../shared/ui/primitives/avatar";
 import { Tooltip } from "../shared/ui/primitives/tooltip";
 import { IconButton } from "../shared/ui/primitives/icon-button";
@@ -97,13 +98,13 @@ export function ProfileMenu({
         <DropdownMenuItem onSelect={() => { afterClose.current = () => requestAppPalette("shortcuts"); }}>
           <Keyboard />
           <span>Keyboard shortcuts</span>
-          <DropdownMenuShortcut>⌥⌘/</DropdownMenuShortcut>
+          <DropdownMenuShortcut>{shortcutText("show-shortcuts")}</DropdownMenuShortcut>
         </DropdownMenuItem>
         {feedback && (
           <DropdownMenuItem onSelect={() => { afterClose.current = requestFeedbackDialog; }}>
             <MessageSquare />
             <span>Send feedback</span>
-            <DropdownMenuShortcut>⌥⌘F</DropdownMenuShortcut>
+            <DropdownMenuShortcut>{shortcutText("send-feedback")}</DropdownMenuShortcut>
           </DropdownMenuItem>
         )}
         <DropdownMenuItem onSelect={openChangelog}>

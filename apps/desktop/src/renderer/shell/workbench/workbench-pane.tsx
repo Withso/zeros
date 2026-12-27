@@ -21,6 +21,7 @@ import {
   useWorkspaceStore,
 } from "../../state/store";
 import { workbenchScopeKey, selectWorkbench } from "../../state/workspace-store";
+import { handleShortcut } from "../../state/shortcuts";
 import { RetainedDesignDeck } from "./design-deck";
 import { WorkbenchTabContent } from "./tab-content";
 import { migrateDesignPresentation, shouldMountWorkbenchTab, type WorkbenchTab } from "./tab-model";
@@ -77,7 +78,7 @@ import { ActivityScope } from "../../shared/ui/loading/activity-scope";
 import { cloudDesignTarget, cloudDesignVisible } from "../../platform/bridge/direct-design";
 import { subscribeCloudWorkspaces } from "../../state/cloud-workspace-catalog";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
-import { adjacentNavigationIndex, navigationShortcutBlocked, resolveNavigationShortcut } from "../../shared/lib/navigation-shortcuts";
+import { adjacentNavigationIndex, navigationShortcutBlocked, type NavigationDirection } from "../../shared/lib/navigation-shortcuts";
 import { hasShortcutPriorityClaim } from "../../features/agent/shortcut-priority";
 
 import { popoverBoundaryProps } from "@/renderer/shared/ui/popover-boundary";
@@ -529,24 +530,31 @@ export function WorkbenchPane({
 
   useEffect(() => {
     if (!surfaceActive || collapsed || settling) return;
-    const handler = (event: KeyboardEvent) => {
-      if (hasShortcutPriorityClaim() || navigationShortcutBlocked(event)) return;
-      const shortcut = resolveNavigationShortcut(event);
-      if (shortcut?.kind !== "side-tab") return;
-      const state = useWorkspaceStore.getState();
-      if (state.activePage !== "workspace" || workbenchScopeKey(state) !== scope) return;
-      const selected = selectWorkbench(state).activeId;
+    const step = (direction: NavigationDirection) => () => {
+      const selected = selectWorkbench(useWorkspaceStore.getState()).activeId;
       const current = tabs.findIndex(tab => tab.id === selected);
       const index = adjacentNavigationIndex(tabs.length,
         current < 0 ? tabs.findIndex(tab => tab.id === activeId) : current,
-        shortcut.direction, true);
-      if (index === null) return;
-      event.preventDefault();
-      event.stopPropagation();
-      dispatch({ type: "ACTIVATE_WORKBENCH_TAB", id: tabs[index].id, scope });
+        direction, true);
+      if (index !== null) dispatch({ type: "ACTIVATE_WORKBENCH_TAB", id: tabs[index].id, scope });
+    };
+    const controller = new AbortController();
+    const handler = (event: KeyboardEvent) => {
+      if (tabs.length === 0 || hasShortcutPriorityClaim() || navigationShortcutBlocked(event)) return;
+      const state = useWorkspaceStore.getState();
+      if (state.activePage !== "workspace" || workbenchScopeKey(state) !== scope) return;
+      if (
+        handleShortcut(event, "previous-side-tab", step(-1), controller.signal) ||
+        handleShortcut(event, "next-side-tab", step(1), controller.signal)
+      ) {
+        event.stopPropagation();
+      }
     };
     window.addEventListener("keydown", handler, true);
-    return () => window.removeEventListener("keydown", handler, true);
+    return () => {
+      controller.abort();
+      window.removeEventListener("keydown", handler, true);
+    };
   }, [activeId, collapsed, dispatch, scope, settling, surfaceActive, tabs]);
 
   // Browser iframes live in the renderer-wide bounded deck below. Pinned source

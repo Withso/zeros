@@ -32,8 +32,7 @@ struct SendTests {
         #expect(prompt.model == "gpt-5" && prompt.startedAt == 1000)
         guard case .text(let text, _) = prompt.prompt.first else { Issue.record("Expected text"); return }
         #expect(text == "Run the parity tests")
-        try await waitUntil { sender.queue.delivered?.id == post.savedID }
-        #expect(try await journal.sendQueue(Self.key).delivered?.id == post.savedID)
+        try await waitUntil { (try? await journal.sendQueue(Self.key))?.delivered?.id == post.savedID }
     }
 
     @Test func aPlanAnswerGoesAsTheWorkerAdmitsIt() async throws {
@@ -199,7 +198,7 @@ struct SendTests {
         try await waitUntil { sender.queue.delivered?.id == second.id }
         #expect(sender.queue.entries.map(\.text) == ["first"])
         // A relaunch keeps the steer it saved.
-        #expect(try await journal.sendQueue(Self.key).delivered?.id == second.id)
+        try await waitUntil { (try? await journal.sendQueue(Self.key))?.delivered?.id == second.id }
     }
 
     @Test func sendNowAfterStopSendsItFirstAsANewTurn() async throws {

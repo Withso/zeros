@@ -3,12 +3,17 @@ package build.zeros.design
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Easing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -17,10 +22,15 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
@@ -29,7 +39,8 @@ import kotlinx.coroutines.launch
 
 /**
  * One screen, and what Back leads to. While a finger swipes back, the screen shrinks and [behind] already shows below
- * it, and a finger that turns round leaves everything as it was. A press of the Back button leads there at once.
+ * it, and a finger that turns round leaves everything as it was. A press of the Back button leads there at once, or as
+ * Android moves from one screen to another, where [isMoving].
  */
 @Composable
 public fun <T : Any> ZerosBack(
@@ -39,14 +50,23 @@ public fun <T : Any> ZerosBack(
     onBack: () -> Unit,
     /** Off while something else on screen takes Back. */
     isEnabled: Boolean = true,
+    /** The screen can be seen through, so [behind] is always there. */
+    isClear: Boolean = false,
+    /** Every change moves, also the way to [current]. Not for places beside each other, as in the menu at the bottom. */
+    isMoving: Boolean = false,
     content: @Composable (T) -> Unit,
 ) {
+    val moves = if (isMoving) remember { ScreenMoves(current) } else null
     BackLayers(
         current = current,
         behind = behind,
+        moves = moves,
         isEnabled = isEnabled && behind != null,
+        isClear = isClear,
         onBack = onBack,
         front = { swipe -> screenInFront(swipe) },
+        // What the finger holds is the brighter one.
+        shade = if (isClear) 1f else SHADE,
         content = content,
     )
 }
@@ -59,7 +79,11 @@ internal fun <T : Any> BackLayers(
     isEnabled: Boolean,
     onBack: () -> Unit,
     front: Modifier.(BackSwipe<T>) -> Modifier,
+    isClear: Boolean = false,
     alignment: Alignment = Alignment.TopStart,
+    moves: ScreenMoves<T>? = null,
+    /** How bright [behind] is as long as the swipe goes on. */
+    shade: Float = 1f,
     content: @Composable (T) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -81,21 +105,103 @@ internal fun <T : Any> BackLayers(
     }
 
     val left = swipe.left
-    val top = left ?: current
-    val below = if (left != null) current else behind.takeIf { swipe.isRunning }
+    val move = moves?.follow(current, behind, isShown = left != null || swipe.isRunning)
+    if (move != null) LaunchedEffect(move) { moves.run(move) }
+    val top = left ?: move?.takeIf { it.isBack && !it.isFaded }?.from ?: current
+    val below =
+        when {
+            left != null -> current
+            swipe.isRunning -> behind
+            move != null -> if (move.isBack) current else move.from
+            else -> behind.takeIf { isClear }
+        }
     Box(contentAlignment = alignment) {
         // Each layer goes by its key, so what lies below stays as it is when it becomes the current one.
         for (layer in listOfNotNull(below, top).distinct()) {
             key(layer) {
-                Box(
-                    Modifier
-                        .then(if (swipe.isRunning && layer == top) Modifier.front(swipe) else Modifier)
-                        .then(if (layer == current) Modifier else Modifier.clearAndSetSemantics {}),
-                ) { content(layer) }
+                val motion =
+                    when {
+                        swipe.isRunning -> if (layer == top) Modifier.front(swipe) else Modifier.shaded(swipe, shade)
+                        move != null -> Modifier.moved(move, isUpper = move.isUpper(layer))
+                        else -> Modifier
+                    }
+                Box(if (layer == current) motion else motion.outOfReach()) { content(layer) }
             }
         }
     }
 }
+
+/** What moves when another screen takes the place of one. */
+internal class ScreenMove<T : Any>(
+    val from: T,
+    val isBack: Boolean,
+) {
+    /** In milliseconds since it began. */
+    val time: Animatable<Float, AnimationVector1D> = Animatable(0f)
+
+    /** The one that leaves lies on what it leads to, and a new one lies on the one before. */
+    fun isUpper(layer: T): Boolean = (layer == from) == isBack
+
+    /** Nothing is left to see of the upper screen that goes away. */
+    val isFaded: Boolean by derivedStateOf { isBack && time.value >= LEAVE_AFTER + MOVE_FADE }
+}
+
+/** Nobody means a screen that is on its way out or still below, not even where the one above it takes no touches. */
+private fun Modifier.outOfReach(): Modifier =
+    clearAndSetSemantics {}.pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+        }
+    }
+
+/** Notices when the current screen is another one, except after a swipe, which has shown the way itself. */
+internal class ScreenMoves<T : Any>(
+    first: T,
+) {
+    private var shown = first
+    private var move: ScreenMove<T>? by mutableStateOf(null)
+
+    fun follow(
+        current: T,
+        behind: T?,
+        isShown: Boolean,
+    ): ScreenMove<T>? {
+        if (current != shown) {
+            move = if (isShown) null else ScreenMove(shown, isBack = behind != shown)
+            shown = current
+        }
+        return move
+    }
+
+    suspend fun run(move: ScreenMove<T>) {
+        move.time.animateTo(MOVE.toFloat(), tween(MOVE, easing = LinearEasing))
+        if (this.move == move) this.move = null
+    }
+}
+
+/** The motion that Android itself has between two screens: both go a tenth of the way, and the upper one fades. */
+private fun Modifier.moved(
+    move: ScreenMove<*>,
+    isUpper: Boolean,
+): Modifier =
+    graphicsLayer {
+        val time = move.time.value
+        val way = MOVE_EASE.transform(time / MOVE)
+        // How far this screen is from its place: 0 is on it, 1 the whole way beside it.
+        val distance = if (isUpper != move.isBack) 1f - way else way
+        translationX = (if (isUpper) 1f else -1f) * distance * size.width * WAY
+        if (isUpper) {
+            alpha =
+                if (move.isBack) {
+                    1f - ((time - LEAVE_AFTER) / MOVE_FADE).coerceIn(0f, 1f)
+                } else {
+                    ((time - ENTER_AFTER) / MOVE_FADE).coerceIn(0f, 1f)
+                }
+        }
+    }.drawBehind {
+        // Its ground reaches further to the side, so nothing of the lower screen shows beside it.
+        drawRect(ZerosColors.bg1, Offset(-size.width * WAY, 0f), Size(size.width * (1f + WAY), size.height))
+    }
 
 /** A swipe back, from the first touch until what it left is gone. */
 internal class BackSwipe<T : Any>(
@@ -174,8 +280,38 @@ private fun Modifier.screenInFront(swipe: BackSwipe<*>): Modifier =
             )
         }
 
+/** What lies below is darker, until what the person left fades. */
+private fun Modifier.shaded(
+    swipe: BackSwipe<*>,
+    shade: Float,
+): Modifier = if (shade == 1f) this else graphicsLayer { alpha = shade + (1f - shade) * swipe.fade }
+
 /** Google's curve for this: a lot at first, less and less towards the end. */
 private val EASE = CubicBezierEasing(.1f, .1f, 0f, 1f)
 private val CORNER = 28.dp
+private const val SHADE = .55f
 private const val RETURN = 200
 private const val FADE = 120
+
+/** All of it in milliseconds, from Android's own `activity_open_enter` and `activity_close_exit`. */
+private const val MOVE = 450
+private const val MOVE_FADE = 83f
+private const val ENTER_AFTER = 50
+private const val LEAVE_AFTER = 35
+
+/** As a share of the screen. */
+private const val WAY = .1f
+
+/** Android's `fast_out_extra_slow_in`: two curves that meet after a sixth of the time, at two fifths of the way. */
+private val MOVE_EASE =
+    Easing { time ->
+        if (time < MEET_TIME) {
+            MEET_WAY * TO_MEET.transform(time / MEET_TIME)
+        } else {
+            MEET_WAY + (1f - MEET_WAY) * FROM_MEET.transform((time - MEET_TIME) / (1f - MEET_TIME))
+        }
+    }
+private val TO_MEET = CubicBezierEasing(.3f, 0f, .8f, .15f)
+private val FROM_MEET = CubicBezierEasing(.05f, .7f, .1f, 1f)
+private const val MEET_TIME = 1f / 6f
+private const val MEET_WAY = .4f

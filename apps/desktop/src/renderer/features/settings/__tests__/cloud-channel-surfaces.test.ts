@@ -35,7 +35,7 @@ vi.mock("../cloud-computer-panel", () => ({ CloudComputerPanel: () => { state.cl
 vi.mock("../cloud-computer-store", () => ({
   computerKey: (userId: string, organizationId: string) => JSON.stringify([userId, organizationId]),
   prefetchCloudComputer: () => {},
-  useCloudComputerRepositories: () => [],
+  useCloudComputerRepositories: () => ({ repositories: [], list: null }),
 }));
 vi.mock("../cloud-github-section", () => ({ CloudGithubSection: () => { state.cloudPanel(); return "cloud-github-fixture"; } }));
 vi.mock("../github-section", () => ({ GitHubSection: ({ owner }: { owner?: unknown }) => {

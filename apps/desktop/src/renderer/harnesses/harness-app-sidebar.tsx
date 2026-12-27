@@ -168,6 +168,11 @@ let deferDashboardArchives = params.has("defer-dashboard-archives");
 // refuse it as the engine does with the given context, and, like the
 // engine's lifecycle single-flight, a restore during it is refused.
 const archiveFlow = params.has("archive-flow");
+// ?create: Create makes a Local workspace, which stays in preparation until
+// appSidebarFinishCreate answers for it, with or without a failure.
+const createFlow = params.has("create");
+const heldCreates: Array<(failure?: string) => void> = [];
+let createdCount = 0;
 const pendingArchives = new Map<string, (refusal?: Record<string, unknown>) => void>();
 let failDashboardArchives = false;
 let holdStatuses = false;
@@ -370,6 +375,8 @@ Object.assign(window, {
           return { sub: userId, accountId: userId, email: "fixture@example.test", name: "Fixture", provider: "workos" };
         }
       }
+      if (createFlow && op === "workspace_inspect_folder")
+        return { isRepo: true, isWorktree: false, hasCommits: true, originUrl: projects.find(project => project.repoRoot === invokeParams?.path)?.originUrl ?? null };
       if (op === "process_metrics_snapshot") return structuredClone(resourceSnapshot);
       if (op === "process_diagnostics_report")
         return {
@@ -426,6 +433,19 @@ const fixtureBridge = {
           [...rows, ...shortcutCloudRows()].filter((row) => (!slug || row.repoSlug === slug) &&
             (message.params?.archived === true ? row.archivedAt != null : row.archivedAt == null)),
       };
+    }
+    if (createFlow && message.op === "workspace.prepareCreate") {
+      const number = ++createdCount, repoSlug = String(message.params?.repoSlug);
+      result = { workspaceId: `ws-created-${number}`, path: `/fixture/workspaces/created-${number}`, repoSlug, branch: `zeros/created-${number}`, number };
+    }
+    if (createFlow && message.op === "workspace.create") {
+      const failure = await new Promise<string | undefined>(resolve => heldCreates.push(resolve));
+      if (failure) return { type: "WORKSPACE_ERROR", op: message.op, code: "VALIDATION_FAILED", message: failure };
+      const { preparedId, preparedBranch, repoRoot, repoSlug } = message.params as Record<string, string>;
+      const row = { ...rows[0], id: preparedId, branch: preparedBranch, repoRoot, repoSlug, title: null, createdAt: Date.now(), lastActiveAt: null,
+        path: `/fixture/workspaces/${preparedId.replace("ws-", "")}` } as Workspace;
+      rows.push(row);
+      result = { ...row, status: "created" };
     }
     if (archiveFlow && ["workspace.archive", "workspace.restore"].includes(message.op)) {
       const id = String(message.params?.workspaceId);
@@ -514,7 +534,7 @@ setActiveBridge(fixtureBridge);
 // as the request singleton. Give those scenarios the connected Local transport.
 const { BridgeProvider } = await import("../platform/bridge/use-bridge");
 const { Fragment, useCallback, useState } = await import("react");
-const withBridge = hoverCards || params.has("dashboard");
+const withBridge = hoverCards || createFlow || params.has("dashboard");
 const FixtureBridgeProvider = withBridge ? BridgeProvider : Fragment;
 if (withBridge) {
   const { RuntimeClient: FixtureRuntimeClient } = await import("../platform/bridge/ws-client");
@@ -793,6 +813,7 @@ Object.assign(window, {
     const { finishPendingCreate } = await import("../state/pending-workspaces");
     finishPendingCreate(token);
   },
+  appSidebarFinishCreate: (failure?: string) => heldCreates.shift()!(failure),
   appSidebarArchivePending: (id: string) => pendingArchives.has(id),
   appSidebarFinishArchive: (id: string, refusal?: Record<string, unknown>) => pendingArchives.get(id)?.(refusal),
   appSidebarUpdateWorkspace: (id: string, patch: Partial<Workspace>) => {

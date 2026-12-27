@@ -382,6 +382,7 @@ struct QuietScreen<Control: View>: View {
     /// The button, or a menu that looks like one.
     @ViewBuilder let control: () -> Control
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.quietLinePlace) private var place
 
     var body: some View {
         GeometryReader { space in
@@ -392,12 +393,37 @@ struct QuietScreen<Control: View>: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .boardLine(.body)
                 control().buttonStyle(.glass)
+                    // The board's grey on iOS 26. A tint gives it to a button on a screen, but not to one in a sheet.
+                    .overlay {
+                        if #unavailable(iOS 27) { Capsule().fill(.white.opacity(0.06)).allowsHitTesting(false).accessibilityHidden(true) }
+                    }
             }
             .padding(.horizontal, 32)
             .frame(maxWidth: .infinity)
-            // The board's 386 of 844 points, measured from the top of the screen; higher where large text needs the room.
-            .padding(.top, max(0, whole * (typeSize.isAccessibilitySize ? 0.22 : 386 / 844) - space.safeAreaInsets.top))
+            // Measured from the top of the screen or sheet; higher where large text needs the room.
+            .padding(.top, max(0, whole * (typeSize.isAccessibilitySize ? 0.22 : place) - space.safeAreaInsets.top))
         }
+    }
+}
+
+extension Glass {
+    /// Glass in the board's grey. iOS 26 lays a tint over the glass, and its plain glass is darker than the board draws
+    /// it. iOS 27 multiplies a tint into the glass, which makes it nearly black, and its plain
+    /// glass has the grey already.
+    static var board: Glass {
+        if #available(iOS 27, *) { .regular } else { .regular.tint(Color(red: 48 / 255, green: 48 / 255, blue: 50 / 255).opacity(0.62)) }
+    }
+}
+
+private struct QuietLinePlaceKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 386 / 844
+}
+
+extension EnvironmentValues {
+    /// Where a quiet screen's line stands, as a part of the height: 386 of the board's 844 points on a screen.
+    var quietLinePlace: CGFloat {
+        get { self[QuietLinePlaceKey.self] }
+        set { self[QuietLinePlaceKey.self] = newValue }
     }
 }
 

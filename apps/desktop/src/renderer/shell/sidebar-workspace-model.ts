@@ -25,7 +25,7 @@
 
 import type { Workspace } from "../platform/git";
 import type { MachineWorkspace } from "./sidebar-machine-workspace";
-import { workspaceCreatedAt } from "./sidebar-view-model";
+import { orderSidebarGroups, workspaceCreatedAt } from "./sidebar-view-model";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import type { PendingWorkspaceCreate } from "../state/pending-workspaces";
 import type { Project } from "../state/projects-store";
@@ -311,15 +311,11 @@ export function sidebarEntryGroupKey(entry: SidebarWorkspaceEntry): string | nul
   return entry.kind === "repository" ? entry.project.id : entry.kind === "group" ? entry.groupKey : null;
 }
 
+/** An order names no plain folders or rows without a group, so those keep their places among the groups. */
 function orderSidebarEntries(entries: SidebarWorkspaceEntry[], order: readonly string[]): SidebarWorkspaceEntry[] {
-  const rank = new Map(order.map((key, index) => [key, index]));
-  return entries
-    .map((entry, index) => {
-      const key = sidebarEntryGroupKey(entry);
-      return { entry, index, rank: key === null ? undefined : rank.get(key) };
-    })
-    .sort((a, b) => (a.rank ?? order.length + a.index) - (b.rank ?? order.length + b.index))
-    .map(({ entry }) => entry);
+  const grouped = (entry: SidebarWorkspaceEntry) => sidebarEntryGroupKey(entry) !== null;
+  const groups = orderSidebarGroups(entries.filter(grouped), (entry) => sidebarEntryGroupKey(entry)!, order).values();
+  return entries.map((entry) => (grouped(entry) ? groups.next().value! : entry));
 }
 
 function buildEntries(args: Parameters<typeof buildSidebarWorkspaceEntries>[0]): SidebarWorkspaceEntry[] {
@@ -673,12 +669,13 @@ function childrenOfPlaced(
  * sections, then (Team sharing) followed teammates' workspaces, and always My
  * workspaces last. A workspace sits in one section (`sectionOf` says which),
  * and a teammate's workspace that is in none stays on Home. Pending creates are
- * the viewer's own. Only My workspaces keeps empty repositories and plain
- * folders; Pinned and Following show only when they have rows, an own section
- * always. A place the person gave outranks a group hidden from the Group menu,
- * and a placed child keeps its own row even under a placed parent. A row that
- * an own section's filter hides stays in that section. Keys are prefixed per
- * section so React and the DOM see each entry once. */
+ * the viewer's own, in the section Create was given or in My workspaces. Only
+ * My workspaces keeps empty repositories and plain folders; Pinned and
+ * Following show only when they have rows, an own section always. A place the
+ * person gave outranks a group hidden from the Group menu, and a placed child
+ * keeps its own row even under a placed parent. A row that an own section's
+ * filter hides stays in that section. Keys are prefixed per section so React
+ * and the DOM see each entry once. */
 export function buildSidebarSections(args: SidebarEntriesArgs & {
   sectionOf: (workspace: Workspace) => SidebarSectionId | null;
   /** The person's own sections, in painted order. */
@@ -721,13 +718,15 @@ export function buildSidebarSections(args: SidebarEntriesArgs & {
     { id: "following" as const, label: SECTION_LABELS.following },
     { id: "mine" as const, label: SECTION_LABELS.mine },
   ];
+  const ownIds = new Set<string>(ownSections.map(section => section.id));
+  const pendingIn = (id: SidebarSectionId) => base.pending.filter(({ sectionId }) => (sectionId && ownIds.has(sectionId) ? sectionId : "mine") === id);
   return order.flatMap(({ id, label }): SidebarSection[] => {
     const workspaces = base.workspaces.filter(workspace => sectionById.get(workspace.id) === id);
     if (id === "mine") {
-      const entries = buildSidebarWorkspaceEntries({ ...base, workspaces });
+      const entries = buildSidebarWorkspaceEntries({ ...base, workspaces, pending: pendingIn(id) });
       return [sharing ? { id, label, entries: withSection(id, entries) } : { id: null, label, entries }];
     }
-    const build = (rows: readonly Workspace[], repositoryIds = base.repositoryIds) => withSection(id, buildSidebarWorkspaceEntries({ ...base, workspaces: rows, repositoryIds, pending: [], machines: [],
+    const build = (rows: readonly Workspace[], pending: SidebarEntriesArgs["pending"] = [], repositoryIds = base.repositoryIds) => withSection(id, buildSidebarWorkspaceEntries({ ...base, workspaces: rows, repositoryIds, pending, machines: [],
       ...(placedByHand(id) ? { topLevelWorkspaceIds, hiddenGroups: [] } : {}), ...projections.get(id)?.args })
       .filter(entry => entry.kind !== "folder" && (entry.kind === "row" || entry.items.length > 0)));
     if (!isOwnSectionId(id)) {
@@ -739,9 +738,9 @@ export function buildSidebarSections(args: SidebarEntriesArgs & {
     const all = allWorkspaces.filter(workspace => unfiltered.sectionById.get(workspace.id) === id);
     // Not the rows shown here, or for now in another section. A child folded under its parent is no row at all.
     const drawnIds = new Set([...shown.map(workspace => workspace.id), ...[...listedIds].filter(row => sectionById.get(row) !== id)]);
-    const hidden = all.length === shown.length ? [] : sidebarWorkspaceItems(build(all, []))
+    const hidden = all.length === shown.length ? [] : sidebarWorkspaceItems(build(all, [], []))
       .flatMap(item => item.kind === "workspace" && !drawnIds.has(item.workspace.id) ? [item.workspace] : []);
-    return [{ id, label, entries: build(shown), workspaces: own, hidden }];
+    return [{ id, label, entries: build(shown, pendingIn(id)), workspaces: own, hidden }];
   });
 }
 

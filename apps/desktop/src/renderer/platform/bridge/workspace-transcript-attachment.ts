@@ -19,6 +19,8 @@ export interface TranscriptAuthority {
 export interface TranscriptAttachmentOptions extends TranscriptAuthority {
   client: WorkspaceRuntimeClient;
   timeoutMs?: number;
+  probe?: boolean;
+  historyPayloads?: Map<string, string>;
   onSource?: (source: "worker" | "control-plane" | undefined) => void;
 }
 
@@ -67,7 +69,7 @@ function settled<T>(promise: Promise<T>, signal: AbortSignal): Promise<T | undef
   });
 }
 
-export function transcriptAttachment({ client, scope, signal, timeoutMs = TRANSCRIPT_TIMEOUT_MS, onSource }: TranscriptAttachmentOptions): WorkspaceClientTransport {
+export function transcriptAttachment({ client, scope, signal, timeoutMs = TRANSCRIPT_TIMEOUT_MS, onSource, historyPayloads, probe }: TranscriptAttachmentOptions): WorkspaceClientTransport {
   const lifetime = new AbortController();
   const end = () => lifetime.abort();
   if (signal.aborted) end();
@@ -102,8 +104,10 @@ export function transcriptAttachment({ client, scope, signal, timeoutMs = TRANSC
       if (!sent.current()) return refuse("scope-changed");
       const wire = route(client, sent.accepted.scope, request);
       if (!wire) return refuse("unsupported");
+      if (probe && sent.accepted.scope.placement === "local" && wire.op === "messages.windowOlder")
+        wire.params = { ...(wire.params as WireRecord), probe: true };
       const response = await settled(client.request(wire as Parameters<WorkspaceRuntimeClient["request"]>[0],
-        { timeoutMs, signal: lifetime.signal, historyCurrent: sent.current, historyScope: workspaceScopeKey(sent.accepted.scope) }), lifetime.signal);
+        { timeoutMs, signal: lifetime.signal, historyCurrent: sent.current, historyPayloads, historyScope: workspaceScopeKey(sent.accepted.scope) }), lifetime.signal);
       if (lifetime.signal.aborted || session !== sent) return refuse("stale-connection");
       if (!sent.current()) return refuse("scope-changed");
       const body = response as unknown as WireRecord | undefined;
@@ -127,7 +131,7 @@ type NativePageOptions = { timeoutMs: number; signal: AbortSignal; historyCurren
 type PageSource = "worker" | "control-plane";
 
 export async function readDesktopTranscript<T>(
-  client: WorkspaceRuntimeClient, chatId: string, limit: number, cursor: { before?: number; beforeMsgId?: string },
+  client: WorkspaceRuntimeClient, chatId: string, limit: number, cursor: { before?: number; beforeMsgId?: string; probe?: true },
   timeoutMs: number, native: (options: NativePageOptions) => Promise<T>,
 ) {
   const target = parseCloudScopedId(chatId);
@@ -160,20 +164,32 @@ export async function readDesktopTranscript<T>(
 
   let source: PageSource | undefined;
   const read = async () => {
-    const transport = transcriptAttachment({ client, scope: authority.scope, signal, timeoutMs, onSource: value => { source = value; } });
+    // Keep independently framed Local payloads outside the portable wire
+    // envelope. Restore them only after the reader accepts the page and IDs.
+    const historyPayloads = target ? undefined : new Map<string, string>();
+    const transport = transcriptAttachment({ client, scope: authority.scope, signal, timeoutMs, historyPayloads, probe: cursor.probe, onSource: value => { source = value; } });
     const opened = await openWorkspaceReader(transport, scope, ["transcript"], signal);
     if (!opened.ok) throw new Error("Transcript connection unavailable: " + opened.code);
     try {
       const reply = await opened.value.read({ method: "transcript", limit, beforeMsgId: cursor.beforeMsgId });
       if (!reply.ok) throw new Error("Transcript read failed: " + reply.code);
       if (reply.value.method !== "transcript") throw new Error("Unexpected transcript response");
-      return reply.value.window;
+      const page = reply.value.window;
+      if (historyPayloads?.size) {
+        const restore = (row: (typeof page.messages)[number]) => {
+          const payload = historyPayloads.get(row.msgId);
+          if (payload !== undefined) row.payload = payload;
+        };
+        page.messages.forEach(restore);
+        if (page.turnOpening) restore(page.turnOpening);
+      }
+      return page;
     } finally {
       opened.value.close();
     }
   };
   const window = target ? await read() : await client.localTranscriptPage(
-    JSON.stringify([identity, execution, limit, cursor.beforeMsgId, timeoutMs]), authority.signal, read);
+    JSON.stringify([identity, execution, limit, cursor.beforeMsgId, timeoutMs, cursor.probe]), authority.signal, read);
   if (!current()) throw new Error("Transcript access changed");
   return { window, source };
 }

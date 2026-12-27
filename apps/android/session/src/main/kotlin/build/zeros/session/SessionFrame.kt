@@ -1,11 +1,13 @@
 package build.zeros.session
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,9 +16,9 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -32,9 +34,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -43,17 +47,26 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp
+import androidx.compose.ui.unit.offset
+import androidx.compose.ui.unit.sp
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosIconButton
+import build.zeros.design.ZerosMotion
 import build.zeros.design.ZerosType
 import build.zeros.design.ZerosWorkingMark
 import build.zeros.design.R as DesignR
 
 public data class SessionTitle(
+    /** The workspace. */
     val name: String,
-    /** The repository and the workspace. */
+    /** The repository and the session. */
     val place: String,
     val mark: SessionMark? = null,
 )
@@ -69,6 +82,7 @@ public enum class SessionMark {
  * The places of an open session, from the top of the screen to the bottom. It keeps them clear of the phone's own edges
  * and of the keyboard, so none of them has to.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 public fun SessionFrame(
     title: SessionTitle,
@@ -87,12 +101,16 @@ public fun SessionFrame(
     above: @Composable ColumnScope.() -> Unit = {},
     /** None where the person can't write. */
     field: (@Composable () -> Unit)? = null,
+    /** What stands in the place of the keyboard, from the end of the screen up, as the photos do. */
+    low: () -> Dp = { 0.dp },
+    /** The person is at the field, also when no keyboard comes because there is a real one. */
+    isWriting: Boolean = false,
     /** Menus and sheets, each over the whole screen. */
     over: @Composable () -> Unit = {},
     /** The messages. They fill the room, and leave free what they are given. */
     messages: @Composable (PaddingValues) -> Unit,
 ) {
-    val bottom = WindowInsets.navigationBars.union(WindowInsets.ime)
+    val bottom = WindowInsets.navigationBars.union(WindowInsets.ime).union(remember(low) { Low(low) })
     Box(modifier.fillMaxSize().background(ZerosColors.bg1).windowInsetsPadding(sides)) {
         Column(
             veil
@@ -105,15 +123,13 @@ public fun SessionFrame(
                 messages(PaddingValues(16.dp, if (notice == null) 4.dp else 48.dp, 16.dp, 12.dp))
                 if (notice != null) Box(Modifier.fillMaxWidth(), Alignment.TopCenter) { notice() }
             }
-            val isTyping = with(LocalDensity.current) { bottom.getBottom(this) > NAVIGATION.roundToPx() }
-            Column(
-                Modifier
-                    .readable()
-                    .padding(horizontal = if (isTyping) 8.dp else 12.dp)
-                    .padding(bottom = if (isTyping) 8.dp else 4.dp),
-            ) {
+            // Where the keyboard goes, so everything moves with it and not after it.
+            val keyboard = with(LocalDensity.current) { WindowInsets.imeAnimationTarget.getBottom(this).toDp() }
+            val isTyping = isWriting || keyboard > NAVIGATION
+            val typing = animateFloatAsState(if (isTyping) 1f else 0f, ZerosMotion.room)
+            Column(Modifier.readable().aroundField(typing::value, field != null)) {
                 above()
-                if (field == null) Spacer(Modifier.height(4.dp)) else field()
+                field?.invoke()
             }
         }
         over()
@@ -181,7 +197,7 @@ private fun TitleBlock(
                 ZerosColors.fg1,
                 overflow = TextOverflow.Ellipsis,
                 maxLines = 1,
-                style = ZerosType.barTitle,
+                style = LocalDensity.current.titleName,
             )
             if (onSessions != null) {
                 Icon(painterResource(DesignR.drawable.ic_chevron_down), null, Modifier.size(15.dp), ZerosColors.fg3)
@@ -197,14 +213,57 @@ private fun TitleBlock(
             color = ZerosColors.fg3,
             overflow = TextOverflow.Ellipsis,
             maxLines = 1,
-            style = ZerosType.note,
+            style = LocalDensity.current.titlePlace,
         )
     }
 }
 
+/** With the largest text the name keeps the room, and is a step smaller, or little of it would be left. */
+private val Density.isTitleLarge: Boolean get() = fontScale >= 1.5f
+
+internal val Density.titleName: TextStyle get() = if (isTitleLarge) LARGE_NAME else ZerosType.barTitle
+internal val Density.titlePlace: TextStyle get() = if (isTitleLarge) LARGE_PLACE else ZerosType.note
+
+private val LARGE_NAME = ZerosType.barTitle.copy(fontSize = 15.sp, lineHeight = 20.sp)
+private val LARGE_PLACE = ZerosType.note.copy(fontSize = 12.sp, lineHeight = 17.sp)
+
 /** On a tablet a line that goes from one edge to the other is hard to read. */
 private fun Modifier.readable(): Modifier =
     fillMaxWidth().wrapContentWidth(Alignment.CenterHorizontally).widthIn(max = 640.dp).fillMaxWidth()
+
+/** What stands at the end of the screen, for as long as it moves, too. */
+private class Low(
+    private val height: () -> Dp,
+) : WindowInsets {
+    override fun getBottom(density: Density) = with(density) { height().roundToPx() }
+
+    override fun getTop(density: Density) = 0
+
+    override fun getLeft(
+        density: Density,
+        layoutDirection: LayoutDirection,
+    ) = 0
+
+    override fun getRight(
+        density: Density,
+        layoutDirection: LayoutDirection,
+    ) = 0
+}
+
+/**
+ * The field leaves 12 at its sides and 4 below it. While the person writes it is 8 all around. Where there is none, the
+ * last card has left 6 of that already.
+ */
+private fun Modifier.aroundField(
+    typing: () -> Float,
+    hasField: Boolean,
+): Modifier =
+    layout { field, room ->
+        val side = lerp(12.dp, 8.dp, typing()).roundToPx()
+        val below = (if (hasField) lerp(4.dp, 8.dp, typing()) else lerp(8.dp, 2.dp, typing())).roundToPx()
+        val place = field.measure(room.offset(-2 * side, -below))
+        layout(place.width + 2 * side, place.height + below) { place.placeRelative(side, 0) }
+    }
 
 /** The phone's own edges at the sides, when it lies on its side. */
 private val sides: WindowInsets

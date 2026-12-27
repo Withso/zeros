@@ -5854,8 +5854,9 @@ describe("WorkspaceService", () => {
     ]) {
       expect(svc.isRemoteAllowed(op)).toBe(true);
     }
-    // Exact local timeout-recovery probes and unknown/future ops are denied.
+    // Local-only reads and unknown/future ops are denied.
     for (const op of [
+      "messages.rowPart",
       "workspace.get",
       "workspace.lifecycleStatus",
       "workspace.createFromBranchStatus",

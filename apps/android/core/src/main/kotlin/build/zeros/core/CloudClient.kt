@@ -6,8 +6,10 @@ import build.zeros.core.chat.ChatAddress
 import build.zeros.core.chat.ChatList
 import build.zeros.core.chat.HistoryReply
 import build.zeros.core.chat.HistoryRequest
+import build.zeros.core.chat.MembersReply
 import build.zeros.core.chat.MessageChanges
 import build.zeros.core.chat.MessagePage
+import build.zeros.core.chat.SendersReply
 import build.zeros.core.composer.AgentOptions
 import build.zeros.core.link.LinkTicket
 import build.zeros.core.send.Posted
@@ -50,6 +52,11 @@ public class CloudFailure internal constructor(
         /** The sign-in ended or is closed. The app shows that by itself. */
         SignIn,
     }
+
+    internal companion object {
+        /** The [code] of an answer that was given up. Less of the same may fit. */
+        const val TOO_LONG = "reply_too_long"
+    }
 }
 
 /** What the app asks the server as one signed-in account, which [send] stands for. Every call throws [CloudFailure]. */
@@ -59,7 +66,7 @@ public class CloudClient(
 ) {
     private val workspaces = "$api/v1/cloud-v2/workspaces"
     private val organizations = "$api/v1/cloud-v2/organizations"
-    private val extensions = "$api/v1/organizations"
+    private val accounts = "$api/v1/organizations"
     private val chatTitles = "$api/v1/chat-titles"
 
     public suspend fun workspaces(query: WorkspaceListQuery): WorkspaceListResponse {
@@ -86,6 +93,11 @@ public class CloudClient(
      * Lets the machine of a workspace run. After some failures the server first has to stop what may be left of it, and
      * says so with "recoverable".
      */
+    internal suspend fun start(workspace: Workspace): Workspace {
+        val isFailed = workspace.state.known == WorkspaceState.Failed
+        return start(workspace.id, isRecovery = isFailed && workspace.recoverable == true)
+    }
+
     internal suspend fun start(
         workspaceId: String,
         isRecovery: Boolean,
@@ -124,6 +136,17 @@ public class CloudClient(
         revision: Long,
     ): MessageChanges =
         history(chat.workspace, HistoryRequest.changes(chat.chatId, revision), MessageChanges.serializer())
+
+    /** The accounts that wrote [messageIds], in a shared workspace. */
+    internal suspend fun senders(
+        chat: ChatAddress,
+        messageIds: List<String>,
+    ): Map<String, SendersReply.Sender?> =
+        history(chat.workspace, HistoryRequest.senders(chat.chatId, messageIds), SendersReply.serializer()).senders
+
+    /** Everyone in the organization. */
+    internal suspend fun members(organizationId: String): List<MembersReply.Member> =
+        get("$accounts/${encoded(organizationId)}/members", MembersReply.serializer()).members
 
     /** What a message to this workspace may name: agents, models, efforts and modes. It never starts the workspace. */
     public suspend fun agentOptions(workspaceId: String): AgentOptions =
@@ -197,7 +220,7 @@ public class CloudClient(
         organizationId: String,
         toolId: String,
     ): String {
-        val tools = "$extensions/${encoded(organizationId)}/extensions"
+        val tools = "$accounts/${encoded(organizationId)}/extensions"
         val tool =
             get("$tools?kind=mcp", ToolList.serializer()).extensions.find { it.id.equals(toolId, ignoreCase = true) }
                 ?: throw CloudFailure(CloudFailure.Reason.Refused, NOT_FOUND, "not_found")
@@ -274,6 +297,8 @@ public class CloudClient(
                     else -> CloudFailure.Reason.Refused
                 }
             throw CloudFailure(reason, answer.status, answer.code)
+        } catch (_: ReplyTooLong) {
+            throw CloudFailure(CloudFailure.Reason.Unreadable, code = CloudFailure.TOO_LONG)
         } catch (_: IOException) {
             throw CloudFailure(CloudFailure.Reason.Unreachable)
         } catch (_: IllegalArgumentException) {

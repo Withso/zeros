@@ -110,6 +110,7 @@ export {
   whenSeedingSettled,
   workspaceOwnsManagedCheckout,
 } from "./worktree";
+export { checkWorkspaceFork, forkWorkspace, type WorkspaceForkRequest } from "./fork-workspace";
 export type {
   CreateWorkspaceInput,
   InternalCreateWorkspaceOptions,

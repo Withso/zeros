@@ -134,21 +134,33 @@ export async function runChatFindSmoke({ page, check, harnessBase }) {
   await page.keyboard.press("Escape");
 
   // The last match is at the very end, where a chat follows its agent.
-  await open();
-  await composer.click();
-  await find("another site");
-  await page.keyboard.press("Escape");
-  await find("sign-in");
-  await page.keyboard.press("Enter");
-  await lights("sign-in");
-  await find("how to allow it");
-  await lights("how to allow it", "1 of 1");
-  const last = await painted(page);
-  await driver("prompt", "And now?");
-  for (let line = 0; line < 6; line++) await driver("write", `${"The agent goes on writing. ".repeat(12)}\n\n`);
-  await expect.poll(async () => (await painted(page)).atEnd).toBe(false);
-  check("a match at the end of the chat stays put while the agent goes on", Math.abs((await painted(page)).current.top - last.current.top) < 1);
-  await driver("done");
+  for (const immediate of [true, false]) {
+    await open(immediate ? "?theme=dark" : "?theme=light&cloud");
+    await composer.click();
+    await find("another site");
+    await page.keyboard.press("Escape");
+    await find("sign-in");
+    await page.keyboard.press("Enter");
+    await lights("sign-in");
+    await find("how to allow it");
+    if (immediate) {
+      // Catch the first frame with the hit, while search is still positioning it.
+      await page.waitForFunction(() => document.querySelector("[data-find-count]")?.textContent === "1 of 1"
+        && CSS.highlights.get("zeros-find-current")?.size === 1);
+    } else {
+      await lights("how to allow it", "1 of 1");
+    }
+    const last = await painted(page);
+    await driver("prompt", "And now?");
+    for (let line = 0; line < 6; line++) await driver("write", `${"The agent goes on writing. ".repeat(12)}\n\n`);
+    await expect.poll(async () => (await painted(page)).atEnd).toBe(false);
+    const next = await painted(page);
+    await expect(count).toHaveText("1 of 1");
+    check(`a match at the end stays put when the agent writes ${immediate ? "immediately" : "later"}`,
+      [last, next].every(({ current, view }) => current?.text === "how to allow it" && current.onScreen && current.top >= view.top && current.bottom <= view.bottom)
+      && Math.abs(next.current.top - last.current.top) < 1, JSON.stringify({ last, next }));
+    await driver("done");
+  }
   await field.fill("(".repeat(20_000));
   await expect(count).toHaveText("No matches");
   check("a long paste is cut", (await field.inputValue()).length === 1_000);

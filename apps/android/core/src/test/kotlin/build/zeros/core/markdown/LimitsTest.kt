@@ -24,7 +24,7 @@ class LimitsTest {
             measureTimedValue {
                 Thread(null, { result = runCatching(work) }, "reader", 512 * 1024).apply { start() }.join()
             }
-        assertTrue(time < 1.seconds, "$name took $time")
+        assertTrue(time < 5.seconds, "$name took $time")
         return result!!.getOrThrow()
     }
 

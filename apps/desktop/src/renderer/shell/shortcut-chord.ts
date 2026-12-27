@@ -1,7 +1,7 @@
 // Pressing a ⌘ or ⌃ chord in the shortcuts palette's search box records it as
 // glyph text (⇧⌘T) in the catalog's format instead of running the shortcut.
 
-import { matchesShortcutsHotkey } from "./use-shortcuts-hotkey";
+import { isShortcut } from "../state/shortcuts";
 
 /** Marks the text field whose chords are recorded rather than run. */
 export const SHORTCUT_CHORD_INPUT_ATTRIBUTE = "data-shortcut-chord-input";
@@ -59,7 +59,7 @@ export function shortcutChordGlyph(event: ChordEvent): string | null {
   if (event.isComposing || event.getModifierState?.("AltGraph")) return null;
   if (MODIFIER_KEYS.has(event.key) || event.key === "Escape") return null;
   if (event.key === "Backspace" || event.key === "Delete") return null;
-  if (matchesShortcutsHotkey(event)) return null;
+  if (isShortcut(event, "show-shortcuts")) return null;
   const key = chordKey(event);
   if (!key) return null;
   return (

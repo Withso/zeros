@@ -1,0 +1,217 @@
+package build.zeros.core.turns
+
+import build.zeros.core.turns.Entry.Call.Status
+import build.zeros.core.turns.Story.Companion.fields
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlin.test.Test
+import kotlin.test.assertEquals
+
+/** The thin lines at the places where something changed for the whole chat. */
+class TurningTest {
+    private fun Story.switchesTo(
+        model: String?,
+        agent: String = "claude",
+        isOtherAgent: Boolean = false,
+        id: String = "switch",
+    ) = calls(
+        "harness_switch",
+        id,
+        JsonObject(
+            fields("toAgentId" to agent, "toModel" to model) + ("harnessChanged" to JsonPrimitive(isOtherAgent)),
+        ),
+    )
+
+    private fun line(change: Story.() -> Unit): List<String> = Story().apply(change).sketch()
+
+    @Test
+    fun `what the agent said to its plan can be copied, and is no part of the answer`() {
+        val story =
+            Story().apply {
+                asks("plan it first")
+                says(" The plan has four steps. ")
+                calls("switch_mode", "plan", fields("plan" to "1. Look"), title = "ExitPlanMode")
+                says("All four steps are done.")
+            }
+        val ends = story.page().items.filterIsInstance<TurnEnd>()
+        assertEquals(listOf("The plan has four steps.", "All four steps are done."), ends.map { it.answer })
+        assertEquals(null, ends.first().details)
+        assertEquals(2, ends.map { it.id }.toSet().size)
+    }
+
+    @Test
+    fun `a turn that ends with its plan has one end`() =
+        assertEquals(
+            listOf("> plan it", "Four steps.", "end", "-- PlanApproved(mode=null)"),
+            line {
+                asks("plan it")
+                says("Four steps.")
+                calls("switch_mode", "plan", fields("plan" to "1. Look"), title = "ExitPlanMode")
+            },
+        )
+
+    @Test
+    fun `a turn says that files changed, also one without an answer`() {
+        val story =
+            Story().apply {
+                asks("change it", id = "first", hasChanges = true)
+                says("Done.")
+                asks("and that", id = "second", hasChanges = true)
+                edits("a.kt")
+                asks("thanks", id = "third")
+                says("You are welcome.")
+            }
+        val ends = story.page().items.filterIsInstance<TurnEnd>()
+        assertEquals(listOf("first", "second", "third"), ends.map { it.turn })
+        assertEquals(listOf(true, true, false), ends.map { it.hasChanges })
+        assertEquals(listOf("Done.", "", "You are welcome."), ends.map { it.answer })
+    }
+
+    @Test
+    fun `nobody knows what a turn changes while it runs`() {
+        val story = Story(LiveState(isWorking = true)).apply { asks("change it", summary = null, hasChanges = true) }
+        assertEquals(emptyList(), story.page().items.filterIsInstance<TurnEnd>())
+    }
+
+    @Test
+    fun `a pull request that was merged stands where it happened`() {
+        val story =
+            Story().apply {
+                asks("one")
+                says("Done.")
+            }
+        val merge = Merge(412, at = story.clock + 1)
+        story.state = LiveState(merges = listOf(merge, Merge(411, at = 1)))
+        val merged = "-- Merged(number=412)"
+        assertEquals(listOf("> one", "answer: Done.", "end", merged), story.sketch(), "411 is older than the chat")
+
+        story.asks("two")
+        story.says("Hi.")
+        val both = listOf("> one", "answer: Done.", "end", merged, "> two", "answer: Hi.", "end")
+        assertEquals(both, story.sketch())
+    }
+
+    @Test
+    fun `a chat whose mode, plan and model changed says so between the turns`() {
+        val story =
+            Story().apply {
+                asks("plan it first")
+                switches("plan")
+                reads("a.kt")
+                says("The plan has four steps.")
+                calls("switch_mode", "plan", fields("plan" to "1. Look"), title = "ExitPlanMode")
+                switches("bypassPermissions")
+                edits("a.kt")
+                says("All four steps are done.")
+                switchesTo("claude-sonnet-5-6[1m]")
+                asks("write the note")
+                says("Here it is.")
+            }
+        assertEquals(
+            listOf(
+                "> plan it first",
+                "-- ToMode(mode=Plan)",
+                "[Explored 1]",
+                "The plan has four steps.",
+                "end",
+                "-- PlanApproved(mode=FullAccess)",
+                "[Edited 1]",
+                "answer: All four steps are done.",
+                "end",
+                "-- ToModel(name=Sonnet 5.6)",
+                "> write the note",
+                "answer: Here it is.",
+                "end",
+            ),
+            story.sketch(),
+        )
+    }
+
+    @Test
+    fun `room that was made stands after the end of a turn, or between two groups`() {
+        val story =
+            Story().apply {
+                asks("one")
+                runs("a")
+                compacts(Status.Completed)
+                runs("b")
+                says("Done.")
+                compacts(Status.Completed, trigger = "manual", id = "by-hand")
+                asks("two")
+            }
+        assertEquals(
+            listOf("> one", "[Ran 1]", "-- MadeRoom", "[Ran 1]", "answer: Done.", "end", "-- MadeRoom", "> two"),
+            story.sketch(),
+        )
+    }
+
+    @Test
+    fun `without messages in between a turn stays one group when the agent makes room for itself`() {
+        val story =
+            Story(LiveState(showsInBetween = false)).apply {
+                asks("one")
+                runs("a")
+                compacts(Status.Completed)
+                runs("b")
+                says("Done.")
+                compacts(Status.Completed, id = "later")
+            }
+        assertEquals(listOf("> one", "[Ran 2]", "answer: Done.", "end", "-- MadeRoom"), story.sketch())
+    }
+
+    @Test
+    fun `room that couldn't be made is a failed step, or the card's business if the person asked for it`() {
+        assertEquals(listOf("[Used 1] 1 failed"), line { compacts(Status.Failed) })
+        assertEquals(emptyList(), line { compacts(Status.Failed, trigger = "manual") })
+    }
+
+    @Test
+    fun `a plan that was turned down is a step`() {
+        val plan = fields("plan" to "1. Look")
+        val dismissed = fields("zerosInputDismissal" to "dismissed")
+        for (story in listOf(
+            Story().apply { calls("switch_mode", "plan", plan, Status.Failed) },
+            Story().apply { calls("switch_mode", "plan", plan, output = dismissed) },
+            Story().apply { calls("switch_mode", "plan") },
+        )) {
+            assertEquals(
+                "plan",
+                story
+                    .page()
+                    .group("plan")
+                    ?.steps
+                    ?.single()
+                    ?.id,
+            )
+        }
+    }
+
+    @Test
+    fun `only the plan and full access are worth a line`() {
+        assertEquals(listOf("-- ToMode(mode=FullAccess)"), line { switches("full-access") })
+        assertEquals(listOf("-- ToMode(mode=Plan)"), line { switches("read-only") })
+        assertEquals(emptyList(), line { switches("acceptEdits") })
+        assertEquals(emptyList(), line { switches("plan", from = "plan") })
+        assertEquals(emptyList(), line { switches("plan", axis = "tier") })
+        val applied = fields("provider" to "claude", "fromModeId" to "auto", "toModeId" to "default")
+        assertEquals(emptyList(), line { calls("harness_switch", "applied", applied) })
+    }
+
+    @Test
+    fun `another agent has its whole name, and a model without an id says nothing`() {
+        assertEquals(listOf("-- ToAgent(name=Codex)"), line { switchesTo("gpt-6.2-sol", "codex", isOtherAgent = true) })
+        assertEquals(listOf("-- ToModel(name=GPT-6.2 Sol)"), line { switchesTo("gpt-6.2-sol", "codex") })
+        assertEquals(emptyList(), line { switchesTo(null) })
+    }
+
+    @Test
+    fun `an old record of a switch counts if it was for the whole session`() {
+        fun switched(scope: String) =
+            line {
+                asks("go")
+                calls("model_switch", "old", fields("toModel" to "claude-haiku-4-5-20251001", "scope" to scope))
+            }
+        assertEquals(listOf("> go", "-- ToModel(name=Haiku 4.5)"), switched("session"))
+        assertEquals(listOf("> go"), switched("turn"))
+    }
+}

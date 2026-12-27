@@ -13,6 +13,7 @@
 //   • ⚙ (repository page), ⋯ and + (Create for this repository) appear on
 //     hover/focus, before the arrow, and stay while the menu is open. ⋯ offers
 //     Create workspace, Create from…, Configuration and Remove repository.
+//   • Dragging the row moves the repository (sidebar-reorder-list.tsx).
 //   • Right-click keeps the repository actions the old navigation offered:
 //     Change icon and Repository Settings.
 //
@@ -36,6 +37,7 @@ import { DEFAULT_REPO_SETTINGS_VIEW } from "../features/repositories/repo-page";
 import { REPOSITORY_ICON_CHIP_CLS, RepositoryIcon } from "../features/repositories/repository-icon";
 import { prefetchSettingsForRepo } from "../features/settings/use-settings";
 import type { Project } from "../state/projects-store";
+import type { OwnSectionId } from "../state/sidebar-sections";
 import { useWorkspaceDispatch } from "../state/store";
 import { prefetchWorkspacesFor } from "../state/use-projects";
 import { cn } from "../shared/ui/cn";
@@ -59,6 +61,7 @@ import { useAddProject } from "./add-project-provider";
 import { warmCreateSourceProject } from "./dispatcher/create-from-source";
 import { requestCreateFromSource } from "./dispatcher/create-source-request";
 import { RepositoryIconDialog } from "./repository-icon-dialog";
+import { SIDEBAR_HELD_CLS, useSidebarMovable, type SidebarMovable } from "./sidebar-reorder-list";
 
 // --- CONSTANTS ---
 
@@ -69,7 +72,7 @@ const REPOSITORY_HEADER_CLS =
 // Sits left of the arrow: a 16px fade that stays click-through to the name;
 // only its buttons take the pointer.
 const REPOSITORY_HOVER_ACTIONS_CLS =
-  "pointer-events-none absolute inset-y-0 right-full flex items-center gap-0.5 bg-gradient-to-l from-(--repo-fill) from-75% to-transparent pr-0.5 pl-4 opacity-0 transition-none";
+  "pointer-events-none absolute inset-y-0 right-full flex items-center gap-0.5 bg-gradient-to-l from-(--repo-fill) from-75% to-transparent pr-0.5 pl-4 opacity-0 transition-none group-data-dragging/repo:hidden";
 // The toggle covers the row under pointer-transparent content, so the whole
 // row toggles and the actions can sit inside it without nesting buttons.
 const REPOSITORY_TOGGLE_CLS =
@@ -99,6 +102,9 @@ export interface SidebarRepositoryHeaderProps {
   opening: boolean;
   /** Id of the element holding this repository's rows. */
   groupId: string;
+  movable?: SidebarMovable;
+  /** The person's own section this header stands in: what is created here goes there. */
+  sectionId?: OwnSectionId | null;
   onToggle: (project: Project) => void;
 }
 
@@ -112,8 +118,11 @@ export function SidebarRepositoryHeader({
   active,
   opening,
   groupId,
+  movable,
+  sectionId = null,
   onToggle,
 }: SidebarRepositoryHeaderProps) {
+  const move = useSidebarMovable(movable);
   const dispatch = useWorkspaceDispatch();
   const { openDispatcher } = useAddProject();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -128,7 +137,7 @@ export function SidebarRepositoryHeader({
     prefetchWorkspacesFor(project.repoSlug);
     prefetchSettingsForRepo(project.repoRoot);
   };
-  const openCreate = () => openDispatcher(project.id);
+  const openCreate = () => openDispatcher(project.id, sectionId);
   const openRepositoryPage = () =>
     dispatch({ type: "OPEN_REPO_PAGE", projectId: project.id });
   const openConfiguration = () =>
@@ -149,15 +158,17 @@ export function SidebarRepositoryHeader({
       >
         <ContextMenuTrigger asChild>
           <div
-            className={REPOSITORY_HEADER_CLS}
+            className={cn(REPOSITORY_HEADER_CLS, movable && SIDEBAR_HELD_CLS)}
             data-active={active || undefined}
             data-sidebar-repository={project.id}
+            {...move.header}
             onPointerEnter={warmRepository}
             onFocus={warmRepository}
           >
             <button
               type="button"
-              className={REPOSITORY_TOGGLE_CLS}
+              className={cn(REPOSITORY_TOGGLE_CLS, movable && "cursor-grab")}
+              {...move.toggle}
               aria-expanded={!collapsed}
               aria-controls={groupId}
               aria-label={`${name}, ${count}`}

@@ -74,6 +74,8 @@ import type { DispatcherBase } from "./dispatcher-source";
 import { CloudComputerV2CreateNotice } from "../../features/settings/cloud-computer-v2-create-gate";
 import { createCloudWorkspaceWithPending } from "../../state/cloud-workspace-create";
 import { cloudProjectForFolder, cloudWorkspaceDocument } from "../../state/cloud-workspace-catalog";
+import { placeNewWorkspace } from "../../state/sidebar-section-actions";
+import { forgetSectionWorkspaces } from "../../state/sidebar-sections";
 import { cloudWorkspaceKey, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { spawnPreparedDefaultChat } from "../../state/spawn-default-chat";
 import { prepareProjectFolder } from "../project-folder-setup";
@@ -133,6 +135,8 @@ import { cloudOrganizationFor } from "../../features/team/cloud-owner";
 import { AuthContext } from "../../features/auth/auth-context";
 import { CloudWorkspacePausedNotice, useOrganizationCloudPaused } from "../../features/team/cloud-workspace-pause";
 import { CreatePage } from "./create-page";
+import { restoreCreateSection, settleCreateSection, useCreateSection } from "./create-section";
+import { CreateSectionPicker } from "./create-section-picker";
 import { CreateStartBanners } from "./create-start-banners";
 import { useNativeRuntime } from "../../platform/runtime";
 import { CONTROL_PLANE_URL } from "../../features/team/control-plane";
@@ -459,6 +463,11 @@ function ActiveDispatcherPage({
   };
   const draftOwner = draftOwnerFor(placement);
   const draftKey = draftKeyFor(placement);
+  // One render before Create shows the repository, or the other computer, that it was opened for.
+  const routedHost = initialProjectId ? parseRemoteWorkspaceKey(initialProjectId)?.hostId : undefined;
+  const retargeting = routedHost ? machines.some(machine => machine.hostId === routedHost)
+    : placement === "local" && initialProjectId !== selectedProjectId && projects.some(project => project.id === initialProjectId);
+  const section = useCreateSection(retargeting ? null : draftKey);
   // A text that was out of sight when its project disappeared only ever
   // fills an empty box. Clearing that box makes room for the next one.
   const occupied = useSyncExternalStore(subscribeDrafts, () => !!draftKey && !!createComposerDrafts.get(draftKey));
@@ -574,9 +583,14 @@ function ActiveDispatcherPage({
     setComputerCreateNotice(null);
     setBusy(true);
     const submittedNavigation = useWorkspaceStore.getState().navigationVersion;
+    const { place } = section;
     try {
-      const document = await createCloudWorkspaceWithPending({ ...request, idempotencyKey, onNotice: text => toast.info(text) }, createMode);
+      const document = await createCloudWorkspaceWithPending({ ...request, idempotencyKey, onNotice: text => toast.info(text) }, createMode,
+        place ? { id: place.sectionId, place: key => placeNewWorkspace(place, key) } : undefined);
       createdHere();
+      // A person who came back to Create since is at the next one already.
+      const { activePage, navigationVersion } = useWorkspaceStore.getState();
+      settleCreateSection(draftKey, activePage !== "create" || navigationVersion === submittedNavigation);
       if (creationGeneration !== getOrganizationStoreGeneration()) return;
       const target = { organizationId: document.organizationId, workspaceId: document.id };
       const folder = cloudWorkspaceKey(target);
@@ -597,7 +611,7 @@ function ActiveDispatcherPage({
         return;
       }
       const repoRoot = createdProject?.repoRoot ?? folder;
-      const outcome = { target, repository, repoRoot, projectId: cloud.project?.id ?? initialProjectId };
+      const outcome = { target, repository, repoRoot, projectId: cloud.project?.id ?? initialProjectId, sectionId: place?.sectionId ?? null };
       if (payload) {
         // In this organization the prompt always moves into the workspace's
         // chat, which sends it once the workspace is ready and the chat is open.
@@ -763,7 +777,7 @@ function ActiveDispatcherPage({
     // `busy` only guards a double-submit in the same frame — it is cleared
     // synchronously after navigation, never held across the awaits.
     setBusy(true);
-    const baseBranch = base?.branch;
+    const baseBranch = base?.branch, { place } = section;
     let prepared: Awaited<ReturnType<typeof workspacePrepareCreate>>;
     try {
       if (nativeRuntime.ready || nativeRuntime.expectedElectron) {
@@ -789,6 +803,8 @@ function ActiveDispatcherPage({
       }
       return;
     }
+    if (place) placeNewWorkspace(place, prepared.workspaceId);
+    settleCreateSection(draftKey, stillShowingCreate() || useWorkspaceStore.getState().activePage !== "create");
     const pendingToken = beginPendingCreate({
       repoRoot: project.repoRoot,
       repoSlug: project.repoSlug,
@@ -796,6 +812,7 @@ function ActiveDispatcherPage({
       path: prepared.path,
       branch: prepared.branch,
       ...pendingWorkspaceIdentity(prepared),
+      ...(place ? { sectionId: place.sectionId } : {}),
     });
     // Workbench shows its loading rows from the very first frame; the flag
     // clears once the workspace row lands AND its surface data is in.
@@ -821,7 +838,7 @@ function ActiveDispatcherPage({
       }
     };
 
-    const rollbackOptimisticChat = () => {
+    const rollbackOptimisticChat = (reason?: "interrupted" | "rolled-back") => {
       discardQueuedContextGraphWrites(prepared.path);
       clearWorkspaceSettling(prepared.path);
       if (chatId) {
@@ -833,6 +850,9 @@ function ActiveDispatcherPage({
         // lifecycle recovery carries the same id as a crash-safe backstop.
         void dbDeleteChat(chatId).catch(() => {});
       }
+      // An interrupted create can still finish after a restart, in its section.
+      if (reason !== "interrupted") forgetSectionWorkspaces([prepared.workspaceId]);
+      restoreCreateSection(draftKey, place?.sectionId ?? null);
       finishPendingCreate(pendingToken);
     };
     const settleArchivedOptimisticChat = () => {
@@ -887,7 +907,7 @@ function ActiveDispatcherPage({
               settleArchivedOptimisticChat();
               return;
             }
-            rollbackOptimisticChat();
+            rollbackOptimisticChat(reason);
             toast.error("Workspace became unavailable after creation", {
               description:
                 reason === "interrupted"
@@ -915,7 +935,7 @@ function ActiveDispatcherPage({
               settleArchivedOptimisticChat();
               return;
             }
-            rollbackOptimisticChat();
+            rollbackOptimisticChat(reason);
             toast.error("Couldn't finish creating workspace", {
               description:
                 reason === "interrupted"
@@ -1144,6 +1164,8 @@ function ActiveDispatcherPage({
                 onChange={next => setTargetChoice(next ? { owner: localTargetOwner, ...next } : null)}
               />
             )}
+
+            <CreateSectionPicker choice={section} active={active} disabled={busy} />
 
             {unified && cloudFeature && (machines.length ? (
               <RunOnMenu machines={machines} value={placement} disabled={busy || !active}

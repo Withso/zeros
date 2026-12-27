@@ -624,10 +624,15 @@ import ZerosCore
         let sender = try await waiting("one")
         await server.refuseNext(503, "maintenance", times: 2)
         sender.live = nil
-        try await waitUntil { sender.maintenance }
-        // Today's screen has no words for it: the message can still be changed or taken back there.
-        #expect(sender.card(inChat: false) == .offline(count: 1))
-        #expect(SendQueueFace(sender.queue, sender.surroundings(inChat: false))?.wait == .maintenance)
+        // Read in one go with the state: the next try is only a moment away.
+        var card: SendCardStatus?, wait: SendQueueFace.Wait?
+        try await waitUntil {
+            card = sender.card(inChat: false)
+            wait = SendQueueFace(sender.queue, sender.surroundings(inChat: false))?.wait
+            return sender.maintenance
+        }
+        // The old card has no words for it: the message can still be changed or taken back there.
+        #expect(card == .offline(count: 1) && wait == .maintenance)
         try await waitUntil { sender.queue.delivered != nil }
         #expect(!sender.maintenance)
         try await runAll(sender)

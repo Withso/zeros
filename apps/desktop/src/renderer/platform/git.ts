@@ -85,6 +85,8 @@ import {
   bridgeGhBranchList,
   bridgeGhRepoList,
   bridgeWorkspaceCreate,
+  bridgeWorkspaceForkCheck,
+  type WorkspaceForkCheckWire,
   bridgeWorkspaceGet,
   bridgeWorkspaceRename,
   bridgeWorkspaceLifecycleStatus,
@@ -499,6 +501,9 @@ export type CreateWorkspaceArgs = {
   preparedBranch?: string;
   /** Local rollback removes only this optimistic chat if creation never publishes. */
   optimisticChatId?: string;
+  /** Copy this Local workspace: its commit, base branch and uncommitted files.
+   *  `leaveBehind` names the repositories inside it the person agreed to do without. */
+  fork?: { workspaceId: string; leaveBehind: string[] };
 };
 
 export interface AuthStatusResult {
@@ -551,6 +556,14 @@ export async function workspaceCreate(
   // Refresh detected apps after creation without delaying navigation.
   void refreshDetectedOpenApps();
   return created;
+}
+
+/** What a fork of this workspace leaves behind; rejects when it can't be forked now. */
+export async function workspaceForkCheck(
+  workspaceId: string,
+  options: { agentsOnly?: true } = {},
+): Promise<WorkspaceForkCheckWire> {
+  return bridgeWorkspaceForkCheck(requireBridge("fork the workspace"), { workspaceId, ...options });
 }
 
 export async function workspaceReassignLocalOrganization(args: {

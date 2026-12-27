@@ -45,6 +45,7 @@ import { plainGitFailure } from "../platform/plain-git-failure";
 import { copyToClipboard } from "../shared/lib/clipboard";
 import { getInAppInteractionVersion } from "../shared/ui/focus-navigation";
 import { toast } from "../shared/ui/primitives/elements";
+import { openCreateSection } from "../shell/dispatcher/create-section";
 import { closeShellTabsForWorkspace, openShellWorkspace, type ReopenTabs } from "../shell/shell-tabs-actions";
 import { clearChatPaneFolders, moveChatPaneFolder } from "./chat-panes-store";
 import { forgetDesignWorkspaceView } from "../features/design-workspace/state/design-workspace-ui";
@@ -318,6 +319,7 @@ function repointViewIfActive(workspace: Workspace, dispatch: Dispatch): void {
   if (!target) {
     if (state.activePage === "workspace") {
       const project = findProjectForFolder(workspace.repoRoot, loadProjects());
+      openCreateSection();
       dispatch({
         type: "OPEN_CREATE_PAGE",
         projectId: project?.id ?? null,

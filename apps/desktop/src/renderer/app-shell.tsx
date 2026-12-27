@@ -146,7 +146,7 @@ import {
   saveStickyDefaults,
 } from "./shell/sticky-defaults";
 import { isEditableHotkeyTarget } from "./shell/editable-target";
-import { handleShortcutLetter } from "./shared/lib/shortcut-letter";
+import { handleShortcut } from "./state/shortcuts";
 import { getSetting, setSetting } from "./platform/settings";
 import {
   useInviteDeepLink,
@@ -190,6 +190,7 @@ import { archivedSyncCleanupMessage, keepArchivedSyncFiles, removeArchivedSyncFi
 import { Button } from "./shared/ui/primitives/button";
 import { ReassignDialogHost } from "./features/team/reassign-dialog";
 import { LinkFilesDialogHost } from "./shell/file-links/link-files-dialog";
+import { ForkToWorkspaceDialogHost } from "./features/agent/fork-to-workspace-dialog";
 import { TooltipProvider } from "./shared/ui/primitives/tooltip";
 import { useInstantViewSwitch } from "./shared/ui/use-instant-view-switch";
 import {
@@ -745,15 +746,14 @@ function ShellRouter() {
   );
   useGitShortcutKeys(gitShortcutTarget);
 
-  // ⇧⌥⌘T flips the resolved variant, not the stored mode: with the OS in dark
-  // mode, "system" and "dark" look identical, so cycling modes could look dead.
+  // Toggle theme flips the resolved variant, not the stored mode: with the OS in
+  // dark mode, "system" and "dark" look identical, so cycling modes could look dead.
   React.useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || !e.altKey || !e.shiftKey) return;
       // Skipped inside editable surfaces, but pass through a focused
       // terminal (see apps/desktop/src/renderer/shell/editable-target.ts).
       if (isEditableHotkeyTarget(e.target)) return;
-      handleShortcutLetter(e, "t", () => {
+      handleShortcut(e, "toggle-theme", () => {
         setPrefs({ mode: getVariant() === "dark" ? "light" : "dark" });
       });
     };
@@ -761,8 +761,8 @@ function ShellRouter() {
     return () => window.removeEventListener("keydown", handler);
   }, []);
 
-  // ⌥⌘F opens the app's single feedback dialog; other surfaces summon it through
-  // feedback-controller. It fires inside editable surfaces too: the chord types
+  // Send feedback opens the app's single feedback dialog; other surfaces summon it
+  // through feedback-controller. Its key fires inside editable surfaces too: the chord types
   // nothing, and feedback often follows a composer problem.
   const [feedbackOpen, setFeedbackOpen] = React.useState(false);
   React.useEffect(
@@ -771,25 +771,20 @@ function ShellRouter() {
   );
   React.useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || !e.altKey || e.shiftKey) return;
       if (!isFeedbackConfigured()) return;
-      handleShortcutLetter(e, "f", () => setFeedbackOpen(true));
+      handleShortcut(e, "send-feedback", () => setFeedbackOpen(true));
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
   }, []);
 
-  // ⌥⌘/ anywhere toggles the glass shortcuts palette. Unlike the chords above
-  // it fires inside editable surfaces too (⌥⌘/ types nothing, and the palette
-  // must open from — and close over — a focused composer). See
-  // apps/desktop/src/renderer/shell/use-shortcuts-hotkey.ts.
   const [palette, setPalette] = React.useState<"commands" | "files" | "shortcuts" | null>(null);
   const toggleShortcuts = React.useCallback(
     () => setPalette((prev) => prev === "shortcuts" ? null : "shortcuts"),
     [],
   );
   useShortcutsHotkey(toggleShortcuts);
-  // ⌘K and ⌘P both close an open command palette, whichever key opened it.
+  // Either key closes an open command palette, whichever one opened it.
   const toggleCommands = React.useCallback(
     () => setPalette((prev) => prev === "commands" || prev === "files" ? null : "commands"),
     [],
@@ -1384,6 +1379,7 @@ export function AppShell() {
         {/* Team sharing 3B: one Reassign dialog, opened from a row, the details or a no-Creator refusal. */}
         <ReassignDialogHost />
         <LinkFilesDialogHost />
+        <ForkToWorkspaceDialogHost />
         <GithubAppNotifications />
         {/* Above the gate so a main-process-staged update can notify on the
             login screen too. Main owns checking/downloading even with no

@@ -26,7 +26,7 @@ import { useInternalFeatureActive, useIsInternalUser } from "../settings/interna
 import { settingsOwnerKey } from "../settings/settings-scope";
 import { ControlPlaneError } from "../team/control-plane";
 import { useActiveOrganizationContext, useTeams } from "../team/team-store";
-import { discardPendingSend } from "./bot-send";
+import { discardPendingSend, forgetPendingSends } from "./bot-send";
 import { botsOffered, fitChoice, missingBotAgent, modelsDiffer } from "./bots-model";
 
 export interface BotsScope {
@@ -74,12 +74,19 @@ const absent = (error: unknown) => {
 };
 
 export function useBotsList(scope: BotsScope | null) {
-  return useRecoveringRead(
+  const key = scope ? scopeKey(scope) : null;
+  const list = useRecoveringRead(
     botsListCache,
-    scope ? scopeKey(scope) : null,
+    key,
     (key) => { const [, org] = parseKey(key); return listBots(org).catch(absent); },
     { maxAgeMs: 15_000 },
   );
+  // Only a successful list for this owner can confirm deletion in another window.
+  useEffect(() => {
+    if (!key || !scope || !list.data || list.readError || botsListCache.owesRead(key)) return;
+    forgetPendingSends(key.slice(0, -1), new Set(list.data.map(bot => botKey(scope, bot.id))));
+  }, [key, scope, list.data, list.readError]);
+  return list;
 }
 
 export function useBotProfile(scope: BotsScope | null, botId: string | null) {

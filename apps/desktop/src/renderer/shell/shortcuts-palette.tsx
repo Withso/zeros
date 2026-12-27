@@ -39,7 +39,8 @@ import {
 import { Kbd } from "@/renderer/shared/ui/primitives";
 import { cn } from "@/renderer/shared/ui/cn";
 
-import { SHORTCUT_CATEGORIES, shortcutCategories, shortcutSearchValue } from "./shortcuts-catalog";
+import { SHORTCUT_CATEGORIES, shortcutSearchValue } from "../../../shared/shortcut-table";
+import { shortcutCategories } from "./shortcut-categories";
 import { useSendKey } from "../features/settings/send-key";
 import {
   isShortcutChordQuery,

@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="session_asleep">Asleep</string>
     <string name="session_back">Back</string>
     <string name="session_chats">Show the chats of this workspace</string>
     <string name="session_more">More</string>
+    <string name="session_new_chat">New chat</string>
     <string name="session_needs_you">Needs you</string>
     <string name="session_working">Working</string>
 </resources>

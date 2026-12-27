@@ -18,6 +18,7 @@ import { CustomizeIcon } from "../shared/ui/customize-icon";
 
 import { cn } from "../shared/ui/cn";
 import { IconButton } from "../shared/ui/primitives/icon-button";
+import { shortcutAriaKeys, shortcutText } from "../state/shortcuts";
 import { Tooltip } from "../shared/ui/primitives/tooltip";
 
 /** The rail's width; the island's left edge when the sidebar is not docked. */
@@ -211,7 +212,7 @@ export function ShellRail({
           {...item}
           ref={workspacesRef}
           label="Workspaces"
-          shortcut="⌘B"
+          shortcut={shortcutText("toggle-sidebar")}
           selected={page === "workspaces"}
           badge={workspacesAttention ? "attention" : null}
           tooltipDisabled={!workspacesTooltip}
@@ -228,12 +229,12 @@ export function ShellRail({
             <Bot strokeWidth={1.5} />
           </RailItem>
         )}
-        <RailItem {...item} label="Search" shortcut="⌘K" keyshortcuts="Meta+K" onClick={onSearch} data-sidebar-search="">
+        <RailItem {...item} label="Search" shortcut={shortcutText("command-palette")} keyshortcuts={shortcutAriaKeys("command-palette")} onClick={onSearch} data-sidebar-search="">
           <Search strokeWidth={1.5} />
         </RailItem>
       </div>
       <div className="mt-auto flex flex-col items-center gap-1">
-        <RailItem {...item} label="Settings" shortcut="⌘," keyshortcuts="Meta+Comma" selected={page === "settings"} onClick={onSettings}>
+        <RailItem {...item} label="Settings" shortcut={shortcutText("open-settings")} keyshortcuts={shortcutAriaKeys("open-settings")} selected={page === "settings"} onClick={onSettings}>
           <Settings strokeWidth={1.5} />
         </RailItem>
         {profile}

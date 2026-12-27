@@ -565,6 +565,25 @@ export async function bridgeWorkspaceCreate(
   return workspaceOp(bridge, "workspace.create", { ...args }, 60_000);
 }
 
+export interface WorkspaceForkCheckWire {
+  /** Git repositories inside the folder that a fork doesn't copy. */
+  repositories: string[];
+  /** An agent is at work in the folder right now. */
+  agentsWorking: boolean;
+}
+
+export async function bridgeWorkspaceForkCheck(
+  bridge: RuntimeClient,
+  /** `agentsOnly` reads no files and names no repositories. */
+  args: { workspaceId: string; agentsOnly?: true },
+): Promise<WorkspaceForkCheckWire> {
+  // Git reads the whole folder once; a large one can outlive the default.
+  const r = (await workspaceOp(bridge, "workspace.forkCheck", { ...args }, 30_000)) as Partial<WorkspaceForkCheckWire> | undefined;
+  if (!Array.isArray(r?.repositories) || !r.repositories.every((name) => typeof name === "string") || typeof r.agentsWorking !== "boolean")
+    throw new Error("workspace.forkCheck: malformed engine response");
+  return { repositories: r.repositories, agentsWorking: r.agentsWorking };
+}
+
 export interface PreparedWorkspaceCreateWire {
   workspaceId: string;
   path: string;
@@ -916,7 +935,7 @@ export async function bridgeMessagePrompts(
 }
 
 async function readTranscriptPage(
-  bridge: RuntimeClient, chatId: string, limit: number, cursor: { before?: number; beforeMsgId?: string }, timeoutMs: number,
+  bridge: RuntimeClient, chatId: string, limit: number, cursor: { before?: number; beforeMsgId?: string; probe?: true }, timeoutMs: number,
 ): Promise<MessageWindowSnapshot> {
   const op = cursor.beforeMsgId === undefined ? "messages.window" : "messages.windowOlder";
   const params = { chatId, limit, ...cursor };
@@ -947,6 +966,12 @@ export async function bridgeMessageWindowSnapshot(
   timeoutMs = CONTEXT_GRAPH_QUEUE_TIMEOUT_MS,
 ): Promise<MessageWindowSnapshot> {
   return readTranscriptPage(bridge, chatId, limit, before === undefined ? {} : { before }, timeoutMs);
+}
+
+export async function bridgePreviousMessageId(bridge: RuntimeClient, chatId: string, beforeMsgId: string) {
+  const local = !parseCloudScopedId(chatId) && !isRemoteDestinationValue(chatId);
+  const page = await readTranscriptPage(bridge, chatId, 1, { beforeMsgId, ...(local && { probe: true }) }, CONTEXT_GRAPH_QUEUE_TIMEOUT_MS);
+  return page.messages[0]?.msgId;
 }
 
 export async function bridgeMessageWindowOlder(

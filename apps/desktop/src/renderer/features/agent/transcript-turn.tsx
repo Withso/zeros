@@ -430,6 +430,7 @@ export const TranscriptTurn = memo(function TranscriptTurn({
                     onContinue={actions.continueTurn}
                     onFork={prompt && !shared.readOnly ? fork : undefined}
                     onForkIntent={prompt && !shared.readOnly ? forkIntent : undefined}
+                    promptId={promptId}
                     onSideChat={sideChatEnabled && footerSideChat ? sideChatFromFooter : undefined}
                     onSideChatIntent={sideChatEnabled && footerSideChat ? sideChatFromFooterIntent : undefined}
                   />

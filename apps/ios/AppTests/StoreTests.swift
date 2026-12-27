@@ -27,6 +27,7 @@ struct StoreTests {
         #expect(read.value == 1 && read.failed)
         await read.load { throw CancellationError() }
         #expect(read.value == 1 && !read.failed)
+        #expect(read.ended == 3, "However a read ends, it is told")
     }
 
     @Test func homeStatusesFollowLiveTurnsAndAFinishIsUnreadUntilOpened() async throws {
@@ -1663,6 +1664,30 @@ struct StoreTests {
         #expect(kept.workspaces.isEmpty && second.store(for: key)?.draft.isEmpty == true)
     }
 
+    /// Files wait like words, so Home shows their workspace after a relaunch too. What no message needs is erased.
+    @Test func filesLeftInAChatAreKnownAfterARelaunch() async throws {
+        let owner = OrganizationKey(account: FixtureTransport.account, organizationID: "org")
+        let journal = GRDBChatCache.inMemory(), files = journal.attachments
+        let key = ChatCacheKey(workspace: owner.workspace("one"), chatID: "chat")
+        try await files.write(Data("four".utf8), as: "kept", in: key)
+        try await files.write(Data("four".utf8), as: "left", in: key)
+        let item = ComposerItem(id: "kept", kind: .file, name: "notes.md", detail: "4 bytes", mimeType: "text/markdown",
+                                size: 4, file: "kept", state: .waiting)
+        try await files.save(ComposerDraft(items: [item], changedAt: .now), for: key)
+        let drafts = UnsentDrafts(copy: SavedCopy(journal: journal, owner: owner))
+        let registry = ChatRegistry(owner: owner, cache: journal, transport: FixtureTransport(), metadata: { _ in nil },
+                                    drafts: drafts, now: { .now.addingTimeInterval(5) })
+        await registry.restoreDrafts()
+        #expect(drafts.contains("one"))
+        await #expect(throws: AttachmentFilesError.notFound) { try await files.open("left", in: key) }
+        _ = try await files.open("kept", in: key)
+        let store = try #require(registry.store(for: key))
+        await store.composer.load()
+        #expect(store.composer.items.map(\.id) == ["kept"])
+        store.composer.remove("kept")
+        #expect(!drafts.contains("one"))
+    }
+
     @Test func transcriptLoadsOnlyTailUntilAskedAndNeverDuplicatesOpening() async throws {
         let owner = OrganizationKey(account: FixtureTransport.account, organizationID: "22222222-2222-4222-8222-222222222222")
         let key = ChatCacheKey(workspace: owner.workspace(FixtureTransport.refusedLinkID), chatID: "chat-2")
@@ -1952,8 +1977,9 @@ struct StoreTests {
 @MainActor private final class ReadSwitch { var on = true }
 
 /// The in-memory store, except that a send queue's saves can wait, and the next one can then fail.
-private actor HeldQueueSaves: ChatCache, SendJournal, CreateJournal, PreferenceJournal, SavedReadJournal {
+private actor HeldQueueSaves: ChatCache, SendJournal, CreateJournal, PreferenceJournal, SavedReadJournal, AttachmentJournal {
     private let base = GRDBChatCache.inMemory()
+    nonisolated var attachments: AttachmentFiles { base.attachments }
     private var holding = false
     private var failing = false
     private var held: [CheckedContinuation<Void, Never>] = []

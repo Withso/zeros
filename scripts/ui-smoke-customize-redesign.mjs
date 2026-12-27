@@ -1,4 +1,5 @@
 import { expect } from "@playwright/test";
+import { expectLinkRowHintReadable } from "./ui-smoke-link-row-hint.mjs";
 
 const HARNESS = "/apps/desktop/src/renderer/harnesses/harness-customize.html?servers=redesign";
 const SHOTS = process.env.CUSTOMIZE_SMOKE_SHOTS || "";
@@ -420,6 +421,7 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     await expect(pick).toContainText("Adds to This computer: only on this computer, in every organization.");
     await settled(pick);
     await shot(page, "add-drawer");
+    for (const name of [/^Custom server/, /^Import from other tools/]) await expectLinkRowHintReadable(page, pick.getByRole("button", { name }));
     // Import is a step of the same drawer, with Back (Cust-MCP-Add-flows #4).
     await pick.getByRole("button", { name: /^Import from other tools/ }).click();
     const importing = page.getByRole("dialog", { name: "Import from other tools", exact: true });
@@ -436,6 +438,8 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     await expect(pick).toContainText("Pasting JSON or TOML from another tool lists every server it holds, ready to import.");
     await expect(pick.getByRole("button", { name: /^Custom server/ })).toHaveCount(0);
     await expect(pick).not.toContainText("Adds to");
+    await expectLinkRowHintReadable(page, pick.getByRole("button", { name: /^Add as a custom server/ }));
+    check("The small text of a row that opens something stays readable under the pointer, in both themes", true);
     await pick.getByRole("button", { name: /^Add as a custom server/ }).click();
     const add = page.getByRole("dialog", { name: "Custom server", exact: true });
     await expect(add.getByLabel("Name", { exact: true })).toHaveValue("shared");

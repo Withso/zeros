@@ -21,6 +21,7 @@ const MODEL = source(
 );
 const MENU = source("apps/desktop/src/renderer/shell/sidebar-workspace-menu.tsx");
 const GROUP_HEADER = source("apps/desktop/src/renderer/shell/sidebar-group-header.tsx");
+const REORDER_LIST = source("apps/desktop/src/renderer/shell/sidebar-reorder-list.tsx");
 
 /** The literal class string assigned to a top-level `const NAME = "…"`. */
 function classConstant(src: string, name: string): string {
@@ -404,7 +405,7 @@ describe("sidebar collapse and geometry", () => {
     // Every header (section, group, sub-group, repository) is one 28px row.
     expect(classConstant(HEADER, "REPOSITORY_HEADER_CLS")).toMatch(/\bh-7\b/);
     expect(classConstant(GROUP_HEADER, "SIDEBAR_GROUP_HEADER_CLS")).toMatch(/\bh-7\b/);
-    expect(SIDEBAR).toContain('<div className="flex flex-col gap-0.5">');
+    expect(classConstant(REORDER_LIST, "LIST_CLS")).toMatch(/\bflex flex-col gap-0\.5\b/);
     expect(SIDEBAR).toContain('className="flex flex-col gap-0.5 empty:hidden"');
     expect(SIDEBAR).toContain("label={section.label}");
     expect(SIDEBAR).toContain("setSidebarSectionCollapsed(id, !collapsed)");

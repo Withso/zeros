@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { Workspace } from "../../platform/git";
+import type { PendingWorkspaceCreate } from "../../state/pending-workspaces";
 import { SIDEBAR_VIEW_DEFAULTS } from "../../state/sidebar-list-preferences";
 import type { Project } from "../../state/projects-store";
 import { OWN_SECTION_VIEW_DEFAULTS, type OwnSectionView } from "../../state/sidebar-section-view";
 import type { OwnSectionId } from "../../state/sidebar-sections";
 import { deletedRowsLine } from "../../state/sidebar-section-actions";
 import { sectionPaletteEntries } from "../command-palette-model";
+import { addWorkspaceMatches, addWorkspaceRows } from "../sidebar-add-workspaces-model";
 import { sidebarProjectionArgs } from "../sidebar-projection";
 import { filterSidebarWorkspaces, NO_SIGNAL, sidebarFilterCounts, type SidebarWorkspaceSignal } from "../sidebar-view-model";
 import { buildSidebarSections, buildSidebarWorkspaceEntries, sidebarDrawnItems, sidebarNeighborAfterRemoval, sidebarWorkspaceItems, type SidebarSectionId } from "../sidebar-workspace-model";
@@ -21,12 +23,12 @@ const projects = [project("alpha"), project("beta"), project("empty")];
 const rows = [workspace("alpha", "a1", 40), workspace("alpha", "a2", 30), workspace("beta", "b1", 20), workspace("beta", "b2", 10)];
 const GROUPINGS = [null, "repository", "status", "placement", "owner", "recency", "pr"] as const;
 
-function build(places: Record<string, SidebarSectionId | null>, options: { grouping?: (typeof GROUPINGS)[number]; workspaces?: Workspace[]; sharing?: boolean; hiddenGroups?: string[]; expanded?: Set<string>; hideEmptyGroups?: boolean } = {}) {
+function build(places: Record<string, SidebarSectionId | null>, options: { grouping?: (typeof GROUPINGS)[number]; workspaces?: Workspace[]; sharing?: boolean; hiddenGroups?: string[]; expanded?: Set<string>; hideEmptyGroups?: boolean; pending?: PendingWorkspaceCreate[] } = {}) {
   const { grouping = "repository", workspaces = rows, sharing = false, hiddenGroups, expanded } = options;
   const view = { ...SIDEBAR_VIEW_DEFAULTS, hideEmptyGroups: !!options.hideEmptyGroups, hiddenGroups: grouping && hiddenGroups ? { [grouping]: hiddenGroups } : {} };
   return buildSidebarSections({
     filter: grouping === "repository" ? "grouped" : grouping === "status" ? "status" : "ungrouped",
-    projects, workspaces, pending: [], sharing, ownSections: own, expandedWorkspaceIds: expanded,
+    projects, workspaces, pending: options.pending ?? [], sharing, ownSections: own, expandedWorkspaceIds: expanded,
     sectionOf: row => row.id in places ? places[row.id]! : "mine",
     ...sidebarProjectionArgs({ view, sort: "created", groupingId: grouping, projects, unifiedPlacements: false,
       signalOf: () => ({}) as never, activeAt: () => undefined, ownerOf: () => "mine", islandOf: () => null, keepWorkspaceId: null }),
@@ -89,6 +91,79 @@ describe("own sections in the sidebar", () => {
   });
 });
 
+describe("a workspace that is still being made", () => {
+  const pending = (token: string, extra: Partial<PendingWorkspaceCreate> = {}): PendingWorkspaceCreate =>
+    ({ token, repoRoot: "/repos/alpha", repoSlug: "alpha", organizationId: null, placement: "local", startedAt: 1, ...extra });
+  const shown = (create: PendingWorkspaceCreate, options: Parameters<typeof build>[1] = {}) =>
+    Object.fromEntries(listed(build({ a1: "pinned" }, { workspaces: [rows[0]!], pending: [create], sharing: true, ...options })));
+
+  it.each(GROUPINGS)("shows in the section chosen in Create, and nowhere else, grouped by %s", grouping => {
+    expect(shown(pending("new", { sectionId: WAITING }), { grouping })).toEqual({ Pinned: ["a1"], "This week": [], Waiting: ["pending:new"], "My workspaces": [] });
+    expect(shown(pending("new"), { grouping })["My workspaces"]).toEqual(["pending:new"]);
+  });
+
+  it("goes to My workspaces when its section is gone, and shows past a hidden group", () => {
+    expect(shown(pending("new", { sectionId: "own-gone" }))["My workspaces"]).toEqual(["pending:new"]);
+    expect(shown(pending("new", { sectionId: WEEK }), { hiddenGroups: ["project-alpha"] })["This week"]).toEqual(["pending:new"]);
+  });
+
+  it("shows a first cloud workspace in its section, before its repository is known here", () => {
+    const cloud = pending("cloud", { repoRoot: "cloud-create:1", repoSlug: "cloud-new", placement: "cloud", organizationId: "org",
+      repository: { name: "fresh", originUrl: "https://github.com/withso/fresh.git" }, sectionId: WEEK });
+    expect(shown(cloud)["This week"]).toEqual(["pending:cloud"]);
+  });
+});
+
+describe("what Add workspaces offers", () => {
+  const family = [workspace("alpha", "parent", 40, { title: "Launch page" }), workspace("alpha", "child", 30, { parentWorkspaceId: "parent" }), ...rows.slice(2),
+    workspace("beta", "far", 5, { placement: "remote" } as Partial<Workspace>), workspace("beta", "theirs", 4)];
+  const signals: Record<string, Partial<SidebarWorkspaceSignal>> = { child: { working: true }, b1: { unread: true } };
+  /** `visible` is what the list's filters leave; `views` are the sections' own. */
+  const offered = (places: Record<string, SidebarSectionId | null>, visible = family, views: Partial<Record<OwnSectionId, Partial<OwnSectionView>>> = {}, grouping: "repository" | "status" = "repository") => {
+    const ownSections = own.map(section => views[section.id] ? { ...section, view: { ...OWN_SECTION_VIEW_DEFAULTS, ...views[section.id] } } : section);
+    return addWorkspaceRows({ target: WEEK, workspaces: family, ownSections, repositoryName: project => `${project.name} repo`,
+      build: instead => buildSidebarSections({ filter: grouping === "status" ? "status" : "grouped", projects, workspaces: visible, allWorkspaces: family, pending: [], sharing: true, ownSections,
+        sectionOf: row => row.id in places ? places[row.id]! : "mine",
+        ...sidebarProjectionArgs({ view: SIDEBAR_VIEW_DEFAULTS, sort: "created", groupingId: grouping, projects, unifiedPlacements: false,
+          signalOf: row => ({ ...NO_SIGNAL, ...signals[row.id] }), activeAt: () => undefined, ownerOf: () => "mine", islandOf: () => null, keepWorkspaceId: null }),
+        ...instead }) });
+  };
+
+  it("lists every workspace that isn't there yet, unsorted ones first and pinned ones last, with where each is now", () => {
+    expect(offered({ b1: "pinned", b2: WAITING, theirs: "following" }).map(row => [row.workspace.id, row.repository, row.place])).toEqual([
+      ["parent", "alpha repo", "My workspaces"], ["child", "alpha repo", "My workspaces"], ["theirs", "beta repo", "Following"],
+      ["b2", "beta repo", "Waiting"], ["b1", "beta repo", "Pinned"],
+    ]);
+    // A child that came along with its parent is there already.
+    expect(offered({ parent: WEEK, b1: WEEK, b2: WEEK, theirs: null })).toEqual([]);
+  });
+
+  it("offers the ones a filter hides too, and knows that they stay hidden", () => {
+    const rows = offered({ theirs: null }, family.filter(row => row.repoSlug !== "beta"));
+    expect(rows.map(row => [row.workspace.id, row.filtered])).toEqual([["parent", false], ["child", false], ["b1", true], ["b2", true]]);
+  });
+
+  it("reads a section's own Group and Filter: what stands in it now, and what it would hide", () => {
+    const filtered = (rows: ReturnType<typeof offered>) => rows.map(row => [row.workspace.id, row.place, row.filtered]);
+    // Another section hides b2, which this one shows; this one hides all that is read.
+    expect(filtered(offered({ theirs: null, b1: WAITING, b2: WAITING }, family, { [WAITING]: { unreadOnly: true } }))).toEqual([
+      ["parent", "My workspaces", false], ["child", "My workspaces", false], ["b1", "Waiting", false], ["b2", "Waiting", false]]);
+    expect(filtered(offered({ theirs: null }, family, { [WEEK]: { unreadOnly: true } })).filter(([, , hidden]) => !hidden).map(([id]) => id)).toEqual(["b1"]);
+    // The list's groups part this child from its parent; without groups it came along.
+    const without = (view: Partial<OwnSectionView>) => offered({ theirs: null, parent: WEEK }, family, { [WEEK]: view }, "status").map(row => row.workspace.id);
+    expect(without({ sort: "name" })).toEqual(expect.arrayContaining(["child", "b1", "b2"]));
+    expect(without({ group: "none", statuses: ["idle"] })).toEqual(["b1", "b2"]);
+  });
+
+  it("finds one by its name and by its repository", () => {
+    const found = (query: string) => offered({ theirs: null }).filter(row => addWorkspaceMatches(row, query)).map(row => row.workspace.id);
+    expect(found("  ")).toEqual(["parent", "child", "b1", "b2"]);
+    expect(found("LAUNCH")).toEqual(["parent"]);
+    expect(found("beta 1")).toEqual(["b1"]);
+    expect(found("nothing")).toEqual([]);
+  });
+});
+
 describe("a section's own Group, Sort and Filter", () => {
   const signals: Record<string, Partial<SidebarWorkspaceSignal>> = { a2: { working: true }, b1: { awaiting: "input", unread: true }, b2: { unread: true } };
   const signalOf = (row: Workspace) => ({ ...NO_SIGNAL, ...signals[row.id] });
@@ -96,11 +171,11 @@ describe("a section's own Group, Sort and Filter", () => {
   const pr = (prState: string) => ({ prNumber: 7, prState, prUrl: "https://github.com/example/alpha/pull/7" }) as Partial<Workspace>;
   /** a1, a2, b1 and b2 in This week, which has `own`; the rest stays in My workspaces. */
   function week(own: Partial<OwnSectionView>, options: { grouping?: (typeof GROUPINGS)[number]; workspaces?: Workspace[]; places?: Record<string, SidebarSectionId | null>;
-    view?: Partial<typeof SIDEBAR_VIEW_DEFAULTS>; repositoryIds?: string[]; open?: string; expanded?: Set<string> } = {}) {
+    view?: Partial<typeof SIDEBAR_VIEW_DEFAULTS>; repositoryIds?: string[]; open?: string; expanded?: Set<string>; pending?: PendingWorkspaceCreate[] } = {}) {
     const { grouping = "repository", workspaces = rows, places = { a1: WEEK, a2: WEEK, b1: WEEK, b2: WEEK } } = options;
     const view = { ...SIDEBAR_VIEW_DEFAULTS, ...options.view };
     return buildSidebarSections({
-      filter: grouping === "repository" ? "grouped" : grouping === "status" ? "status" : "ungrouped", projects, pending: [], sharing: false,
+      filter: grouping === "repository" ? "grouped" : grouping === "status" ? "status" : "ungrouped", projects, pending: options.pending ?? [], sharing: false,
       workspaces: filterSidebarWorkspaces(workspaces, view, signalOf), allWorkspaces: workspaces, repositoryIds: options.repositoryIds, expandedWorkspaceIds: options.expanded,
       ownSections: [{ id: WEEK, name: "This week", view: { ...OWN_SECTION_VIEW_DEFAULTS, ...own } }, { id: WAITING, name: "Waiting" }],
       sectionOf: row => places[row.id] ?? "mine",
@@ -211,6 +286,12 @@ describe("a section's own Group, Sort and Filter", () => {
     expect(seen({ statuses: ["working"] })).toEqual([["This week", [mine.id], 2], ["Following", [quiet.id], undefined], ["My workspaces", [], undefined]]);
     expect(seen({ prStates: ["conflicts"] })[0]).toEqual(["This week", [theirs.id], 2]);
     expect(sidebarFilterCounts(cloudWeek({})[0]!.workspaces!, () => NO_SIGNAL, row => row === theirs ? "merge-conflicts" : null).prStates).toMatchObject({ open: 1, conflicts: 1, none: 1 });
+  });
+
+  it("shows a workspace that is still being made, whatever its Group and Filter", () => {
+    const create: PendingWorkspaceCreate = { token: "new", repoRoot: "/repos/alpha", repoSlug: "alpha", organizationId: null, placement: "local", startedAt: 1, sectionId: WEEK };
+    const section = week({ group: "none", statuses: ["working"] }, { pending: [create] })[0]!;
+    expect([kinds(section), ids(section.entries).sort(), hidden(section)]).toEqual([["row"], ["a2", "pending:new"], ["a1", "b1", "b2"]]);
   });
 
   it("is where an archive lands: never on a row that the section hides", () => {

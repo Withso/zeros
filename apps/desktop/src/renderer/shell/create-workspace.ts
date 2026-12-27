@@ -29,6 +29,7 @@ import { createComposerDraftKey } from "../state/create-composer-drafts";
 // direct-create flow because Design has no agent prompt.
 // ──────────────────────────────────────────────────────────
 
+import { openCreateSection } from "./dispatcher/create-section";
 import { prepareProjectFolder } from "./project-folder-setup";
 import { dbDeleteChat } from "../features/agent/agent-history-client";
 import { discardQueuedContextGraphWrites } from "../features/agent/composer-editor/context-graph-staging";
@@ -49,7 +50,7 @@ import { pendingWorkspaceIdentity } from "../shared/lib/workspace-name";
 import { normalizeProjectRoot, type Project } from "../state/projects-store";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import { spawnPreparedDefaultChat } from "../state/spawn-default-chat";
-import type { useWorkspaceDispatch } from "../state/store";
+import type { ChatThread, useWorkspaceDispatch } from "../state/store";
 import {
   notifyWorkspacesChanged,
   peekWorkspacesFor,
@@ -67,6 +68,19 @@ import { localWorkShowsEverywhere, localWorkspaceOwner } from "../features/team/
 
 type Dispatch = ReturnType<typeof useWorkspaceDispatch>;
 
+export function toastCreateFailure(title: string, error: unknown): void {
+  if (isGitErrorShape(error)) {
+    toast.error(`${title}: ${error.message}`, {
+      description: error.remediation ?? error.causeMessage ?? undefined,
+    });
+  } else {
+    const message = error instanceof Error ? error.message : String(error);
+    toast.error(`${title}: ${message}`);
+  }
+}
+
+export const FORK_FAILED = "Couldn't fork to new workspace";
+
 export async function createWorkspaceForProject(args: {
   project: Project;
   dispatch: Dispatch;
@@ -76,14 +90,25 @@ export async function createWorkspaceForProject(args: {
   /** Fork the new worktree off this ref instead of the repo's default branch
    *  (the Create page's "Create from…" base). */
   baseBranch?: string;
+  /** Copy this workspace instead of starting from the base branch, and open
+   *  `chat` in the copy. */
+  fork?: {
+    workspaceId: string;
+    leaveBehind: string[];
+    chat: (folder: string) => ChatThread;
+    /** The copy failed: `chat` is about to go. */
+    onRollback: (chat: ChatThread) => void;
+  };
 }): Promise<boolean> {
-  const { project, dispatch } = args;
+  const { project, dispatch, fork } = args;
+  const failed = fork ? FORK_FAILED : "Couldn't create workspace";
   const kind = args.kind === "design" ? "design" : "code";
   const baseBranch = args.baseBranch?.trim() || undefined;
   const organization = getActiveOrganizationSnapshot();
   // Local projects create on this Mac under every owner once Local work shows everywhere.
   const createsHere = localWorkShowsEverywhere() && !isCloudWorkspace(project.repoRoot);
   if (organization && !organization.isPersonal && !createsHere) {
+    openCreateSection();
     dispatch({ type: "OPEN_CREATE_PAGE", projectId: project.id });
     return true;
   }
@@ -119,14 +144,7 @@ export async function createWorkspaceForProject(args: {
       ...(kind === "design" ? { kind } : {}),
     });
   } catch (error: unknown) {
-    if (isGitErrorShape(error)) {
-      toast.error(`Couldn't create workspace: ${error.message}`, {
-        description: error.remediation ?? error.causeMessage ?? undefined,
-      });
-    } else {
-      const message = error instanceof Error ? error.message : String(error);
-      toast.error(`Couldn't create workspace: ${message}`);
-    }
+    toastCreateFailure(failed, error);
     return false;
   }
   // Native bridge availability can change while prepare crosses the bridge.
@@ -158,6 +176,7 @@ export async function createWorkspaceForProject(args: {
           folder: prepared.path,
           repoRoot: project.repoRoot,
           dispatch,
+          ...(fork ? { chat: fork.chat(prepared.path) } : {}),
         })
       : null;
   if (!chat) {
@@ -173,6 +192,7 @@ export async function createWorkspaceForProject(args: {
     discardQueuedContextGraphWrites(prepared.path);
     clearWorkspaceSettling(prepared.path);
     if (chat) {
+      fork?.onRollback(chat);
       dispatch({ type: "CONSUME_AUTO_SEND", chatId: chat.id });
       dispatch({ type: "DELETE_CHAT", id: chat.id });
       void dbDeleteChat(chat.id).catch(() => {});
@@ -194,6 +214,7 @@ export async function createWorkspaceForProject(args: {
       ...owner,
       ...(kind === "design" ? { kind } : {}),
       ...(baseBranch ? { baseBranch } : {}),
+      ...(fork ? { fork: { workspaceId: fork.workspaceId, leaveBehind: fork.leaveBehind } } : {}),
       ...(chat?.agentId ? { agentId: chat.agentId } : {}),
       preparedId: prepared.workspaceId,
 
@@ -269,14 +290,7 @@ export async function createWorkspaceForProject(args: {
       // validation effect sees the absent row and chooses a valid destination.
       rollbackOptimisticChat();
       notifyWorkspacesChanged(project.repoSlug);
-      if (isGitErrorShape(error)) {
-        toast.error(`Couldn't create workspace: ${error.message}`, {
-          description: error.remediation ?? error.causeMessage ?? undefined,
-        });
-      } else {
-        const message = error instanceof Error ? error.message : String(error);
-        toast.error(`Couldn't create workspace: ${message}`);
-      }
+      toastCreateFailure(failed, error);
     }
   }
   return true;

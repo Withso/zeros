@@ -348,6 +348,7 @@ import {
 import { collectPendingQuestionToolCallIds } from "./pending-question-tools";
 import {
   windowOlderMessages as ipcWindowOlderMessages,
+  probeOlderMessages,
   cachedWindowOlderMessages as ipcCachedWindowOlderMessages,
   truncateMessagesFrom as ipcTruncateMessagesFrom,
   persistTranscriptRow,
@@ -3005,7 +3006,7 @@ function AgentChatBody({
       try {
         const cached = slot.transcriptState === "loading" && isCloudWorkspace(slot.cwd) ? slot.transcriptPresentation?.cloudCache : undefined;
         const rows = cached ? (await ipcCachedWindowOlderMessages(chatId, 1, oldest.id, cached))?.messages ?? null
-          : await ipcWindowOlderMessages(chatId, 1, oldest.id);
+          : await probeOlderMessages(chatId, oldest.id);
         if (cancelled) return;
         const current = useSessionsStore.getState().sessions[chatId];
         if (!canApplyHistoryPage(slot, current)) return;
@@ -3134,7 +3135,6 @@ function AgentChatBody({
         // reader holds expanded history — see the re-arm effect below.
         historyExpanded: true,
       });
-      if (older.length < LOAD_OLDER_PAGE) setHasOlder(false);
     } catch (err) {
       if (
         olderPageRequestRef.current === request &&
@@ -3174,7 +3174,7 @@ function AgentChatBody({
     try {
       const read = await readHistoryThrough(
         (cursor) => readOlderHistoryPage(chatId, slot, cursor, LOAD_OLDER_PAGE),
-        { cursor: oldest.id, targetId: id, pageSize: LOAD_OLDER_PAGE, maxPages: LOAD_THROUGH_MAX_PAGES, isCurrent: current },
+        { cursor: oldest.id, targetId: id, maxPages: LOAD_THROUGH_MAX_PAGES, isCurrent: current },
       );
       if (!read) return;
       const { found, exhausted, cachedPage } = read;

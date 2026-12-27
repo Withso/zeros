@@ -166,6 +166,13 @@ describe("sidebar workspace list", () => {
     expect(kept[0]).toMatchObject({ kind: "group", concealed: true });
   });
 
+  it("leaves a plain folder where it is when repositories change places around it", () => {
+    const names = (groupOrder?: string[]) => buildSidebarWorkspaceEntries({ filter: "grouped", projects: [alpha, folder, beta, empty], workspaces: [], pending: [], groupOrder })
+      .map(entry => entry.kind === "repository" || entry.kind === "folder" ? entry.project : entry.kind);
+    expect(names()).toEqual([alpha, folder, beta, empty]);
+    expect(names([empty.id, alpha.id, beta.id])).toEqual([empty, folder, alpha, beta]);
+  });
+
   it.each(["grouped", "status", "ungrouped"] as const)("uses real activity in %s while preserving Created ordering", filter => {
     const args = { filter, projects: [alpha], workspaces: [workspace("alpha", "old", 1), workspace("alpha", "new", 5)], pending: [],
       activity: { activeAtByWorkspaceId: new Map([["old", 100]]) } };
