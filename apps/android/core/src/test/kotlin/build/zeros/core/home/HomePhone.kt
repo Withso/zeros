@@ -17,10 +17,14 @@ import build.zeros.core.chat.FakeHistory
 import build.zeros.core.chat.FakeSavedChats
 import build.zeros.core.chat.KeptChats
 import build.zeros.core.link.FakeWorkspace
+import build.zeros.core.send.FakePrompts
+import build.zeros.core.send.FakeSavedSends
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
@@ -39,8 +43,14 @@ internal class HomePhone(
     val account = AccountKey("alpha", "me")
     val saved = FakeSavedReads()
     val savedChats = FakeSavedChats()
+    val savedSends = FakeSavedSends()
+    val hasNetwork = MutableStateFlow(true)
+    val prompts = FakePrompts()
     val history = FakeHistory()
     val machine = FakeWorkspace()
+
+    /** Who answers about sessions. */
+    var sessions: suspend (HttpRequest) -> HttpResponse = history::send
     var now: Instant = Instant.ofEpochSecond(1_766_000_000)
     val clock =
         object : Clock() {
@@ -85,6 +95,10 @@ internal class HomePhone(
                 preferences = HomePreferences(account, saved, saves, scope),
                 saved = saved,
                 keptChats = KeptChats(account, savedChats, test.backgroundScope),
+                savedSends = savedSends,
+                sends = true,
+                isOnline = hasNetwork,
+                isCloudOff = flowOf(false),
                 saves = saves,
                 scope = scope,
                 clock = clock,
@@ -95,7 +109,8 @@ internal class HomePhone(
 
     private suspend fun send(request: HttpRequest): HttpResponse {
         if (!isOnline) throw IOException()
-        if (request.url.endsWith("/history")) return history.send(request)
+        if (request.url.endsWith("/history")) return sessions(request)
+        if ("/prompts" in request.url) return prompts.send(request)
         if ("/connect?" in request.url) return machine.send(request)
         val uri = URI(request.url)
         val path = uri.path.removePrefix("/v1/cloud-v2/")

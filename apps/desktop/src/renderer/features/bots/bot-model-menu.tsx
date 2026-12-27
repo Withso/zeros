@@ -24,6 +24,7 @@ import {
   botEffortLabel,
   changeAgent,
   changeModel,
+  fastHint,
   modelLabel,
   modelOf,
   type ModelChoice,
@@ -56,6 +57,7 @@ export function BotModelMenu({
   const fastModels = options.agents.flatMap((entry) => entry.models.filter((item) => item.supportsFast).map((item) => item.label));
   const fastWhy = model?.supportsFast ? null
     : fastModels.length ? `Fast is available on ${fastModels.join(", ")} only.` : "Fast isn’t available in this organization.";
+  const fastFor = fastWhy ? fastHint(options, choice.agent) : null;
   return (
     <DropdownMenu modal={false}>
       <DropdownMenuTrigger disabled={disabled} aria-label={triggerLabel} data-bot-model-trigger="" className={triggerClassName}>
@@ -132,6 +134,8 @@ export function BotModelMenu({
             )}
           >
             <span className="min-w-0 flex-1">Fast</span>
+            {/* The switch's description says it in full. */}
+            {fastFor && <span className="text-fg3 truncate" aria-hidden="true" data-bot-fast-hint="">{fastFor}</span>}
             <Switch
               aria-label="Fast"
               aria-describedby={fastWhy ? `${ids}-fast` : undefined}

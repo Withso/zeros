@@ -8,6 +8,7 @@ import { cn } from "@/renderer/shared/ui/cn";
 import { ListRow } from "@/renderer/shared/ui/primitives/list-row";
 import type { AgentMessage, AgentToolMessage } from "../use-agent-session";
 import { useTurnDisclosure } from "../turn-disclosures";
+import { useFindFold } from "../find/find-folds";
 import { useShowAllSteps } from "../../settings/show-all-steps";
 import { metaForEvent } from "./event-meta";
 import { mcpErrorLine, type McpToolCall } from "./mcp-tool-presentation";
@@ -46,6 +47,7 @@ export function foldMcpServerCalls<T extends { kind: string; id: string; event?:
 
 export function McpServerCalls({ run, ctx }: { run: McpServerRun; ctx: RendererContext }) {
   const [open, setOpen] = useTurnDisclosure<boolean>(run.events[0]!.id, "mcp-server", useShowAllSteps());
+  useFindFold({ open, reveal: () => setOpen(true), holds: ({ path }) => run.events.some((event) => path.includes(event.id)) });
   const failed = run.events.filter((event) => event.status === "failed");
   const reason = failed.map(mcpErrorLine).find(Boolean) ?? null;
   const count = `${run.events.length} calls`;

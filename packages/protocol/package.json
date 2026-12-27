@@ -129,6 +129,8 @@
     "./provider-notice-policy": "./src/provider-notice-policy.ts",
     "./codex-service-tiers": "./src/codex-service-tiers.ts",
     "./claude-bedrock": "./src/claude-bedrock.ts",
+    "./claude-vertex": "./src/claude-vertex.ts",
+    "./claude-route": "./src/claude-route.ts",
     "./model-version": "./src/model-version.ts",
     "./crypto": "./src/crypto/index.ts",
     "./reliable": "./src/reliable.ts",

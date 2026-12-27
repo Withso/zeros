@@ -18,9 +18,10 @@ Opening one is being built.
 Each group of screens is a part of its own, as `home` is. A new part comes with its first content. Every part but `app`
 declares every public name (`explicitApi`), so what it offers to the others is a decision.
 
-Nothing here depends on another app's code. Three inputs are shared: the design tokens, the recorded server replies in
+Nothing here depends on another app's code. Some inputs are shared: the design tokens, the recorded server replies in
 `apps/ios/Tests/ZerosCoreTests/Fixtures`, and the boards of the working mark in `apps/ios/AppTests/PuzzleVectors.json`.
-Both phone apps are tested with the last two. A change to any of them also runs the Android checks.
+Both phone apps are tested with the last two. The rules for attachments are compared with those of the desktop in
+`packages/protocol/src/attachment-policy.ts` and `long-paste.ts`. A change to any of them also runs the Android checks.
 
 ## Build and test
 
