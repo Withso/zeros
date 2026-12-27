@@ -6,6 +6,7 @@ import { authorizeCloudBotOwner } from "./bots.js";
 import { configureCloudPersonal } from "../db-context.js";
 import { CloudGithubConnectionStore } from "./github-connections-store.js";
 import { CloudGithubConnections } from "./github-connections.js";
+import { CLOUD_SOURCE_ADMISSION_MS, CloudV2SourceAuthority } from "./source-authority.js";
 import { CloudProjects } from "./projects.js";
 import { CloudRepositoryLevels } from "./repository-levels.js";
 import { executionFixture, type ExecutionFixture } from "./execution/test-fixture.js";
@@ -99,7 +100,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Personal Cloud Bots", () => {
     expect((await send(path)).status).toBe(202);
     expect(await machine()).toEqual({ id, state: "starting" });
   });
-  it("reads verified answers and reports after expiry but fails closed on revocation or GitHub failure", async () => {
+  async function protectedHistory() {
     const path = await make();
     const { id, answer, finish } = await running(path);
     await answer();
@@ -131,6 +132,48 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Personal Cloud Bots", () => {
       FROM cloud_v2_bot_turns CROSS JOIN generate_series(2,3) n WHERE workspace_id=$1`, [id, JSON.stringify([read]), report]);
     const messages = path + "/messages";
     const file = messages + "/" + report + "/file";
+    let now = Date.now();
+    const authority = () => new CloudV2SourceAuthority(pool, github, () => now);
+    let source = authority();
+    const authorize = vi.spyOn(f.cp.routes.bots!, "authorize").mockImplementation((org, user, targets) =>
+      source.targets(org, user, targets, true, { nameDenied: true, parallel: true }));
+    return { path, messages, file, project, credential, scope, github, fetcher, authorize,
+      respond(status: number) { contents = status; },
+      advance() { now += CLOUD_SOURCE_ADMISSION_MS; },
+      resetCache() { source = authority(); } };
+  }
+  it("reuses active Pro verification through a temporary failure but never after expiry", async () => {
+    const { path, messages, file, fetcher, authorize, respond, advance } = await protectedHistory();
+    expect((await f.call(messages)).status).toBe(200);
+    expect(fetcher).toHaveBeenCalled();
+    fetcher.mockClear();
+    respond(503);
+    expect((await history(path)).messages).toContainEqual(expect.objectContaining({ text: "Protected 3" }));
+    expect((await f.call(file)).status).toBe(200);
+    expect(fetcher).not.toHaveBeenCalled();
+    advance();
+    expect((await history(path)).messages).toContainEqual(expect.objectContaining({ text: "Protected 3" }));
+    await vi.waitFor(() => expect(fetcher.mock.calls.some(([url]) => String(url).includes("/branches"))).toBe(true));
+    authorize.mockClear();
+    await expire();
+    expect((await f.call(messages)).status).toBe(503);
+    expect(authorize).not.toHaveBeenCalled();
+  });
+  it("asks for a retry if a repository joins the project during verification", async () => {
+    const { messages, github, project } = await protectedHistory();
+    await expire();
+    const verify = github.verifyBotHistory.bind(github);
+    vi.spyOn(github, "verifyBotHistory").mockImplementationOnce(async (...args) => {
+      await verify(...args);
+      await pool.query(`INSERT INTO cloud_project_repositories (project_id, position, repository, repository_id)
+        VALUES ($1,1,'example/other','43')`, [project.id]);
+    });
+    const response = await f.call(messages);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ error: { code: "bot_source_unverified" } });
+  });
+  it("reads verified answers and reports after expiry but fails closed on revocation or GitHub failure", async () => {
+    const { path, messages, file, project, credential, scope, fetcher, respond, resetCache } = await protectedHistory();
     const cursor = async () => (await (await f.call(path + "/events")).json()).cursor;
     const before = await cursor();
     for (const expired of [false, true]) {
@@ -147,14 +190,18 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Personal Cloud Bots", () => {
       expect(await (await f.call(file)).json()).toEqual({ name: "private.md", markdown: "private" });
       expect((await f.call(file, "GET", undefined, f.viewer)).status).toBe(404);
       for (const status of [403, 503]) {
-        contents = status;
+        resetCache();
+        respond(status);
         for (const url of [messages, messages + "?after=2", file]) {
           const denied = await f.call(url);
           expect(denied.status).toBe(status);
-          expect(await denied.text()).not.toMatch(/Protected|private|example\/web/);
+          const body = await denied.json();
+          expect(body.error.code).toBe(status === 403 ? "bot_source_denied" : "bot_source_unverified");
+          expect(JSON.stringify(body)).not.toMatch(/Protected|private|example\/web/);
         }
       }
-      contents = 200;
+      respond(200);
+      resetCache();
     }
     expect(fetcher).toHaveBeenCalled();
     await renew();

@@ -456,30 +456,37 @@ export class CloudBotConversations {
     const { bot } = selection;
     if (!personal) return this.checkContext(bot, sources);
     if (!sources.length) return;
-    const github = this.routes.githubConnections;
     const denied = () => new HttpError(403, "bot_source_denied", "You no longer have access to a repository this Bot has read from.");
     const retry = () => new HttpError(503, "bot_source_unverified", "Couldn’t verify repository access. Try again.");
-    if (!github) throw retry();
+    const projectIds = [...new Set(sources.map(s => s.projectId))];
     // Normal project APIs require active Cloud. Read only repository identities
     // for this owner's approved history and compare again after remote verification.
     const current = () => withSystemTx(this.pool, async tx => {
-      await this.authorize(tx, selection, false, "history");
+      const { proRequired } = await this.authorize(tx, selection, false, "history");
       const rows = (await tx.query<ContextSource>(`SELECT p.id AS "projectId",r.repository,r.repository_id AS "repositoryId"
         FROM cloud_projects p JOIN cloud_project_repositories r ON r.project_id=p.id
         WHERE p.org_id=$1 AND (p.level='organization' OR p.owner_user_id=$2) AND p.id=ANY($3::uuid[])
-        ORDER BY p.id,r.position`, [bot.organizationId, bot.ownerUserId, [...new Set(sources.map(s => s.projectId))]])).rows;
+        ORDER BY p.id,r.position`, [bot.organizationId, bot.ownerUserId, projectIds])).rows;
       if (sources.some(s => !rows.some(r => r.projectId === s.projectId && r.repositoryId === s.repositoryId && r.repository === s.repository)))
         throw denied();
-      return rows;
+      return { proRequired, repositories: rows };
     });
-    const repositories = await current();
+    const before = await current();
     try {
-      await github.verifyBotHistory(bot, repositories);
+      if (before.proRequired) {
+        const github = this.routes.githubConnections;
+        if (!github) throw retry();
+        await github.verifyBotHistory(bot, before.repositories);
+      } else {
+        // Keep the ordinary access cache and its per-project target limit.
+        await mapBounded(projectIds, 3, projectId => this.profiles.authorize(bot.organizationId, bot.ownerUserId,
+          before.repositories.filter(r => r.projectId === projectId).map(({ repository, repositoryId }) => ({ repository, repositoryId }))));
+      }
     } catch (error) {
       if (error instanceof HttpError && error.code === "github_repository_changed" || isGithubAccessRevoked(error)) throw denied();
       throw retry();
     }
-    if (!isDeepStrictEqual(await current(), repositories)) throw denied();
+    if (!isDeepStrictEqual(await current(), before)) throw retry();
   }
 
   // A resumed provider can quote any preceding read, even in a plain-text reply
