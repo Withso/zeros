@@ -32,14 +32,22 @@ class TurningTest {
         val story =
             Story().apply {
                 asks("first", summary = opus)
+                says("First answer")
+                asks("no answer", summary = sonnet.copy(status = "failed"))
                 asks("same", summary = opus.copy(model = "claude-opus-5-6", effort = "low"))
+                says("Same model")
                 asks("model", summary = sonnet)
                 asks("steer", joins = "ask-model", summary = opus)
+                says("Answer after steering")
                 asks("agent", summary = codex)
+                says("Codex answer")
                 asks("unknown", summary = null)
+                says("Unknown model")
                 asks("again", summary = opus)
+                says("Back to Opus")
                 switchesTo(sonnet.model)
                 asks("explicit", summary = sonnet)
+                says("After the explicit switch")
             }
         assertEquals(
             listOf(
