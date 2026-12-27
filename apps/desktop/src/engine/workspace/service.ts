@@ -4951,6 +4951,7 @@ export class WorkspaceService {
           base: optStr(params, "base"),
           head: optStr(params, "head"),
           rawPatch: params.rawPatch === true,
+          patchOnly: params.patchOnly === true,
           fullContext: params.fullContext === true,
           ignoreWhitespace: params.ignoreWhitespace === true,
           summaryLimit: optNum(params, "summaryLimit"),

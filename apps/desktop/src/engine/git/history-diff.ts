@@ -172,6 +172,7 @@ export async function historyDiff(
     | "filePath"
     | "oldFilePath"
     | "rawPatch"
+    | "patchOnly"
     | "summaryLimit"
     | "base"
     | "fullContext"

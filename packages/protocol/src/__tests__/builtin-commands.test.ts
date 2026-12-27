@@ -8,6 +8,7 @@ import {
   mergeCommands,
   slashCommandKind,
   slashCommandRunsOnPick,
+  zerosRunsCommand,
 } from "../builtin-commands";
 import type { AvailableCommand } from "../agent-events";
 
@@ -227,6 +228,39 @@ describe("slashCommandRunsOnPick", () => {
     for (const name of ["plan", "fast", "ultracode", "add-dir", "goal", "mcp", "model", "login"]) {
       expect(slashCommandRunsOnPick(name), name).toBe(true);
     }
+  });
+});
+
+describe("/restart", () => {
+  const offered = composerCommandsFor("claude");
+
+  it("is listed in order for Claude, and for no agent that has no such command", () => {
+    const names = offered.map((c) => c.name);
+    expect(names).toEqual([...names].sort((a, b) => a.localeCompare(b)));
+    expect(offered.find((c) => c.name === "restart")).toMatchObject({
+      description: "Restart Claude and resume this conversation",
+      kind: "command",
+    });
+    for (const id of ["codex", "cursor", "opencode", null]) {
+      expect(composerCommandsFor(id).some((c) => c.name === "restart"), String(id)).toBe(false);
+      expect(bareInlineSlashCommand(id, "/restart", false, composerCommandsFor(id))).toBeNull();
+    }
+  });
+
+  it("is inserted by a pick and runs only bare, where it is offered", () => {
+    expect(slashCommandRunsOnPick("restart")).toBe(false);
+    expect(bareInlineSlashCommand("claude", "/restart ", false, offered)).toBe("restart");
+    expect(bareInlineSlashCommand("claude", "/restart now please", false, offered)).toBeNull();
+    expect(bareInlineSlashCommand("claude", "/restart", true, offered)).toBeNull();
+    expect(bareInlineSlashCommand("claude", "/restart", false)).toBeNull();
+  });
+
+  it.each(["command", "skill"] as const)("gives way to a %s the person named restart", (kind) => {
+    const own: AvailableCommand = { name: "restart", description: "Restart the dev server", kind };
+    const commands = composerCommandsFor("claude", [own]);
+    expect(commands.filter((c) => c.name === "restart")).toEqual([own]);
+    expect(zerosRunsCommand(commands, "restart")).toBe(false);
+    expect(bareInlineSlashCommand("claude", "/restart", false, commands)).toBeNull();
   });
 });
 

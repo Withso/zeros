@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { Button } from "../../shared/ui";
+import { SkeletonLine } from "../../shared/ui/primitives/skeleton";
 import { MessageRow } from "../../shared/ui/primitives/message-row";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "../../shared/ui/primitives/sheet";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
@@ -12,7 +13,7 @@ import { message } from "./cloud-computer-store";
 import { relativeAge } from "./cloud-computer-model";
 import { BuildHistoryItem } from "./build-history";
 import { readyCopyBaseLine, readyCopyFailureLine, readyCopySubmodulesLine, readyCopyTriggerLabel } from "./ready-copy-copy";
-import { SettingsGroup, SettingsRow } from "./settings-ui";
+import { SettingsGroup, SettingsPageSection, SettingsRow } from "./settings-ui";
 
 /** Null: no ready copies here (setting off, older control plane, or not visible to this reader). */
 export const readyCopyCache = new KeyedAsyncCache<CloudReadyCopy | null>({ maxEntries: 32 });
@@ -21,6 +22,14 @@ export const readyCopyCache = new KeyedAsyncCache<CloudReadyCopy | null>({ maxEn
 export const readyCopyKey = (organizationId: string, projectId: string) =>
   JSON.stringify([CONTROL_PLANE_URL, getOrganizationStoreGeneration(), organizationId, projectId]);
 const absent = (error: unknown) => { if (error instanceof ControlPlaneError && error.status === 404) return null; throw error; };
+const maxAgeMs = 30_000;
+const readBuild = (organizationId: string, projectId: string) => getCloudReadyCopy(organizationId, projectId).catch(absent);
+
+export function prefetchReadyCopy(organizationId: string, projectId: string) {
+  void readyCopyCache.load(readyCopyKey(organizationId, projectId), () => readBuild(organizationId, projectId), { maxAgeMs })
+    .catch(() => {}); // The project page owns recovery.
+}
+
 const later = (iso: string | null, now: number) => {
   if (!iso) return null;
   const days = Math.round((Date.parse(iso) - now) / 86_400_000);
@@ -57,10 +66,16 @@ const duration = (start: string | null, end: string | null) => {
   return seconds < 90 ? `${seconds}s` : `${Math.round(seconds / 60)} min`;
 };
 
-/** A project's ready copy on its project page, for whoever the server lets see it. */
-export function ReadyCopySection({ organizationId, projectId, active }: { organizationId: string; projectId: string; active: boolean }) {
-  const key = readyCopyKey(organizationId, projectId);
-  const read = useRecoveringRead(readyCopyCache, key, () => getCloudReadyCopy(organizationId, projectId).catch(absent), { enabled: active, maxAgeMs: 30_000 });
+type BuildProps = { organizationId: string; projectId: string; active: boolean; canEdit?: boolean; title?: string; description?: string };
+
+/** The heading belongs to the read, too. An unsupported project has no section. */
+export function ReadyCopySection(props: BuildProps) {
+  const key = readyCopyKey(props.organizationId, props.projectId);
+  return <ProjectBuild key={key} cacheKey={key} {...props} />;
+}
+
+function ProjectBuild({ organizationId, projectId, active, canEdit, title = "Cloud", description, cacheKey }: BuildProps & { cacheKey: string }) {
+  const read = useRecoveringRead(readyCopyCache, cacheKey, () => readBuild(organizationId, projectId), { enabled: active, maxAgeMs });
   const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
   const [output, setOutput] = useState<{ generation: number; text: string } | null>(null);
   const copy = read.data;
@@ -74,7 +89,39 @@ export function ReadyCopySection({ organizationId, projectId, active }: { organi
     const timer = setInterval(refresh, READY_COPY_PROGRESS_MS);
     return () => clearInterval(timer);
   }, [visible, inProgress, refresh]);
-  if (!copy) return null;
+  // Keep a second click on Retry away from the build action that can appear on the right.
+  const retry = read.error && (
+    <SettingsRow
+      leading={<Button variant="secondary" onClick={refresh}>Retry</Button>}
+      label={<span role="alert">Couldn’t load build status.</span>}
+    />
+  );
+  const section = (children?: ReactNode) => (
+    <SettingsPageSection title={title} description={description}>
+      <SettingsGroup>{children}{retry}</SettingsGroup>
+    </SettingsPageSection>
+  );
+  if (!copy) {
+    if (read.error) return section();
+    if (copy === null) return null;
+    // Only project editors receive history. Reserve one build for them.
+    return section(<>
+      <div role="status" aria-label="Loading build status" aria-busy="true">
+        <div className="flex h-9 flex-col justify-center gap-2">
+          <SkeletonLine className="w-20" />
+          <SkeletonLine className="w-48" />
+        </div>
+      </div>
+      {canEdit && (
+        <div aria-hidden>
+          <div className="flex min-h-10 items-center gap-3">
+            <SkeletonLine className="w-16" />
+            <SkeletonLine className="w-40" />
+          </div>
+        </div>
+      )}
+    </>);
+  }
   const now = Date.now(), status = readyCopyStatus(copy.status, now), failure = copy.status.failure;
   const build = async () => {
     setBusy(true); setError(null);
@@ -84,12 +131,12 @@ export function ReadyCopySection({ organizationId, projectId, active }: { organi
     try { setOutput({ generation, text: await getCloudReadyCopyOutput(organizationId, projectId, generation) }); } catch (cause) { setError(message(cause)); }
   };
   if (!status && !copy.history?.length) {
-    if (!copy.base) return null;
+    if (!copy.base) return read.error ? section() : null;
     const waiting = readyCopyBaseLine(copy.base, now);
-    return <SettingsGroup><SettingsRow label={waiting.label} hint={waiting.hint} /></SettingsGroup>;
+    return section(<SettingsRow label={waiting.label} hint={waiting.hint} />);
   }
-  return (
-    <SettingsGroup>
+  return section(
+    <>
       {error && <MessageRow tone="error" role="alert" flush>{error}</MessageRow>}
       <SettingsRow label={status?.label ?? "Not built yet"} hint={[status?.hint, failure && readyCopyFailureLine(failure, now)].filter(Boolean).join(" ") || null}>
         {copy.canBuild && (
@@ -121,6 +168,6 @@ export function ReadyCopySection({ organizationId, projectId, active }: { organi
           <pre className="text-fg2 m-0 overflow-auto text-xs whitespace-pre-wrap">{output?.text}</pre>
         </SheetContent>
       </Sheet>
-    </SettingsGroup>
+    </>
   );
 }

@@ -14,6 +14,7 @@ import build.zeros.core.auth.SignInState
 import build.zeros.core.chat.KeptChats
 import build.zeros.core.chat.SavedChats
 import build.zeros.core.live.LiveConnection
+import build.zeros.core.send.SavedSends
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -68,6 +69,9 @@ public class AccountHome(
     private val accountPictures: AccountPictures,
     private val saved: SavedReads,
     savedChats: SavedChats,
+    private val savedSends: SavedSends,
+    /** Whether messages leave this phone. */
+    private val sends: Boolean,
     isOnline: Flow<Boolean>,
     private val scope: CoroutineScope,
     private val clock: Clock = Clock.systemUTC(),
@@ -80,6 +84,8 @@ public class AccountHome(
     private val keptChats = KeptChats(account, savedChats, scope)
     private val preferences = HomePreferences(account, saved, saves, scope)
     private val live = LiveConnection(session, account, api, streams)
+
+    private val hasNetwork = isOnline.stateIn(scope, SharingStarted.Eagerly, true)
 
     private val mutablePlace = MutableStateFlow<AccountPlace>(AccountPlace.Opening)
     public val place: StateFlow<AccountPlace> = mutablePlace.asStateFlow()
@@ -170,6 +176,13 @@ public class AccountHome(
                 preferences = preferences,
                 saved = saved,
                 keptChats = keptChats,
+                savedSends = savedSends,
+                sends = sends,
+                isOnline = hasNetwork,
+                isCloudOff =
+                    organizations.map { all ->
+                        all.find { it.id == organization.id }?.workspaceCapabilities?.cloud == false
+                    },
                 saves = saves,
                 scope = inside,
                 clock = clock,

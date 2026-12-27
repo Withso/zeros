@@ -175,6 +175,22 @@ describe("qualified cloud runtime connection target", () => {
 });
 
 describe("RuntimeClient correlated domain errors", () => {
+  it("rejects a transport size error even for a caller expecting a different reply type", async () => {
+    const client = new RuntimeClient();
+    const internals = client as unknown as {
+      pendingRequests: Map<string, unknown>;
+      handleIncoming: (message: unknown) => void;
+    };
+    const response = new Promise((resolve, reject) => {
+      internals.pendingRequests.set("large", { resolve, reject, timer: null });
+    });
+    internals.handleIncoming({
+      type: "AGENT_ERROR", requestId: "large", code: "RESPONSE_TOO_LARGE", message: "This result is too large.",
+    });
+    await expect(response).rejects.toThrow("This result is too large.");
+    expect(internals.pendingRequests.has("large")).toBe(false);
+  });
+
   it("resolves WORKSPACE_ERROR intact for workspaceOp to classify", async () => {
     const client = new RuntimeClient();
     let resolve!: (value: unknown) => void;
