@@ -33,7 +33,7 @@ import {
 } from "lucide-react";
 
 import { Button, Input, Textarea } from "../../shared/ui";
-import { CodeTextarea, Tooltip } from "@/renderer/shared/ui/primitives";
+import { CodeTextarea, Tooltip, TruncateStart } from "@/renderer/shared/ui/primitives";
 import { MessageRow } from "@/renderer/shared/ui/primitives/message-row";
 import { toast } from "../../shared/ui/primitives/elements";
 import { cn } from "@/renderer/shared/ui/cn";
@@ -1654,11 +1654,11 @@ function PathsSection({ project }: { project: Project }) {
               </span>
             </SettingsRow>
           )}
-          <SettingsRow label="Root path">
-            <Tooltip label={project.repoRoot}>
-              <span className="text-fg2 max-w-[60%] truncate text-sm">
+          <SettingsRow label="Root path" className="grid grid-cols-[auto_minmax(0,1fr)]">
+            <Tooltip label={project.repoRoot} className="wrap-anywhere">
+              <TruncateStart className="text-fg2 ml-auto select-text text-sm">
                 {project.repoRoot}
-              </span>
+              </TruncateStart>
             </Tooltip>
           </SettingsRow>
         </SettingsList>
