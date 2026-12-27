@@ -374,6 +374,7 @@ export class DesignEngine {
   }
 
   private renameDesignHistory(workspacePath: string, rename: DesignDirectoryRename): void {
+    this.agents.renamed(workspacePath, rename);
     const state = this.history.get(nodePath.resolve(workspacePath));
     if (!state) return;
     renameWorkspaceDesignHistory(state, rename);

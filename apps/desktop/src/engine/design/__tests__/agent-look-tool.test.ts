@@ -1,5 +1,5 @@
 import { DESIGN_TOOL_INPUTS } from "@zeros/design-runtime/agent-tools";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -206,4 +206,10 @@ it("refuses in the contract's words", async () => {
   const empty = path.join(folder, "empty");
   await mkdir(empty);
   await expect(look(designAgentPlace(empty, [{ id: "one", path: empty }]))).rejects.toMatchObject({ code: "no_design_folder" });
+});
+
+it("leaves out a Design folder that is hidden, though Git still has it", async () => {
+  const place = await alone(), meta = path.join(place.workingFolder, "Design/meta");
+  await rename(path.join(meta, "design.toml"), path.join(meta, "design.unregistered.toml"));
+  await expect(look(place)).rejects.toMatchObject({ code: "no_design_folder" });
 });

@@ -1,8 +1,7 @@
-import { existsSync } from "node:fs";
 import path from "node:path";
 import { DesignAgentToolError, formatDesignAddress, parseDesignAddress, type DesignAddress } from "@zeros/design-runtime/agent-tools";
 import type { DesignAgentMemory } from "./agent-memory";
-import { discoverDesignDirectories } from "./directory";
+import { liveDesignDirectories } from "./directory-listing";
 
 export { DesignAgentToolError };
 
@@ -10,6 +9,8 @@ export { DesignAgentToolError };
 export interface DesignAgentCheckout {
   workspaceId: string;
   root: string;
+  /** The repository it belongs to, whose settings it inherits. */
+  repoRoot: string;
   /** What an address has before a path in this checkout: empty when the agent
    * works in the checkout itself, `web/` when it works in the folder above. */
   prefix: string;
@@ -25,11 +26,11 @@ export interface DesignAgentPlace {
 
 /** The checkouts an agent reaches from its working folder. One that starts
  * inside a checkout names files from that checkout's own top. */
-export function designAgentPlace(workingFolder: string, checkouts: readonly { id: string; path: string }[], memory?: DesignAgentMemory): DesignAgentPlace {
+export function designAgentPlace(workingFolder: string, checkouts: readonly { id: string; path: string; repoRoot?: string }[], memory?: DesignAgentMemory): DesignAgentPlace {
   const inside = checkouts.find(checkout => `${workingFolder}/`.startsWith(`${checkout.path}/`));
   const top = inside?.path ?? workingFolder;
-  return { workingFolder: top, memory, checkouts: (inside ? [inside] : checkouts).map(({ id, path: root }) =>
-    ({ workspaceId: id, root, prefix: root === top ? "" : `${path.relative(top, root).split(path.sep).join("/")}/` })) };
+  return { workingFolder: top, memory, checkouts: (inside ? [inside] : checkouts).map(({ id, path: root, repoRoot = root }) =>
+    ({ workspaceId: id, root, repoRoot, prefix: root === top ? "" : `${path.relative(top, root).split(path.sep).join("/")}/` })) };
 }
 
 export interface DesignAgentFolder {
@@ -51,9 +52,7 @@ export interface DesignAgentTarget extends DesignAgentFolder {
 /** Every Design folder that is on disk, in checkout order. */
 export async function designAgentFolders({ checkouts, memory }: DesignAgentPlace): Promise<DesignAgentFolder[]> {
   const folders = await Promise.all(checkouts.map(async checkout =>
-    (await discoverDesignDirectories(checkout.root))
-      .filter(directory => existsSync(path.join(checkout.root, directory)))
-      .map(directory => ({ checkout, directory, address: `${checkout.prefix}${directory}/`, memory }))));
+    (await liveDesignDirectories(checkout.root)).map(directory => ({ checkout, directory, address: `${checkout.prefix}${directory}/`, memory }))));
   return folders.flat();
 }
 
