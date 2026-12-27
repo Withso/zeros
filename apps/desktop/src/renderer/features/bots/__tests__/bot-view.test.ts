@@ -142,6 +142,77 @@ describe("BotView", () => {
     expect(document.querySelector("[role='dialog']")).toBeNull();
   });
 
+  const FILE = "55555555-5555-4555-8555-555555555555";
+  const withFile = () => client.getBotMessages.mockResolvedValue({
+    messages: [{ id: "t1:reply", role: "bot", text: "Notes", createdAt: summary.updatedAt, file: { id: FILE, name: "secret-plan.md" } }],
+    nextAfter: null, queue: [], lifecycle: "active", activity: "idle",
+  });
+  const openTheFile = async (status: number, message = "You no longer have access to a repository this file was read from.") => {
+    withFile();
+    client.getBotFile.mockRejectedValue(new ControlPlaneError(status, "x", message));
+    act(() => root.render(createElement(TooltipProvider, null, createElement(BotView, {
+      scope, summary, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(), onGone: vi.fn(),
+    }))));
+    await settle();
+    expect(host.querySelector("[data-bot-file-denied]")).toBeNull();
+    act(() => { host.querySelector<HTMLButtonElement>("[data-bot-file] button")!.click(); });
+    await settle();
+  };
+
+  it("names nothing of a file once Open was refused for lack of access", async () => {
+    await openTheFile(403);
+    const card = host.querySelector("[data-bot-file-denied]")!;
+    expect(card.textContent).toBe("File unavailableYou don’t have access to where it’s stored.");
+    expect(card.querySelector("button")).toBeNull();
+    expect(host.innerHTML).not.toContain("secret-plan");
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("Notes");
+  });
+
+  it.each([404, 401, 500])("keeps the file's card and its short notice after %i", async (status) => {
+    await openTheFile(status, "That file is no longer available.");
+    expect(host.querySelector("[data-bot-file-denied]")).toBeNull();
+    expect(host.querySelector("[data-bot-file]")?.textContent).toContain("secret-plan.md");
+    expect(toast.error).toHaveBeenCalledWith("That file is no longer available.");
+  });
+
+  it("says from when the conversation is while the computer is offline, and nothing once it is back", async () => {
+    withFile();
+    const onLine = vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
+    try {
+      await renderView();
+      expect(host.querySelector("[data-bot-offline]")).toBeNull();
+      onLine.mockReturnValue(false);
+      client.getBotMessages.mockRejectedValue(new TypeError("Failed to fetch"));
+      act(() => { window.dispatchEvent(new Event("offline")); });
+      expect(host.querySelector("[data-bot-offline]")?.textContent).toMatch(/^Offline · history from \d{1,2}:\d{2}/);
+      expect(host.textContent).not.toContain("Couldn’t refresh");
+      expect(host.textContent).toContain("Notes");
+      onLine.mockReturnValue(true);
+      act(() => { window.dispatchEvent(new Event("online")); });
+      expect(host.querySelector("[data-bot-offline]")).toBeNull();
+    } finally {
+      onLine.mockRestore();
+    }
+  });
+
+  it("says offline only once when a message couldn't go out", async () => {
+    withFile();
+    const onLine = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    client.sendBotMessage.mockRejectedValue(new TypeError("Failed to fetch"));
+    try {
+      const input = await renderView();
+      expect(host.querySelector("[data-bot-offline]")).not.toBeNull();
+      typeInto(input, "Check refunds");
+      pressEnter(input);
+      await settle();
+      expect(host.querySelector("[data-bot-pending='blocker']")?.textContent).toContain("You’re offline");
+      expect(host.querySelector("[data-bot-offline]")).toBeNull();
+    } finally {
+      onLine.mockRestore();
+    }
+  });
+
   it("while paused keeps the draft editable, blocks a new send and keeps Resume and queue edits", async () => {
     const queued = { id: "66666666-6666-4666-8666-666666666666", text: "Check refunds", revision: 5, editing: false };
     client.getBotMessages.mockResolvedValue({ messages: [], nextAfter: null, queue: [queued], lifecycle: "paused", activity: "idle" });
