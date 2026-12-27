@@ -8,13 +8,15 @@ import java.io.RandomAccessFile
  * What says the place is overwritten with nothing, so everything else stays where it is.
  */
 internal fun removePlaceOfFilm(film: File): Unit =
-    RandomAccessFile(film, "rw").use { file -> FilmBoxes(file).clean(Box("", 0, file.length())) }
+    RandomAccessFile(film, "rw").use { file -> FilmBoxes(file).clean(Box("", 0, file.length(), depth = 0)) }
 
 /** What is in it lies between [start] and [end]. */
 private class Box(
     val kind: String,
     val start: Long,
     val end: Long,
+    /** How many boxes it lies in. */
+    val depth: Int,
 )
 
 private class FilmBoxes(
@@ -24,6 +26,8 @@ private class FilmBoxes(
     private var placeKeys = emptyList<Boolean>()
 
     fun clean(box: Box) {
+        // Somebody can build one with boxes in boxes without an end.
+        if (box.depth > MOST_DEPTH) return
         var next = box.start
         while (next + SHORT_HEAD <= box.end) {
             file.seek(next)
@@ -40,7 +44,7 @@ private class FilmBoxes(
                     else -> short
                 }
             if (length < start - next || length > box.end - next) return
-            val inside = Box(kind.toString(Charsets.ISO_8859_1), start, next + length)
+            val inside = Box(kind.toString(Charsets.ISO_8859_1), start, next + length, box.depth + 1)
             if (box.kind == "ilst") cleanEntry(kind, inside) else clean(inside, next + Int.SIZE_BYTES)
             next += length
         }
@@ -52,7 +56,7 @@ private class FilmBoxes(
     ) {
         when (box.kind) {
             "moov", "trak", "udta", "ilst" -> clean(box)
-            "meta" -> clean(if (isShort(box)) box else Box(box.kind, box.start + VERSION, box.end))
+            "meta" -> clean(if (isShort(box)) box else Box(box.kind, box.start + VERSION, box.end, box.depth))
             "keys" -> placeKeys = names(box).map { "location" in it }
             PLACE, "loci" -> if (empty(box.start, box.end)) write(kindAt, "free".toByteArray())
         }
@@ -119,5 +123,8 @@ private class FilmBoxes(
         const val MOST_SHORT = 0xFFFFFFFFL
         const val MOST_NAME = 1_000L
         const val MOST_PLACE = 100_000L
+
+        /** No camera needs more than six. */
+        const val MOST_DEPTH = 8
     }
 }

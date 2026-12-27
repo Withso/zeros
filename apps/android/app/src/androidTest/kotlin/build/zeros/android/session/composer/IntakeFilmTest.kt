@@ -62,6 +62,15 @@ class IntakeFilmTest {
             assertEquals(emptyList<Any>(), intake.pictures(film))
         }
 
+    @Test
+    fun aFullPhoneMakesNoPicturesOfIt() =
+        runBlocking {
+            val source = other.offer(Base64.decode(FILM, Base64.DEFAULT), "steps.mp4", "video/mp4")
+            val film = intake.bring(intake.look(listOf(source)).single())
+            val full = home.resolve("full").apply { writeText("Nothing can be written here") }
+            assertEquals(emptyList<Any>(), Intake(context, full, TestRules, other.resolver).pictures(film))
+        }
+
     /** The pure color that the middle comes closest to. */
     private fun middle(picture: Bitmap): Int {
         val color = picture[picture.width / 2, picture.height / 2]

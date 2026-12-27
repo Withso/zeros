@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ShortcutManager
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.net.Uri
+import android.os.Build
 import androidx.core.graphics.drawable.toBitmap
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -24,6 +25,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.xmlpull.v1.XmlPullParser
@@ -187,6 +189,31 @@ class IntakeShareTest {
         assertEquals(listOf("Chat 1", "Renamed"), shown())
         targets.show(emptyList())
         assertEquals(emptyList<String>(), shown())
+    }
+
+    /** An emulator would ask the person first. */
+    @Test
+    fun aPinnedChatLosesItsNameWithTheSignOut() {
+        assumeTrue(Build.FINGERPRINT == "robolectric")
+        val targets = ShareTargets(context)
+        val chats = listOf(ShareTarget("1", "Working rows"), ShareTarget("2", "Release note"))
+        targets.show(chats)
+        shortcuts.requestPinShortcut(shortcuts.dynamicShortcuts.first { it.id == "1" }, null)
+        targets.show(chats.takeLast(1))
+        assertEquals("another chat only pushed it out", "Working rows", shortcuts.pinnedShortcuts.single().shortLabel)
+        targets.show(emptyList())
+        assertTrue(shortcuts.pinnedShortcuts.none { it.shortLabel == "Working rows" })
+        targets.show(chats)
+        assertEquals("the next sign-in", "Working rows", shortcuts.pinnedShortcuts.single().shortLabel)
+    }
+
+    @Test
+    fun aTapOnAChatReachesAnAppThatRuns() {
+        ShareTargets(context).show(listOf(ShareTarget("1", "Working rows")))
+        val open = checkNotNull(shortcuts.dynamicShortcuts.single().intent)
+        assertEquals("1", open.getStringExtra(Intent.EXTRA_SHORTCUT_ID))
+        val flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        assertEquals(flags, open.flags and flags)
     }
 
     /** Android looks for the chats of the app only by what this file says. */

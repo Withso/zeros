@@ -66,7 +66,8 @@ internal class Attaching(
     private val takenOut = mutableSetOf<String>()
 
     fun add(sources: List<Source>) {
-        work.launch { bring(sources) }
+        val held = intake.hold(sources)
+        work.launch { bring(sources) }.invokeOnCompletion { held.close() }
     }
 
     fun take(
@@ -74,16 +75,17 @@ internal class Attaching(
         /** Words that are too few for a tile. */
         onWords: (String) -> Unit,
     ) {
-        work.launch {
-            // Android lends the files only until this is closed.
-            received.use {
-                it.text?.let { text ->
+        val held = received.heldBy(intake)
+        work
+            .launch {
+                held.text?.let { text ->
                     val tile = pastedTile(text, newId(), LocalTime.now())
                     if (tile == null) onWords(text) else attach(listOf(tile))
                 }
-                bring(it.files)
+                bring(held.files)
             }
-        }
+            // Also when the account is gone before this begins.
+            .invokeOnCompletion { held.close() }
     }
 
     fun attach(contents: Iterable<TileContent>) {

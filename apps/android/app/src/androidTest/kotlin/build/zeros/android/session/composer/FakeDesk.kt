@@ -56,9 +56,9 @@ internal class FakeDesk(
     val drafts: FakeDrafts = FakeDrafts(),
     /** What an earlier launch left in the queue. */
     waiting: List<Draft> = emptyList(),
+    val other: OtherApp = OtherApp(context.cacheDir.resolve("composer-other")),
 ) {
     val chat = address("easing")
-    val other = OtherApp(context.cacheDir.resolve("composer-other"))
     val workspace = FakeWorkspace()
     val session = RecordedSession()
     val ears = FakeEars()

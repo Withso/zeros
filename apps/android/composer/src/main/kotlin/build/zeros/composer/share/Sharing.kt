@@ -11,6 +11,7 @@ import build.zeros.composer.intake.Received
 import build.zeros.composer.intake.isFilm
 import build.zeros.composer.intake.isPhoto
 import build.zeros.core.chat.ChatAddress
+import build.zeros.core.composer.AttachmentPolicy
 import build.zeros.core.composer.Tile
 import build.zeros.core.composer.TileContent
 import build.zeros.core.composer.TileState
@@ -51,7 +52,8 @@ public class Sharing(
     /** Something that came before and has no chat yet is let go. */
     public fun take(received: Received) {
         close()
-        this.received = received
+        // The person can go back to the other app right after they picked a chat.
+        this.received = received.heldBy(intake)
         mutableLook.value = SharedLook(received.files.indices.map(::unknown), received.text)
         looking = scope.launch { look(received) }
     }
@@ -77,9 +79,15 @@ public class Sharing(
     private suspend fun look(received: Received) {
         val tiles = intake.look(received.files).map { it.tile }
         mutableLook.value =
-            SharedLook(tiles.map { SharedLook.File(it.settled, isComing = it.hasPicture) }, received.text)
+            SharedLook(
+                tiles.mapIndexed { index, tile ->
+                    SharedLook.File(tile.settled, isComing = tile.hasPicture && index < AttachmentPolicy.MAX_COUNT)
+                },
+                received.text,
+            )
         coroutineScope {
-            for ((tile, source) in tiles.zip(received.files)) {
+            // More don't fit into a message, and hundreds of pictures take the memory of the whole app.
+            for ((tile, source) in tiles.zip(received.files).take(AttachmentPolicy.MAX_COUNT)) {
                 if (tile.hasPicture) launch { show(withContext(io) { resolver.smallPicture(source.uri) }, tile.id) }
             }
         }
