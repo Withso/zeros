@@ -5,6 +5,7 @@ import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.text.style.TextMotion
 import androidx.compose.ui.unit.sp
 
 /** The phone's own typeface in the sizes of the design. */
@@ -31,7 +32,10 @@ public object ZerosType {
     /** Without it `==` and `->` become one sign. */
     public const val EACH_LETTER: String = "\"liga\" 0, \"calt\" 0"
 
-    /** Every line has its full height, the first and the last too, as in the drawings. */
+    /**
+     * Every line has its full height, the first and the last too, as in the drawings. Letters stand where they belong and
+     * not on the nearest pixel, or words come out narrower than drawn.
+     */
     private fun style(
         size: Number,
         line: Int,
@@ -41,5 +45,6 @@ public object ZerosType {
         fontWeight = weight,
         lineHeight = line.sp,
         lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
+        textMotion = TextMotion.Animated,
     )
 }
