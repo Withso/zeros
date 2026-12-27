@@ -18,6 +18,7 @@ import type {
 import {
   agentStatusOf,
   extraGroupOf,
+  filterSidebarWorkspaces,
   moveSidebarGroup,
   orderSidebarGroups,
   pendingGroupOf,
@@ -26,7 +27,8 @@ import {
   type SidebarWorkspaceSignal,
 } from "./sidebar-view-model";
 import type { SidebarPlace } from "./sidebar-reorder-list";
-import type { SidebarSubgroupKey, SidebarWorkspaceItem } from "./sidebar-workspace-model";
+import type { OwnSectionView } from "../state/sidebar-section-view";
+import type { OwnSectionProjection, SidebarSubgroupKey, SidebarWorkspaceItem } from "./sidebar-workspace-model";
 import { workspaceLabel } from "./workspace-tabs";
 
 /** What the list is grouped by: Repository (the persisted default), Status
@@ -57,9 +59,9 @@ export interface SidebarProjectionContext {
  *  sidebar's entries are built with (buildSidebarWorkspaceEntries). */
 export function sidebarProjectionArgs(ctx: SidebarProjectionContext) {
   const { view, groupingId, projects } = ctx;
-  const compare = sidebarWorkspaceComparator({
-    sort: ctx.sort,
-    direction: view.direction,
+  const comparator = (sort: SidebarWorkspaceSort, direction: SidebarViewPreferences["direction"]) => sidebarWorkspaceComparator({
+    sort,
+    direction,
     needsYouFirst: view.needsYouFirst,
     label: workspaceLabel,
     activeAt: ctx.activeAt,
@@ -84,7 +86,19 @@ export function sidebarProjectionArgs(ctx: SidebarProjectionContext) {
   const headOf = ctx.unifiedPlacements ? projectGroupLookup(projects) : null;
   const repositoryOf = (project: Project) => headOf?.(project.id)?.[0] ?? project;
   return {
-    compare,
+    compare: comparator(ctx.sort, view.direction),
+    /** Needs you on top stays the list's choice, also under a section's own sort. */
+    projectOwnSection: (own: OwnSectionView): OwnSectionProjection => ({
+      args: {
+        ...(own.group === "none" ? { filter: "ungrouped", extraGroup: undefined, subGroup: undefined } : {}),
+        ...(own.sort ? { compare: comparator(own.sort, own.direction) } : {}),
+      },
+      // The open workspace stays: reading it must not take it from under the pointer.
+      shown: (workspaces) => {
+        const kept = new Set(filterSidebarWorkspaces(workspaces, { ...own, owners: [], draftOnly: false }, ctx.signalOf, undefined, ctx.islandOf));
+        return workspaces.filter(workspace => kept.has(workspace) || workspace.id === ctx.keepWorkspaceId);
+      },
+    }),
     /** Nobody says of a workspace on another computer whether it has a pull request, and it is neither on this Mac nor
      *  in Cloud: grouped by those, the caller lists it after the groups. */
     placesMachines: ![grouping, thenBy].some(by => by === "placement" || by === "pr"),

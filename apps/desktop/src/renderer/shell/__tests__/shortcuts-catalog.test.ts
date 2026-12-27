@@ -145,8 +145,9 @@ describe("SHORTCUT_CATEGORIES", () => {
     }
     const shared = Object.fromEntries([...owners].filter(([, ids]) => ids.length > 1));
     // Each pair is told apart by where the keyboard is: a terminal takes ⌘T and
-    // ⌘W, the composer takes the arrows, and ⌥ with an arrow moves the focused
-    // header or message. Add a pair only with such a place.
+    // ⌘W, the composer takes the arrows, ⌥ with an arrow moves the focused
+    // header or message, and an open find bar takes ⇧⌘G. Add a pair only with
+    // such a place.
     expect(shared).toEqual({
       "⌘T": ["new-chat", "new-terminal"],
       "⌘W": ["close-tab", "close-terminal"],
@@ -156,6 +157,7 @@ describe("SHORTCUT_CATEGORIES", () => {
       "⌘↓": ["next-message", "composer-document-boundary"],
       "⌥↑": ["move-sidebar-group", "move-queued-message"],
       "⌥↓": ["move-sidebar-group", "move-queued-message"],
+      "⇧⌘G": ["find-step", "git-open-on-github"],
     });
   });
 

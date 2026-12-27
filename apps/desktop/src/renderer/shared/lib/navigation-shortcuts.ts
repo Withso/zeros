@@ -105,8 +105,8 @@ export function adjacentNavigationIndex(
   return wrap ? (next + count) % count : Math.max(0, Math.min(count - 1, next));
 }
 
-/** Navigation leaves overlays, the composer's native caret movement and a
- * focused terminal's ⇧⌘[/] alone. */
+/** Navigation leaves overlays, native caret movement in the composer and the
+ * find bar, and a focused terminal's ⇧⌘[/] alone. */
 export function navigationShortcutBlocked(
   event: Pick<KeyboardEvent, "defaultPrevented" | "target" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "key" | "code">,
 ): boolean {
@@ -121,5 +121,5 @@ export function navigationShortcutBlocked(
   }
   return event.metaKey && !event.ctrlKey && !event.altKey &&
     (event.shiftKey ? event.key === "ArrowUp" || event.key === "ArrowDown" : event.key.startsWith("Arrow")) &&
-    !!target.closest(".composer-pm");
+    !!target.closest(".composer-pm, [data-find-bar]");
 }

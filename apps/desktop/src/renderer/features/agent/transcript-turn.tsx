@@ -36,6 +36,7 @@ import { MessageView, type RendererContext } from "./renderers";
 import { workOver } from "./renderers/handover-presentation";
 import { WorkOverRows } from "./renderers/handover-row";
 import { isPrAutoAction } from "./auto-action";
+import { findPartKey } from "./find/find-text";
 import { TurnContainer, TurnPromptHeader, type EditAgentContext } from "./turn-container";
 import { TurnEventList } from "./turn-event-list";
 import { TurnDisclosureProvider } from "./turn-disclosures";
@@ -303,7 +304,7 @@ export const TranscriptTurn = memo(function TranscriptTurn({
               originalSegments={prompt.segments}
               autoAction={prompt.autoAction}
               forwardedDraft={hasForwardedDraft && (
-                <MessageView message={{ ...prompt, text: "", autoAction: undefined }} ctx={ctx} />
+                <MessageView message={{ ...prompt, id: findPartKey(prompt.id, "draft"), text: "", autoAction: undefined }} ctx={ctx} />
               )}
               localFrom={prompt.localFrom}
               sender={sender}

@@ -48,8 +48,19 @@ dependencies {
 
 val fixtures = layout.settingsDirectory.dir("../ios/Tests/ZerosCoreTests/Fixtures")
 
+/** Of the Mac and the server. The tests compare them with what the phone knows. */
+val rules =
+    files(
+        layout.settingsDirectory.file("../../packages/protocol/src/attachment-policy.ts"),
+        layout.settingsDirectory.file("../../packages/protocol/src/builtin-commands.ts"),
+        layout.settingsDirectory.file("../../packages/protocol/src/cloud-v2-prompts.ts"),
+        layout.settingsDirectory.file("../../apps/desktop/src/renderer/features/agent/composer-editor/long-paste.ts"),
+    )
+
 tasks.test {
     useJUnitPlatform()
     inputs.dir(fixtures).withPropertyName("fixtures").withPathSensitivity(PathSensitivity.RELATIVE)
     systemProperty("zeros.fixtures", fixtures.asFile.path)
+    inputs.files(rules).withPropertyName("rules").withPathSensitivity(PathSensitivity.NONE)
+    systemProperty("zeros.rules", rules.asPath)
 }
