@@ -35,6 +35,9 @@ actor LiveTransport: ShellTransport {
             }
             throw error
         } catch let error as AuthHTTPError {
+            if error.status == 404, error.code == "chat_not_found" {
+                throw CloudRefusal(status: 404, code: "chat_not_found")
+            }
             if error.status == 409 {
                 if let code = error.code { throw CloudRefusal(status: 409, code: code) }
                 throw CloudReadFailure.unavailable

@@ -20,6 +20,7 @@ final class ChatStore {
     }
     /// Keeps the place past this store, which the registry may let go after other chats are opened.
     @ObservationIgnored var keepsPlace: @MainActor (String?, CGFloat?) -> Void = { _, _ in }
+    @ObservationIgnored var missing: () -> Void = {}
     let transcript = Resource<TranscriptPage>()
     /// The screen can lay out saved messages while the other parts of the chat read the same rows.
     private(set) var openingRows: TranscriptSnapshot?
@@ -131,8 +132,14 @@ final class ChatStore {
                     self.openingRows = nil
                 }
             }
-            let next = try await TranscriptReader(transport: self.transport, cache: self.cache)
-                .read(base, count: summary.historyCache?.messageCount, older: older)
+            let next: ChatCacheRead
+            do {
+                next = try await TranscriptReader(transport: self.transport, cache: self.cache)
+                    .read(base, count: summary.historyCache?.messageCount, older: older)
+            } catch let refusal as CloudRefusal where refusal.status == 404 && refusal.code == "chat_not_found" {
+                if !Task.isCancelled { self.missing() }
+                throw refusal
+            }
             // Only this read reaching the newest messages brings the chat up to date: a read already on its way that
             // this one joined says so itself, and an earlier page says nothing about what is new.
             if !older { self.readAt = self.now() }
@@ -186,12 +193,12 @@ final class ChatStore {
         }
     }
 
-    func invalidate() {
+    func invalidate(keepingDraft: Bool = false) {
         openingRows = nil
         transcript.invalidate()
         queue.invalidate()
         picked = nil
-        composer.invalidate()
+        composer.invalidate(keepingDraft: keepingDraft)
         isVisible = false
         wantedRevision = 0
         sender.invalidate()
@@ -213,6 +220,7 @@ final class ChatRegistry {
     private let metadata: (ChatCacheKey) -> CloudChatSummary?
     private let findSummary: @MainActor (ChatCacheKey) async -> Void
     private let drafts: UnsentDrafts
+    var chatMissing: (ChatCacheKey) -> Void = { _ in }
     private var recent: [ChatStore] = []
     private var entries: [ChatCacheKey: WeakStore] = [:]
     private var live: [ChatCacheKey: AccountStreamLiveState] = [:]
@@ -279,6 +287,7 @@ final class ChatRegistry {
     private func made(_ key: ChatCacheKey) -> ChatStore {
         let store = ChatStore(key: key, cache: cache, transport: transport, metadata: metadata, findSummary: findSummary,
                               bridge: bridges[key.workspace], now: now)
+        store.missing = { [weak self] in self?.chatMissing(key) }
         store.place = places[key]?.id
         store.placeTop = places[key]?.top
         store.composer.adopt(drafts.text(key))
@@ -388,20 +397,22 @@ final class ChatRegistry {
     }
 
     /// Ids match in any letter case: the account stream names workspaces in lowercase.
-    func invalidate(workspace: ChatCacheKey.Workspace) {
+    func invalidate(workspace: ChatCacheKey.Workspace, chatIDs: Set<String>? = nil) {
         let id = workspace.workspaceID.lowercased()
         func matches(_ key: ChatCacheKey) -> Bool {
             key.workspace.account == workspace.account && key.workspace.workspaceID.lowercased() == id
+                && (chatIDs?.contains(key.chatID) ?? true)
         }
-        for (key, entry) in entries where matches(key) { entry.store?.invalidate() }
+        for (key, entry) in entries where matches(key) { entry.store?.invalidate(keepingDraft: chatIDs != nil) }
         entries = entries.filter { !matches($0.key) }
         recent.removeAll { matches($0.key) }
         live = live.filter { !matches($0.key) }
         lastLive = lastLive.filter { !matches($0.key) }
         places = places.filter { !matches($0.key) }
         let prefix = mark(id)
-        lastChats.removeAll { $0.hasPrefix(prefix) }
+        lastChats.removeAll { $0.hasPrefix(prefix) && (chatIDs?.contains(String($0.dropFirst(prefix.count))) ?? true) }
         settings?.set(lastChats, forKey: Self.lastChatsKey)
+        guard chatIDs == nil else { return }
         drafts.forget(id)
         bridges.close { $0.account == workspace.account && $0.workspaceID.lowercased() == id }
     }

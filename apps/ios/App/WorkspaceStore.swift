@@ -50,6 +50,7 @@ final class WorkspaceStore {
     /// that can name one again.
     private var revoked: [String: (order: UInt64, removal: UInt64)] = [:]
     private var removals: UInt64 = 0
+    @ObservationIgnored var chatsDeleted: (ChatCacheKey.Workspace, Set<String>) -> Void = { _, _ in }
     /// Saves that access to a removed workspace was confirmed again, before its row shows.
     @ObservationIgnored var accessConfirmed: @MainActor (ChatCacheKey.Workspace) async -> Void = { _ in }
     private var unread = WorkspaceUnread()
@@ -68,7 +69,7 @@ final class WorkspaceStore {
         throw WorkspaceRequestFailure.unavailable
     }
     /// Sessions started on this phone: their first message creates them. Kept after the server lists them, until the
-    /// workspace is revoked or the account's stores are reset.
+    /// chat is deleted, the workspace is revoked or the account's stores are reset.
     private var started: Set<ChatCacheKey> = []
     var readFilter: ListFilter { readFilter(filter) }
     var page: Resource<WorkspacePage>? { pages[readFilter] }
@@ -691,6 +692,26 @@ final class WorkspaceStore {
         sessionLists[workspace]
     }
 
+    /// History confirmed that this chat is gone. Keep its deletion across a list read already on its way.
+    func chatMissing(_ chat: ChatCacheKey) {
+        guard valid, let resource = sessionLists[chat.workspace], let list = resource.value,
+              list.chats.contains(where: { $0.id == chat.chatID }) else { return }
+        let updated = list.deleting(chat.chatID)
+        resource.retain(updated)
+        keep(updated, in: chat.workspace, removed: [chat.chatID])
+    }
+
+    private func keep(_ list: CloudChatListResult, in workspace: ChatCacheKey.Workspace, removed: Set<String>) {
+        if let copy = savedReads {
+            let at = now()
+            saves.enqueue { await copy.save(list, of: workspace.workspaceID, at: at) }
+        }
+        if !removed.isEmpty {
+            started = started.filter { $0.workspace != workspace || !removed.contains($0.chatID) }
+            chatsDeleted(workspace, removed)
+        }
+    }
+
     /// `fresh` waits out a read already on its way and starts another, for a change made after that one left.
     func loadSessions(in key: ChatCacheKey.Workspace, fresh: Bool = false) async {
         guard details[key]?.value != nil || document(key) != nil else { return }
@@ -720,14 +741,13 @@ final class WorkspaceStore {
                 }
                 throw error
             }
-            self.savedSessions.remove(key)
-            if let copy = self.savedReads {
-                let at = self.now(), result = reply.result
-                self.saves.enqueue { await copy.save(result, of: key.workspaceID, at: at) }
-            }
+            try Task.checkCancellation()
+            let known = self.savedSessions.remove(key) == nil ? resource.value?.chatDeletions : nil
+            let result = reply.result.following(resource.value)
+            self.keep(result, in: key, removed: Set(result.chatDeletions).subtracting(known ?? []))
             // A change that was on its way while this read was may not be in it, and the list here shows it already.
             let since = self.edits.filter { one in !under.contains { $0.id == one.id } }
-            return (under + since).reduce(reply.result) { list, one in
+            return (under + since).reduce(result) { list, one in
                 one.chat.workspace == key ? list.applying(one.edit, to: one.chat.chatID, at: self.now()) : list
             }
         }

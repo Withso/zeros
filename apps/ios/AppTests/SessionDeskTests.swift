@@ -1509,6 +1509,9 @@ actor SessionTestJournal: AppCache {
     func commit(_ next: TranscriptSnapshot, replacing base: ChatCacheRead) async throws -> ChatCacheCommit {
         try await self.base.commit(next, replacing: base)
     }
+    func eraseTranscripts(_ ids: Set<String>, in workspace: ChatCacheKey.Workspace) async throws {
+        try await base.eraseTranscripts(ids, in: workspace)
+    }
     func purge(_ scope: ChatCacheKey.Workspace) async throws { try await base.purge(scope) }
     func activate(_ scope: ChatCacheKey.Workspace) async throws { try await base.activate(scope) }
     func purge(_ scope: ChatCacheKey.Account) async throws { try await base.purge(scope) }

@@ -85,6 +85,14 @@ public actor GRDBChatCache: ChatCache, AttachmentJournal {
         }
     }
 
+    public func eraseTranscripts(_ ids: Set<String>, in workspace: ChatCacheKey.Workspace) throws {
+        let writer = try open(workspace)
+        // Each generation owns its messages. Removing it also rejects a reply that used it as a base.
+        _ = try writer.write { db in
+            try ChatRecord.filter(Self.matching(workspace) && ids.contains(Column("chatID"))).deleteAll(db)
+        }
+    }
+
     /// Access to the workspace ended. Its chats and queued messages go, and until `activate` confirms access again no
     /// late read, commit or queue save can put any of them back. Ids match in any letter case: the account stream
     /// names workspaces in lowercase while reads keep the server's spelling.

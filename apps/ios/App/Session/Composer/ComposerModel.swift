@@ -158,13 +158,16 @@ final class ComposerModel {
     func settled() async { while let saving { await saving.value } }
 
     /// Access to the chat ended.
-    func invalidate() {
+    func invalidate(keepingDraft: Bool = false) {
         ended = true
         listening?.cancel()
         deliver = nil
         isLeaving = false
-        text = ComposerText()
-        items = []
+        // A delayed save still reads these words and files after the chat disappears.
+        if !keepingDraft {
+            text = ComposerText()
+            items = []
+        }
         waits = [:]
         Task { await uploads.cancelAll() }
     }

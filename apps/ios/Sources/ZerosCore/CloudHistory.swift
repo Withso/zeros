@@ -100,6 +100,19 @@ public struct CloudHistoryReply<Result: Codable & Sendable>: Codable, Sendable {
 public struct CloudChatListResult: Codable, Sendable {
     public let chats: [CloudChatSummary]
     public let chatDeletions: [String]
+
+    /// A limited list can omit a chat. Only an explicit deletion retires it, even if an older
+    /// list still on its way names it again.
+    public func following(_ previous: Self?) -> Self {
+        let gone = Set(chatDeletions).union(previous?.chatDeletions ?? [])
+        let listed = Set(chats.map(\.id))
+        let earlier = previous?.chats.filter { !listed.contains($0.id) } ?? []
+        return Self(chats: (chats + earlier).filter { !gone.contains($0.id) }, chatDeletions: gone.sorted())
+    }
+
+    public func deleting(_ id: String) -> Self {
+        Self(chats: chats.filter { $0.id != id }, chatDeletions: chatDeletions + [id])
+    }
 }
 
 public struct CloudChatSummary: Codable, Sendable {
