@@ -85,3 +85,12 @@ struct SessionScreen: View {
         .allowsHitTesting(false)
     }
 }
+
+extension BottomGap {
+    /// The home indicator's inset, before a screen has measured its own: what stands at its bottom is then right from
+    /// the first picture on.
+    @MainActor static var ofWindow: CGFloat {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        return scenes.first?.keyWindow?.safeAreaInsets.bottom.rounded() ?? 0
+    }
+}

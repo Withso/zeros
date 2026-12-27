@@ -1,6 +1,5 @@
 import Foundation
 import Observation
-import SwiftUI
 import ZerosCore
 
 /// What Home's small pill says, as on the board: one thing at a time, the first that is true in this order.
@@ -33,36 +32,6 @@ nonisolated enum HomeNotice: Equatable {
         case .notUpToDate: String(localized: "Not up to date")
         case .viewOnly: String(localized: "View only")
         }
-    }
-}
-
-/// Home's one notice, as on the board: a small glass pill in the middle under the bar, which scrolls with the list.
-struct HomeNoticePill: View {
-    /// Its row in the list.
-    static let row = "home-notice"
-    static let height: CGFloat = 52
-    let notice: HomeNotice
-    let retry: () -> Void
-
-    var body: some View {
-        Group {
-            if notice == .notUpToDate {
-                Button(action: retry) { pill(.regular.interactive()) }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Not up to date. Try again")
-            } else {
-                pill(.regular)
-            }
-        }
-        .padding(EdgeInsets(top: 6, leading: 16, bottom: 2, trailing: 16))
-        .frame(maxWidth: .infinity)
-    }
-
-    private func pill(_ glass: Glass) -> some View {
-        NoticePill(words: notice.words, glass: glass)
-            // Lower than a touch target by itself.
-            .padding(.vertical, 4)
-            .contentShape(.rect)
     }
 }
 
