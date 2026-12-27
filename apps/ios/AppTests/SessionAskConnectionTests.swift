@@ -192,8 +192,10 @@ import ZerosCore
         #expect(connection.kept(for: question) == draft)
         worker.settle("q", "answered")
         try await sessionWait { connection.asks.isEmpty }
-        // Still there as the end is told, and gone right after.
-        #expect(heard.kept == ["the coast"] && connection.kept(for: question) == LiveAskDraft(question))
+        // Still there while the card fades away, and gone with the next one.
+        #expect(heard.kept == ["the coast"] && connection.kept(for: question) == draft)
+        _ = try await asked(connection, .question("next", .item("day")))
+        #expect(connection.kept(for: question) == LiveAskDraft(question))
         run.cancel()
     }
 

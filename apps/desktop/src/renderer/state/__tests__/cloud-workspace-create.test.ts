@@ -93,6 +93,18 @@ describe("optimistic cloud creation", () => {
     } finally { offPending(); offCatalog(); }
   });
 
+  it("carries the section Create was given, and fills it before the workspace is listed", async () => {
+    const accepted = deferred<CloudWorkspaceDocument>(); api.create.mockReturnValue(accepted.promise);
+    const place = vi.fn(() => expect(getCloudWorkspaceRows()).toEqual([]));
+    const pending = createCloudWorkspaceWithPending(request, "code", { id: "own-week", place });
+    expect(creates()).toMatchObject([{ sectionId: "own-week" }]);
+    accepted.resolve(doc()); await pending;
+    expect(place).toHaveBeenCalledExactlyOnceWith(getCloudWorkspaceRows()[0].id);
+    api.create.mockRejectedValue(new Error("refused"));
+    await expect(createCloudWorkspaceWithPending({ ...request, idempotencyKey: "another" }, "code", { id: "own-week", place })).rejects.toThrow("refused");
+    expect(place).toHaveBeenCalledOnce();
+  });
+
   it("removes only the rejected placeholder and reuses its identity on explicit retry", async () => {
     const local = beginPendingCreate({ repoRoot: "/local", repoSlug: "local", organizationId: null, placement: "local" });
     const rejected = deferred<CloudWorkspaceDocument>(); api.create.mockReturnValueOnce(rejected.promise).mockResolvedValue(doc());

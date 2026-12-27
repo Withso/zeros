@@ -61,6 +61,7 @@ const originalOrder = [
   "draft-indicators",
   "app-sidebar",
   "sidebar-sections",
+  "sidebar-add-workspaces",
   "bots",
   "chat-titles",
   "composer-editor",

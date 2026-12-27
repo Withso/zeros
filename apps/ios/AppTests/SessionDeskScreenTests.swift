@@ -94,6 +94,7 @@ import ZerosCore
         let second = model.desk.messages[1].id
         model.desk.act(.edit(second))
         #expect(model.editing?.message == .queued(id: second) && model.fieldFocused)
+        #expect(screen.cards.isEmpty, "Only the field shows the message you change")
         try await sessionWait { model.composer.text.copied == "then open a pull request" }
         #expect(model.composer.items.isEmpty)
 
@@ -102,6 +103,7 @@ import ZerosCore
 
         await model.desk.sender.stopEditing()
         model.endEditing()
+        #expect(screen.cards == [.queue])
         #expect(model.editing == nil && model.composer.text.copied == "half a thought")
         #expect(model.composer.items.map(\.id) == picture)
         await screen.close()
