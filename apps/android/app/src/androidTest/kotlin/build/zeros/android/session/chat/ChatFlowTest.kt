@@ -15,6 +15,7 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
@@ -81,6 +82,23 @@ class ChatFlowTest {
                 .asAndroidBitmap(),
             "session-$name",
         )
+    }
+
+    @Test
+    fun sessionExtrasOpensTheRecordedChangeAndComesBackToItsStep() {
+        open()
+        text("Edited 2 files").performClick()
+        waitFor("Edited ActivityLead.swift")
+        text("Edited ActivityLead.swift").performClick()
+        waitFor("Change")
+        save("033")
+        compose.onNodeWithContentDescription("Open wide").performClick()
+        waitFor("ActivityLead.swift")
+        text("style: on ? .stream : .agent,").assertIsDisplayed()
+        save("110")
+        compose.pressBack()
+        waitFor("Edited ActivityLead.swift")
+        text("style: on ? .stream : .agent,").assertIsDisplayed()
     }
 
     @Test

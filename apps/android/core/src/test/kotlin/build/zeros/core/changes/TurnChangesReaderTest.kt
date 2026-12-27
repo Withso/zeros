@@ -3,6 +3,8 @@ package build.zeros.core.changes
 import build.zeros.core.chat.Message
 import build.zeros.core.chat.Transcript
 import build.zeros.core.chat.TurnOpening
+import build.zeros.core.turns.Box
+import build.zeros.core.turns.ChangedLine
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Runnable
@@ -42,6 +44,29 @@ class TurnChangesReaderTest {
         }
 
         fun work() = generateSequence(waiting::removeFirstOrNull).forEach(Runnable::run)
+    }
+
+    @Test
+    fun theWideReaderKeepsTheRecordedHunksAndLineNumbers() {
+        val change =
+            Box.Change(
+                "file.kt",
+                listOf(
+                    ChangedLine(3, "old", ChangedLine.Kind.Removed),
+                    ChangedLine(3, "new", ChangedLine.Kind.Added),
+                    ChangedLine(null, "", ChangedLine.Kind.Gap),
+                    ChangedLine(24, "unchanged"),
+                ),
+            )
+        assertEquals(
+            listOf(
+                FileRow.Line(LineKind.Removed, 3, "old"),
+                FileRow.Line(LineKind.Added, 3, "new"),
+                FileRow.Gap(0),
+                FileRow.Line(LineKind.Same, 24, "unchanged"),
+            ),
+            change.content().rows,
+        )
     }
 
     @Test

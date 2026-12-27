@@ -32,6 +32,7 @@ internal data class Opened(
 
         /** A table or code of a message or a step, alone on the screen. */
         Wide,
+        Change,
 
         /** The pictures of a message or a step. */
         Photos,

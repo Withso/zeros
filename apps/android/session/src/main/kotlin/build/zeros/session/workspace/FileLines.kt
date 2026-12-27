@@ -189,7 +189,17 @@ internal fun FileLines(
             items(rows.size, contentType = { rows[it] is FileRow.Gap }) { index ->
                 val row = rows[index]
                 if (row is FileRow.Gap) {
-                    QuietRow(pluralStringResource(R.plurals.workspace_file_gap, row.lines, row.lines))
+                    val gap =
+                        if (row.lines == 0) {
+                            "…"
+                        } else {
+                            pluralStringResource(
+                                R.plurals.workspace_file_gap,
+                                row.lines,
+                                row.lines,
+                            )
+                        }
+                    QuietRow(gap)
                 } else {
                     LineRow(
                         row = row,
@@ -294,7 +304,8 @@ private fun FileRow.pieces(
     }
     val first =
         buildAnnotatedString {
-            withStyle(SpanStyle(ZerosColors.fg3)) { append(number.toString().padStart(digits)) }
+            val label = if (number == 0) "" else number.toString()
+            withStyle(SpanStyle(ZerosColors.fg3)) { append(label.padStart(digits)) }
             append(' ')
             when (kind) {
                 LineKind.Same -> append(' ')
