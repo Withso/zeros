@@ -63,6 +63,7 @@ function appearance(frame: Frame) {
 
 it.each([
   ["http://localhost:4123/", "precision-local"],
+  ["http://localhost:4123/linked", "precision-local"],
   ["https://example.test/", "matched"],
   ["https://example.test/linked", "matched"],
 ])("preserves the layout and colors of a live page at %s", async (url, mode) => {
@@ -70,20 +71,20 @@ it.each([
   try {
     const page = await browser.newPage();
     const linked = url.endsWith("/linked");
-    const labels = `
+    const styles = `
+      .row { display: flex; gap: 20px; padding: 10px; background: whitesmoke }
+      .list { display: grid; gap: 12px }
+      .list > i:first-child { color: purple }
       .tag::before { content: "New "; color: green }
       .tag::after { content: "!"; color: orange }
       .dot::before { content: ""; position: absolute; left: 0; top: 4px; width: 10px; height: 10px; background: royalblue }`;
-    await page.route("https://static.test/labels.css", route => route.fulfill({ contentType: "text/css", body: labels }));
+    await page.route("https://static.test/page.css", route => route.fulfill({ contentType: "text/css", body: styles }));
     await page.route(url, route => route.fulfill({ contentType: "text/html", body: `<!doctype html>
-      ${linked ? '<link rel="stylesheet" href="https://static.test/labels.css">' : `<style>${labels}</style>`}
+      ${linked ? '<link rel="stylesheet" href="https://static.test/page.css">' : `<style>${styles}</style>`}
       <style>
         body { margin: 0; font: 16px sans-serif }
-        .row { display: flex; gap: 20px; padding: 10px; background: whitesmoke }
         .row > div { width: 80px; height: 40px; background: crimson; color: white }
         .dot { position: relative; padding-left: 20px }
-        .list { display: grid; gap: 12px }
-        .list > i:first-child { color: purple }
       </style>
       <main>
         <div class="row"><div>A</div><div>B</div><div>C</div></div>

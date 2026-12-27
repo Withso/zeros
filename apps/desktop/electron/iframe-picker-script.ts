@@ -81,7 +81,7 @@ export const PICKER_SCRIPT = `
   var MSG_PREFIX = ${JSON.stringify(MSG_PREFIX)};
   var PICK_COLORS = ${JSON.stringify(ANNOTATE_PICK_COLORS)};
   var SENTINEL = "__zerosPickerInstalled__";
-  var PICKER_VERSION = 17;
+  var PICKER_VERSION = 18;
   // Upgrade path: tear down older picker installs so fork handlers
   // stay in sync after hot reload / electron restart without
   // requiring a full page navigation. The page can define or replace the
@@ -2769,7 +2769,7 @@ export const PICKER_SCRIPT = `
       try { return !sheet.cssRules; } catch (e) { return true; }
     });
     var pseudoRules = unreadable ? [] : null;
-    var clone = cloneNodeWithShadow(el, { root: el, localDev: localDev, pseudoRules: pseudoRules });
+    var clone = cloneNodeWithShadow(el, { root: el, localDev: localDev && !unreadable, pseudoRules: pseudoRules });
     if (!clone) return null;
     inlineRasterMedia(el, clone);
     prepareResponsiveClone(clone);
