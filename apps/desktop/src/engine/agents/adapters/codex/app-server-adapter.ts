@@ -1644,8 +1644,14 @@ export class CodexAppServerAdapter implements AgentAdapter {
     if (!nativeWorkingTreeReview) {
       input = await this.buildUserInput(session, opts.prompt);
       // Stop can arrive while materializing input, before there is a native turn to interrupt.
-      if (this.ctx.localRuntimeIdle && !this.ctx.onHost && signal.aborted)
+      if (this.ctx.localRuntimeIdle && !this.ctx.onHost && signal.aborted) {
+        // No native turn will run its finally. Leave the orphan window intact,
+        // and never clear Stop for a concurrent prompt or a discarded runtime.
+        if (this.sessions.get(opts.sessionId) === session && !session.turnActive &&
+            this.promptCancellations.get(opts.sessionId)?.size === 1)
+          session.cancelRequested = false;
         return { stopReason: "cancelled", response: { stopReason: "cancelled" } };
+      }
     }
     const { approvalPolicy, sandboxPolicy } = modePolicyFor(session.modeId);
 

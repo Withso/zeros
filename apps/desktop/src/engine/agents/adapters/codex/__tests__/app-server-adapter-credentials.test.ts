@@ -4,6 +4,7 @@
 // before the next turn — never interrupt a running turn, never require the
 // user to reconnect the chat.
 
+import * as sessionPaths from "../../../session-paths";
 import { LocalRuntimeClocks } from "../../../local-runtime-idle";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -490,6 +491,47 @@ describe("finished Local Codex threads", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(child.disposed).toBe(true);
     expect(interrupt).toHaveBeenCalledOnce();
+  });
+
+  it("does not interrupt manual compaction after Stop during image preparation", async () => {
+    const { adapter, child, sessionId, send } = await finished();
+    const state = adapter["sessions"].get(sessionId)!;
+    const interrupt = vi.spyOn(state.runtime, "interruptTurn");
+    const root = await mkdtemp(path.join(os.tmpdir(), "codex-image-"));
+    cleanups.push(() => rm(root, { recursive: true, force: true }));
+    let release!: () => void;
+    const preparing = new Promise<void>(resolve => { release = resolve; });
+    const dir = vi.spyOn(sessionPaths, "ensureSessionDir").mockImplementationOnce(async () => {
+      await preparing;
+      return { root, env: root, log: root, telemetry: root };
+    });
+    const pending = adapter.prompt({
+      sessionId, prompt: [{ type: "image", mimeType: "image/png", data: "AA==" }],
+    });
+    try {
+      await vi.waitFor(() => expect(dir).toHaveBeenCalledWith(sessionId));
+      await adapter.cancel({ sessionId });
+    } finally {
+      release();
+      dir.mockRestore();
+    }
+    expect(await pending).toMatchObject({ stopReason: "cancelled" });
+    expect(child.turns).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(15_001);
+    await adapter.compactContext({ sessionId });
+    expect(rt.compact).toHaveBeenCalledOnce();
+    const compact = { threadId: state.threadId, turn: { id: "compact", status: "inProgress" } };
+    child.notify("turn/started", compact);
+    expect(interrupt).not.toHaveBeenCalled();
+    const item = { threadId: state.threadId, turnId: "compact", item: { id: "summary", type: "contextCompaction" } };
+    child.notify("item/started", item);
+    child.notify("item/completed", item);
+    child.notify("turn/completed", { ...compact, turn: { id: "compact", status: "completed" } });
+    await vi.advanceTimersByTimeAsync(1_800_000);
+    expect(child.disposed).toBe(false);
+    expect(await send()).toMatchObject({ stopReason: "end_turn" });
+    await vi.advanceTimersByTimeAsync(1_800_000);
+    expect(child.disposed).toBe(true);
   });
 
   it("stops before admission without reusing an older deadline or cancelling the next send", async () => {
