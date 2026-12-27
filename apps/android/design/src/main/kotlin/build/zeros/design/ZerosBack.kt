@@ -10,9 +10,14 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -33,8 +38,14 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
+import androidx.navigationevent.NavigationEvent
+import androidx.navigationevent.NavigationEventDispatcher
+import androidx.navigationevent.NavigationEventHandler
+import androidx.navigationevent.NavigationEventInfo
+import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 
 /**
@@ -84,6 +95,8 @@ internal fun <T : Any> BackLayers(
     moves: ScreenMoves<T>? = null,
     /** How bright [behind] is as long as the swipe goes on. */
     shade: Float = 1f,
+    /** The keyboard stays below it. Android would close that first. */
+    isOverKeyboard: Boolean = false,
     content: @Composable (T) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -103,6 +116,7 @@ internal fun <T : Any> BackLayers(
         if (hasMoved) swipe.leave(current)
         onBack()
     }
+    if (isOverKeyboard) BackBeforeTheKeyboard(swipe, current, isEnabled, onBack)
 
     val left = swipe.left
     val move = moves?.follow(current, behind, isShown = left != null || swipe.isRunning)
@@ -128,6 +142,66 @@ internal fun <T : Any> BackLayers(
                 Box(if (layer == current) motion else motion.outOfReach()) { content(layer) }
             }
         }
+    }
+}
+
+/**
+ * As in Android's own menus. A [PredictiveBackHandler] always stands behind the keyboard, and does the rest. A keyboard
+ * that comes later belongs to something over the menu, such as the choice of a chat for what another app shares.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun <T : Any> BackBeforeTheKeyboard(
+    swipe: BackSwipe<T>,
+    current: T,
+    isEnabled: Boolean,
+    onBack: () -> Unit,
+) {
+    val dispatcher = LocalNavigationEventDispatcherOwner.current?.navigationEventDispatcher ?: return
+    val scope = rememberCoroutineScope()
+    val handler = remember(swipe, scope) { FirstBack(swipe, scope) }
+    var hasStayed by remember(isEnabled) { mutableStateOf(true) }
+    if (!WindowInsets.isImeVisible) hasStayed = false
+    SideEffect {
+        handler.current = current
+        handler.onBack = onBack
+        handler.isBackEnabled = isEnabled && hasStayed
+    }
+    DisposableEffect(dispatcher, handler) {
+        dispatcher.addHandler(handler, NavigationEventDispatcher.PRIORITY_OVERLAY)
+        onDispose { handler.remove() }
+    }
+}
+
+private class FirstBack<T : Any>(
+    private val swipe: BackSwipe<T>,
+    private val scope: CoroutineScope,
+) : NavigationEventHandler<NavigationEventInfo>(NavigationEventInfo.None, isBackEnabled = false) {
+    var current: T? = null
+    var onBack: () -> Unit = {}
+
+    /** A press of the button comes without. */
+    private var hasMoved = false
+
+    override fun onBackStarted(event: NavigationEvent) {
+        hasMoved = false
+    }
+
+    override fun onBackProgressed(event: NavigationEvent) {
+        hasMoved = true
+        // At once, so the end of the swipe never overtakes it.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { swipe.move(BackEventCompat(event)) }
+    }
+
+    override fun onBackCancelled() {
+        if (hasMoved) swipe.turnRound()
+        hasMoved = false
+    }
+
+    override fun onBackCompleted() {
+        if (hasMoved) current?.let(swipe::leave)
+        hasMoved = false
+        onBack()
     }
 }
 

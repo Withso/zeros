@@ -120,6 +120,21 @@ class AndroidsWindowsTest {
         phone.tap(button)
     }
 
+    /** The first Back is the menu's, although Android gives it to the keyboard. */
+    @Test
+    fun aMenuClosesBeforeTheKeyboard() {
+        openField()
+        phone.waitUntil({ "the keyboard never came" }) { phone.hasKeyboard }
+        phone.tapUntil("Camera", "Add photos or files")
+        phone.press("KEYCODE_BACK")
+        phone.waitWithout("Camera")
+        phone.waitFor("Add photos or files")
+        assertTrue("the keyboard went with the menu", phone.hasKeyboard)
+        phone.press("KEYCODE_BACK")
+        phone.waitUntil({ "the keyboard stays" }) { !phone.hasKeyboard }
+        phone.waitFor(HINT)
+    }
+
     @Test
     fun aHeldWordHasAndroidsBar() {
         openField()

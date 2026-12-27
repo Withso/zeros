@@ -13,6 +13,7 @@ import android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT
 import android.view.accessibility.AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_LENGTH
 import android.view.accessibility.AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_START_INDEX
 import android.view.accessibility.AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.test.platform.app.InstrumentationRegistry
 
 /**
@@ -126,6 +127,9 @@ internal class WholePhone {
     fun press(key: String) {
         run("input keyevent $key")
     }
+
+    val hasKeyboard: Boolean
+        get() = automation.windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
 
     private fun field(): AccessibilityNodeInfo {
         waitUntil({ "no text can be written" }) { shown().any { it.isEditable && it.isFocused } }

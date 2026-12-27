@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imeAnimationTarget
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,6 +31,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -69,6 +71,7 @@ import build.zeros.design.ZerosMotion
 import build.zeros.design.ZerosType
 import build.zeros.design.zerosMenuButton
 import build.zeros.design.zerosMenuClears
+import build.zeros.design.zerosMenuGetsBack
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.dropWhile
 import build.zeros.design.R as DesignR
@@ -206,11 +209,16 @@ private fun CloseWithTheKeyboard(state: ComposerState) {
     val density = LocalDensity.current
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
+    // Beside a real keyboard it has no height, and Android still gives it the first swipe.
+    val isShown by rememberUpdatedState(WindowInsets.isImeVisible)
     LaunchedEffect(insets, density) {
         snapshotFlow { insets.getBottom(density) > 0 }.drop(1).collect { isThere ->
             if (isThere && state.hasPhotos) state.over = null
             if (!isThere && state.isFocused && !state.hasPhotos) focus.clearFocus()
         }
+    }
+    LaunchedEffect(state) {
+        snapshotFlow { isShown }.drop(1).collect { if (!it && state.isFocused && !state.hasPhotos) focus.clearFocus() }
     }
     LaunchedEffect(state) {
         snapshotFlow { state.hasPhotos }.dropWhile { !it }.collect { hasPhotos ->
@@ -275,7 +283,8 @@ private fun WordsPlace(
             fieldModifier =
                 Modifier
                     .focusRequester(state.focus)
-                    .onFocusChanged { state.isFocused = it.isFocused },
+                    .onFocusChanged { state.isFocused = it.isFocused }
+                    .zerosMenuGetsBack { state.isCovered },
         )
         if (state.over is Over.OnPill) {
             Box(
