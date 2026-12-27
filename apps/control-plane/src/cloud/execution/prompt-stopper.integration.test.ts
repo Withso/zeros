@@ -68,6 +68,30 @@ database("the person who stopped a shared chat", () => {
     } finally { spy.mockRestore(); }
   });
 
+  it("confirms membership after the final ordinary cache source check", async () => {
+    expect((await f.send()).status).toBe(201);
+    expect((await stop()).status).toBe(200);
+    const store = f.cp.store, check = store.promptContext.bind(store);
+    let checks = 0, removed = false;
+    const spy = vi.spyOn(store, "promptContext").mockImplementation(async (...args) => {
+      const context = await check(...args);
+      if (++checks === 2) {
+        const result = await pool.query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [f.organizationId, f.viewer.id]);
+        removed = result.rowCount === 1;
+      }
+      return context;
+    });
+    try {
+      const response = await f.call(`${path()}?chatId=chat`, "GET", undefined, f.creator, {
+        "X-Zeros-Chat-Cache": "1", "X-Zeros-Client-Features": "prompt-stopper-v1",
+      });
+      expect(response.status).toBe(200);
+      expect(checks).toBe(2);
+      expect(removed).toBe(true);
+      expect((await response.json()).items[0]).toMatchObject({ stoppedByUserId: null });
+    } finally { spy.mockRestore(); }
+  });
+
   it("keeps the first person across repeated Stops on an active turn", async () => {
     const { begin } = await f.dispatch();
     expect(await read()).toMatchObject({ stoppedByUserId: null });

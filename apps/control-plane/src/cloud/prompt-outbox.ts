@@ -359,7 +359,6 @@ export class CloudV2PromptOutbox {
       return cache ? { ...page, workspace: { id: workspace.id, organizationId: workspace.org_id! } } : page;
     }, { consistentRead: true });
     if (cache) await withSystemTx(this.pool, tx => this.owned(tx, id, userId, false));
-    if (fields.features?.has(prompts.CLOUD_PROMPT_STOPPER_FEATURE)) await this.confirmStoppers(id, result.items);
     return result;
   }
 

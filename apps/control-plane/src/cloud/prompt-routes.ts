@@ -4,7 +4,7 @@ import { z } from "zod";
 import { HttpError } from "../authz.js";
 import { localDeviceHeaders } from "./local-commands/routes.js";
 import type { CloudV2PromptOutbox } from "./prompt-outbox.js";
-import { CLOUD_V2_MAX_PROMPT_BYTES, CloudV2PromptLastStopSchema, CloudV2PromptSchema, CloudV2PromptStopSchema } from "./prompt-contract.js";
+import { CLOUD_PROMPT_STOPPER_FEATURE, CLOUD_V2_MAX_PROMPT_BYTES, CloudV2PromptLastStopSchema, CloudV2PromptSchema, CloudV2PromptStopSchema } from "./prompt-contract.js";
 import { promptStatusFields, promptStatusQuery } from "./prompt-status-query.js";
 
 /** Admission precedes durable enqueue; returning a receipt never waits for
@@ -38,9 +38,11 @@ export function createCloudV2PromptRoutes(outbox: CloudV2PromptOutbox, authorize
     const cache = c.req.header("X-Zeros-Chat-Cache") === "1", query = promptStatusQuery(c.req.query(), cache);
     const workspaceId = id(c.req.param("id")), userId = c.get("user").id;
     if (cache) await authorizeSource?.(workspaceId, userId);
+    const fields = promptStatusFields(c.req.header("X-Zeros-Client-Features"));
     const result = await outbox.list(workspaceId, userId, query.chatId, query.after, query.limit, query.includePayload === "true",
-      cache ? { queueRevision: query.queueRevision } : undefined, promptStatusFields(c.req.header("X-Zeros-Client-Features")));
+      cache ? { queueRevision: query.queueRevision } : undefined, fields);
     if (cache) await authorizeSource?.(workspaceId, userId);
+    if (fields.features?.has(CLOUD_PROMPT_STOPPER_FEATURE)) await outbox.confirmStoppers(workspaceId, result.items);
     return c.json(result);
   });
   app.post(`${path}/stop`, body, async c => {
