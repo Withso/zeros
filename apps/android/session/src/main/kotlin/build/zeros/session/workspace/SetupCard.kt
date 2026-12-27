@@ -59,7 +59,7 @@ public fun SetupCard(
     state: SetupState,
     /** Opens what it prints. */
     onShow: () -> Unit,
-    /** Gives an agent the job to repair it. Null where nothing can be sent. */
+    /** Tries the failed run again. */
     onRepair: (() -> Unit)?,
     modifier: Modifier = Modifier,
     clock: Clock = Clock.systemDefaultZone(),
@@ -182,7 +182,12 @@ private fun FailedCard(
     val words: @Composable (Modifier) -> Unit = { modifier ->
         Column(modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
             OneLine(stringResource(run.state.title), color = ZerosColors.redText, style = FailedTitle)
-            val failure = state.repairFailure
+            val failure =
+                when (state.retry) {
+                    SetupState.Retry.Asleep -> R.string.workspace_setup_not_awake
+                    SetupState.Retry.Failed -> R.string.workspace_setup_retry_failed
+                    else -> state.repairFailure
+                }
             if (failure != null) {
                 SetupCaption(run, stringResource(failure), ZerosColors.fg3, CardNote)
             } else {
@@ -203,7 +208,7 @@ private fun FailedCard(
                 stringResource(R.string.chat_try_again),
                 onRepair,
                 Modifier.setupAction(run, stringResource(R.string.chat_try_again)),
-                busy = state.repair == SetupState.Repair.Sending,
+                busy = state.retry == SetupState.Retry.Starting || state.repair == SetupState.Repair.Sending,
                 isEnabled = state.repair != SetupState.Repair.Given,
             )
         }

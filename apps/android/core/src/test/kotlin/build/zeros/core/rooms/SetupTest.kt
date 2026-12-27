@@ -57,6 +57,7 @@ class SetupTest {
         /** For each request whether it wanted the output. */
         val asked = mutableListOf<Boolean>()
         val jobs = mutableListOf<AgentJob>()
+        val rerunRequests = mutableListOf<JsonObject>()
         private var scope: CoroutineScope = test.backgroundScope + SupervisorJob()
         lateinit var setup: Setup
         val state get() = setup.state.value
@@ -93,6 +94,11 @@ class SetupTest {
             name: String,
             fields: JsonObject,
         ): JsonElement {
+            if (name == "workspace.rerunSetup") {
+                rerunRequests += fields
+                failure?.let { throw it }
+                return WireJson.parseToJsonElement(answer)
+            }
             assertEquals("workspace.setupInfo", name)
             assertEquals(workspace.value.id, fields["workspaceId"]?.jsonPrimitive?.content)
             asked += fields["omitLog"].toString() == "false"
@@ -101,6 +107,47 @@ class SetupTest {
             return WireJson.parseToJsonElement(answer)
         }
     }
+
+    @Test
+    fun `a lost setup reply retries the same attempt and never replaces a newer result`() =
+        runTest {
+            val failed = workspace("failed")
+            val phone = Phone(this, failed)
+            val first = checkNotNull(phone.state.run?.startedAt)
+            phone.failure = CloudFailure(CloudFailure.Reason.Unreachable)
+            phone.setup.rerun(first)
+            assertEquals(2, phone.rerunRequests.size)
+            assertEquals(SetupState.Retry.Failed, phone.state.retry)
+            assertTrue(phone.state.needsCard)
+            phone.answer = """{"startedAt":${STARTED + 1}}"""
+            phone.failure = null
+            phone.setup.rerun(first)
+            val attempts = phone.rerunRequests
+            assertEquals(3, attempts.size)
+            assertTrue(attempts.all { it == attempts.first() })
+            assertEquals(STARTED.toString(), attempts.first()["expectedStartedAt"].toString())
+            assertEquals(failed.repository, attempts.first()["repository"]?.jsonPrimitive?.content)
+            assertEquals(SetupRun.State.Running, phone.state.run?.state)
+            phone.hears(workspace("failed", exitCode = 2))
+            assertEquals(SetupRun.State.Running, phone.state.run?.state)
+            phone.hears(workspace("succeeded", startedAt = STARTED + 1))
+            phone.setup.rerun(first)
+            assertEquals(3, attempts.size)
+            assertFalse(phone.state.needsCard)
+        }
+
+    @Test
+    fun `refusal cannot launch a repair or mark setup successful`() =
+        runTest {
+            for (code in listOf("SETUP_BUSY", "SETUP_CHANGED")) {
+                val phone = Phone(this, workspace("failed"))
+                phone.failure = CloudFailure(CloudFailure.Reason.Refused, code = code)
+                phone.setup.rerun(checkNotNull(phone.state.run?.startedAt)) { error("Unexpected repair") }
+                assertEquals(null, phone.state.retry)
+                assertTrue(phone.jobs.isEmpty())
+                assertTrue(phone.state.needsCard)
+            }
+        }
 
     private fun workspace(
         setup: String,

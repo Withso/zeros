@@ -54,8 +54,6 @@ import java.time.Clock
 public class SetupOutputActions(
     /** Asks the computer again at once. */
     public val onReadAgain: () -> Unit,
-    /** Null where nothing can be sent. */
-    public val onRepair: (() -> Unit)?,
     /** Wakes the workspace. Nothing else here does that. */
     public val onStart: () -> Unit,
 )
@@ -110,7 +108,6 @@ public fun SetupOutputSheet(
                 Text(stringResource(R.string.workspace_setup_cut), color = ZerosColors.fg3, style = ZerosType.small)
             }
             if (shown.failure != null && lines.isNotEmpty()) ReadAgain(actions.onReadAgain)
-            RepairButton(shown, run, actions, onClose)
         }
     }
 }
@@ -179,46 +176,6 @@ private fun ReadAgain(onReadAgain: () -> Unit) {
             style = ZerosType.small,
         )
         ZerosSmallButton(stringResource(R.string.chat_try_again), onReadAgain, look = ZerosButtonLook.Plain)
-    }
-}
-
-/** Lets the agent of the session look at a setup that failed. */
-@Composable
-private fun RepairButton(
-    state: SetupState,
-    run: SetupRun,
-    actions: SetupOutputActions,
-    onClose: () -> Unit,
-) {
-    var isAsked by remember { mutableStateOf(false) }
-    val close by rememberUpdatedState(onClose)
-    LaunchedEffect(state.repair) {
-        // The agent's answer stands in the session behind the sheet.
-        if (isAsked && state.repair == SetupState.Repair.Given) close()
-        isAsked = isAsked || state.repair == SetupState.Repair.Sending
-    }
-    val hasEnded = run.state == SetupRun.State.Failed || run.state == SetupRun.State.Interrupted
-    val canRepair = hasEnded && state.repair != SetupState.Repair.Given && state.rights?.mayWrite == true
-    val failure = state.repairFailure
-    if (canRepair && failure != null) {
-        Text(
-            stringResource(failure),
-            Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-            ZerosColors.redText,
-            style = ZerosType.small,
-        )
-    }
-    val onRepair = actions.onRepair
-    if (canRepair && onRepair != null) {
-        Box(Modifier.fillMaxWidth(), Alignment.CenterEnd) {
-            ZerosSmallButton(
-                stringResource(R.string.workspace_let_agent_fix),
-                onRepair,
-                Modifier.setupAction(run, stringResource(R.string.workspace_let_agent_fix)),
-                look = ZerosButtonLook.Main,
-                busy = state.repair == SetupState.Repair.Sending,
-            )
-        }
     }
 }
 

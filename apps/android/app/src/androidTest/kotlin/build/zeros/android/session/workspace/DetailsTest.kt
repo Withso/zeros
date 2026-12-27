@@ -539,7 +539,6 @@ class DetailsTest {
                 setup.takeIf { isOpen },
                 SetupOutputActions(
                     onReadAgain = { done += "again" },
-                    onRepair = { done += "repair" },
                     onStart = { done += "start" },
                 ),
                 onClose = {
@@ -593,28 +592,25 @@ class DetailsTest {
     }
 
     @Test
-    fun theOutputIsCopiedAndGivenToTheAgent() {
+    fun theOutputCanBeCopiedWithoutAssigningARepair() {
         val output = SetupOutput(listOf("one", "two"), isCut = true)
         showOutput(DetailsSamples.setupState(SetupRun.State.Failed, output = output))
         text("It printed too much to keep, so the end is missing").assertIsDisplayed()
         press("Copy, Output")
         assertCopied("one\ntwo")
-        tap("Let the agent fix it")
-        assertDone("repair")
-
-        setup = setup.copy(repair = SetupState.Repair.Sending)
-        compose.waitForIdle()
-        setup = setup.copy(repair = SetupState.Repair.Given)
-        assertDone("repair", "close")
+        assertMissing("Let the agent fix it")
+        assertDone()
     }
 
     @Test
-    fun aJobThatDidntArriveKeepsTheOutputOpen() {
+    fun aFailedAssignmentStaysOnTheCardWhenReadingTheOutput() {
         showOutput(DetailsSamples.setupState(SetupRun.State.Failed, output = DetailsSamples.failedOutput))
         setup = setup.copy(repair = SetupState.Repair.Sending)
         compose.waitForIdle()
         setup = setup.copy(repair = SetupState.Repair.Failed)
-        text("Couldn’t give it to the agent").assertIsDisplayed()
+        assertMissing("Let the agent fix it")
+        assertMissing("Couldn’t give it to the agent")
+        text("The setup failed").assertIsDisplayed()
         assertDone()
     }
 
@@ -910,7 +906,7 @@ class DetailsTest {
                 now,
             )
             YourMessagesSheet(DetailsSamples.written.takeIf { sheet == 1 }, {}, {}, {}, now)
-            SetupOutputSheet(failed.takeIf { sheet == 2 }, SetupOutputActions({}, {}, {}), {}, now)
+            SetupOutputSheet(failed.takeIf { sheet == 2 }, SetupOutputActions({}, {}), {}, now)
         }
         assertEveryButtonCanBeUsed("iOS native redesign")
         sheet = 1
@@ -924,7 +920,8 @@ class DetailsTest {
         useLargeText()
         showOutput(DetailsSamples.setupState(SetupRun.State.Failed, output = DetailsSamples.failedOutput))
         compose.onNodeWithContentDescription("Copy, Output").assertIsDisplayed()
-        text("Let the agent fix it").assertIsDisplayed()
+        assertMissing("Let the agent fix it")
+        text("The setup failed").assertIsDisplayed()
         stage.save("136-output-large")
     }
 

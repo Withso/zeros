@@ -28,7 +28,8 @@ internal class LinkTicket(
         if (!isSafe || LinkProtocol.NAME !in protocols || !protocols.all(TOKEN::matches)) {
             throw CloudFailure(CloudFailure.Reason.Refused, code = "invalid_ticket")
         }
-        return HttpRequest("GET", url)
+        val headers = mapOf("X-Zeros-Client-Features" to "setup-rerun-v1")
+        return HttpRequest("GET", url, headers)
     }
 
     override fun toString(): String = "ticket"

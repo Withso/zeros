@@ -649,6 +649,12 @@ internal class SampleCloud :
         val name = frame.text("op")
         val operation = operations[name] ?: unanswered("the operation $name")
         try {
+            if (name == "workspace.rerunSetup") setup.attempts++
+            if (name == "workspace.rerunSetup" &&
+                (!setup.supportsRerun || !request.hasFeature("setup-rerun-v1"))
+            ) {
+                throw SampleRefusal(400, "CLOUD_V2_UNSUPPORTED")
+            }
             val result = operation(workspace(request), frame.getValue("params").jsonObject)
             tell("WORKSPACE_RESPONSE", to = frame) {
                 put("op", name)
@@ -747,3 +753,6 @@ internal class SampleCloud :
         const val TICKET_LIFE = 60L
     }
 }
+
+internal fun SampleRequest.hasFeature(name: String): Boolean =
+    headers["X-Zeros-Client-Features"]?.split(',')?.any { it.trim() == name } == true

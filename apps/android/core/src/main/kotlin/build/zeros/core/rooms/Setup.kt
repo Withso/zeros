@@ -29,9 +29,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.time.Clock
+import java.time.Instant
 import java.util.UUID
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
@@ -51,8 +54,11 @@ public data class SetupState(
     /** Why the last read of the output brought nothing. */
     val failure: CloudFailure? = null,
     val repair: Repair = Repair.None,
+    val retry: Retry? = null,
     val rights: SessionRights? = null,
 ) {
+    public enum class Retry { Starting, Failed, Asleep }
+
     /** Giving an agent the job to repair it. */
     public enum class Repair {
         None,
@@ -82,7 +88,7 @@ internal data class PendingRepair(
 internal class SetupRepairs(
     private val account: AccountKey,
     address: WorkspaceAddress,
-    private val primary: String,
+    val primary: String,
     private val saved: SavedReads,
     scope: CoroutineScope,
     clock: Clock,
@@ -152,12 +158,16 @@ public class Setup internal constructor(
     private val repairs: SetupRepairs,
     private val scope: CoroutineScope,
     public val repository: String? = null,
+    private val refresh: () -> Unit = {},
 ) {
     private val mutableState = MutableStateFlow(SetupState())
     public val state: StateFlow<SetupState> = mutableState.asStateFlow()
 
     /** The run that an agent was given to repair. */
     private var given: String? = null
+
+    // The relay can acknowledge the start before the workspace document catches up.
+    private var admitted: Instant? = null
     private var watching: Job? = null
 
     /** How the run ended, from the computer, which knows it a moment before the document. */
@@ -177,7 +187,12 @@ public class Setup internal constructor(
 
     private fun heard(workspace: Workspace) {
         val rights = SessionRights.of(workspace, account.accountId)
-        val run = SetupRun.of(workspace, repository)
+        val reported = SetupRun.of(workspace, repository)
+        val pending = admitted
+        val isStale = pending != null && reported?.startedAt?.isBefore(pending) == true
+        if (!isStale) admitted = null
+        val run = if (isStale) state.value.run else reported
+        val readable = rights.mayWrite && workspace.state.known == WorkspaceState.Running
         if (run?.name != state.value.run?.name) {
             ended = null
             isNamed = false
@@ -187,7 +202,8 @@ public class Setup internal constructor(
         mutableState.update {
             it.copy(
                 run = run?.settled,
-                isReadable = rights.mayWrite && workspace.state.known == WorkspaceState.Running,
+                retry = it.retry.takeUnless { readable && it == SetupState.Retry.Asleep },
+                isReadable = readable,
                 workspace = DetailsState.of(workspace),
                 rights = rights,
             )
@@ -246,6 +262,105 @@ public class Setup internal constructor(
 
     /** The person doesn't want to wait for the next try. */
     public fun readAgain(): Unit = asked.update { it + 1 }
+
+    /** A retry must name exactly the run that the person saw, even after a lost reply. */
+    public suspend fun rerun(
+        previous: Instant,
+        unsupported: suspend () -> Unit = {},
+    ) {
+        here {
+            val before = state.value
+            val run = before.run ?: return@here
+            if (!before.hasFailure || run.startedAt != previous ||
+                before.retry == SetupState.Retry.Starting || before.repair == SetupState.Repair.Sending
+            ) {
+                return@here
+            }
+            if (!before.isReadable) {
+                mutableState.value = before.copy(retry = SetupState.Retry.Asleep)
+                return@here
+            }
+            mutableState.value = before.copy(retry = SetupState.Retry.Starting)
+            val params =
+                buildJsonObject {
+                    put("workspaceId", address.workspaceId)
+                    put("repository", repository ?: repairs.primary)
+                    put("expectedStartedAt", previous.toEpochMilli())
+                }
+            val result =
+                try {
+                    val answer = requestRun(params)
+                    val start = WireJson.decodeFromJsonElement(Admission.serializer(), answer).startedAt
+                    if (start <= previous.toEpochMilli()) throw CloudFailure(CloudFailure.Reason.Unreadable)
+                    if (state.value.run?.startedAt != previous) return@here
+                    val time = Instant.ofEpochMilli(start)
+                    admitted = time
+                    ended = null
+                    isNamed = false
+                    val running =
+                        SetupRun(
+                            SetupRun.State.Running,
+                            time,
+                            repository = repository,
+                            repositoryName = run.repositoryName,
+                        )
+                    mutableState.update {
+                        SetupState(
+                            run = running,
+                            isReadable = it.isReadable,
+                            workspace = it.workspace,
+                            rights = it.rights,
+                        )
+                    }
+                    return@here
+                } catch (failure: CloudFailure) {
+                    if (state.value.run?.startedAt != previous) return@here
+                    when (failure.code) {
+                        UNSUPPORTED -> {
+                            mutableState.update { it.copy(retry = null) }
+                            unsupported()
+                            return@here
+                        }
+
+                        "SETUP_BUSY" -> {
+                            before.retry
+                        }
+
+                        "SETUP_CHANGED" -> {
+                            refresh()
+                            null
+                        }
+
+                        else -> {
+                            SetupState.Retry.Failed
+                        }
+                    }
+                } catch (_: IllegalArgumentException) {
+                    SetupState.Retry.Failed
+                }
+            mutableState.update { if (it.run?.startedAt == previous) it.copy(retry = result) else it }
+        }
+    }
+
+    private suspend fun requestRun(params: JsonObject): JsonElement {
+        try {
+            return computer.ask("workspace.rerunSetup", params)
+        } catch (failure: CloudFailure) {
+            if (failure.reason != CloudFailure.Reason.Unreachable) throw failure
+            // The first request may already have launched a script. Never also ask an agent.
+            try {
+                return computer.ask("workspace.rerunSetup", params)
+            } catch (again: CloudFailure) {
+                if (again.code == UNSUPPORTED) throw failure
+                throw again
+            }
+        }
+    }
+
+    @Serializable
+    private class Admission(
+        val startedAt: Long,
+    )
 
     private fun follow(job: PendingRepair) {
         watching?.cancel()
@@ -306,7 +421,9 @@ public class Setup internal constructor(
                 (run?.state == SetupRun.State.Failed || run?.state == SetupRun.State.Interrupted)
 
     private val SetupState.canRepair: Boolean
-        get() = hasFailure && repair != SetupState.Repair.Sending && repair != SetupState.Repair.Given
+        get() =
+            hasFailure && retry != SetupState.Retry.Starting && repair != SetupState.Repair.Sending &&
+                repair != SetupState.Repair.Given
 
     private fun mark(
         name: String,
@@ -359,10 +476,12 @@ public class Setup internal constructor(
     private suspend fun here(work: suspend () -> Unit): Unit =
         withContext(scope.coroutineContext.minusKey(Job)) { work() }
 
-    /** A workspace runs its setup once, and a new one starts at another time. */
+    /** Each run has its own start time within the repository. */
     private val SetupRun.name: String get() = startedAt?.toEpochMilli().toString()
 
     internal companion object {
+        private const val UNSUPPORTED = "CLOUD_V2_UNSUPPORTED"
+
         /** As on the Mac. */
         private val PACE: Duration = 900.milliseconds
         private val FIRST_WAIT: Duration = 5.seconds

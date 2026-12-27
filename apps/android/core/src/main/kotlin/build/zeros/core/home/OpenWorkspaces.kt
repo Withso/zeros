@@ -207,7 +207,16 @@ public class OpenWorkspaces internal constructor(
                 supervisorScope {
                     setups.value =
                         names.map { name ->
-                            Setup(account, address, workspace, link.computer { name }, repairs, this, name)
+                            Setup(
+                                account,
+                                address,
+                                workspace,
+                                link.computer { name },
+                                repairs,
+                                this,
+                                name,
+                                refresh = { onChange(workspace.value) },
+                            )
                         }
                 }
             }

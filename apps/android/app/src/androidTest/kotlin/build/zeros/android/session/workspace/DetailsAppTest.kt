@@ -418,9 +418,11 @@ class DetailsAppTest {
         line("tools · make").performClick()
         waitFor("tools output")
         setup.end(running, SampleSetup.State.Failed, exitCode = 1, repository = other)
-        waitFor("Let the agent fix it")
-        tap("Let the agent fix it")
+        waitFor("The setup failed")
+        text("Let the agent fix it").assertDoesNotExist()
+        button("Close").performClick()
         waitForSession()
+        button("Try again, $other").performClick()
         app.waitUntil { prompts.isNotEmpty() }
         val job = prompts.single().text
         assertTrue(other in job && "tools output" in job && "pnpm install" !in job)
@@ -765,6 +767,98 @@ class DetailsAppTest {
     }
 
     @Test
+    fun rerunOnlyTheChosenRepository() {
+        setup.supportsRerun = true
+        val tools = "withso/tools"
+        failures(listOf(tools))
+        button("Try again, $tools").performClick()
+        waitForLine("tools · pnpm install")
+        waitFor("Setting up")
+        text("zeros · pnpm install, exit 1").assertIsDisplayed()
+        save("session-135-rerun")
+        setup.print(running, "The new output", repository = tools)
+        line("tools · pnpm install").performClick()
+        waitFor("The new output")
+        text("Log for $tools").assertDoesNotExist()
+        setup.end(running, SampleSetup.State.Succeeded, exitCode = 0, repository = tools)
+        waitFor("Setup finished")
+        button("Close").performClick()
+        waitForSession()
+        waitWithout("Setting up")
+        text("The setup failed").assertIsDisplayed()
+        assertEquals(listOf(tools), setup.reran)
+        assertEquals(0, prompts.size)
+        save("session-136-other")
+    }
+
+    @Test
+    fun rerunAfterTheAgentHasRepairedTheCheckout() {
+        setup.supportsRerun = true
+        failSetup()
+        open()
+        waitFor(OUR_CARD)
+        tap("Show")
+        waitFor(ERROR)
+        text("Let the agent fix it").assertDoesNotExist()
+        button("Close").performClick()
+        waitForSession()
+        compose.onNode(hasSetTextAction()).performTextInput("Fix the setup")
+        waitForButton("Send")
+        button("Send").performClick()
+        app.waitUntil { prompts.isNotEmpty() }
+        app.closeKeyboard()
+        compose.runOnIdle { app.cloud.status(chat, LiveState.Idle) }
+        waitForSession()
+        text("The setup failed").assertIsDisplayed()
+        text("Try again").assertIsEnabled()
+        tap("Try again")
+        waitFor("Setting up")
+        setup.end(running, SampleSetup.State.Failed, exitCode = 1)
+        waitFor("The setup failed")
+        tap("Try again")
+        waitFor("Setting up")
+        setup.end(running, SampleSetup.State.Succeeded, exitCode = 0)
+        waitWithout("Setting up")
+        text("The setup failed").assertDoesNotExist()
+        assertEquals(2, setup.reran.size)
+        assertEquals(1, prompts.size)
+    }
+
+    @Test
+    fun rerunFallsBackOnlyWhenExplicitlyUnsupported() {
+        setup.supportsRerun = false
+        failSetup()
+        open()
+        waitFor(OUR_CARD)
+        tap("Try again")
+        app.waitUntil { prompts.isNotEmpty() }
+        text("The setup failed").assertIsDisplayed()
+        assertEquals(1, prompts.size)
+        assertTrue(setup.reran.isEmpty())
+        assertEquals(1, setup.attempts)
+    }
+
+    @Test
+    fun rerunBusyKeepsTheFailureAndChangedReadsTheWorkspace() {
+        setup.supportsRerun = true
+        failSetup()
+        open()
+        waitFor(OUR_CARD)
+        app.cloud.operations["workspace.rerunSetup"] = { _, _ -> throw SampleRefusal(409, "SETUP_BUSY") }
+        tap("Try again")
+        compose.mainClock.advanceTimeBy(A_NOTICE)
+        text(OUR_CARD).assertIsDisplayed()
+        text("Try again").assertIsEnabled()
+        val reads = count("/" + running.id)
+        app.cloud.operations["workspace.rerunSetup"] = { _, _ -> throw SampleRefusal(409, "SETUP_CHANGED") }
+        tap("Try again")
+        compose.mainClock.advanceTimeBy(A_NOTICE)
+        assertTrue(count("/" + running.id) > reads)
+        assertTrue(prompts.isEmpty())
+        assertTrue(setup.reran.isEmpty())
+    }
+
+    @Test
     fun closingTheOutputKeepsTheFailure() {
         failSetup()
         open()
@@ -829,8 +923,10 @@ class DetailsAppTest {
         waitFor("The setup failed")
         showSetup()
         waitFor(ERROR)
-        tap("Let the agent fix it")
+        text("Let the agent fix it").assertDoesNotExist()
+        button("Close").performClick()
         waitWithout(ERROR)
+        tap("Try again")
         waitFor(JOB)
         text(OUR_CARD).assertIsDisplayed()
         save("setup-waits")
