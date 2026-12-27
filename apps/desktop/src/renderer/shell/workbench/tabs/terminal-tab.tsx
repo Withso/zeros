@@ -116,6 +116,7 @@ import { selectTerminalPanelLayout, useTerminalPanelLayoutStore } from "../../te
 import {
   focusTerminalSurface,
   terminalPanelTabIndex,
+  inWorkbenchTerminal,
   terminalKeysAllowed,
   terminalPanelStripIds,
   workbenchTerminalTarget,
@@ -590,11 +591,7 @@ export function TerminalPanel({
   const runKey = (kind: Exclude<TerminalHotkey["kind"], "select">) => (event: KeyboardEvent) => {
     if (!event.repeat) runHotkey({ kind }, workbenchTerminalTarget(event.target));
   };
-  const inTerminal = {
-    enabled: hotkeysActive,
-    capture: true,
-    when: (event: KeyboardEvent) => terminalKeysAllowed(event) && workbenchTerminalTarget(event.target) !== null,
-  };
+  const inTerminal = { enabled: hotkeysActive, capture: true, when: inWorkbenchTerminal };
   useShortcut("close-terminal", runKey("close"), inTerminal);
   useShortcut("new-terminal", runKey("new"), inTerminal);
   useShortcut("focus-terminal", runKey("focus"), { enabled: hotkeysActive, capture: true, when: terminalKeysAllowed });

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { patchShortcutChanges, type ShortcutChanges, type ShortcutPatch } from "../../../../shared/shortcut-changes";
 import type { ShortcutPress } from "../../../../shared/shortcut-keys";
 import type { ShortcutId } from "../../../../shared/shortcut-table";
-import { loadShortcuts, onShortcut, readKeysFirst, saveShortcuts, shortcutText, useShortcutAriaKeys, useShortcutText, type ShortcutOptions } from "../shortcuts";
+import { isShortcut, loadShortcuts, onShortcut, readKeysFirst, saveShortcuts, shortcutText, useShortcutAriaKeys, useShortcutText, type ShortcutOptions } from "../shortcuts";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -195,6 +195,18 @@ describe("a smaller place keeps its own keys", () => {
     expect(general).toHaveBeenCalledOnce();
     press(own, inside('<div data-composer-ask=""><textarea></textarea></div>', "textarea"));
     expect(run).toHaveBeenCalledTimes(3);
+  });
+
+  it("a text field the Control keys that it uses, also from what reads its keys itself", async () => {
+    await change({ "close-tab": { keys: "⌃H", code: "KeyH" } });
+    const answers: boolean[] = [];
+    const html = '<div data-find-bar=""><input><button></button></div>';
+    for (const selector of ["input", "button"]) {
+      const target = inside(html, selector);
+      target.addEventListener("keydown", (event) => answers.push(isShortcut(event as KeyboardEvent, "close-tab")));
+      press({ key: "h", code: "KeyH", ctrlKey: true }, target);
+    }
+    expect(answers).toEqual([false, true]);
   });
 
   it("a terminal's own, but not from the find bar over it", async () => {

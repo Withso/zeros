@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   clearsFocusedTerminal,
+  inWorkbenchTerminal,
   terminalPanelStripIds,
   terminalPanelTabIndex,
   workbenchTerminalTarget,
@@ -70,6 +71,19 @@ describe("workbenchTerminalTarget", () => {
       expect(workbenchTerminalTarget(document.querySelector(selector))).toBeNull();
     }
     expect(workbenchTerminalTarget(document.querySelector("textarea"))).toBe("pty-1");
+  });
+});
+
+describe("inWorkbenchTerminal", () => {
+  it("is where ⌘W and ⌘T are the terminal's: in it and on its tab, not beside it or in a dialog", () => {
+    document.body.innerHTML = `
+      <div data-terminal-session="pty-1"><textarea id="shell"></textarea></div>
+      <div role="tab" data-terminal-id="setup"><button id="tab"></button></div>
+      <div role="dialog"><div data-terminal-session="pty-2"><textarea id="dialog"></textarea></div></div>
+      <textarea id="composer"></textarea>`;
+    const at = (id: string) => inWorkbenchTerminal({ target: document.getElementById(id) });
+    expect(["shell", "tab", "dialog", "composer"].map(at)).toEqual([true, true, false, false]);
+    expect(inWorkbenchTerminal({ target: document.body })).toBe(false);
   });
 });
 

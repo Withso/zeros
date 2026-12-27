@@ -190,7 +190,7 @@ describe("arrow shortcut ownership", () => {
   ])("assigns Command+%s to one surface", (code, kind, direction) => {
     const event = { key: code, code, altKey: false, metaKey: true, ctrlKey: false, shiftKey: false, isComposing: false };
     expect(resolveNavigationShortcut(event)).toEqual({ kind, direction });
-    for (const other of [{ altKey: true }, { shiftKey: true }, { isComposing: true }]) {
+    for (const other of [{ altKey: true }, { shiftKey: true }, { ctrlKey: true }, { isComposing: true }]) {
       expect(resolveNavigationShortcut({ ...event, ...other })).toBeNull();
     }
   });

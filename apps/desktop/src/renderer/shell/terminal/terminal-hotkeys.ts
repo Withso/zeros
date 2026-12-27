@@ -31,6 +31,11 @@ export function terminalKeysAllowed(event: Pick<KeyboardEvent, "target">): boole
   return !(event.target instanceof Element && event.target.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]'));
 }
 
+/** ⌘W and ⌘T are the terminal's only while it has the keyboard. */
+export function inWorkbenchTerminal(event: Pick<KeyboardEvent, "target">): boolean {
+  return terminalKeysAllowed(event) && workbenchTerminalTarget(event.target) !== null;
+}
+
 /** ⇧⌘1–9 picks a tab of the terminal panel. */
 export function terminalPanelTabIndex(event: TerminalHotkeyEvent): number | null {
   if (event.isComposing || !event.metaKey || !event.shiftKey || event.ctrlKey || event.altKey) return null;

@@ -122,11 +122,16 @@ describe("new tabs", () => {
     mocks.terminalAgents = false;
     mount(useNewTabHotkeys);
     expect(press("T", "KeyT", { shiftKey: true })).toBe(false);
+    expect(press("t", "KeyT")).toBe(true);
+    expect(mocks.chat).toHaveBeenCalledOnce();
+    mocks.chat.mockClear();
     mocks.folder = null;
     expect(press("t", "KeyT")).toBe(false);
     mocks.folder = "/repo";
+    mocks.terminalAgents = true;
     mount(() => useNewTabHotkeys(false));
     expect(press("t", "KeyT")).toBe(false);
+    expect(press("T", "KeyT", { shiftKey: true })).toBe(false);
     expect(mocks.chat).not.toHaveBeenCalled();
     expect(mocks.terminal).not.toHaveBeenCalled();
   });

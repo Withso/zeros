@@ -79,12 +79,14 @@ export const pressOf = (event: ShortcutEvent, layoutKey?: string): ShortcutPress
 
 /** Presses that belong to keys a person chose. The quiet stand-ins of standard keys leave them alone, also where a text field keeps them. */
 const chosenPresses = new WeakSet<object>();
+/** Those of them that a text field or a terminal uses itself. */
+const keptPresses = new WeakSet<object>();
 
 function answerOf(event: ShortcutEvent, id: ShortcutSlotId, layoutKey?: string): ShortcutAnswer {
   const { now, row: { also = [], control } } = stateOf(id);
   const press = pressOf(event, layoutKey);
   if (!now) return "no";
-  if (now.code) return shortcutAnswers(now, press);
+  if (now.code) return keptPresses.has(event) ? "no" : shortcutAnswers(now, press);
   const standard = chosenPresses.has(event) ? [now.keys] : [now.keys, ...also];
   const presses = [press];
   if (!chosenPresses.has(event) && press.control && !press.meta && (control === "everywhere" || (control === "off-mac" && !isMacPlatform()))) {
@@ -222,7 +224,11 @@ function runChosenKeys(event: KeyboardEvent): void {
   // Standard keys have listeners of their own. Which of them are the same is for the list to say: it would have asked.
   const standard = [...states.values()].filter((state) =>
     state.now && !state.now.code && chosen.some(({ now }) => sameShortcutKeys(now!, state, state.now!)));
-  if (standard.some(isHere) || (owner && controlKeyKept(owner, press))) return;
+  if (standard.some(isHere)) return;
+  if (owner && controlKeyKept(owner, press)) {
+    keptPresses.add(event);
+    return;
+  }
   // The composer's keys also work while nothing has the keyboard.
   const composerToo = !focused(event) && !standard.some(({ row }) => !row.place);
   const elsewhere = [...chosen.filter(({ row }) => !row.place), ...chosen.filter(({ row }) => composerToo && row.place === "composer")]
