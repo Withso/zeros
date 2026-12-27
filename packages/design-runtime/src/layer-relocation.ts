@@ -62,5 +62,5 @@ export function carryDesignStyles(
   for (const transfer of transfers ?? []) {
     if (transfer.defaults) append(`<style>${transfer.defaults}</style>`);
   }
-  return dependencies.length ? insertDesignHeadMarkup(destination, dependencies.join("\n")) : destination;
+  return dependencies.length ? insertDesignHeadMarkup(destination, dependencies.join("\n"), !!transfers) : destination;
 }

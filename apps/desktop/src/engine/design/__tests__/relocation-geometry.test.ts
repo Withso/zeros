@@ -180,3 +180,48 @@ it("preserves the pasted card's inherited type without changing an existing card
     await rm(workspace, { recursive: true, force: true });
   }
 });
+
+it("keeps the cascade and child boundaries when a pasted layer travels again", async () => {
+  const workspace = await mkdtemp(path.join(tmpdir(), "zeros-paste-"));
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    const make = async (css: string, body: string) => {
+      const { file } = await createDesignFrame(workspace);
+      await writeFile(path.join(workspace, DESIGN_DIRECTORY_NAME, file),
+        `<!doctype html><html><head><style>${css}</style></head><body>${body}</body></html>`);
+      return file;
+    };
+    const from = await make(
+      ".page .title{font-size:48px}.title{font-size:20px}.page > .card{padding:32px}.card{padding:8px}" +
+      ".page > *{margin:16px}.card{color:teal}.page{.card{.title{word-spacing:5px}}}" +
+      ":is(.page,.sheet) .card{border:2px solid red}:where(.page) .title{letter-spacing:2px}div .title{line-height:60px}",
+      '<div class="page" data-oid="page"><section data-oid="card" class="card">' +
+      '<span data-oid="title" class="title">Title</span><div data-oid="inner" class="card"></div></section></div>',
+    );
+    const to = await make(".card{padding:3px}.title{font-size:11px;word-spacing:1px}",
+      '<main data-oid="dest"><section class="card"><span class="title">Other</span></section></main>');
+    const third = await make("", '<main data-oid="dest"></main>');
+    const version = async (file: string) => (await readDesignFrameRenderIdentity(workspace, file)).sourceVersion;
+    const paste = async (frame: string, destinationFrame: string, nodeId: string, duplicateNodeId: string) =>
+      transferDesignNode(workspace, { frame, destinationFrame, nodeId, duplicateNodeId, parentId: "dest",
+        sourceVersion: await version(frame), destinationSourceVersion: await version(destinationFrame),
+        geometry: { x: 0, y: 0, w: 120, h: 80, z: 1 } });
+    const measure = async (file: string, selector: string) => {
+      await page.setContent((await captureDesignFrameRestorePoint(workspace, file)).source);
+      return page.locator(selector).evaluateAll(nodes => nodes.map(node => {
+        const { color, fontSize, padding, margin, borderTopWidth, wordSpacing, letterSpacing, lineHeight } = getComputedStyle(node);
+        return { color, fontSize, padding, margin, borderTopWidth, wordSpacing, letterSpacing, lineHeight };
+      }));
+    };
+    const before = await measure(from, ".card, .title");
+    const existing = await measure(to, ".card, .title");
+    await paste(from, to, "card", "pasted");
+    expect.soft(await measure(to, ".card, .title")).toEqual([...existing, ...before]);
+    await paste(to, third, "pasted-title", "again");
+    expect(await measure(third, ".title")).toEqual([before[1]]);
+  } finally {
+    await browser.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});

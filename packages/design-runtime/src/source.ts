@@ -205,16 +205,24 @@ export function insertDesignRuntimeScript(
   };
 }
 
-export function insertDesignHeadMarkup(source: string, markup: string): string {
+export function insertDesignHeadMarkup(source: string, markup: string, afterStyles = false): string {
   const document = parseDesignSource(source);
   const records = elementRecords(document);
   const html = records.find(
     ({ element }) => element.tagName === "html",
   )?.element;
+  // Equally specific rules for a paste must follow the existing sheets.
+  let lastStyle: number | undefined;
+  if (afterStyles) {
+    for (const { element } of records) {
+      if (element.parentNode?.nodeName === "head" && (element.tagName === "style" || element.tagName === "link"))
+        lastStyle = element.sourceCodeLocation?.endOffset ?? lastStyle;
+    }
+  }
   // An implicit head still accepts metadata after the opening html/doctype.
   // Keep the doctype first so inserting styles cannot switch to quirks mode.
   const insertAt =
-    explicitHeadEnd(records) ??
+    lastStyle ?? explicitHeadEnd(records) ??
     html?.sourceCodeLocation?.startTag?.endOffset ??
     document.childNodes.find((node) => node.nodeName === "#documentType")
       ?.sourceCodeLocation?.endOffset ??
