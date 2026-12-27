@@ -62,14 +62,15 @@ it("updates code in both windows, including the shadow diff and terminal, while 
   });
   expect(labels).toEqual(["none", "none"]);
   const linked = await other.locator(".zeros-agent-md code").evaluate(code => {
+    const inlineSize = getComputedStyle(code).fontSize;
     const link = document.createElement("a");
     code.replaceWith(link);
     link.append(code);
     const style = getComputedStyle(code);
     return [style.fontFamily, style.fontVariantLigatures, style.color === getComputedStyle(link).color,
-      style.fontSize === getComputedStyle(link).fontSize];
+      inlineSize, style.fontSize];
   });
-  expect(linked).toEqual([expect.stringContaining("Source Code Pro"), "none", true, true]);
+  expect(linked).toEqual([expect.stringContaining("Source Code Pro"), "none", true, "13px", "13px"]);
   await other.evaluate(() => document.fonts.ready);
   const measured = await editorWidth();
   await other.reload();
