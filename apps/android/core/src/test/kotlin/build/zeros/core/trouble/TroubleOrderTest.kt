@@ -1,7 +1,6 @@
 package build.zeros.core.trouble
 
 import build.zeros.core.ServerValue
-import build.zeros.core.WorkspaceSetup
 import build.zeros.core.WorkspaceState
 import build.zeros.core.live.LiveState
 import build.zeros.core.trouble.Trouble.Action
@@ -32,28 +31,23 @@ class TroubleOrderTest {
     @Test
     fun `the workspace comes before the turn`() {
         val lost = LostWork(ServerValue.Known(LostWork.Restored.Nothing), "2026-12-24T18:20:00.000Z")
-        val setup = WorkspaceSetup("failed", 1, null)
-        val broken = workspace(WorkspaceState.Failed) { copy(setup = setup) }
+        val broken = workspace(WorkspaceState.Failed)
         var all = facts.copy(workspace = broken, lostWork = lost, isCloudOff = true)
         assertEquals(Trouble.CloudIsOff::class, kind(all))
         all = all.copy(isCloudOff = false)
         assertEquals(Trouble.DidNotStart::class, kind(all))
-        all = all.copy(workspace = workspace { copy(setup = setup) })
+        all = all.copy(workspace = workspace())
         assertEquals(Trouble.WorkLost::class, kind(all))
         all = all.copy(dismissed = setOf(assertIs<Trouble.WorkLost>(trouble(all)).key))
-        assertEquals(Trouble.SetupFailed::class, kind(all))
-        all = all.copy(dismissed = all.dismissed + assertIs<Trouble.SetupFailed>(trouble(all)).key)
         assertEquals(Trouble.SignedOut::class, kind(all))
     }
 
     @Test
-    fun `lost work and a failed setup also show while the agent works`() {
+    fun `lost work also shows while the agent works`() {
         val lost = LostWork(ServerValue.Known(LostWork.Restored.Earlier), null)
         val working = facts(LiveState.Working) { prompt("u7", "running").signIn("mcp-tool-call") }
         assertEquals(Trouble.ToolSignIn::class, kind(working))
         assertEquals(Trouble.WorkLost::class, kind(working.copy(lostWork = lost)))
-        val setup = workspace { copy(setup = WorkspaceSetup("failed", 1, null)) }
-        assertEquals(Trouble.SetupFailed::class, kind(working.copy(workspace = setup)))
     }
 
     @Test

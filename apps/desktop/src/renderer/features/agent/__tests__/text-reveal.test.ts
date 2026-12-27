@@ -55,6 +55,12 @@ describe("unit segmentation", () => {
     ]);
   });
 
+  it("counts no unit for a tool that floats over a table", () => {
+    const units = revealUnitElements(dom(
+      "<div><div role=\"toolbar\"><button><svg></svg></button></div><table><tbody><tr><td>1</td></tr></tbody></table></div>"));
+    expect(units.map(({ kind }) => kind)).toEqual(["row"]);
+  });
+
   it("shows a table's header row with its first body row", () => {
     const units = revealUnitElements(dom(
       "<table><thead><tr><th>A</th></tr></thead><tbody><tr><td>1</td></tr><tr><td>2</td></tr></tbody></table>"));

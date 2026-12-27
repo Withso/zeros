@@ -10,6 +10,7 @@ import { toMessageSegments } from "../composer-editor/serialize";
 import type { SuggestionStore } from "../composer-editor/suggestion";
 import { clearMentionFilesCache } from "../mention-files-cache";
 import { listWorkspaceMentionPaths } from "../../../platform/git";
+import { attachIssue } from "../../../shell/dispatcher/create-issue";
 
 vi.mock("@/renderer/state/workspace-store", () => ({ useBrowserPickerSelection: () => null }));
 vi.mock("../composer-editor/suggestion-popup", () => ({
@@ -236,6 +237,51 @@ describe.each(["/personal/a", "/organization/a", "cloud://11111111-1111-4111-811
     act(() => api.editor!.commands.setTextSelection(3));
     act(() => { api.insertTextAttachment({ sourceKey: "pr-comment:c", name: "pr1-c.md", text: "x", reference: { kind: "pr-comment" } }, { focus: false, atEnd: true }); });
     expect(api.editor!.state.selection.from).toBe(3);
+  });
+
+  it("puts a file and its words in place of the words, and takes both back in one step", async () => {
+    await render(cwd);
+    act(() => { api.insertTextAttachment({ sourceKey: "issue:1", name: "issue-1.md", text: "x", after: "Work on issue #1" }, { insteadOf: () => false }); });
+    const { doc, selection } = api.editor!.state;
+    expect([doc.childCount, api.serialize()!.displayText.trim(), api.serialize()!.attachments.map(({ name }) => name), selection.empty, selection.to]).toEqual([1, "Work on issue #1", ["issue-1.md"], true, doc.content.size - 1]);
+    act(() => { api.editor!.commands.undo(); });
+    expect([api.serialize()!.displayText.trim(), api.serialize()!.attachments]).toEqual(["draft", []]);
+  });
+
+  it("keeps the files that aren't replaced", async () => {
+    await render(cwd);
+    act(() => { api.clear(); });
+    for (const name of ["notes.md", "issue-1.md", "log.txt"]) act(() => { api.insertTextAttachment({ sourceKey: name, name, text: "x", ...(name === "issue-1.md" && { after: "Work on issue #1" }) }, { atEnd: true }); });
+    act(() => { api.insertTextAttachment({ sourceKey: "issue-2.md", name: "issue-2.md", text: "y", after: "Work on issue #2" }, { insteadOf: key => key === "issue-1.md" }); });
+    expect([api.serialize()!.displayText.trim(), api.serialize()!.attachments.map(({ name }) => name)]).toEqual(["Work on issue #2", ["notes.md", "log.txt", "issue-2.md"]]);
+  });
+
+  it("takes away only the file of the issue picked before, not the person's own of the same name", async () => {
+    await render(cwd);
+    act(() => { api.clear(); });
+    await act(async () => { await api.insertFiles([new File(["own"], "issue-1.md", { type: "text/markdown" })]); });
+    const pick = (number: number) => act(() => attachIssue(api, { number, title: "Slow", url: `https://github.com/acme/atlas/issues/${number}`, state: "open", author: "mira",
+      createdAt: "2026-12-20T10:00:00Z", labels: [], body: "It is slow.", comments: [], omittedComments: 0 }));
+    const now = () => { const { displayText, attachments } = api.serialize()!; return [displayText.trim(), attachments.map(({ name }) => name), attachments[0]!.sourceKey]; };
+    pick(1);
+    pick(1);
+    expect(now()).toEqual(["Work on issue #1", ["issue-1.md", "issue-1.md"], undefined]);
+    pick(2);
+    expect(now()).toEqual(["Work on issue #2", ["issue-1.md", "issue-2.md"], undefined]);
+    pick(1);
+    act(() => { api.removeAttachmentBySourceKey("github-issue:acme/atlas#1"); });
+    pick(2);
+    expect(now()).toEqual(["Work on issue #2", ["issue-1.md", "issue-2.md"], undefined]);
+  });
+
+  it("swaps the file under its key without a moment in which neither is there", async () => {
+    await render(cwd);
+    act(() => { api.insertTextAttachment({ sourceKey: "issue:1", name: "a.md", text: "x" }); });
+    const seen: string[][] = [], look = () => { seen.push(api.serialize()!.attachments.map(({ name }) => name)); };
+    api.editor!.on("update", look);
+    act(() => { api.insertTextAttachment({ sourceKey: "issue:1", name: "b.md", text: "x" }, { atEnd: true }); });
+    api.editor!.off("update", look);
+    expect(seen).toEqual([["b.md"]]);
   });
 
   it("appends text literally, never as HTML", async () => {

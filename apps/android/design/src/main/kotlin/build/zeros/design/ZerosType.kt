@@ -10,6 +10,10 @@ import androidx.compose.ui.unit.sp
 /** The phone's own typeface in the sizes of the design. */
 public object ZerosType {
     public val title: TextStyle = style(size = 18, line = 24, FontWeight.Medium)
+    public val sheetTitle: TextStyle = style(size = 17, line = 24, FontWeight.Medium)
+
+    /** A title with a second line below it. */
+    public val barTitle: TextStyle = style(size = 16, line = 22, FontWeight.Medium)
     public val body: TextStyle = style(size = 16, line = 24)
     public val label: TextStyle = body.copy(fontWeight = FontWeight.Medium)
     public val text: TextStyle = style(size = 15, line = 20)

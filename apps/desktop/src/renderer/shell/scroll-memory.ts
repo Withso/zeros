@@ -267,10 +267,15 @@ export function materializeScrollGeometryWithin(
  *
  * Pass the element via state-tracked callback ref (not a RefObject) so the
  * hook re-runs when the node mounts. `key === null` idles the hook.
+ *
+ * `rebuilt`: the views remount, so parts above the offset may still be missing
+ * when it is restored. Chromium's scroll anchoring would add their height to
+ * the offset, once more on every return. It waits as long as a retry does.
  */
 export function useScrollMemory(
   el: HTMLElement | null,
   key: string | null,
+  rebuilt = false,
 ): void {
   const keyRef = useRef(key);
   const retryRef = useRef<{
@@ -320,6 +325,25 @@ export function useScrollMemory(
     [cancelRetry],
   );
 
+  const anchorRef = useRef<(() => void) | null>(null);
+  const resumeAnchoring = useCallback(() => {
+    anchorRef.current?.();
+    anchorRef.current = null;
+  }, []);
+  const pauseAnchoring = useCallback((element: HTMLElement) => {
+    resumeAnchoring();
+    let frames = RESTORE_RETRY_FRAMES;
+    let raf = requestAnimationFrame(function tick() {
+      if (frames-- <= 0) return resumeAnchoring();
+      raf = requestAnimationFrame(tick);
+    });
+    element.style.overflowAnchor = "none";
+    anchorRef.current = () => {
+      cancelAnimationFrame(raf);
+      element.style.removeProperty("overflow-anchor");
+    };
+  }, [resumeAnchoring]);
+
   // Save on scroll (muted during restore retries; clamp noise filtered).
   // A user gesture cancels any in-flight retry — the reader taking over
   // mid-load must win against the restoration loop.
@@ -340,7 +364,10 @@ export function useScrollMemory(
       }
       saveScrollOffset(activeKey, el.scrollTop);
     };
-    const onUserGesture = () => cancelRetry();
+    const onUserGesture = () => {
+      cancelRetry();
+      resumeAnchoring();
+    };
     el.addEventListener("scroll", onScroll, { passive: true });
     el.addEventListener("wheel", onUserGesture, { passive: true });
     el.addEventListener("touchstart", onUserGesture, { passive: true });
@@ -353,7 +380,7 @@ export function useScrollMemory(
       el.removeEventListener("pointerdown", onUserGesture);
       el.removeEventListener("keydown", onUserGesture);
     };
-  }, [el, cancelRetry]);
+  }, [el, cancelRetry, resumeAnchoring]);
 
   // Restore on mount / key change — before paint, so the reader never sees
   // the clamped frame. The key ref flips first: any clamp scroll event the
@@ -363,8 +390,10 @@ export function useScrollMemory(
     cancelRetry();
     keyRef.current = key;
     if (!el || key === null) return;
+    if (rebuilt) pauseAnchoring(el);
     applyWithRetry(el, offsets.get(key) ?? 0);
-  }, [el, key, applyWithRetry, cancelRetry]);
+    return resumeAnchoring;
+  }, [el, key, rebuilt, applyWithRetry, cancelRetry, pauseAnchoring, resumeAnchoring]);
 
   // Reattach registry membership.
   useEffect(() => {
@@ -397,8 +426,9 @@ export function useScrollMemory(
  *  RefObject) so the hook re-runs when the node mounts. */
 export function useScrollMemoryRef(
   key: string | null,
+  rebuilt = false,
 ): (node: HTMLElement | null) => void {
   const [el, setEl] = useState<HTMLElement | null>(null);
-  useScrollMemory(el, key);
+  useScrollMemory(el, key, rebuilt);
   return setEl;
 }

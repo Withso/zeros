@@ -1,6 +1,8 @@
 package build.zeros.core.home
 
 import build.zeros.core.CloudFailure
+import build.zeros.core.ServerValue
+import build.zeros.core.WorkspaceState
 import build.zeros.core.home.HomePhone.Companion.id
 import build.zeros.core.home.HomePhone.Companion.workspace
 import build.zeros.core.link.LinkState
@@ -76,6 +78,32 @@ class OpenLinksTest {
             val before = phone.machine.asked.size
             phone.home.catchUp()
             runCurrent()
+            assertEquals(before + 1, phone.machine.asked.size)
+        }
+
+    @Test
+    fun `a workspace that starts to run is reached at once`() =
+        home { phone ->
+            fun change(state: WorkspaceState) {
+                phone.workspaces.replaceAll {
+                    if (it.id == id("a")) it.copy(state = ServerValue.Known(state)) else it
+                }
+                phone.home.notice(LiveNotice.WorkspaceChanged(HomePhone.ORGANIZATION, id("a")))
+                runCurrent()
+            }
+            change(WorkspaceState.Stopped)
+            phone.machine.refusal = 409 to "cloud_workspace_not_running"
+            val link = show(phone)
+            assertEquals(LinkState.Asleep, link.state.value)
+            val before = phone.machine.asked.size
+            change(WorkspaceState.Starting)
+            assertEquals(before, phone.machine.asked.size)
+
+            phone.machine.refusal = null
+            change(WorkspaceState.Running)
+            phone.machine.ready()
+            runCurrent()
+            assertEquals(LinkState.Open, link.state.value)
             assertEquals(before + 1, phone.machine.asked.size)
         }
 

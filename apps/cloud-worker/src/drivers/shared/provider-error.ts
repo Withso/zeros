@@ -33,7 +33,7 @@ const AUTH =
 const RATE =
   /\b(?:429|rate[\s_-]*limit(?:ed|_error|\s+exceeded)?|too many requests|resource exhausted|usage limit exceeded)\b/i;
 const NETWORK =
-  /\b(?:ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|EPIPE)\b|fetch\s+failed|socket\s+hang\s?up|getaddrinfo|network\s+(?:error|failure|timeout|unreachable)|connection\s+(?:error|closed|reset|refused|failed|lost)|timed?\s+out|api\s+error[:\s(]*5\d\d\b|overloaded_error|\boverloaded\b/i;
+  /\b(?:ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|EPIPE)\b|fetch\s+failed|socket\s+hang\s?up|getaddrinfo|network\s+(?:error|failure|timeout|unreachable)|connection\s+(?:error|closed|reset|refused|failed|lost)|timed?\s+out|api\s+error[:\s(]*5\d\d\b|\bunexpected status 5\d\d\b|overloaded_error|\boverloaded\b/i;
 const MODEL_ACCESS =
   /\bmodel\b[^\n.]{0,100}\b(?:access\s+(?:denied|required)|not\s+(?:enabled|permitted)|requires\s+(?:a\s+)?(?:different|paid|pro|max)|(?:do\s+not|don't)\s+have\s+access)\b|\b(?:does\s+not|do\s+not|doesn't|don't)\s+have\s+access\s+to\s+(?:the\s+)?model\b|\bmax\s*mode\b/i;
 
@@ -288,11 +288,7 @@ export function normalizeProviderError(
     // Cursor's own code for a run that a later one replaced.
     if (provider === "cursor" && key === "expired") return finish("session-expired", code);
     if (TERMINAL_CODES.has(key)) return finish("protocol-error", code);
-    if (key === "serveroverloaded")
-      return finish(
-        provider === "codex" ? "rate-limited" : "transport-closed",
-        code,
-      );
+    if (key === "serveroverloaded") return finish("transport-closed", code);
   }
   if (status === 429) return finish("rate-limited");
   if (status === 401) return finish("auth-required");
@@ -325,11 +321,7 @@ export function normalizeProviderError(
     )
   )
     return finish("transport-closed");
-  if (
-    RATE.test(detail) ||
-    (provider === "codex" && /server overloaded/i.test(detail))
-  )
-    return finish("rate-limited");
+  if (RATE.test(detail)) return finish("rate-limited");
   if (modelUnavailable) return finish("model-unavailable");
   if (
     status === 403 ||

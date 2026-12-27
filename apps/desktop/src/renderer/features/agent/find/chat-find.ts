@@ -3,6 +3,7 @@
 // only asked where a match is: its folds open, the match scrolls into place and
 // lights up. Nothing here writes to the transcript.
 
+import { parseFindQuery, type FindQuery } from "@/renderer/shared/lib/find-query";
 import { createFindHighlights } from "@/renderer/shared/ui/find-highlights";
 import type { FindResult } from "@/renderer/shared/ui/find-bar";
 import { beginChatScrollNavigation } from "../chat-scroll-navigation";
@@ -19,8 +20,6 @@ import {
   FIND_ROW,
   findMatches,
   isDrawn,
-  parseFindQuery,
-  type FindQuery,
 } from "./find-text";
 
 const TYPING_MS = 80;
@@ -69,6 +68,7 @@ interface PaintedPart {
 }
 
 const GESTURES = ["wheel", "touchstart", "pointerdown"];
+const folded = (text: string) => text.normalize("NFC").toLowerCase();
 const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
 export class ChatFind {
@@ -163,7 +163,7 @@ export class ChatFind {
     const last = this.query?.text;
     if (query && query.text === last) return this.start();
     // Older messages without "coo" have no "cookie" either.
-    this.olderRead &&= !!query && !!last && query.text.toLowerCase().includes(last.toLowerCase());
+    this.olderRead &&= !!query && !!last && folded(query.text).includes(folded(last));
     this.query = query;
     this.move += 1;
     this.settling = false;
@@ -359,7 +359,7 @@ export class ChatFind {
         }
       }
     }
-    this.highlights.paint(ranges, current);
+    this.highlights.paint(ranges, current ? [current] : []);
     if (current) this.anchor = rectOf(current)?.top ?? this.anchor;
     if (corrected) this.count();
   }

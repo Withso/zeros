@@ -50,7 +50,7 @@ import { anyWorkspaceNeedsYou, dockBadgeCount, useDockBadge } from "./dock-badge
 import { isFeatureEnabled } from "../config/release-channel";
 import { useAuth } from "../features/auth";
 import { useAgentSessions } from "../features/agent/sessions-hooks";
-import { newestUnreadChatInFolder } from "../features/agent/chat-unread";
+import { chatFinishedUnread, newestUnreadChatInFolder } from "../features/agent/chat-unread";
 import {
   prefetchSettingsForRepo,
   usePrefetchSettings,
@@ -556,7 +556,11 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
     observeSidebarSetupFailures({
       workspaces: realWorkspaces,
       seen: seenSignalsRef.current,
-      observing: hidden ? null : { signalOf: signalLookup, chatIdsOf: (id) => chatIdsByWorkspace.get(id) },
+      observing: hidden ? null : {
+        // A chat marked unread by hand answers no failure.
+        signalOf: (id) => ({ ...signalLookup(id), unread: !!chatIdsByWorkspace.get(id)?.some(chatFinishedUnread) }),
+        chatIdsOf: (id) => chatIdsByWorkspace.get(id),
+      },
     });
   }, [chatIdsByWorkspace, hidden, realWorkspaces, signalLookup]);
   const ownerOf = useCallback(

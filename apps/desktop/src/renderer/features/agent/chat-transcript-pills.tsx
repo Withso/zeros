@@ -49,6 +49,7 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from "@/renderer/shared/ui/primitives/context-menu";
+import { useDelayedPending } from "@/renderer/shared/lib/use-delayed-pending";
 import { cn } from "@/renderer/shared/ui/cn";
 import { AgentIcon } from "./agent-icon";
 import {
@@ -93,24 +94,6 @@ interface PillProps {
   onRemove: ChatTranscriptPillsProps["onRemove"];
   onCancel: (chatId: string) => void;
   onOpenChat: ChatTranscriptPillsProps["onOpenChat"];
-}
-
-/** True once `pending` has held for 250ms.
- *
- *  A warm read resolves in single-digit milliseconds, so an unconditional
- *  spinner would flash on every click — worse than no feedback, because a
- *  flash reads as a glitch rather than as progress. */
-function useDelayedPending(pending: boolean): boolean {
-  const [shown, setShown] = useState(false);
-  useEffect(() => {
-    if (!pending) {
-      setShown(false);
-      return;
-    }
-    const t = setTimeout(() => setShown(true), 250);
-    return () => clearTimeout(t);
-  }, [pending]);
-  return shown;
 }
 
 // --- RENDER ---

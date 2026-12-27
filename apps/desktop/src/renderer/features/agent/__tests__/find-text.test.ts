@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
 
+import { parseFindQuery } from "@/renderer/shared/lib/find-query";
 import { createFindFolds, type FindTarget } from "../find/find-folds";
 import { messageFindParts } from "../find/find-message-text";
 import {
@@ -12,7 +13,6 @@ import {
   findMatches,
   FindSource,
   joinFindText,
-  parseFindQuery,
 } from "../find/find-text";
 import type { AgentMessage } from "../use-agent-session";
 
@@ -40,6 +40,16 @@ describe("the query", () => {
     expect(count("(x) [y] $1 \\n", "$1 \\n")).toBe(1);
     expect(count("Größe STRASSE", "größe")).toBe(1);
     expect(parseFindQuery("  ")).toBeNull();
+  });
+
+  it("finds each spelling of an accent, and every letter finds itself", () => {
+    for (const [query, text] of [
+      ["caf\u00e9", "cafe\u0301"], ["cafe\u0301", "caf\u00e9"], ["\ud55c", "\u1112\u1161\u11ab"], ["\u1112\u1161\u11ab", "\ud55c"],
+      ["\u0958", "\u0958"], ["\u09df", "\u09df"], ["\ufb2a", "\ufb2a"],
+    ]) {
+      const { pattern, words } = parseFindQuery(query)!;
+      expect([query, [...text.matchAll(pattern)].length, words.every((word) => word.test(text))]).toEqual([query, 1, true]);
+    }
   });
 
   it("cuts a pasted file, which no pattern could hold", () => {
