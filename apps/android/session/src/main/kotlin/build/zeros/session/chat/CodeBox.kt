@@ -183,20 +183,22 @@ internal fun SmallButton(
 internal fun Modifier.fadesOut(
     place: ScrollState,
     isCut: Boolean,
+    ground: Color = ZerosColors.bg3,
 ): Modifier =
     drawWithContent {
         drawContent()
-        val clear = ZerosColors.bg3.copy(alpha = 0f)
-        if (place.canScrollForward) {
+        val clear = ground.copy(alpha = 0f)
+        // The last of it is the space behind the words.
+        if (place.maxValue - place.value > 12.dp.toPx()) {
             val start = size.width - 56.dp.toPx()
             drawRect(
-                Brush.horizontalGradient(listOf(clear, ZerosColors.bg3), start, size.width),
+                Brush.horizontalGradient(listOf(clear, ground), start, size.width),
                 Offset(start, 0f),
             )
         }
         if (isCut) {
             val top = size.height - 56.dp.toPx()
-            drawRect(Brush.verticalGradient(listOf(clear, ZerosColors.bg3), top, size.height), Offset(0f, top))
+            drawRect(Brush.verticalGradient(listOf(clear, ground), top, size.height), Offset(0f, top))
         }
     }
 

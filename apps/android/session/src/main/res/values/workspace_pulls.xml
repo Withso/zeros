@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <string name="workspace_pull">Pull request</string>
+    <!-- The name of a repository and the number of a pull request. -->
+    <string name="workspace_pull_place">%1$s #%2$d</string>
+    <!-- From one branch into another. -->
+    <string name="workspace_pull_branches">%1$s into %2$s</string>
+
+    <string name="workspace_pull_draft">Draft</string>
+    <string name="workspace_pull_needs_attention">Needs attention</string>
+    <string name="workspace_pull_ready">Ready to merge</string>
+    <string name="workspace_pull_merged">Merged</string>
+    <string name="workspace_pull_closed" tools:ignore="DuplicateStrings">Closed</string>
+
+    <string name="workspace_pull_conflicts">Conflicts with %1$s</string>
+    <string name="workspace_pull_conflict_one">%1$s was changed on both sides.</string>
+    <string name="workspace_pull_conflict_two">%1$s and %2$s were changed on both sides.</string>
+    <plurals name="workspace_pull_conflict_more">
+        <item quantity="one">%1$s and %2$d more file were changed on both sides.</item>
+        <item quantity="other">%1$s and %2$d more files were changed on both sides.</item>
+    </plurals>
+    <plurals name="workspace_pull_files">
+        <item quantity="one">%1$d file changed</item>
+        <item quantity="other">%1$d files changed</item>
+    </plurals>
+
+    <string name="workspace_pull_checks">Checks</string>
+    <string name="workspace_pull_all_passed">All checks passed</string>
+    <string name="workspace_pull_check_passed">Passed</string>
+    <string name="workspace_pull_check_failed" tools:ignore="DuplicateStrings">failed</string>
+    <string name="workspace_pull_check_failed_after">failed after %1$s</string>
+    <string name="workspace_pull_check_cancelled">cancelled</string>
+    <string name="workspace_pull_check_cancelled_after">cancelled after %1$s</string>
+    <string name="workspace_pull_check_waiting">waiting for approval</string>
+    <string name="workspace_pull_check_expected">not started yet</string>
+
+    <!-- The person's token for GitHub isn't allowed to read all of them. -->
+    <string name="workspace_pull_checks_missing">Some checks may be missing. This GitHub token can’t read every check.</string>
+    <string name="workspace_pull_checks_trouble">A check hasn’t passed. This GitHub token can’t read every check.</string>
+    <!-- These are GitHub's own names of its permissions. -->
+    <string name="workspace_pull_checks_access">Give it read access to Actions and Commit statuses to show more.</string>
+    <string name="workspace_pull_checks_access_actions">Give it read access to Actions to show more.</string>
+    <string name="workspace_pull_checks_access_statuses">Give it read access to Commit statuses to show more.</string>
+    <string name="workspace_pull_checks_required">Required but not shown: %1$s.</string>
+    <!-- The names of two checks, and how many others there are. It is always more than one. -->
+    <string name="workspace_pull_checks_required_more" tools:ignore="PluralsCandidate">Required but not shown: %1$s, and %2$d more.</string>
+
+    <string name="workspace_pull_log_show">Show why it failed</string>
+    <string name="workspace_pull_log_loading">Loading the log</string>
+    <string name="workspace_pull_log_empty">No output</string>
+    <string name="workspace_pull_log_too_long">This log is too large to show here</string>
+    <string name="workspace_pull_log_missed">Couldn’t load the log</string>
+
+    <string name="workspace_pull_reviews">Reviews</string>
+    <string name="workspace_pull_review_asked">Asked</string>
+    <string name="workspace_pull_review_approved">Approved</string>
+    <string name="workspace_pull_review_changes">Changes requested</string>
+    <string name="workspace_pull_review_commented">Commented</string>
+    <string name="workspace_pull_review_dismissed">Dismissed</string>
+
+    <string name="workspace_pull_loading">Loading the pull request</string>
+    <string name="workspace_pull_missed">Couldn’t load the pull request</string>
+    <string name="workspace_pull_missed_part">Couldn’t load everything</string>
+    <string name="workspace_pull_not_found">This branch has no pull request</string>
+    <string name="workspace_pull_no_connection">Connect GitHub again in Zeros on your Mac</string>
+    <string name="workspace_pull_no_access">Your GitHub account can’t open this repository</string>
+    <string name="workspace_pull_view_only">Only people who can edit this workspace see its checks and reviews</string>
+
+    <string name="workspace_pull_merge">Merge</string>
+    <string name="workspace_pull_merge_more">More ways to merge</string>
+    <string name="workspace_pull_merge_squash">Squash and merge</string>
+    <string name="workspace_pull_merge_rebase">Rebase and merge</string>
+    <string name="workspace_pull_merge_commit">Create a merge commit</string>
+    <string name="workspace_pull_merge_question">Merge #%1$s into %2$s?</string>
+    <!-- After the title of the pull request, as a sentence of its own, whose last word never stands alone. -->
+    <string name="workspace_pull_merge_warning">%1$s This can’t be\u00A0undone.</string>
+    <string name="workspace_pull_merging">Merging</string>
+    <string name="workspace_pull_agent_working">You can do this when the agent is done.</string>
+    <!-- What is to be done in the workspace first. -->
+    <string name="workspace_pull_gap_conflicts">This branch has conflicts with the base branch. Resolve them first.</string>
+    <string name="workspace_pull_gap_uncommitted">Commit and push the local changes first.</string>
+    <string name="workspace_pull_gap_diverged">Pull the remote branch and resolve the divergence first.</string>
+    <string name="workspace_pull_gap_ahead">Push the local commits first.</string>
+    <string name="workspace_pull_gap_behind">Pull the remote commits first.</string>
+    <string name="workspace_pull_merge_not_allowed">You don’t have permission to merge in %1$s.</string>
+    <string name="workspace_pull_merge_no_method">This repository has no merge method enabled.</string>
+
+    <string name="workspace_pull_failure_changed">Not merged, because something changed since you looked. Check it, then merge again.</string>
+    <string name="workspace_pull_failure_connection">Not merged, because your GitHub connection changed. Check it, then merge again.</string>
+    <string name="workspace_pull_failure_blocked">GitHub didn’t allow this merge. Its checks, reviews, or branch rules can be the reason.</string>
+    <string name="workspace_pull_failure_permission">You don’t have permission to merge here.</string>
+    <string name="workspace_pull_failure_no_connection">Not merged. Connect GitHub again in Zeros on your Mac.</string>
+    <string name="workspace_pull_failure_not_merged">That didn’t work. Nothing was merged.</string>
+    <string name="workspace_pull_failure_unknown">No answer came, so it may be merged. Refresh before you try again.</string>
+</resources>

@@ -36,6 +36,7 @@ import build.zeros.core.composer.TileContent
 import build.zeros.core.composer.TileState
 import build.zeros.core.composer.Words
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -67,6 +68,19 @@ class ComposerFieldTest {
         rule.waitForIdle()
         field().assertIsFocused()
         button("Send").assertIsNotEnabled()
+    }
+
+    /** As when the workspace is put away while the person writes. */
+    @Test
+    fun aFieldThatGoesIsNotWrittenInAnyMore() {
+        screen.write()
+        field().assertIsFocused()
+        screen.canWrite = false
+        rule.waitForIdle()
+        assertFalse(screen.state.isFocused)
+        screen.canWrite = true
+        rule.waitForIdle()
+        button("Send").assertDoesNotExist()
     }
 
     @Test

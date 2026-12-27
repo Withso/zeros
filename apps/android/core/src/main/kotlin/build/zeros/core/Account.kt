@@ -26,6 +26,8 @@ public data class Organization(
     val isPersonal: Boolean,
     val workspaceCapabilities: OrganizationWorkspaceCapabilities,
     val seat: String?,
+    /** Its name in web addresses. */
+    val slug: String? = null,
 ) {
     /** This account reads the cloud workspaces here. Starting one takes a seat that is paid and not on hold. */
     public val isViewOnly: Boolean

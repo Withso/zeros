@@ -151,19 +151,28 @@ public fun FormCard(
         foot = {
             TwoButtons(
                 { QuietButton(stringResource(R.string.above_question_decline), { onAnswer(Answer.Decline) }, it) },
-                { SendForm(waiting, draft, onAnswer, onRetry, it) },
+                second = { SendForm(waiting, draft, onAnswer, onRetry, it) },
             )
         },
     ) {
-        val wrong = draft.fields.firstOrNull { it.id in problems }
+        val places = remember(draft) { draft.fields.associate { it.id to BringIntoViewRequester() } }
+        // After "Send", the first field that isn't right comes into sight. While they are put right nothing moves.
+        LaunchedEffect(draft.checks) {
+            val wrong = draft.fields.firstOrNull { it.id in draft.problems }
+            if (wrong != null) places.getValue(wrong.id).bringIntoView()
+        }
         val last = draft.fields.lastOrNull { it.input is Form.Input.Text || it.input is Form.Input.Number }
         for (field in draft.fields) {
             key(field.id) {
-                val place = remember { BringIntoViewRequester() }
-                // After "Send", the first field that isn't right comes into sight.
-                if (field == wrong) LaunchedEffect(draft.checks) { place.bringIntoView() }
                 val action = if (field == last) ImeAction.Done else ImeAction.Next
-                FormField(field, draft, problems[field.id], action, menu, Modifier.bringIntoViewRequester(place))
+                FormField(
+                    field,
+                    draft,
+                    problems[field.id],
+                    action,
+                    menu,
+                    Modifier.bringIntoViewRequester(places.getValue(field.id)),
+                )
             }
         }
     }
@@ -308,6 +317,7 @@ private fun MenuField(
         isFocused = false,
         modifier =
             Modifier
+                .offOnItsWay()
                 .opens(menu, page)
                 .clickable(role = Role.DropdownList) { menu.page = page }
                 .semantics {
@@ -335,6 +345,7 @@ private fun SwitchField(
 ) {
     Row(
         Modifier
+            .offOnItsWay()
             .fillMaxWidth()
             .toggleable(isOn, role = Role.Switch, onValueChange = onChange)
             .heightIn(min = 36.dp)

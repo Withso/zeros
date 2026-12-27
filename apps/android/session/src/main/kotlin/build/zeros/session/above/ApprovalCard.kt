@@ -59,7 +59,13 @@ public fun ApprovalCard(
     val ways = Ways(approval)
     val sent = waiting.delivery.choice
     val unsent = sent.takeIf { waiting.delivery is Delivery.NotDelivered }
-    val asked = (sent ?: ways.find(askedId))?.takeIf { it != approval.deny && !it.isOnce }
+    // A no that didn't arrive leaves all the other answers open.
+    val asked =
+        (
+            sent?.takeIf { it != approval.deny } ?: ways.find(
+                askedId,
+            )
+        )?.takeIf { it != approval.deny && !it.isOnce }
     val action = approval.action
     val face = approval.face()
     val openChanges = if (onOpenChanges != null && action is Action.Changes) ({ onOpenChanges(action) }) else null
@@ -89,7 +95,10 @@ public fun ApprovalCard(
                     ways = ways,
                     asked = asked,
                     unsent = unsent,
-                    onChoose = { onAnswer(Answer.Choose(it)) },
+                    onChoose = {
+                        if (it == approval.deny) askedId = null
+                        onAnswer(Answer.Choose(it))
+                    },
                     onAsk = { askedId = it?.optionId },
                     onRetry = onRetry,
                     menu = menu,
@@ -150,6 +159,7 @@ public fun FoldedApproval(
     val word = if (ask is OnlyOnMac || ask is Unknown) R.string.above_trouble_show else R.string.above_approval_answer
     val isUnsent = waiting.delivery is Delivery.NotDelivered
     val isOnItsWay = waiting.delivery is Delivery.Answering
+    // Its button still leads back to the card.
     AboveLines(waiting.ask.id, modifier.alpha(if (isOnItsWay) ON_ITS_WAY else 1f), face.title) {
         CardLine(
             title = face.title,
@@ -417,13 +427,15 @@ private fun ApprovalButtons(
     }
     when {
         unsent != null && unsent != approval.deny -> {
-            TwoButtons(deny) { if (isExplicit) QuietButton(again, onRetry, it) else MainButton(again, onRetry, it) }
+            TwoButtons(deny, isExplicit) {
+                if (isExplicit) QuietButton(again, onRetry, it) else MainButton(again, onRetry, it)
+            }
         }
 
         asked != null -> {
             TwoButtons(
                 { QuietButton(stringResource(R.string.session_back), { onAsk(null) }, it) },
-                { MainButton(asked.yes(), { onChoose(asked) }, it) },
+                second = { MainButton(asked.yes(), { onChoose(asked) }, it) },
             )
         }
 
@@ -436,7 +448,7 @@ private fun ApprovalButtons(
             val onMain = { if (main.isOnce) onChoose(main) else onAsk(main) }
             val more = ways.more.map { it.inMenu(approval.action, onAsk) }
             when {
-                isExplicit -> TwoButtons(deny) { QuietButton(word, onMain, it) }
+                isExplicit -> TwoButtons(deny, isFirstWhite = true) { QuietButton(word, onMain, it) }
                 more.isEmpty() -> TwoButtons(deny) { MainButton(word, onMain, it) }
                 else -> ButtonAndSplit(deny) { SplitButton(word, onMain, more, menu, it) }
             }

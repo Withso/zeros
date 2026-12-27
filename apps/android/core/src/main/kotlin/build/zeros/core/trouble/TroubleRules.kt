@@ -43,6 +43,14 @@ public data class TroubleFacts(
  */
 public fun trouble(facts: TroubleFacts): Trouble? = TroubleRules(facts).first()
 
+/** A time as the server writes it. */
+internal fun instant(text: String?): Instant? =
+    try {
+        text?.let { OffsetDateTime.parse(it).toInstant() }
+    } catch (_: DateTimeParseException) {
+        null
+    }
+
 private class TroubleRules(
     private val facts: TroubleFacts,
 ) {
@@ -329,13 +337,6 @@ private class TroubleRules(
     private fun sending(action: Action?): List<Action> = listOfNotNull(action.takeIf { canSend })
 
     private fun <T : Trouble.Dismissible> T.unlessDismissed(): T? = takeIf { key !in facts.dismissed }
-
-    private fun instant(text: String?): Instant? =
-        try {
-            text?.let { OffsetDateTime.parse(it).toInstant() }
-        } catch (_: DateTimeParseException) {
-            null
-        }
 
     private val TurnRecord.hasFailed: Boolean get() = status?.known == TurnStatus.Failed
 

@@ -5,6 +5,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import build.zeros.android.session.SessionSamples
 import build.zeros.design.ZerosPill
 import build.zeros.session.above.AboveNotice
 import build.zeros.session.above.NotSavedCard
@@ -21,7 +22,7 @@ class TroubleLinesTest {
     @get:Rule
     val compose = createAndroidComposeRule<ComponentActivity>()
 
-    private val stage by lazy { AboveStage(compose) }
+    private val stage by lazy { AboveStage(compose, SessionSamples.finished) }
 
     @Before
     fun open() = stage.open()
@@ -46,6 +47,7 @@ class TroubleLinesTest {
     @Test
     fun notSureIfItStopped() {
         var checks = 0
+        stage.behind = SessionSamples.running
         stage.show(isNew = true) { NotSureIfStoppedCard({ checks++ }) }
         compose.onNodeWithText("Not sure if it stopped").assertIsDisplayed()
         stage.screenshot("session-106-not-sure")
@@ -59,7 +61,7 @@ class TroubleLinesTest {
     @Test
     fun theMessageCouldNotBeKept() {
         var tries = 0
-        stage.show { NotSavedCard({ tries++ }) }
+        stage.show(words = "also update the design gallery") { NotSavedCard({ tries++ }) }
         compose.onNodeWithText("Phone is full, not saved").assertIsDisplayed()
         stage.screenshot("session-147-not-saved")
         stage.press("Try again")

@@ -37,14 +37,259 @@ class RoomNewTest {
             assertNull(phone.state.room("new-1"))
 
             phone.does { start() }
-            phone.does { keep("new-2", hasWords = true) }
+            phone.does { keep(setOf("new-2")) }
             phone.does { show("rows") }
             assertTrue(phone.room("new-2").isNew)
             phone.wait(5.seconds)
             phone.start()
             assertTrue(phone.room("new-2").isNew)
-            phone.does { keep("new-2", hasWords = false) }
+            phone.does { keep(emptySet()) }
             assertNull(phone.state.room("new-2"))
+        }
+
+    @Test
+    fun `words that the phone couldn't send bring it back after it was left`() =
+        phone { phone ->
+            phone.start()
+            phone.does { start() }
+            phone.does { keep(setOf("new-1")) }
+            phone.does { rename("new-1", "The login") }
+            phone.does { keep(emptySet()) }
+            phone.does { show("rows") }
+            assertNull(phone.state.room("new-1"))
+            phone.does { keep(setOf("new-1")) }
+            assertTrue(phone.room("new-1").isNew)
+            assertEquals("The login", phone.room("new-1").title)
+        }
+
+    @Test
+    fun `a new one keeps the name that the person gave it when its first message arrives as the app starts`() =
+        phone { phone ->
+            phone.start()
+            phone.does { start() }
+            phone.does { keep(setOf("new-1")) }
+            phone.does { rename("new-1", "The login") }
+            phone.wait(5.seconds)
+            phone.server.titles += "Fix The Login Button."
+            phone.server.add("new-1")
+            phone.saved.gate = CompletableDeferred()
+            phone.start()
+            phone.does { accepted("new-1", "message", "Please fix the login button") }
+            phone.saved.gate.complete(Unit)
+            phone.wait(5.seconds)
+            assertFalse(phone.room("new-1").isNew)
+            assertEquals("The login", phone.room("new-1").title)
+            assertEquals("The login", phone.server.chat("new-1").title)
+        }
+
+    @Test
+    fun `words written before any list was here bring it back at the next start`() =
+        phone { phone ->
+            phone.server.isOnline = false
+            phone.start()
+            phone.does { start() }
+            phone.does { keep(setOf("new-1")) }
+            phone.wait(5.seconds)
+
+            phone.start()
+            assertNull(phone.open)
+            phone.server.isOnline = true
+            phone.wait(1.minutes)
+            assertEquals("new-1", phone.current)
+            assertTrue(phone.room("new-1").isNew)
+        }
+
+    @Test
+    fun `words and their session stay together when the app ends right after the first ones`() =
+        phone { phone ->
+            phone.start()
+            phone.wait(5.seconds)
+            phone.does { start() }
+            phone.does { keep(setOf("new-1")) }
+            phone.server.isOnline = false
+            phone.start()
+            phone.does { keep(setOf("new-1")) }
+            assertEquals("new-1", phone.current)
+            assertTrue(phone.room("new-1").isNew)
+        }
+
+    @Test
+    fun `words whose session was never saved bring it back`() =
+        phone { phone ->
+            phone.start()
+            phone.does { keep(setOf("typed", "rows")) }
+            assertTrue(phone.room("typed").isNew)
+            assertFalse(phone.room("rows").isNew)
+            assertEquals("rows", phone.current)
+
+            // Before the list is here, a session that the phone doesn't know can be anyone's.
+            phone.server.add("later", "From the Mac")
+            phone.server.isOnline = false
+            phone.start()
+            phone.does { keep(setOf("typed", "later", "other")) }
+            assertNull(phone.state.room("later"))
+            phone.server.isOnline = true
+            phone.wait(5.seconds)
+            assertFalse(phone.room("later").isNew)
+            assertTrue(phone.room("other").isNew)
+        }
+
+    @Test
+    fun `a saved one whose words are gone goes too, but not one that was just begun`() =
+        phone { phone ->
+            phone.start()
+            phone.does { start() }
+            phone.does { keep(setOf("new-1")) }
+            phone.start()
+            assertEquals("new-1", phone.current)
+            phone.does { keep(emptySet()) }
+            assertNull(phone.state.room("new-1"))
+            assertEquals("rows", phone.current)
+
+            phone.does { start() }
+            phone.does { keep(setOf("new-2")) }
+            phone.does { keep(emptySet()) }
+            assertEquals("new-2", phone.current)
+        }
+
+    @Test
+    fun `words in a session that was deleted don't make it a new one`() =
+        phone { phone ->
+            phone.start()
+            phone.does { keep(setOf("easing", "elsewhere")) }
+            phone.server.delete("easing")
+            phone.server.delete("elsewhere")
+            phone.does { heard(LiveNotice.Everything) }
+            phone.wait(1.seconds)
+            assertNull(phone.state.room("easing"))
+            assertNull(phone.state.room("elsewhere"))
+        }
+
+    @Test
+    fun `the words of a closed one can go once it can't be brought back`() =
+        phone { phone ->
+            phone.start()
+            phone.does { start() }
+            phone.does { keep(setOf("new-1")) }
+            phone.does { close("new-1") }
+            phone.does { keep(setOf("new-1", "rows")) }
+            assertNull(phone.state.room("new-1"))
+            assertEquals(emptySet(), phone.rooms.dropped.value)
+            phone.does { undo() }
+            assertEquals("new-1", phone.current)
+
+            phone.does { close("new-1") }
+            phone.does { forgetClosed(checkNotNull(state.value.justClosed)) }
+            assertEquals(setOf("new-1"), phone.rooms.dropped.value)
+            phone.does { keep(setOf("new-1")) }
+            assertNull(phone.state.room("new-1"))
+        }
+
+    /** Closed while its first message is on its way. */
+    private fun closing(test: suspend (RoomPhone) -> Unit) =
+        phone { phone ->
+            phone.start()
+            phone.does { start() }
+            phone.does { rename("new-1", "Planned") }
+            phone.does { keep(setOf("new-1")) }
+            phone.does { close("new-1") }
+            assertEquals(mapOf("new-1" to "held"), phone.waiting)
+            test(phone)
+        }
+
+    private fun RoomPhone.arrive() {
+        server.add("new-1").isBusy = true
+        does { accepted("new-1", "message", "Hello") }
+    }
+
+    @Test
+    fun `what waits in a closed one is held as long as it can come back`() =
+        closing { phone ->
+            phone.does { undo() }
+            assertEquals(mapOf("new-1" to "free"), phone.waiting)
+
+            phone.does { close("new-1") }
+            phone.does { close("note") }
+            assertEquals(mapOf("new-1" to "deleted"), phone.waiting)
+            assertEquals(setOf("new-1"), phone.rooms.dropped.value)
+        }
+
+    @Test
+    fun `it comes back when the phone has no room to delete what waits`() =
+        closing { phone ->
+            phone.isFull = true
+            phone.does { forgetClosed(checkNotNull(state.value.justClosed)) }
+            assertEquals(mapOf("new-1" to "free"), phone.waiting)
+            assertEquals("Planned", phone.room("new-1").title)
+            assertEquals(RoomEdit.Close, phone.state.refusal?.edit)
+            assertEquals(emptySet(), phone.rooms.dropped.value)
+        }
+
+    @Test
+    fun `a first message that arrives after all closes its session on the server too`() =
+        closing { phone ->
+            phone.does { leave() }
+            phone.does { appear() }
+            phone.arrive()
+            assertTrue(phone.room("new-1").isClosed)
+            phone.wait(5.seconds)
+            assertTrue(phone.server.chat("new-1").isClosed)
+            assertFalse(phone.server.chat("new-1").isBusy)
+            assertTrue(phone.room("new-1").isClosed)
+            assertEquals("rows", phone.current)
+        }
+
+    @Test
+    fun `the list can have it before the phone hears that its message arrived`() =
+        closing { phone ->
+            phone.does { forgetClosed(checkNotNull(state.value.justClosed)) }
+            phone.server.add("new-1").isBusy = true
+            phone.does { heard(LiveNotice.Everything) }
+            phone.wait(5.seconds)
+            assertTrue(phone.server.chat("new-1").isClosed)
+            phone.does { accepted("new-1", "message", "Hello") }
+            phone.wait(5.seconds)
+            assertTrue(phone.room("new-1").isClosed)
+            assertEquals(1, phone.edits.count { "archived" in it })
+        }
+
+    @Test
+    fun `one that arrives while it can come back waits for that`() =
+        closing { phone ->
+            phone.arrive()
+            phone.wait(2.seconds)
+            assertNull(phone.state.room("new-1"))
+            assertTrue(phone.server.chat("new-1").isBusy)
+            phone.does { undo() }
+            assertEquals("new-1", phone.current)
+            assertFalse(phone.room("new-1").isNew)
+            phone.wait(5.seconds)
+            assertEquals("Planned", phone.room("new-1").title)
+            assertTrue(phone.server.chat("new-1").isBusy)
+        }
+
+    @Test
+    fun `one that arrived while it could come back is closed there once it can't`() =
+        closing { phone ->
+            phone.arrive()
+            phone.wait(2.seconds)
+            phone.does { forgetClosed(checkNotNull(state.value.justClosed)) }
+            assertTrue(phone.room("new-1").isClosed)
+            phone.wait(5.seconds)
+            assertTrue(phone.server.chat("new-1").isClosed)
+            assertEquals(mapOf("new-1" to "deleted"), phone.waiting)
+            assertEquals(emptySet(), phone.rooms.dropped.value)
+        }
+
+    @Test
+    fun `one that can't be closed there is open again and says so`() =
+        closing { phone ->
+            phone.does { forgetClosed(checkNotNull(state.value.justClosed)) }
+            phone.server.refusals += Triple("stop", 409, "worker_update_required")
+            phone.arrive()
+            phone.wait(5.seconds)
+            assertFalse(phone.room("new-1").isClosed)
+            assertEquals(RoomEdit.Close, phone.state.refusal?.edit)
         }
 
     @Test
@@ -66,7 +311,7 @@ class RoomNewTest {
             assertNull(phone.state.justClosed)
 
             phone.does { start() }
-            phone.does { keep("new-2", hasWords = true) }
+            phone.does { keep(setOf("new-2")) }
             phone.does { close("new-2") }
             assertEquals("new-2", phone.state.justClosed?.id)
             assertNull(phone.state.room("new-2"))
@@ -169,6 +414,20 @@ class RoomNewTest {
             phone.wait(1.seconds)
             assertEquals("Planned", phone.server.chat("new-1").title)
             assertFalse(phone.server.asked.any { it.startsWith("chat-titles") })
+        }
+
+    @Test
+    fun `a name for one that the server has already goes there`() =
+        phone { phone ->
+            phone.start()
+            phone.does { start() }
+            phone.does { keep(setOf("new-1")) }
+            phone.server.add("new-1")
+            phone.does { heard(LiveNotice.Everything) }
+            phone.wait(5.seconds)
+            assertFalse(phone.room("new-1").isNew)
+            phone.does { rename("new-1", "My name") }
+            assertEquals("My name", phone.server.chat("new-1").title)
         }
 
     @Test

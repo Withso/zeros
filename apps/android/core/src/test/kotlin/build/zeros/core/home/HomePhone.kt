@@ -87,6 +87,7 @@ internal class HomePhone(
             OrganizationHome(
                 account = account,
                 organizationId = ORGANIZATION,
+                slug = "zeros",
                 client = CloudClient("https://api.example.com", ::send),
                 streams = machine.streams,
                 accountPictures = {
@@ -111,7 +112,7 @@ internal class HomePhone(
 
     private suspend fun send(request: HttpRequest): HttpResponse {
         if (!isOnline) throw IOException()
-        if (request.url.endsWith("/history")) return sessions(request)
+        if (request.url.substringAfterLast('/') in setOf("history", "edit", "chat-titles")) return sessions(request)
         if ("/prompts" in request.url) return prompts.send(request)
         if ("/connect?" in request.url) return machine.send(request)
         val uri = URI(request.url)

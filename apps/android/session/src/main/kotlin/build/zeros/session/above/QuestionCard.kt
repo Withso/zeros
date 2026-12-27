@@ -10,7 +10,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,14 +31,12 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -132,7 +129,7 @@ public fun QuestionCard(
                     if (skipsAt != null) SkipsIn(skipsAt, clock)
                     when {
                         !isAlone -> PageButtons(draft, decline.takeIf { ask.canDecline }, main)
-                        ask.canDecline -> TwoButtons(decline, main)
+                        ask.canDecline -> TwoButtons(decline, second = main)
                         else -> main(Modifier.fillMaxWidth())
                     }
                 }
@@ -349,41 +346,41 @@ public fun FoldedQuestion(
     modifier: Modifier = Modifier,
 ) {
     val item = draft.item
-    val isOnItsWay = waiting.delivery is Delivery.Answering
     val isUndelivered = waiting.delivery is Delivery.NotDelivered
     val lines = if (isLargeType()) LARGE_LINES else 1
-    AboveLines(
-        key = waiting.ask.id to waiting.shownAt,
-        modifier =
-            if (isOnItsWay) modifier.alpha(ON_ITS_WAY).ignoresTaps().semantics { disabled() } else modifier,
-        announcement = item.prompt,
-    ) {
-        val open = stringResource(R.string.above_question_open)
-        CardLine(
-            title = item.prompt,
-            modifier = Modifier.clickable(onClickLabel = open, role = Role.Button, onClick = onOpen),
-            note =
-                if (isUndelivered) {
-                    stringResource(R.string.above_ask_not_delivered)
-                } else {
-                    item.options.joinToString(" · ") { it.label }.ifEmpty { null }
-                },
-            red = if (isUndelivered) RedPart.Note else null,
-            isStrong = true,
-            titleLines = lines,
-            noteLines = lines,
-            canUnfold = false,
-            icon = R.drawable.ic_above_question,
-            iconColor = ZerosColors.fg2,
+    OnItsWay(waiting.delivery is Delivery.Answering) { look ->
+        AboveLines(
+            key = waiting.ask.id to waiting.shownAt,
+            modifier = modifier.then(look),
+            announcement = item.prompt,
         ) {
-            Row(verticalAlignment = CENTER) {
-                if (draft.items.size > 1) {
-                    val place = stringResource(R.string.chat_number_of, draft.page + 1, draft.items.size)
-                    Text(place, color = ZerosColors.fg3, maxLines = 1, style = ZerosType.note)
-                }
-                Box(Modifier.width(36.dp).height(44.dp), Alignment.Center) {
-                    val arrow = painterResource(DesignR.drawable.ic_chevron_down)
-                    Icon(arrow, null, Modifier.size(16.dp).rotate(180f), ZerosColors.fg3)
+            val open = stringResource(R.string.above_question_open)
+            CardLine(
+                title = item.prompt,
+                modifier = Modifier.offOnItsWay().clickable(onClickLabel = open, role = Role.Button, onClick = onOpen),
+                note =
+                    if (isUndelivered) {
+                        stringResource(R.string.above_ask_not_delivered)
+                    } else {
+                        item.options.joinToString(" · ") { it.label }.ifEmpty { null }
+                    },
+                red = if (isUndelivered) RedPart.Note else null,
+                isStrong = true,
+                titleLines = lines,
+                noteLines = lines,
+                canUnfold = false,
+                icon = R.drawable.ic_above_question,
+                iconColor = ZerosColors.fg2,
+            ) {
+                Row(verticalAlignment = CENTER) {
+                    if (draft.items.size > 1) {
+                        val place = stringResource(R.string.chat_number_of, draft.page + 1, draft.items.size)
+                        Text(place, color = ZerosColors.fg3, maxLines = 1, style = ZerosType.note)
+                    }
+                    Box(Modifier.width(36.dp).height(44.dp), Alignment.Center) {
+                        val arrow = painterResource(DesignR.drawable.ic_chevron_down)
+                        Icon(arrow, null, Modifier.size(16.dp).rotate(180f), ZerosColors.fg3)
+                    }
                 }
             }
         }

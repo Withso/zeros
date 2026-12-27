@@ -73,6 +73,11 @@ internal class FakeSavedSends : SavedSends {
             .toList()
     }
 
+    override suspend fun messages(account: AccountKey): List<String> {
+        if (isUnreadable) throw IOException()
+        return saved.values.flatMap { it.messages.values }
+    }
+
     override suspend fun eraseSends(
         account: AccountKey,
         placement: Placement,

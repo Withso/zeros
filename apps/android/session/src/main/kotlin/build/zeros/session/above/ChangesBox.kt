@@ -4,7 +4,6 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,6 +52,7 @@ import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosType
 import build.zeros.design.withShortWords
 import build.zeros.session.R
+import build.zeros.session.chat.LeftToRight
 import build.zeros.design.R as DesignR
 
 /**
@@ -68,16 +68,18 @@ internal fun ChangesBox(
     /** Shows them on the whole screen. Several files have the button for it elsewhere. */
     onOpen: (() -> Unit)? = null,
 ) {
-    Column(
-        modifier.fillMaxWidth().animateContentSize(tween(FOLD)).clip(BoxShape),
-        Arrangement.spacedBy(2.dp),
-    ) {
-        if (files.size == 1) {
-            OneFile(files.single(), root, onOpen)
-        } else {
-            var open by rememberSaveable(files) { mutableIntStateOf(files.indexOfFirst { it.hasLines }) }
-            files.forEachIndexed { index, file ->
-                OneOfSeveral(file, root, isOpen = index == open) { open = if (index == open) NONE else index }
+    LeftToRight {
+        Column(
+            modifier.fillMaxWidth().animateContentSize(tween(FOLD)).clip(BoxShape),
+            Arrangement.spacedBy(2.dp),
+        ) {
+            if (files.size == 1) {
+                OneFile(files.single(), root, onOpen)
+            } else {
+                var open by rememberSaveable(files) { mutableIntStateOf(files.indexOfFirst { it.hasLines }) }
+                files.forEachIndexed { index, file ->
+                    OneOfSeveral(file, root, isOpen = index == open) { open = if (index == open) NONE else index }
+                }
             }
         }
     }
@@ -240,7 +242,7 @@ private fun ChangedLines(file: FileChange) {
         Text(
             shown.text,
             Modifier
-                .then(if (isWrapped) Modifier else Modifier.horizontalScroll(scroll))
+                .then(if (isWrapped) Modifier else Modifier.movesSideways(scroll))
                 .padding(horizontal = 12.dp)
                 .semantics { contentDescription = spoken },
             color = ZerosColors.fg2,
@@ -300,18 +302,18 @@ private class LinesText(
                             line.number
                                 ?.toString()
                                 .orEmpty()
-                                .padStart(digits),
+                                .padStart(digits, STAYS),
                         )
                     }
-                    append(' ')
+                    append(STAYS)
                 }
                 when (line.kind) {
                     Line.Kind.Added -> withStyle(SpanStyle(ZerosColors.greenText)) { append('+') }
                     Line.Kind.Removed -> withStyle(SpanStyle(ZerosColors.redText)) { append('−') }
                     Line.Kind.Gap -> append('⋯')
-                    Line.Kind.Same -> append(' ')
+                    Line.Kind.Same -> append(STAYS)
                 }
-                append(' ')
+                append(STAYS)
                 if (line.kind == Line.Kind.Same) {
                     append(line.plain)
                 } else {
@@ -374,6 +376,9 @@ private const val FIRST = 100
 /** A longer line is broken from the start, for nobody scrolls that far to the side. */
 private const val LONGEST = 1000
 private const val DIGITS = 3
+
+/** A space at which no line breaks, or a line that is one word would begin below its number. */
+private const val STAYS = '\u00A0'
 
 // As the menus.
 private const val FOLD = 120

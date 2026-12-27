@@ -127,6 +127,20 @@ class ChatSendersTest {
         }
 
     @Test
+    fun `says where something waits only once it has read that`() =
+        waiting { phone ->
+            phone.savedSends.isUnreadable = true
+            phone.start()
+            val senders = phone.home.senders
+            val restored = backgroundScope.async { senders.restored() }
+            wait(30.seconds)
+            assertFalse(restored.isCompleted)
+            phone.savedSends.isUnreadable = false
+            restored.await()
+            assertEquals(setOf("chat"), senders.unsent.value.mapTo(mutableSetOf()) { it.chatId })
+        }
+
+    @Test
     fun `a disk that can't be read at the start is read later`() =
         waiting { phone ->
             phone.hasNetwork.value = true
