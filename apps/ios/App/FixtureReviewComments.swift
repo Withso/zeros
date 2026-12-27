@@ -1,18 +1,22 @@
 #if DEBUG
 import Foundation
+import Synchronization
 import ZerosCore
 
 extension FixtureTransport {
     static let reviews = ProcessInfo.processInfo.arguments.contains("-fixture-review-comments")
 
-    /// Confirm the first thread's upload only if the original Markdown and both replies reached the workspace.
+    private static let attempts = Mutex(0)
+    private static let opens = Mutex(0)
+
+    /// Confirm the first thread's upload only if the visible Markdown and both replies reached the workspace.
     nonisolated static func reviewUpload(_ params: [String: Any]) throws -> [String: Any] {
         guard let name = params["filename"] as? String, let id = params["attachmentId"] as? String,
               let encoded = params["base64"] as? String else { throw ShellError.missingFixture }
         if encoded.isEmpty { return ["pending": true] }
         if name == "pr12-ActivityLead.swift-L42.md" {
             guard let data = Data(base64Encoded: encoded), let file = String(data: data, encoding: .utf8),
-                  file.contains("<!-- note -->\nuse the shared timing from `Easing`"),
+                  !file.contains("<!-- note -->"), file.contains("use the shared timing from `Easing`"),
                   file.contains("**Jonas**:\n> it is 40 ms slower there, is that fine?"),
                   file.hasSuffix("**Maya**:\n> yes, the Mac has the same\n") else { throw ShellError.missingFixture }
         }
@@ -24,6 +28,8 @@ extension FixtureTransport {
         guard Self.reviews, key.workspaceID == Self.writableID, call.repository == nil else { return nil }
         let url = "https://github.com/example/project/pull/12"
         let head = String(repeating: "a", count: 40), base = String(repeating: "b", count: 40)
+        if call.op == .sync, ProcessInfo.processInfo.arguments.contains("-fixture-review-retry"),
+           Self.attempts.withLock({ $0 += 1; return $0 }) <= 2 { throw URLError(.notConnectedToInternet) }
         let result: CloudJSONValue
         switch call.op {
         case .sync, .get:
@@ -57,12 +63,13 @@ extension FixtureTransport {
                  "startLine": nil, "originalStartLine": nil, "isResolved": .bool(id == "done"), "isOutdated": false,
                  "canResolve": true, "canUnresolve": false, "commentsTruncated": false, "comments": .array(comments)]
             }
+            let edited = ProcessInfo.processInfo.arguments.contains("-fixture-review-edit") && Self.opens.withLock { $0 += 1; return $0 } > 1
             result = ["headSha": .string(head), "baseSha": .string(base), "threadsTruncated": false, "annotations": [],
                       "annotationsTruncated": false, "annotationError": nil, "threads": [
                 thread("T1", "Design/ActivityLead.swift", 42, [
                     comment(1, "Maya", "<!-- note -->\nuse the shared timing from `Easing`, not a number of its own"),
                     comment(2, "Jonas", "it is 40 ms slower there, is that fine?"),
-                    comment(3, "Maya", "yes, the Mac has the same"),
+                    comment(3, "Maya", edited ? "Changed on GitHub" : "yes, the Mac has the same"),
                 ]),
                 thread("T2", "Design/PuzzleGlyph.swift", 17, [comment(4, "Maya", "this runs on every frame, can it stay outside the body?")]),
                 thread("done", "Design/PuzzleGlyph.swift", 21, [comment(5, "Jonas", "Resolved")]),

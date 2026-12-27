@@ -21,7 +21,7 @@ struct ReviewCommentsTests {
                 ["id": "b", "createdAt": 3, "author": ["login": "Deleted account", "kind": "human"], "body": " yes\n\nhere "],
             ],
         ]
-        let reply: CloudJSONValue = ["authority": [:], "result": ["headSha": "a", "baseSha": "b", "threadsTruncated": true,
+        let reply: CloudJSONValue = ["authority": ["repository": "example/api"], "result": ["headSha": "a", "baseSha": "b", "threadsTruncated": true,
             "threads": [.object(thread.merging(extra) { $1 })]]]
         return try JSONDecoder().decode(CloudGithubReply<CloudReviewThreads>.self, from: JSONEncoder().encode(reply)).result
     }
@@ -67,6 +67,23 @@ struct ReviewCommentsTests {
         #expect(document.hasSuffix("> Reply\n"))
     }
 
+    @Test func attachmentsHideCommentsExceptInsideCode() throws {
+        let text = """
+        Use defaults <!-- hidden
+        across lines --> and `<!-- example -->`
+        ~~~html
+        <!-- fenced -->
+        ~~~
+        """
+        let thread = try threads(text: text)
+        let row = try #require(ReviewComment.all(thread, []).first)
+        let document = row.document(repository: "example/api", number: 7)
+        for words in [ReviewComment.visibleBody(text), document] {
+            #expect(!words.contains("hidden") && !words.contains("across lines"))
+            #expect(words.contains("<!-- example -->") && words.contains("<!-- fenced -->"))
+        }
+    }
+
     @Test func partialThreadStillSendsEveryAvailableWordAndReply() throws {
         let text = "<!-- note -->\n```suggestion\n" + String(repeating: "x", count: 59_900) + "end\n```"
         let snapshot = try threads(text: text)
@@ -81,7 +98,7 @@ struct ReviewCommentsTests {
         Status: unresolved
         Link: https://github.com/example/api/pull/7#discussion_r2
 
-        \(text)
+        \(text.dropFirst("<!-- note -->\n".count))
 
         ## Replies
 

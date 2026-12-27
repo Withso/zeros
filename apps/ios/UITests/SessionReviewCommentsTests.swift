@@ -13,6 +13,9 @@ final class SessionReviewCommentsTests: SessionAsksCase {
         XCTAssertTrue(app.buttons["More"].firstMatch.waitForExistence(timeout: 15))
         press(app.buttons["More"].firstMatch)
         press(app.buttons["Pull request"].firstMatch)
+        if arguments.contains("-fixture-review-retry") {
+            press(app.buttons["Try again"].firstMatch)
+        }
         XCTAssertTrue(words(app, "Build, passed").waitForExistence(timeout: 10))
         // Drag by the title all the way up. A short swipe can leave the last comment below the half sheet.
         let corner = app.coordinate(withNormalizedOffset: .zero), middle = app.frame.width / 2
@@ -64,6 +67,30 @@ final class SessionReviewCommentsTests: SessionAsksCase {
         press(app.buttons["composer-send"])
         XCTAssertTrue(tile.waitForNonExistence(timeout: 10))
         XCTAssertTrue(words(app, "can you fix this one?").waitForExistence(timeout: 10))
+    }
+
+    @MainActor func testRetryBringsCommentsWithTheChecks() {
+        let app = comments("-fixture-review-retry")
+        XCTAssertTrue(element(app, "review-github:T1").waitForExistence(timeout: 8))
+    }
+
+    @MainActor func testTileKeepsTheReplyThatWillBeSent() {
+        let app = comments("-fixture-review-edit")
+        let first = element(app, "review-github:T1")
+        hold(first)
+        press(app.buttons["Add to chat"].firstMatch)
+        press(app.buttons["Close"].firstMatch)
+        let tile = element(app, "composer-tile")
+        XCTAssertTrue(eventually(15) { tile.exists && tile.value as? String == "ActivityLead.swift, line 42" })
+        press(app.buttons["More"].firstMatch)
+        press(app.buttons["Pull request"].firstMatch)
+        press(first)
+        XCTAssertTrue(words(app, "Changed on GitHub").waitForExistence(timeout: 5))
+        press(app.navigationBars["ActivityLead.swift"].buttons.element(boundBy: 0))
+        press(app.buttons["Close"].firstMatch)
+        press(tile)
+        XCTAssertTrue(words(app, "yes, the Mac has the same").waitForExistence(timeout: 5))
+        XCTAssertFalse(words(app, "Changed on GitHub").exists)
     }
 
     @MainActor func testViewOnlyCanReadButCannotAdd() {

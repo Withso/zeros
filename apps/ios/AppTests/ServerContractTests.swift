@@ -17,6 +17,20 @@ import ZerosCore
     private static let names = [org: "{organizationId}", workspace: "{workspaceId}", request: "{requestId}",
                                 "contract-chat": "{chatId}", "example/project": "{repository}", "contract-model": "{model}"]
 
+    @Test func reviewReadsNeedTheRepository() throws {
+        for id in ["gh.prReviews", "gh.prInlineReview"] {
+            let answer = try sample(id)
+            var fields = try #require(answer.objectValue)
+            fields["authority"] = [:]
+            let data = try JSONEncoder().encode(CloudJSONValue.object(fields))
+            if id == "gh.prReviews" {
+                #expect(throws: DecodingError.self) { try JSONDecoder().decode(CloudGithubReply<[CloudReviewEvent]>.self, from: data) }
+            } else {
+                #expect(throws: DecodingError.self) { try JSONDecoder().decode(CloudGithubReply<CloudReviewThreads>.self, from: data) }
+            }
+        }
+    }
+
     @Test func theServerTestsKnowWhatThisAppSendsAndReads() async throws {
         let contract = try await CloudJSONValue.object(["version": .integer(1), "client": .string("ios"), "entries": .array(entries())])
         if ProcessInfo.processInfo.environment["UPDATE_CLIENT_CONTRACT"] == "1" {

@@ -64,6 +64,48 @@ import ZerosCore
         #expect(model.note == .leftOut(1))
     }
 
+    @Test func queuedEditsKeepTheReferenceAndAddingAgainUpdatesTheFile() async throws {
+        let server = ReviewScript()
+        func row() async throws -> ReviewRow {
+            let threads: CloudGithubReply<CloudReviewThreads> = try await server.github(chat.workspace, .inlineReview(7))
+            let comment = try #require(ReviewComment.all(threads.result, []).first)
+            return ReviewRow(comment: comment, reference: comment.reference(repository: "org/api", number: 7))
+        }
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let model = ComposerModel(key: chat, files: AttachmentFiles(directory: folder))
+        await model.load()
+        let first = try await row()
+        model.addReview(first.comment, reference: first.reference, label: first.label, detail: first.place)
+        for _ in 0..<500 where model.items.first?.file == nil { try await Task.sleep(for: .milliseconds(10)) }
+        var item = try #require(model.items.first)
+        item.state = .uploaded(path: "a/file.md", absolutePath: "/w/a/file.md")
+        let sent = ComposerMessage(ComposerText("Please fix"), items: [item])
+        let request = CloudPromptRequest(chatId: "chat", userMessageId: "queued", agentId: .claude, prompt: sent.prompt,
+                                         startedAt: 0, bubble: sent.bubble)
+        let editing = ComposerModel(key: chat, files: model.files)
+        await editing.beginEditing(request)
+        #expect(editing.items.first?.review == first.reference)
+        await server.edit()
+        let next = try await row()
+        for field in [model, editing] {
+            field.addReview(next.comment, reference: next.reference, label: next.label, detail: next.place)
+            #expect(field.items.count == 1)
+            for _ in 0..<500 where field.items.first?.file == nil { try await Task.sleep(for: .milliseconds(10)) }
+            let updated = try #require(field.items.first)
+            #expect(updated.id != item.id)
+            let file = try #require(field.url(of: updated))
+            #expect(try String(contentsOf: file, encoding: .utf8).contains("> Changed"))
+        }
+    }
+
+    @Test func longReferencesFallBackToPlainWords() {
+        let body = String(repeating: "See [link][a] ", count: 300) + "\n\n[a]: https://example.org/" + String(repeating: "x", count: 5000)
+        let blocks = ReviewRow.blocks(body)
+        let plain = blocks == [.text(AttributedString(body))]
+        #expect(plain)
+    }
+
     @Test func readingPicturesNeverCreatesAnImageView() {
         let blocks = ReviewRow.blocks("""
         <!-- hidden
@@ -88,6 +130,8 @@ import ZerosCore
 
 private actor ReviewScript: WorkspaceActions {
     private(set) var calls: [CloudGithubCall] = []
+    private var edited = false
+    func edit() { edited = true }
     private var denied = false
     func deny() { denied = true }
     private var resolved = false
@@ -95,7 +139,7 @@ private actor ReviewScript: WorkspaceActions {
 
     func github<Answer: Decodable & Sendable>(_ key: ChatCacheKey.Workspace, _ call: CloudGithubCall) async throws -> CloudGithubReply<Answer> {
         calls.append(call)
-        if denied { throw CloudRefusal(status: 403, code: "forbidden") }
+        if denied { throw CloudRefusal(status: 409, code: "github_authorization_expired") }
         let result: CloudJSONValue
         if call.op == .reviews {
             if resolved { throw URLError(.timedOut) }
@@ -105,7 +149,7 @@ private actor ReviewScript: WorkspaceActions {
                 ["id": "T1", "path": "App/Activity.swift", "side": "RIGHT", "line": 42, "isResolved": .bool(resolved),
                  "isOutdated": false, "commentsTruncated": false, "comments": [
                     ["id": "C1", "author": ["login": "Maya", "kind": "human"], "body": "<!-- hidden -->\nTry `shared`", "createdAt": 1],
-                    ["id": "C2", "author": ["login": "Jonas", "kind": "human"], "body": "Agreed", "createdAt": 2],
+                    ["id": "C2", "author": ["login": "Jonas", "kind": "human"], "body": edited ? "Changed" : "Agreed", "createdAt": 2],
                  ]],
             ]]
         }
