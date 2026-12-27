@@ -1,0 +1,178 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!-- One step of the agent, in the sheet and in the last line of the chat. -->
+    <string name="chat_step_thought_of">Thought about %1$s</string>
+    <string name="chat_step_thought">Thought</string>
+    <string name="chat_step_thought_of_now">Thinking about %1$s</string>
+    <string name="chat_step_thought_now" tools:ignore="DuplicateStrings">Thinking</string>
+    <string name="chat_step_read_of" tools:ignore="DuplicateStrings">Read %1$s</string>
+    <string name="chat_step_read">Read a file</string>
+    <string name="chat_step_read_of_now" tools:ignore="DuplicateStrings">Reading %1$s</string>
+    <string name="chat_step_read_now">Reading a file</string>
+    <string name="chat_step_picture">Looked at a picture</string>
+    <string name="chat_step_picture_now">Looking at a picture</string>
+    <string name="chat_step_search_of">Searched “%1$s”</string>
+    <string name="chat_step_search">Searched the files</string>
+    <string name="chat_step_search_of_now">Searching “%1$s”</string>
+    <string name="chat_step_search_now">Searching the files</string>
+    <string name="chat_step_list_of">Listed %1$s</string>
+    <string name="chat_step_list">Listed files</string>
+    <string name="chat_step_list_of_now">Listing %1$s</string>
+    <string name="chat_step_list_now">Listing files</string>
+    <string name="chat_step_edit_of">Edited %1$s</string>
+    <string name="chat_step_edit">Edited a file</string>
+    <string name="chat_step_edit_of_now">Editing %1$s</string>
+    <string name="chat_step_edit_now">Editing a file</string>
+    <string name="chat_step_write_of">Wrote %1$s</string>
+    <string name="chat_step_write">Wrote a file</string>
+    <string name="chat_step_write_of_now">Writing %1$s</string>
+    <string name="chat_step_write_now">Writing a file</string>
+    <string name="chat_step_delete_of">Deleted %1$s</string>
+    <string name="chat_step_delete">Deleted a file</string>
+    <string name="chat_step_delete_of_now">Deleting %1$s</string>
+    <string name="chat_step_delete_now">Deleting a file</string>
+    <string name="chat_step_move_of">Moved %1$s</string>
+    <string name="chat_step_move">Moved a file</string>
+    <string name="chat_step_move_of_now">Moving %1$s</string>
+    <string name="chat_step_move_now">Moving a file</string>
+    <string name="chat_step_command_of">Ran %1$s</string>
+    <string name="chat_step_command">Ran a command</string>
+    <string name="chat_step_command_of_now">Running %1$s</string>
+    <string name="chat_step_command_now">Running a command</string>
+    <string name="chat_step_web_search_of">Searched the web for %1$s</string>
+    <string name="chat_step_web_search">Searched the web</string>
+    <string name="chat_step_web_search_of_now">Searching the web for %1$s</string>
+    <string name="chat_step_web_search_now">Searching the web</string>
+    <string name="chat_step_web_page_of">Read %1$s</string>
+    <string name="chat_step_web_page">Read a web page</string>
+    <string name="chat_step_web_page_of_now">Reading %1$s</string>
+    <string name="chat_step_web_page_now">Reading a web page</string>
+    <string name="chat_step_tool_of">Used %1$s</string>
+    <string name="chat_step_tool">Used a tool</string>
+    <string name="chat_step_tool_of_now">Using %1$s</string>
+    <string name="chat_step_tool_now">Using a tool</string>
+    <string name="chat_step_skill_of">Used the skill %1$s</string>
+    <string name="chat_step_skill">Used a skill</string>
+    <string name="chat_step_skill_of_now">Using the skill %1$s</string>
+    <string name="chat_step_skill_now">Using a skill</string>
+    <string name="chat_step_tasks">Updated the task list</string>
+    <string name="chat_step_tasks_now">Updating the task list</string>
+    <string name="chat_step_question_of">Asked %1$s</string>
+    <string name="chat_step_question">Asked a question</string>
+    <string name="chat_step_question_of_now">Asking %1$s</string>
+    <string name="chat_step_question_now">Asking a question</string>
+    <string name="chat_step_approval_of">Asked to run %1$s</string>
+    <string name="chat_step_approval">Asked for permission</string>
+    <string name="chat_step_approval_of_now">Asking to run %1$s</string>
+    <string name="chat_step_approval_now">Asking for permission</string>
+    <string name="chat_step_made_room">Made room in the chat</string>
+    <string name="chat_step_made_room_now">Making room in the chat</string>
+    <string name="chat_step_pull_request">Opened a pull request</string>
+    <string name="chat_step_pull_request_now">Opening a pull request</string>
+    <string name="chat_step_said">Wrote a message</string>
+    <string name="chat_step_said_now">Writing a message</string>
+    <string name="chat_step_wait">Waited</string>
+    <string name="chat_step_wait_now">Waiting</string>
+    <plurals name="chat_step_waited">
+        <item quantity="one">Waited %1$d second</item>
+        <item quantity="other">Waited %1$d seconds</item>
+    </plurals>
+    <plurals name="chat_step_waiting">
+        <item quantity="one">Waiting %1$d second</item>
+        <item quantity="other">Waiting %1$d seconds</item>
+    </plurals>
+
+    <!-- The line of a group. The app makes the first letter of the line large. -->
+    <plurals name="chat_group_explored">
+        <item quantity="one">explored %1$d file</item>
+        <item quantity="other">explored %1$d files</item>
+    </plurals>
+    <plurals name="chat_group_explored_now">
+        <item quantity="one">exploring %1$d file</item>
+        <item quantity="other">exploring %1$d files</item>
+    </plurals>
+    <plurals name="chat_group_read">
+        <item quantity="one">read %1$d file</item>
+        <item quantity="other">read %1$d files</item>
+    </plurals>
+    <plurals name="chat_group_read_now">
+        <item quantity="one">reading %1$d file</item>
+        <item quantity="other">reading %1$d files</item>
+    </plurals>
+    <plurals name="chat_group_pictures">
+        <item quantity="one">looked at %1$d picture</item>
+        <item quantity="other">looked at %1$d pictures</item>
+    </plurals>
+    <plurals name="chat_group_pictures_now">
+        <item quantity="one">looking at %1$d picture</item>
+        <item quantity="other">looking at %1$d pictures</item>
+    </plurals>
+    <plurals name="chat_group_edited">
+        <item quantity="one">edited %1$d file</item>
+        <item quantity="other">edited %1$d files</item>
+    </plurals>
+    <plurals name="chat_group_edited_now">
+        <item quantity="one">editing %1$d file</item>
+        <item quantity="other">editing %1$d files</item>
+    </plurals>
+    <plurals name="chat_group_wrote">
+        <item quantity="one">wrote %1$d file</item>
+        <item quantity="other">wrote %1$d files</item>
+    </plurals>
+    <plurals name="chat_group_wrote_now">
+        <item quantity="one">writing %1$d file</item>
+        <item quantity="other">writing %1$d files</item>
+    </plurals>
+    <plurals name="chat_group_ran">
+        <item quantity="one">ran %1$d command</item>
+        <item quantity="other">ran %1$d commands</item>
+    </plurals>
+    <plurals name="chat_group_ran_now">
+        <item quantity="one">running %1$d command</item>
+        <item quantity="other">running %1$d commands</item>
+    </plurals>
+    <plurals name="chat_group_searched">
+        <item quantity="one">searched the web once</item>
+        <item quantity="other">searched the web %1$d times</item>
+    </plurals>
+    <plurals name="chat_group_searched_now">
+        <item quantity="one">searching the web</item>
+        <item quantity="other">searching the web</item>
+    </plurals>
+    <plurals name="chat_group_used">
+        <item quantity="one">used %1$d tool</item>
+        <item quantity="other">used %1$d tools</item>
+    </plurals>
+    <plurals name="chat_group_used_now">
+        <item quantity="one">using %1$d tool</item>
+        <item quantity="other">using %1$d tools</item>
+    </plurals>
+    <plurals name="chat_group_said">
+        <item quantity="one">wrote %1$d message</item>
+        <item quantity="other">wrote %1$d messages</item>
+    </plurals>
+    <plurals name="chat_group_said_now">
+        <item quantity="one">writing %1$d message</item>
+        <item quantity="other">writing %1$d messages</item>
+    </plurals>
+    <string name="chat_group_thought">thought</string>
+    <string name="chat_group_thought_now">thinking</string>
+    <string name="chat_group_join">%1$s, %2$s</string>
+    <plurals name="chat_group_failed">
+        <item quantity="one">%1$s (%2$d failed)</item>
+        <item quantity="other">%1$s (%2$d failed)</item>
+    </plurals>
+
+    <!-- What the agent waits for. -->
+    <string name="chat_now_making_room">Compacting…</string>
+    <string name="chat_now_tasks">Waiting for background tasks</string>
+    <plurals name="chat_now_helpers">
+        <item quantity="one">Waiting for %1$d helper</item>
+        <item quantity="other">Waiting for %1$d helpers</item>
+    </plurals>
+
+    <!-- How long something took. -->
+    <string name="chat_seconds">%1$ds</string>
+    <string name="chat_minutes">%1$dm %2$02ds</string>
+    <string name="chat_hours">%1$dh %2$02dm</string>
+</resources>

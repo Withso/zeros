@@ -90,7 +90,7 @@ internal class TranscriptAsks(
     ): Plan? {
         if (message.kind != "text" || !row.isCodexPlan) return null
         return Plan(
-            id = "plan:${message.id}",
+            id = Plan.MESSAGE + message.id,
             chatId = chatId,
             agent = ServerValue.Known(AgentId.Codex),
             executionId = null,

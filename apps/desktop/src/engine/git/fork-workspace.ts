@@ -202,8 +202,10 @@ export async function forkWorkspace(input: CreateWorkspaceInput, fork: Workspace
       let failure: unknown;
       if (!snapshot || !(await restoreWorktreeFromSnapshot(workspacePath, snapshot, (error) => { failure = error; }))) throw copyFailure(failure, workspacePath);
       await deleteForkSnapshotRef(repoRoot, workspaceId);
+      // Archive saves an ignored file only when it knows the workspace was given it. So far these came staged; .context has its own rule.
+      const ignored = await list(workspacePath, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", `:(exclude,literal)${CONTEXT_FOLDER}`]);
       await copyFilesToCopy(source.path, workspacePath, filesToCopy);
-      addProvisionPaths(workspaceId, filesToCopy);
+      addProvisionPaths(workspaceId, [...ignored, ...filesToCopy]);
       const folders = await getWorkingDirectories(source.path);
       if (folders.sparse && folders.supported) {
         // Only a narrower view of the same files: worth a line in the log, not the whole fork.

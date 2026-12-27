@@ -21,7 +21,7 @@ function fixture(result:unknown){
   const project={id:"repository-fixture",repoRoot:"/repo",repoSlug:"fixture",name:"Fixture"};
   const workspace={id:"cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222",path:"/repo/worktree",branch:"work"};
   const effects=Object.fromEntries(["setBusy","dispatch","onOpenChange","removeProject","clearRepoPerformanceSnapshots",
-    "clearChangesFilters","forgetChangesSnapshots","forgetReviewCachesForFolders","forgetPrCachesForWorkspace","forgetViewedWorkspaces","forgetLastRunActions","forgetPinnedWorkspaces","forgetSectionWorkspaces",
+    "clearChangesFilters","forgetChangesSnapshots","forgetReviewCachesForFolders","forgetFileSearches","forgetPrCachesForWorkspace","forgetViewedWorkspaces","forgetLastRunActions","forgetPinnedWorkspaces","forgetSectionWorkspaces",
     "clearTerminalFolders","clearChatPaneFolders","clearDashboardRepoFilter","forgetRepositoryVisibility",
     "forgetRepositoryCollapsed","forgetWorkspacesFor","clearRepoSettings","notifyProjectsChanged","notifyWorkspacesChanged",
     "dbDeleteChat","setSetting"].map(name=>[name,vi.fn()]));
@@ -49,6 +49,7 @@ describe("repository removal final-save continuation",()=>{
       expect(forget).toHaveBeenCalledExactlyOnceWith([
         "local:fixture", "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222",
       ]);
+    expect(f.effects.forgetFileSearches).toHaveBeenCalledOnce();
     expect(f.effects.removeProject).toHaveBeenCalledExactlyOnceWith("repository-fixture");
     expect(f.toast.success).toHaveBeenCalledOnce();
     expect(f.toast.error).not.toHaveBeenCalled();

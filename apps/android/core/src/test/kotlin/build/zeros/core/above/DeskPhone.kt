@@ -1,5 +1,6 @@
 package build.zeros.core.above
 
+import build.zeros.core.AgentId
 import build.zeros.core.ArchivedFilter
 import build.zeros.core.CloudClient
 import build.zeros.core.FakeSavedReads
@@ -21,12 +22,14 @@ import build.zeros.core.chat.ChatAddress
 import build.zeros.core.chat.FakeSavedChats
 import build.zeros.core.chat.HistoryReply
 import build.zeros.core.chat.KeptChats
+import build.zeros.core.composer.AgentOptions
 import build.zeros.core.home.HomePhone.Companion.ORGANIZATION
 import build.zeros.core.home.HomePreferences
 import build.zeros.core.home.OrganizationHome
 import build.zeros.core.link.FakeWorkspace
 import build.zeros.core.live.LiveNotice
 import build.zeros.core.live.LiveState
+import build.zeros.core.rooms.AccountEdits
 import build.zeros.core.send.FakeSavedSends
 import build.zeros.core.send.SavedSendQueue
 import build.zeros.core.send.SavedSends
@@ -139,6 +142,11 @@ internal class DeskPhone(
     val asked = mutableListOf<HttpRequest>()
     val tools = mutableListOf<String>()
 
+    /** The agents that have a login, and how often the phone asked. */
+    var logins = setOf("claude")
+    var loginsAsked = 0
+        private set
+
     /** What the next start answers instead. */
     var startRefusal: Int? = null
 
@@ -161,11 +169,13 @@ internal class DeskPhone(
         scope = test.backgroundScope + SupervisorJob(test.backgroundScope.coroutineContext.job)
         val account = AccountKey("alpha", TroubledChat.ME)
         val saves = OrderedSaves(account, saved, scope, clock)
+        val client = CloudClient("https://api.example.com", ::send)
         home =
             OrganizationHome(
                 account = account,
                 organizationId = ORGANIZATION,
-                client = CloudClient("https://api.example.com", ::send),
+                slug = null,
+                client = client,
                 streams = machine.streams,
                 accountPictures = { null },
                 preferences = HomePreferences(account, saved, saves, scope),
@@ -175,6 +185,7 @@ internal class DeskPhone(
                 sends = true,
                 isOnline = hasNetwork,
                 saves = saves,
+                edits = AccountEdits(client, scope),
                 scope = scope,
                 clock = clock,
                 isCloudOff = isCloudOff,
@@ -295,6 +306,10 @@ internal class DeskPhone(
                 .send(request)
         }
         if (path.endsWith("/connect")) return machine.send(request)
+        if (path.endsWith("/agent-options")) {
+            loginsAsked++
+            return HttpResponse(200, emptyMap(), options().encodeToByteArray())
+        }
         val workspace = workspace
         val body =
             when {
@@ -327,6 +342,14 @@ internal class DeskPhone(
                 }
             }
         return HttpResponse(200, emptyMap(), body.encodeToByteArray())
+    }
+
+    private fun options(): String {
+        val agents =
+            AgentId.entries.map { agent ->
+                AgentOptions.Agent(agent.wireName, agent.name, agent.wireName in logins, null, emptyList())
+            }
+        return WireJson.encodeToString(AgentOptions(workspaceId, agents, emptyList(), "bypass"))
     }
 
     private fun refuse(status: Int): Nothing =

@@ -4,8 +4,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 
 import { navigationShortcutBlocked } from "@/renderer/shared/lib/navigation-shortcuts";
-import { FindBar, findStepShortcut, isFindShortcut, NO_FIND_RESULT } from "@/renderer/shared/ui/find-bar";
+import { FindBar, findStepShortcut, NO_FIND_RESULT } from "@/renderer/shared/ui/find-bar";
 import { layoutScrollHeight } from "@/renderer/shared/ui/motion/soft-motion";
+import { findBarKey } from "@/renderer/state/find-bar-key";
+import { useShortcut } from "@/renderer/state/shortcuts";
 import { useWorkspaceStore } from "@/renderer/state/store";
 import { chatOwnsKey } from "../chat-key-owner";
 import { beginChatScrollNavigation } from "../chat-scroll-navigation";
@@ -44,27 +46,28 @@ export function ChatFindBar(props: ChatFindBarProps) {
   const open = active && request > 0 && !!scroller;
   useEffect(() => onOpenChange(open), [open, onOpenChange]);
 
+  const owns = useCallback((event: KeyboardEvent) =>
+    !hasShortcutPriorityClaim() && !navigationShortcutBlocked(event) && useWorkspaceStore.getState().activePage === "workspace" &&
+    !!scroller && event.target instanceof Element && ownsKey(event.target, scroller, composerSlotRef.current), [scroller, composerSlotRef]);
+  useShortcut("find", () => {
+    if (!open) {
+      returnFocus.current = document.activeElement;
+      cardArrived.current = false;
+    }
+    setRequest((count) => count + 1);
+  }, { enabled: active, capture: true, when: owns });
   useEffect(() => {
-    if (!active || !scroller) return;
+    if (!open) return;
     const handler = (event: KeyboardEvent) => {
-      const step = open ? findStepShortcut(event) : null;
-      if (!step && !isFindShortcut(event)) return;
-      if (hasShortcutPriorityClaim() || navigationShortcutBlocked(event)) return;
-      if (useWorkspaceStore.getState().activePage !== "workspace") return;
-      const { target } = event;
-      if (!(target instanceof Element) || !ownsKey(target, scroller, composerSlotRef.current)) return;
+      const step = findStepShortcut(event);
+      if (!step || !owns(event)) return;
       event.preventDefault();
       event.stopPropagation();
-      if (step) return find.current?.step(step);
-      if (!open) {
-        returnFocus.current = document.activeElement;
-        cardArrived.current = false;
-      }
-      setRequest((count) => count + 1);
+      find.current?.step(step);
     };
     window.addEventListener("keydown", handler, true);
     return () => window.removeEventListener("keydown", handler, true);
-  }, [active, scroller, composerSlotRef, open]);
+  }, [open, owns]);
 
   // Such a card takes the cursor from the composer when it arrives, so closing
   // find does not give it back while the card waits.
@@ -154,6 +157,7 @@ function OpenBar({
           result={result}
           onStep={(direction) => find.current?.step(direction)}
           onClose={onClose}
+          keyAction={findBarKey}
           focusRequest={focusRequest}
         />
       </div>

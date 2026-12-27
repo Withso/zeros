@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <plurals name="workspace_changes_files">
+        <item quantity="one">%1$d file</item>
+        <item quantity="other">%1$d files</item>
+    </plurals>
+    <plurals name="workspace_changes_files_changed">
+        <item quantity="one">%1$d file changed</item>
+        <item quantity="other">%1$d files changed</item>
+    </plurals>
+
+    <string name="workspace_changes_turn">This turn</string>
+    <string name="workspace_changes_branch">Whole branch</string>
+    <string name="workspace_changes_not_saved">Not saved yet</string>
+
+    <!-- One letter each, as Git writes them, and what a screen reader says instead. -->
+    <string name="workspace_changes_added_letter" translatable="false">A</string>
+    <string name="workspace_changes_modified_letter" translatable="false">M</string>
+    <string name="workspace_changes_deleted_letter" translatable="false">D</string>
+    <string name="workspace_changes_renamed_letter" translatable="false">R</string>
+    <string name="workspace_changes_conflict_letter" translatable="false">!</string>
+    <string name="workspace_changes_modified">Changed</string>
+    <string name="workspace_changes_renamed">Renamed</string>
+    <string name="workspace_changes_conflict">In conflict</string>
+
+    <string name="workspace_changes_loading">Loading the changes</string>
+    <string name="workspace_changes_none">No changes</string>
+    <string name="workspace_changes_failed">Couldn’t load the changes</string>
+    <string name="workspace_changes_copy_branch">Copy branch name</string>
+
+    <string name="workspace_changes_create_pr">Create PR</string>
+    <string name="workspace_changes_creating_pr">Asking the agent</string>
+    <string name="workspace_changes_pr_not_connected">Connect GitHub to create this pull request</string>
+    <string name="workspace_changes_pr_connection_refused">GitHub refused this connection</string>
+    <string name="workspace_changes_pr_out_of_reach">Your GitHub connection can’t reach this repository</string>
+    <string name="workspace_changes_pr_not_allowed">Your GitHub connection can’t open a pull request here</string>
+    <string name="workspace_changes_pr_sign_in">This organization needs GitHub sign-in</string>
+    <string name="workspace_changes_pr_suspended">This GitHub App installation is suspended</string>
+    <string name="workspace_changes_pr_refused">Couldn’t create pull request</string>
+    <string name="workspace_changes_pr_not_verified">The repository or branch could not be verified. Try again.</string>
+    <string name="workspace_changes_pr_destination">Couldn’t verify the push destination. Check the remote and try again.</string>
+    <string name="workspace_changes_pr_first_commit">Push the first commit to %1$s first</string>
+    <string name="workspace_changes_pr_default_branch">the repository’s default branch</string>
+
+    <string name="workspace_changes_starting_line">Starting workspace…</string>
+    <string name="workspace_changes_start_failed">Couldn’t start the workspace</string>
+
+    <string name="workspace_file_before">The file before</string>
+    <string name="workspace_file_next">The next file</string>
+    <plurals name="workspace_file_gap">
+        <item quantity="one">%1$d line without a change</item>
+        <item quantity="other">%1$d lines without a change</item>
+    </plurals>
+    <string name="workspace_file_line_added">Added</string>
+    <string name="workspace_file_line_removed">Removed</string>
+    <string name="workspace_file_no_line_end">No newline at end of file</string>
+    <string name="workspace_file_cut">Too large to show the rest</string>
+    <string name="workspace_file_failed">Couldn’t load the file</string>
+    <string name="workspace_file_empty">This file is empty</string>
+    <string name="workspace_file_binary">Binary file — preview not available</string>
+    <string name="workspace_file_too_large">File too large to preview</string>
+    <string name="workspace_file_too_large_size">File too large to preview (%1$.1f MB)</string>
+    <string name="workspace_file_same_text">No textual changes</string>
+    <string name="workspace_file_renamed">Renamed from %1$s</string>
+    <string name="workspace_file_gone">File no longer exists on disk</string>
+    <string name="workspace_file_refused">This file can’t be shown</string>
+
+    <!-- "#412 Working rows use the run stream" -->
+    <string name="workspace_turn_pull_request" translatable="false">#%1$d</string>
+</resources>

@@ -35,7 +35,8 @@ public class AskSession(
     hiddenPlans: Set<String> = emptySet(),
     newId: () -> String = { UUID.randomUUID().toString() },
 ) {
-    private class Entry(
+    /** One ask and how far its answer is. */
+    internal class Entry(
         var ask: Ask,
         /** Null for one that the live link can't answer. */
         var route: Route?,
@@ -101,6 +102,9 @@ public class AskSession(
     /** What came since the link opened, so it waits for certain until its end is told. */
     private val heard = mutableSetOf<String>()
 
+    /** Of the one before this, by ask. Whether it still waits for them is only known once the workspace has told all. */
+    private val left = LinkedHashMap<String, Entry>()
+
     /** Runs while more may follow of what waited before the link opened. */
     private var listing: Job? = null
 
@@ -117,6 +121,7 @@ public class AskSession(
                 // No agent waits in a workspace that sleeps. A plan is kept in the transcript.
                 if (state == LinkState.Asleep) dropLive(::end)
                 if (state == LinkState.Refused) dropLive(::remove)
+                if (state == LinkState.Asleep || state == LinkState.Refused) isComplete()
             }
         }
     }
@@ -136,6 +141,9 @@ public class AskSession(
             }
             val ask = entry.ask
             val route = entry.route
+            // The words for a plan came from the message field, and stand nowhere else once another answer goes.
+            val before = entry.answer.takeIf { ask is Plan && answer != Answer.ImplementInNewChat }
+            if (before != null && ask.wordsIn(before) != ask.wordsIn(answer)) giveBack(ask, before)
             when {
                 answer == Answer.ImplementInNewChat && ask is Plan -> {
                     givenOut.send(build.newChat(ask))
@@ -185,6 +193,27 @@ public class AskSession(
             keepUndelivered(entry)
         }
     }
+
+    /**
+     * This ends. The words of each answer that didn't arrive come in [returned], except for the asks in [queued], whose
+     * answers wait in the queue. What is for a question or a form stands in its card as well, so that goes to
+     * [takeOver] of the next one.
+     */
+    internal fun leave(queued: Set<String>): List<Entry> {
+        val undelivered =
+            entries.values.filter {
+                val isLost = it.delivery is Delivery.NotDelivered || (it.isBusy && it.followUp == null)
+                isLost && it.ask.id !in queued
+            }
+        val (inCards, others) = undelivered.partition { it.ask is Question || it.ask is Form }
+        for (entry in others) entry.answer?.let { giveBack(entry.ask, it) }
+        givenOut.close()
+        givenBack.close()
+        return left.values + inCards
+    }
+
+    /** Before anything else: the answers that [leave] gave. They can go once more if the agent still waits. */
+    internal fun takeOver(undelivered: List<Entry>): Unit = undelivered.forEach { left[it.ask.id] = it }
 
     /** The newest messages of the session, whenever they change. Some asks are nowhere else. */
     public fun read(messages: List<Message>) {
@@ -248,7 +277,15 @@ public class AskSession(
         val native = asked.nativeRequestId
         val isSameKind = { entry: Entry -> entry.route?.type == asked.route?.type }
         entries.values.removeAll { native != null && it.nativeRequestId == native && it.ask.id != id && isSameKind(it) }
-        entries[id] = Entry(asked.ask, asked.route, native, asked.toolCallId)
+        entries[id] = Entry(asked.ask, asked.route, native, asked.toolCallId).also(::resume)
+    }
+
+    private fun resume(entry: Entry) {
+        val before = left[entry.ask.id]?.takeIf { it.ask.isSame(entry.ask) } ?: return
+        left -= entry.ask.id
+        entry.answer = before.answer
+        entry.response = before.response
+        keepUndelivered(entry)
     }
 
     private fun remember(
@@ -292,7 +329,15 @@ public class AskSession(
                 listing = null
                 entries.values.filter { it.isLive && !it.isInFlight && it.ask.id !in heard }.forEach(::endOrConfirm)
                 publish()
+                isComplete()
             }
+    }
+
+    private fun isComplete() {
+        val over = left.values.toList()
+        left.clear()
+        over.forEach(::end)
+        mutableState.update { it.copy(isComplete = true) }
     }
 
     /** It doesn't wait any more. When an answer may have done that, the same one once more tells. */

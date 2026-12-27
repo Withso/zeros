@@ -17,6 +17,8 @@ public data class PromptReceipt(
     val epoch: Long,
     /** Before the message woke it. */
     val workspaceState: ServerValue<WorkspaceState>,
+    /** When the server took it. */
+    val acceptedAt: String? = null,
 )
 
 @Serializable

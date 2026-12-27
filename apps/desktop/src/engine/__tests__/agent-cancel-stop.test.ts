@@ -25,6 +25,7 @@ import path from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { applyUpdate } from "@zeros/protocol/agent-messages";
 import type { LoadSessionResponse, RequestPermissionRequest, SessionNotification } from "@zeros/protocol/agent-events";
 import type { EngineMessage } from "../types";
 import { ZerosEngine } from "../index";
@@ -534,6 +535,23 @@ describe("prompt start time continuity", () => {
       expect(failedIndex).toBeGreaterThan(noticeIndex);
     },
   );
+
+  it("keeps when a usage limit resets, in the saved chat and in the answer", async () => {
+    const { state } = testEngine(29_947);
+    const { client, messages } = testClient();
+    state.router.register(client);
+    state.sessionAgent.set("session-1", "claude");
+    const persisted = vi.spyOn(state, "persistSessionUpdate");
+    const limitResetsAt = Date.now() + 3_600_000;
+    vi.spyOn(state.agents, "prompt").mockRejectedValue(providerErrorFailure("claude",
+      { category: "rate-limited", message: "You've hit your session limit", limitResetsAt }, "prompt"));
+    await state.handleMessage(promptMessage({ agentId: "claude" }), client);
+    const notice = persisted.mock.calls.map(([, event]) => (event as { update: { sessionUpdate: string } }).update)
+      .find(update => update.sessionUpdate === "error_notice");
+    expect(notice).toMatchObject({ message: "Claude rate limit: You've hit your session limit", limitResetsAt });
+    expect(messages.find(message => message.type === "AGENT_PROMPT_FAILED")).toMatchObject({ failure: { limitResetsAt } });
+    expect(applyUpdate([], { sessionId: "session-1", update: notice } as never)).toMatchObject([{ kind: "error_notice", limitResetsAt }]);
+  });
 
   it("keeps a company's outage on the saved notice, and nothing for the person's own network", async () => {
     for (const [message, code] of [["API Error: 529 Overloaded", PROVIDER_OUTAGE_CODE], ["fetch failed", undefined]] as const) {

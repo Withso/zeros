@@ -1,5 +1,6 @@
 package build.zeros.core.home
 
+import build.zeros.core.CloudFailure
 import build.zeros.core.ServerValue
 import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceState
@@ -15,7 +16,10 @@ import kotlinx.coroutines.test.runTest
 import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -104,6 +108,45 @@ class OrganizationHomeTest {
             change(phone) { it.copy(showsArchived = true) }
             phone.start()
             assertEquals(listOf("old", "a"), phone.names)
+        }
+
+    @Test
+    fun `a workspace that is archived while it is open is still known, and one that is removed isn't`() =
+        home { phone ->
+            phone.workspaces += workspace("a")
+            phone.start()
+            phone.workspaces[0] = workspace("a", isArchived = true)
+            phone.home.notice(LiveNotice.WorkspaceChanged(HomePhone.ORGANIZATION, id("a")))
+            runCurrent()
+            assertEquals(emptyList(), phone.names)
+            assertNotNull(
+                phone.home
+                    .workspace(id("a"))
+                    .first()
+                    ?.archivedAt,
+            )
+
+            phone.home.notice(LiveNotice.WorkspaceRemoved(id("a")))
+            runCurrent()
+            assertNull(phone.home.workspace(id("a")).first())
+        }
+
+    @Test
+    fun `the open workspace is read alone when the list leaves it out`() =
+        home { phone ->
+            phone.workspaces += listOf(workspace("a"), workspace("b"))
+            phone.start()
+            phone.home.show(id("a"))
+            phone.workspaces[0] = workspace("a", isArchived = true)
+            phone.workspaces[1] = workspace("b", isArchived = true)
+            phone.home.refresh()
+            runCurrent()
+            assertNotNull(
+                phone.home
+                    .workspace(id("a"))
+                    .first()
+                    ?.archivedAt,
+            )
         }
 
     @Test
@@ -253,6 +296,56 @@ class OrganizationHomeTest {
         }
 
     @Test
+    fun `a machine that is started shows so in the list`() =
+        home { phone ->
+            phone.workspaces +=
+                listOf(
+                    workspace("a").at(WorkspaceState.Stopped),
+                    workspace("b").at(WorkspaceState.Failed).copy(recoverable = true),
+                )
+            phone.start()
+            phone.asked.clear()
+            phone.home.start(id("a").uppercase())
+            runCurrent()
+            assertEquals(listOf("start", id("a")), phone.asked)
+            assertEquals(ServerValue.Known(WorkspaceState.Starting), phone.row("a").workspace.state)
+            assertEquals(ServerValue.Known(WorkspaceState.Failed), phone.row("b").workspace.state)
+
+            phone.asked.clear()
+            phone.home.start(id("b"))
+            runCurrent()
+            assertEquals(listOf("recover", id("b")), phone.asked)
+            assertEquals(ServerValue.Known(WorkspaceState.Starting), phone.row("b").workspace.state)
+        }
+
+    @Test
+    fun `a workspace that no list has isn't started`() =
+        home { phone ->
+            phone.workspaces += workspace("a").at(WorkspaceState.Stopped)
+            phone.start()
+            phone.asked.clear()
+            phone.home.start(id("b"))
+            runCurrent()
+            assertEquals(emptyList(), phone.asked)
+        }
+
+    @Test
+    fun `a machine that couldn't be started stays as it was, and says why`() =
+        home { phone ->
+            phone.workspaces += workspace("a").at(WorkspaceState.Stopped)
+            phone.start()
+            phone.asked.clear()
+            phone.refusal = 409
+            assertEquals(409, assertFailsWith<CloudFailure> { phone.home.start(id("a")) }.status)
+            phone.isOnline = false
+            val failure = assertFailsWith<CloudFailure> { phone.home.start(id("a")) }
+            assertEquals(CloudFailure.Reason.Unreachable, failure.reason)
+            runCurrent()
+            assertEquals(listOf("start"), phone.asked)
+            assertEquals(ServerValue.Known(WorkspaceState.Stopped), phone.row("a").workspace.state)
+        }
+
+    @Test
     fun `the open workspace is followed first`() =
         home { phone ->
             phone.workspaces +=
@@ -262,5 +355,14 @@ class OrganizationHomeTest {
             phone.home.show(id("a"))
             runCurrent()
             assertEquals(listOf(id("a"), id("b")), phone.home.followed.first())
+
+            // It was only read, and the screen before it goes when the new one is there already.
+            phone.home.read(id("b"))
+            phone.home.leave(id("b"))
+            runCurrent()
+            assertEquals(listOf(id("a"), id("b")), phone.home.followed.first())
+            phone.home.leave(id("a").uppercase())
+            runCurrent()
+            assertEquals(listOf(id("b"), id("a")), phone.home.followed.first())
         }
 }

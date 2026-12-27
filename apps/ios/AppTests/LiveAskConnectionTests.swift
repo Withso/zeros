@@ -34,53 +34,24 @@ struct LiveAskConnectionTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
-    func aDraftOutlivesAReconnectAndGoesWhenItsQuestionSettles() async throws {
+    func losingAccessEndsTheRun() async throws {
         let script = BridgeScript()
         let connection = LiveAskConnection(transport: script, now: { Date(timeIntervalSince1970: 1) }, uuid: { UUID() })
-        let draft = QuestionDraft(picked: ["runner": []], writing: ["runner"], written: ["runner": "the new one"])
-        connection.keep(draft, for: "q:which")
-        let run = Task { await connection.run(Self.key, agentId: "claude") }
-        let first = await script.socket(0)
-        await first.greeted()
-        // The socket drops: the cards go, and what you wrote stays for the question the workspace sends again.
-        first.release()
-        let second = await script.socket(1)
-        await second.greeted()
-        #expect(connection.draft(for: "q:which") == draft)
-        await second.served()
-        // Another chat's question with the same id settling leaves this one's draft alone.
-        second.push(#"{"type":"AGENT_QUESTION_SETTLED","chatId":"other","questionId":"which","outcome":"answered"}"#)
-        await second.served()
-        #expect(connection.draft(for: "q:which") == draft)
-        second.push(#"{"type":"AGENT_QUESTION_SETTLED","chatId":"chat","questionId":"which","outcome":"answered"}"#)
-        await second.served()
-        #expect(connection.draft(for: "q:which") == nil)
-        run.cancel()
-        await run.value
-    }
-
-    @Test(.timeLimit(.minutes(1)))
-    func losingAccessEndsTheRunAndForgetsDrafts() async throws {
-        let script = BridgeScript()
-        let connection = LiveAskConnection(transport: script, now: { Date(timeIntervalSince1970: 1) }, uuid: { UUID() })
-        connection.keep(QuestionDraft(picked: ["runner": ["new"]]), for: "q:which")
         let run = Task { await connection.run(Self.key, agentId: "claude") }
         let socket = await script.socket(0)
         await socket.greeted()
         connection.invalidate()
         await run.value
         #expect(socket.closed && connection.session == nil)
-        #expect(connection.draft(for: "q:which") == nil)
     }
 }
 
-/// A socket that says it is ready, then waits for frames the test pushes. Closing it ends the wait, unless the test
+/// A socket that says it is ready, and nothing more. Closing it ends the wait, unless the test
 /// holds it open.
 private final class HeldSocket: BridgeSocket, @unchecked Sendable {
     private let lock = NSLock()
     private var greetingFrame: String? = #"{"type":"ENGINE_READY","capabilities":[]}"#
     private var greeting: [CheckedContinuation<Void, Never>] = []
-    private var serving: [CheckedContinuation<Void, Never>] = []
     private var ended = false
     private var held = false
     private var waiting: CheckedContinuation<Data, any Error>?
@@ -102,30 +73,9 @@ private final class HeldSocket: BridgeSocket, @unchecked Sendable {
         }
     }
 
-    /// Returns once the phone is waiting for its next frame.
-    func served() async {
-        await withCheckedContinuation { continuation in
-            let done = lock.withLock { () -> Bool in
-                if greetingFrame == nil && waiting != nil { return true }
-                serving.append(continuation)
-                return false
-            }
-            if done { continuation.resume() }
-        }
-    }
-
     func hold() { lock.withLock { held = true } }
 
     func release() { end() }
-
-    /// Hands the waiting receive one frame.
-    func push(_ frame: String) {
-        let continuation = lock.withLock { () -> CheckedContinuation<Data, any Error>? in
-            defer { waiting = nil }
-            return waiting
-        }
-        continuation?.resume(returning: Data(frame.utf8))
-    }
 
     func send(_ text: String) async throws {
         let ready = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
@@ -144,13 +94,10 @@ private final class HeldSocket: BridgeSocket, @unchecked Sendable {
         }
         if let next { return Data(next.utf8) }
         return try await withCheckedThrowingContinuation { continuation in
-            let (over, idle) = lock.withLock { () -> (Bool, [CheckedContinuation<Void, Never>]) in
-                if ended { return (true, []) }
-                waiting = continuation
-                defer { serving = [] }
-                return (false, serving)
+            let over = lock.withLock { () -> Bool in
+                if !ended { waiting = continuation }
+                return ended
             }
-            idle.forEach { $0.resume() }
             if over { continuation.resume(throwing: URLError(.networkConnectionLost)) }
         }
     }

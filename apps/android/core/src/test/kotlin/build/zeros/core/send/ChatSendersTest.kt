@@ -127,6 +127,20 @@ class ChatSendersTest {
         }
 
     @Test
+    fun `says where something waits only once it has read that`() =
+        waiting { phone ->
+            phone.savedSends.isUnreadable = true
+            phone.start()
+            val senders = phone.home.senders
+            val restored = backgroundScope.async { senders.restored() }
+            wait(30.seconds)
+            assertFalse(restored.isCompleted)
+            phone.savedSends.isUnreadable = false
+            restored.await()
+            assertEquals(setOf("chat"), senders.unsent.value.mapTo(mutableSetOf()) { it.chatId })
+        }
+
+    @Test
     fun `a disk that can't be read at the start is read later`() =
         waiting { phone ->
             phone.hasNetwork.value = true
@@ -357,7 +371,7 @@ class ChatSendersTest {
     fun `a stopped message that stands far up in the session ran, and doesn't wait again`() =
         ended("message-100", sentAfter = 1.seconds) { phone ->
             assertEquals(emptyList(), phone.sender.texts())
-            assertEquals(3, phone.history.asked.count { "range" in it }, "${phone.history.asked}")
+            assertEquals(3, phone.history.asked.count { "range" in it && it != "range 0-1" }, "${phone.history.asked}")
         }
 
     @Test
@@ -371,7 +385,7 @@ class ChatSendersTest {
     fun `only as much of the session is read as was there when the message was written`() =
         ended("mine", sentAfter = 120.minutes) { phone ->
             assertEquals(listOf("hello"), phone.sender.texts())
-            assertEquals(1, phone.history.asked.count { "range" in it }, "${phone.history.asked}")
+            assertEquals(1, phone.history.asked.count { "range" in it && it != "range 0-1" }, "${phone.history.asked}")
         }
 
     private companion object {

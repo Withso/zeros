@@ -1,0 +1,239 @@
+import Foundation
+import Testing
+import ZerosCore
+@testable import Zeros
+
+/// The line under a session's title, what you may do there, and the repository's setup above the message field.
+@MainActor struct SessionNoticesTests {
+    /// The sample `name`, opened as the app opens it.
+    private func open(_ name: String, chat: String = SessionSample.chatID, _ change: (inout SessionSample) -> Void = { _ in }) async throws -> SessionModel {
+        var sample = try #require(SessionSample.chats(name))
+        change(&sample)
+        let app = AppDependencies(transport: SessionSampleTransport(sample, base: FixtureTransport()), credentials: { FixtureTransport.account },
+                                  cache: GRDBChatCache.inMemory(), now: { .now }, uuid: UUID.init)
+        await app.session.open()
+        let scope = try #require(app.session.scope), workspace = scope.key.workspace(SessionSampleTransport.workspaceID)
+        await scope.workspaces.load()
+        await scope.workspaces.openWorkspace(workspace)
+        for live in sample.stream { scope.apply(.live([workspace.workspaceID: live]), visibleChat: nil) }
+        let store = try #require(scope.chats.store(for: ChatCacheKey(workspace: workspace, chatID: chat)))
+        // The account lives as long as the test does.
+        held.append(app)
+        await store.open()
+        return SessionModel(store: store, scope: scope)
+    }
+
+    @MainActor private final class Held { var apps: [AppDependencies] = []; func append(_ app: AppDependencies) { apps.append(app) } }
+    private let held = Held()
+
+    // MARK: Notices
+
+    @Test func aFinishedChatSaysNothing() async throws {
+        let model = try await open("chats-idle")
+        #expect(model.notice == nil && model.canWrite && model.page != nil)
+    }
+
+    @Test func rightsHaveTheirWordAndNoField() async throws {
+        for (name, words) in [("view-only", "View only"), ("archived", "Archived")] {
+            let model = try await open(name)
+            #expect(model.notice?.spoken == words && !model.canWrite && model.notice?.action == nil, "\(name)")
+        }
+        let asleep = try await open("asleep")
+        #expect(asleep.notice == nil && asleep.isAsleep && asleep.canWrite)
+    }
+
+    /// A workspace that needs a newer app opens on its chat, to read.
+    @Test func aWorkspaceForANewerAppCanBeRead() async throws {
+        let app = AppDependencies(transport: FixtureTransport(), credentials: { FixtureTransport.account },
+                                  cache: GRDBChatCache.inMemory(), now: { .now }, uuid: UUID.init)
+        await app.session.open()
+        held.append(app)
+        let scope = try #require(app.session.scope)
+        for id in [FixtureTransport.teamLinkID, FixtureTransport.refusedLinkID] {
+            let workspace = scope.key.workspace(id)
+            await scope.workspaces.openWorkspace(workspace)
+            let chats = try #require(scope.workspaces.sessions(in: workspace)?.value?.chats)
+            let chat = try #require(SessionOpening.chat(of: chats, waiting: [], last: nil))
+            let store = try #require(scope.chats.store(for: ChatCacheKey(workspace: workspace, chatID: chat)))
+            await store.open()
+            let model = SessionModel(store: store, scope: scope)
+            #expect(model.notice?.spoken == "Not available in this version" && !model.canWrite && model.page != nil)
+        }
+    }
+
+    /// Only the connection's notices pass by themselves, so they come before what you may do here.
+    @Test func theConnectionComesFirst() async throws {
+        let model = try await open("view-only")
+        model.scope.chats.connection.network(online: false)
+        #expect(model.notice?.spoken == "Offline" && !model.canWrite)
+        model.scope.chats.connection.network(online: true)
+        #expect(model.notice?.spoken == "View only")
+    }
+
+    @Test func aLostConnectionShowsOnlyAfterAWhile() async throws {
+        let model = try await open("chats-idle")
+        model.scope.chats.connection.stream(away: true)
+        #expect(model.notice == nil)
+        #expect(!model.scope.chats.connection.reconnecting)
+    }
+
+    @Test func anOrganizationWithoutCloudCanOnlyBeRead() async throws {
+        let model = try await open("chats-idle")
+        let mine = try #require(model.scope.organization())
+        #expect(mine.workspaceCapabilities.cloud)
+        model.scope.organization = { Self.organization(cloud: false) }
+        #expect(model.notice?.spoken == "Cloud workspaces are off" && !model.canWrite)
+        // A seat on hold reads and doesn't write, whatever the workspace's own rights say.
+        model.scope.organization = { Self.organization(seat: "hold") }
+        #expect(model.notice?.spoken == "View only" && !model.canWrite)
+    }
+
+    private static func organization(cloud: Bool = true, seat: String = "pro") -> CloudOrganizationSummary? {
+        try? JSONDecoder().decode(CloudOrganizationSummary.self, from: Data(#"""
+        {"id": "o", "slug": "o", "name": "O", "role": "member", "isPersonal": false, "seat": "\#(seat)",
+         "workspaceCapabilities": {"local": true, "cloud": \#(cloud)}, "teamCapabilities": {"multiple": true, "canCreate": true}}
+        """#.utf8))
+    }
+
+    @Test func anUnansweredReadSaysSoUntilATapBringsTheNews() async throws {
+        let model = try await open("not-up-to-date")
+        #expect(model.notice == nil, "The chat was read a moment ago")
+        await model.store.open()
+        let notice = try #require(model.notice)
+        #expect(notice.spoken == "Not up to date" && notice.action != nil && notice.action?.title == nil)
+        // A page further up that doesn't come has its own words.
+        await model.store.open(older: true)
+        #expect(model.notice?.id != "not-up-to-date")
+    }
+
+    @Test func aClosedChatIsNamedWithUndoAndOnlyItsNameCanBeCut() async throws {
+        let model = try await open("chats-idle")
+        let chat = try #require(model.openChats.first { $0.title == "Bottom bar" })
+        await model.closeNow(chat)
+        let notice = try #require(model.notice)
+        #expect(notice.spoken == "“Bottom bar” closed" && notice.name == "Bottom bar" && notice.action?.title == "Undo")
+        #expect(!model.openChats.contains { $0.id == chat.id })
+        notice.action?.run()
+        while model.closedChats.contains(where: { $0.id == chat.id }) { await Task.yield() }
+        #expect(model.openChats.contains { $0.id == chat.id } && model.notice == nil)
+    }
+
+    @Test func aClosedChatThatIsReadCanBeOpenedAgain() async throws {
+        let model = try await open("chats", chat: "try-the-glass-bar")
+        let notice = try #require(model.notice)
+        #expect(notice.spoken == "Closed" && notice.action?.title == "Open again" && !model.canWrite)
+        notice.action?.run()
+        while model.isClosed { await Task.yield() }
+        #expect(model.notice == nil && model.canWrite)
+    }
+
+    // MARK: Setup
+
+    @Test func theSetupShowsWhileItRunsAndWhenItFailed() async throws {
+        let running = try await open("setup-running")
+        guard case .running(let since) = running.setupStage else { Issue.record("The setup doesn’t run"); return }
+        #expect((40...60).contains(Date().timeIntervalSince(since)))
+        #expect(SessionSetupLine.isShown(running))
+        let failed = try await open("setup-failed")
+        #expect(failed.setupStage == .failed)
+        #expect(try await open("chats-idle").setupStage == nil)
+    }
+
+    @Test func theFailureGoesWithTheNextMessageAndNeverShowsInALaterChat() async throws {
+        let written = try await open("setup-failed") { $0.messages.append(.user("never mind, go on", ago: 1)) }
+        #expect(written.setupStage == nil)
+        let later = try await open("setup-failed") { $0.chat = ["createdAt": .integer(Int64(SessionSample.time()))] }
+        #expect(later.setupStage == nil)
+        #expect(try await open("setup-failed", chat: "not-sent-yet").setupStage == nil)
+        #expect(try await open("setup-failed") { $0.workspace["readOnly"] = true; $0.workspace["canExecute"] = false }.setupStage == nil)
+    }
+
+    @Test func whatItPrintsReadsLikeATerminal() async throws {
+        let model = try await open("setup-failed")
+        await model.work.setup.follow()
+        let lines = model.work.setup.lines
+        #expect(lines.prefix(3) == ["Lockfile is up to date, resolution step is skipped", "Progress: resolved 412, reused 398", "dependencies:"])
+        #expect(lines.last == "ELIFECYCLE  Command failed with exit code 1.")
+        #expect(model.work.setup.info?.command == "pnpm install && pnpm prepare")
+    }
+
+    @Test func tryingAgainGivesTheAgentWhatItPrintedAndTheCardGoes() async throws {
+        // The agent works, so the task waits its turn like any message.
+        let model = try await open("setup-failed")
+        await model.workspaces.loadAgentOptions(model.workspace)
+        await model.store.sender.load()
+        model.repairSetup()
+        while model.work.setup.giving { await Task.yield() }
+        #expect(model.setupStage == nil && model.work.problem == nil)
+        let task = try #require(model.store.sender.queue.entries.first)
+        #expect(task.text == "Try the setup again")
+        #expect(String(decoding: task.body, as: UTF8.self).contains("Cannot find module 'sharp'"))
+    }
+
+    /// One setup of a workspace, with a computer whose answers the test gives.
+    @MainActor private final class Computer {
+        var status: String? = "running"
+        var startedAt = 1_000
+        var answer: Result<CloudJSONValue, any Error> = .failure(WorkspaceRequestFailure.asleep)
+        private(set) var asked = 0
+        private let base: CloudWorkspaceDocument
+
+        init(_ document: CloudWorkspaceDocument?) throws { base = try #require(document) }
+
+        var document: CloudWorkspaceDocument? {
+            guard case .object(var row)? = try? JSONDecoder().decode(CloudJSONValue.self, from: JSONEncoder().encode(base)) else { return nil }
+            row["setup"] = status.map { ["state": .string($0), "startedAt": .integer(Int64(startedAt))] } ?? .null
+            return try? JSONDecoder().decode(CloudWorkspaceDocument.self, from: JSONEncoder().encode(row))
+        }
+
+        func ask(_ op: String, _ params: [String: CloudJSONValue]) throws -> CloudJSONValue {
+            #expect(op == "workspace.setupInfo" && params["workspaceId"] == "w")
+            asked += 1
+            return try answer.get()
+        }
+
+        static func info(_ state: String, _ log: String = "") -> Result<CloudJSONValue, any Error> {
+            .success(["hasCommand": true, "command": "make", "state": .string(state), "log": .string(log), "truncated": false])
+        }
+    }
+
+    private func setup(_ computer: Computer) -> SetupWork {
+        SetupWork(workspaceID: "w", document: { computer.document }, ask: { try computer.ask($0, $1) })
+    }
+
+    /// The document says it a moment later than the computer that ran it.
+    @Test func theComputerKnowsFirstThatItEnded() async throws {
+        let computer = try Computer(await open("chats-idle").row), setup = setup(computer)
+        #expect(setup.stage == .running(since: Date(timeIntervalSince1970: 1)))
+        for (state, stage) in [("passed", nil), ("stopped", nil), ("failed", SetupWork.Stage.failed)] as [(String, SetupWork.Stage?)] {
+            computer.answer = Computer.info(state)
+            await setup.read()
+            #expect(setup.stage == stage, "\(state)")
+        }
+        setup.handOver()
+        #expect(setup.stage == nil)
+        // Another run of it is news again.
+        computer.startedAt = 9_000
+        #expect(setup.stage == .running(since: Date(timeIntervalSince1970: 9)))
+        computer.status = "succeeded"
+        #expect(setup.stage == nil)
+    }
+
+    @Test func aSleepingComputerIsAskedOnceAndABrokenLineSaysSo() async throws {
+        let computer = try Computer(await open("chats-idle").row), setup = setup(computer)
+        await setup.follow()
+        #expect(setup.asleep && !setup.missed && computer.asked == 1)
+        computer.answer = .failure(WorkspaceRequestFailure.noAnswer(mayHaveRun: false))
+        await setup.follow()
+        #expect(!setup.asleep && setup.missed && computer.asked == 2)
+        computer.answer = Computer.info("failed", "one\ntwo\n\n")
+        await setup.follow()
+        #expect(!setup.missed && setup.lines == ["one", "two"])
+        // What was read stays when a later read fails.
+        computer.answer = .failure(WorkspaceRequestFailure.noAnswer(mayHaveRun: false))
+        await setup.read()
+        #expect(setup.missed && setup.lines == ["one", "two"])
+        let task = await setup.task()
+        #expect(task.text.contains("two") && task.bubble == "Try the setup again")
+    }
+}

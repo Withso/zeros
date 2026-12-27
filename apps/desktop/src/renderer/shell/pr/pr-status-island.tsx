@@ -66,7 +66,7 @@ import { changeErrorDescription, showPendingChange } from "./pending-remote-chan
 import { remoteActions, type RemoteCheckout } from "./remote-checkout";
 import { useShowReviewTab } from "./use-open-review-tab";
 import { openPrOnGithub, PrBadgeMenu } from "./pr-badge-menu";
-import { isMacPlatform } from "../../platform/external-links";
+import { isMacPlatform } from "../../platform/mac";
 import { GitStatusCard } from "./git-status-card";
 import {
   deriveGitStatus,
@@ -1036,7 +1036,7 @@ export function PrStatusIsland({
       const action =
         actions.find((candidate) => candidate.kind === kind) ??
         (kind === "commit-and-push" ? actions.find((candidate) => candidate.kind === "push") : undefined);
-      const title = `${GIT_SHORTCUTS[kind].label} isn't available`;
+      const title = `${GIT_SHORTCUTS[kind]} isn't available`;
       if (!action) {
         toast.error(title, island ? { description: island.label } : undefined);
         return;

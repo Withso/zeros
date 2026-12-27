@@ -119,6 +119,7 @@ export interface PtyMirrorSnapshot {
 
 export interface PtyMirror {
   write(data: string): void;
+  clear?(): void;
   resize(cols: number, rows: number): void;
   snapshot(maxBytes?: number): Promise<PtyMirrorSnapshot>;
   setScrollbackBytes?(bytes: number | undefined): void;
@@ -454,6 +455,10 @@ export class PtyService {
       session.proc.write(data);
       if (this.options.agentAuthIdentity) session.lastInputAt = (this.options.now ?? (() => performance.now()))();
     }
+  }
+
+  clear(sessionId: string): void {
+    this.sessions.get(sessionId)?.mirror?.clear?.();
   }
 
   /** Only input to a live PTY renews recency, not output or reattach. */

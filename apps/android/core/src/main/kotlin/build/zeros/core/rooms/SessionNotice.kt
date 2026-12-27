@@ -52,6 +52,16 @@ public sealed interface SessionNotice {
         override val time: Duration get() = 4.seconds
     }
 
+    /** The words of the whole session couldn't be read, so nothing was copied or shared. */
+    public data object NotLoaded : Passing {
+        override val time: Duration get() = 4.seconds
+    }
+
+    /** No session took the job, so nobody works on it. */
+    public data object NotGiven : Passing {
+        override val time: Duration get() = 4.seconds
+    }
+
     public companion object {
         /** What was just done comes first, because it is gone in a moment. */
         public fun of(

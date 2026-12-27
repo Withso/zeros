@@ -10,6 +10,7 @@ import { BotComposer, type BotComposerProps } from "../bot-composer";
 import { PendingCard, RestoreBar } from "../bot-dock";
 import { BotsSidebar, type BotsSidebarProps } from "../bots-sidebar";
 import { BotThread } from "../bot-thread";
+import { setSendKey } from "../../settings/send-key";
 import { closeAllBots, forgetBotsScope, getBotsNav, openAllBots, openBot } from "../bots-nav";
 
 const avatar = { version: 1 as const, type: "clover", color: AVATAR_COLORS[0], shading: "fabric" };
@@ -30,6 +31,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  setSendKey("enter");
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -68,6 +70,19 @@ describe("BotComposer", () => {
     expect(empty).not.toHaveBeenCalled();
   });
 
+  it("breaks the line on Enter and sends on ⌘Enter while ⌘Enter is the send key", () => {
+    setSendKey("mod-enter");
+    const onSubmit = vi.fn();
+    render(createElement(BotComposer, props({ value: "Check retries", onSubmit })));
+    const input = host.querySelector("[data-bot-input]")!;
+    const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    act(() => { input.dispatchEvent(enter); });
+    expect([enter.defaultPrevented, onSubmit.mock.calls.length]).toEqual([false, 0]);
+    press(input, "Enter", { metaKey: true });
+    press(input, "Enter", { ctrlKey: true });
+    expect(onSubmit).toHaveBeenCalledTimes(2);
+  });
+
   it("cancels an edit on Escape and selects the queue on ArrowUp when empty", () => {
     const onCancelEdit = vi.fn();
     const onArrowUpEmpty = vi.fn();
@@ -91,6 +106,17 @@ describe("BotComposer", () => {
 });
 
 describe("dock", () => {
+  it("names the chosen send key where a queued message is edited", () => {
+    const card = createElement(PendingCard, {
+      kind: "queue", title: "Queued", rows: [{ id: "a", text: "First", editable: true }], action: null, editingId: "a", selectedId: "a",
+      onSelect: vi.fn(), onEdit: vi.fn(), onSaveEdit: vi.fn(), onCancelEdit: vi.fn(), onDelete: vi.fn(),
+    });
+    render(card);
+    expect(host.textContent).toContain("↵ save");
+    act(() => setSendKey("mod-enter"));
+    expect(host.textContent).toContain("Ctrl ↵ save");
+  });
+
   it("lists unsent messages in one card with one action, held back while a row is edited", () => {
     const onClick = vi.fn();
     const onEdit = vi.fn();
@@ -124,6 +150,14 @@ describe("dock", () => {
     render(createElement(RestoreBar, { name: "Scout", busy: false, onRestore }));
     expect(host.textContent).toContain("Scout is archived");
     click(host.querySelector("[data-bot-restore-action]")!);
+    expect(onRestore).toHaveBeenCalledTimes(1);
+  });
+
+  it("says when Restore failed, with Retry", () => {
+    const onRestore = vi.fn();
+    render(createElement(RestoreBar, { name: "Scout", busy: false, failed: true, onRestore }));
+    expect(host.textContent).toBe("Couldn’t restore ScoutRetry");
+    click(host.querySelector("button")!);
     expect(onRestore).toHaveBeenCalledTimes(1);
   });
 });

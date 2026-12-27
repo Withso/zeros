@@ -57,6 +57,9 @@ public class Chat internal constructor(
 
     internal val isOnScreen: Boolean get() = screens > 0
 
+    /** What it takes of the phone's memory, in characters. */
+    internal val size: Long get() = state.value.transcript?.size ?: 0
+
     /** Reads what is new. */
     public suspend fun refresh(): Unit = read { restored()?.let { changed(it) } ?: newest() }
 
@@ -156,9 +159,17 @@ public class Chat internal constructor(
         return state.value.transcript
     }
 
-    private suspend fun save(transcript: Transcript) {
+    private suspend fun save(whole: Transcript) {
+        val transcript = whole.toKeep()
         if (transcript == copy) return
         if (kept.save(address, transcript, copy) && !hasEnded) copy = transcript
+    }
+
+    /** A copy is read all at once, so a very long session keeps only its newest part. */
+    private fun Transcript.toKeep(): Transcript {
+        if (size <= MOST_KEPT) return this
+        val asBefore = copy?.let { from(it.first) }
+        return asBefore?.takeIf { it.size <= MOST_KEPT } ?: from(placeOf(MOST_KEPT / 2))
     }
 
     private suspend fun forget() {
@@ -167,13 +178,36 @@ public class Chat internal constructor(
         mutableState.value = ChatState()
     }
 
-    private suspend fun changed(from: Transcript): Transcript {
-        val changes = client.changes(address, from.revision)
-        return from.with(changes) ?: newest(changes.messageCount)
+    private suspend fun changed(from: Transcript): Transcript = withNews(from) ?: anew(from)
+
+    /** Null if it has to be read again. */
+    private suspend fun withNews(from: Transcript): Transcript? =
+        try {
+            from.with(client.changes(address, from.revision))
+        } catch (failure: CloudFailure) {
+            if (failure.code == CloudFailure.TOO_LONG) null else throw failure
+        }
+
+    /** Starts over, but goes as far back as [from], where the person may be reading. */
+    private suspend fun anew(from: Transcript): Transcript {
+        var transcript = newest(from.messageCount)
+        // Not until it is there, because the session can change again and again.
+        repeat(from.messages.size / HistoryRequest.PAGE + 1) {
+            if (transcript.first <= from.first) return transcript
+            val page = page(transcript.older ?: return transcript)
+            val longer = transcript.with(page)
+            transcript =
+                when {
+                    longer == null -> newest(page.messageCount)
+                    page.revision == transcript.revision -> longer
+                    else -> withNews(longer) ?: newest(page.messageCount)
+                }
+        }
+        return transcript
     }
 
     private suspend fun older(from: Transcript): Transcript {
-        val page = client.messages(address, from.older ?: return changed(from))
+        val page = page(from.older ?: return changed(from))
         val longer = from.with(page)
         return when {
             longer == null -> newest(page.messageCount)
@@ -184,18 +218,30 @@ public class Chat internal constructor(
 
     /** Starts over with the last page of a session that has about [count] messages. */
     private suspend fun newest(count: Int? = null): Transcript {
-        var last = count ?: client.changes(address, revision = 0).messageCount
+        var last = count ?: client.messages(address, 0 until 1).messageCount
         repeat(TRIES) {
             // There is room for what comes in the meantime.
             val from = maxOf(0, last - HistoryRequest.PAGE + ROOM)
-            val page = client.messages(address, from until from + HistoryRequest.PAGE)
+            val page = page(from until from + HistoryRequest.PAGE)
             Transcript.of(page)?.let { return it }
             last = page.messageCount
         }
         throw CloudFailure(CloudFailure.Reason.Unreachable)
     }
 
+    /** The messages at [indices], or only the last of them where all are too much for a phone. */
+    private suspend fun page(indices: IntRange): MessagePage =
+        try {
+            client.messages(address, indices)
+        } catch (failure: CloudFailure) {
+            val count = indices.count()
+            if (failure.code != CloudFailure.TOO_LONG || count == 1) throw failure
+            page(indices.last - count / 2 + 1..indices.last)
+        }
+
     private companion object {
+        /** In characters. */
+        const val MOST_KEPT = 16L * 1024 * 1024
         const val NOT_FOUND = 404
         const val ROOM = 100
         const val TRIES = 3

@@ -14,11 +14,22 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     instructions: null, agent: "cursor", model: "default", effort: null, fast: false,
   };
   const base = `${root}/bots/${bot.id}`;
+  const bots = [bot];
+  const other = { ...bot, id: randomUUID(), name: "Sprout", activity: "idle" };
+  const otherBase = `${root}/bots/${other.id}`;
+  const sleepResponse = Promise.withResolvers();
+  let sleepReadStarted = false;
   const message = { id: randomUUID(), role: "user", text: "Check checkout.", createdAt: time, status: "working" };
   const pending = { id: randomUUID(), revision: 1, editing: false, text: "Check retries." };
   const queueItems = [pending];
   const writes = [];
   const reads = [];
+  const missingOnce = new Set();
+  const sendKeys = [];
+  let uncertain = false;
+  let failSave = false;
+  let loseCreate = false;
+  const createKeys = [];
   const options = { agents: [{ id: "claude", defaultModel: "opus", models: [
     { id: "opus", label: "Claude Opus 5.5", effortLevels: ["low", "medium", "high"], defaultEffort: "high", supportsFast: false },
   ] }] };
@@ -31,30 +42,57 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     const path = url.pathname;
     if (req.method() === "GET") {
       reads.push(path + url.search);
+      if (missingOnce.delete(path)) return request.fulfill({ status: 404, json: { error: { code: "not_found", message: "Not found" } } });
       if (path === root + "/bots/options") return request.fulfill({ json: options });
       if (path.endsWith("/agent-connections")) return request.fulfill({ json: { credentials: [], connections:
         ["claude", "codex", "cursor"].map(provider => ({ provider, revision: 1, credentialId: null, models: [], connected: connected.includes(provider) })) } });
-      if (path === root + "/bots") return request.fulfill({ json: { bots: [bot] } });
+      if (path === root + "/bots") return request.fulfill({ json: { bots } });
+      if (path === otherBase) return request.fulfill({ json: { bot: other } });
+      if (path === otherBase + "/messages") {
+        if (other.activity === "sleeping") {
+          sleepReadStarted = true;
+          await sleepResponse.promise;
+        }
+        return request.fulfill({ json: { queue: [], messages: [], nextAfter: null, lifecycle: other.lifecycle, activity: other.activity } });
+      }
+      if (path === otherBase + "/events" && !url.search) return request.fulfill({ json: { cursor: "a".repeat(64) } });
       if (path === root + "/cloud-projects") return request.fulfill({ json: { projects: [], personalAllowed: true, canCreateOrganization: true } });
       if (path === base) return request.fulfill({ json: { bot } });
       if (path === base + "/messages") return request.fulfill({ json: {
         queue: queueItems, messages: [message], nextAfter: null, lifecycle: bot.lifecycle, activity: bot.activity, recovery: null,
       } });
-      if (path === base + "/events") {
+      if (path === base + "/events" || path === otherBase + "/events") {
         await closed;
         return request.abort().catch(() => {});
       }
       return request.abort();
     }
     writes.push({ path, body: req.postDataJSON() });
+    if (path === base && req.method() === "PATCH") {
+      const { expectedRevision, ...edit } = req.postDataJSON();
+      if (failSave) return request.fulfill({ status: 503, json: { error: { code: "unavailable", message: "Unavailable" } } });
+      if (expectedRevision !== bot.revision) {
+        return request.fulfill({ status: 409, json: { error: { code: "bot_revision_conflict", message: "This Bot changed." } } });
+      }
+      Object.assign(bot, edit, { revision: bot.revision + 1 });
+      return request.fulfill({ json: { bot } });
+    }
     if (path === root + "/bots" && req.method() === "POST") {
       const body = req.postDataJSON();
+      createKeys.push(req.headers()["idempotency-key"]);
+      if (loseCreate) {
+        loseCreate = false;
+        return request.abort();
+      }
       return request.fulfill({ json: { bot: {
         ...bot, ...body, id: randomUUID(), revision: 1, activity: "sleeping", lifecycle: "active", projectId: null,
       } } });
     }
-    if (path === base + "/messages" && req.method() === "POST")
+    if (path === base + "/messages" && req.method() === "POST") {
+      sendKeys.push(req.headers()["idempotency-key"]);
+      if (uncertain) return request.fulfill({ status: 503, json: { error: { code: "offline", message: "Offline" } } });
       return request.fulfill({ status: 409, json: { error: { code: "bot_delivery_unavailable", message: "Unavailable" } } });
+    }
     if (path === base + "/stop" && req.method() === "POST") {
       bot.activity = "idle";
       bot.revision++;
@@ -70,6 +108,7 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
   };
   await page.route("https://api.example.test/**", route);
   try {
+    await page.clock.install();
     await page.goto(`${harnessBase}/harness-app-sidebar.html?bots=1`);
     await page.waitForFunction(() => typeof globalThis.appSidebarSeedCloud === "function" && globalThis.appSidebarState);
     await expect(page.getByRole("button", { name: "Workspaces", exact: true }).first()).toBeVisible();
@@ -127,6 +166,8 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     check("A project-independent Bot's details have no project row", !reads.some(read => read.includes("/cloud-projects")));
 
     // New Bot loads organization options at once and has no project picker.
+    // Hold the opening poses while Playwright checks the controls. A plush can wake during those checks.
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
     await page.locator("[data-bots-new]").first().click();
     const creator = page.locator("[data-bots-creator]");
     await expect(creator.locator("[data-bot-model-trigger]")).toBeVisible();
@@ -134,7 +175,6 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     await expect(creator.locator("dt")).toHaveText(["Machine", "Model"]);
     await expect(creator).not.toContainText(/project/i);
     await expect(creator.locator("[data-bots-create]")).not.toHaveAttribute("aria-disabled", "true");
-    if (shots) await creator.screenshot({ path: `${shots}/bots-creator.png` });
     expect(reads.filter(read => read.startsWith(root + "/bots/options"))).toEqual([root + "/bots/options"]);
 
     // Gallery tiles start lively and change one at a time; cogs never sleep and at most one plush sleeps.
@@ -184,7 +224,10 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     };
     // The gallery opens with all six states: thinking and done wherever it is in view, one sleeping and one blocked plush, never needs you.
     const special = ["thinking", "done"];
-    const openingTiles = (await sample()).tiles, opening = openingTiles.map(([, pose]) => pose);
+    await page.clock.runFor(16); // Let the gallery paint its opening frame before rotation starts.
+    const { tiles: openingTiles, previewPose } = await sample();
+    const opening = openingTiles.map(([, pose]) => pose);
+    expect(previewPose).not.toBe("needs");
     expect(new Set(opening)).toEqual(new Set(["idle", "working", ...special, "sleeping", "failed"]));
     // Which tiles show them is chance, but some tile in view always does.
     for (const state of special) expect(openingTiles.filter(([, , inView]) => inView).map(([, pose]) => pose)).toContain(state);
@@ -192,7 +235,9 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
       expect(openingTiles.filter(([, pose]) => pose === rest)).toHaveLength(1);
       expect(openingTiles.filter(([type, pose]) => pose === rest && cogs.has(type))).toEqual([]);
     }
+    await page.clock.resume();
     expect(await watch(4000)).toBeGreaterThan(5);
+    if (shots) await creator.screenshot({ path: `${shots}/bots-creator.png` });
     await gallery.locator("[role='radio'][aria-checked='false']").nth(3).click();
     expect(await watch(2000)).toBeGreaterThan(0);
     await creator.locator("[data-bots-customize]").click();
@@ -255,6 +300,7 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     await expect(creator.locator("[data-bots-create]")).not.toHaveAttribute("aria-disabled", "true");
     check("New Bot says why no model is there, and keeps the Bot while an agent is connected in Settings", true);
 
+    bots.push(other);
     await page.goto(`${harnessBase}/harness-app-sidebar.html?bots=engineer`);
     await openBots();
     await expect(page.locator("[data-bot-user-message]")).toContainText(message.text);
@@ -275,15 +321,94 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     check("An engineer's Internal switch hides Bots and brings them back", true);
 
     const blocked = page.locator('[data-bot-pending="blocker"]');
-    await page.locator("[data-bot-input]").fill("Keep this request");
-    await page.locator("[data-bot-send]").click();
-    await expect(blocked).toContainText("Keep this request");
-    const attempted = writes.length;
-    await page.reload();
-    await openBots();
-    await expect(blocked).toContainText("Keep this request");
-    check("Reload restores the refused request without sending it", writes.length === attempted);
+    for (const unknown of [false, true]) {
+      uncertain = unknown;
+      const text = unknown ? "Check this request" : "Keep this request";
+      await page.locator("[data-bot-input]").fill(text);
+      await page.locator("[data-bot-send]").click();
+      await expect(blocked).toContainText(text);
+      const attempted = writes.length;
+      missingOnce.add(base);
+      missingOnce.add(base + "/messages");
+      await page.reload();
+      await openBots();
+      await expect(blocked).toContainText(text);
+      await expect(blocked).toContainText(unknown ? "Delivery unconfirmed" : "Delivery isn’t available");
+      check("Reload restores the " + (unknown ? "unconfirmed" : "refused") + " request after temporary 404s without sending it",
+        !missingOnce.size && writes.length === attempted);
+      if (!unknown) await blocked.locator("[data-bot-queue-delete]").click();
+    }
+    await blocked.getByRole("button", { name: "Check again" }).click();
+    await expect.poll(() => sendKeys.length).toBe(3);
+    check("Check again uses the same key after reload", !!sendKeys[1] && sendKeys[2] === sendKeys[1]);
+
+    const writesBeforeSwitch = writes.length;
+    const select = async id => {
+      await page.locator(`[data-sidebar-bot="${id}"] button`).first().click();
+      await expect(page.locator(`[data-bot-view="${id}"]`)).toBeVisible();
+    };
+    const details = page.locator("[data-bot-details]");
+    await select(other.id);
+    await page.locator("[data-bot-name-pill]").click();
+    await expect(details).toContainText("Cloud · Awake");
+    await page.keyboard.press("Escape");
+    await select(bot.id);
+    other.activity = "sleeping";
+    await select(other.id);
+    await page.locator("[data-bot-name-pill]").click();
+    await expect.poll(() => sleepReadStarted, { timeout: 10_000 }).toBe(true);
+    await expect(details).toContainText("Cloud · Awake");
+    sleepResponse.resolve();
+    await expect(details).toContainText("Cloud · Asleep");
+    check("On return the Bot details update without a message, a click or reopening the details", writes.length === writesBeforeSwitch);
+    await page.keyboard.press("Escape");
+
+    // General keeps what is typed: closing saves it first, and stays while it can't.
+    await select(bot.id);
+    const general = page.locator("[data-bot-general]");
+    const instructions = general.locator("[data-bot-instructions]");
+    const type = async text => {
+      await page.locator("[data-bot-gear]").click();
+      await instructions.fill(text);
+    };
+    await type("Cite paths.");
+    await page.keyboard.press("Escape");
+    await expect(general).toHaveCount(0);
+    check("Esc while typing instructions saves them", bot.instructions === "Cite paths.");
+    failSave = true;
+    await type("Ask first.");
+    await general.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(general).toContainText("Couldn’t save your changes");
+    await expect(instructions).toHaveValue("Ask first.");
+    failSave = false;
+    await general.getByRole("button", { name: "Retry", exact: true }).click();
+    await expect(general).toHaveCount(0);
+    check("A save that fails on closing keeps General open with the text until Retry saves it", bot.instructions === "Ask first.");
+    await type("Never push to main.");
+    Object.assign(bot, { instructions: "Ask twice.", revision: bot.revision + 1 });
+    await page.keyboard.press("Escape");
+    const conflict = general.locator("[data-bot-conflict]");
+    await expect(conflict.locator("[data-bot-mine]")).toContainText("Never push to main.");
+    await expect(conflict.locator("[data-bot-latest]")).toContainText("Ask twice.");
+    if (shots) await page.screenshot({ path: `${shots}/bots-conflict.png` });
+    const untouched = bot.instructions === "Ask twice.";
+    await conflict.locator("[data-bot-save-mine]").click();
+    await expect(general).toHaveCount(0);
+    check("Instructions another device changed are written over only when the owner says so",
+      untouched && bot.instructions === "Never push to main.");
+
+    // The answer to Create is lost: the same request is asked again, and one Bot opens.
+    const createdBefore = createKeys.length;
+    loseCreate = true;
+    await page.locator("[data-bots-new]").first().click();
+    await creator.locator("[data-bots-creator-name]").fill("Beacon");
+    await creator.locator("[data-bots-create]").click();
+    await expect(creator.locator("[data-bots-creator-hint]")).toHaveText("Checking whether Beacon was saved");
+    await expect(creator).toHaveCount(0, { timeout: 10_000 });
+    const asked = createKeys.slice(createdBefore);
+    check("A lost answer to Create repeats the same request, never a second Bot", asked.length === 2 && !!asked[0] && asked[0] === asked[1]);
   } finally {
+    sleepResponse.resolve();
     endPoll();
     await page.unroute("https://api.example.test/**", route);
   }

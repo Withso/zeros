@@ -473,3 +473,55 @@ it("labels Retry as Continue turn on the grey notice when the provider continues
   expect(html).toContain("bg-bg2");
   expect(renderToStaticMarkup(createElement(TurnFailureCard, { failure, onRetry: vi.fn() }))).not.toContain("Continue turn");
 });
+
+describe("a usage limit whose reset is known", () => {
+  const at = Date.now() + 90 * 60_000;
+  const limited = (patch: Record<string, unknown> = {}): AgentMessage => ({
+    ...notice, message: "Claude rate limit: You've hit your session limit", turnFailure: { turnId: "u1", kind: "rate-limited" }, limitResetsAt: at, ...patch,
+  }) as AgentMessage;
+  const render = (failure: TurnFailure, props: Partial<Parameters<typeof TurnFailureCard>[0]> = {}) => {
+    const html = renderToStaticMarkup(createElement(TurnFailureCard, { failure, onRetry: vi.fn(), onRetryNewChat: vi.fn(), ...props }));
+    return { html, buttons: [...html.matchAll(/<button[^>]*>([^<]*)/g)].map(match => match[1]!.trim()) };
+  };
+  const actions = (waiting: boolean) => ({ waiting, start: vi.fn(), cancel: vi.fn() });
+
+  it.each(["claude", "codex"])("offers Resume in Retry's place until the reset, then only Cancel (%s)", (provider) => {
+    const failure = turnFailureForCard({ events: [limited()], turnId: "u1", provider })!;
+    expect(failure).toMatchObject({ limitResetsAt: at, remedy: "usage" });
+    expect(render(failure, { resume: actions(false) }).buttons).toEqual([`Resume at ${resetTimeLabel(at)}`, "Retry in new chat"]);
+    const waiting = render(failure, { resume: actions(true) });
+    expect(waiting.buttons).toEqual(["Cancel"]);
+    expect(waiting.html).toContain(`Resumes at ${resetTimeLabel(at)}. Keep Zeros open.`);
+    // No later message to resume from here: another device's, or an older turn of the chat.
+    expect(render(failure).buttons).toEqual(["Retry", "Retry in new chat"]);
+    const readOnly = render(failure, { readOnly: true, resume: actions(false) });
+    expect(readOnly.buttons).toEqual([]);
+    expect(readOnly.html).toContain(`Resets at ${resetTimeLabel(at)}.`);
+  });
+
+  it("falls back to Retry after the reset, and to the old card without a time", () => {
+    const past = turnFailureForCard({ events: [limited({ limitResetsAt: Date.now() - 1_000 })], turnId: "u1", provider: "claude" })!;
+    expect(render(past, { resume: actions(false) }).buttons).toEqual(["Retry", "Retry in new chat"]);
+    // Due, but this Mac was offline: still waiting.
+    expect(render(past, { resume: actions(true) }).buttons).toEqual(["Cancel"]);
+    const unknown = turnFailureForCard({ events: [limited({ limitResetsAt: undefined })], turnId: "u1", provider: "claude" })!;
+    expect(unknown).not.toHaveProperty("limitResetsAt");
+    expect(render(unknown).buttons).toEqual(["Retry", "Retry in new chat"]);
+  });
+
+  it("names the agent in a cloud workspace, and reads the time from the failed send when no notice was saved", () => {
+    const cloud = { source: "provider", provider: "codex", reason: "rate-limited" } as const;
+    expect(turnFailureForCard({ events: [limited({ cloud, message: "The provider's usage or rate limit was reached. Try again later." })], turnId: "u1" }))
+      .toMatchObject({ message: "Codex's usage limit was reached.", limitResetsAt: at });
+    expect(turnFailureForCard({ events: [limited({ cloud, limitResetsAt: undefined })], turnId: "u1" })!.message)
+      .toBe("The provider's usage or rate limit was reached. Try again later.");
+    expect(turnFailureForCard({ events: [], turnId: "u1", provider: "claude", fallback: { kind: "rate-limited", message: "limit", limitResetsAt: at } as never }))
+      .toMatchObject({ limitResetsAt: at });
+  });
+
+  it("is never read from another agent's or another kind of failure", () => {
+    expect(turnFailureForCard({ events: [limited()], turnId: "u1", provider: "cursor" })).not.toHaveProperty("limitResetsAt");
+    expect(turnFailureForCard({ events: [limited({ code: PROVIDER_OUTAGE_CODE })], turnId: "u1", provider: "codex" })).not.toHaveProperty("limitResetsAt");
+    expect(turnFailureForCard({ events: [limited({ turnFailure: { turnId: "u1", kind: "auth-required" } })], turnId: "u1", provider: "claude" })).not.toHaveProperty("limitResetsAt");
+  });
+});

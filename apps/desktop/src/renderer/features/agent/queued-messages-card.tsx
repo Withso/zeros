@@ -54,6 +54,7 @@ import { useVisibleClock } from "../../state/use-visible-clock";
 import type { AgentTextMessage } from "./use-agent-session";
 import { isPrAutoAction } from "./auto-action";
 import type { QueuePauseReason } from "./send-queue";
+import { useSendKeyNames } from "../settings/send-key";
 
 const PAUSED_LABEL: Record<QueuePauseReason, string> = {
   stop: "Paused after Stop",
@@ -157,6 +158,7 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
   agentName,
 }: QueuedMessagesCardProps) {
   const editing = editingId != null;
+  const sendKey = useSendKeyNames();
   const listRef = useRef<HTMLDivElement>(null);
   const drag = useRowDrag(listRef, messages, editing ? undefined : onMove, onSelect);
   if (messages.length === 0) return null;
@@ -339,7 +341,7 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
               {editing ? (
                 <>
                   <span className="flex items-center gap-1.5">
-                    <Kbd>↵</Kbd> save
+                    <Kbd>{sendKey.glyph}</Kbd> save
                   </span>
                   <span className="flex items-center gap-1.5">
                     <Kbd>Esc</Kbd> cancel

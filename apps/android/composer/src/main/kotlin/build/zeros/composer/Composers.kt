@@ -1,0 +1,265 @@
+package build.zeros.composer
+
+import android.content.ContentResolver
+import android.content.Context
+import androidx.activity.compose.LocalActivity
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import build.zeros.composer.intake.BackgroundUpload
+import build.zeros.composer.intake.Intake
+import build.zeros.composer.intake.IntakeRules
+import build.zeros.composer.intake.Received
+import build.zeros.composer.share.followedBy
+import build.zeros.composer.voice.Ears
+import build.zeros.composer.voice.PhoneEars
+import build.zeros.core.SavedReads
+import build.zeros.core.WorkspaceAddress
+import build.zeros.core.auth.AccountKey
+import build.zeros.core.chat.ChatAddress
+import build.zeros.core.composer.AgentChoice
+import build.zeros.core.composer.AgentChoices
+import build.zeros.core.composer.AttachmentPolicy
+import build.zeros.core.composer.ComposerLink
+import build.zeros.core.composer.Draft
+import build.zeros.core.composer.Drafts
+import build.zeros.core.composer.SavedDrafts
+import build.zeros.core.composer.SuggestionPlace
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+import java.io.File
+import java.time.Clock
+import kotlin.time.Duration.Companion.seconds
+
+/**
+ * The message fields of one account, from its sign-in to its end. All of it belongs to the main thread, which [scope]
+ * runs on.
+ */
+public class Composers(
+    context: Context,
+    account: AccountKey,
+    /** For copies of what is attached. It is this account's own and goes with everything else that is saved of it. */
+    folder: File,
+    savedDrafts: SavedDrafts,
+    savedReads: SavedReads,
+    private val scope: CoroutineScope,
+    /**
+     * The messages of all chats that an earlier launch left in the queue, whose files have to stay. Null if they can't
+     * be read now.
+     */
+    private val waiting: suspend () -> Collection<Draft>? = { emptyList() },
+    private val clock: Clock = Clock.systemUTC(),
+    private val ears: Ears = PhoneEars(context),
+    resolver: ContentResolver = context.contentResolver,
+) {
+    /** Also for the list of chats, which marks those with a draft. */
+    public val drafts: Drafts = Drafts(account, savedDrafts, scope)
+
+    /** The copies of what is attached. */
+    public val intake: Intake = Intake(context, folder, MessageRules, resolver)
+
+    private val choices = AgentChoices(account, savedReads, scope, clock)
+    private val bigUploads = BigUploads(BackgroundUpload(context, R.drawable.ic_composer_upload, ::stopUpload), scope)
+
+    private class Open(
+        val desk: Desk,
+        val scope: CoroutineScope,
+    )
+
+    private val open = mutableMapOf<WorkspaceAddress, Open>()
+    private val leftOut = MutableStateFlow<Map<ChatAddress, Int>>(emptyMap())
+
+    /** The fields on the screen. While a finger swipes back, there can be two. */
+    private val shown = mutableListOf<Composer>()
+
+    /** Whether there is a field on the screen, for what belongs to it but is said by others. */
+    public val hasField: Boolean get() = shown.isNotEmpty()
+
+    /** Of messages that were being changed when Android built the screen again. The field it opens next goes on. */
+    private val rebuilt = mutableMapOf<ChatAddress, OpenDraft>()
+
+    /**
+     * The person picked this chat for something, or was writing in it when Android built the screen again. So its field
+     * opens with the cursor in it.
+     */
+    private var picked: ChatAddress? = null
+
+    init {
+        scope.launch {
+            drafts.restored()
+            val waiting = waiting() ?: return@launch
+            intake.forgetAllBut((drafts.all.value.values + waiting).ids)
+        }
+    }
+
+    /**
+     * What another app shared goes into the field of [chat], and nothing is sent. It is a draft like any other, so it
+     * doesn't matter whether that field is on the screen. The files go up once a field of its workspace is. While an
+     * older message is being changed there, it waits behind that, because the change can be thrown away.
+     */
+    public fun share(
+        received: Received,
+        chat: ChatAddress,
+    ) {
+        val address = chat.lowercase()
+        if (shown.none { it.chat == address }) picked = address
+        scope
+            .launch {
+                // Behind what an earlier launch kept.
+                drafts.restored()
+                val field = shown.lastOrNull { it.chat == address && it.draft.changing.value == null }
+                if (field != null) {
+                    field.add(received)
+                } else {
+                    val draft = OpenDraft(address, drafts)
+                    attaching(draft).take(received) { text ->
+                        draft.change { it.copy(words = it.words.followedBy(text)) }
+                    }
+                }
+            }.invokeOnCompletion { ended -> if (ended != null) received.close() }
+    }
+
+    /**
+     * The workspace has this [message], or nobody will send it any more. The copies of its files can go, except of those
+     * that stand in a field again.
+     */
+    public fun letGo(message: Draft) {
+        scope.launch {
+            drafts.restored()
+            val changed = (shown.map { it.draft } + rebuilt.values).mapNotNull { it.changing.value?.draft }
+            for (id in listOf(message).ids - (drafts.all.value.values + changed).ids) intake.forget(id)
+        }
+    }
+
+    /** What a new chat runs with, when it was chosen before the chat was there. */
+    public fun begin(
+        chatId: String,
+        choice: AgentChoice,
+    ): Unit = choices.choose(chatId, choice)
+
+    /** The field of a chat. It has to be started before it does anything, see [rememberComposer]. */
+    internal fun open(
+        named: ChatAddress,
+        link: ComposerLink,
+        place: SuggestionPlace,
+        session: ComposerSession,
+    ): Composer {
+        val chat = named.lowercase()
+        val desk = desk(chat.workspace, link, place)
+        val draft = rebuilt.remove(chat) ?: OpenDraft(chat, drafts)
+        val composer = Composer(draft, attaching(draft), desk, session, bigUploads.running, scope, ears)
+        bigUploads.name(chat, session.news)
+        return composer
+    }
+
+    /** What the app knows by now of the workspace of a chat. */
+    internal fun learn(
+        chat: ChatAddress,
+        place: SuggestionPlace,
+    ) {
+        open[chat.lowercase().workspace]?.desk?.place?.value = place
+    }
+
+    internal fun start(composer: Composer) {
+        shown += composer
+        composer.start()
+        if (composer.chat != picked) return
+        picked = null
+        composer.state.write()
+    }
+
+    internal fun leave(
+        composer: Composer,
+        /** The screen comes back at once, because the phone was turned or the like. */
+        isRebuilt: Boolean,
+    ) {
+        shown -= composer
+        composer.leave(isRebuilt)
+        if (isRebuilt && composer.state.wasWriting) {
+            picked = composer.chat
+            scope.launch {
+                delay(BUILT_WITHIN)
+                if (picked == composer.chat) picked = null
+            }
+        }
+        if (composer.draft.changing.value == null) return
+        rebuilt[composer.chat] = composer.draft
+        // It goes by itself. If it can't, the person finds it in the field again.
+        if (composer.isSaving) return
+        scope.launch {
+            delay(BUILT_WITHIN)
+            if (rebuilt.remove(composer.chat, composer.draft)) composer.stopChanging()
+        }
+    }
+
+    private fun attaching(draft: OpenDraft) = Attaching(draft, intake, scope, leftOut)
+
+    private fun desk(
+        address: WorkspaceAddress,
+        link: ComposerLink,
+        place: SuggestionPlace,
+    ): Desk {
+        open[address]?.let {
+            // Another organization was open in between, so the old connection has ended.
+            if (it.desk.link.link === link.link) return it.desk
+            it.scope.cancel()
+        }
+        val scope = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext.job))
+        val desk = Desk(link, address, place, drafts, choices, intake, MessageRules, scope, clock)
+        scope.launch { bigUploads.follow(desk.uploads, link, address, drafts) }
+        open[address] = Open(desk, scope)
+        return desk
+    }
+
+    private fun stopUpload() {
+        for (id in bigUploads.running.value) open.values.forEach { it.desk.uploads.stop(id) }
+    }
+
+    private companion object {
+        val BUILT_WITHIN = 5.seconds
+    }
+}
+
+/** As on the Mac. */
+internal val MessageRules = IntakeRules(AttachmentPolicy.MAX_BYTES, AttachmentPolicy::allows)
+
+/** Of all their tiles. */
+private val Collection<Draft>.ids: Set<String>
+    get() = flatMapTo(mutableSetOf()) { draft -> draft.tiles.map { it.id } }
+
+private fun ChatAddress.lowercase() =
+    copy(
+        workspace =
+            workspace.copy(
+                organizationId = workspace.organizationId.lowercase(),
+                workspaceId = workspace.workspaceId.lowercase(),
+            ),
+    )
+
+/** The field of a chat, as long as it is shown. */
+@Composable
+public fun rememberComposer(
+    composers: Composers,
+    chat: ChatAddress,
+    link: ComposerLink,
+    place: SuggestionPlace,
+    session: ComposerSession,
+): Composer {
+    val composer = remember(composers, chat, link.link) { composers.open(chat, link, place, session) }
+    LaunchedEffect(composer, place) { composers.learn(chat, place) }
+    val activity = LocalActivity.current
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { composer.state.pause() }
+    DisposableEffect(composer) {
+        composers.start(composer)
+        onDispose { composers.leave(composer, isRebuilt = activity?.isChangingConfigurations == true) }
+    }
+    return composer
+}

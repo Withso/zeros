@@ -30,6 +30,7 @@ import type {
 import type { ListSessionsResponse } from "../../platform/bridge/agent-events";
 import type { ProviderBinding } from "@zeros/protocol/identities";
 import type { BridgeRegistryAgent } from "../../platform/bridge/messages";
+import type { ResumedMessage } from "./limit-resume";
 import type {
   AgentSessionState,
   StartSessionOptions,
@@ -147,8 +148,10 @@ export interface SessionsActions {
   ): Promise<void>;
   cancel(chatId: string): Promise<void>;
   /** Observe the original cloud command before an explicit Retry. False means
-   * its durable terminal receipt already permits a separate user attempt. */
-  recoverCloudPrompt(chatId: string, turnId: string, retry?: boolean): Promise<boolean>;
+   * its durable terminal receipt already permits a separate user attempt.
+   * `resumeAs`: Zeros sends it by itself, only while it is still the chat's
+   * last message, under an id every device would choose. */
+  recoverCloudPrompt(chatId: string, turnId: string, retry?: boolean, resumeAs?: ResumedMessage): Promise<boolean>;
   /** Revoke only the active native Browser lease. If the official Browser
    * plugin is parked on an approval, dismiss that approval so Codex can
    * observe the stopped tool and continue the surrounding chat turn. */

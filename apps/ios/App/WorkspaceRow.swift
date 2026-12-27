@@ -271,26 +271,6 @@ extension PullRequestMark {
     }
 }
 
-/// One quiet line where the composer sits when this place can't be written to, as on the Send board: a 52pt glass
-/// bar with a small quiet icon and the word.
-struct QuietBar: View {
-    let text: LocalizedStringKey
-    /// A Lucide icon, small and quiet like the words, as on the Send board.
-    let image: String
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(image).font(.footnote).foregroundStyle(ZerosColor.quiet).accessibilityHidden(true)
-            Text(text).font(.subheadline).foregroundStyle(ZerosColor.secondary)
-        }
-        .padding(.horizontal, 18)
-        .frame(maxWidth: .infinity, minHeight: 52)
-        .glassEffect(.regular, in: .capsule)
-        .padding(.horizontal, 14)
-        .accessibilityElement(children: .combine)
-    }
-}
-
 /// A list with nothing to show because its read failed.
 struct WorkspacesUnavailable: View {
     let online: Bool

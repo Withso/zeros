@@ -28,11 +28,12 @@ private fun Block.lines(): Sequence<String> =
         is Block.Quote -> blocks.lines()
         is Block.Code -> text.lineSequence()
         is Block.Table -> (sequenceOf(head) + rows).map { row -> row.joinToString(" ") { it.text() } }
+        is Block.Chart -> sequenceOf(title)
         is Block.Picture -> sequenceOf(description)
         Block.Line -> emptySequence()
     }
 
-private fun List<Span>.text(): String = joinToString("") { it.text }
+internal fun List<Span>.text(): String = joinToString("") { it.text }
 
 /** More fits in no row. */
 private const val LONGEST_LINE = 300

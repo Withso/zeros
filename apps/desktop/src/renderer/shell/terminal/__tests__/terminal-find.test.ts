@@ -11,7 +11,7 @@ const pty = vi.hoisted(() => {
   HTMLCanvasElement.prototype.getContext = () => null;
   return { write: vi.fn(async (_: { data: string }) => {}), id: "" };
 });
-const popover = vi.hoisted(() => ({ active: false }));
+const chat = vi.hoisted(() => ({ popup: false, add: vi.fn(() => true) }));
 vi.mock("@xterm/addon-fit", () => ({
   FitAddon: class { activate() {} dispose() {} fit() {} proposeDimensions() { return { cols: 80, rows: 24 }; } },
 }));
@@ -27,7 +27,10 @@ vi.mock("../../../platform/pty", () => ({
 vi.mock("../../../platform/bridge/direct-terminals", () => ({ isDirectPty: () => false, onDirectPtyReconnected: () => () => {},
   watchCloudTerminalView: () => () => {} }));
 vi.mock("../../../features/agent/renderers/syntax", () => ({ ensureThemeColors: async () => undefined, getThemeColorsSync: () => undefined }));
-vi.mock("../terminal-add-to-chat", () => ({ TerminalAddToChat: ({ active }: { active: boolean }) => { popover.active = active; return null; } }));
+vi.mock("../../workbench/tabs/add-to-chat-popup", async (original) => ({
+  ...(await original<object>()), AddToChatPopover: ({ open }: { open: boolean }) => { chat.popup = open; return null; },
+}));
+vi.mock("../terminal-chat-attach", async (original) => ({ ...(await original<object>()), addTerminalSelectionToChat: chat.add }));
 
 let root: Root;
 let term: Terminal;
@@ -60,6 +63,7 @@ function type(text: string) {
 
 beforeEach(() => {
   pty.write.mockClear();
+  chat.add.mockClear();
   windowKeys.mockClear();
   pty.id = useTerminalStore.getState().createSession("/fixture/a").id;
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
@@ -159,13 +163,24 @@ describe("find in a terminal", () => {
     expect(windowKeys).not.toHaveBeenCalled();
   });
 
-  it("holds the Add to chat popover back while it is open", async () => {
+  it("holds the Add to chat popup back while it is open, but not its keys", async () => {
     await terminal();
-    expect(popover.active).toBe(true);
+    await write("a needle");
+    const select = () => act(async () => { term.clearSelection(); term.selectAll(); });
+    await select();
+    expect(chat.popup).toBe(true);
     press(shell(), "f", { metaKey: true });
-    expect(popover.active).toBe(false);
+    expect(chat.popup).toBe(false);
+    await select();
+    expect(chat.popup).toBe(false);
+    shell().focus();
+    press(shell(), "l", { metaKey: true });
+    press(shell(), "l", { ctrlKey: true });
+    expect(chat.add).toHaveBeenCalledTimes(2);
+    expect(pty.write).not.toHaveBeenCalled();
     press(input(), "Escape");
-    expect(popover.active).toBe(true);
+    await select();
+    expect(chat.popup).toBe(true);
   });
 
   it("is gone once the terminal is hidden, and does not come back with it", async () => {
@@ -178,7 +193,6 @@ describe("find in a terminal", () => {
     expect(bar()).toBeNull();
     await terminal();
     expect(bar()).toBeNull();
-    expect(popover.active).toBe(true);
   });
 });
 

@@ -1161,6 +1161,8 @@ export interface BridgeAgentFailure {
   advice?: string;
   /** Epoch ms when a provider rate limit resets, when the provider said. */
   retryAt?: number;
+  /** Epoch ms when the person's own usage limit resets, when the provider said. */
+  limitResetsAt?: number;
   exit?: {
     code: number | null;
     signal: string | null;
@@ -1304,6 +1306,9 @@ export interface PtyWriteMessage extends BaseMessage {
   data: string;
   /** Older clients omit this field, and their writes count as person activity. */
   inputSource?: "user" | "auto";
+  /** Clear the terminal's screen, history and saved output before writing `data`. Sent with empty `data` and no
+   *  `inputSource`: an older engine or worker then writes nothing, and the relay never joins it to typed input. */
+  clear?: true;
 }
 export interface PtyResizeMessage extends BaseMessage {
   type: "PTY_RESIZE";
@@ -1322,6 +1327,8 @@ export interface PtyDataMessage extends BaseMessage {
   /** Cloud: the stream offset at the end of `data`, counted in UTF-16 code units of every PTY_DATA of this
    *  stream. Only offsets a frame carried can be resumed from. */
   outputOffset?: number;
+  /** The terminal was cleared at this point of its output; `data` is empty. */
+  clear?: true;
 }
 /** Infrastructure failures are distinct from a shell that ran and exited.
  *  Optional for backward compatibility with older engines/clients, where an

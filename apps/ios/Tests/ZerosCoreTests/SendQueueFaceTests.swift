@@ -200,6 +200,19 @@ struct SendQueueFaceTests {
         #expect(try SendQueueFace.outgoing(queue("a", settled: .refused("rate_limited")), surroundings()).isEmpty)
     }
 
+    /// It would leave the chat at the tap and come back with the next read, or stand in the card.
+    @Test func aStoppedMessageStaysInTheChatUntilARead() throws {
+        var queue = try queue("a", "b", settled: .accepted(receipt("a")))
+        queue.stopped(through: "3")
+        #expect(queue.delivered == nil && queue.stopping?.map(\.id) == ["a"])
+        #expect(SendQueueFace.outgoing(queue, surroundings { $0.held = true }) == [OutgoingMessage(id: "a", text: "a")])
+        #expect(SendQueueFace(queue, surroundings { $0.held = true })?.count == 1)
+        // Its workspace was still starting, so it never stood in the chat.
+        var early = try self.queue("a", settled: .accepted(receipt("a", state: "starting")))
+        early.stopped(through: "3")
+        #expect(SendQueueFace.outgoing(early, surroundings { $0.held = true }).isEmpty)
+    }
+
     @Test func whatWaitsForSomethingIsNotDrawnInTheChat() throws {
         let queue = try queue("a")
         #expect(SendQueueFace.outgoing(queue, surroundings { $0.held = true }).isEmpty)

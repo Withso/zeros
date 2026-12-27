@@ -8,7 +8,7 @@ internal fun Entry.Call.change(): Change? =
     when (kind) {
         HARNESS_SWITCH -> switched()
         "model_switch" -> input.words("toModel")?.takeIf { input["scope"].string == "session" }?.let(::toModel)
-        "switch_mode" -> Change.PlanApproved(mode = null).takeIf { isApprovedPlan }
+        PLAN -> Change.PlanApproved(mode = null).takeIf { isApprovedPlan }
         else -> null
     }
 

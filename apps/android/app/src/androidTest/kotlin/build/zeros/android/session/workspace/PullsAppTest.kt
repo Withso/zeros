@@ -1,0 +1,894 @@
+package build.zeros.android.session.workspace
+
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasStateDescription
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.lifecycle.Lifecycle
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import build.zeros.android.Screenshots
+import build.zeros.android.cloud.SampleApp
+import build.zeros.android.cloud.SampleChange
+import build.zeros.android.cloud.SampleChanges
+import build.zeros.android.cloud.SampleChat
+import build.zeros.android.cloud.SampleMessages
+import build.zeros.android.cloud.SamplePull
+import build.zeros.android.cloud.SampleRefusal
+import build.zeros.android.cloud.SampleRequest
+import build.zeros.android.cloud.SampleScenes
+import build.zeros.android.cloud.SampleWorkspace
+import build.zeros.android.cloud.text
+import build.zeros.android.pressBack
+import build.zeros.core.live.LiveState
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.RuleChain
+import org.junit.rules.TestRule
+import org.junit.runner.RunWith
+import java.time.Instant
+
+private const val BRANCHES = "run-stream into main"
+private const val QUESTION = "Merge #412 into main?"
+private const val FIX = "Let the agent fix it"
+private const val BUSY = "You can do this when the agent is done."
+private const val BOX = "#412 Working rows use the run stream"
+private const val LINE = "Pull request #412 merged"
+private const val BEHAVIOR = "GET /v1/cloud-v2/organizations/{id}/repository-behavior"
+private const val GITHUB = "POST /v1/cloud-v2/workspaces/{id}/github"
+private const val NOT_GIVEN = "Couldn’t give it to the agent"
+
+/** In milliseconds, longer than any notice stays. */
+private const val A_NOTICE = 7_000L
+
+/** Instructions that no message has room for. */
+private val TOO_LONG = "Keep it short. ".repeat(20_000)
+private const val CONFLICT = 409
+private const val BAD_GATEWAY = 502
+private const val CHANGED = "Not merged, because something changed since you looked. Check it, then merge again."
+private const val REFUSED = "GitHub didn’t allow this merge. Its checks, reviews, or branch rules can be the reason."
+
+/** What a person does with the pull request of a workspace, from Home and back, in the whole app on a server in memory. */
+@RunWith(AndroidJUnit4::class)
+class PullsAppTest {
+    private val compose = createAndroidComposeRule<ComponentActivity>()
+    private val app = SampleApp(compose)
+
+    @get:Rule
+    val rules: TestRule = RuleChain.outerRule(compose).around(app)
+
+    private val running = app.cloud.running
+    private val github = app.cloud.github
+    private val pull = github.of(running)
+    private val sent get() = app.cloud.prompts.sent
+
+    // The way of a person.
+
+    private fun open(
+        workspace: SampleWorkspace = running,
+        place: String = "zeros · ${workspace.chats.first().title}",
+    ) {
+        app.start()
+        waitForHome()
+        tap(workspace.name)
+        waitForSession(place)
+    }
+
+    private fun show(chat: SampleChat) {
+        text("zeros · Working rows").performClick()
+        waitFor("All chats")
+        tap(chat.title)
+        waitForSession("zeros · ${chat.title}")
+    }
+
+    private fun waitForHome() = app.waitUntil { app.cloud.workspaces.all { isThere(it.name) } }
+
+    /** All of the bar's title is one element for a screen reader. */
+    private fun waitForSession(place: String = "zeros · Working rows") =
+        app.waitUntil { compose.onNodeWithText(place).isDisplayed() }
+
+    private fun openDetails() {
+        button("More").performClick()
+        waitFor("Workspace details")
+        tap("Workspace details")
+    }
+
+    private fun openPage(row: String = "#412 · Open") {
+        openDetails()
+        waitFor(row)
+        tap(row)
+        waitWithout(row)
+    }
+
+    /** The page reads the checks again by itself while one of them runs, and at last everything. */
+    private fun letTimePass(seconds: Long = 13) = compose.mainClock.advanceTimeBy(seconds * 1_000)
+
+    /** All checks pass, and nothing lies in the workspace any more that isn't in the pull request. */
+    private fun becomeReady() {
+        pull.becomeReady()
+        app.cloud.git.commit(running)
+    }
+
+    private fun merge() {
+        tap("Merge")
+        waitFor(QUESTION)
+        confirm()
+    }
+
+    private fun confirm() = compose.onNode(hasText("Merge") and hasAnyAncestor(isDialog())).performClick()
+
+    private fun text(text: String): SemanticsNodeInteraction = compose.onNodeWithText(text)
+
+    private fun button(name: String): SemanticsNodeInteraction = compose.onNodeWithContentDescription(name)
+
+    private fun isThere(what: SemanticsMatcher) = compose.onAllNodes(what).fetchSemanticsNodes().isNotEmpty()
+
+    private fun isThere(text: String) = isThere(hasText(text))
+
+    private fun waitForPart(text: String) = app.waitUntil { isThere(hasText(text, substring = true)) }
+
+    private fun top(text: String) = text(text).fetchSemanticsNode().boundsInRoot.top
+
+    private fun waitFor(text: String) = app.waitUntil { isThere(text) }
+
+    private fun waitWithout(text: String) = app.waitUntil { !isThere(text) }
+
+    private fun tap(text: String) {
+        text(text).performClick()
+    }
+
+    private fun isAbout(
+        request: SampleRequest,
+        operation: String,
+    ) = request.path.endsWith("/github") && request.body.text("op") == operation
+
+    private fun count(operation: String) = app.cloud.requests.count { isAbout(it, operation) }
+
+    private fun save(name: String) {
+        compose.waitForIdle()
+        val picture = compose.onAllNodes(isRoot())[0].captureToImage().asAndroidBitmap()
+        Screenshots.save(picture, "app-pulls-$name")
+    }
+
+    // Looking.
+
+    @Test
+    fun theDetailsLeadToThePageAndBackLeadsHome() {
+        open()
+        openPage()
+        waitFor("5 files changed")
+        waitFor("3 of 5")
+        text("Working rows use the run stream").assertIsDisplayed()
+        text(BRANCHES).assertIsDisplayed()
+        compose.onNode(hasText("Maya") and hasText("Asked")).assertIsDisplayed()
+        text("Merge").assertDoesNotExist()
+        text("zeros · Working rows").assertDoesNotExist()
+        save("open")
+
+        tap("5 files changed")
+        waitFor("ActivityLead.swift")
+        text(BRANCHES).assertDoesNotExist()
+
+        compose.pressBack()
+        waitFor(BRANCHES)
+        compose.pressBack()
+        waitForSession()
+        text(BRANCHES).assertDoesNotExist()
+        compose.pressBack()
+        waitForHome()
+    }
+
+    @Test
+    fun checksThatPassWhileThePageIsOpenMakeItReady() {
+        open()
+        openPage()
+        waitFor("3 of 5")
+        becomeReady()
+        letTimePass()
+        waitFor("Ready to merge")
+        waitFor("5 of 5")
+        text("All checks passed").assertIsDisplayed()
+        text("Merge").assertIsEnabled()
+        app.waitUntil { isThere(hasText("Maya") and hasText("Approved")) }
+        save("ready")
+    }
+
+    @Test
+    fun aFailedCheckShowsWhyAndBackClosesOnlyThat() {
+        open()
+        openPage()
+        waitFor("3 of 5")
+        pull.failOnSimulator()
+        letTimePass()
+        waitFor("Needs attention")
+        text(FIX).assertIsEnabled()
+
+        compose.onNode(hasText(SamplePull.SIMULATOR) and hasText("failed after 3m 12s")).performClick()
+        waitFor("2 of 51 tests failed.")
+        waitFor("Error: Process completed with exit code 1.")
+        text(BRANCHES).assertDoesNotExist()
+        save("log")
+        compose.pressBack()
+        waitWithout("Error: Process completed with exit code 1.")
+        text(BRANCHES).assertIsDisplayed()
+        compose.pressBack()
+        waitForSession()
+    }
+
+    @Test
+    fun aWorkspaceThatSleepsStillShowsItsPullRequest() {
+        becomeReady()
+        app.cloud.sleep(running)
+        open(place = "zeros · Asleep")
+        openPage()
+        waitFor("Ready to merge")
+        waitFor("5 of 5")
+    }
+
+    @Test
+    fun whoMayOnlyLookSeesOnlyWhatTheWorkspaceTells() {
+        val workspace = app.cloud.viewOnly
+        github.open(workspace, SamplePull(398, workspace, "Shorter words for the first start"))
+        open(workspace)
+        openPage(row = "#398 · Open")
+        text("Shorter words for the first start").assertIsDisplayed()
+        text("Only people who can edit this workspace see its checks and reviews").assertIsDisplayed()
+        text("Try again").assertDoesNotExist()
+        save("view-only")
+        letTimePass(seconds = 70)
+        assertFalse(app.cloud.requests.any { it.path.endsWith("/github") })
+    }
+
+    @Test
+    fun withoutAConnectionToGithubThePageSaysWhereToConnect() {
+        github.isConnected = false
+        open()
+        openPage()
+        waitFor("Connect GitHub again in Zeros on your Mac")
+        text("Working rows use the run stream").assertIsDisplayed()
+        text("Checks").assertDoesNotExist()
+        save("no-connection")
+
+        github.isConnected = true
+        tap("Try again")
+        waitFor("3 of 5")
+        text("Connect GitHub again in Zeros on your Mac").assertDoesNotExist()
+    }
+
+    // Merging, which only the server in memory does.
+
+    @Test
+    fun aMergeIsAskedForOnceMoreAndLeadsBackToTheSession() {
+        becomeReady()
+        open()
+        openPage()
+        waitFor("Merge")
+        tap("Merge")
+        waitFor(QUESTION)
+        val dialog = compose.onNode(isDialog())
+        Screenshots.save(dialog.captureToImage().asAndroidBitmap(), "app-pulls-question")
+        compose.pressBack(dialog)
+        waitWithout(QUESTION)
+        text(BRANCHES).assertIsDisplayed()
+        assertEquals(0, count("gh.prMerge"))
+
+        merge()
+        waitForSession()
+        text(BRANCHES).assertDoesNotExist()
+        assertEquals("squash", pull.mergedBy)
+
+        openDetails()
+        waitFor("#412 · Merged")
+        tap("#412 · Merged")
+        waitFor("Merged")
+        text("Merge").assertDoesNotExist()
+        save("merged")
+        assertEquals(1, count("gh.prMerge"))
+    }
+
+    @Test
+    fun theArrowMergesInAnotherWay() {
+        becomeReady()
+        open()
+        openPage()
+        waitFor("Merge")
+        button("More ways to merge").performClick()
+        waitFor("Create a merge commit")
+        text(BRANCHES).assertDoesNotExist()
+        save("ways")
+        compose.pressBack()
+        waitWithout("Create a merge commit")
+        text(BRANCHES).assertIsDisplayed()
+
+        button("More ways to merge").performClick()
+        waitFor("Rebase and merge")
+        tap("Rebase and merge")
+        waitFor(QUESTION)
+        tap("Rebase and merge")
+        waitForSession()
+        assertEquals("rebase", pull.mergedBy)
+    }
+
+    @Test
+    fun aRefusedMergeStaysOnThePageAndCanBeTriedAgain() {
+        becomeReady()
+        github.isMergeBlocked = true
+        open()
+        openPage()
+        waitFor("Merge")
+        merge()
+        waitFor(REFUSED)
+        text(BRANCHES).assertIsDisplayed()
+        assertNull(pull.mergedBy)
+        save("refused")
+
+        // It was about that one try.
+        compose.pressBack()
+        waitForSession()
+        openPage()
+        waitFor("Merge")
+        text(REFUSED).assertDoesNotExist()
+
+        github.isMergeBlocked = false
+        merge()
+        waitForSession()
+        assertEquals("squash", pull.mergedBy)
+    }
+
+    @Test
+    fun aCommitThatComesWhileThePersonIsAskedIsNotMerged() {
+        becomeReady()
+        open()
+        openPage()
+        waitFor("Merge")
+        tap("Merge")
+        waitFor(QUESTION)
+        pull.push()
+        confirm()
+        waitFor(CHANGED)
+        waitFor("0 of 5")
+        assertEquals(0, count("gh.prMerge"))
+        assertNull(pull.mergedBy)
+    }
+
+    @Test
+    fun anotherBranchThatIsChosenWhileThePersonIsAskedIsNotMergedInto() {
+        becomeReady()
+        open()
+        openPage()
+        waitFor("Merge")
+        tap("Merge")
+        waitFor(QUESTION)
+        // It is at the same commit as main.
+        pull.baseBranch = "release"
+        confirm()
+        waitFor(CHANGED)
+        waitFor("run-stream into release")
+        assertNull(pull.mergedBy)
+
+        tap("Merge")
+        waitFor("Merge #412 into release?")
+        confirm()
+        waitForSession()
+        assertEquals("squash", pull.mergedBy)
+    }
+
+    @Test
+    fun theReasonOfARefusedMergeIsStillThereAfterAnotherApp() {
+        becomeReady()
+        github.isMergeBlocked = true
+        open()
+        openPage()
+        waitFor("Merge")
+        merge()
+        waitFor(REFUSED)
+        val scenario = compose.activityRule.scenario
+        scenario.moveToState(Lifecycle.State.CREATED)
+        scenario.moveToState(Lifecycle.State.RESUMED)
+        letTimePass(seconds = 61)
+        text(REFUSED).assertIsDisplayed()
+    }
+
+    @Test
+    fun aMergeWithoutAnAnswerIsNotCalledRefused() {
+        becomeReady()
+        val answer = app.cloud.routes.getValue(GITHUB)
+        var isLost = false
+        app.cloud.routes[GITHUB] = { request ->
+            val name = request.body.text("op")
+            if (name == "gh.prMerge") isLost = true
+            if (isLost && name == "gh.prMerge") throw SampleRefusal(BAD_GATEWAY, "github_unavailable")
+            // One more look finds it open, then the phone is without a connection.
+            answer(request).also { if (isLost) app.cloud.isOnline = false }
+        }
+        open()
+        openPage()
+        waitFor("Merge")
+        merge()
+        app.waitUntil { count("gh.prMerge") == 1 }
+        letTimePass(seconds = 40)
+        waitFor("No answer came, so it may be merged. Refresh before you try again.")
+        assertFalse(isThere("That didn’t work. Nothing was merged."))
+    }
+
+    // What else has to be done first.
+
+    @Test
+    fun workThatIsNotInThePullRequestIsNotLeftBehind() {
+        pull.becomeReady()
+        open()
+        openPage()
+        waitFor("5 of 5")
+        waitFor("Commit and push the local changes first.")
+        text("Ready to merge").assertDoesNotExist()
+        text("Merge").assertIsNotEnabled()
+        button("More ways to merge").assertIsNotEnabled()
+        save("uncommitted")
+
+        // The agent commits, and doesn't push yet.
+        val status = app.cloud.operations.getValue("git.status")
+        app.cloud.operations["git.status"] = { workspace, parameters ->
+            JsonObject(status(workspace, parameters).jsonObject + ("ahead" to JsonPrimitive(1)))
+        }
+        app.cloud.git.commit(running)
+        waitFor("Push the local commits first.")
+        text("Merge").assertIsNotEnabled()
+
+        app.cloud.operations["git.status"] = status
+        app.cloud.git.commit(running)
+        waitFor("Ready to merge")
+        text("Merge").assertIsEnabled()
+
+        tap("Merge")
+        waitFor(QUESTION)
+        app.cloud.git.write(running, SampleChange.new("notes.md", "Merge it tomorrow.\n"))
+        waitWithout(QUESTION)
+        waitFor("Commit and push the local changes first.")
+
+        // Nobody can ask a workspace that sleeps.
+        app.cloud.sleep(running)
+        waitWithout("Commit and push the local changes first.")
+        text("Merge").assertIsEnabled()
+        merge()
+        waitForSession("zeros · Asleep")
+        assertEquals("squash", pull.mergedBy)
+    }
+
+    @Test
+    fun aTokenThatMayNotReadEveryCheckStillMerges() {
+        github.hidden += SamplePull.ANDROID
+        becomeReady()
+        open()
+        openPage()
+        waitFor("4 of 4")
+        waitFor("Ready to merge")
+        waitForPart("Some checks may be missing. This GitHub token can’t read every check.")
+        waitForPart("Required but not shown: Android build.")
+        text("All checks passed").assertDoesNotExist()
+        save("partial")
+        merge()
+        waitForSession()
+        assertEquals("squash", pull.mergedBy)
+    }
+
+    @Test
+    fun whoMayOnlyLookFromNowOnHasNoButtonThatDoesNothing() {
+        becomeReady()
+        open()
+        openPage()
+        waitFor("Merge")
+        app.cloud.routes[GITHUB] = { throw SampleRefusal(CONFLICT, "workspace_read_only") }
+        letTimePass(seconds = 61)
+        waitFor("Only people who can edit this workspace see its checks and reviews")
+        text("Merge").assertDoesNotExist()
+        text("All checks passed").assertDoesNotExist()
+        text(BRANCHES).assertIsDisplayed()
+    }
+
+    // The line about it between the messages.
+
+    @Test
+    fun aMergeStandsBelowTheTurnBeforeIt() {
+        val chat = running.chats.first()
+        sayAsDrawn(chat)
+        becomeReady()
+        open()
+        waitFor(BOX)
+        compose.onNode(hasText(BOX) and hasText("Open")).performClick()
+        waitFor("Merge")
+        merge()
+        waitForSession()
+        waitFor(LINE)
+        compose.onNode(hasText(BOX) and hasText("Merged")).assertIsDisplayed()
+
+        app.cloud.say(
+            chat,
+            SampleMessages.person("thanks, archive it tomorrow"),
+            SampleMessages.agent("I will. The branch is deleted, main has the change."),
+            at = Instant.now().plusSeconds(5),
+        )
+        waitFor("thanks, archive it tomorrow")
+        assertTrue(top(BOX) < top(LINE) && top(LINE) < top("thanks, archive it tomorrow"))
+        save("line")
+    }
+
+    /** The last turn of the drawing, with one above it. */
+    private fun sayAsDrawn(chat: SampleChat) {
+        chat.takeOut(chat.lastQuestion.id)
+        val files = listOf("ActivityLead", "PuzzleGlyph", "Easing", "RunStream", "PuzzleVectorTests")
+        val edits =
+            files.map {
+                SampleMessages.editing(
+                    "/workspace/ios/$it.swift",
+                    line = 1,
+                    "-let a = 1",
+                    "+let a = 2",
+                )
+            }
+        val commands = List(4) { SampleMessages.running("pnpm test:ios $it", "Run the iOS tests", "passed\n") }
+        val question = SampleMessages.person("use run stream for the working rows, and match the desktop easing")
+        val answer =
+            """
+            Done. Working rows now use the run stream, with the easing of the desktop.
+
+            - All 51 tests pass
+            - The design gallery is up to date
+            - The snapshots are made again
+            """.trimIndent()
+        val messages = listOf(question) + edits + commands + SampleMessages.agent(answer)
+        chat.store(messages, at = Instant.now().minusSeconds(600))
+        app.cloud.git.endTurn(chat, SampleChanges.redesign)
+    }
+
+    @Test
+    fun aMergeOnTheMacAppearsInTheOpenChat() {
+        open()
+        waitFor(BOX)
+        text(LINE).assertDoesNotExist()
+        mergeOnTheMac()
+        waitFor(LINE)
+        waitFor("Merged")
+        assertEquals(0, count("gh.prMerge"))
+
+        compose.pressBack()
+        waitForHome()
+        tap(running.name)
+        waitForSession()
+        waitFor(LINE)
+    }
+
+    @Test
+    fun aMergeFromBeforeTheAppStartedStandsInTheChat() {
+        mergeOnTheMac()
+        open()
+        waitFor(LINE)
+        assertTrue(top(BOX) < top(LINE))
+        // The page wasn't opened for it.
+        text(BRANCHES).assertDoesNotExist()
+    }
+
+    private fun mergeOnTheMac() {
+        pull.merge()
+        github.open(running, pull)
+        app.cloud.change(running)
+    }
+
+    // The agent.
+
+    @Test
+    fun theSessionOnScreenGetsTheConflictsAndTheFailedCheck() {
+        github.prompts["fix_errors"] = "Run pnpm test:ios first."
+        val chat = running.chats[1]
+        open()
+        show(chat)
+        openPage()
+        waitFor("3 of 5")
+        pull.failOnSimulator()
+        pull.hasConflicts = true
+        app.cloud.operations["git.status"] = { _, _ -> conflicts("ios/App/ActivityLead.swift") }
+        letTimePass(seconds = 61)
+        waitFor("Conflicts with main")
+        waitFor("ActivityLead.swift was changed on both sides.")
+        waitFor("Needs attention")
+        save("attention")
+
+        tap(FIX)
+        waitForSession("zeros · ${chat.title}")
+        text(BRANCHES).assertDoesNotExist()
+        app.waitUntil { sent.isNotEmpty() }
+        val job = sent.single()
+        assertSame(chat, job.chat)
+        assertTrue(job.text, "Merge the remote branch (main) into your branch and resolve conflicts." in job.text)
+        assertTrue(job.text, "`Simulator UI` is failing on PR #412" in job.text)
+        assertTrue(job.text, job.text.endsWith("Run pnpm test:ios first."))
+        waitForPart("Merge the remote branch (main) into your branch")
+        save("job")
+
+        // One job at a time.
+        openPage()
+        waitFor(FIX)
+        waitFor(BUSY)
+        text(FIX).assertIsNotEnabled()
+        app.cloud.status(chat, LiveState.Idle)
+        waitWithout(BUSY)
+        text(FIX).assertIsEnabled()
+    }
+
+    @Test
+    fun whoLeavesRightAfterTheTapHasSentTheJobAnyway() {
+        github.prompts["resolve_merge_conflicts"] = "Keep the tests of both sides."
+        pull.hasConflicts = true
+        val answer = CompletableDeferred<Unit>()
+        val behavior = app.cloud.routes.getValue(BEHAVIOR)
+        app.cloud.routes[BEHAVIOR] = { request -> behavior(request).also { answer.await() } }
+        open()
+        openPage()
+        waitFor(FIX)
+        tap(FIX)
+        waitForSession()
+        compose.pressBack()
+        waitForHome()
+        assertEquals(0, sent.size)
+
+        answer.complete(Unit)
+        app.waitUntil { sent.isNotEmpty() }
+        val job = sent.single()
+        assertSame(running.chats.first(), job.chat)
+        assertTrue(job.text, "resolve conflicts" in job.text)
+        assertTrue(job.text, job.text.endsWith("Keep the tests of both sides."))
+
+        // The chat has the short word for it, as on the Mac.
+        tap(running.name)
+        waitForSession()
+        waitFor("Resolve")
+        assertFalse(isThere(hasText("Keep the tests of both sides.", substring = true)))
+    }
+
+    @Test
+    fun nothingIsAskedOfAnAgentWhileAnotherOneWorks() {
+        pull.failOnSimulator()
+        open()
+        openPage()
+        waitFor(FIX)
+        app.cloud.status(running.chats[2], LiveState.Working)
+        waitFor(BUSY)
+        text(FIX).assertIsNotEnabled()
+        app.cloud.status(running.chats[2], LiveState.Idle)
+        waitWithout(BUSY)
+        text(FIX).assertIsEnabled()
+        assertEquals(0, sent.size)
+    }
+
+    @Test
+    fun nothingIsMergedWhileAnAgentWaitsForAnAnswer() {
+        becomeReady()
+        open()
+        openPage()
+        waitFor("Merge")
+        tap("Merge")
+        waitFor(QUESTION)
+        ask()
+        waitWithout(QUESTION)
+        waitFor(BUSY)
+        text("Merge").assertIsNotEnabled()
+        button("More ways to merge").assertIsNotEnabled()
+        save("agent-asks")
+
+        goOn()
+        waitWithout(BUSY)
+        text("Merge").assertIsEnabled()
+        text(QUESTION).assertDoesNotExist()
+        assertEquals(0, count("gh.prMerge"))
+    }
+
+    @Test
+    fun noOtherJobBeginsWhileAnAgentWaitsForAnAnswer() {
+        pull.failOnSimulator()
+        open()
+        openPage()
+        waitFor(FIX)
+        ask()
+        waitFor(BUSY)
+        text(FIX).assertIsNotEnabled()
+        goOn()
+        waitWithout(BUSY)
+        text(FIX).assertIsEnabled()
+        assertEquals(0, sent.size)
+    }
+
+    @Test
+    fun noPullRequestIsCreatedWhileAnAgentWaitsForAnAnswer() {
+        allowPullRequest()
+        open()
+        openChanges()
+        ask()
+        waitWithout("Create PR")
+        goOn()
+        waitFor("Create PR")
+        assertEquals(0, sent.size)
+    }
+
+    private fun allowPullRequest() {
+        val capabilities = running.document().getValue("capabilities").jsonObject
+        running.fields["capabilities"] = JsonObject(capabilities + ("githubPullRequests" to JsonPrimitive(1)))
+        running.fields["github"] = JsonNull
+    }
+
+    private fun openChanges() {
+        button("More").performClick()
+        waitFor("Changes, 5")
+        tap("Changes, 5")
+        waitFor("Create PR")
+    }
+
+    /** Android makes the activity anew, whose screens begin at Home in these tests. */
+    private fun turn() {
+        compose.activityRule.scenario.recreate()
+        open()
+    }
+
+    /** The answers of one [route] wait for this, where [isHeld]. */
+    private fun hold(
+        route: String,
+        isHeld: (SampleRequest) -> Boolean = { true },
+    ): CompletableDeferred<Unit> {
+        val answer = CompletableDeferred<Unit>()
+        val now = app.cloud.routes.getValue(route)
+        app.cloud.routes[route] = { request -> now(request).also { if (isHeld(request)) answer.await() } }
+        return answer
+    }
+
+    @Test
+    fun aTurnedPhoneAsksForAPullRequestOnceAndLeadsBackToTheSession() {
+        allowPullRequest()
+        val access = hold(GITHUB) { isAbout(it, "gh.repoAccess") }
+        open()
+        openChanges()
+        tap("Create PR")
+        app.waitUntil { count("gh.repoAccess") == 1 }
+        turn()
+        openChanges()
+        compose.onNode(hasStateDescription("Asking the agent")).assertIsDisplayed()
+
+        access.complete(Unit)
+        waitWithout("Whole branch")
+        waitForSession()
+        waitFor("Create a PR")
+        app.waitUntil { sent.isNotEmpty() }
+        assertTrue(sent.single().text, "The user requested a PR." in sent.single().text)
+        assertEquals(1, count("gh.repoAccess"))
+    }
+
+    @Test
+    fun aTurnedPhoneSaysThatNoSessionTookTheJobForAPullRequest() {
+        allowPullRequest()
+        github.prompts["create_pr"] = TOO_LONG
+        val access = hold(GITHUB) { isAbout(it, "gh.repoAccess") }
+        open()
+        openChanges()
+        tap("Create PR")
+        app.waitUntil { count("gh.repoAccess") == 1 }
+        turn()
+        openChanges()
+        access.complete(Unit)
+        waitFor(NOT_GIVEN)
+        waitForSession()
+        text("Whole branch").assertDoesNotExist()
+        assertEquals(0, sent.size)
+
+        // It is said once.
+        compose.mainClock.advanceTimeBy(A_NOTICE)
+        waitWithout(NOT_GIVEN)
+        turn()
+        text(NOT_GIVEN).assertDoesNotExist()
+        openChanges()
+        text("Create PR").assertIsEnabled()
+    }
+
+    @Test
+    fun aTurnedPhoneSaysThatNoSessionTookTheRepair() {
+        github.prompts["resolve_merge_conflicts"] = TOO_LONG
+        pull.hasConflicts = true
+        val behavior = hold(BEHAVIOR)
+        open()
+        openPage()
+        waitFor(FIX)
+        tap(FIX)
+        waitForSession()
+        turn()
+        // What is open by then stays open.
+        behavior.complete(Unit)
+        waitFor(NOT_GIVEN)
+        assertEquals(0, sent.size)
+    }
+
+    /** An agent asks for something in the middle of its turn. */
+    private fun ask() = SampleScenes(app.cloud, CoroutineScope(Dispatchers.Unconfined)).play("question")
+
+    /** It has its answer, and its turn ends. */
+    private fun goOn() {
+        val chat = running.chats.first()
+        app.cloud.answerElsewhere(chat)
+        app.cloud.status(chat, LiveState.Idle)
+    }
+
+    @Test
+    fun nobodyIsAskedToFixAnythingInAnArchivedWorkspace() {
+        pull.failOnSimulator()
+        open()
+        openPage()
+        waitFor(FIX)
+        running.fields["archivedAt"] = JsonPrimitive("2026-01-15T09:12:01.000Z")
+        app.cloud.change(running)
+        waitWithout(FIX)
+        text("Needs attention").assertIsDisplayed()
+        assertEquals(0, sent.size)
+    }
+
+    @Test
+    fun withoutSendingNobodyIsAskedToFixAndAMergeStillGoes() {
+        app.canSend = false
+        pull.failOnSimulator()
+        open()
+        openPage()
+        waitFor("Needs attention")
+        waitFor("3 of 5")
+        text(FIX).assertDoesNotExist()
+        save("no-sending")
+
+        // Somebody else repaired it.
+        pull.start(SamplePull.SIMULATOR)
+        becomeReady()
+        letTimePass()
+        waitFor("Merge")
+        merge()
+        waitForSession()
+        waitFor(LINE)
+        assertEquals(0, sent.size)
+    }
+
+    private fun conflicts(path: String) =
+        buildJsonObject {
+            putJsonArray("staged") { }
+            putJsonArray("unstaged") { }
+            putJsonArray("untracked") { }
+            putJsonArray("conflicted") {
+                addJsonObject {
+                    put("path", path)
+                    put("status", "conflicted")
+                }
+            }
+            put("conflictState", "merge")
+            put("ahead", JsonNull)
+            put("behind", JsonNull)
+        }
+}

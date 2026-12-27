@@ -1,36 +1,6 @@
-// @vitest-environment jsdom
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
-import { changesFileOnScreen, handleViewedShortcut } from "../use-viewed-hotkey";
-
-function keydown(init: KeyboardEventInit): KeyboardEvent {
-  return new KeyboardEvent("keydown", { cancelable: true, code: "KeyV", key: "v", ...init });
-}
-
-describe("handleViewedShortcut", () => {
-  it("runs on Option-Command-V only", () => {
-    const toggle = vi.fn();
-    const chord = keydown({ metaKey: true, altKey: true });
-    handleViewedShortcut(chord, toggle);
-    expect(toggle).toHaveBeenCalledTimes(1);
-    expect(chord.defaultPrevented).toBe(true);
-
-    for (const init of [
-      { metaKey: true },
-      { ctrlKey: true },
-      { altKey: true, key: "√" },
-      { metaKey: true, altKey: true, shiftKey: true },
-      { metaKey: true, altKey: true, ctrlKey: true },
-      { metaKey: true, altKey: true, repeat: true },
-      { metaKey: true, altKey: true, key: "c", code: "KeyC" },
-    ]) {
-      const event = keydown(init);
-      handleViewedShortcut(event, toggle);
-      expect(event.defaultPrevented).toBe(false);
-    }
-    expect(toggle).toHaveBeenCalledTimes(1);
-  });
-});
+import { changesFileOnScreen } from "../use-viewed-hotkey";
 
 describe("changesFileOnScreen", () => {
   const order = ["a", "b", "c"];

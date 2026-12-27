@@ -14,7 +14,14 @@ public class ChatReader {
     private class Kept<T>(
         val source: T,
         val row: Row,
-    )
+        private val reply: Message? = null,
+    ) {
+        /** What became of a plan of Codex stands only in what the person wrote next, and they may write that anew. */
+        fun holds(
+            source: T,
+            reply: Message?,
+        ): Boolean = this.source == source && (this.reply == reply || (row.entry as? Entry.Words)?.isPlan != true)
+    }
 
     private var kept = emptyMap<String, Kept<Message>>()
     private var keptOpening: Kept<TurnOpening>? = null
@@ -25,9 +32,14 @@ public class ChatReader {
         state: LiveState = LiveState(),
     ): ChatPage {
         val next = HashMap<String, Kept<Message>>()
-        for (message in transcript.messages) {
-            val known = kept[message.id]?.takeIf { it.source == message }
-            next[message.id] = known ?: Kept(message, Row(entryOf(message)))
+        // From the end, so that what the person wrote after a message is known already.
+        var reply: Message? = null
+        for (message in transcript.messages.asReversed()) {
+            val current =
+                kept[message.id]?.takeIf { it.holds(message, reply) } ?: Kept(message, rowOf(message, reply), reply)
+            next[message.id] = current
+            // What Zeros or another chat wrote next decides nothing, but the plan is over with it.
+            (current.row.entry as? Entry.Person)?.let { person -> reply = message.takeIf { person.isOwn } }
         }
         kept = next
         keptOpening =
@@ -37,4 +49,9 @@ public class ChatReader {
         val rows = transcript.messages.map { next.getValue(it.id).row }
         return pages.read(rows, keptOpening?.row, transcript.isComplete, state)
     }
+
+    private fun rowOf(
+        message: Message,
+        reply: Message?,
+    ): Row = entryOf(message).let { Row(it, decisionOf(message, it, reply)) }
 }
