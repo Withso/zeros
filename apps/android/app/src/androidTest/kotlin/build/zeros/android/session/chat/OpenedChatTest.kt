@@ -257,9 +257,10 @@ class OpenedChatTest {
         compose.onNodeWithText("Save").performClick()
         compose.waitUntil(TIMEOUT) { isShown("Saved") }
         val ours = "${MediaStore.Images.Media.RELATIVE_PATH} = 'Pictures/Zeros/'"
-        // Robolectric has no pictures to delete.
-        runCatching {
+        try {
             compose.activity.contentResolver.delete(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, ours, null)
+        } catch (_: SecurityException) {
+            // Robolectric has no pictures to delete.
         }
     }
 
