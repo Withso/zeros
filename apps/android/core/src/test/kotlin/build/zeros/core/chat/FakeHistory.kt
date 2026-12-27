@@ -4,6 +4,7 @@ import build.zeros.core.CloudClient
 import build.zeros.core.HttpRequest
 import build.zeros.core.HttpResponse
 import build.zeros.core.Placement
+import build.zeros.core.ReplyTooLong
 import build.zeros.core.WireJson
 import build.zeros.core.WorkspaceAddress
 import build.zeros.core.auth.AccountKey
@@ -28,6 +29,9 @@ internal class FakeHistory {
     private var state: HistoryState? = null
 
     var isOnline = true
+
+    /** A longer answer, in characters, is too much for the phone. */
+    var longest = Int.MAX_VALUE
 
     /** What the next requests answer instead. */
     val refusals = mutableListOf<Int>()
@@ -79,6 +83,7 @@ internal class FakeHistory {
         refusals.removeFirstOrNull()?.let {
             throw HttpResponse(it, emptyMap(), "{}".encodeToByteArray()).exception(Instant.EPOCH)
         }
+        if (answer.length > longest) throw ReplyTooLong()
         afterNext.also { afterNext = {} }()
         return HttpResponse(200, emptyMap(), answer.encodeToByteArray())
     }

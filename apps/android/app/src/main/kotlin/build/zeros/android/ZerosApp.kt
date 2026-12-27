@@ -1,6 +1,7 @@
 package build.zeros.android
 
 import android.app.Application
+import android.app.UiModeManager
 import build.zeros.cloud.AccountStore
 import build.zeros.cloud.GitHubPictures
 import build.zeros.cloud.KeystoreAuthVault
@@ -43,6 +44,12 @@ class ZerosApp : Application() {
             scope = scope,
             io = Dispatchers.IO,
         )
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        // Zeros is dark on every phone, and so is what Android itself shows in it, as the bar over selected words.
+        getSystemService(UiModeManager::class.java).setApplicationNightMode(UiModeManager.MODE_NIGHT_YES)
     }
 
     /** What the signed-in account sees. It ends with the sign-in. */

@@ -116,7 +116,11 @@ public class WorkspaceConnection internal constructor(
             val isFirst = chat !in chats
             chats += chat
             try {
-                if (isFirst) socket?.load(chat)
+                if (isFirst) {
+                    // Its last answer may be old by now, and the next one is on its way.
+                    memory.forget(chatId)
+                    socket?.load(chat)
+                }
                 stayOpen()
             } finally {
                 chats -= chat
@@ -184,7 +188,7 @@ public class WorkspaceConnection internal constructor(
                     wait = FIRST_WAIT
                     retry = retries.value
                 }
-                if (end.code == LinkProtocol.NOT_RUNNING) {
+                if (end.code == LinkProtocol.NOT_RUNNING || end.code == LinkProtocol.UNAVAILABLE) {
                     refusal = end
                     mutableState.value = LinkState.Asleep
                 } else if (end.reason == Reason.Refused || end.reason == Reason.SignIn) {
