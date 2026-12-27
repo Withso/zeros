@@ -155,9 +155,9 @@ export async function runSidebarSectionsSmoke({ page, check, harnessBase }) {
   await expect(field).toBeFocused();
   await expect(sidebar).not.toHaveAttribute("aria-hidden", "true");
   await page.keyboard.type("Someday");
-  // Folding the list leaves the field, which saves.
+  // Folding the list leaves the field, which saves. A folded list has no roles to find it by.
   await page.keyboard.press("Meta+b");
-  await expect(field).toHaveCount(0);
+  await expect(page.locator('[aria-label="Section name"]')).toHaveCount(0);
   await page.keyboard.press("Meta+b");
   await expect(section("Someday")).toContainText("Someday");
   expect(await under("Someday")).toEqual([]);
