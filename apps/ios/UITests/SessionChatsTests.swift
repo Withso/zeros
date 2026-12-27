@@ -47,7 +47,9 @@ final class SessionChatsTests: SessionCase {
     @MainActor func testTheTitleShowsTheChatsAndTheirStates() {
         let app = launch("chats")
         XCTAssertEqual(title(app).label, "iOS native redesign")
-        XCTAssertEqual(title(app).value as? String, "zeros, Working rows, Working")
+        // The name stands there before the chat says that its agent works.
+        expectation(for: NSPredicate(format: "value == %@", "zeros, Working rows, Working"), evaluatedWith: title(app))
+        waitForExpectations(timeout: 10)
         title(app).tap()
         for (chat, state) in [("Working rows", "Working"), ("Bottom bar", "Needs you"), ("Search field", "Done"), ("Release notes", "Yesterday")] {
             appears(item(app, chat), chat)
