@@ -52,7 +52,7 @@ final class OpeningTests: SessionAsksCase {
 
     @MainActor func testASecondMissWaitsForATap() {
         let app = offline("-fixture-opening-miss")
-        XCTAssertTrue(app.staticTexts["Couldn’t load this chat"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Couldn’t load this chat"].waitForExistence(timeout: 18))
         press(app.buttons["Try again"])
         XCTAssertTrue(element(app, "session-timeline").waitForExistence(timeout: 10))
     }
@@ -61,7 +61,7 @@ final class OpeningTests: SessionAsksCase {
         let app = offline("-fixture-opening-miss")
         press(app.navigationBars.firstMatch.buttons.element(boundBy: 0))
         XCTAssertTrue(app.staticTexts["Offline"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Offline"].waitForNonExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Offline"].waitForNonExistence(timeout: 18))
         open(app)
         // Only the third request succeeds. A hidden retry would have spent the second already.
         XCTAssertTrue(app.staticTexts["Couldn’t load this chat"].waitForExistence(timeout: 5))

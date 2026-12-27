@@ -24,7 +24,7 @@ extension FixtureTransport {
         openingReads += 1
         if openingReads == 1 {
             Task {
-                try await Task.sleep(for: .seconds(5))
+                try await Task.sleep(for: .seconds(list ? 10 : 5))
                 Self.openingPath.continuation.yield(true)
             }
             throw URLError(.notConnectedToInternet)
@@ -42,7 +42,7 @@ extension FixtureTransport {
 
     func news() async throws -> CloudHistoryReply<CloudMessageDeltaResult> {
         Self.historyStarted.continuation.yield()
-        try await Task.sleep(for: .seconds(4))
+        try await Task.sleep(for: .seconds(8))
         let row: [String: Any] = ["index": 2, "msgId": "plan-3", "kind": "text", "createdAt": 1_700_000_000_002,
                                   "payload": #"{"role":"user","text":"The tests passed."}"#]
         let data = try JSONSerialization.data(withJSONObject: ["result": ["resync": false, "revision": 2, "fromRevision": 1,
