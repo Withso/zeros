@@ -213,6 +213,11 @@ it("keeps durable HTTP prompt bounds and strict schemas identical across Zod ver
     prompt: [{ type: "text", text: "ok" }], startedAt: 1 };
   const receipt = { workspaceId: WORKSPACE_ID, chatId: "chat", userMessageId: CLIENT_A,
     sequence: "1", epoch: "0", workspaceState: "running", acceptedAt: new Date(0).toISOString() };
+  for (const runningOnly of [true, false, "true"]) {
+    const reply = { prompts: [{ payload, receipt, deliveryId: CLIENT_A, runningOnly }], stops: [] };
+    for (const contract of [controlPrompts, sharedPrompts])
+      expect(contract.CloudV2PromptPullReplySchema.safeParse(reply).success).toBe(runningOnly === true);
+  }
   const examples = {
     CloudV2PromptSchema: payload,
     CloudV2PromptReceiptSchema: receipt,

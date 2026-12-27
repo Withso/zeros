@@ -6,6 +6,7 @@ import { CloudRecoveryHintSchema } from "./cloud-recovery-quiesce";
 export const CLOUD_V2_MAX_PROMPT_BYTES = 8 * 1024 * 1024;
 export const CLOUD_V2_PROMPT_POLL_MS = 25_000;
 export const CLOUD_V2_PROMPT_PUSH_POLL_MS = 60_000;
+export const CLOUD_PROMPT_RUNNING_FEATURE = "prompt-running-v1";
 export const CLOUD_PROMPT_ACTIVITY_FEATURE = "prompt-activity-v1";
 /** A begin also acknowledges its delivery (no separate ack), once a pull reply offers it with `beginAcks`. */
 export const CLOUD_PROMPT_BEGIN_ACK_FEATURE = "prompt-begin-ack-v1";
@@ -121,6 +122,8 @@ export const CloudV2SessionNameSchema = z.string().max(1024)
 export const CloudV2PromptDeliverySchema = z.object({ receipt: CloudV2PromptReceiptSchema, payload: CloudV2PromptSchema, deliveryId: z.string().uuid(),
   sessionName: CloudV2SessionNameSchema.optional(),
   personActivity: z.literal(false).optional(),
+  /** Before dispatch this delivery belongs to this boot only. Never restore it into the next boot's queue. */
+  runningOnly: z.literal(true).optional(),
   /** Team sharing slice B, activated workspaces only: who sent it (the actor is chosen later, at begin). */
   senderUserId: z.string().uuid().optional(),
   /** Activated workspaces only, sent only to workers advertising prompt-sender-name-v1: the sender's name, which the

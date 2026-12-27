@@ -1559,6 +1559,11 @@ export class CloudV2Store {
       // The worker may already have passed these to its provider: never replayed, as when a new boot pulls.
       await tx.query(`UPDATE cloud_v2_prompt_outbox SET state=CASE WHEN cancel_requested THEN 'cancelled' ELSE 'interrupted' END,
         terminal_at=clock_timestamp(),updated_at=clock_timestamp() WHERE workspace_id=$1 AND state IN ('dispatching','accepted')`, [binding.workspaceId]);
+      // A send bound to the lost worker cannot request a second start. Ordinary
+      // messages in the same queue still participate in the usual recovery.
+      await tx.query(`UPDATE cloud_v2_prompt_outbox SET state=CASE WHEN cancel_requested THEN 'cancelled' ELSE 'failed' END,
+        terminal_at=clock_timestamp(),updated_at=clock_timestamp()
+        WHERE workspace_id=$1 AND state IN ('queued','inboxed') AND payload ? 'expectedRunningInstance'`, [binding.workspaceId]);
       // Only a message whose sender still has access may carry the wake: wakePending takes the intent from the oldest one.
       const waking = `workspace_id=$1 AND state IN ('queued','inboxed') AND access_epoch=$2::bigint AND NOT cancel_requested AND payload IS NOT NULL
         AND EXISTS (SELECT 1 FROM cloud_v2_workspaces w WHERE w.id=$1

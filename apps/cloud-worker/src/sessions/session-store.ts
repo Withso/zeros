@@ -48,6 +48,7 @@ export interface PromptInput {
   senderUserId?: string;
   /** Activated: the sender's name, told to the agent before the message; never part of the bubble. */
   senderName?: string;
+  runningOnly?: true;
   /** Present only for capability-gated HTTPS sends, never for Local/legacy. */
   outbox?: OutboxInput;
 }
@@ -1296,6 +1297,7 @@ export class SessionStore {
     const { payload, receipt, deliveryId } = item;
     const { entry } = await this.enqueue(payload.chatId, { requestId: `outbox:${payload.userMessageId}`,
       userMessageId: payload.userMessageId, prompt: payload.prompt, bubble: payload.bubble, startedAt: payload.startedAt,
+      ...(item.runningOnly ? { runningOnly: true as const } : {}),
       ...(item.senderUserId ? { senderUserId: item.senderUserId } : {}),
       ...(item.senderUserId && item.senderName ? { senderName: item.senderName } : {}),
       ...(payload.planReview ? { planReview: payload.planReview, reviewerUserId } : {}),
@@ -1504,6 +1506,9 @@ export class SessionStore {
     try {
       const file = await open(temporary, "wx", 0o600);
       const { messages: _liveMessages, ...saved } = data;
+      // A replacement boot cannot receive these waiting messages again. Never
+      // leave an unacknowledged head in its queue. Keep every dispatch intent.
+      saved.inbox = saved.inbox.filter(entry => !entry.runningOnly || entry.state !== "queued" || entry.outbox?.dispatchId);
       try { await file.writeFile(JSON.stringify(saved)); await file.sync(); } finally { await file.close(); }
       await rename(temporary, destination);
       onReplace?.();
