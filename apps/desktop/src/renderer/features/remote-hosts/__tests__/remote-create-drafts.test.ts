@@ -34,6 +34,9 @@ describe("remote Create drafts", () => {
     disk.set(REMOTE_CREATE_DRAFTS_KEY, JSON.stringify([[key, "Fix it"]]));
     const drafts = new RemoteCreateDrafts(storage), choice = { agent: "codex", modelId: "deep", effort: "high" };
     expect(drafts.get(web)).toEqual({ text: "Fix it" });
+    expect(drafts.hasDraft("a", id => id === "mac1")).toBe(true);
+    expect(drafts.hasDraft("a", id => id === "mac2")).toBe(false);
+    expect(drafts.hasDraft("b", id => id === "mac1")).toBe(false);
     drafts.set(web, { text: "Fix it", choice });
     drafts.flush();
     // It takes the first four of a row: name, text, files, and since when they wait. The last one only as a number.
