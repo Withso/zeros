@@ -8,7 +8,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, Ellipsis, Eye, EyeOff, ListFilter, ListPlus, Pencil, Plus, Trash2 } from "lucide-react";
 
-import { shortcutById } from "../../../shared/shortcut-table";
 import { useShownSections } from "../state/sidebar-section-actions";
 import { renameOwnSection, SECTION_NAME_LIMIT, setOwnSectionCollapsed, type OwnSection } from "../state/sidebar-sections";
 import { OWN_SECTION_VIEW_DEFAULTS, ownSectionFilterCount } from "../state/sidebar-section-view";
@@ -33,7 +32,6 @@ import { ContextMenuRows } from "./sidebar-view-menu-rows";
 import type { SidebarFilterCounts } from "./sidebar-view-model";
 
 const NAME_TOAST = "sidebar-section-name";
-const [UP_KEYS, DOWN_KEYS] = shortcutById("move-sidebar-group").keys;
 /** A right-click menu can leave a trailing click on the header it covered. */
 const PHANTOM_CLICK_WINDOW_MS = 250;
 const ACTION_CLS = cn(SIDEBAR_ROW_ACTION_CLS, "opacity-0 group-hover/header:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 group-has-focus-visible/header:opacity-100 group-data-dragging/header:hidden");
@@ -160,8 +158,8 @@ export function SidebarOwnSectionHeader({ owner, section, count, total, filterCo
       <Separator />
       {view}
       <Separator />
-      <Item disabled={!onMoveUp} onSelect={() => onMoveUp?.()}><ArrowUp /><span>Move up</span><Shortcut>{UP_KEYS}</Shortcut></Item>
-      <Item disabled={!onMoveDown} onSelect={() => onMoveDown?.()}><ArrowDown /><span>Move down</span><Shortcut>{DOWN_KEYS}</Shortcut></Item>
+      <Item disabled={!onMoveUp} onSelect={() => onMoveUp?.()}><ArrowUp /><span>Move up</span><Shortcut>⌥↑</Shortcut></Item>
+      <Item disabled={!onMoveDown} onSelect={() => onMoveDown?.()}><ArrowDown /><span>Move down</span><Shortcut>⌥↓</Shortcut></Item>
       <Separator />
       <Item onSelect={() => onHide(!concealed)}>{concealed ? <Eye /> : <EyeOff />}<span>{concealed ? "Show" : "Hide"}</span></Item>
       <Item variant="destructive" onSelect={remove}><Trash2 /><span>Delete section</span></Item>

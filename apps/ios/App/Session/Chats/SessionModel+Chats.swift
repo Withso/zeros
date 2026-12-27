@@ -11,7 +11,7 @@ extension SessionModel {
     func chatKey(_ chat: WorkspaceChat) -> ChatCacheKey { ChatCacheKey(workspace: workspace, chatID: chat.id) }
 
     /// The chat on screen. One that was only started here has no name and no date yet.
-    var chat: WorkspaceChat {
+    var listedChat: WorkspaceChat {
         workspaces.session(key)?.chat ?? WorkspaceChat(id: key.chatID, title: String(localized: "New chat"))
     }
 
@@ -27,7 +27,7 @@ extension SessionModel {
     /// the server knows of it, unless it is closed.
     var openChats: [WorkspaceChat] {
         let listed = workspaces.chats(in: workspace)
-        return isListed ? listed : [chat] + listed
+        return isListed ? listed : [listedChat] + listed
     }
 
     var closedChats: [WorkspaceChat] { workspaces.chats(in: workspace, closed: true) }

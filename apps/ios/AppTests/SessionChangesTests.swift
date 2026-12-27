@@ -508,7 +508,7 @@ nonisolated private func value<Value: Decodable>(_ json: CloudJSONValue) throws 
         let ready = try await opened("pull-ready")
         await read(ready)
         ready.store.sender.live = .working
-        #expect(ready.pullRequestFace?.step == nil)
+        #expect(ready.pullRequestFace?.step == nil && !SessionPullRequestPill.isShown(ready))
         let merged = try await opened("pull-merged")
         await read(merged)
         merged.store.sender.live = .working

@@ -26,8 +26,8 @@ describe("useCommandPaletteHotkey", () => {
 
   // Editors and terminals listen on focused descendants; capture claims the
   // chord on window before they see it.
-  const press = (init: KeyboardEventInit) => {
-    const target = document.body.appendChild(document.createElement("textarea"));
+  const press = (init: KeyboardEventInit, host: HTMLElement = document.body) => {
+    const target = host.appendChild(document.createElement("textarea"));
     const inner = vi.fn();
     target.addEventListener("keydown", inner);
     const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
@@ -81,6 +81,22 @@ describe("useCommandPaletteHotkey", () => {
     expect(inner).toHaveBeenCalledTimes(1);
 
     press({ key: "k", code: "KeyK", metaKey: true });
+    expect(toggle).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves Command+K to a focused terminal that it clears, and only there", () => {
+    const toggle = vi.fn(), toggleFiles = vi.fn();
+    mount(toggle, toggleFiles);
+    const terminal = document.body.appendChild(document.createElement("div"));
+    terminal.dataset.clearableTerminal = "";
+    const clear = press({ key: "k", code: "KeyK", metaKey: true }, terminal);
+    expect(clear.inner).toHaveBeenCalledTimes(1);
+    expect(clear.event.defaultPrevented).toBe(false);
+    expect(toggle).not.toHaveBeenCalled();
+    press({ key: "p", code: "KeyP", metaKey: true }, terminal);
+    expect(toggleFiles).toHaveBeenCalledTimes(1);
+    // A read-only log or a sign-in terminal is not one.
+    press({ key: "k", code: "KeyK", metaKey: true }, document.body.appendChild(document.createElement("div")));
     expect(toggle).toHaveBeenCalledTimes(1);
   });
 

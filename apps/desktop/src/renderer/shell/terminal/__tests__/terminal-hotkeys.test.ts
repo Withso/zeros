@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  matchesClearTerminalHotkey,
   resolveTerminalHotkey,
   terminalPanelStripIds,
   workbenchTerminalTarget,
@@ -26,21 +27,6 @@ function key(
 }
 
 describe("resolveTerminalHotkey", () => {
-  it("maps Control+backquote to focus, inside or outside a terminal", () => {
-    const focus = key({ metaKey: false, ctrlKey: true, key: "`", code: "Backquote" });
-    expect(resolveTerminalHotkey(focus, false)).toEqual({ kind: "focus" });
-    expect(resolveTerminalHotkey(focus, true)).toEqual({ kind: "focus" });
-    expect(resolveTerminalHotkey({ ...focus, shiftKey: true }, false)).toBeNull();
-    expect(resolveTerminalHotkey({ ...focus, metaKey: true }, false)).toBeNull();
-  });
-
-  it("maps Command+J to the panel toggle everywhere", () => {
-    expect(resolveTerminalHotkey(key(), false)).toEqual({ kind: "toggle-panel" });
-    expect(resolveTerminalHotkey(key(), true)).toEqual({ kind: "toggle-panel" });
-    expect(resolveTerminalHotkey(key({ altKey: true }), false)).toBeNull();
-    expect(resolveTerminalHotkey(key({ metaKey: false, ctrlKey: true }), true)).toBeNull();
-  });
-
   it("maps Shift+Command+1–9 to a panel tab by physical digit", () => {
     expect(resolveTerminalHotkey(key({ shiftKey: true, key: "!", code: "Digit1" }), false)).toEqual({
       kind: "select",
@@ -75,6 +61,20 @@ describe("resolveTerminalHotkey", () => {
     expect(resolveTerminalHotkey(key({ metaKey: false, ctrlKey: true, key: "w", code: "KeyW" }), true)).toBeNull();
     expect(resolveTerminalHotkey(key({ metaKey: false, key: "w", code: "KeyW" }), true)).toBeNull();
   });
+});
+
+describe("matchesClearTerminalHotkey", () => {
+  const clear = { ...key({ key: "k", code: "KeyK" }), repeat: false };
+  it("takes Command+K on the printed letter, and by position on a layout without one", () => {
+    expect(matchesClearTerminalHotkey(clear)).toBe(true);
+    expect(matchesClearTerminalHotkey({ ...clear, code: "KeyV" })).toBe(true);
+    expect(matchesClearTerminalHotkey({ ...clear, key: "л" })).toBe(true);
+  });
+
+  it.each([{ metaKey: false, ctrlKey: true }, { ctrlKey: true }, { altKey: true }, { shiftKey: true }, { repeat: true }, { isComposing: true }, { key: "j", code: "KeyJ" }])(
+    "leaves Control+K to the shell, and other chords, held keys and composition alone: %j",
+    (change) => expect(matchesClearTerminalHotkey({ ...clear, ...change })).toBe(false),
+  );
 });
 
 describe("workbenchTerminalTarget", () => {

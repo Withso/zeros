@@ -34,13 +34,7 @@ struct SessionCard<Content: View>: View {
 struct SessionCardGlass: View {
     let radius: CGFloat
 
-    var body: some View { Color.clear.glassEffect(glass, in: .rect(cornerRadius: radius)) }
-
-    /// iOS 26 lays the tint over the glass and gives the card its grey. iOS 27 multiplies it into the glass, which makes it
-    /// nearly black; its plain glass has the grey already.
-    private var glass: Glass {
-        if #available(iOS 27, *) { .regular } else { .regular.tint(ZerosColor.surface.opacity(0.86)) }
-    }
+    var body: some View { Color.clear.glassEffect(.board, in: .rect(cornerRadius: radius)) }
 }
 
 /// A card's title, with what stands small in its corner: "2 of 3", or the time that is left.

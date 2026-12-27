@@ -1608,6 +1608,19 @@ describe("cloud v2 relay", () => {
     expect(JSON.stringify(window)).not.toMatch(/terminal"|語/);
   });
 
+  it("passes a terminal clear on by itself, in turn with what is typed before and after it", async () => {
+    const w = await worker();
+    await vi.waitFor(() => expect(deps.config).toHaveBeenCalledTimes(1));
+    const received: Array<{ data: string; clear?: true }> = [];
+    w.on("message", data => { const { frame } = JSON.parse(String(data)); if (frame?.type === "PTY_WRITE") received.push(frame); });
+    for (const fields of [{ data: "l", inputSource: "user" }, { data: "s\r", inputSource: "user" }, { data: "", clear: true }, { data: "p", inputSource: "user" }, { data: "wd", inputSource: "user" }])
+      sockets[0]!.send(JSON.stringify({ type: "PTY_WRITE", sessionId: "terminal", ...fields, source: "browser", timestamp: 1 }));
+    await vi.waitFor(() => expect(received.map(frame => frame.data).join("")).toBe("ls\rpwd"));
+    const at = received.findIndex(frame => frame.clear);
+    expect(received.filter(frame => frame.clear)).toEqual([expect.objectContaining({ data: "", clear: true })]);
+    expect(received.slice(0, at).map(frame => frame.data).join("")).toBe("ls\r");
+  });
+
   it("counts a write the worker socket's buffer guard drops as dropped, not forwarded", async () => {
     const timing = vi.fn(); deps.timing = timing;
     const w = await worker();

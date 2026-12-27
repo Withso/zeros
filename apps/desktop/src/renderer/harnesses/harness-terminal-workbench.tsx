@@ -3,7 +3,7 @@
 import "../../../../../styles/zeros-tokens.css";
 import "../../../../../styles/semantic-tokens.css";
 import "../../../../../styles/globals.css";
-import React, { useMemo, useRef, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   RuntimeClient,
@@ -37,6 +37,7 @@ import { TerminalPanel } from "../shell/workbench/tabs/terminal-tab";
 import { visibleWorkbenchTabs } from "../shell/workbench/terminal-tabs";
 import { addWorkbenchTerminal } from "../shell/workbench/open-terminal";
 import { useWorkbenchFolder } from "../shell/workbench/use-workbench-folder";
+import { useCommandPaletteHotkey } from "../shell/use-command-palette-hotkey";
 import {
   acceptCloudWorkspaceDocument,
   cloudWorkspaceDocument,
@@ -203,8 +204,10 @@ RuntimeClient.prototype.on = function (type, handler) {
 RuntimeClient.prototype.send = function (raw) {
   const message = raw as Record<string, unknown>;
   messages.push(message);
-  if (message.type === "PTY_WRITE")
-    emit("PTY_DATA", { sessionId: message.sessionId, data: message.data });
+  if (message.type === "PTY_WRITE") {
+    if (message.clear) runLogs[String(message.sessionId)] = "";
+    emit("PTY_DATA", { sessionId: message.sessionId, data: message.data, clear: message.clear });
+  }
   if (message.type === "PTY_KILL") {
     ptys.delete(String(message.sessionId));
     emit("PTY_TERMINALS_CHANGED");
@@ -623,6 +626,8 @@ function Harness() {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [host, setHost] = useState<HTMLDivElement | null>(null);
   const [active, setActive] = useState(true);
+  const [palette, setPalette] = useState(false);
+  useCommandPaletteHotkey(useCallback(() => setPalette((open) => !open), []));
   return (
     <div className="bg-bg1 text-fg1 flex h-screen flex-col">
       {new URLSearchParams(location.search).has("setup-observation") && (
@@ -675,6 +680,7 @@ function Harness() {
         >
           No workspace
         </button>
+        {palette && <output data-command-palette>Command palette</output>}
       </nav>
       <div
         ref={containerRef}

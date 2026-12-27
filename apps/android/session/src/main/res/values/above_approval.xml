@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="above_approval_answer">Answer</string>
+    <string name="above_approval_allow">Allow</string>
+    <string name="above_approval_allow_once">Allow once</string>
+    <string name="above_approval_deny">Deny</string>
+    <string name="above_approval_yes">Yes</string>
+
+    <string name="above_approval_always">Always allow</string>
+    <string name="above_approval_chat">Allow for this chat</string>
+    <string name="above_approval_edits">Allow all changes to files</string>
+    <string name="above_approval_never">Always deny</string>
+    <string name="above_approval_project">Allow for this project</string>
+    <string name="above_approval_rule">Always allow this command</string>
+    <!-- One of the choices above once more, as a question. -->
+    <string name="above_approval_sure">%1$s?</string>
+    <string name="above_approval_sure_chat">The agent won’t ask about this again in this chat. You can’t undo that on the phone.</string>
+    <string name="above_approval_sure_edits">The agent won’t ask about any change to a file again in this project. You can’t undo that on the phone.</string>
+    <string name="above_approval_sure_later">This also counts the next time. You can’t undo that on the phone.</string>
+    <string name="above_approval_sure_project">The agent won’t ask about this again in this project. You can’t undo that on the phone.</string>
+    <string name="above_approval_sure_rule">Every command that begins the same way then runs without asking. You can’t undo that on the phone.</string>
+
+    <string name="above_approval_action">Do you want to allow this action?</string>
+    <string name="above_approval_change">Do you want to apply this change?</string>
+    <plurals name="above_approval_changes">
+        <item quantity="one">Apply changes to %1$d file?</item>
+        <item quantity="other">Apply changes to %1$d files?</item>
+    </plurals>
+    <string name="above_approval_command">Do you want to run this command?</string>
+    <string name="above_approval_network">Do you want to allow access to %1$s?</string>
+    <string name="above_approval_outside">Do you want to allow write access outside the workspace?</string>
+    <string name="above_approval_outside_note">Everything else outside the workspace stays closed.</string>
+    <string name="above_approval_tool">%1$s wants to use “%2$s”</string>
+    <string name="above_approval_tool_account">as %1$s</string>
+    <string name="above_approval_tool_changes">Can make changes</string>
+    <string name="above_approval_tool_reads">Read only</string>
+
+    <string name="above_changes_added">Added: %1$s</string>
+    <string name="above_changes_count">Lines added: %1$d, removed: %2$d</string>
+    <string name="above_changes_deleted">Deleted</string>
+    <string name="above_changes_folder">Show the folder</string>
+    <string name="above_changes_gap">Lines left out</string>
+    <string name="above_changes_hide">Hide the lines</string>
+    <plurals name="above_changes_more">
+        <item quantity="one">%1$d more line</item>
+        <item quantity="other">%1$d more lines</item>
+    </plurals>
+    <string name="above_changes_moved">Moved from %1$s</string>
+    <string name="above_changes_new">New</string>
+    <string name="above_changes_no_files">The agent didn’t say which files.</string>
+    <string name="above_changes_no_lines">The agent didn’t send the lines.</string>
+    <string name="above_changes_opens_folder">The agent may then write anywhere in %1$s.</string>
+    <string name="above_changes_partly">It changes more than these lines.</string>
+    <string name="above_changes_removed">Removed: %1$s</string>
+    <string name="above_changes_show">Show the lines</string>
+
+    <string name="above_page_not_now">Not now</string>
+    <string name="above_page_note">Sign in there, then come back. The agent goes on by itself.</string>
+
+    <string name="above_plan_approve">Approve</string>
+    <string name="above_plan_approve_note">Approve with note</string>
+    <string name="above_plan_copy">Copy the plan</string>
+    <string name="above_plan_new_chat">Implement in new chat</string>
+    <string name="above_plan_no_plain_no">To reject it, write what to change.</string>
+    <string name="above_plan_no_yes">This plan can’t be approved from here.</string>
+    <string name="above_plan_only_words">The agent stopped waiting. You can still write what to change.</string>
+    <string name="above_plan_open">Open the plan</string>
+    <string name="above_plan_ready">Plan ready for review</string>
+    <string name="above_plan_reject">Reject</string>
+    <string name="above_plan_rejected">Plan rejected</string>
+</resources>

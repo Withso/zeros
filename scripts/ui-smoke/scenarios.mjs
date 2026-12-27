@@ -381,6 +381,7 @@ export const scenarioRegistry = [
   ),
   shared("folder-create", "folder-create", "runFolderCreateSmoke"),
   shared("folder-design-setup", "folder-create", "runFolderDesignSetupSmoke"),
+  fresh("shortcuts-list", "shortcuts-list", "runShortcutsListSmoke", 1000, 640),
   shared("dialog-chrome", "project-folder-setup", "runDialogChromeSmoke"),
   shared(
     "terminal-workbench",

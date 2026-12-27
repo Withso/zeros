@@ -1,6 +1,7 @@
 import { stopIdleRuntime } from "../../local-runtime-idle";
 import type { ThreadBackgroundTerminalsListResponse } from "./generated/v2/ThreadBackgroundTerminalsListResponse";
 import type { ThreadTurnsListResponse } from "./generated/v2/ThreadTurnsListResponse";
+import type { ThreadResumeResponse } from "./generated/v2/ThreadResumeResponse";
 import type { ThreadReadResponse } from "./generated/v2/ThreadReadResponse";
 import type { ThreadQueueListResponse } from "./generated/v2/ThreadQueueListResponse";
 import { homedir } from "node:os";
@@ -365,7 +366,8 @@ export interface CodexSession {
   idleStop?: Promise<void>;
   waking?: Promise<CodexSession>;
   deleted?: boolean;
-  lastCompletedTurn?: string;
+  idleTurn?: { id: string; status: "completed" | "interrupted" };
+  interruptFlights: number;
   idleInventory?: Awaited<ReturnType<typeof readCodexSessionInventory>>;
   idleGoal?: AgentGoal | null;
   exactModelFailure?: Error;
@@ -426,6 +428,7 @@ export interface CodexSession {
   activeTurnSettings?: {
     runtime: CodexAppServerHandle;
     turnId?: string;
+    terminal?: CodexSession["idleTurn"];
     model?: string;
     effort: ReturnType<typeof mapCodexEffortFromEnv>;
     fastTier: string | null;
@@ -1298,6 +1301,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
       resumeThreadId,
       zerosSessionId: executionId,
     });
+    // An empty start or a replacement thread has no last saved turn.
+    if (session.idleTurn && !resumedFresh) this.armIdle(session);
     // Populate the live model catalog for resumed chats too. Fire-and-forget:
     // loadSession returns no initialize, so the gateway re-poll (modelsDynamic)
     // surfaces `_meta.models` once discovery completes.
@@ -1453,11 +1458,14 @@ export class CodexAppServerAdapter implements AgentAdapter {
     return listCodexSessions({ cwd: opts.cwd });
   }
 
-  private async savedTurn(runtime: CodexAppServerHandle, threadId: string, expected: string | undefined): Promise<boolean> {
-    if (!expected) return false;
+  private async savedTurn(runtime: CodexAppServerHandle, threadId: string, expected: CodexSession["idleTurn"]): Promise<boolean> {
+    if (!expected?.id) return false;
     const { data } = await runtime.requestTyped<"thread/turns/list", ThreadTurnsListResponse>(
-      "thread/turns/list", { threadId, limit: 1, itemsView: "notLoaded" });
-    return data[0]?.id === expected && data[0].status === "completed";
+      "thread/turns/list", { threadId, limit: 1, itemsView: expected.status === "interrupted" ? "summary" : "notLoaded" });
+    const turn = data[0];
+    if (turn?.id !== expected.id || turn.status !== expected.status) return false;
+    return turn.status === "completed" || (turn.completedAt != null &&
+      turn.items.some(item => item.type === "userMessage" && item.content.length > 0));
   }
 
   private armIdle(s: CodexSession): void {
@@ -1465,10 +1473,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
     if (!this.ctx.localRuntimeIdle || this.ctx.onHost || this.sessions.get(id) !== s || s.idleStop) return;
     this.ctx.localRuntimeClocks?.arm(id, () =>
       this.sessions.get(id) === s && s.runtimeAlive && s.runtime.idle === true && !s.accountCheck &&
-      !s.deleted && !s.needsHistoryReplay &&
+      !!s.idleTurn && !s.deleted && !s.needsHistoryReplay &&
       !s.exactModelFailure && !s.turnActive && !this.promptCancellations.has(id) &&
       !s.activeTurnId && !s.activeTurns.size && !s.turnCommands.size && !s.activeTurnSettings?.pending &&
-      !s.cancelRequested && Date.now() >= s.postCancelInterruptUntil && !s.pendingConnection &&
+      !s.interruptFlights && !s.cancelRequested && Date.now() >= s.postCancelInterruptUntil && !s.pendingConnection &&
       !s.pendingApprovals.size && !s.pendingQuestions.size && !s.pendingAsyncQuestions.size &&
       !s.guardianRetryOperations.size && !s.notifications.hasPendingRuntimeWork &&
       !s.backgroundTasks.size && !s.backgroundWaiting && !s.backgroundStopOperations.size &&
@@ -1493,7 +1501,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
           "thread/backgroundTerminals/list", { threadId, limit: 1 });
         if (terminals.data.length || terminals.nextCursor !== null) return false;
       }
-      if (!await this.savedTurn(s.runtime, s.threadId, s.lastCompletedTurn)) return false;
+      if (!await this.savedTurn(s.runtime, s.threadId, s.idleTurn)) return false;
       // Keep metadata reads independent of the sleeping transport.
       s.idleInventory = await this.capabilityPorts.sessionTools.inventory({ sessionId: id });
       return true;
@@ -1577,7 +1585,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
     // "unknown codex session" Error → protocol-error → red "Agent error"
     // toast that strands the composer) so the renderer rebuilds + resends.
     const staged = this.sessions.get(opts.sessionId);
-    if (staged?.idleStop) await this.wake(staged);
+    if (staged?.idleStop) {
+      await this.wake(staged);
+      this.ctx.localRuntimeClocks?.cancel(opts.sessionId);
+    }
     const connection = !staged || staged.idleStop || staged.turnActive ? undefined
       : staged.pendingConnection ?? (this.hidesByOldList(staged) ? { keys: [], env: {} } : undefined);
     if (staged && connection) {
@@ -1618,6 +1629,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     }
 
     const nativeWorkingTreeReview = isCodexWorkingTreeReviewPrompt(opts.prompt);
+    session.idleTurn = undefined;
     session.modelSelection.beginTurn();
     session.notifications.startRootTurn({ review: nativeWorkingTreeReview, allowRetryBeforeOutput: !nativeWorkingTreeReview });
     session.activeTurnId = null;
@@ -1631,6 +1643,15 @@ export class CodexAppServerAdapter implements AgentAdapter {
     let input: CodexUserInput[] = [];
     if (!nativeWorkingTreeReview) {
       input = await this.buildUserInput(session, opts.prompt);
+      // Stop can arrive while materializing input, before there is a native turn to interrupt.
+      if (this.ctx.localRuntimeIdle && !this.ctx.onHost && signal.aborted) {
+        // No native turn will run its finally. Leave the orphan window intact,
+        // and never clear Stop for a concurrent prompt or a discarded runtime.
+        if (this.sessions.get(opts.sessionId) === session && !session.turnActive &&
+            this.promptCancellations.get(opts.sessionId)?.size === 1)
+          session.cancelRequested = false;
+        return { stopReason: "cancelled", response: { stopReason: "cancelled" } };
+      }
     }
     const { approvalPolicy, sandboxPolicy } = modePolicyFor(session.modeId);
 
@@ -1719,7 +1740,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
           session.activeTurnSettings.turnId = turnId;
           if (nativeWorkingTreeReview) session.notifications.bindRootReviewTurn(turnId);
           if (session.cancelRequested && session.activeTurnId) {
-            void session.runtime.interruptTurn(session.threadId, turnId);
+            void this.interrupt(session, session.threadId, turnId);
           } else {
             void this.syncActiveTurnSettings(session);
           }
@@ -1828,6 +1849,14 @@ export class CodexAppServerAdapter implements AgentAdapter {
       session.activeTurnId = null;
       if (session.exactModelFailure) throw session.exactModelFailure;
       if (session.cancelRequested || result.status === "cancelled") {
+        // Stop can win the UI race against a normal finish. Only a matching
+        // native completion can identify which turn must be saved on disk.
+        const terminal = turnSettings.terminal;
+        if (terminal && terminal.id === result.turnId && terminal.id === turnSettings.turnId &&
+            (terminal.status === "completed" ? result.status === "completed" : result.status === "cancelled")) {
+          session.idleTurn = terminal;
+          this.armIdle(session);
+        }
         if (!session.cancelRequested && session.translator.stoppedByItself()) {
           const { response } = cancelledTurn();
           return { stopReason: "refusal", response: { ...response, stopReason: "refusal" } };
@@ -1862,7 +1891,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         );
         throw providerErrorFailure("codex", openAiServes(native.message, session.modelProvider) ? native : { ...native, outage: undefined }, "prompt");
       }
-      session.lastCompletedTurn = result.turnId;
+      session.idleTurn = { id: result.turnId, status: "completed" };
       // Collab subagents outlive the PARENT turn: codex ends the parent's
       // turn the moment its own tail message is done, while spawned agent
       // threads keep running and keep streaming items into this session.
@@ -1880,6 +1909,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
       // the drain is what catches it.
       if (!session.cancelRequested && session.sawCollabTurns) {
         await this.drainCollabTurns(session);
+        if (session.cancelRequested && turnSettings.terminal?.id === result.turnId &&
+            turnSettings.turnId === result.turnId && turnSettings.terminal.status === "completed") this.armIdle(session);
       }
       // Codex reports tokens but no cost; API-key turns carry an estimate.
       const turnUsage = settledUsage();
@@ -2095,7 +2126,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     }
     const interrupted = Promise.all(
       [...targets].map(([threadId, turnId]) =>
-        session.runtime.interruptTurn(threadId, turnId),
+        this.interrupt(session, threadId, turnId),
       ),
     );
     // Release approval RPCs as part of Stop itself. Interrupting the turn does
@@ -2105,6 +2136,18 @@ export class CodexAppServerAdapter implements AgentAdapter {
     this.drainPendingApprovals(session, session.runtimeAlive);
     this.drainPendingQuestions(session, session.runtimeAlive, true, true);
     await interrupted;
+  }
+
+  private interrupt(session: CodexSession, threadId: string, turnId: string): Promise<void> {
+    const pending = session.runtime.interruptTurn(threadId, turnId);
+    if (!this.ctx.localRuntimeClocks) return pending;
+    // A mailbox wake can still be settling after the Stop sweep returns.
+    session.interruptFlights++;
+    return pending.finally(() => {
+      session.interruptFlights--;
+      if (this.sessions.get(session.zerosSessionId) === session && !session.turnActive)
+        this.ctx.localRuntimeClocks?.changed(session.zerosSessionId);
+    });
   }
 
   /** Stop exactly one session-owned Codex background terminal. The renderer's
@@ -2995,6 +3038,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     // Resume can emit the restored cumulative snapshot before its RPC returns.
     // Capture it before constructing the transcript translator.
     let restoredUsage: unknown;
+    let restoredTurn: CodexSession["idleTurn"];
     const stopUsageCapture = runtime.onNotification("thread/tokenUsage/updated", (params) => {
       if (params && typeof params === "object" && "threadId" in params && params.threadId === opts.resumeThreadId) restoredUsage = params;
     });
@@ -3035,6 +3079,14 @@ export class CodexAppServerAdapter implements AgentAdapter {
             ),
           });
           threadId = result.threadId;
+          if (this.ctx.localRuntimeIdle && !opts.idleOwner && threadId === opts.resumeThreadId) {
+            // Reuse the resume response. A failure may still be retrying or
+            // leave the native thread in systemError, even with a saved input.
+            const thread = (result.raw as ThreadResumeResponse)?.thread;
+            const last = thread?.turns?.at(-1);
+            if (thread?.id === threadId && last?.id && (last.status === "completed" || last.status === "interrupted"))
+              restoredTurn = { id: last.id, status: last.status };
+          }
           providerSessionId = result.providerSessionId ?? result.threadId;
           threadModel = result.model ?? null;
           modelProvider = nativeModelProvider(result.raw);
@@ -3091,7 +3143,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         modelProvider = nativeModelProvider(result.raw);
       }
       if (opts.idleOwner && (threadId !== opts.idleOwner.threadId || startMode !== opts.idleOwner.modeId ||
-          !await this.savedTurn(runtime, threadId, opts.idleOwner.lastCompletedTurn) ||
+          !await this.savedTurn(runtime, threadId, opts.idleOwner.idleTurn) ||
           this.sessions.get(zerosSessionId) !== opts.idleOwner)) throw codexDisconnectedFailure();
       const mismatch = exactModelFallbackError(opts.env, "OPENAI_MODEL", threadModel ?? "");
       if (mismatch) throw mismatch;
@@ -3239,6 +3291,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
       latestRateLimits: null,
       quotaUpdatesSuppressed: false,
       turnActive: false,
+      interruptFlights: 0,
+      idleTurn: opts.idleOwner?.idleTurn ?? restoredTurn,
       firstToken: new FirstTokenLatency("codex"),
       sawFirstTurnOutput: false,
       runtimeAlive: true,
@@ -3258,7 +3312,6 @@ export class CodexAppServerAdapter implements AgentAdapter {
     };
     if (opts.idleOwner) {
       session.threadModel ??= opts.idleOwner.threadModel;
-      session.lastCompletedTurn = opts.idleOwner.lastCompletedTurn;
       session.checkFailed = opts.idleOwner.checkFailed;
       session.modelSelection = opts.idleOwner.modelSelection;
       session.guardianDeniedActions = opts.idleOwner.guardianDeniedActions;
@@ -3994,7 +4047,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       const orphanAfterCancel =
         !session.turnActive && Date.now() < session.postCancelInterruptUntil;
       if (session.cancelRequested || orphanAfterCancel) {
-        void runtime.interruptTurn(threadId, turnId);
+        void this.interrupt(session, threadId, turnId);
         return;
       }
       const own = threadId === session.threadId && session.turnActive ? session.activeTurnSettings : undefined;
@@ -4035,7 +4088,19 @@ export class CodexAppServerAdapter implements AgentAdapter {
     runtime.onNotification("turn/completed", (params) => {
       const p = params as { threadId?: string; turn?: { id?: string; status?: string } };
       if (typeof p?.threadId === "string") {
-        if (p.threadId === session.threadId && p.turn?.status === "completed") session.lastCompletedTurn = p.turn.id;
+        if (p.threadId === session.threadId && p.turn?.id && this.ctx.localRuntimeIdle) {
+          const { id, status } = p.turn;
+          // The prompt stays active while children drain. A tracked mailbox
+          // turn can supersede the saved parent during that wait, but cannot
+          // replace the original turn's Stop receipt.
+          const settings = session.activeTurnSettings;
+          if (session.idleTurn) {
+            if (session.activeTurns.get(p.threadId) === id)
+              session.idleTurn = status === "completed" ? { id, status } : undefined;
+          } else if (session.turnActive && settings && (!settings.turnId || settings.turnId === id)) {
+            settings.terminal = status === "interrupted" || status === "completed" ? { id, status } : undefined;
+          }
+        }
         const commands = session.turnCommands.get(p.threadId);
         if (commands && commands.turnId === p.turn?.id) {
           session.turnCommands.delete(p.threadId);
@@ -4518,7 +4583,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       const session = this.sessions.get(owner.zerosSessionId), { action } = params;
       // The checker's yes wouldn't pass through Zeros, and only the end of the turn takes its question back.
       if (session?.runtime === runtime && (action?.type === "command" || action?.type === "execve") && startsHidden(session, action.cwd)) {
-        void runtime.interruptTurn(params.threadId, params.turnId);
+        void this.interrupt(session, params.threadId, params.turnId);
         translator.stoppedForFolder(params.threadId !== owner.threadId);
       }
       if (params.threadId !== owner.threadId) return;

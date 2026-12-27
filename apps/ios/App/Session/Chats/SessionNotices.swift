@@ -15,10 +15,11 @@ enum SessionNotices {
         if model.isBehind {
             return SessionNotice(id: "not-up-to-date", words: String(localized: "Not up to date"), action: .init { Task { await store.open() } })
         }
+        if model.isUnavailable { return SessionNotice(id: "unavailable", words: String(localized: "Not available in this version")) }
         if model.isArchived { return SessionNotice(id: "archived", words: String(localized: "Archived")) }
         if model.isViewOnly { return SessionNotice(id: "view-only", words: String(localized: "View only")) }
         if model.isClosed {
-            let chat = model.chat, again = SessionNotice.Action(title: String(localized: "Open again")) { model.reopen(chat) }
+            let chat = model.listedChat, again = SessionNotice.Action(title: String(localized: "Open again")) { model.reopen(chat) }
             return SessionNotice(id: "closed", words: String(localized: "Closed"), action: model.canEditChats ? again : nil)
         }
         return nil
@@ -34,6 +35,11 @@ enum SessionNotices {
 }
 
 extension SessionModel {
+    /// The workspace needs a newer app. Its chats can be read, nothing more.
+    var isUnavailable: Bool {
+        if case .unavailableInThisVersion = workspaces.detail(workspace)?.value { true } else { false }
+    }
+
     /// The saved chat is on screen and the server didn't answer for what is new. A page further up that didn't come
     /// says so in its own words.
     var isBehind: Bool { store.transcript.value != nil && store.transcript.missed && !store.requestedOlder }

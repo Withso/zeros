@@ -2,12 +2,13 @@ import SwiftUI
 import ZerosCore
 
 /// One line about the workspace's changes and their pull request, with its next step beside it. The line opens the
-/// pull request, or the changed files while there is none.
+/// pull request, or the changed files while there is none. While the agent works they still change, so the line waits for
+/// the end of the turn; the "…" menu opens both at any time.
 struct SessionPullRequestPill: SessionDockCard {
     let model: SessionModel
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    static func isShown(_ model: SessionModel) -> Bool { model.pullRequestFace != nil }
+    static func isShown(_ model: SessionModel) -> Bool { !model.isWorking && model.pullRequestFace != nil }
 
     var body: some View {
         if let face = model.pullRequestFace {
