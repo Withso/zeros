@@ -330,6 +330,23 @@ export async function runRepoSettingsSmoke({ page, check }) {
   }
   check("A joined project page shows both places to owners, a read-only cloud side to members, and Clone to this Mac for a cloud-only repository", true);
   check("The unified Folder section keeps identity and shows the personal workspace path for Personal Local and joined projects", true);
+
+  const longFolder = `/Users/sam/code/${"X".repeat(160)}-shop`;
+  await page.evaluate(async (repoRoot) => {
+    const { upsertProject } = await import("/apps/desktop/src/renderer/state/projects-store.ts");
+    const { notifyProjectsChanged } = await import("/apps/desktop/src/renderer/state/use-projects.ts");
+    upsertProject({ repoRoot, name: "shop", originUrl: "https://github.com/example/cloud-settings.git" });
+    notifyProjectsChanged();
+    await window.repoSettingsOpenProject("both-admin");
+  }, longFolder);
+  const places = projectPage.locator("section").filter({
+    has: page.getByRole("heading", { name: "Where it runs", exact: true }),
+  });
+  await expect(places.getByText(longFolder, { exact: true })).toBeVisible();
+  await expect(places.getByText("/fixture/cloud-settings · Default for new workspaces", { exact: true })).toBeVisible();
+  expect(await places.evaluate((section) => section.scrollWidth - section.clientWidth)).toBe(0);
+  check("Where it runs keeps long folder names inside the page and identifies the default checkout", true);
+
   await runCloudEnvironmentSmoke({ page, check });
   await runCloudProjectSettingsSmoke({ page, check });
 }
