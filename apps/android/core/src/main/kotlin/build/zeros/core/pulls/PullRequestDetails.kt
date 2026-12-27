@@ -57,6 +57,7 @@ public data class PullRequestDetails(
     /** Null where nothing is wrong that an agent could put right. */
     val fix: PullRequestFix? = null,
     val mergedAt: Instant? = null,
+    val comments: PullComments? = null,
 )
 
 public data class MergedPullRequest(

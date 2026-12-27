@@ -35,8 +35,11 @@ internal class Github(
         ask("gh.prChecks", GithubParams(number), GithubChecks.serializer(), feature = PARTIAL_CHECKS).result
 
     /** The oldest first, with the ordinary comments between them. */
-    suspend fun reviews(number: Int): List<GithubReview> =
-        ask("gh.prReviews", GithubParams(number), ListSerializer(GithubReview.serializer())).result
+    suspend fun reviews(number: Int): GithubReply<List<GithubReview>> =
+        ask("gh.prReviews", GithubParams(number), ListSerializer(GithubReview.serializer()))
+
+    suspend fun inlineReview(number: Int): GithubReply<GithubInlineReview> =
+        ask("gh.prInlineReview", GithubParams(number), GithubInlineReview.serializer())
 
     suspend fun log(
         number: Int,
@@ -251,13 +254,72 @@ internal data class GithubExpectedCheck(
 )
 
 @Serializable
+internal enum class GithubReviewKind {
+    @SerialName("review")
+    Review,
+
+    @SerialName("comment")
+    Comment,
+}
+
+@Serializable
 internal data class GithubReview(
-    /** `review`, or `comment` for an ordinary one. */
-    val kind: String,
+    val kind: ServerValue<GithubReviewKind>,
+    val id: Long,
     val author: String,
+    val body: String,
+    val url: String?,
     val state: ServerValue<ReviewVerdict>,
     /** In milliseconds. */
     val createdAt: Long,
+)
+
+@Serializable
+internal data class GithubInlineReview(
+    val headSha: String,
+    val baseSha: String,
+    val threads: List<GithubThread>,
+    val threadsTruncated: Boolean,
+)
+
+@Serializable
+internal enum class GithubSide { LEFT, RIGHT }
+
+@Serializable
+internal data class GithubThread(
+    val id: String,
+    val path: String,
+    val side: ServerValue<GithubSide>,
+    val line: Int?,
+    val startLine: Int?,
+    val originalStartLine: Int?,
+    val isResolved: Boolean,
+    val isOutdated: Boolean,
+    val comments: List<GithubComment>,
+    val commentsTruncated: Boolean,
+)
+
+@Serializable
+internal data class GithubComment(
+    val author: GithubAuthor,
+    val body: String,
+    val url: String?,
+    val createdAt: Long,
+)
+
+@Serializable
+internal enum class GithubAuthorKind {
+    @SerialName("human")
+    Human,
+
+    @SerialName("bot")
+    Bot,
+}
+
+@Serializable
+internal data class GithubAuthor(
+    val login: String,
+    val kind: ServerValue<GithubAuthorKind>,
 )
 
 @Serializable

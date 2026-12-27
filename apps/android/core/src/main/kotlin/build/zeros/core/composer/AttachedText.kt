@@ -16,6 +16,7 @@ internal fun TileContent.Quote.fileName(now: LocalDateTime): String = "chat-sele
 /** Who said it, where, and the comment itself. */
 internal val TileContent.Comment.document: String
     get() {
+        source?.let { return it.document }
         val pull = url?.let(::pullRequest)
         val heading =
             when {
@@ -38,7 +39,7 @@ internal val TileContent.Comment.document: String
 
 internal val TileContent.Comment.fileName: String
     get() {
-        val pull = url?.let(::pullRequest)?.substringAfter('#')
+        val pull = source?.number?.toString() ?: url?.let(::pullRequest)?.substringAfter('#')
         val place = path?.substringAfterLast('/')?.asFileName()
         val about =
             when {
