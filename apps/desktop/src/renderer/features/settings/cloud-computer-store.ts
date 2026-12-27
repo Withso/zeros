@@ -6,6 +6,7 @@ import { usableCloudOrganization } from "../team/cloud-owner";
 import { desktopOrganizationChoices } from "../team/personal-organization";
 import { CONTROL_PLANE_URL, ControlPlaneError, type OrganizationSummary } from "../team/control-plane";
 import { getCloudV2Computer, saveCloudV2ComputerRecipe, type CloudV2Computer, type CloudV2RepositoryDraft } from "../../platform/cloud-v2";
+import { projectListRead, type ProjectListRead } from "./saved-project";
 import { editableRepositories, newerRecipe, RecipeSaveQueue } from "./cloud-computer-model";
 
 export type CachedComputer = CloudV2Computer & { recipeNeedsRefresh?: true };
@@ -113,11 +114,13 @@ export function useRecipeDraft(organizationId: string, key: string, data: CloudV
 
 
 export function useCloudComputerRepositories(userId: string | null, organization: OrganizationSummary | null,
-  enabled: boolean): string[] {
+  enabled: boolean): { repositories: string[]; list: ProjectListRead | null } {
   const manages = !!userId && !!organization && managesComputer(organization);
   const read = useRecoveringRead(computers, manages ? computerKey(userId!, organization!.id) : null,
     (key) => getCloudV2Computer((JSON.parse(key) as string[])[3]!), { enabled, maxAgeMs: 30_000 });
   const data = read.data;
-  if (!manages || !data) return [];
-  return (data.recipe?.repositories ?? editableRepositories(data.builds.find(build => build.id === data.activeBuildId))).map(row => row.repository);
+  const list = manages ? projectListRead(read, 30_000) : null;
+  if (!manages || !data) return { repositories: [], list };
+  const repositories = (data.recipe?.repositories ?? editableRepositories(data.builds.find(build => build.id === data.activeBuildId))).map(row => row.repository);
+  return { repositories, list };
 }
