@@ -3,6 +3,7 @@ package build.zeros.core.changes
 import build.zeros.core.CloudClient
 import build.zeros.core.CloudFailure
 import build.zeros.core.Workspace
+import build.zeros.core.chat.Transcript
 import build.zeros.core.pulls.AgentJob
 import build.zeros.core.pulls.JobOutcome
 import kotlinx.coroutines.CoroutineScope
@@ -69,7 +70,7 @@ public class WorkspaceChanges(
     /** What the repository tells an agent that creates a pull request, if anything. */
     private val instructions: suspend () -> String?,
     private val scope: CoroutineScope,
-    parsing: CoroutineContext = Dispatchers.Default,
+    private val parsing: CoroutineContext = Dispatchers.Default,
 ) {
     private data class FileKey(
         val comparison: Comparison,
@@ -87,6 +88,7 @@ public class WorkspaceChanges(
 
     private var isOpen = false
     private var turn: TurnChanges? = null
+    private var followsLatest = false
     private var comparison = Comparison.WholeBranch
 
     private val lists = mutableMapOf<Comparison, ChangedFiles>()
@@ -144,10 +146,31 @@ public class WorkspaceChanges(
         comparison: Comparison = if (turn == null) Comparison.WholeBranch else Comparison.ThisTurn,
     ): Unit =
         here {
+            followsLatest = turn == null
             this.turn = turn
             isOpen = true
             refusal = null
             show(comparison.takeIf { it in comparisons } ?: comparisons.firstOrNull() ?: comparison)
+        }
+
+    /** An explicit turn tapped in the transcript always wins over the latest one. */
+    public suspend fun latest(
+        chatId: String,
+        transcript: Transcript,
+    ): Unit =
+        withContext(scope.coroutineContext.minusKey(Job)) {
+            if (!followsLatest) return@withContext
+            val latest =
+                withContext(parsing) {
+                    transcript.latestOpening()?.let { turnChanges(chatId, it.id, it.payload) }
+                }
+            if (!followsLatest || turn == latest) return@withContext
+            turn = latest
+            if (comparison == Comparison.ThisTurn) {
+                show(if (latest == null) Comparison.WholeBranch else Comparison.ThisTurn)
+            } else {
+                publish()
+            }
         }
 
     /** The page is on screen again as it was left, because the phone was turned for example. */

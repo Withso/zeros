@@ -122,6 +122,37 @@ class ChangesAppTest {
     // Looking.
 
     @Test
+    fun sessionExtrasShowsTheLatestTurnFromMoreAndFromTheReview() {
+        open()
+        waitForLine("Working rows use the run stream")
+        openChanges()
+        waitFor(LEAD)
+        text("Whole branch").assertIsSelected()
+        text("This turn").assertIsDisplayed()
+        save("session-109")
+        tap("This turn")
+        text("This turn").assertIsSelected()
+        compose.pressBack()
+        waitForSession()
+        line("#412 Working rows").performClick()
+        waitFor("run-stream into main")
+        tap("5 files changed")
+        waitFor(LEAD)
+        text("Whole branch").assertIsSelected()
+        text("This turn").assertIsDisplayed()
+    }
+
+    @Test
+    fun sessionExtrasNeverOffersAnOlderTurnsFilesAsThisTurn() {
+        app.cloud.say(running.chats.first(), SampleMessages.person("Explain"), SampleMessages.agent("No edits"))
+        open()
+        waitFor("No edits")
+        openChanges()
+        waitFor(BRANCH)
+        text("This turn").assertDoesNotExist()
+    }
+
+    @Test
     fun moreCountsTheFilesAndLeadsToThem() {
         open()
         button("More").performClick()
@@ -131,7 +162,7 @@ class ChangesAppTest {
         waitFor(BRANCH)
         waitWithout("Changes, 5")
         text("Whole branch").assertIsSelected()
-        text("This turn").assertDoesNotExist()
+        text("This turn").assertIsDisplayed()
         text("zeros · Working rows").assertDoesNotExist()
         save("list")
 
@@ -533,8 +564,10 @@ class ChangesAppTest {
         waitForSession()
 
         openChanges()
-        text("This turn").assertDoesNotExist()
+        waitFor("This turn")
         text("Whole branch").assertIsSelected()
+        tap("This turn")
+        waitFor("1 file · +0 −3")
     }
 
     @Test
