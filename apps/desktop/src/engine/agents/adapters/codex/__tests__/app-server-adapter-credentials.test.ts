@@ -4,6 +4,7 @@
 // before the next turn — never interrupt a running turn, never require the
 // user to reconnect the chat.
 
+import { LocalRuntimeClocks } from "../../../local-runtime-idle";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -12,7 +13,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentAdapterContext, ContentBlock, ProviderCredentialUpdate } from "../../../types";
 
 const rt = vi.hoisted(() => ({
+  compact: vi.fn(async () => ({})),
+  replies: new Map<string, unknown>(),
+  stop: null as null | (() => Promise<void>),
   boots: [] as Array<{
+    nativeTurn?: Record<string, unknown>;
+    nativeResume?: Record<string, unknown>;
+    servers?: unknown;
+    notify(method: string, params: unknown): void;
+    exit(): void;
     env?: Record<string, string>;
     cliBinary?: string;
     disposed: boolean;
@@ -31,9 +40,13 @@ const rt = vi.hoisted(() => ({
 
 vi.mock("../app-server", () => ({
   bootCodexAppServerRuntime: vi.fn(
-    async (opts: { env?: Record<string, string>; cliBinary?: string }) => {
+    async (opts: { onExit(): void; mcpServers?: unknown; env?: Record<string, string>; cliBinary?: string }) => {
       const boot = rt.boots.length;
-      const record = {
+      const handlers = new Map<string, Set<(params: unknown) => void>>();
+      const record: (typeof rt.boots)[number] = {
+        servers: opts.mcpServers,
+        notify: (method: string, params: unknown) => handlers.get(method)?.forEach(handler => handler(params)),
+        exit: () => opts.onExit(),
         env: opts.env,
         cliBinary: opts.cliBinary,
         disposed: false,
@@ -42,18 +55,27 @@ vi.mock("../app-server", () => ({
       };
       rt.boots.push(record);
       const request = vi.fn(async (method: string) => {
+        if (method === "thread/compact/start") return rt.compact();
+        if (rt.replies.has(method)) return rt.replies.get(method);
+        if (method === "thread/turns/list") return { data: [{ id: "saved-turn", status: "completed" }] };
+        if (method === "thread/read") return { thread: { id: rt.startedThread(boot), path: "/fixture/thread", ephemeral: false, status: { type: "idle" } } };
+        if (method === "thread/queue/list") return { data: [], nextCursor: null };
+        if (method === "thread/goal/get") return { goal: null };
+        if (method === "thread/backgroundTerminals/list" || method === "thread/list") return { data: [], nextCursor: null };
         if (method === "config/read") return { config: {} };
         if (method === "configRequirements/read") return rt.requirements?.(boot) ?? { requirements: null };
         if (method === "model/list") return { data: [] };
         return {};
       });
       return {
+        idle: true,
         initializeResponse: { userAgent: "codex_cli 0.162.1", codexHome: "/tmp" },
         cliVersion: "0.162.1",
         binarySource: { source: "path", path: "codex" },
         child: { pid: 1000 + boot, killed: false },
         startThread: async () => ({ threadId: rt.startedThread(boot), model: "gpt-5", raw: {} }),
         resumeThread: async (params: { threadId: string }) => {
+          record.nativeResume = { ...params };
           record.resumed.push({ threadId: params.threadId });
           if (rt.resumeFailure) throw rt.resumeFailure;
           return { threadId: params.threadId, raw: {} };
@@ -62,18 +84,25 @@ vi.mock("../app-server", () => ({
           params: { threadId?: string },
           o: { onTurnStarted?: (id: string) => void },
         ) => {
+          record.nativeTurn = { ...params };
           record.turns.push({ threadId: params.threadId });
           o.onTurnStarted?.(`turn-${boot}`);
           if (rt.runTurnImpl) return rt.runTurnImpl(boot, params);
-          return { turnId: `turn-${boot}`, status: "completed", raw: {} };
+          return { turnId: "saved-turn", status: "completed", raw: {} };
         },
         interruptTurn: async () => {},
         respondToPermission: () => {},
-        onNotification: () => () => {},
+        onNotification(method: string, handler: (params: unknown) => void) {
+          const listeners = handlers.get(method) ?? new Set();
+          handlers.set(method, listeners);
+          listeners.add(handler);
+          return () => listeners.delete(handler);
+        },
         request,
         requestTyped: request,
         dispose: async () => {
           record.disposed = true;
+          await rt.stop?.();
         },
       };
     },
@@ -100,12 +129,16 @@ const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
   rt.boots = [];
+  rt.compact.mockReset();
+  rt.replies.clear();
+  rt.stop = null;
+  vi.useRealTimers();
   rt.runTurnImpl = null;
   rt.resumeFailure = null;
   rt.requirements = null;
 });
 
-function makeAdapter() {
+function makeAdapter(localRuntimeIdle?: () => boolean) {
   const emit = {
     onSessionUpdate: vi.fn(),
     onPermissionRequest: vi.fn(),
@@ -114,6 +147,7 @@ function makeAdapter() {
     onAgentExit: vi.fn(),
   };
   const ctx: AgentAdapterContext = {
+    localRuntimeIdle, localRuntimeClocks: new LocalRuntimeClocks(),
     projectRoot: "/tmp/proj",
     mcpServers: [],
     sessionDirRoot: "/tmp/sessions",
@@ -129,7 +163,7 @@ function makeAdapter() {
       env,
       authenticationContext: "account-b",
     } satisfies ProviderCredentialUpdate);
-  return { adapter, emit, update };
+  return { adapter, emit, update, clocks: ctx.localRuntimeClocks! };
 }
 
 describe("Codex Local connection changes", () => {
@@ -321,5 +355,211 @@ describe("Codex Local connection changes", () => {
     await update(session.sessionId, { OPENAI_API_KEY: "" });
     expect(rt.boots[1]!.env).not.toHaveProperty("CODEX_HOME");
     expect(rt.boots[1]!.env?.OPENAI_API_KEY).toBe("");
+  });
+});
+
+it("retires a finished Local Codex child at thirty minutes and resumes only on send", async () => {
+  vi.useFakeTimers();
+  try {
+    const { adapter } = makeAdapter(() => true);
+    const { session: { sessionId } } = await adapter.newSession({
+      cwd: "/tmp/proj", env: { OPENAI_MODEL: "gpt-5", ZEROS_THINKING_EFFORT: "high", ZEROS_PERMISSION_MODE: "read-only" },
+      mcpServers: [{ name: "fixture", transport: "stdio", command: "fixture" }],
+    });
+    await adapter.prompt({ sessionId, prompt: TEXT("first") });
+    await vi.advanceTimersByTimeAsync(1_799_999);
+    expect(rt.boots[0].disposed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(rt.boots[0].disposed).toBe(true);
+    await adapter.initializeSession(sessionId);
+    expect(rt.boots).toHaveLength(1);
+    await adapter.prompt({ sessionId, prompt: TEXT("next") });
+    expect(rt.boots[1].resumed).toEqual([{ threadId: "thread-1" }]);
+    expect(rt.boots[1].turns).toEqual([{ threadId: "thread-1" }]);
+    expect(rt.boots[1].nativeResume).toMatchObject({ cwd: "/tmp/proj", threadId: "thread-1" });
+    expect(rt.boots[1].servers).toEqual(rt.boots[0].servers);
+    expect(rt.boots[1].nativeTurn).toMatchObject({ model: "gpt-5", effort: "high",
+      approvalPolicy: rt.boots[0].nativeTurn!.approvalPolicy, sandboxPolicy: rt.boots[0].nativeTurn!.sandboxPolicy });
+  } finally { vi.useRealTimers(); }
+});
+
+describe("finished Local Codex threads", () => {
+  async function finished(allowed = () => true) {
+    vi.useFakeTimers();
+    const fixture = makeAdapter(allowed);
+    const { session: { sessionId } } = await fixture.adapter.newSession({ cwd: "/tmp/proj" });
+    const send = () => fixture.adapter.prompt({ sessionId, prompt: TEXT("continue") });
+    await send();
+    return { ...fixture, sessionId, send, child: rt.boots[0]! };
+  }
+
+  it.each([
+    ["thread/queue/list", { data: [{}], nextCursor: null }],
+    ["thread/read", { thread: { id: "thread-1", path: null, status: { type: "idle" } } }],
+    ["thread/turns/list", { data: [{ id: "earlier", status: "completed" }] }],
+    ["thread/goal/get", { goal: { status: "active" } }],
+    ["thread/backgroundTerminals/list", { data: [{ processId: "shell" }] }],
+  ] as const)("stays alive on uncertain or busy %s", async (method, response) => {
+    const { child } = await finished();
+    rt.replies.set(method, response);
+    await vi.advanceTimersByTimeAsync(1_800_000);
+    expect(child.disposed).toBe(false);
+  });
+
+  it("keeps pending interactions, sleep, sign-in, compaction and child turns", async () => {
+    const { adapter, sessionId, child } = await finished();
+    const state = adapter["sessions"].get(sessionId)!;
+    const advance = async () => {
+      await vi.advanceTimersByTimeAsync(1_800_000);
+      expect(child.disposed).toBe(false);
+    };
+    for (const pending of [state.pendingApprovals, state.pendingQuestions, state.pendingAsyncQuestions, state.guardianRetryOperations]) {
+      pending.set("request", {} as never);
+      await advance();
+      pending.clear();
+    }
+    state.activeTurns.set("child", "working");
+    await advance();
+    state.activeTurns.clear();
+    state.translator.expectManualCompaction();
+    await advance();
+    state.translator.disarmManualCompaction();
+    const login = state.translator.beginMcpOauthLogin("server");
+    await advance();
+    state.translator.failMcpOauthLogin("server", login);
+    state.translator.handle("item/started", { threadId: "thread-1", item: { id: "sleep", type: "sleep" } });
+    await advance();
+  });
+
+  it.each([true, false])("resets only the owner of a settled permission (stale id %s)", async stale => {
+    const { adapter, child } = await finished();
+    const { session: { sessionId } } = await adapter.newSession({ cwd: "/tmp/proj" });
+    await adapter.prompt({ sessionId, prompt: TEXT("another") });
+    const other = adapter["sessions"].get(sessionId)!;
+    if (!stale) other.pendingApprovals.set("approval", {
+      method: "item/commandExecution/requestApproval", params: {}, runtime: other.runtime,
+    });
+    await vi.advanceTimersByTimeAsync(1_799_999);
+    expect(adapter.respondToPermission({
+      permissionId: "approval", response: { outcome: { outcome: "cancelled" } },
+    })).toBe(!stale);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(child.disposed).toBe(true);
+    expect(rt.boots[1]!.disposed).toBe(stale);
+    if (!stale) {
+      await vi.advanceTimersByTimeAsync(1_799_998);
+      expect(rt.boots[1]!.disposed).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(rt.boots[1]!.disposed).toBe(true);
+    }
+  });
+
+  it("waits for the compact acknowledgement when a send joins its wake", async () => {
+    const { adapter, sessionId, send } = await finished();
+    await vi.advanceTimersByTimeAsync(1_800_000);
+    let release!: () => void;
+    const ack = new Promise<object>(resolve => { release = () => resolve({}); });
+    rt.compact.mockReturnValueOnce(ack);
+    const compacting = adapter.compactContext({ sessionId });
+    const next = send();
+    try {
+      await vi.waitFor(() => expect(rt.compact).toHaveBeenCalledOnce());
+      expect(rt.boots[1]!.turns).toEqual([]);
+    } finally { release(); await compacting; await next; }
+    expect(rt.boots[1]!.turns).toHaveLength(1);
+  });
+
+  it("reports a refused compact only to its caller after the thread wakes", async () => {
+    const { adapter, sessionId, send } = await finished();
+    await vi.advanceTimersByTimeAsync(1_800_000);
+    rt.compact.mockRejectedValueOnce(new Error("compact refused"));
+    const [compact, next] = await Promise.allSettled([adapter.compactContext({ sessionId }), send()]);
+    expect(compact.status).toBe("rejected");
+    expect(next).toMatchObject({ status: "fulfilled", value: { stopReason: "end_turn" } });
+  });
+
+  it("does not retry a refused wake from a prompt waiting for compaction", async () => {
+    const { adapter, sessionId, send } = await finished();
+    await vi.advanceTimersByTimeAsync(1_800_000);
+    rt.resumeFailure = new Error("no rollout found for thread id thread-1");
+    const results = await Promise.allSettled([adapter.compactContext({ sessionId }), send()]);
+    expect(results.map(result => result.status)).toEqual(["rejected", "rejected"]);
+    expect(rt.compact).not.toHaveBeenCalled();
+    expect(rt.boots).toHaveLength(2);
+    rt.resumeFailure = null;
+    await expect(send()).resolves.toMatchObject({ stopReason: "end_turn" });
+  });
+
+  it.each(["cancel", "disposeSession"] as const)("%s during compaction wake leaves no late compact request", async action => {
+    const { adapter, sessionId, send } = await finished();
+    await vi.advanceTimersByTimeAsync(1_800_000);
+    const compacting = adapter.compactContext({ sessionId });
+    const next = send().catch(error => error);
+    if (action === "cancel") await adapter.cancel({ sessionId });
+    else await adapter.disposeSession(sessionId);
+    await compacting;
+    expect(await next).toMatchObject({ stopReason: "cancelled" });
+    expect(rt.compact).not.toHaveBeenCalled();
+  });
+
+  it("starts over after fresh work and isolates two executions", async () => {
+    const { adapter, child, send } = await finished();
+    const { session: { sessionId } } = await adapter.newSession({ cwd: "/tmp/proj" });
+    await adapter.prompt({ sessionId, prompt: TEXT("another") });
+    await vi.advanceTimersByTimeAsync(1_799_999);
+    await send();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(child.disposed).toBe(false);
+    expect(rt.boots[1]!.disposed).toBe(true);
+    await vi.advanceTimersByTimeAsync(1_799_999);
+    expect(child.disposed).toBe(true);
+  });
+
+  it("restarts the full clock on native queue changes, child completion and Local queue clearance", async () => {
+    let idle = false;
+    const { clocks, sessionId, child } = await finished(() => idle);
+    await vi.advanceTimersByTimeAsync(1_800_000);
+    expect(child.disposed).toBe(false);
+    idle = true;
+    clocks.changed(sessionId);
+    await vi.advanceTimersByTimeAsync(1_799_999);
+    child.notify("thread/queue/changed", { threadId: "thread-1" });
+    await vi.advanceTimersByTimeAsync(1_799_999);
+    child.notify("turn/started", { threadId: "thread-1", turn: { id: "late" } });
+    await vi.advanceTimersByTimeAsync(1_800_000);
+    expect(child.disposed).toBe(false);
+    rt.replies.set("thread/turns/list", { data: [{ id: "late", status: "completed" }] });
+    child.notify("turn/completed", { threadId: "thread-1", turn: { id: "late", status: "completed" } });
+    await vi.advanceTimersByTimeAsync(1_799_999);
+    expect(child.disposed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(child.disposed).toBe(true);
+  });
+
+  it("waits for teardown and ignores a late exit after a failed stop", async () => {
+    const { send, child, emit } = await finished();
+    let reject!: (error: Error) => void;
+    rt.stop = () => new Promise((_, fail) => { reject = fail; });
+    await vi.advanceTimersByTimeAsync(1_800_000);
+    const next = send();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(rt.boots).toHaveLength(1);
+    rt.stop = null;
+    reject(new Error("lost exit"));
+    await next;
+    child.exit();
+    expect(emit.onAgentExit).not.toHaveBeenCalled();
+    expect(rt.boots[1]!.turns).toEqual([{ threadId: "thread-1" }]);
+  });
+
+  it("refuses a missing rollout and retries only the original id", async () => {
+    const { send } = await finished();
+    await vi.advanceTimersByTimeAsync(1_800_000);
+    rt.resumeFailure = new Error("no rollout found for thread id thread-1");
+    await expect(send()).rejects.toMatchObject({ failure: { kind: "protocol-error" } });
+    expect(rt.boots[1]!.turns).toEqual([]);
+    rt.resumeFailure = null;
+    await send();
+    expect(rt.boots[2]!.resumed).toEqual([{ threadId: "thread-1" }]);
   });
 });

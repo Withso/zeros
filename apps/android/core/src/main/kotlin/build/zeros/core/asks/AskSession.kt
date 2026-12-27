@@ -78,9 +78,17 @@ public class AskSession(
     /** What the caller has to send, each once. */
     public val followUps: Flow<FollowUp> = givenOut.receiveAsFlow()
 
+    private val givenBack = Channel<String>(Channel.UNLIMITED)
+
+    /** Words of the person that counted for nothing, because what they answer was over. Never a secret. */
+    public val returned: Flow<String> = givenBack.receiveAsFlow()
+
     private val build = FollowUps(newId)
     private val entries = LinkedHashMap<String, Entry>()
     private var front: Entry? = null
+
+    /** The last one that ended. An answer to it can still be on its way from the screen. */
+    private var justOver: Entry? = null
     private var frontSince: Instant = Instant.EPOCH
 
     /** The files of a patch come with its step, and the question for it only names them. */
@@ -119,8 +127,13 @@ public class AskSession(
         answer: Answer,
     ) {
         scope.launch {
-            val entry =
-                entries[askId]?.takeUnless { it.isBusy || it.isSettled || !it.ask.takes(answer) } ?: return@launch
+            val entry = entries[askId]?.takeUnless { it.isBusy || it.isSettled || !it.ask.takes(answer) }
+            if (entry == null) {
+                val known = entries[askId] ?: justOver?.takeIf { it.ask.id == askId }
+                // The same answer twice is one that is on its way or was given back.
+                if (known != null && known.answer != answer) giveBack(known.ask, answer)
+                return@launch
+            }
             val ask = entry.ask
             val route = entry.route
             when {
@@ -432,6 +445,9 @@ public class AskSession(
         remove(entry)
         val ending = entry.ending ?: transcript.endings[entry.toolCallId] ?: Ending.Unknown
         val isAnswered = ending == Ending.Answered
+        // An answer that someone gave can be the one from here, whose receipt was lost.
+        val mayHaveCounted = isAnswered && entry.unsure != null && entry.unsure == entry.response
+        if (!mayHaveCounted) entry.answer?.let { giveBack(entry.ask, it) }
         val isSilent =
             when {
                 !entry.wasInFront || entry.ask is OnlyOnMac -> true
@@ -447,8 +463,16 @@ public class AskSession(
         mutableState.update { it.copy(notice = AskNotice(++notices, entry.ask.id, kind, ending)) }
     }
 
+    private fun giveBack(
+        ask: Ask,
+        answer: Answer,
+    ) {
+        ask.wordsIn(answer)?.let(givenBack::trySend)
+    }
+
     private fun remove(entry: Entry) {
         if (entry.isCurrent) entries.remove(entry.ask.id)
+        justOver = entry
         publish()
     }
 

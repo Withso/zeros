@@ -170,6 +170,26 @@ it.each(["rpc", "event"])("keeps native Codex %s rate-limit evidence through the
   expect(JSON.stringify(notice)).not.toContain(privateDetail);
 });
 
+it.each(["rpc", "event"])("names Codex and calls a busy OpenAI server unavailable in the saved chat (%s)", async mode => {
+  const driver = new CodexDriver({ command: process.execPath,
+    args: [fileURLToPath(new URL("../drivers/codex/__tests__/fixtures/app-server.mjs", import.meta.url))], environment: {} });
+  const f = await setup(undefined, undefined, () => driver);
+  const opened = await f.open("codex");
+  if (opened.type !== "AGENT_SESSION_CREATED") throw new Error("Expected session");
+  const error = { message: privateDetail, codexErrorInfo: "serverOverloaded", data: { codexErrorInfo: "serverOverloaded" } };
+  const prompt = mode === "rpc" ? `refusal:${JSON.stringify(error)}` : `fixture:${JSON.stringify([{ method: "error", params: { error, willRetry: false } }])}`;
+  const failure = { message: "Codex could not be reached or is temporarily unavailable. Try again later.",
+    cloud: { source: "provider", provider: "codex", reason: "provider-unavailable" } };
+  expect(await f.request("AGENT_PROMPT", { agentId: "codex", sessionId: opened.session.sessionId,
+    userMessageId: "busy", prompt: [{ type: "text", text: prompt }], bubble: { displayText: "Synthetic outage" } }))
+    .toMatchObject({ type: "AGENT_PROMPT_FAILED", failure: { kind: "transport-closed", ...failure } });
+  await f.worker.dispose();
+  const store = await SessionStore.open(join(f.state, "sessions"), WORKSPACE_KEY);
+  const notice = store.snapshot("chat")!.messages.find(message => message.kind === "error_notice");
+  expect(notice).toMatchObject({ ...failure, turnFailure: { turnId: "busy", kind: "transport-closed" } });
+  expect(JSON.stringify(notice)).not.toContain(privateDetail);
+});
+
 it.each(["rpc", "event"])("shows the person what Codex itself said (%s), without a credential in it, and logs only closed words", async mode => {
   const driver = new CodexDriver({ command: process.execPath,
     args: [fileURLToPath(new URL("../drivers/codex/__tests__/fixtures/app-server.mjs", import.meta.url))], environment: {} });

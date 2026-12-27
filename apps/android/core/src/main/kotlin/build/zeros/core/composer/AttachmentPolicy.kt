@@ -1,5 +1,6 @@
 package build.zeros.core.composer
 
+import build.zeros.core.WireJson
 import kotlinx.serialization.json.JsonPrimitive
 
 /**
@@ -147,6 +148,12 @@ public object AttachmentPolicy {
     private val unsafeCharacters = Regex("[^a-zA-Z0-9._-]+")
     private val unusableNames = setOf("", ".", "..")
     private const val MAX_NAME = 80
+    private const val OPEN_PICTURE = "Open this image with an image-reading tool before using it."
+    private const val READ_FILE =
+        "Read this file with the appropriate tools; inspect the portions needed for the request."
+    private const val QUOTED = """"(?:[^"\\]|\\.)*""""
+    private val references =
+        Regex("""Attached file: ($QUOTED) \([^)\n]*\)\nPath: $QUOTED\n(?:\Q$OPEN_PICTURE\E|\Q$READ_FILE\E)""")
 
     /** Without archives, installers, disk images and programs. An empty [name] or [mimeType] is one that isn't known. */
     public fun allows(
@@ -197,12 +204,17 @@ public object AttachmentPolicy {
         mimeType: String,
         path: String,
     ): String {
-        val instruction =
-            if (mimeType.startsWith("image/")) {
-                "Open this image with an image-reading tool before using it."
-            } else {
-                "Read this file with the appropriate tools; inspect the portions needed for the request."
-            }
+        val instruction = if (mimeType.startsWith("image/")) OPEN_PICTURE else READ_FILE
         return "Attached file: ${JsonPrimitive(name)} ($mimeType)\nPath: ${JsonPrimitive(path)}\n$instruction"
     }
+
+    /** [text] as a person reads it, with only the name of each file that it has a [reference] to. */
+    public fun withNames(text: String): String =
+        references.replace(text) { found ->
+            try {
+                WireJson.decodeFromString<String>(found.groupValues[1])
+            } catch (_: IllegalArgumentException) {
+                found.value
+            }
+        }
 }

@@ -86,6 +86,7 @@ struct SessionDock: View {
             }
         }
         .animation(.snappy(duration: 0.25), value: plan)
+        .modifier(SessionCardsSpoken(desk: model.desk))
     }
 
     @ViewBuilder private func view(_ slot: SessionDockPlan.Slot) -> some View {
