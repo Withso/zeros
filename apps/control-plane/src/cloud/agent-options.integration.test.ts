@@ -47,6 +47,22 @@ database("GET /v1/cloud-v2/workspaces/:id/agent-options", () => {
     expect(JSON.stringify(document)).not.toContain("synthetic-");
   });
 
+  it("reports Fast only to opted-in readers, within the Creator's models and without waking the workspace", async () => {
+    await f.login(f.creator, "claude"); await f.activate();
+    await select("claude", ["claude-opus-5-5[1m]", "claude-haiku-4-5"]);
+    const before = await machine(), legacy = await options(f.viewer);
+    const readWith = async (features: string) => CloudAgentOptionsSchema.parse(await (await f.call(
+      `/v1/cloud-v2/workspaces/${f.workspace.id}/agent-options`, "GET", undefined, f.viewer,
+      { "X-Zeros-Client-Features": features })).json());
+    expect(await readWith("prompt-speed-v10")).toEqual(legacy);
+    const current = await readWith("workspace-title-code-points, prompt-speed-v1");
+    expect(current.agents.find(row => row.id === "claude")!.models).toMatchObject([
+      { id: "claude-opus-5-5[1m]", supportsFast: true }, { id: "claude-haiku-4-5", supportsFast: false },
+    ]);
+    expect(JSON.stringify(legacy)).not.toContain("supportsFast");
+    expect(await machine()).toEqual(before);
+  });
+
   it("answers anyone else as an unknown workspace", async () => {
     await f.login(f.creator, "claude");
     for (const user of [f.viewer, f.outsider]) expect((await read(user)).status).toBe(404);
