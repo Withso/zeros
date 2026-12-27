@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { Hono } from "hono";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -31,13 +32,13 @@ suite("durable cloud prompt delivery", () => {
     token = await store.rotateWorkerToken(workspace.id);
     await store.acceptWorkerHello(token, boot);
   });
-  function app(userId = creator, enabled = true) {
+  function app(userId = creator, enabled = true, promptSpeedReady = async (): Promise<boolean | undefined> => true) {
     const api = new Hono();
     api.use("*", async (c, next) => { c.set("user", { id: userId } as never); await next(); });
     api.onError((error, c) => error instanceof HttpError
       ? c.json({ error: { code: error.code } }, error.status)
       : c.json({ error: { code: "internal" } }, 500));
-    api.route("/", createCloudV2Routes({ store, bridgeBaseUrl: "wss://example.test", promptOutbox: enabled } as CloudV2RouteDeps));
+    api.route("/", createCloudV2Routes({ store, bridgeBaseUrl: "wss://example.test", promptOutbox: enabled, promptSpeedReady } as CloudV2RouteDeps));
     api.route("/", createCloudV2WorkerRoutes({ store, runtimeSha256: "a".repeat(64), promptOutbox: enabled } as CloudV2WorkerRouteDeps));
     return api;
   }
@@ -98,6 +99,80 @@ suite("durable cloud prompt delivery", () => {
     const [legacy] = await deliveries("");
     expect(capable.personActivity).toBe(person ? undefined : false);
     expect(legacy).not.toHaveProperty("personActivity");
+  });
+
+  it.each([false, undefined])("refuses speed writes when wake support is %s without touching legacy sends", async ready => {
+    const api = app(creator, true, async () => ready);
+    const send = (body: object) => api.request(`/v1/cloud-v2/workspaces/${workspace.id}/prompts`, { method: "POST",
+      headers: { "content-type": "application/json", "X-Zeros-Client-Features": "prompt-speed-v1" }, body: JSON.stringify(body) });
+    for (const speed of ["fast", "off"]) {
+      const refused = await send(prompt(undefined, { speed }));
+      expect(refused.status).toBe(503);
+      expect(await refused.json()).toMatchObject({ error: { code: "prompt_speed_unavailable" } });
+    }
+    expect((await (await status()).json()).items).toEqual([]);
+    expect((await send(prompt())).status).toBe(201);
+  });
+
+  it.each([undefined, false])("replays accepted Fast messages when wake support is %s on a cold server", async ready => {
+    const input = prompt(undefined, { speed: "fast" });
+    const send = (api: Hono, change = {}) => api.request(`/v1/cloud-v2/workspaces/${workspace.id}/prompts`, {
+      method: "POST", headers: { "content-type": "application/json", "X-Zeros-Client-Features": "prompt-speed-v1" },
+      body: JSON.stringify({ ...input, ...change }),
+    });
+    const first = await send(app());
+    expect(first.status).toBe(201);
+    const cold = app(creator, true, async () => ready);
+    const replay = await send(cold);
+    expect(replay.status).toBe(200);
+    expect(await replay.json()).toEqual(await first.json());
+    expect((await send(cold, { speed: "off" })).status).toBe(409);
+    expect((await send(cold, { userMessageId: randomUUID() })).status).toBe(503);
+    expect((await (await status()).json()).items).toHaveLength(1);
+  });
+
+  it.each(["fast", "off"])("freezes %s with the message, including replay and the first chat read", async speed => {
+    const input = prompt(undefined, { speed }), path = `/v1/cloud-v2/workspaces/${workspace.id}/prompts`;
+    const features = "prompt-cancel-cause-v1, prompt-speed-v1";
+    const send = (change = {}) => app().request(path, { method: "POST",
+      headers: { "content-type": "application/json", "X-Zeros-Client-Features": features }, body: JSON.stringify({ ...input, ...change }) });
+    expect((await submit(input)).status).toBe(400);
+    expect((await send({ speed: "unknown" })).status).toBe(400);
+    expect((await send({ planReview: { id: randomUUID(), decision: "approve" } })).status).toBe(400);
+    const first = await send();
+    expect(first.status).toBe(201);
+    expect(await (await send()).json()).toEqual(await first.json());
+    expect((await send({ speed: speed === "fast" ? "off" : "fast" })).status).toBe(409);
+    const list = async (features: string) => (await (await app().request(`${path}?chatId=native-chat&includePayload=true`, {
+      headers: { "X-Zeros-Client-Features": features },
+    })).json()).items[0].payload;
+    expect(await list(features)).toEqual(input);
+    expect(await list("prompt-speed-v10")).toEqual(prompt(input.userMessageId));
+    expect((await (await status()).json()).items[0].payload).toEqual(prompt(input.userMessageId));
+    expect((await store.listChats(workspace.id)).chats).toMatchObject([{ id: input.chatId, speed, fast: speed === "fast" }]);
+    const batch = await (await worker("pull", { waitMs: 0 }, boot, token, "prompt-outbox-v1,prompt-speed-v1")).json();
+    expect(batch.prompts[0].payload).toEqual(input);
+  });
+
+  it.each(["fast", "off"])("refuses an explicit %s before an older worker can run it", async speed => {
+    const input = prompt(undefined, { speed });
+    const sent = await app().request(`/v1/cloud-v2/workspaces/${workspace.id}/prompts`, { method: "POST",
+      headers: { "content-type": "application/json", "X-Zeros-Client-Features": "prompt-speed-v1" }, body: JSON.stringify(input) });
+    expect(sent.status).toBe(201);
+    const released = JSON.parse(readFileSync(new URL("../client-contracts/released/worker-0.1.32.json", import.meta.url), "utf8"));
+    const features = released.headers["X-Zeros-Worker-Features"];
+    expect(features).toContain("prompt-outbox-v1");
+    expect(features).not.toContain("prompt-speed-v1");
+    const batch = await (await worker("pull", { waitMs: 0 }, boot, token, features)).json();
+    expect(batch.prompts).toEqual([]);
+    const item = (await (await status()).json()).items[0];
+    expect(item).toMatchObject({ state: "failed", payload: prompt(input.userMessageId) });
+    expect(item.payload).not.toHaveProperty("speed");
+    expect((await pool.query("SELECT begun_at FROM cloud_v2_prompt_outbox WHERE user_message_id=$1", [input.userMessageId])).rows[0].begun_at).toBeNull();
+    const next = prompt();
+    expect((await submit(next)).status).toBe(201);
+    const followup = await (await worker("pull", { waitMs: 0 }, boot, token, features)).json();
+    expect(followup.prompts[0].payload).toEqual(next);
   });
 
   it("commits before replying, replays the original receipt after a lost reply, and rejects a changed payload", async () => {

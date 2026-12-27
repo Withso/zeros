@@ -37,6 +37,13 @@ export class Agent {
   static async resume(id: string, options: AgentOptions) { return new Agent(id, options, true); }
   close() {}
   async getUsage() { return this.billed; }
+  async summarize(): Promise<NativeRun> {
+    const mode = this.agentId, id = "summary";
+    return { id, async *stream() {
+      yield { type: "summary", status: "running" };
+      if (mode !== "missing") yield { type: "summary", status: "completed", text: "private summary", run_id: mode === "wrong" ? "other" : id };
+    }, wait: async () => ({ id, status: mode === "error" ? "error" : "finished" }), cancel: async () => {} };
+  }
   async send(message: SDKUserMessage, options: NativeSend): Promise<NativeRun> {
     const instruction = /^<system_instruction>\n[\s\S]*?\n<\/system_instruction>\n\n/.exec(message.text)?.[0];
     const fixture = JSON.parse(instruction ? message.text.slice(instruction.length) : message.text) as {

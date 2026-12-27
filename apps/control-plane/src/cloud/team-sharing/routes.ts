@@ -6,6 +6,7 @@ import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { HttpError } from "../../authz.js";
 import { rateLimit } from "../../ratelimit.js";
+import { wantsChatClosedAt } from "../chat-edits.js";
 import { readCloudV2SharingHistory } from "../history.js";
 import { CLOUD_PROMPT_STOPPER_FEATURE, CloudV2PromptIdSchema, CloudV2SessionNameSchema } from "../prompt-contract.js";
 import { promptStatusFields, promptStatusQuery } from "../prompt-status-query.js";
@@ -113,7 +114,8 @@ export function createCloudTeamRoutes(sharing: CloudTeamSharing, document: (c: C
     const tailRange = options.historyTailRange === true;
     const result = await sharing.read(id,c.get("user"),proof => {
       workspace = named(c,proof);
-      return readCloudV2SharingHistory(sharing.workspaces,id,request,{ tailRange, desktop: () => {
+      return readCloudV2SharingHistory(sharing.workspaces,id,request,{ tailRange, includeClosedAt: wantsChatClosedAt(c.req.header("X-Zeros-Client-Features")),
+        contextCompact: c.req.header("X-Zeros-Client-Features")?.split(",").some(v => v.trim() === "context-compact-v1") === true, desktop: () => {
         const device = localDeviceHeaders(c,true);
         return device && { device, user: proof.user };
       } });
@@ -168,7 +170,8 @@ export function createCloudTeamRoutes(sharing: CloudTeamSharing, document: (c: C
     const active = await sharing.workspaces.prompts.execution?.active(id);
     if (!active && proof.view.role === "member") throw teamManagementDenied();
     const chat = await sharing.workspaces.chatEdits.applyForManager({ organizationId: proof.view.workspace.organizationId,userId: user.id },id,parsed.data,
-      { ...(patch.title === undefined ? {} : { title: patch.title }),...(patch.archived === undefined ? {} : { archived: patch.archived }) },async tx => { if (active) await sharing.authority.assert(proof,tx); else await sharing.manager(proof,tx); });
+      { ...(patch.title === undefined ? {} : { title: patch.title }),...(patch.archived === undefined ? {} : { archived: patch.archived }) },async tx => { if (active) await sharing.authority.assert(proof,tx); else await sharing.manager(proof,tx); },
+      wantsChatClosedAt(c.req.header("X-Zeros-Client-Features")));
     await touched(id);
     return c.json({ chat });
   }));

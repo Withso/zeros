@@ -10,7 +10,7 @@ afterEach(async () => {
   for (const worker of workers.splice(0)) await worker.dispose();
   vi.restoreAllMocks();
 });
-async function fixture() {
+async function fixture(resume = false) {
   const files = await repositoryFixture();
   const relay = new FakeRelay(), intervals = vi.spyOn(globalThis, "setInterval");
   const worker = new CloudWorker({ directory: files.state, transport: relay, prepareCheckout: async () => {}, drivers: {},
@@ -19,7 +19,7 @@ async function fixture() {
   worker.start();
   const heartbeat = intervals.mock.calls.find(([, delay]) => delay === 55_000)![0] as () => void;
   await relay.receive({ ...config, workspace: files.scope.workspace });
-  await relay.receive({ t: "open", clientId: CLIENT_A });
+  await relay.receive({ t: "open", clientId: CLIENT_A, ...(resume ? { attachmentResume: true as const } : {}) });
   const params = { attachmentId: "large", filename: "clip.mp4", mimeType: "video/mp4", uploadId: "upload", totalBytes: 500_000_000, offset: 0, base64: "AQID" };
   async function write(extra: Record<string, unknown> = {}) {
     const request = browserFrame("WORKSPACE_REQUEST", { op: "attachment.write", params: { ...params, ...extra } });
@@ -51,4 +51,18 @@ it("retires private partial files before acknowledging workspace Stop", async ()
   expect(relay.frames).toContainEqual({ t: "stop-ack", id: stop.id });
   expect(await readdir(join(state, "attachment-uploads"))).toEqual([]);
   expect(await readdir(root)).not.toContain(".context");
+});
+
+it("only accepts resumable writes on negotiated sockets and expires them without extension by probes", async () => {
+  const resume = { sha256: "a".repeat(64) };
+  const probe = { base64: undefined, resume: { ...resume, probe: true } };
+  expect(await (await fixture()).write(probe)).toMatchObject({ type: "WORKSPACE_ERROR" });
+  const { write, worker } = await fixture(true);
+  const timer = vi.spyOn(globalThis, "setTimeout");
+  expect(await write({ base64: undefined, resume: { ...resume, chunk: "AQID" } })).toMatchObject({ result: { bytes: 3 } });
+  expect(await write(probe)).toMatchObject({ result: { bytes: 3 } });
+  const expire = timer.mock.calls.find(([, delay]) => delay === 300_000)![0] as () => void;
+  expire();
+  expect(await write(probe)).toMatchObject({ result: { bytes: 0 } });
+  expect(worker.runtimeCensus.attachments).toBe(false);
 });
