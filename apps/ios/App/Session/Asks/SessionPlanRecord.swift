@@ -1,9 +1,9 @@
 import SwiftUI
 
-/// A plan you answered, folded in the chat with what you decided. A tap opens it again, to read.
+/// A folded plan, with the decision when known. A tap opens it again, to read.
 struct SessionPlanRecord: View {
     let plan: SessionPlan
-    let approved: Bool
+    let approved: Bool?
     @State private var opened = false
 
     var body: some View {
@@ -16,10 +16,14 @@ struct SessionPlanRecord: View {
 
     private var words: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(approved ? "lucide-check" : "lucide-x").font(.callout).foregroundStyle(ZerosColor.secondary)
-                .accessibilityHidden(true)
+            if let approved {
+                Image(approved ? "lucide-check" : "lucide-x").font(.callout).foregroundStyle(ZerosColor.secondary)
+                    .accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 2) {
-                (approved ? Text("Plan approved") : Text("Plan rejected")).boardFont(15).foregroundStyle(ZerosColor.secondary)
+                if let approved {
+                    (approved ? Text("Plan approved") : Text("Plan rejected")).boardFont(15).foregroundStyle(ZerosColor.secondary)
+                }
                 Text(verbatim: plan.title).boardFont(16, relativeTo: .callout).foregroundStyle(ZerosColor.ink)
             }
             .fixedSize(horizontal: false, vertical: true)

@@ -125,7 +125,8 @@ final class SessionFlowTests: SessionAsksCase {
         shoot(fresh, "session-61-\(button)", settled: kept)
         press(kept)
         XCTAssertTrue(fresh.navigationBars["Plan"].waitForExistence(timeout: 5))
-        XCTAssertTrue(words(fresh, "Use the run stream.").exists)
+        let step = fresh.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Use the run stream.'")).firstMatch
+        XCTAssertTrue(step.waitForExistence(timeout: 5))
         XCTAssertFalse(fresh.buttons["plan-approve"].exists || fresh.buttons["plan-reject"].exists)
     }
 

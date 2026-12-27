@@ -43,14 +43,14 @@ final class SessionDesk {
     /// Asks whose note is being saved and that have not ended meanwhile.
     @ObservationIgnored private var saving: Set<String> = []
     @ObservationIgnored private let requests: any SessionTroubleRequests
-    @ObservationIgnored private let settings: UserDefaults
 
-    init(store: ChatStore, workspaces: WorkspaceStore, requests: any SessionTroubleRequests, settings: UserDefaults = .standard) {
+    init(store: ChatStore, workspaces: WorkspaceStore, requests: any SessionTroubleRequests, settings: UserDefaults? = nil) {
         self.store = store
         self.workspaces = workspaces
         self.requests = requests
-        self.settings = settings
-        closed = Set(settings.stringArray(forKey: Self.closedPlans) ?? [])
+        if let settings { store.planDecisions = SessionPlanDecisions(store.key, settings: settings) }
+        // Older phones kept rejections and handoffs together. Keep them closed without assigning a decision.
+        closed = Set((settings ?? .standard).stringArray(forKey: "session.closedPlans") ?? [])
         store.sender.pausesAfterError = true
         // The chat may be left before the workspace has taken the answer; its words still have to go.
         store.asks.says = { [weak store, weak workspaces, weak self] text in
@@ -245,9 +245,16 @@ final class SessionDesk {
             guard let review = plan.reviewID, !sender.queue.entries.contains(where: { $0.state == .waiting }) else { return nil }
             return Plan(plan: SessionPlan(markdown: plan.text), source: .parked(review))
         }
-        guard let written = read().written, !closed.contains(closedPlan(written.id)),
+        guard let written = read().written, !closed.contains("plan-\(store.key.chatID)-\(written.id)"),
+              !store.planDecisions.closed(written.id),
               sender.queue.entries.isEmpty else { return nil }
         return Plan(plan: SessionPlan(markdown: written.markdown), source: .written(written.id))
+    }
+
+    var waitingPlanID: String? {
+        guard asks.waiting.isEmpty, let plan = setAside, case .written(let id) = plan.source,
+              shown.contains(.ask) else { return nil }
+        return id
     }
 
     func draft(for question: LiveQuestion) -> LiveAskDraft { asks.kept(for: question) }
@@ -320,19 +327,23 @@ final class SessionDesk {
             say([(SendContent(text: words), .plan(id, answer == .approve ? .approve : .reject))]
                 + (note.isEmpty ? [] : [(SendContent(text: note), options)]), note: note)
         case .written(let id):
-            guard answer == .approve else { return closePlan(id) }
+            guard answer == .approve else { return store.planDecisions.keep(.rejected, for: id) }
             let content = note.isEmpty ? SendContent(text: SessionPlan.goAhead)
                 : SendContent(text: note).continued(SessionPlan.goAhead + "\n\n", shown: note)
-            say([(content, options)], note: note)
+            say([(content, options)], note: note, approving: id)
         }
     }
 
     /// Sends these one after the other; when the phone can't keep them, your words come back into the field.
-    private func say(_ messages: [(content: SendContent, options: SendOptions?)], note: String) {
+    private func say(_ messages: [(content: SendContent, options: SendOptions?)], note: String, approving plan: String? = nil) {
         Task {
             do {
                 for message in messages {
-                    try await sender.send(message.content, options: message.options ?? SendOptions(continuing: store.metadata))
+                    let id = try await sender.send(message.content, options: message.options ?? SendOptions(continuing: store.metadata))
+                    if let plan {
+                        store.planDecisions.keep(.sending(id), for: plan)
+                        if sender.newest == id { store.planDecisions.accepted(id) }
+                    }
                 }
             } catch SendError.inProgress {
                 giveBack(note)
@@ -383,18 +394,8 @@ final class SessionDesk {
         return { [weak self] plan in
             guard let self, front == .plan(plan) else { return }
             start(plan.plan.handoff(), working.flatMap { SendOptions($0) } ?? options ?? SendOptions(continuing: store.metadata))
-            if case .written(let id) = plan.source { closePlan(id) }
+            if case .written(let id) = plan.source { store.planDecisions.keep(.handedOff, for: id) }
         }
-    }
-
-    private static let closedPlans = "session.closedPlans"
-
-    private func closedPlan(_ id: String) -> String { "plan-\(store.key.chatID)-\(id)" }
-
-    private func closePlan(_ id: String) {
-        closed.insert(closedPlan(id))
-        let kept = (settings.stringArray(forKey: Self.closedPlans) ?? []) + [closedPlan(id)]
-        settings.set(Array(kept.suffix(128)), forKey: Self.closedPlans)
     }
 
     // MARK: Words from the field
