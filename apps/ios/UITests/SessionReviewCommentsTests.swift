@@ -14,7 +14,12 @@ final class SessionReviewCommentsTests: SessionAsksCase {
         press(app.buttons["More"].firstMatch)
         press(app.buttons["Pull request"].firstMatch)
         XCTAssertTrue(words(app, "Build, passed").waitForExistence(timeout: 10))
-        app.navigationBars["Pull request"].swipeUp()
+        // Drag by the title all the way up. A short swipe can leave the last comment below the half sheet.
+        let corner = app.coordinate(withNormalizedOffset: .zero), middle = app.frame.width / 2
+        let close = app.buttons["Close"].firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        corner.withOffset(CGVector(dx: middle, dy: close.frame.midY))
+            .press(forDuration: 0.05, thenDragTo: corner.withOffset(CGVector(dx: middle, dy: 40)))
         return app
     }
 
@@ -26,7 +31,7 @@ final class SessionReviewCommentsTests: SessionAsksCase {
         XCTAssertTrue(first.label.contains("2 replies"))
         XCTAssertTrue(first.label.contains("from Easing"))
         XCTAssertFalse(first.label.contains("<!--"))
-        XCTAssertTrue(element(app, "review-comment:5").exists)
+        XCTAssertTrue(element(app, "review-comment:5").waitForExistence(timeout: 5))
         XCTAssertFalse(element(app, "review-github:done").exists)
         shoot(app, "session-155-comments", settled: first)
         hold(first)
