@@ -286,13 +286,41 @@ database("private Bot conversations", () => {
         .toMatchObject([{ payload: { userMessageId: receipt.id, model: fastChange ? normal.model : other.model } }]);
     });
 
-  it("keeps an unconfirmed Stop from changing the binding under a moving machine", async () => {
+  it.each([false, true])("accepts a new choice after Stop without losing either request (Fast change %s)", async fastChange => {
     await models();
-    await running();
+    const { id, answer, finish, worker } = await running();
     expect((await control("stop")).status).toBe(200);
-    expect((await chosen("Later", other)).status).toBe(409);
-    expect(await profile()).toMatchObject(normal);
-    expect((await history()).messages).toHaveLength(1);
+    expect((await history()).messages[0].stopPending).toBe(true);
+    const choice = fastChange ? { ...normal, fast: false } : other;
+    const response = await chosen("Later", choice);
+    expect(response.status).toBe(202);
+    const { receipt } = await response.json();
+    expect(await profile()).toMatchObject(choice);
+    expect((await answer()).ok).toBe(false);
+    const delayed = await worker("prompts/pull", { waitMs: 0 });
+    if (delayed.ok) expect((await delayed.json()).prompts).toEqual([]);
+    let next = worker;
+    if (fastChange) {
+      expect(await parent()).toMatchObject([{ id, state: "stopping" }]);
+      await f.cp.store.transition(id, ["stopping"], "stopped", { revoke: true });
+      await new CloudV2PromptOutbox(pool).wakePending();
+      expect((await finish()).ok).toBe(false);
+      const fresh = await bootParent(id);
+      expect(fresh.config.botParent.fast).toBe(false);
+      expect((await history()).messages[0]).not.toHaveProperty("stopPending");
+      next = fresh.worker;
+    } else {
+      expect((await history()).messages[0].stopPending).toBe(true);
+      expect((await finish("cancelled")).status).toBe(200);
+    }
+    const batch = await (await next("prompts/pull", { waitMs: 0 })).json();
+    expect(batch.prompts).toMatchObject([{ payload: { userMessageId: receipt.id, model: choice.model } }]);
+    expect((await answer()).ok).toBe(false);
+    const page = await history();
+    expect(page.messages).toMatchObject([{ status: "cancelled", text }, { id: receipt.id, text: "Later" }]);
+    expect(page.messages[0]).not.toHaveProperty("stopPending");
+    expect((await pool.query("SELECT state FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 AND user_message_id<>$2", [id, receipt.id])).rows[0].state)
+      .toBe("cancelled");
   });
 
   it("locks two windows in order, saves their choices and replays the original receipt", async () => {
@@ -453,6 +481,20 @@ database("private Bot conversations", () => {
     expect(await choose(bot.revision, "claude", "claude-haiku-5-5")).toBe(1);
     expect(await choose(bot.revision + 1, "claude", "claude-opus-5-5[1m]")).toBe(1);
     expect(await choose(bot.revision + 2, "cursor", "default")).toBe(1);
+  });
+
+  it.each(["user", "idle_stop", "worker_silent", null])("only treats an owner's Stop as closed for selection (%s)", async cause => {
+    const { id } = await running();
+    expect((await control("stop")).status).toBe(200);
+    if (cause !== "user") await pool.query("UPDATE cloud_v2_prompt_outbox SET cancel_cause=$2 WHERE workspace_id=$1", [id, cause]);
+    const bot = await profile();
+    const change = withSystemTx(pool, async tx => {
+      await tx.query("SELECT set_config('app.user_id',$1,true),set_config('app.bot_org_id',$2,true),set_config('app.bot_model_change',$3,true)",
+        [f.creator.id, f.organizationId, bot.id + ":" + bot.revision]);
+      return (await tx.query("UPDATE cloud_v2_bots SET fast=false,revision=revision+1 WHERE id=$1", [bot.id])).rowCount;
+    });
+    if (cause === "user") expect(await change).toBe(1);
+    else await expect(change).rejects.toMatchObject({ code: "42501" });
   });
 
   it.each([

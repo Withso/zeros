@@ -83,6 +83,7 @@ BEGIN
   ) OR EXISTS (
     SELECT 1 FROM cloud_v2_prompt_outbox p WHERE p.workspace_id=machine
       AND p.state IN ('queued','inboxed','dispatching','accepted')
+      AND (NOT p.cancel_requested OR p.cancel_cause IS DISTINCT FROM 'user')
       AND p.user_message_id IS DISTINCT FROM retry_id
   ) THEN
     RAISE EXCEPTION 'Bot is not idle' USING ERRCODE = '42501';

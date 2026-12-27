@@ -102,7 +102,7 @@ export const botStartFailedSql = `t.ordinal=1 AND p.receipt->>'workspaceState'='
 // Stop fences replies at once. A running worker can still be interrupting
 // the provider until it acknowledges the new epoch or reports an outcome.
 export const botStopPendingSql = `p.cancel_requested AND p.cancel_cause='user'
-  AND p.state IN ('dispatching','accepted') AND w.state='running'
+  AND p.state IN ('dispatching','accepted') AND w.state='running' AND p.worker_boot_id=w.worker_boot_id
   AND EXISTS (SELECT 1 FROM cloud_v2_prompt_chats c WHERE c.workspace_id=p.workspace_id
     AND c.chat_id=p.chat_id AND c.epoch>p.epoch AND c.stop_acked_epoch<=p.epoch)`;
 

@@ -100,7 +100,8 @@ export class CloudBotConversations {
     if (parent?.state === "creating" && reboot)
       throw new HttpError(409, "bot_waking", "Wait until the Bot is awake.");
     if (parent && (await tx.query(`SELECT 1 FROM cloud_v2_prompt_outbox WHERE workspace_id=$1
-        AND state IN ('queued','inboxed','dispatching','accepted') AND user_message_id IS DISTINCT FROM $2 LIMIT 1`,
+        AND state IN ('queued','inboxed','dispatching','accepted') AND user_message_id IS DISTINCT FROM $2
+        AND (NOT cancel_requested OR cancel_cause IS DISTINCT FROM 'user') LIMIT 1`,
       [parent.workspace, source && "retry" in source ? source.retry : null])).rowCount)
       throw new HttpError(409, "bot_busy", "Wait until the previous request has stopped.");
     await tx.query("SELECT set_config('app.bot_queue_head',$1,true),set_config('app.bot_retry_turn',$2,true)",
