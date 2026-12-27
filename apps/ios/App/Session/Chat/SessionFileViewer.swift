@@ -51,7 +51,7 @@ struct SessionFileViewer: View {
     @ViewBuilder private var shown: some View {
         switch content {
         case .text(let text) where text.rows == 0:
-            SessionQuietWords("This file is empty")
+            QuietScreen(line: "This file is empty")
         case .text(let text):
             SessionCodeView(text: text, language: SessionFilePlaces.language(of: path), line: line)
                 .ignoresSafeArea(edges: .bottom)
@@ -90,47 +90,24 @@ struct SessionFileViewer: View {
     }
 }
 
-/// One line in the middle of an empty page, with its button under it.
-struct SessionQuietWords<Action: View>: View {
-    let words: LocalizedStringResource
-    @ViewBuilder let action: Action
-
-    var body: some View {
-        VStack(spacing: 18) {
-            Text(words).font(.body).foregroundStyle(ZerosColor.secondary).multilineTextAlignment(.center)
-            action
-        }
-        .padding(.horizontal, 32)
-        // A little above the middle, as drawn.
-        .padding(.bottom, 140)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
-
-extension SessionQuietWords where Action == EmptyView {
-    init(_ words: LocalizedStringResource) { self.init(words: words) { EmptyView() } }
-}
-
 /// Why a file or picture isn't there, and what you can do: start a sleeping workspace, or try again.
 struct SessionFileTrouble: View {
     let failure: SessionFileFailure
     let words: LocalizedStringResource
     let model: SessionModel
     let retry: () -> Void
-    @State private var since = Date()
     @State private var starting = false
     @State private var refused = false
 
     var body: some View {
-        SessionQuietWords(words: line) {
+        QuietScreen(line: "\(line)") {
             if failure == .asleep {
-                if isStarting {
-                    RunStream(phase: 0, since: since).accessibilityHidden(true)
-                } else if model.canWrite {
-                    button(refused ? "Try again" : "Start", id: "file-start") { Task { await start() } }
+                if isStarting || model.canWrite {
+                    QuietButton(title: refused ? "Try again" : "Start", busy: isStarting) { Task { await start() } }
+                        .accessibilityIdentifier("file-start")
                 }
             } else if failure.canRetry {
-                button("Try again", id: "file-retry", action: retry)
+                QuietButton(title: "Try again", busy: false, action: retry).accessibilityIdentifier("file-retry")
             }
         }
     }
@@ -141,15 +118,6 @@ struct SessionFileTrouble: View {
     private var line: LocalizedStringResource {
         guard failure == .asleep else { return words }
         return isStarting ? "Starting the workspace" : refused ? "The workspace didn’t start" : words
-    }
-
-    private func button(_ title: LocalizedStringKey, id: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title).boardFont(15, weight: .medium).foregroundStyle(ZerosColor.ink)
-                .frame(minWidth: 104, minHeight: 22)
-        }
-        .buttonStyle(.glass).buttonBorderShape(.capsule)
-        .accessibilityIdentifier(id)
     }
 
     private func start() async {
