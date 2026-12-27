@@ -7,6 +7,7 @@ import type { Tx } from "../db.js";
 import { exchangeGithubToken, revokeGithubAccessToken } from "../github.js";
 import { GithubBackoff, GithubTemporaryError, isGithubTemporary } from "../github-availability.js";
 import type { RepositoryRequest } from "../github-repository-authority.js";
+import { CLOUD_SOURCE_PARALLEL, mapBounded } from "./source-authority.js";
 import { CloudGithubApi } from "./github-api.js";
 import { coalescedAuthorityCheck } from "./github-authority-checks.js";
 import type { CloudGithubSourceBranches, CloudGithubSourcePullRequests } from "./github-connection-contract.js";
@@ -22,6 +23,7 @@ import {
 } from "./github-http.js";
 import {
   CloudGithubConnectionStore,
+  historyBot,
   type CloudGithubConnectionScope,
   type CloudGithubAccount,
   type CloudGithubCredentialSnapshot,
@@ -851,7 +853,27 @@ export class CloudGithubConnections {
     return (await this.verify(input)).fingerprint;
   }
   async verify(input: RepositoryRequest): Promise<{ fingerprint: string; repositories: CloudGithubRepositoryIdentity[]; current: true }> {
-    const scope = this.scope(input);
+    return this.verifySelected(input, this.scope(input));
+  }
+
+  async verifyBotHistory(bot: { id: string; organizationId: string; ownerUserId: string },
+    targets: readonly Pick<CloudGithubRepositoryIdentity, "repository" | "repositoryId">[]): Promise<void> {
+    const scope = { organizationId: bot.organizationId, userId: bot.ownerUserId, [historyBot]: bot.id };
+    const generation = await this.store.fingerprint(scope);
+    const unique = new Map(targets.map(target => [target.repositoryId + ":" + target.repository, target]));
+    await mapBounded([...unique.values()], CLOUD_SOURCE_PARALLEL, async target => {
+      const [owner, name] = target.repository.split("/");
+      if (!owner || !name) throw changed();
+      const verified = await this.verifySelected({ ...scope, owner, repositories: [name],
+        repositoryIds: [target.repositoryId], access: "read" }, scope);
+      if (verified.fingerprint !== generation) throw changed();
+      if (verified.repositories[0]?.repository !== target.repository)
+        throw new HttpError(403, "github_repository_changed", "The repository changed.");
+    });
+    await this.store.assertCurrent(scope, generation);
+  }
+
+  private async verifySelected(input: RepositoryRequest, scope: CloudGithubConnectionScope) {
     if (
       !githubName.safeParse(input.owner).success ||
       !input.repositories.length ||

@@ -246,7 +246,7 @@ export function BotsPageContent({ scope, organizationName, personal = false, act
       sessions={hidden ? undefined : sessions}
       sessionsError={!hidden && !closed && !sessionsSource.data && !!sessionsSource.readError}
       onRetrySessions={sessionsSource.refresh}
-      onOpenSession={openSession}
+      onOpenSession={sessionsSource.data?.proRequired ? undefined : openSession}
       agent={hidden ? null : profile.data?.agent ?? null}
     />
   );

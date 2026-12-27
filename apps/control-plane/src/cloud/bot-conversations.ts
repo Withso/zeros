@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import type pg from "pg";
 import { z } from "zod";
 import type { AuthedUser } from "../auth.js";
+import { isGithubAccessRevoked } from "../github-availability.js";
 import { HttpError } from "../authz.js";
 import { withSystemTx, type Tx } from "../db.js";
 import { append, checkQueueSize, checkUser, conflict, pending, queuedOwner, receipt, replay, retire, type BotEdit, type Receipt } from "./bot-queue.js";
@@ -35,7 +36,7 @@ type Selection = { bot: CloudBot; project?: CloudProject };
 type Initial = Parameters<CloudV2Store["createWorkspace"]>[0];
 export type BotCompletion = { org: string; user: string; id: string; workspace: string; boot: string; messageId: string };
 type Turn = Receipt & { results: DeliveredResult[] | null; message: string; reply: string | null; file_name: string | null; replied_at: Date | null;
-  state: string | null; machine: string | null; protected: boolean; wake_failed: boolean; start_failed: boolean; stop_pending: boolean };
+  state: string | null; machine: string | null; wake_failed: boolean; start_failed: boolean; stop_pending: boolean };
 const missing = () => new HttpError(404, "not_found", "Bot conversation not found");
 const changed = () => new HttpError(409, "project_changed", "The selected project changed. Review its repositories.");
 const unavailable = () => new HttpError(409, "bot_delivery_unavailable", "Bot message delivery is unavailable.");
@@ -101,8 +102,8 @@ export class CloudBotConversations {
   private async authorize(tx: Tx, selection: Selection, write: boolean, access: "active" | "history" | "stop" = "active") {
     const { bot, project } = selection;
     const proRequired = await authorizeCloudBotOwner(tx, bot.organizationId, bot.ownerUserId, write, access);
-    const current = (await tx.query<BotState>(
-      `SELECT revision,lifecycle,restore_paused,parent_workspace_id,parent_chat_id,advance_after FROM cloud_v2_bots WHERE id=$1 AND org_id=$2 AND owner_user_id=$3 ${write ? "FOR UPDATE" : "FOR SHARE"}`,
+    const current = (await tx.query<BotState & { personal: boolean }>(
+      `SELECT (SELECT is_personal FROM organizations WHERE id=$2) AS personal,revision,lifecycle,restore_paused,parent_workspace_id,parent_chat_id,advance_after FROM cloud_v2_bots WHERE id=$1 AND org_id=$2 AND owner_user_id=$3 ${write ? "FOR UPDATE" : "FOR SHARE"}`,
       [bot.id, bot.organizationId, bot.ownerUserId])).rows[0];
     if (!current) throw missing();
     if (project) await approvedScope(tx, bot.organizationId, bot.ownerUserId, project.id, project);
@@ -366,23 +367,19 @@ export class CloudBotConversations {
 
   async history(org: string, user: string, id: string, after: number) {
     const selection = await this.select(org, user, id);
-    const { page, sources } = await withSystemTx(this.pool, async tx => {
+    const { page, sources, personal } = await withSystemTx(this.pool, async tx => {
       const state = await this.authorize(tx, selection, false, "history");
       const { rows } = await tx.query<Turn>(`SELECT t.id,t.ordinal,t.sent_at,t.message,t.reply,t.results,t.file_name,t.replied_at,CASE WHEN ${botStoppedSql} THEN 'cancelled' ELSE p.state END AS state,w.state AS machine,
-          $3::boolean AND EXISTS (SELECT 1 FROM cloud_v2_bot_turns prior
-            WHERE prior.bot_id=t.bot_id AND prior.workspace_id=t.workspace_id AND prior.ordinal<=t.ordinal
-              AND jsonb_array_length(prior.source_reads)>0) AS protected,
           (${botWakeFailedSql}) AS wake_failed, (${botStartFailedSql}) AS start_failed, (${botStopPendingSql}) AS stop_pending
         FROM cloud_v2_bot_turns t LEFT JOIN cloud_v2_workspaces w ON w.id=t.workspace_id
         LEFT JOIN cloud_v2_prompt_outbox p ON p.workspace_id=t.workspace_id AND p.user_message_id=t.id::text
-        WHERE t.bot_id=$1 AND t.ordinal>$2 ORDER BY t.ordinal LIMIT 51`, [id, after, state.proRequired]);
+        WHERE t.bot_id=$1 AND t.ordinal>$2 ORDER BY t.ordinal LIMIT 51`, [id, after]);
       const pair = (row: Turn) => [
         { id: row.id, role: "user", text: row.message, createdAt: row.sent_at.toISOString(), status: status(row),
           ...(row.stop_pending ? { stopPending: true } : {}),
           ...(row.start_failed ? { failureReason: "start_failed" } : {}),
-          ...(row.wake_failed ? { failureReason: "wake_failed" } : {}),
-          ...(row.protected && row.reply !== null ? { replyWithheld: true } : {}) },
-        ...(row.reply === null || row.protected ? [] : [{ id: row.id + ":reply", role: "bot", text: row.reply, createdAt: row.replied_at!.toISOString(),
+          ...(row.wake_failed ? { failureReason: "wake_failed" } : {}) },
+        ...(row.reply === null ? [] : [{ id: row.id + ":reply", role: "bot", text: row.reply, createdAt: row.replied_at!.toISOString(),
           ...(row.results?.length ? { results: row.results.map(resultSummary) } : {}),
           ...(row.file_name ? { file: { id: row.id, name: row.file_name } } : {}) }]),
       ];
@@ -407,10 +404,22 @@ export class CloudBotConversations {
       const recovery = summary.activity === "failed"
         ? (await parentMachine(tx, selection.bot, state, "read"))?.recovery ?? null : null;
       const through = nextAfter ?? rows.at(-1)?.ordinal;
-      const sources = through && !state.proRequired ? await this.contextSources(tx, selection.bot, undefined, through) : [];
-      return { page: { messages, nextAfter, queue, ...summary, recovery, ...(state.proRequired ? { proRequired: true } : {}) }, sources };
+      const sources = state.personal ? await this.contextSources(tx, selection.bot)
+        : through ? await this.contextSources(tx, selection.bot, undefined, through) : [];
+      // A delivered session title can name a project even if the Bot read no files.
+      if (state.personal && rows.some(row => row.results?.some(result => result.reference.kind === "session"))) {
+        const { rows: sessions } = await tx.query<ContextSource>(`SELECT DISTINCT result->>'projectId' AS "projectId",
+            result->>'repository' AS repository,s.repository_id::text AS "repositoryId"
+          FROM cloud_v2_bot_turns t CROSS JOIN LATERAL jsonb_array_elements(t.results) result
+          LEFT JOIN cloud_v2_github_sources s ON s.workspace_id=(result->>'workspaceId')::uuid
+            AND s.source_repository=lower(result->>'repository')
+          WHERE t.bot_id=$1 AND t.ordinal>$2 AND t.ordinal<=$3 AND result->'reference'->>'kind'='session'`,
+        [id, after, through]);
+        sources.push(...sessions);
+      }
+      return { page: { messages, nextAfter, queue, ...summary, recovery, ...(state.proRequired ? { proRequired: true } : {}) }, sources, personal: state.personal };
     });
-    await this.checkContext(selection.bot, sources);
+    await this.checkHistory(selection, personal, sources);
     return page;
   }
 
@@ -430,17 +439,47 @@ export class CloudBotConversations {
 
   async file(org: string, user: string, id: string, turn: string) {
     const selection = await this.select(org, user, id);
-    const { file, sources } = await withSystemTx(this.pool, async tx => {
-      await this.authorize(tx, selection, false);
+    const { file, sources, personal } = await withSystemTx(this.pool, async tx => {
+      const state = await this.authorize(tx, selection, false, "history");
       const row = (await tx.query<{ workspace_id: string; ordinal: number; name: string; markdown: string }>(
         `SELECT workspace_id,ordinal,file_name AS name,file_markdown AS markdown
         FROM cloud_v2_bot_turns WHERE bot_id=$1 AND id=$2 AND file_name IS NOT NULL`, [id, turn])).rows[0];
       if (!row) throw missing();
-      const sources = await this.contextSources(tx, selection.bot, row.workspace_id, row.ordinal);
-      return { file: { name: row.name, markdown: row.markdown }, sources };
+      const sources = await this.contextSources(tx, selection.bot, state.personal ? undefined : row.workspace_id, row.ordinal);
+      return { file: { name: row.name, markdown: row.markdown }, sources, personal: state.personal };
     });
-    await this.checkContext(selection.bot, sources);
+    await this.checkHistory(selection, personal, sources);
     return file;
+  }
+
+  private async checkHistory(selection: Selection, personal: boolean, sources: ContextSource[]) {
+    const { bot } = selection;
+    if (!personal) return this.checkContext(bot, sources);
+    if (!sources.length) return;
+    const github = this.routes.githubConnections;
+    const denied = () => new HttpError(403, "bot_source_denied", "You no longer have access to a repository this Bot has read from.");
+    const retry = () => new HttpError(503, "bot_source_unverified", "Couldn’t verify repository access. Try again.");
+    if (!github) throw retry();
+    // Normal project APIs require active Cloud. Read only repository identities
+    // for this owner's approved history and compare again after remote verification.
+    const current = () => withSystemTx(this.pool, async tx => {
+      await this.authorize(tx, selection, false, "history");
+      const rows = (await tx.query<ContextSource>(`SELECT p.id AS "projectId",r.repository,r.repository_id AS "repositoryId"
+        FROM cloud_projects p JOIN cloud_project_repositories r ON r.project_id=p.id
+        WHERE p.org_id=$1 AND (p.level='organization' OR p.owner_user_id=$2) AND p.id=ANY($3::uuid[])
+        ORDER BY p.id,r.position`, [bot.organizationId, bot.ownerUserId, [...new Set(sources.map(s => s.projectId))]])).rows;
+      if (sources.some(s => !rows.some(r => r.projectId === s.projectId && r.repositoryId === s.repositoryId && r.repository === s.repository)))
+        throw denied();
+      return rows;
+    });
+    const repositories = await current();
+    try {
+      await github.verifyBotHistory(bot, repositories);
+    } catch (error) {
+      if (error instanceof HttpError && error.code === "github_repository_changed" || isGithubAccessRevoked(error)) throw denied();
+      throw retry();
+    }
+    if (!isDeepStrictEqual(await current(), repositories)) throw denied();
   }
 
   // A resumed provider can quote any preceding read, even in a plain-text reply

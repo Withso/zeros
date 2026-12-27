@@ -4,6 +4,10 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { withSystemTx } from "../db.js";
 import { authorizeCloudBotOwner } from "./bots.js";
 import { configureCloudPersonal } from "../db-context.js";
+import { CloudGithubConnectionStore } from "./github-connections-store.js";
+import { CloudGithubConnections } from "./github-connections.js";
+import { CloudProjects } from "./projects.js";
+import { CloudRepositoryLevels } from "./repository-levels.js";
 import { executionFixture, type ExecutionFixture } from "./execution/test-fixture.js";
 
 describe.skipIf(!process.env.TEST_DATABASE_URL)("Personal Cloud Bots", () => {
@@ -95,40 +99,89 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Personal Cloud Bots", () => {
     expect((await send(path)).status).toBe(202);
     expect(await machine()).toEqual({ id, state: "starting" });
   });
-  it("withholds only project-derived answers across pages until access is rechecked", async () => {
+  it("reads verified answers and reports after expiry but fails closed on revocation or GitHub failure", async () => {
     const path = await make();
     const { id, answer, finish } = await running(path);
-    expect((await answer()).status).toBe(200);
-    expect((await finish()).status).toBe(200);
-    const project = randomUUID();
-    const read = { projectId: project, repository: "example/web", repositoryId: "42", revision: "a".repeat(40) };
+    await answer();
+    await finish();
+    const { creator, organizationId: org } = f;
+    const scope = { organizationId: org, userId: creator.id };
+    await new CloudRepositoryLevels(pool).connect(org, creator.id, { installationId: 80, accountLogin: "example", level: "organization" });
+    const repository = { repository: "example/web", repositoryId: "42" };
+    const project = await new CloudProjects(pool).create(org, creator.id, { name: "Web", level: "organization", repositories: [repository] });
+    const read = { ...repository, projectId: project.id, revision: "a".repeat(40) };
+    const credential = new CloudGithubConnectionStore(pool, f.keys);
+    await credential.save(scope, await credential.fingerprint(scope), { id: "12", login: "contributor" },
+      { method: "pat", accessToken: randomUUID(), expiresAt: null });
+    let contents = 200;
+    const fetcher = vi.fn(async (url: string | URL | Request) => {
+      const endpoint = new URL(String(url)).pathname;
+      if (endpoint === "/user") return Response.json({ id: 12, login: "contributor" });
+      if (endpoint.endsWith("/branches")) return Response.json([], { status: contents });
+      return Response.json({ id: 42, name: "web", owner: { login: "example" }, default_branch: "main",
+        private: true, archived: false, permissions: { pull: true, push: false } });
+    });
+    const github = new CloudGithubConnections(credential, null, fetcher as typeof fetch);
+    f.cp.routes.githubConnections = github;
+    const report = randomUUID();
     await pool.query(`INSERT INTO cloud_v2_bot_turns
       (bot_id,ordinal,request_id,id,workspace_id,chat_id,profile_revision,message,reply,delivery_id,replied_at,source_reads,file_name,file_markdown)
-      SELECT bot_id,n,gen_random_uuid()::text,gen_random_uuid(),workspace_id,chat_id,1,'Ask '||n,'Protected '||n,
+      SELECT bot_id,n,gen_random_uuid()::text,CASE WHEN n=3 THEN $3::uuid ELSE gen_random_uuid() END,workspace_id,chat_id,1,'Ask '||n,'Protected '||n,
         gen_random_uuid(),now(),CASE WHEN n=2 THEN $2::jsonb END,'private.md','private'
-      FROM cloud_v2_bot_turns CROSS JOIN generate_series(2,3) n WHERE workspace_id=$1`, [id, JSON.stringify([read])]);
+      FROM cloud_v2_bot_turns CROSS JOIN generate_series(2,3) n WHERE workspace_id=$1`, [id, JSON.stringify([read]), report]);
+    const messages = path + "/messages";
+    const file = messages + "/" + report + "/file";
     const cursor = async () => (await (await f.call(path + "/events")).json()).cursor;
     const before = await cursor();
-    await expire();
-    expect(await cursor()).not.toBe(before);
-    const page = await history(path);
-    expect(page.messages).toMatchObject([{ text: "Hello" }, { text: "Verified" },
-      { text: "Ask 2", replyWithheld: true }, { text: "Ask 3", replyWithheld: true }]);
-    expect(JSON.stringify(page)).not.toMatch(/Protected|private/);
-    expect(await (await f.call(path + "/messages?after=2")).json()).toMatchObject({ messages: [{ text: "Ask 3", replyWithheld: true }] });
+    for (const expired of [false, true]) {
+      if (expired) {
+        await expire();
+        expect(await cursor()).not.toBe(before);
+        await expect(credential.fingerprint(scope)).rejects.toMatchObject({ status: 404 });
+        expect((await send(path)).status).toBe(403);
+        expect((await f.call(path + "/results/" + randomUUID())).status).toBe(403);
+      }
+      const page = await history(path);
+      expect(page.messages.map((m: { text: string }) => m.text)).toEqual(["Hello", "Verified", "Ask 2", "Protected 2", "Ask 3", "Protected 3"]);
+      expect(!!page.proRequired).toBe(expired);
+      expect(await (await f.call(file)).json()).toEqual({ name: "private.md", markdown: "private" });
+      expect((await f.call(file, "GET", undefined, f.viewer)).status).toBe(404);
+      for (const status of [403, 503]) {
+        contents = status;
+        for (const url of [messages, messages + "?after=2", file]) {
+          const denied = await f.call(url);
+          expect(denied.status).toBe(status);
+          expect(await denied.text()).not.toMatch(/Protected|private|example\/web/);
+        }
+      }
+      contents = 200;
+    }
+    expect(fetcher).toHaveBeenCalled();
     await renew();
     expect(await cursor()).toBe(before);
-    expect((await f.call(path + "/messages")).ok).toBe(false);
-    const routes = f.cp.routes.bots!;
-    vi.spyOn(routes, "getProject").mockResolvedValue({ id: project, organizationId: f.organizationId,
-      level: "organization", ownerUserId: null, name: "Example", createdAt: "", updatedAt: "",
-      repositories: [{ ...read, position: 0, connectionId: null, defaultBranch: null, setup: null, setupScript: null, fetchSubmodules: false }] });
-    const authorize = vi.spyOn(routes, "authorize").mockResolvedValue();
-    expect((await history(path)).messages.map((m: { text: string }) => m.text)).toEqual([
-      "Hello", "Verified", "Ask 2", "Protected 2", "Ask 3", "Protected 3",
-    ]);
-    expect(authorize).toHaveBeenCalled();
+    expect((await f.call(messages)).status).toBe(200);
+    await pool.query("UPDATE cloud_project_repositories SET repository_id='43' WHERE project_id=$1", [project.id]);
+    expect((await f.call(messages)).status).toBe(403);
+    expect((await f.call(file)).status).toBe(403);
   });
+  it("does not disclose a saved session title when its project disappears without a file read", async () => {
+    const path = await make();
+    const { id, answer, finish } = await running(path);
+    await answer();
+    await finish();
+    const chatId = randomUUID();
+    await pool.query("UPDATE cloud_v2_bot_turns SET results=$2 WHERE workspace_id=$1", [id, JSON.stringify([{
+      id: chatId, title: "Private title", reference: { kind: "session", chatId }, workspaceId: f.workspace.id,
+      repository: "example/web", projectId: randomUUID(),
+    }])]);
+    for (const expired of [false, true]) {
+      if (expired) await expire();
+      const response = await f.call(path + "/messages");
+      expect(response.status).toBe(403);
+      expect(await response.text()).not.toContain("Private title");
+    }
+  });
+
   it("rejects database writes even inside an owner history read", async () => {
     const path = await make();
     await expire();

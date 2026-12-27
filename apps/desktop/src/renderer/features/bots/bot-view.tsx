@@ -59,7 +59,7 @@ import {
   wakeFailed,
   type SendBlocker,
 } from "./bots-model";
-import { botHistoryCache, botKey, readWholeHistory, refreshBot, rereadBot, useBotHistory, useBotProfile, useBotProjects, useOnline, useWatchBot, type BotsScope } from "./bots-data";
+import { botHistoryCache, unverifiedHistory, botKey, readWholeHistory, refreshBot, rereadBot, useBotHistory, useBotProfile, useBotProjects, useOnline, useWatchBot, type BotsScope } from "./bots-data";
 import { botDraft, setBotDraft } from "./bots-nav";
 
 const NO_MESSAGES: BotMessage[] = [];
@@ -341,7 +341,9 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect }: 
       if (isCurrent() && showsRef.current) setFile(loaded);
     } catch (error) {
       // Refused for lack of access: the card says so and names nothing. A file that is gone keeps its short notice.
-      if (isRefused(error)) refuseFile(key, fileId);
+      if (error instanceof ControlPlaneError && error.code === "bot_source_unverified") botHistoryCache.setData(key, unverifiedHistory);
+      else if (error instanceof ControlPlaneError && error.code === "bot_source_denied") botHistoryCache.setData(key, null);
+      else if (isRefused(error)) refuseFile(key, fileId);
       else if (isCurrent()) toast.error(errorText(error, "Couldn’t open that file"));
     } finally {
       setOpening((set) => { const next = new Set(set); next.delete(fileId); return next; });
@@ -544,7 +546,7 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect }: 
       <BotIdentity scope={scope} profile={profile.data} profileError={profile.readError} onRetryProfile={profile.refresh} name={name} avatar={avatar} activity={activity} lifecycle={lifecycle} modelText={modelText} />
       {closed ? (
         <div className="mx-auto flex w-full max-w-3xl flex-1 items-center px-6" data-bot-closed="">
-          <BotRetryLine cause={`You don’t have access to a repository ${name} has read from.`} busy={askingAccess} onRetry={() => void askAccess()} className="justify-center" />
+          <BotRetryLine cause={history.unverified ? "Couldn’t verify repository access" : `You don’t have access to a repository ${name} has read from.`} busy={askingAccess} onRetry={() => void askAccess()} className="justify-center" />
         </div>
       ) : firstLoad ? (
         history.readError ? (
@@ -567,7 +569,7 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect }: 
           live={live}
           emptyHint={archived ? undefined : `What should ${name} look into?`}
           onOpenFile={openFile}
-          onOpenResult={openResult}
+          onOpenResult={proReason ? undefined : openResult}
           opening={opening}
           denied={denied}
           retry={retry ? { messageId: retry.messageId, onRetry: () => void send(retry.text, undefined, { keepDraft: true }) } : null}
@@ -605,7 +607,7 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect }: 
           />
         )}
       </div>
-      <FileDialog file={active && !proReason ? file : null} onClose={() => setFile(null)} />
+      <FileDialog file={active && !closed ? file : null} onClose={() => setFile(null)} />
       <LifecycleConfirm
         kind={archiving ? "archive" : null}
         name={name}
