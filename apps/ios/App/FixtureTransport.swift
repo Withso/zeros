@@ -382,6 +382,12 @@ actor FixtureTransport: ShellTransport {
         guard key.account == Self.account, key.organizationID == organizationID, writable(key.workspaceID) else {
             throw CloudRefusal(status: 403, code: "forbidden")
         }
+        if ProcessInfo.processInfo.arguments.contains("-fixture-pill-open") {
+            return SessionSampleBridge(SessionSample(answers: [
+                "file.tree": ["files": ["App/Design/ActivityLead.swift", "App/DesignOld/Outside.swift"]],
+                "file.read": ["kind": "text", "content": "let timing = 95"],
+            ]))
+        }
         return FixtureBridge(answered: answeredAsks)
     }
 
