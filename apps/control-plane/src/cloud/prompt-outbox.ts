@@ -265,7 +265,7 @@ export class CloudV2PromptOutbox {
       // A send racing stopping remains pending until the stop has completed.
       // Chat Stop cancels a turn, not its Mac. Inheritance still respects the
       // person's identity, access epoch and explicit binding-retirement fence.
-      // An iOS session never inherits: a phone turn must not drive the Mac
+      // A phone session never inherits: a phone turn must not drive the Mac
       // that the same person last sent from on the desktop.
       await tx.query(`WITH sender AS (
         SELECT CASE WHEN $22 THEN b.device_id ELSE coalesce($16::uuid,p.sender_device_id) END AS device_id,
@@ -321,7 +321,7 @@ export class CloudV2PromptOutbox {
         authority?.authentication?.sessionId ?? null, options?.handedOver ? "agent_handover" : options?.over ? "agent_result" : options?.senderCredential?.kind ?? null,
         options?.handedOver?.id ?? (options?.over ? payload.userMessageId : options?.senderCredential?.credentialId) ?? null,
         options?.senderCredential?.contextId ?? null, workspace.execution_mode === "active", executionAdmission ? executionIntentAuthority(executionAdmission) : null,
-        authority?.authentication?.clientKind === "ios", options?.botParent === true && options.botContinuation === true, fromAgent, handOn?.count ?? null, handOn?.personAt ?? null,
+        authority?.authentication?.clientKind === "ios" || authority?.authentication?.clientKind === "android", options?.botParent === true && options.botContinuation === true, fromAgent, handOn?.count ?? null, handOn?.personAt ?? null,
         chain?.workspaceId ?? null, chain?.chatId ?? null, handOn?.depth ?? 0,
         handOn?.from?.workspaceId ?? null, handOn?.from?.chatId ?? null, handOn?.chain && "computer" in handOn.chain ? handOn.chain.computer : null, options?.handedOver?.computerId ?? null]);
       if (executionAdmission) await this.execution!.assertPrompt(tx, executionAdmission, payload);

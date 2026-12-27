@@ -3,6 +3,7 @@ import { Hono } from "hono";
 import type pg from "pg";
 import { expect } from "vitest";
 import type { AuthedUser } from "../../auth.js";
+import type { PhonePlatform } from "../../auth-token-contract.js";
 import { HttpError } from "../../authz.js";
 import { resetMigratedTestDatabase } from "../../test-database.js";
 import { grantTestPro } from "../../test-pro.js";
@@ -46,12 +47,14 @@ export async function localCommandsFixture(pool: pg.Pool, options: { push?: bool
       authentication: { sessionId, clientKind: "desktop", authTime: Math.floor(Date.now()/1000), tokenExpiresAt: Math.floor(Date.now()/1000)+3600 } };
   }
   const owner = await actor(), other = await actor(), organizationId = randomUUID();
-  /** The owner signed in on iPhone too: same person, a separate authenticated session (`x-test-client: ios`).
-   * Its session row is created on first use, so suites that count the owner's sessions see only the desktop one. */
-  const ownerIos: AuthedUser = { ...owner, authentication: { ...owner.authentication, sessionId: `session_${randomUUID()}`, clientKind: "ios" } };
-  let iosSession: Promise<unknown> | undefined;
-  const signInIos = () => iosSession ??= pool.query(`INSERT INTO auth_sessions(provider,provider_session_id,provider_sub,user_id,client_kind,status,provider_session_expires_at)
-    VALUES('workos',$1,$2,$3,'ios','active',now()+interval '1 day')`, [ownerIos.authentication.sessionId, owner.identity.subject, owner.id]);
+  /** The owner signed in on a phone too: same person, a separate authenticated session (`x-test-client: ios` or
+   * `android`). Its session row is created on first use, so suites that count the owner's sessions see only the desktop one. */
+  const onPhone = (clientKind: PhonePlatform): AuthedUser =>
+    ({ ...owner, authentication: { ...owner.authentication, sessionId: `session_${randomUUID()}`, clientKind } });
+  const phones = { ios: onPhone("ios"), android: onPhone("android") };
+  const phoneSessions: Partial<Record<PhonePlatform, Promise<unknown>>> = {};
+  const signInPhone = (phone: PhonePlatform) => phoneSessions[phone] ??= pool.query(`INSERT INTO auth_sessions(provider,provider_session_id,provider_sub,user_id,client_kind,status,provider_session_expires_at)
+    VALUES('workos',$1,$2,$3,$4,'active',now()+interval '1 day')`, [phones[phone].authentication.sessionId, owner.identity.subject, owner.id, phone]);
   await pool.query(`INSERT INTO organizations(id,slug,name,created_by,is_personal,cloud_workspaces_allowed)
     VALUES($1,$2,'Fixture',$3,false,true)`, [organizationId, `org-${organizationId}`, owner.id]);
   await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES($1,$2,'owner'),($1,$3,'member')", [organizationId, owner.id, other.id]);
@@ -67,7 +70,8 @@ export async function localCommandsFixture(pool: pg.Pool, options: { push?: bool
     app.use("*", async (c, next) => {
       // Signed in before these routes, as with a paired machine's pass.
       if (c.get("user")) return next();
-      const user = c.req.header("x-test-actor") === other.id ? other : c.req.header("x-test-client") === "ios" ? ownerIos : owner;
+      const phone = c.req.header("x-test-client");
+      const user = c.req.header("x-test-actor") === other.id ? other : phone === "ios" || phone === "android" ? phones[phone] : owner;
       // `x-test-session`: another login of the same person on the same client (a suite creates its auth_sessions row).
       const sessionId = c.req.header("x-test-session");
       c.set("user", sessionId ? { ...user, authentication: { ...user.authentication!, sessionId } } : user); await next(); });
@@ -99,11 +103,11 @@ export async function localCommandsFixture(pool: pg.Pool, options: { push?: bool
   const prompt = (chatId = "chat", userMessageId = randomUUID()) => ({ chatId, userMessageId, agentId: "codex" as const,
     prompt: [{ type: "text" as const, text: "Fixture prompt" }], startedAt: 1234 });
   const submit = (input = prompt(), headers: Record<string, string> = {}) => call(`/v1/cloud-v2/workspaces/${workspaceId}/prompts`, "POST", input, headers);
-  const submitFromIos = async (input = prompt(), headers: Record<string, string> = {}) => {
-    await signInIos();
-    return submit(input, { ...headers, "x-test-client": "ios" });
+  const submitFromPhone = async (phone: PhonePlatform, input = prompt(), headers: Record<string, string> = {}) => {
+    await signInPhone(phone);
+    return submit(input, { ...headers, "x-test-client": phone });
   };
-  return { pool, store, devices, machines, pairings, signals, requests, workspaces, notifications, owner, ownerIos, other, submitFromIos, organizationId, workspaceId, app, routes, call, register, prompt, submit };
+  return { pool, store, devices, machines, pairings, signals, requests, workspaces, notifications, owner, other, submitFromPhone, organizationId, workspaceId, app, routes, call, register, prompt, submit };
 }
 export type LocalCommandsFixture = Awaited<ReturnType<typeof localCommandsFixture>>;
 
