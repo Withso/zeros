@@ -330,6 +330,9 @@ export interface AvailableCommand {
    *  a command (the conservative default for any source that predates this
    *  field). */
   kind?: "command" | "skill";
+  /** Zeros runs this command itself because the agent doesn't offer it here.
+   *  Never set on an entry that came from an agent, a project or a person. */
+  runsIn?: "zeros";
 }
 
 // Curated built-in command tables + merge helpers. Re-exported here so the
@@ -342,6 +345,7 @@ export {
   claudeAvailableCommands,
   claudeAvailableSubagents,
   slashCommandKind,
+  zerosRunsCommand,
   bareInlineSlashCommand,
 } from "./builtin-commands";
 export type { SlashCommandKind } from "./builtin-commands";

@@ -57,11 +57,11 @@ export type BotLifecycle = "active" | "paused" | "archived";
 export type BotActivity = "idle" | "waking" | "working" | "sleeping" | "failed";
 export type CloudBot = Omit<CloudBotCreate, "projectId"> & {
   projectId: string | null;
-  lifecycle: BotLifecycle; activity: BotActivity;
+  lifecycle: BotLifecycle; activity: BotActivity; hasRun: boolean; failureReason: "wake_failed" | null;
   id: string; organizationId: string; ownerUserId: string; repositories: Repository[];
   revision: number; createdAt: string; updatedAt: string;
 };
-type CloudBotSummary = Pick<CloudBot, "id" | "name" | "avatar" | "revision" | "updatedAt" | "lifecycle" | "activity">;
+type CloudBotSummary = Pick<CloudBot, "id" | "name" | "avatar" | "revision" | "updatedAt" | "lifecycle" | "activity" | "hasRun" | "failureReason">;
 
 const notFound = () => new HttpError(404, "not_found", "Bot not found");
 const invalid = () => new HttpError(422, "invalid_request", "Invalid Bot settings");
@@ -70,7 +70,7 @@ export const cloudBotRequestKey = z.string().min(1).max(128).regex(/^[A-Za-z0-9.
 const uuid = z.uuid();
 
 type Row = {
-  lifecycle: BotLifecycle; activity: BotActivity;
+  lifecycle: BotLifecycle; activity: BotActivity; hasRun: boolean; failureReason: "wake_failed" | null;
   id: string; org_id: string; owner_user_id: string; project_id: string | null; repositories: Repository[];
   name: string; instructions: string | null; avatar: CloudBotAvatar; agent: CloudBot["agent"];
   model: string; effort: string | null; fast: boolean; revision: number; created_at: Date; updated_at: Date;
@@ -78,6 +78,12 @@ type Row = {
 // An expired completion cancels only the queued continuation. A real Stop
 // records its cause even when the outstanding turn later reports completion.
 export const botStoppedSql = "p.cancel_requested AND (p.state<>'completed' OR p.cancel_cause IS NOT NULL)";
+
+// Only a message waiting for an existing machine to wake can fail this way.
+// A failed initial provision, an explicit Stop and a provider error are distinct.
+export const botWakeFailedSql = `p.receipt->>'workspaceState' IN ('stopped','stopping','starting')
+  AND p.begun_at IS NULL AND p.cancel_cause IS NULL AND t.reply IS NULL
+  AND (p.start_failed OR (w.state='failed' AND p.state IN ('queued','inboxed') AND NOT p.cancel_requested))`;
 
 // After recovery the latest turn may still belong to a previous workspace.
 export const botActivitySql = `coalesce((
@@ -95,10 +101,18 @@ export const botActivitySql = `coalesce((
   LEFT JOIN cloud_v2_workspaces w ON w.id=coalesce(b.parent_workspace_id,t.workspace_id)
     AND w.creator_user_id=b.owner_user_id AND w.org_id=b.org_id AND w.bot_parent->>'id'=b.id::text
   LEFT JOIN cloud_v2_prompt_outbox p ON p.workspace_id=w.id AND p.user_message_id=t.id::text
-),'idle') AS activity`;
+),'idle') AS activity,
+  EXISTS (SELECT 1 FROM cloud_v2_bot_turns t LEFT JOIN cloud_v2_prompt_outbox p
+    ON p.workspace_id=t.workspace_id AND p.user_message_id=t.id::text
+    WHERE t.bot_id=b.id AND (t.reply IS NOT NULL OR p.begun_at IS NOT NULL)) AS "hasRun",
+  (SELECT CASE WHEN ${botWakeFailedSql} AND w.state='failed' THEN 'wake_failed' END
+    FROM cloud_v2_bot_turns t JOIN cloud_v2_workspaces w ON w.id=t.workspace_id AND w.bot_parent->>'id'=b.id::text
+    LEFT JOIN cloud_v2_prompt_outbox p ON p.workspace_id=w.id AND p.user_message_id=t.id::text
+    WHERE t.bot_id=b.id AND w.id=coalesce(b.parent_workspace_id,t.workspace_id)
+    ORDER BY t.ordinal DESC LIMIT 1) AS "failureReason"`;
 const columns = `lifecycle,${botActivitySql},id,org_id,owner_user_id,project_id,repositories,name,instructions,avatar,agent,model,effort,fast,revision,created_at,updated_at`;
 function bot(row: Row): CloudBot {
-  return { lifecycle: row.lifecycle, activity: row.activity, id: row.id, organizationId: row.org_id, ownerUserId: row.owner_user_id, projectId: row.project_id,
+  return { lifecycle: row.lifecycle, activity: row.activity, hasRun: row.hasRun, failureReason: row.failureReason, id: row.id, organizationId: row.org_id, ownerUserId: row.owner_user_id, projectId: row.project_id,
     repositories: row.repositories, name: row.name, instructions: row.instructions, avatar: row.avatar, agent: row.agent,
     model: row.model, effort: row.effort, fast: row.fast, revision: row.revision,
     createdAt: row.created_at.toISOString(), updatedAt: row.updated_at.toISOString() };
@@ -178,7 +192,7 @@ export class CloudBots {
   async list(organizationId: string, userId: string): Promise<CloudBotSummary[]> {
     return withSystemTx(this.pool, async tx => {
       await authorizeCloudBotOwner(tx, organizationId, userId, false, "history");
-      const result = await tx.query<Pick<Row, "id" | "name" | "avatar" | "revision" | "updated_at" | "lifecycle" | "activity">>(
+      const result = await tx.query<Pick<Row, "id" | "name" | "avatar" | "revision" | "updated_at" | "lifecycle" | "activity" | "hasRun" | "failureReason">>(
         `SELECT id,name,avatar,revision,updated_at,lifecycle,${botActivitySql} FROM cloud_v2_bots b
         WHERE org_id=$1 AND owner_user_id=$2 ORDER BY created_at DESC,id`, [organizationId, userId]);
       return result.rows.map(({ updated_at, ...summary }) => ({ ...summary, updatedAt: updated_at.toISOString() }));

@@ -119,6 +119,20 @@ it.each(["accountId", "deviceId", "ownerId", "workspaceId", "projectId", "reposi
     expect(open).not.toHaveBeenCalled();
   });
 
+it("reads back through more pages than it keeps, without losing the chat list that allows it", async () => {
+  const { history, list, reply, open } = install("creator");
+  history.mockImplementation((async (_path: unknown, _schema: unknown, input: { body: { op: string; params: { beforeMsgId?: string } } }) => {
+    if (input.body.op === "chats.list") return reply(list);
+    const id = `m${Number(input.body.params.beforeMsgId?.slice(1) ?? 101) - 1}`;
+    return reply({ messages: [{ msgId: id, createdAt: 1, kind: "text", payload: JSON.stringify({ id, createdAt: 1, kind: "text", role: "agent", text: id }) }] });
+  }) as never);
+  await client.warmHistoryWorkspace(target);
+  let oldest = (await windowMessagesSnapshot(chatId, 1)).messages[0]!.id;
+  for (let page = 0; page < 99; page++) oldest = (await windowOlderMessages(chatId, 1, oldest))[0]!.id;
+  expect(oldest).toBe("m1");
+  expect(open).not.toHaveBeenCalled();
+});
+
 it("keeps native compatibility for an older mirror without a binding", async () => {
   const { history, reader, open, reply } = install("personal");
   history.mockResolvedValueOnce(reply({ chats: [{ id: "chat", folder: root }] }));

@@ -35,7 +35,7 @@ import { BotRetryLine } from "./bot-retry-line";
 import { discardPendingSend, sendToBot, settlePendingSend, takePendingSend, usePendingSend } from "./bot-send";
 import { BotThread } from "./bot-thread";
 import { openBotResult, useCurrentGate } from "./bot-open";
-import { lifecycleErrorText, runBotAction } from "./bot-general";
+import { LifecycleConfirm, lifecycleErrorText, runBotAction } from "./bot-general";
 import { mergeDrafts, QueueEdit, type QueueEditDeps } from "./bot-queue-edit";
 import {
   blockerTitle,
@@ -75,6 +75,7 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
   const [editing, setEditing] = useState<{ id: string; stash: string } | null>(null);
   const [selectedRow, setSelectedRow] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [archiving, setArchiving] = useState(false);
   const [opening, setOpening] = useState<ReadonlySet<string>>(() => new Set());
   const [file, setFile] = useState<{ name: string; markdown: string } | null>(null);
 
@@ -91,8 +92,10 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
   const messages = history.data?.messages ?? [];
   const proReason = history.data?.proRequired ? "Cloud workspaces need Pro. This workspace opens again when Pro is active." : undefined;
   const archived = lifecycle === "archived";
-  const lifecycleRef = useRef(lifecycle);
-  lifecycleRef.current = lifecycle;
+  const recovery = recoveryOf(history.data);
+  // A paused Bot and a lost machine refuse new sends: the draft stays editable until Resume or Recover.
+  const refusesSendRef = useRef(false);
+  refusesSendRef.current = !!proReason || lifecycle === "paused" || recovery !== null;
 
   const readError = profile.readError ?? history.readError;
   useEffect(() => {
@@ -113,7 +116,7 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
   const refresh = useCallback(() => refreshBot(scope, id), [id, scope]);
   const gate = useCurrentGate(active, scope.userId, scope.organizationId, id);
   // Leaving the page closes what this Bot opened over it.
-  useEffect(() => { if (!active) setFile(null); }, [active]);
+  useEffect(() => { if (!active) { setFile(null); setArchiving(false); } }, [active]);
 
   const runAction = useCallback(async (action: BotAction) => {
     setBusy(action);
@@ -129,8 +132,7 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
   }, [id, profile.data?.name, refresh, revision, scope, summary.name]);
 
   const send = useCallback(async (text: string, retry?: "same-key" | "new-key", options: { keepDraft?: boolean } = {}) => {
-    // A paused Bot refuses new sends: the draft stays editable until Resume.
-    if (lifecycleRef.current === "paused") return;
+    if (refusesSendRef.current) return;
     if (!retry && !options.keepDraft) setDraft("");
     await sendToBot(scope.organizationId, id, key, text, retry ? { retry } : {});
     // Dispatch advances the Bot's revision even when the send is refused.
@@ -256,7 +258,6 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
 
   // ── Dock: one surface above the composer (bots-model dockKind) ──
   const blocked = pending?.state === "blocked" && pending.blocker ? pending : null;
-  const recovery = recoveryOf(history.data);
   const kind = proReason ? (queue.length || blocked ? "queue" : null) : dockKind({ lifecycle, blocked: !!blocked, recovery, queueLength: queue.length });
   const action = queueAction(queue, lifecycle, activity);
   const editingReason = proReason ?? (editing ? "Finish editing first" : undefined);
@@ -281,6 +282,20 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
     onCancelEdit: () => void endEdit(false),
     onDelete: removeItem,
   };
+  // A message a blocker kept heads the queue in every card. While another row
+  // is edited it stays put: taking it back would mix it into that row's text.
+  const keptRows: PendingRow[] = blocked
+    ? [{ id: "held", text: blocked.text, editable: !proReason && !editing && blocked.blocker?.kind !== "unconfirmed" }, ...queueRows]
+    : queueRows;
+  const keptRowHandlers = {
+    ...rowHandlers,
+    onEdit: (rowId: string) => {
+      if (rowId !== "held") return startEdit(rowId);
+      const text = takePendingSend(key);
+      if (text !== null) { setDraft(mergeDrafts(draft, text)); inputRef.current?.focus(); }
+    },
+    onDelete: (rowId: string) => (rowId === "held" ? discardPendingSend(key) : removeItem(rowId)),
+  };
   let dock: ReactNode = null;
   if (kind === "restore") {
     dock = <RestoreBar name={name} busy={busy === "restore"} onRestore={() => void runAction("restore")} />;
@@ -290,20 +305,14 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
         kind="blocker"
         title={blockerTitle(blocked.blocker)}
         lead={blockerLead(blocked.blocker)}
-        rows={[{ id: "held", text: blocked.text, editable: blocked.blocker.kind !== "unconfirmed" }, ...queueRows]}
+        rows={keptRows}
         action={blockerAction(blocked.blocker, {
           retry: () => void send(blocked.text, "new-key"),
           check: () => void send(blocked.text, "same-key"),
           reconnect: onReconnect,
           review: onOpenGeneral,
         })}
-        {...rowHandlers}
-        onEdit={(rowId) => {
-          if (rowId !== "held") return startEdit(rowId);
-          const text = takePendingSend(key);
-          if (text !== null) { setDraft(text); inputRef.current?.focus(); }
-        }}
-        onDelete={(rowId) => (rowId === "held" ? discardPendingSend(key) : removeItem(rowId))}
+        {...keptRowHandlers}
       />
     );
   } else if (kind === "recovery" && recovery) {
@@ -318,7 +327,7 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
             ? `Messages and delivered files stay readable. The old checkout and its uncommitted files can’t be recovered. Recovery starts a new Cloud machine${projectName ? ` for ${projectName}` : ""}.`
             : "Messages and delivered files stay readable. Recovery starts a new Cloud machine."
           : undefined}
-        rows={queueRows}
+        rows={keptRows}
         action={{
           label: recovery === "replace" ? "Recover on a new machine" : "Recover",
           icon: "retry",
@@ -327,7 +336,11 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
           disabledReason: editingReason ?? scopeReason,
           onClick: () => void runAction("recover"),
         }}
-        {...rowHandlers}
+        // A new machine loses the old checkout: archiving keeps everything else as it is.
+        secondary={recovery === "replace"
+          ? { label: "Archive", icon: "archive", disabledReason: editingReason, onClick: () => setArchiving(true) }
+          : null}
+        {...keptRowHandlers}
       />
     );
   } else if (kind === "queue") {
@@ -347,21 +360,13 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
             },
           }
         : null;
-    // Paused: a message a blocker kept stays listed here, under Resume.
-    const rows = blocked ? [{ id: "held", text: blocked.text, editable: !proReason && blocked.blocker?.kind !== "unconfirmed" }, ...queueRows] : queueRows;
     dock = (
       <PendingCard
         kind="queue"
-        title={queueCountLabel(rows.length)}
-        rows={rows}
+        title={queueCountLabel(keptRows.length)}
+        rows={keptRows}
         action={pendingAction}
-        {...rowHandlers}
-        onEdit={(rowId) => {
-          if (rowId !== "held") return startEdit(rowId);
-          const text = takePendingSend(key);
-          if (text !== null) { setDraft(mergeDrafts(draft, text)); inputRef.current?.focus(); }
-        }}
-        onDelete={(rowId) => (rowId === "held" ? discardPendingSend(key) : removeItem(rowId))}
+        {...keptRowHandlers}
       />
     );
   } else if (kind === "paused") {
@@ -372,12 +377,13 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
   // in the thread carries Retry, which sends the request again as a new send.
   const retry = proReason ? null : retryableTurn(messages, { lifecycle, activity, queueLength: queue.length, recovery, pending: !!pending });
 
+  const recoverHint = recovery ? "Recover to send" : undefined;
   const firstLoad = history.data === undefined;
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col" data-bot-view={id} data-bot-lifecycle={lifecycle}>
-      <div className="absolute top-2 right-2 z-1">
+      <div className="absolute top-2.5 right-2.5 z-1">
         <Tooltip label="Settings" side="bottom">
-          <IconButton type="button" size="standard" label="Settings" onClick={onOpenGeneral} data-bot-gear="">
+          <IconButton type="button" size="standard" label="Settings" onClick={onOpenGeneral} className="border-border2" data-bot-gear="">
             <Settings strokeWidth={1.5} />
           </IconButton>
         </Tooltip>
@@ -429,14 +435,21 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
             editing={!!editing && !proReason}
             onCancelEdit={() => void endEdit(false)}
             onArrowUpEmpty={queue.length ? () => setSelectedRow(queue[queue.length - 1]!.id) : undefined}
-            placeholder={proReason}
             disabledReason={proReason ?? (editing ? undefined
               : lifecycle === "paused" ? `${name} is paused. Resume to send.`
-                : blocked?.blocker?.kind === "unconfirmed" ? "Check the pending message first" : undefined)}
+                : recoverHint ?? (blocked?.blocker?.kind === "unconfirmed" ? "Check the pending message first" : undefined))}
+            hint={proReason ?? recoverHint}
           />
         )}
       </div>
       <FileDialog file={active && !proReason ? file : null} onClose={() => setFile(null)} />
+      <LifecycleConfirm
+        kind={archiving ? "archive" : null}
+        name={name}
+        busy={busy === "archive"}
+        onCancel={() => setArchiving(false)}
+        onConfirm={() => void runAction("archive").finally(() => setArchiving(false))}
+      />
     </div>
   );
 }
@@ -444,8 +457,10 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect, on
 function blockerAction(
   blocker: SendBlocker,
   handlers: { retry: () => void; check: () => void; reconnect: () => void; review: () => void },
-): PendingAction {
+): PendingAction | null {
   switch (blocker.kind) {
+    // Sending is switched off in the service: a retry can only be refused again.
+    case "unavailable": return null;
     case "unconfirmed": return { label: "Check again", icon: "check", onClick: handlers.check };
     case "offline": return { label: "Retry", icon: "retry", onClick: handlers.check };
     case "reconnect": return { label: "Reconnect", icon: "reconnect", onClick: handlers.reconnect };
@@ -536,7 +551,7 @@ function FileDialog({ file, onClose }: { file: { name: string; markdown: string 
         <DialogHeader>
           <DialogTitle>{file?.name ?? ""}</DialogTitle>
         </DialogHeader>
-        <DialogBody className="max-h-120 overflow-y-auto">
+        <DialogBody className="max-h-120 overflow-y-auto" data-zeros-root="">
           <LocalLinkHtml className="zeros-agent-md text-reading" html={html} />
         </DialogBody>
       </DialogContent>

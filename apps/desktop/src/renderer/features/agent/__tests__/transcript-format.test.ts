@@ -957,6 +957,26 @@ describe("formatTranscript — header", () => {
   });
 });
 
+describe("formatTranscript — compaction", () => {
+  const compaction = (overrides: Partial<AgentToolMessage>) => tool({
+    title: "Context compacted", toolKind: "compaction", rawInput: { trigger: "auto", preTokens: 168_000 }, rawOutput: undefined, ...overrides });
+  const kept = (value: string) => [{ type: "content" as const, content: { type: "text" as const, text: value } }];
+
+  it.each(["full", "concise", "handoff"] as const)("leaves the summary of the chat above out of a %s transcript", (mode) => {
+    const around = (row: AgentToolMessage) => formatTranscript([text("user", "go"), row, text("agent", "done")], mode).text;
+    const row = compaction({});
+    const output = around({ ...row, content: kept("Goal: ship the panel") });
+    expect(output).toBe(around(row));
+    if (mode !== "concise") expect(output).toContain("Context compacted");
+  });
+
+  it("keeps a failure's reason and a compaction that made no summary", () => {
+    const full = (row: AgentToolMessage) => formatTranscript([text("user", "go"), row], "full").text;
+    expect(full(compaction({ status: "failed", rawOutput: { error: "Not enough messages to compact." } }))).toContain("Not enough messages to compact.");
+    expect(full(compaction({ rawOutput: { fallback: true }, content: kept("Saved a trimmed transcript.") }))).toContain("Saved a trimmed transcript.");
+  });
+});
+
 describe("formatTranscript — handoff", () => {
   const conversation = (): AgentMessage[] => [
     text("user", "fix the parser"),
