@@ -174,7 +174,8 @@ class ComposerKeyboardTest {
     /** Through Android, which asks the keyboard first. */
     private fun pressRealBack() {
         val phone = InstrumentationRegistry.getInstrumentation().getUiAutomation(FLAG_DONT_USE_ACCESSIBILITY)
-        AutoCloseInputStream(phone.executeShellCommand("input keyevent KEYCODE_BACK")).use { it.readBytes() }
+        val answer = AutoCloseInputStream(phone.executeShellCommand("input keyevent KEYCODE_BACK"))
+        assertEquals("", answer.bufferedReader().use { it.readText() })
     }
 
     private companion object {
