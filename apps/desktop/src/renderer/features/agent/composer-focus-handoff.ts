@@ -7,11 +7,13 @@ import { isFocusHeldElsewhere } from "./composer-focus";
 export function scheduleComposerFocus(editor: HTMLElement, owns: () => boolean, focus: () => void): () => void {
   // A link, ⌘T or opening a workspace hands the keyboard here even from the workbench.
   const navigation = navigationFocusPending();
-  const mayFocus = captureDeferredFocus(editor, { navigation });
+  // A box left with text selected still has that selection when its chat comes back.
+  const intent = { navigation, ownSelection: true };
+  const mayFocus = captureDeferredFocus(editor, intent);
   let cancelled = false;
   let stopWaiting = () => {};
   const attempt = (waited: boolean) => {
-    const allowed = waited ? captureDeferredFocus(editor, { navigation })() : mayFocus();
+    const allowed = waited ? captureDeferredFocus(editor, intent)() : mayFocus();
     // A fast re-switch may have moved on since the effect ran.
     if (cancelled || !allowed || !owns()) return;
     const paneRoot = editor.closest("[data-pane-root]");
