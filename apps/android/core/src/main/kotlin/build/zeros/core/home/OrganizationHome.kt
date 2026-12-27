@@ -205,7 +205,7 @@ public class OrganizationHome internal constructor(
             takeOut = { chat, messageId ->
                 val workspaceId = chat.workspace.workspaceId
                 links.open(workspaceId).takeOut(chat.chatId, messageId)
-                chats.open(workspaceId, chat.chatId).askAgain()
+                chats.open(workspaceId, chat.chatId).removed(messageId)
             },
             sends = sends,
             chats = chats,

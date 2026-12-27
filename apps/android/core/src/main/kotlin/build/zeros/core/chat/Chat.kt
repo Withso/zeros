@@ -2,9 +2,11 @@ package build.zeros.core.chat
 
 import build.zeros.core.CloudClient
 import build.zeros.core.CloudFailure
+import build.zeros.core.link.WorkspaceLink
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -42,6 +44,16 @@ public class Chat internal constructor(
     private val mutableState = MutableStateFlow(ChatState())
     public val state: StateFlow<ChatState> = mutableState.asStateFlow()
 
+    private val live = LiveRows(address.chatId, state, scope, ::askAgain)
+
+    /** The chat as it appears on screen, including words that the history server hasn't received yet. */
+    public fun showing(link: WorkspaceLink?): Flow<ChatState> = if (link == null) state else live.showing(link)
+
+    internal fun removed(id: String) {
+        live.removed(id)
+        askAgain()
+    }
+
     /** Reads and saves go one after the other, so each starts from the one before. */
     private val lane = Mutex()
     private var isRestored = false
@@ -58,7 +70,7 @@ public class Chat internal constructor(
     internal val isOnScreen: Boolean get() = screens > 0
 
     /** What it takes of the phone's memory, in characters. */
-    internal val size: Long get() = state.value.transcript?.size ?: 0
+    internal val size: Long get() = (state.value.transcript?.size ?: 0) + live.size
 
     /** Reads what is new. */
     public suspend fun refresh(): Unit = read { restored()?.let { changed(it) } ?: newest() }
@@ -114,6 +126,7 @@ public class Chat internal constructor(
     /** The access to its workspace ended. An answer that is still on its way changes nothing any more. */
     internal fun end() {
         hasEnded = true
+        live.clear(end = true)
         copy = null
         mutableState.value = ChatState(failure = CloudFailure(CloudFailure.Reason.Refused, NOT_FOUND))
     }
@@ -173,9 +186,10 @@ public class Chat internal constructor(
     }
 
     private suspend fun forget() {
-        kept.erase(address)
+        live.clear()
         copy = null
         mutableState.value = ChatState()
+        kept.erase(address)
     }
 
     private suspend fun changed(from: Transcript): Transcript = withNews(from) ?: anew(from)
