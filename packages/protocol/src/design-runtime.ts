@@ -5145,6 +5145,14 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
       bytes += typeof value === "string" ? value.length * 2 : 128;
       if (bytes > 4 * 1024 * 1024) throw new Error("Layout measurement exceeds its safety budget.");
     };
+    var selectors = new Map();
+    function rememberSelectors(plan) {
+      (plan.selectors || []).forEach(function (edit) {
+        if (selectors.has(edit.rule)) return;
+        reserve(edit.rule.selectorText);
+        selectors.set(edit.rule, edit.rule.selectorText);
+      });
+    }
     var rememberDeclaration = function (style) {
       if (declarations.has(style)) return;
       var text = style.cssText;
@@ -5339,6 +5347,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
         saved.moves.forEach(function (prior) { rememberNode(prior.element); });
         saved.inserts.forEach(function (preview) { rememberNode(preview.element); });
         saved.structure.forEach(function (preview) {
+          rememberSelectors(preview.plan);
           preview.plan.inserts.forEach(function (insert) { rememberNode(insert.element); });
           preview.plan.deletes.forEach(function (deleted) { rememberNode(deleted.element); });
         });
@@ -5353,6 +5362,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
           if (from < 0 || to < 0) throw new Error("History generation is no longer retained.");
           history = generationHistory.slice(Math.min(from, to), Math.max(from, to));
           history.forEach(function (entry) {
+            rememberSelectors(entry);
             (entry.moves || []).forEach(function (move) { rememberNode(move.element); });
             (entry.inserts || []).forEach(function (insert) { rememberNode(insert.element); });
             (entry.deletes || []).forEach(function (deleted) { rememberNode(deleted.element); });
@@ -5379,6 +5389,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
           if (preview.element.parentNode) preview.element.remove();
         });
         saved.structure.slice().reverse().forEach(function (preview) {
+          paintCopySelectors(preview.plan, false);
           preview.plan.inserts.slice().reverse().forEach(function (insert) { insert.element.remove(); });
           preview.plan.deletes.slice().reverse().forEach(function (deleted) {
             deleted.parent.insertBefore(deleted.element, deleted.before && deleted.before.parentNode === deleted.parent ? deleted.before : null);
@@ -5439,6 +5450,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
             relation.parent.insertBefore(element, relation.before);
           }
         };
+        selectors.forEach(function (text, rule) { restore(function () { rule.selectorText = text; }); });
         relationships.forEach(function (_relation, element) { restore(function () { restoreNode(element); }); });
         textChildren.forEach(function (children, element) {
           restore(function () {
@@ -5530,6 +5542,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
     var to = versions.lastIndexOf(toVersion);
     if (from < 0 || to < 0) throw new Error("History generation is no longer retained.");
     var apply = function (entry, forward) {
+      paintCopySelectors(entry, forward);
       var changes = entry.changes || [];
       var moves = entry.moves || [];
       var inserts = entry.inserts || [];
@@ -6167,10 +6180,97 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
     return candidate;
   }
 
+  // Work on the frame's own sheets only. Linked and generated sheets have
+  // no corresponding edit in the saved frame.
+  function prepareCopySelectors(plan, ids, commit, copiedSheets) {
+    if (!ids.size) return;
+    function mapped(text) {
+      return text.replace(/\[(data-oid|data-zd-part)="((?:\\.|[^"\\])*)"\]|"(?:\\.|[^"\\])*"/gi, function (attribute, name, value) {
+        if (!name) return attribute;
+        var copy = ids.get(value.replace(/\\(["\\])/g, "$1"));
+        return copy ? '[' + name + '="' + copy.replace(/["\\]/g, "\\$&") + '"]' : attribute;
+      });
+    }
+    function visit(rules) {
+      for (var rule of rules) {
+        if (rule.type === CSSRule.STYLE_RULE && rule.selectorText && /data-(oid|zd-part)/i.test(rule.selectorText)) {
+          var before = rule.selectorText;
+          var copies = [];
+          var kept = splitTopLevel(before, ",").map(function (branch) {
+            var copy = mapped(branch);
+            if (copy === branch) return branch;
+            var positive = branch.replace(/:not\([^()]*\)/gi, "");
+            if (mapped(positive) !== positive) {
+              copies.push(copy);
+              return branch;
+            }
+            return branch.replace(/:not\(([^()]*)\)/gi, function (whole, inside) {
+              var terms = splitTopLevel(inside, ",");
+              var more = terms.map(mapped).filter(function (value, index) {
+                return value !== terms[index];
+              });
+              return more.length ? ":not(" + inside + ", " + more.join(", ") + ")" : whole;
+            });
+          });
+          var after = kept.concat(copies).join(", ");
+          if (before !== after) {
+            // The editor updates an exact top-level rule directly. Give the
+            // copy a separate declaration object for those later writes.
+            var own = commit && !rule.parentRule && !rule.cssRules.length && copies.length === 1 && OWN_RULE.test(copies[0]);
+            var bytes = (before.length + after.length + (own ? rule.cssText.length : 0)) * 2;
+            plan.bytes += bytes;
+            if (plan.bytes > 4 * 1024 * 1024) throw new Error("Structural edits exceed the memory budget.");
+            plan.inserts[0].bytes += bytes;
+            plan.selectors.push({ rule: rule, before: own ? ":not(*)" : before, after: own ? copies[0] : after, insert: own });
+          }
+        }
+        if (rule.cssRules) visit(rule.cssRules);
+      }
+    }
+    for (var sheet of document.styleSheets) {
+      var owner = sheet.ownerNode;
+      if (!owner || !owner.matches("style:not([data-zeros-source],[data-zeros-style-source],[data-zeros-component])")) continue;
+      var embedded = copiedSheets.get(owner);
+      if (embedded) {
+        // Its copy owns the sheet. Rewrite selectors in that sheet alone,
+        // leaving values and the original layer's rules untouched.
+        var local = new CSSStyleSheet();
+        local.replaceSync(Array.from(sheet.cssRules, function (rule) { return rule.cssText; }).join("\n"));
+        var remap = function (rules) {
+          for (var rule of rules) {
+            if (rule.selectorText) rule.selectorText = mapped(rule.selectorText);
+            if (rule.cssRules) remap(rule.cssRules);
+          }
+        };
+        remap(local.cssRules);
+        embedded.textContent = Array.from(local.cssRules, function (rule) { return rule.cssText; }).join("\n");
+      } else visit(sheet.cssRules);
+    }
+  }
+
+  function paintCopySelectors(plan, forward) {
+    if (!plan.selectors || !plan.selectors.length) return;
+    plan.selectors.forEach(function (edit) {
+      if (edit.insert) {
+        var sheet = edit.rule.parentStyleSheet;
+        var index = Array.prototype.indexOf.call(sheet.cssRules, edit.rule) + 1;
+        sheet.insertRule(edit.after + "{" + edit.rule.style.cssText + "}", index);
+        // History retains the declaration object. Disable the rule on undo so
+        // subsequent redo edits still refer to the very same declaration.
+        edit.rule = sheet.cssRules[index];
+        edit.insert = false;
+      } else edit.rule.selectorText = forward ? edit.after : edit.before;
+    });
+    oidStyleRuleIndex = null;
+    resetStyleCaches();
+  }
+
   /** Clone only the existing sanitized DOM, never host-supplied HTML. Prepare
    * every operation and bound its retained subtree before the first write. */
-  function prepareStructure(operations) {
-    var result = { inserts: [], deletes: [], elements: new Map(), bytes: 0 };
+  function prepareStructure(operations, commit) {
+    var result = { inserts: [], deletes: [], elements: new Map(), selectors: [], bytes: 0 };
+    var copiedIds = new Map();
+    var copiedSheets = new Map();
     if (operations === undefined) return result;
     if (enabledOptInMethods.indexOf("commitStructure") < 0) throw new Error("Structural commits require commitStructure.");
     if (!Array.isArray(operations) || operations.length < 1 || operations.length > 256) throw new Error("Invalid structural edits.");
@@ -6212,15 +6312,18 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
       var clone = element.cloneNode(true);
       var copies = [clone].concat(Array.from(clone.getElementsByTagName("*")));
       copies.forEach(function (node, index) {
+        if (node.localName === "style") copiedSheets.set(originals[index], node);
         var oldId = oidOf(node);
         if (!oldId) return;
         var id = index === 0 ? operation.duplicateNodeId : duplicateStructureIdentity(operation.duplicateNodeId, oldId, index, used);
         node.setAttribute("data-oid", id);
         used.add(id);
+        copiedIds.set(oldId, id);
         result.elements.set(id, node);
       });
       result.inserts.push({ oid: operation.duplicateNodeId, element: clone, parent: element.parentElement, before: element.nextSibling, bytes: bytes });
     });
+    prepareCopySelectors(result, copiedIds, commit, copiedSheets);
     return result;
   }
 
@@ -6228,6 +6331,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
 
   function paintStructure(plan) {
     withoutObservedMutations(function () {
+      paintCopySelectors(plan, true);
       plan.inserts.forEach(function (insert) { insert.parent.insertBefore(insert.element, insert.before && insert.before.parentNode === insert.parent ? insert.before : null); });
       plan.deletes.forEach(function (deleted) { deleted.element.remove(); });
     });
@@ -6253,6 +6357,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
         preview.plan.deletes.slice().reverse().forEach(function (deleted) {
           deleted.parent.insertBefore(deleted.element, deleted.before && deleted.before.parentNode === deleted.parent ? deleted.before : null);
         });
+        paintCopySelectors(preview.plan, false);
         preview.plan.inserts.slice().reverse().forEach(function (insert) { insert.element.remove(); });
       });
     });
@@ -6405,6 +6510,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
       if (clearInsertPreviews()) treeUnchanged = false;
       Array.from(previewStyleOverridesByOid.keys()).forEach(clearPreviewStyles);
       var apply = function (entry, forward) {
+        paintCopySelectors(entry, forward);
         var inserts = entry.inserts || [];
         var deletes = entry.deletes || [];
         if (entry.moves.length || inserts.length || deletes.length || entry.changes.some(function (change) { return /^(display|visibility|flex-direction|flex-flow|all)$/.test(change.property); })) treeUnchanged = false;
@@ -6509,7 +6615,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
       throw new Error("nextSourceVersion must be a valid source generation.");
     }
     var inserts = prepareInserts(patch ? patch.inserts : undefined);
-    var structure = prepareStructure(patch ? patch.structure : undefined);
+    var structure = prepareStructure(patch ? patch.structure : undefined, true);
     var moves = prepareMoves(patch && patch.moves, structure.elements);
     if (patch && patch.structure && (inserts.length || patch.tokens || patch.keyframes ||
         moves.some(function (move) { return !structure.inserts.some(function (insert) { return insert.element === move.element; }) || structure.elements.has(targetOidOf(move.parent)); }))) throw new Error("Structural commits can only place their copied roots.");
@@ -6606,6 +6712,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
       return move.oldParent !== move.parent || before !== move.before;
     });
     withoutObservedMutations(function () {
+      paintCopySelectors(structure, true);
       structure.inserts.forEach(function (insert) { insert.parent.insertBefore(insert.element, insert.before); });
       prepared.forEach(function (update) {
         update.plans.forEach(function (plan) {
@@ -6676,7 +6783,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
     else {
       var branch = generationHistory.findIndex(function (entry) { return entry.from === SOURCE_VERSION; });
       if (branch >= 0) generationHistory.splice(branch);
-      generationHistory.push({ from: SOURCE_VERSION, to: nextSourceVersion, changes: changes, moves: historyMoves, inserts: historyInserts, deletes: structure.deletes, nodeIds: prepared.map(function (update) { return update.oid; }).concat(moves.map(function (move) { return move.oid; })).concat(historyInserts.map(function (insert) { return insert.oid; })).concat(structure.deletes.map(function (deleted) { return deleted.oid; })) });
+      generationHistory.push({ from: SOURCE_VERSION, to: nextSourceVersion, changes: changes, moves: historyMoves, inserts: historyInserts, deletes: structure.deletes, selectors: structure.selectors, nodeIds: prepared.map(function (update) { return update.oid; }).concat(moves.map(function (move) { return move.oid; })).concat(historyInserts.map(function (insert) { return insert.oid; })).concat(structure.deletes.map(function (deleted) { return deleted.oid; })) });
       var bytes = function (entry) { return entry.changes.reduce(function (total, change) { return total + (change.before.length + change.after.length + change.property.length) * 2 + 128; }, 0) + entry.moves.length * 256 + (entry.inserts || []).concat(entry.deletes || []).reduce(function (total, node) { return total + (node.bytes || 256); }, 0); };
       var historyBytes = generationHistory.reduce(function (total, entry) { return total + bytes(entry); }, 0);
       while (generationHistory.length > 64 || historyBytes > 4 * 1024 * 1024) historyBytes -= bytes(generationHistory.shift());

@@ -145,6 +145,32 @@ describe("the desktop Design engine on a VM checkout", () => {
     }
   });
 
+  it("styles a copy independently and restores the exact source on undo", async () => {
+    type Reply = { snapshot: { directory: string }; frame: { file: string }; summary: { documentId: string; revision: string } };
+    const call = (op: string, params: Record<string, unknown> = {}) =>
+      engine.handle(op, { workspaceId: KEY, snapshotMode: "scoped", ...params }, admission) as Promise<Reply>;
+    const { directory } = (await call("design.initialize")).snapshot;
+    const { file: frame } = (await call("design.frame.create", { title: "Example" })).frame;
+    const at = join(root, directory, frame);
+    const source = '<!doctype html><html><head><style>[data-oid=title], .note {color:teal}</style></head>' +
+      '<body><h1 data-oid="title">Hello</h1></body></html>';
+    await writeFile(at, source);
+    const { summary } = await call("design.foundation.open", { frame });
+    await call("design.transaction.apply", { frame, transaction: { schemaVersion: 1, transactionId: "copy",
+      documentId: summary.documentId, baseRevision: summary.revision, actor: { kind: "human", id: "person" },
+      intent: "Copy and recolor", createdAt: 1, operations: [
+        { operationId: "copy", type: "node.duplicate", nodeId: "title", duplicateNodeId: "second" },
+        { operationId: "color", type: "node.set-styles", nodeId: "second", styles: { color: "red" } },
+      ] } });
+    const saved = await readFile(at, "utf8");
+    expect(saved).toContain('[data-oid=title], .note {color:teal}');
+    expect(saved).toContain('[data-oid="second"] {color:red}');
+    expect(saved).toContain('<h1 data-oid="title">Hello</h1>');
+    expect(saved).toContain('<h1 data-oid="second">Hello</h1>');
+    await call("design.history.undo");
+    expect(await readFile(at, "utf8")).toBe(source);
+  });
+
   it("takes back and brings back one change in each of more frames than it holds open", async () => {
     type Reply = { snapshot: { directory: string }; frame: { file: string }; summary: { documentId: string; revision: string } };
     const call = (op: string, params: Record<string, unknown> = {}) =>
