@@ -8,6 +8,7 @@ import build.zeros.core.WorkspaceState
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.known
+import build.zeros.core.link.LinkProtocol
 import build.zeros.core.live.LiveState
 import build.zeros.core.send.QueuedMessage.State
 import kotlinx.coroutines.CoroutineScope
@@ -54,10 +55,14 @@ public class ChatSender internal constructor(
     private val saved: SavedSends,
     private val signs: SendSigns,
     private val files: MessageFiles,
+    /** Takes a message and all after it out of the session, and ends what runs there. Throws [CloudFailure]. */
+    private val takeOut: suspend (messageId: String) -> Unit,
     /** Without it nothing ever leaves the phone. */
     private val sends: Boolean,
     private val scope: CoroutineScope,
     private val clock: Clock,
+    /** The server has it now. */
+    private val onArrived: (QueuedMessage) -> Unit = {},
     private val newId: () -> String = { UUID.randomUUID().toString() },
 ) {
     private val mutableState = MutableStateFlow(SendState())
@@ -87,6 +92,9 @@ public class ChatSender internal constructor(
 
     /** A request without an answer can still be on its way. Until this is over, the server not having it proves nothing. */
     private var underWay: Job? = null
+
+    /** The same for what takes messages out of the session. It would also stop what is sent before it arrives. */
+    private var takingOut: Job? = null
 
     /** The live connection had its moment to say whether the agent is at work. */
     private var hasListened = false
@@ -180,6 +188,8 @@ public class ChatSender internal constructor(
         place: SendPlace = SendPlace.Last,
         planReview: PlanReview? = null,
         id: String = newId(),
+        /** The message of the session that the person said differently. The session goes on from there. */
+        replaces: String? = null,
     ): SendResult =
         here {
             val message =
@@ -189,6 +199,7 @@ public class ChatSender internal constructor(
                     options = options,
                     createdAt = clock.millis(),
                     planReview = planReview,
+                    replaces = replaces,
                 )
             when {
                 content.isEmpty -> return@here SendResult.Empty
@@ -241,8 +252,9 @@ public class ChatSender internal constructor(
             if (isSaved && queue[id] != null) SendResult.Saved(id) else SendResult.NotSaved
         } ?: SendResult.NotSaved
 
-    public suspend fun leaveEdit() {
-        here { change(mustSave = false) { it.copy(editing = null) } }
+    /** With [ofId] only if that is the message being changed: the person can have gone on to another one. */
+    public suspend fun leaveEdit(ofId: String? = null) {
+        here { change(mustSave = false) { if (ofId == null || it.editing == ofId) it.copy(editing = null) else it } }
     }
 
     /** False if it can't be deleted any more, or that couldn't be saved. */
@@ -413,6 +425,7 @@ public class ChatSender internal constructor(
         queue = kept.restored()
         if (queue.stop != null) stop = StopState.Unsure
         if (queue.stop != null || queue.unsure != null) lost()
+        if (queue.messages.any { it.mustReplace }) takingOut = settling()
         if (queue.delivered.any()) workspaceBefore = signs.workspace.value
         isRead.value = true
         publish()
@@ -536,6 +549,10 @@ public class ChatSender internal constructor(
             }
             return look()
         }
+        takingOut?.takeIf { it.isActive }?.let {
+            it.join()
+            return look()
+        }
         if (isArchived) return
         val workspace = signs.workspace.value ?: askedWorkspace(message) ?: return
         // Sending would bring it back from the archive.
@@ -543,7 +560,7 @@ public class ChatSender internal constructor(
             isArchived = signs.workspace.value == null
             return publish()
         }
-        if (message.content.waitsForFiles) prepare(message, workspace) else post(message)
+        if (message.content.waitsForFiles || message.mustReplace) prepare(message, workspace) else post(message)
     }
 
     /** One that isn't in the lists can be archived. */
@@ -630,8 +647,10 @@ public class ChatSender internal constructor(
     }
 
     private fun lost() {
-        underWay = scope.launch { delay(SETTLING) }
+        underWay = settling()
     }
+
+    private fun settling() = scope.launch { delay(SETTLING) }
 
     private suspend fun taken(id: String) {
         change(mustSave = false) { it.renamed(id, newId(), SendProblem.EarlierVersionArrived) }
@@ -642,6 +661,7 @@ public class ChatSender internal constructor(
         receipt: PromptReceipt,
     ) {
         asking.end()
+        queue[id]?.takeIf { it.state != State.Delivered }?.let(onArrived)
         val isLate = queue[id]?.stoppedThrough?.let { receipt.epoch > it } == true
         if (!isLate) {
             // The live connection tells of its turn in a moment.
@@ -679,12 +699,13 @@ public class ChatSender internal constructor(
                 return
             }
         }
-        var ready: MessageContent? = null
+        var isReady = false
         var failure: CloudFailure? = null
         val work =
             scope.launch {
                 try {
-                    ready = files.prepare(chat, message.content)
+                    if (message.content.waitsForFiles) prepareFiles(message) else replace(message)
+                    isReady = true
                 } catch (refused: CloudFailure) {
                     failure = refused
                 }
@@ -692,11 +713,47 @@ public class ChatSender internal constructor(
         preparing = Preparing(message.id, work)
         work.join()
         preparing = null
-        ready?.let { content ->
-            change(mustSave = false) { if (it.isUntouched(message)) it.prepared(message.id, content) else it }
+        if (isReady) trying.end()
+        failure?.let { failure ->
+            val isAboutFiles = message.content.waitsForFiles
+            when {
+                !failure.passes -> fail(message, if (isAboutFiles) SendProblem.FilesFailed else SendProblem.Refused)
+                else -> hold(failure.hold)
+            }
         }
-        failure?.let { if (it.passes) hold(it.hold) else fail(message, SendProblem.FilesFailed) }
         look()
+    }
+
+    private suspend fun prepareFiles(message: QueuedMessage) {
+        val content = files.prepare(chat, message.content)
+        change(mustSave = false) { if (it.isUntouched(message)) it.prepared(message.id, content) else it }
+    }
+
+    /** Done twice, it takes out nothing more. */
+    private suspend fun replace(message: QueuedMessage) {
+        if (message.isTooLarge) return fail(message, SendProblem.TooLarge)
+        val open = queue.delivered.filter { !it.hasBegun }
+        val begun = open.filter { isInChat(it) ?: throw CloudFailure(CloudFailure.Reason.Unreachable) }.map { it.id }
+        if (!change { it.cut(begun) }) return hold(Hold.Busy, SAVE_AGAIN)
+        // The person tapped Stop or changed it meanwhile.
+        if (stop == StopState.Stopping || queue.next(isBusy) != message) return
+        // What runs ends with it, and that isn't someone's Stop.
+        isStopKnown = true
+        var isAnswered = false
+        try {
+            takeOut(checkNotNull(message.replaces))
+            isAnswered = true
+            // What was at work is over.
+            asking.end()
+            change(mustSave = false) { it.replaced(message.id) }
+        } catch (failure: CloudFailure) {
+            isAnswered = failure.reason == CloudFailure.Reason.Refused
+            isStopKnown = !isAnswered
+            throw failure
+        } finally {
+            if (!isAnswered) takingOut = settling()
+            forgetStop()
+        }
     }
 
     private fun stopPreparing(id: String) {
@@ -709,7 +766,10 @@ public class ChatSender internal constructor(
     }
 
     private val CloudFailure.passes: Boolean
-        get() = reason == CloudFailure.Reason.Unreachable || reason == CloudFailure.Reason.SignIn
+        get() =
+            reason == CloudFailure.Reason.Unreachable || reason == CloudFailure.Reason.SignIn ||
+                // It has just fallen asleep, and is woken again.
+                code == LinkProtocol.NOT_RUNNING
 
     private val CloudFailure.hold: Hold
         get() =
@@ -840,7 +900,8 @@ public class ChatSender internal constructor(
             val isStop =
                 done.any { (message, status) ->
                     val again = names[message.id]
-                    if (again == null) !message.isStopped && status?.isStopOfSomeone == true else again.second == null
+                    val isKnown = message.isStopped || message.isCut
+                    if (again == null) !isKnown && status?.isStopOfSomeone == true else again.second == null
                 }
             if (isStop) next.paused() else next
         }
@@ -868,6 +929,7 @@ public class ChatSender internal constructor(
     ): SendProblem? =
         when {
             status?.startFailed == true -> SendProblem.WorkspaceDidNotStart
+            message.isCut -> SendProblem.NotDelivered
             message.isStopped || status?.isStopOfSomeone == true -> null
             else -> SendProblem.NotDelivered
         }
@@ -881,7 +943,7 @@ public class ChatSender internal constructor(
         publish()
         val failure =
             try {
-                client.start(chat.workspace, isRecovery)
+                client.start(chat.workspace.workspaceId, isRecovery)
                 null
             } catch (failure: CloudFailure) {
                 failure.takeIf { it.reason != CloudFailure.Reason.Unreadable }
@@ -931,6 +993,10 @@ public class ChatSender internal constructor(
         val isNewer = signs.live.value.isRunning && withTimeoutOrNull(SETTLING) { runsAfter(pending.epoch) } == true
         if (isNewer && signs.live.value.isRunning) stopNotice = StopNotice.NewerTurn
         stopEnded(StopState.Idle)
+        forgetStop()
+    }
+
+    private fun forgetStop() {
         if (isBusy) return
         scope.launch {
             // It can still hear of the turn and then of its end.

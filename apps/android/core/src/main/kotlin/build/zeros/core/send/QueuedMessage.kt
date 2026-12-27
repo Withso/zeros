@@ -81,6 +81,10 @@ public data class QueuedMessage(
     /** It goes before all others, also while they are paused. */
     val isFirst: Boolean = false,
     val planReview: PlanReview? = null,
+    /** The message of the session that this one is said instead of. That one and all after it leave the session first. */
+    val replaces: String? = null,
+    /** They have left it. */
+    internal val hasReplaced: Boolean = false,
     /** The exact request, once one may have arrived. Each try sends the same bytes, so the server takes it at most once. */
     internal val body: String? = null,
     /** It was changed after that, so what the server has under this ID can be the version before. */
@@ -93,6 +97,11 @@ public data class QueuedMessage(
     internal val hasBegun: Boolean = false,
     /** Up to where this phone stopped the session while the message was on its way or on the server. */
     internal val stoppedThrough: Long? = null,
+    /**
+     * The session was to go on from an earlier message, which ends this one. After that nobody can say whether an agent
+     * had begun with it.
+     */
+    internal val isCut: Boolean = false,
     /** What it was called when the server ended it before an agent had it. */
     internal val earlierIds: List<String> = emptyList(),
 ) {
@@ -116,6 +125,9 @@ public data class QueuedMessage(
 
     /** Only what the server doesn't have can be changed here. */
     public val isHere: Boolean get() = state == State.Waiting || state == State.NotSent
+
+    /** The session still has what this is said instead of. */
+    internal val mustReplace: Boolean get() = replaces != null && !hasReplaced
 
     internal val isStopped: Boolean get() = stoppedThrough != null
 

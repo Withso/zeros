@@ -122,7 +122,7 @@ class SavedDraftsTest {
             store().save(dana, listOf(SavedReadChange(owner, "list", "value")), time)
             database {
                 execSQL("DROP TABLE draft")
-                version -= 1
+                version = 2
             }
 
             val store = store()

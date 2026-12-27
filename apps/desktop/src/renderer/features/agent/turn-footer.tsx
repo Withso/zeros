@@ -86,6 +86,7 @@ import { Badge } from "@/renderer/shared/ui/primitives";
 import { turnCheckpointsAvailable } from "./chat-feature-availability";
 import { trackCloudChatMutation } from "./cloud-chat-mutation";
 import { cloudWorkspaceKey, isCloudWorkspace, parseCloudScopedId } from "@/renderer/platform/bridge/cloud-workspace-key";
+import { PROVIDER_OUTAGE_CODE } from "@zeros/protocol/provider-notice-policy";
 import { parseRemoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { agentFamily } from "./model-catalog";
 import { turnProducedWork } from "./retry-agent-turn";
@@ -147,6 +148,7 @@ export function turnFooterFailureLabel(
     if (failure.cloud.reason === "model-unavailable") return "MODEL UNAVAILABLE";
     if (failure.cloud.reason === "provider-unavailable") return "PROVIDER UNAVAILABLE";
   }
+  if (failure.providerCode === PROVIDER_OUTAGE_CODE) return "PROVIDER UNAVAILABLE";
   if (
     failure.kind === "protocol-error" &&
     /agent response failure/i.test(failure.message)
@@ -190,6 +192,7 @@ export function settledTurnFailurePresentation(
   if (!failure) return { card: null, label: null };
   if (isLatestTurn) return { card: failure, label: null };
   if (failure.contextFull) return { card: null, label: "PROMPT TOO LONG" };
+  if (failure.outage) return { card: null, label: "PROVIDER UNAVAILABLE" };
   if (failure.kind === WORKSPACE_START_FAILED) return { card: null, label: "WORKSPACE FAILED TO START" };
   const label = turnFooterFailureLabel({
     kind: failure.kind as AgentFailure["kind"],

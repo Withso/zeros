@@ -69,6 +69,12 @@ export class RemoteAttachments {
     this.there.add(attachmentId);
   }
 
+  /** Whether its computer no longer has the file, and this device can't send it again. False as well while nobody can say. */
+  async gone(target: RemoteWorkspaceTarget, attachmentId: string): Promise<boolean> {
+    if (this.there.has(attachmentId) || this.sources.has(attachmentId) || !this.deps.connected(target.hostId)) return false;
+    return !await this.deps.has(target, attachmentId).catch(() => true);
+  }
+
   /** The person took it out of the box. A file that a message names stays: its computer sees to that. */
   remove(target: RemoteWorkspaceTarget, attachmentId: string): void {
     clearTimeout(this.leaving.get(attachmentId));

@@ -37,7 +37,7 @@ class CommandsTest {
         val source = SharedRules.read("builtin-commands.ts")
         val leftOut =
             mapOf(
-                "claude" to setOf("agents", "memory", "add-dir"),
+                "claude" to setOf("agents", "memory", "add-dir", "restart"),
                 "codex" to setOf("goal"),
                 "cursor" to setOf("compact"),
             )

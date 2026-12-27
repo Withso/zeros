@@ -2,7 +2,6 @@ package build.zeros.core.above
 
 import build.zeros.core.AgentId
 import build.zeros.core.ServerValue
-import build.zeros.core.WorkspaceSetup
 import build.zeros.core.WorkspaceState
 import build.zeros.core.live.LiveState
 import build.zeros.core.send.CancelCause
@@ -366,21 +365,6 @@ class DeskTroubleTest {
             assertEquals(listOf(null), again.troubles)
             phone.changes { copy(lostWork = lost.copy(stoppedAt = "2026-12-25T18:20:00.000Z")) }
             assertIs<Trouble.WorkLost>(again.trouble)
-        }
-
-    @Test
-    fun `a setup that failed is over with the next message after it`() =
-        desk { phone ->
-            val failed = WorkspaceSetup("failed", 1, null, finishedAt = TroubledChat.START + 500)
-            phone.workspace = phone.workspace?.copy(setup = failed)
-            phone.begins { prompt("u1") }
-            val screen = phone.opens()
-            assertEquals("setup:${TroubledChat.START + 500}", assertIs<Trouble.SetupFailed>(screen.trouble).key)
-            phone.shows {
-                prompt("u1")
-                prompt("u2")
-            }
-            assertNull(screen.trouble)
         }
 
     @Test

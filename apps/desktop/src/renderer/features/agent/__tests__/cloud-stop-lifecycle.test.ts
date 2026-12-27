@@ -55,11 +55,13 @@ const chatFile = new URL("../agent-chat.tsx", import.meta.url);
 const chatAst = ts.createSourceFile(chatFile.pathname, readFileSync(chatFile, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let composerExpression = "";
 let continuationExpression = "";
+const questionExpressions: Record<string, string> = {};
 function findComposer(node: ts.Node) {
   if (ts.isVariableDeclaration(node) && node.initializer) {
     const name = node.name.getText(chatAst);
     if (name === "composerStreaming") composerExpression = node.initializer.getText(chatAst);
     if (name === "continuationBlocksComposer") continuationExpression = node.initializer.getText(chatAst);
+    if (name === "stoppingCloud" || name === "pendingQuestion") questionExpressions[name] = node.initializer.getText(chatAst);
   }
   ts.forEachChild(node, findComposer);
 }
@@ -71,6 +73,10 @@ function showsStop(session: AgentSessionState) {
     session, isCloudWorkspace, cloudPresentationRunning, backgroundBlocksPrompt, activity: null,
     composerShowsStopControl: lifecycle.composerShowsStopControl,
     backgroundContinuationActive: false, pendingLocalTurnId: null, planReview: null, parkedPlanReview: null });
+}
+/** The question whose card the chat shows. */
+function openQuestion(session: AgentSessionState) {
+  return vm.runInNewContext(`const stoppingCloud = ${questionExpressions.stoppingCloud};\n${questionExpressions.pendingQuestion}`, { session, isCloudWorkspace });
 }
 const storeFile = new URL("../sessions-store.ts", import.meta.url);
 const storeAst = ts.createSourceFile(storeFile.pathname, readFileSync(storeFile, "utf8"), ts.ScriptTarget.Latest, true);
@@ -187,6 +193,29 @@ it.each([CLOUD, "/personal/project", "/organization/project"])("stops the %s tra
   h.gate.resolve({ type: "WORKSPACE_RESPONSE", result: { conversationId: CHAT,
     commandId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", state: "cancelled" } });
   await stopping;
+});
+
+it.each([CLOUD, "/personal/project", "/organization/project"])("ends an open question in %s by the Stop alone, with its card gone at once", async cwd => {
+  const h = harness(cwd), question = { questionId: "q", request: { questionId: "q", blocking: true } };
+  useSessionsStore.getState().patchSession(CHAT, { pendingQuestions: [question] as never });
+  expect(openQuestion(h.slot())).toBe(h.slot().pendingQuestions[0]);
+  const stopping = h.cancel();
+  expect(openQuestion(h.slot())).toBeNull();
+  const again = cwd === CLOUD ? h.cancel() : undefined;
+  h.gate.resolve({ type: "WORKSPACE_RESPONSE", result: { conversationId: CHAT,
+    commandId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", state: "cancelled" } });
+  await stopping; await again;
+  expect([...h.bridge.send.mock.calls, ...h.bridge.request.mock.calls].map(([message]) => message.type)).toEqual(["AGENT_CANCEL"]);
+  expect(h.slot()).toMatchObject({ pendingQuestions: [], queuePaused: true, queuePauseReason: "stop" });
+});
+
+it("brings a question's card back when Cloud refuses the Stop, and keeps it away while the Stop is unsure", () => {
+  const h = harness();
+  const pendingQuestions = [{ questionId: "q", request: { questionId: "q", blocking: true } }] as never;
+  for (const [state, shown] of [["pending", false], ["unconfirmed", false], ["failed", true]] as const) {
+    useSessionsStore.getState().patchSession(CHAT, { pendingQuestions, cloudStop: { operationId: "stop", turnId: "turn-1", state } });
+    expect(!!openQuestion(h.slot())).toBe(shown);
+  }
 });
 
 it("refuses Stop for a remote session before any bridge call or optimistic settlement", async () => {

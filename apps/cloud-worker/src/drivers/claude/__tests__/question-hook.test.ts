@@ -99,6 +99,20 @@ it.each(["interrupt", "dispose", "native-abort"])("denies an answer racing %s an
   else await expect(t.turn).resolves.toMatchObject({ stopReason: "cancelled" });
 });
 
+it.each(["bypass", "plan"])("interrupts Claude before it refuses the open question of a stopped turn (%s)", async mode => {
+  const t = await setup(() => new Promise<QuestionResponse>(() => {}), mode), order: string[] = [];
+  const interrupt = t.query.interrupt.bind(t.query);
+  t.query.interrupt = () => { order.push("interrupt"); return interrupt(); };
+  const signal = new AbortController().signal;
+  const pending = Promise.resolve(mode === "bypass" ? questionHook(t)(hookInput(), "native-ask", { signal })
+    : t.query.args.options.canUseTool!("AskUserQuestion", payload, { signal, toolUseID: "native-ask", requestId: "permission-native" })).then(answer => { order.push("refusal"); return answer; });
+  await tick();
+  await t.driver.interrupt();
+  expect(JSON.stringify(await pending)).not.toMatch(/proceed|judgment/);
+  expect(order).toEqual(["interrupt", "refusal"]);
+  await expect(t.turn).resolves.toMatchObject({ stopReason: "cancelled" });
+});
+
 it("bounds a held native callback after the canonical cloud input deadline", async () => {
   vi.useFakeTimers();
   const t = await setup(() => new Promise<QuestionResponse>(() => {}));

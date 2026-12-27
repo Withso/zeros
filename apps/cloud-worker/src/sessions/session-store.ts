@@ -372,7 +372,7 @@ function recoverSavedSession(value: SessionData): "unchanged" | "changed" | "unr
     if (interactions.length) value.pendingInteractions = [];
     for (const interaction of interactions) {
       if (value.chat.agentId === "claude" && isResumablePlan(interaction)) parkPlan(value, interaction);
-      else recordNotification(value, interactionSettled(interaction, cancelledInteraction(interaction), INPUT_STOPPED));
+      else recordNotification(value, interactionSettled(interaction, cancelledInteraction(interaction, true), INPUT_STOPPED));
     }
 
     if (interrupted) {
