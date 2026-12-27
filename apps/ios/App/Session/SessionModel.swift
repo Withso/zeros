@@ -186,7 +186,7 @@ extension OrganizationStores {
     }
 
     func mayWrite(in workspace: ChatCacheKey.Workspace) -> Bool {
-        guard let row = workspaces.document(workspace) else { return false }
-        return row.archivedAt == nil && !isViewOnly(workspace) && !isCloudOff
+        guard let organization = organization(), organization.workspaceCapabilities.cloud, !organization.viewOnly else { return false }
+        return workspaces.canStartSession(in: workspace)
     }
 }

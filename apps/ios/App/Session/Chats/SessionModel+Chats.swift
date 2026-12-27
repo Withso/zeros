@@ -36,7 +36,7 @@ extension SessionModel {
     func status(of chat: String) -> WorkspaceChatStatus {
         let status = workspaces.status(of: chat, in: workspace)
         guard chat == key.chatID else { return status }
-        if status == .needsYou || store.sender.shownLive == .waiting { return .needsYou }
+        if status == .needsYou || store.sender.shownLive == .waiting || desk.hasAsk { return .needsYou }
         return status == .working || isWorking ? .working : .idle
     }
 

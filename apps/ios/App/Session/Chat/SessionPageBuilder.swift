@@ -119,6 +119,12 @@ nonisolated struct SessionPageBuilder {
             if scope.isHelper, row.words == scope.prompt { return }
             return feed.add(.message(SessionTurnReader.message(row)))
         }
+        if !scope.isHelper, place.stretch == scope.stretches.last,
+           let ask = SessionStoredAsk(row, endedAt: place.stretch.turn.flatMap { page.turns[$0]?.endedAt }),
+           !isPast(index, of: scope) {
+            if page.pendingAsk == nil { page.pendingAsk = ask }
+            return
+        }
         if let line = SessionLineReader.text(row) { return feed.add(.line(SessionLine(id: row.id, text: line))) }
         if SessionLineReader.isCompaction(row) {
             if let line = SessionLineReader.compaction(row, working: place.isWorking) { feed.add(.line(line)) }
@@ -277,7 +283,7 @@ nonisolated struct SessionPageBuilder {
             return SessionLive(text: SessionStepWords.waitingForTasks, since: start, waits: true)
         }
         let newest = scope.rows[place.stretch.rows].last
-        if !scope.isHelper, inputs.waitsForYou || newest.map(waitsForYou) == true {
+        if !scope.isHelper, inputs.waitsForYou || page.pendingAsk != nil || newest.map(waitsForYou) == true {
             feed.leaveOutRunning()
             return nil
         }

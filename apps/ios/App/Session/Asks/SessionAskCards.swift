@@ -39,7 +39,15 @@ struct SessionAskCards: SessionDockCard {
             }
         case .approval(let approval): SessionAskApproval(desk: desk, approval: approval, place: place, maxHeight: maxHeight)
         case .plan(let plan): SessionAskPlan(desk: desk, plan: plan, place: place, maxHeight: maxHeight)
-        case nil: EmptyView()
+        case nil:
+            switch desk.readOnlyAsk {
+            case .question(let items): SessionReadOnlyQuestion(items: items, maxHeight: maxHeight)
+            case .approval(let row):
+                SessionApprovalCard(reading: row, chat: desk.store.key.chatID, workspace: desk.folder, maxHeight: maxHeight)
+            case .plan(let plan):
+                SessionPlanCard(plan: plan, state: nil, place: nil, newChat: nil, maxHeight: maxHeight, answer: nil)
+            case nil: EmptyView()
+            }
         }
     }
 }

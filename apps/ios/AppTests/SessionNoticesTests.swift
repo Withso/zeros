@@ -67,7 +67,7 @@ import ZerosCore
     @Test func onlyAnOpenRequestBelongsInTheDock() async throws {
         let question = SessionSample.Message.tool("User input", kind: "question", input: [
             "questions": [["id": "runner", "prompt": "Which runner?", "question": "Which runner?"]],
-        ], status: "in_progress")
+        ], status: "in_progress", ago: 30)
         let ask = SessionSample.Message.user("Check the tests")
         let ended = SessionSample.Message.user("Check the tests", ago: 60, ["turnSummary": ["endedAt": .integer(Int64(SessionSample.time()))]])
         let command = ["command": CloudJSONValue.string("pnpm test")]
@@ -78,6 +78,8 @@ import ZerosCore
             ([ask, approval], true), ([ask, bash], true), ([ask, question], true), ([ended, question], false),
             ([ask, .raw("question", ["blocking": true, "questions": [["prompt": "Which runner?"]]])], true),
             ([ask, .raw("question", ["blocking": false, "questions": [["prompt": "Which runner?"]]])], false),
+            ([ask, .raw("question", ["questions": [["prompt": "Which runner?", "answer": ["freeText": "Vitest"]]]])], false),
+            ([ended, question, .agent("Resumed", ago: -1)], false),
             ([ask, .tool("Run: pnpm test", kind: "execute", input: ["approvalKind": "command"], status: "in_progress")], false),
             ([ask, question, .user("Next turn")], false), ([ask, .tool("Bash", kind: "execute", input: command, status: "pending")], false),
             ([ask, .tool("Bash", kind: "execute", input: command, status: "in_progress")], false),

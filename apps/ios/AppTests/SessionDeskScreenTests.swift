@@ -249,6 +249,8 @@ import ZerosCore
         let scope = OrganizationStores(key: owner, generation: UUID(),
                                        transport: SessionSampleTransport(sample, base: FixtureTransport()),
                                        cache: GRDBChatCache.inMemory(), isPersonal: false, now: Date.init)
+        let organization = try await FixtureTransport().identity(for: owner.account).organizations[0]
+        scope.organization = { organization }
         let workspace = owner.workspace(SessionSampleTransport.workspaceID)
         let chat = ChatCacheKey(workspace: workspace, chatID: SessionSample.chatID)
         await scope.workspaces.openWorkspace(workspace)

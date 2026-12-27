@@ -4,7 +4,7 @@ import SwiftUI
 struct SessionPlanSheet: View {
     let plan: SessionPlan
     var newChat: (() -> Void)?
-    /// Nil for a plan that is decided already.
+    /// Nil when the plan is only for reading.
     var answer: ((SessionPlanAnswer) -> Void)?
     @State private var blocks: [SessionBlock] = []
     @Environment(SessionModel.self) private var model: SessionModel?
@@ -32,7 +32,7 @@ struct SessionPlanSheet: View {
     }
 
     @ViewBuilder private var buttons: some View {
-        if let answer {
+        if let answer, model?.desk.canAct != false {
             SessionPlanButtons(plan: plan, newChat: newChat.map { start in { dismiss(); start() } }) { choice in
                 dismiss()
                 answer(choice)

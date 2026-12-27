@@ -303,28 +303,57 @@ private struct SessionQuestionRows: View {
     }
 }
 
+/// A reader can see every prompt and option, including those after the first question in a form.
+struct SessionReadOnlyQuestion: View {
+    let items: [LiveQuestion.Item]
+    let maxHeight: CGFloat
+
+    var body: some View {
+        SessionCard {
+            SessionCardFit(maxHeight: maxHeight) {
+                ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                    SessionCardTitle(title: Text(verbatim: SessionQuestionWords.title(item))) {}
+                    if !item.options.isEmpty {
+                        SessionCardRows {
+                            ForEach(Array(item.options.enumerated()), id: \.offset) { _, option in
+                                SessionQuestionOption(label: option.label, detail: option.description, several: false, picked: false, pick: nil)
+                            }
+                        }
+                    }
+                }
+            } buttons: {}
+        }
+        .accessibilityIdentifier("ask-question")
+    }
+}
+
 /// One ready answer: Apple's tick at the right where one counts, a round mark at the left where several can.
 private struct SessionQuestionOption: View {
     let label: String
     let detail: String?
     let several: Bool
     let picked: Bool
-    let pick: () -> Void
+    let pick: (() -> Void)?
 
     var body: some View {
-        Button(action: pick) {
-            HStack(spacing: 12) {
-                if several { mark }
-                words
-                if !several { tick }
-            }
-            .padding(.horizontal, 14).padding(.vertical, 5)
-            .frame(minHeight: about == nil ? 44 : 54)
-            .contentShape(.rect)
+        if let pick {
+            Button(action: pick) { row.contentShape(.rect) }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(picked ? .isSelected : [])
+                .accessibilityIdentifier("ask-option")
+        } else {
+            row
         }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(picked ? .isSelected : [])
-        .accessibilityIdentifier("ask-option")
+    }
+
+    private var row: some View {
+        HStack(spacing: 12) {
+            if pick != nil, several { mark }
+            words
+            if pick != nil, !several { tick }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 5)
+        .frame(minHeight: about == nil ? 44 : 54)
     }
 
     private var about: String? { detail?.isEmpty == false ? detail : nil }
