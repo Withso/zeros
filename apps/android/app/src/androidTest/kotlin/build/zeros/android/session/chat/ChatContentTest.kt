@@ -626,6 +626,27 @@ class ChatContentTest {
     }
 
     @Test
+    fun aPictureWithoutWordsCanOnlyBeSentAgain() {
+        val picture = Attachment("shot.png", "image/png", Attachment.Kind.Image, path = "shot.png")
+        val sent = compose.onNodeWithContentDescription("shot.png")
+        chat.canChange = true
+        show(messages(asked("", "one", listOf(picture))).copy(canChange = true))
+        sent.performTouchInput { longClick() }
+        compose.waitForIdle()
+        for (row in listOf("Copy", "Select text", "Share")) assertFalse(row, isShown(row))
+        assertEquals("the picture stays closed", emptyList<String>(), chat.calls)
+        tap("Edit and send again")
+        assertEquals(1, chat.calls.size)
+        sent.assert(!hasStateDescription("On its way"))
+
+        update(listOf(asked("", "one", listOf(picture), isOnItsWay = true)))
+        sent.assert(hasStateDescription("On its way"))
+        sent.performTouchInput { longClick() }
+        compose.waitForIdle()
+        assertFalse(isShown("Edit and send again"))
+    }
+
+    @Test
     fun aMenuFitsOnTheScreenAndClosesWithATapBesideIt() {
         chat.canBranch = true
         val answers = turns(20).map { if (it is Said) it.copy(text = "answer") else it }

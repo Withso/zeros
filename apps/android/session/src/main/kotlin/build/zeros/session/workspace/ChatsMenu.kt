@@ -45,7 +45,8 @@ public fun ChatsMenu(
     onAll: () -> Unit,
 ) {
     val anchor = remember { ZerosMenuAnchor(GAP) }
-    TitlePlace(anchor)
+    // It begins a little left of the words and covers the end of the bar.
+    TitlePlace(anchor, Modifier.padding(start = 48.dp))
     val then = { action: () -> Unit ->
         onClose()
         action()
@@ -65,22 +66,24 @@ public fun ChatsMenu(
     }
 }
 
-/**
- * Stands where the frame has its title. The menu begins a little left of the words and covers the end of the bar, but
- * never the words themselves, which fill the bar when the text is large.
- */
+/** As high as the title of the frame, so a menu never covers its words, which fill the bar when the text is large. */
 @Composable
-private fun TitlePlace(anchor: ZerosMenuAnchor) {
-    val words = with(LocalDensity.current) { line(titleName) + line(titlePlace) }
-    val top = maxOf(words, BAR - 4.dp)
+internal fun TitlePlace(
+    anchor: ZerosMenuAnchor,
+    modifier: Modifier = Modifier,
+) {
     Spacer(
-        Modifier
+        modifier
             .statusBarsPadding()
-            .padding(start = 48.dp)
-            .size(1.dp, top - GAP)
+            .size(1.dp, LocalDensity.current.titleHeight - GAP)
             .zerosMenuButton(anchor),
     )
 }
+
+private val Density.titleHeight: Dp get() = maxOf(line(titleName) + line(titlePlace), BAR - 4.dp)
+
+/** The title goes down further than where the menus without a place of their own begin. */
+internal val Density.isTitleHigh: Boolean get() = titleHeight > BAR - 4.dp
 
 /** The height of one line. It grows with the letters, which Android makes less large the larger they were before. */
 private fun Density.line(style: TextStyle): Dp = style.fontSize.toDp() * (style.lineHeight.value / style.fontSize.value)

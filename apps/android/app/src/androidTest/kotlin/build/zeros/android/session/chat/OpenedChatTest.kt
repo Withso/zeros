@@ -23,8 +23,11 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -201,6 +204,43 @@ class OpenedChatTest {
         compose.runOnIdle { opened.share("The next one") }
         compose.waitForIdle()
         assertEquals(2, started.size)
+    }
+
+    /** The picture is still on its way when the test goes on. */
+    private fun shareSlowly(vararg photos: String): Workspace {
+        val workspace = Workspace(photos.associateWith { PNG }, isSlow = true)
+        sources = workspace
+        show(messages(said("Look", *photos.map { Block.Picture(it, it) }.toTypedArray())))
+        compose.waitUntil(TIMEOUT) { photos.all(::isPictured) }
+        compose.onNodeWithContentDescription(photos.first()).performClick()
+        compose.onNodeWithContentDescription("More").performClick()
+        compose.onNodeWithText("Share").performClick()
+        compose.waitForIdle()
+        return workspace
+    }
+
+    @Test
+    fun aTapOnSomethingElseSharesThatInstead() {
+        val workspace = shareSlowly("one.png")
+        compose.runOnIdle { opened.share("The answer") }
+        compose.waitForIdle()
+        assertEquals("The answer", sent()?.getStringExtra(Intent.EXTRA_TEXT))
+        workspace.answer.complete(Unit)
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+        assertEquals(1, started.size)
+    }
+
+    @Test
+    fun aPhotoIsntSharedOverTheNextOne() {
+        val workspace = shareSlowly("one.png", "two.png")
+        compose.onNodeWithText("1 of 2").assertIsDisplayed()
+        compose.onRoot().performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        compose.onNodeWithText("2 of 2").assertIsDisplayed()
+        workspace.answer.complete(Unit)
+        compose.waitForIdle()
+        assertEquals(0, started.size)
     }
 
     @Test

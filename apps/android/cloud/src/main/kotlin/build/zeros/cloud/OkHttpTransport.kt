@@ -14,6 +14,7 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
@@ -75,8 +76,9 @@ public class OkHttpTransport :
                     } catch (error: IOException) {
                         error
                     }
-                // Thrown instead, the end of a call that nobody waits for any more would reach the one who left it.
-                close(broken)
+                // Thrown, or given to one who is just leaving, the end of a call that nobody waits for any more would
+                // still reach that one.
+                if (isActive) close(broken)
             }
             awaitClose { call.cancel() }
         }
@@ -101,7 +103,7 @@ public class OkHttpTransport :
                         code: Int,
                         reason: String,
                     ) {
-                        close(SocketClosed(code))
+                        end(SocketClosed(code))
                     }
 
                     override fun onFailure(
@@ -110,7 +112,12 @@ public class OkHttpTransport :
                         response: Response?,
                     ) {
                         val refused = response?.takeIf { it.code != SWITCHING }
-                        close(if (refused == null) IOException(t) else refusal(refused))
+                        end(if (refused == null) IOException(t) else refusal(refused))
+                    }
+
+                    /** Not for one who has just left. The server answers that with an end of its own. */
+                    private fun end(why: Exception) {
+                        if (isActive) close(why)
                     }
                 }
             val opening = request.outgoing().header("Sec-WebSocket-Protocol", subprotocol).build()

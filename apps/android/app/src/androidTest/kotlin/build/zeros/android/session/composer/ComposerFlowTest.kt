@@ -77,6 +77,7 @@ import build.zeros.core.composer.written
 import build.zeros.core.link.LinkFrame
 import build.zeros.core.link.LinkState
 import build.zeros.design.ZerosTheme
+import kotlinx.coroutines.Job
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.After
@@ -746,12 +747,14 @@ class ComposerFlowTest {
         onMain { composer.dictation.start() }
         desk.ears.hear(Heard.Ready, Heard.Words("Run the tests", isSure = true))
         waitFor { (composer.dictation.state.value as? DictationState.On)?.sure == "Run the tests" }
-        desk.ears.isSlow = true
+        val lastWords = Job()
+        desk.ears.lastWords = lastWords
         chat = null
         rule.waitForIdle()
         chat = desk.chat
         rule.waitForIdle()
         type("Wait.")
+        lastWords.complete()
         waitFor { composer.state.words.words.text == "Wait. Run the tests" }
     }
 
@@ -799,6 +802,9 @@ class ComposerFlowTest {
         rule.pressBack()
         assertNull(composer.look.value.list)
         assertEquals("@", composer.state.words.words.text)
+        assertTrue(composer.state.isFocused)
+        rule.pressBack()
+        assertFalse(composer.state.isFocused)
         assertFalse(rule.activity.onBackPressedDispatcher.hasEnabledCallbacks())
     }
 

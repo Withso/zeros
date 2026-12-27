@@ -30,6 +30,7 @@ import build.zeros.core.changes.TurnChanges
 import build.zeros.core.changes.turnChanges
 import build.zeros.core.changes.turnPullRequest
 import build.zeros.core.chat.Chat
+import build.zeros.core.composer.UnsentDraft
 import build.zeros.core.home.Connection
 import build.zeros.core.home.OpenWorkspace
 import build.zeros.core.home.OrganizationHome
@@ -51,6 +52,7 @@ import build.zeros.core.transcripts.ReadTranscript
 import build.zeros.core.transcripts.TranscriptUse
 import build.zeros.session.WhileStarted
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 
@@ -87,6 +89,7 @@ public class WorkspaceDesk internal constructor(
     internal val connection: Connection by seen.connection
     internal val links: DetailsLinks? by seen.links
     internal val requests: WorkspaceDeskRequests by seen.requests
+    internal val drafts: Flow<Map<String, UnsentDraft>> by seen.drafts
     internal val rights: SessionRights? by derivedStateOf { workspace?.let { SessionRights.of(it, home.viewerId) } }
 
     /** An agent has an open turn in one of the sessions, not only in the one on screen. */
@@ -368,6 +371,7 @@ internal class SeenOnDesk(
     val connection: State<Connection>,
     val links: State<DetailsLinks?>,
     val requests: State<WorkspaceDeskRequests>,
+    val drafts: State<Flow<Map<String, UnsentDraft>>>,
 )
 
 /** What only this activity can do. */
@@ -423,6 +427,8 @@ public fun rememberWorkspaceDesk(
     /** Null as long as nobody knows where this organization is on the web. */
     links: DetailsLinks?,
     requests: WorkspaceDeskRequests,
+    /** What the person has written in the workspace and not sent, by the session. Has to stay the same one. */
+    drafts: Flow<Map<String, UnsentDraft>>,
 ): WorkspaceDesk {
     val context = LocalContext.current
     val focus = LocalFocusManager.current
@@ -449,6 +455,7 @@ public fun rememberWorkspaceDesk(
             connection = rememberUpdatedState(connection),
             links = rememberUpdatedState(links),
             requests = rememberUpdatedState(requests),
+            drafts = rememberUpdatedState(drafts),
         )
     val desk =
         remember(home, workspaceId, context, focus, browser) {

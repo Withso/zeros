@@ -258,6 +258,9 @@ public data class SendQueue internal constructor(
             messages = messages.map { if (it.isHere) it.plain else it },
         )
 
+    /** The person closed the session. That isn't a Stop, but "go on" doesn't count any more. */
+    internal fun shut(): SendQueue = held().copy(goesOn = goesOn?.let { false })
+
     /** The same for what came back to wait since then, unless the person said "go on". */
     internal fun paused(): SendQueue {
         if (goesOn == null) return held()

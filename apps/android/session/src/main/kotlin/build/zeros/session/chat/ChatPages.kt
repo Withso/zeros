@@ -208,7 +208,7 @@ private fun PhotoPage(
 ) {
     val kept = chat.pictures
     val pictures = remember(owner, kept) { kept.of(owner) }
-    PhotoScreen(photos, first, pictures, chat::save, chat::share, close)
+    PhotoScreen(photos, first, pictures, chat::save, chat::share, close, onShown = { chat.shownPhoto = it })
 }
 
 /** A picture of the workspace, which may sleep. */

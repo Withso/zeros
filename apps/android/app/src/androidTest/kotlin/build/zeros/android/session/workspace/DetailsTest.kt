@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -20,6 +21,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
@@ -44,6 +47,9 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
@@ -51,6 +57,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.pressBack
 import build.zeros.android.session.above.HUGE_WORD
 import build.zeros.android.session.above.assertHugeWordIsBroken
+import build.zeros.android.session.above.assertNoWordIsHuge
 import build.zeros.core.ServerValue
 import build.zeros.core.Workspace
 import build.zeros.core.WorkspacePullRequest
@@ -161,9 +168,19 @@ class DetailsTest {
             val scope = rememberCoroutineScope()
             notices = remember { SessionNotices(scope) }
             val notice = sessionNotice(notices, rooms, connection, isMissed, rights, actions)
-            DetailsSession(fontScale = fontScale, notice = notice)
+            val shown: (@Composable () -> Unit)? =
+                notice?.let {
+                    {
+                        val density = Density(pixels ?: LocalDensity.current.density, fontScale)
+                        CompositionLocalProvider(LocalDensity provides density, content = it)
+                    }
+                }
+            DetailsSession(fontScale = fontScale, notice = shown)
         }
     }
+
+    /** How many of them one dp has, as on other phones. */
+    private var pixels by mutableStateOf<Float?>(null)
 
     private fun close(
         id: String,
@@ -178,15 +195,6 @@ class DetailsTest {
         val panes = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.PaneTitle))
         val said = panes.fetchSemanticsNodes().map { it.config[SemanticsProperties.PaneTitle] }
         assertEquals(listOfNotNull(words), said)
-    }
-
-    @Test
-    fun aHugeWordInTheNameOfAClosedChatIsBroken() {
-        showNotice()
-        close("huge", HUGE_WORD)
-        compose.assertHugeWordIsBroken()
-        useLargeText()
-        compose.assertHugeWordIsBroken()
     }
 
     @Test
@@ -284,36 +292,88 @@ class DetailsTest {
 
     private fun part(text: String) = compose.onNodeWithText(text, useUnmergedTree = true)
 
+    /** A name with spaces is never cut behind one. */
+    private fun assertCut(name: String) {
+        val said =
+            compose
+                .onNodeWithText("” closed", substring = true, useUnmergedTree = true)
+                .fetchSemanticsNode()
+                .config[SemanticsProperties.Text]
+                .joinToString("") { it.text }
+        val shown = said.removeSurrounding("“", "…” closed")
+        assertTrue(said, shown != said && name.startsWith(shown) && shown == shown.trimEnd() && shown.length > 10)
+        // Of a huge one a screen reader hears the beginning too.
+        assertSays("“${name.take(300)}” closed")
+    }
+
     @Test
-    fun aHugeNameInANoticeIsBroken() {
+    fun theCutNameLeavesRoomForWhatHappened() {
+        showNotice()
+        for (density in listOf(2.5f, 3.5f)) {
+            pixels = density
+            for (first in 0..<60) {
+                close("one", "$first ${DetailsSamples.LONG_NAME.drop(first / 2)} and all of the rest of it")
+                compose.waitForIdle()
+                val layouts = mutableListOf<TextLayoutResult>()
+                compose
+                    .onNodeWithText("“$first ", substring = true, useUnmergedTree = true)
+                    .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
+                val words = layouts.single()
+                assertFalse("${words.layoutInput.text} at $density", words.isLineEllipsized(0))
+            }
+        }
+    }
+
+    @Test
+    fun aSignOfTwoLettersIsNeverCutInTwo() {
+        showNotice()
+        for (first in listOf("", "a")) {
+            close("one", first + "🙂".repeat(60))
+            compose.waitForIdle()
+            val words = compose.onNodeWithText("” closed", substring = true, useUnmergedTree = true)
+            val said = words.fetchSemanticsNode().config[SemanticsProperties.Text].joinToString("") { it.text }
+            assertTrue(said, said.endsWith("🙂…” closed"))
+        }
+    }
+
+    @Test
+    fun ofAHugeNameOnlyTheBeginningIsSaid() {
         showNotice()
         close("chat-1", HUGE_WORD)
         compose.waitForIdle()
-        compose.assertHugeWordIsBroken()
+        assertCut(HUGE_WORD)
+        compose.assertNoWordIsHuge()
         useLargeText()
         compose.waitForIdle()
-        compose.assertHugeWordIsBroken()
+        assertCut(HUGE_WORD)
+        compose.assertNoWordIsHuge()
     }
 
     @Test
     fun onlyALongNameIsCut() {
         showNotice()
         close("one", DetailsSamples.LONG_NAME)
-        assertSays("“${DetailsSamples.LONG_NAME}” closed")
-        val name = part("“${DetailsSamples.LONG_NAME}").getUnclippedBoundsInRoot()
-        val end = part("” closed").assertIsDisplayed().getUnclippedBoundsInRoot()
+        compose.waitForIdle()
+        assertCut(DetailsSamples.LONG_NAME)
+        val words = compose.onNodeWithText("” closed", substring = true, useUnmergedTree = true)
         val undo = part("Undo").assertIsDisplayed().getUnclippedBoundsInRoot()
-        assertTrue(name.right <= end.left && end.right <= undo.left && undo.right <= SCREEN_WIDTH - 24.dp)
-        assertEquals(end.height, name.height)
+        assertTrue(words.getUnclippedBoundsInRoot().height < 24.dp)
+        assertTrue(undo.right <= SCREEN_WIDTH - 35.dp + 1.dp)
+        close("two", "Easing on the desktop")
+        assertSays("“Easing on the desktop” closed")
     }
 
     @Test
-    fun withLargeTextANoticeTakesTheLinesItNeeds() {
+    fun withLargeTextALongNameTakesTwoLines() {
         useLargeText()
         showNotice()
         close("one", DetailsSamples.LONG_NAME)
-        assertTrue(part("“${DetailsSamples.LONG_NAME}” closed").getUnclippedBoundsInRoot().height > 60.dp)
-        assertTrue(part("Undo").getUnclippedBoundsInRoot().right < SCREEN_WIDTH)
+        compose.waitForIdle()
+        assertCut(DetailsSamples.LONG_NAME)
+        val words = compose.onNodeWithText("” closed", substring = true, useUnmergedTree = true)
+        val undo = part("Undo").assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue(words.getUnclippedBoundsInRoot().height in undo.height * 1.5f..undo.height * 2.5f)
+        assertTrue(undo.right < SCREEN_WIDTH)
         tap("Undo")
         assertDone("undo")
         stage.save("153-large")
@@ -477,7 +537,6 @@ class DetailsTest {
             SetupOutputSheet(
                 setup.takeIf { isOpen },
                 SetupOutputActions(
-                    onCopy = { done += "copy $it" },
                     onReadAgain = { done += "again" },
                     onRepair = { done += "repair" },
                     onStart = { done += "start" },
@@ -509,14 +568,27 @@ class DetailsTest {
         assertMissing("Let the agent fix it")
     }
 
+    private fun assertCopied(text: String) {
+        compose.waitForIdle()
+        val clipboard = compose.activity.getSystemService(ClipboardManager::class.java)
+        val copied =
+            compose.runOnUiThread {
+                clipboard.primaryClip
+                    ?.getItemAt(0)
+                    ?.text
+                    ?.toString()
+            }
+        assertEquals(text, copied)
+    }
+
     @Test
     fun aHugeWordInTheOutputIsBrokenButNotInItsCopy() {
         val output = SetupOutput(listOf(HUGE_WORD))
         showOutput(DetailsSamples.setupState(SetupRun.State.Failed, command = HUGE_WORD, output = output))
         compose.waitForIdle()
         compose.assertHugeWordIsBroken()
-        tap("Copy the output")
-        assertDone("copy $HUGE_WORD")
+        press("Copy, Output")
+        assertCopied(HUGE_WORD)
     }
 
     @Test
@@ -524,14 +596,15 @@ class DetailsTest {
         val output = SetupOutput(listOf("one", "two"), isCut = true)
         showOutput(DetailsSamples.setupState(SetupRun.State.Failed, output = output))
         text("It printed too much to keep, so the end is missing").assertIsDisplayed()
-        tap("Copy the output")
+        press("Copy, Output")
+        assertCopied("one\ntwo")
         tap("Let the agent fix it")
-        assertDone("copy one\ntwo", "repair")
+        assertDone("repair")
 
         setup = setup.copy(repair = SetupState.Repair.Sending)
         compose.waitForIdle()
         setup = setup.copy(repair = SetupState.Repair.Given)
-        assertDone("copy one\ntwo", "repair", "close")
+        assertDone("repair", "close")
     }
 
     @Test
@@ -836,7 +909,7 @@ class DetailsTest {
                 now,
             )
             YourMessagesSheet(DetailsSamples.written.takeIf { sheet == 1 }, {}, {}, {}, now)
-            SetupOutputSheet(failed.takeIf { sheet == 2 }, SetupOutputActions({}, {}, {}, {}), {}, now)
+            SetupOutputSheet(failed.takeIf { sheet == 2 }, SetupOutputActions({}, {}, {}), {}, now)
         }
         assertEveryButtonCanBeUsed("iOS native redesign")
         sheet = 1
@@ -849,7 +922,7 @@ class DetailsTest {
     fun withLargeTextTheOutputAndItsButtonsStayReadable() {
         useLargeText()
         showOutput(DetailsSamples.setupState(SetupRun.State.Failed, output = DetailsSamples.failedOutput))
-        text("Copy the output").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Copy, Output").assertIsDisplayed()
         text("Let the agent fix it").assertIsDisplayed()
         stage.save("136-output-large")
     }

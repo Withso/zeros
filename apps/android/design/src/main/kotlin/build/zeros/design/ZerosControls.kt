@@ -29,6 +29,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
@@ -70,6 +71,7 @@ public fun ZerosButton(
 /**
  * A short word at the top of a screen that goes away by itself, always on one line. With [onClick], a tap does something
  * about it, and [action] says what. A name that is too long loses its end, but never the [end] of the sentence.
+ * [spoken] says it whole where [text] is cut already.
  */
 @Composable
 public fun ZerosPill(
@@ -77,6 +79,7 @@ public fun ZerosPill(
     modifier: Modifier = Modifier,
     end: String = "",
     action: String? = null,
+    spoken: String? = null,
     onClick: (() -> Unit)? = null,
 ) {
     val lines = if (LocalDensity.current.fontScale >= 1.5f) Int.MAX_VALUE else 1
@@ -89,7 +92,7 @@ public fun ZerosPill(
                 .then(if (onClick == null) Modifier else Modifier.clickable(role = Role.Button, onClick = onClick))
                 .semantics(mergeDescendants = true) {
                     // The title is read when the pill appears, and the live region when its words change.
-                    paneTitle = text + end
+                    paneTitle = spoken ?: (text + end)
                     liveRegion = LiveRegionMode.Polite
                 }.heightIn(min = 32.dp)
                 .padding(horizontal = 15.dp, vertical = 6.dp),
@@ -97,7 +100,7 @@ public fun ZerosPill(
         ) {
             Text(
                 text,
-                Modifier.weight(1f, fill = false),
+                Modifier.weight(1f, fill = false).semantics { spoken?.let { contentDescription = it } },
                 ZerosColors.fg2,
                 textAlign = TextAlign.Center,
                 overflow = TextOverflow.Ellipsis,

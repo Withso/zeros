@@ -1,7 +1,10 @@
 package build.zeros.android
 
+import android.app.Activity
+import android.app.Application.ActivityLifecycleCallbacks
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.os.Bundle
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.assertIsDisplayed
@@ -13,11 +16,16 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.core.net.toUri
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry.getInstrumentation
 import build.zeros.android.access.SignInAnswerActivity
 import build.zeros.design.ZerosColors
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -40,6 +48,11 @@ class LaunchTest {
         val picture = compose.onRoot().captureToImage()
         assertEquals(ZerosColors.bg1, picture.toPixelMap()[0, picture.height / 2])
         Screenshots.save(picture.asAndroidBitmap(), "launch")
+    }
+
+    @Test
+    fun androidsOwnPartsAreDarkOnAPhoneInLightMode() {
+        assertTrue(compose.activity.resources.configuration.isNightModeActive)
     }
 
     /** As after a change of the font size. */
@@ -71,6 +84,92 @@ class LaunchTest {
         val screen = compose.activity
         val info = screen.packageManager.getActivityInfo(screen.componentName, 0)
         assertEquals(ActivityInfo.LAUNCH_MULTIPLE, info.launchMode)
+    }
+
+    @Test
+    fun whatWasSharedIsStillThereAfterAndroidEndedTheApp() {
+        withAnApp(share("Look at this")) { screen ->
+            assertEquals("Look at this", shared)
+            screen.recreate()
+            assertEquals("Look at this", shared)
+            // Once it has its chat, it doesn't come a second time.
+            screen.onActivity { app.share.close() }
+            screen.recreate()
+            assertNull(app.share.waiting)
+        }
+    }
+
+    /** Android starts the app again with what opened it first. */
+    @Test
+    fun whatWasSharedWithTheOpenAppIsStillThereToo() {
+        withAnApp(share("The first one")) { screen ->
+            screen.onActivity { app.share.close() }
+            screen.onActivity { getInstrumentation().callActivityOnNewIntent(it, share("The second one")) }
+            assertEquals("The second one", shared)
+            screen.recreate()
+            assertEquals("The second one", shared)
+        }
+    }
+
+    /** Android ends an app that leaves more than it takes. */
+    @Test
+    fun aWholeBookIsNotKept() {
+        withAnApp(share("A long sentence. ".repeat(20_000))) {
+            assertNotNull(app.share.sharing.look.value)
+            assertNull(app.share.waiting)
+        }
+    }
+
+    private val app get() = compose.activity.application as ZerosApp
+
+    private val shared get() = app.share.waiting?.getStringExtra(Intent.EXTRA_TEXT)
+
+    private fun share(text: String) =
+        Intent(app, MainActivity::class.java)
+            .setAction(Intent.ACTION_SEND)
+            .setType("text/plain")
+            .putExtra(Intent.EXTRA_TEXT, text)
+
+    /** Each time its screen is built again, Android has ended the app before. */
+    private fun withAnApp(
+        intent: Intent,
+        work: (ActivityScenario<MainActivity>) -> Unit,
+    ) {
+        val end =
+            object : ActivityLifecycleCallbacks {
+                override fun onActivityDestroyed(activity: Activity) {
+                    app.share.close()
+                    app.hasOpened = false
+                }
+
+                override fun onActivityCreated(
+                    activity: Activity,
+                    savedInstanceState: Bundle?,
+                ) = Unit
+
+                override fun onActivityStarted(activity: Activity) = Unit
+
+                override fun onActivityResumed(activity: Activity) = Unit
+
+                override fun onActivityPaused(activity: Activity) = Unit
+
+                override fun onActivityStopped(activity: Activity) = Unit
+
+                override fun onActivitySaveInstanceState(
+                    activity: Activity,
+                    outState: Bundle,
+                ) = Unit
+            }
+        compose.mainClock.autoAdvance = false
+        ActivityScenario.launch<MainActivity>(intent).use {
+            app.registerActivityLifecycleCallbacks(end)
+            try {
+                work(it)
+            } finally {
+                app.unregisterActivityLifecycleCallbacks(end)
+                app.share.close()
+            }
+        }
     }
 
     private companion object {
