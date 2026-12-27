@@ -18,12 +18,12 @@ final class QuoteBackTests: SessionAsksCase {
         XCTAssertTrue(view.waitForExistence(timeout: 5))
         let title = app.staticTexts["Select text"].firstMatch
         let add = words(app, "Add to chat")
-        let copy = words(app, "Copy")
+        let copy = app.menuItems["Copy"].firstMatch
         for below in [95.0, 125, 65] {
             app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 115, dy: title.frame.midY + below)).press(forDuration: 1)
             if copy.waitForExistence(timeout: 2) || add.exists { break }
         }
-        if !add.exists { press(app.buttons["More"].firstMatch) }
+        for _ in 0..<3 where !add.waitForExistence(timeout: 1) { press(app.buttons["Forward"].firstMatch) }
         press(add)
         let tile = element(app, "composer-tile")
         XCTAssertTrue(eventually(12) { tile.exists && tile.value as? String == "Quote from this chat" })
