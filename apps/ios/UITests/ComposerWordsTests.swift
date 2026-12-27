@@ -99,7 +99,7 @@ final class ComposerWordsTests: XCTestCase {
         XCTAssertEqual(words(app), "change ActivityLead.swift")
         shoot("61-first-delete")
         delete(app)
-        XCTAssertEqual(words(app).trimmingCharacters(in: .whitespaces), "change")
+        XCTAssertEqual(words(app), "change ")
         XCTAssertTrue(press("z", .command, in: app) { words(app) == "change ActivityLead.swift" }, words(app))
         shoot("61-undone")
     }
@@ -109,8 +109,7 @@ final class ComposerWordsTests: XCTestCase {
         pill(app).tap()
         shoot("61-tapped")
         delete(app)
-        // iOS may take one of the two spaces along.
-        XCTAssertEqual(words(app).replacingOccurrences(of: "  ", with: " "), "change and match the timing")
+        XCTAssertEqual(words(app), "change and match the timing")
         XCTAssertTrue(press("z", .command, in: app) {
             words(app) == "change ActivityLead.swift and match the timing"
         }, words(app))
@@ -122,7 +121,7 @@ final class ComposerWordsTests: XCTestCase {
         shoot("62-menu")
         app.buttons["Remove"].tap()
         XCTAssertTrue(field(app).waitForExistence(timeout: 5))
-        XCTAssertEqual(words(app), "change  and match the timing")
+        XCTAssertEqual(words(app), "change and match the timing")
         shoot("62-removed")
     }
 

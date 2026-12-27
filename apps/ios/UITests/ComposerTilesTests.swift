@@ -152,7 +152,7 @@ final class ComposerTilesTests: XCTestCase {
         waitFor("the viewer covers the tiles") { !first.isShown }
         XCTAssertEqual(events(app), ["open shot"])
         // The picture and the pen come a moment later. A swipe before that counts as a tap for Apple, and hides the ×.
-        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+        app.waitForTheViewersPicture()
         shoot("41-opened")
         let tree = XCTAttachment(string: app.debugDescription)
         tree.name = "composer-41-tree"
@@ -160,15 +160,13 @@ final class ComposerTilesTests: XCTestCase {
         add(tree)
         app.swipeLeft()
         shoot("41-the-next-one")
-        let close = app.navigationBars.buttons.firstMatch
-        if !close.waitForExistence(timeout: 2) || !close.isHittable { app.tap() }
-        close.tap()
+        app.closeOfTheViewer()?.tap()
         waitFor("the × closes it") { first.isShown }
         shoot("41-closed")
         tapLeft(tile(app, "Photo 1"))
         waitFor("it opens a second time") { !first.isShown }
         XCTAssertEqual(events(app), ["open shot", "open photo1"])
-        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+        app.waitForTheViewersPicture()
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).press(
             forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
         waitFor("swiping down closes it") { first.isShown }
@@ -288,5 +286,23 @@ final class ComposerTilesTests: XCTestCase {
     @MainActor private func hold(_ tile: XCUIElement) {
         tile.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.8)).withOffset(CGVector(dx: 14, dy: 0))
             .press(forDuration: 1.2)
+    }
+}
+
+/// Apple's viewer in a test. On a busy Mac it is black for some seconds, and then shows the picture without its bars.
+extension XCUIApplication {
+    @MainActor func waitForTheViewersPicture() {
+        _ = images.firstMatch.waitForExistence(timeout: 6)
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+    }
+
+    /// Its ×, for which a tap brings the bars back.
+    @MainActor func closeOfTheViewer() -> XCUIElement? {
+        let close = navigationBars.buttons.firstMatch
+        for _ in 0..<6 {
+            if close.waitForExistence(timeout: 2), close.isHittable { return close }
+            coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        }
+        return nil
     }
 }

@@ -217,10 +217,8 @@ final class SessionComposerTests: SessionCase {
         XCTAssertTrue(tile(app, "Screenshot").waitForExistence(timeout: 10))
         tile(app, "Screenshot").coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.8)).tap()
         waitFor("Apple's viewer covers the chat") { !composer(app).isHittable }
-        // Its bars come a moment after the picture, or with a tap.
-        let done = app.navigationBars.buttons.firstMatch
-        if !done.waitForExistence(timeout: 3) { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
-        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        app.waitForTheViewersPicture()
+        XCTAssertNotNil(app.closeOfTheViewer())
         shoot(app, "composer-41-a-picture-opened")
     }
 
@@ -289,7 +287,10 @@ final class SessionComposerTests: SessionCase {
         text(app).typeText("change @puz")
         waitFor("the files are listed") { rows(app).count == 4 }
         shoot(app, "composer-52-files", settled: rows(app).firstMatch)
-        XCTAssertLessThanOrEqual(rows(app).element(boundBy: 3).frame.maxY, composer(app).frame.minY)
+        // The keyboard may still come up between the two questions.
+        waitFor("the list stands on the field") {
+            rows(app).element(boundBy: 3).frame.maxY <= composer(app).frame.minY
+        }
         rows(app).element(boundBy: 3).tap()
         waitFor("the list is closed") { rows(app).count == 0 }
         text(app).typeText("like #16")
@@ -317,8 +318,12 @@ final class SessionComposerTests: SessionCase {
         XCTAssertTrue(item(app, "Copy path").waitForExistence(timeout: 5))
         shoot(app, "composer-62-pill-menu")
         item(app, "Open").tap()
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'struct ActivityLead'")).firstMatch
-            .waitForExistence(timeout: 10))
+        // A text view has its words as its value.
+        let label = NSPredicate(format: "label CONTAINS 'struct ActivityLead'")
+        let value = NSPredicate(format: "value CONTAINS 'struct ActivityLead'")
+        waitFor("the file is open") {
+            app.staticTexts.matching(label).firstMatch.exists || app.textViews.matching(value).firstMatch.exists
+        }
         shoot(app, "composer-62-a-pill-opened")
     }
 

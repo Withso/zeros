@@ -82,7 +82,7 @@ struct ComposerWordsLab: View {
             UIPasteboard.general.string = pill.copied
         }
         let remove = UIAction(title: "Remove", image: UIImage(named: "lucide-trash-2"), attributes: .destructive) { _ in
-            take(text.replacing(NSRange(location: place, length: 1), with: ComposerText()))
+            take(text.replacing(text.rangeToRemove(pillAt: place), with: ComposerText()))
         }
         return UIMenu(children: [open, copy, UIMenu(options: .displayInline, children: [remove])])
     }

@@ -86,6 +86,20 @@ struct ComposerTextEditingTests {
             == .init(text: ComposerText("a b"), cursor: 1))
     }
 
+    @Test func aPillTakesOneOfTwoSpacesAlong() {
+        func left(_ words: String, _ place: Int) -> String {
+            let text = ComposerText(words, pills: [file, folder])
+            return text.replacing(text.rangeToRemove(pillAt: place), with: ComposerText()).text.string
+        }
+        #expect(left("change \(mark) now", 7) == "change now")
+        #expect(left("\(mark) \(mark) now", 2) == "\(mark) now")
+        // The space before the last one stays, for what you type next.
+        #expect(left("change \(mark)", 7) == "change ")
+        #expect(left("\(mark) now", 0) == " now")
+        #expect(left("in \(mark), then", 3) == "in , then")
+        #expect(left("one\n\(mark) two", 4) == "one\n two")
+    }
+
     @Test func aPieceKeepsItsOwnPills() {
         let text = ComposerText("\(mark) and \(mark) or \(mark)", pills: [file, folder, review])
         #expect(text[NSRange(location: 1, length: 8)] == ComposerText(" and \(mark) o", pills: [folder]))

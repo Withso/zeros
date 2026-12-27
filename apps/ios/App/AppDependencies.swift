@@ -93,7 +93,7 @@ struct AppDependencies {
            let group = bundle.object(forInfoDictionaryKey: "ZerosAuthAccessGroup") as? String,
            group.hasSuffix("." + channel.rawValue + ".shared") {
             let config = NativeAuthConfig(channel: channel, version: version, clientID: id)
-            let cache = GRDBChatCache(shared: SharedInbox(channel: channel))
+            let cache = GRDBChatCache(shared: SharedInbox(channel: channel, suggestions: ShareSuggestions()))
             let native = NativeAccount(config: config, liveReads: true) { signedOut in
                 AuthSession(config: config, accessGroup: group, cache: cache,
                             savedIdentity: { account in await SavedIdentity.read(cache, account) }, signedOut: signedOut)

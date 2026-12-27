@@ -146,10 +146,20 @@ struct ComposerTextInputTests {
         #expect(page.input.selectedRange == pill && page.selection == pill)
         #expect(page.deletes(pill))
         page.input.deleteBackward()
-        #expect(page.text.pills.isEmpty)
+        #expect(page.text == ComposerText("change ") && page.selection == NSRange(location: 7, length: 0))
 
         try #require(page.input.undoManager).undo()
         #expect(page.text == ComposerText("change \(mark)", pills: [file]))
+    }
+
+    @Test func aDeletedPillLeavesOneSpace() throws {
+        let page = try Page(ComposerText("change \(mark) now", pills: [file]))
+        page.input.selectedRange = NSRange(location: 7, length: 1)
+        page.input.deleteBackward()
+        #expect(page.text == ComposerText("change now") && page.selection == NSRange(location: 7, length: 0))
+
+        try #require(page.input.undoManager).undo()
+        #expect(page.text == ComposerText("change \(mark) now", pills: [file]))
     }
 
     @Test func wordsBehindAPillHaveNothingOfIt() throws {

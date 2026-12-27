@@ -313,7 +313,7 @@ struct SessionComposer: View {
         })
         let remove = UIAction(title: String(localized: "Remove"), image: UIImage(named: "lucide-trash-2"),
                               attributes: .destructive) { _ in
-            composer.apply(composer.text.replacing(NSRange(location: place, length: 1), with: ComposerText()))
+            composer.apply(composer.text.replacing(composer.text.rangeToRemove(pillAt: place), with: ComposerText()))
         }
         return UIMenu(children: first + [UIMenu(options: .displayInline, children: [remove])])
     }

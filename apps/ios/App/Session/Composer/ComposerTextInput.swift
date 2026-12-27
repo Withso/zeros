@@ -133,7 +133,7 @@ final class ComposerTextInput: UITextView {
         invalidateIntrinsicContentSize()
     }
 
-    /// The space beside a deleted pill may go along, and undo selects both. Selected is the pill.
+    /// A space beside a deleted pill may have gone along, and undo selects both. Selected is the pill.
     private func undone() {
         guard isFirstResponder, selectedRange.length == 2 else { return }
         let places = [selectedRange.location, selectedRange.location + 1]
@@ -191,15 +191,21 @@ final class ComposerTextInput: UITextView {
         }
     }
 
-    /// Puts words where the cursor is, as if you had typed them.
-    private func insert(_ new: ComposerText) {
-        let place = selectedRange.location
+    /// Puts words where the cursor is, or in place of a range, as if you had typed them.
+    private func insert(_ new: ComposerText, over range: NSRange? = nil) {
+        let range = range ?? selectedRange
         isPlacing = true
-        replace(selectedRange, with: new)
-        selectedRange = NSRange(location: place + new.string.utf16.count, length: 0)
+        replace(range, with: new)
+        selectedRange = NSRange(location: range.location + new.string.utf16.count, length: 0)
         isPlacing = false
         wordsChanged()
         scrollRangeToVisible(selectedRange)
+    }
+
+    /// UIKit would take the space before a selected pill along, also from the end, where the next word needs it.
+    override func deleteBackward() {
+        guard selectedPill != nil else { return super.deleteBackward() }
+        insert(ComposerText(), over: held.rangeToRemove(pillAt: selectedRange.location))
     }
 
     private func restyle() {

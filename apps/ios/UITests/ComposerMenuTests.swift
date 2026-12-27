@@ -223,18 +223,21 @@ final class ComposerMenuTests: XCTestCase {
         shoot("73-only-to-read")
     }
 
+    /// As the simulator's region writes it: in India 124,000 is 1,24,000.
+    private func tokens(_ used: Int) -> String { "\(used.formatted()) of \(200_000.formatted()) tokens" }
+
     @MainActor func testContextAndLimits() {
         let app = launch("menu-74")
         let chat = app.descendants(matching: .any)["context-chat"].firstMatch, compact = app.buttons["Compact now"]
         XCTAssertTrue(chat.waitForExistence(timeout: 20))
-        XCTAssertTrue(chat.label.contains("62%") && chat.label.contains("124,000 of 200,000 tokens"), chat.label)
+        XCTAssertTrue(chat.label.contains("62%") && chat.label.contains(tokens(124_000)), chat.label)
         let last = app.descendants(matching: .any)
             .matching(NSPredicate(format: "label CONTAINS 'Starts again on Monday, 9:00 AM'")).firstMatch
         XCTAssertTrue(last.isShown, "The sheet is as high as its rows")
         XCTAssertTrue(app.staticTexts["Your Claude plan"].exists)
         shoot("74-context-and-limits")
         compact.tap()
-        XCTAssertTrue(eventually { chat.label.contains("6%") && chat.label.contains("12,000 of 200,000 tokens") })
+        XCTAssertTrue(eventually { chat.label.contains("6%") && chat.label.contains(tokens(12_000)) })
         app.navigationBars["Context and limits"].buttons.firstMatch.tap()
         XCTAssertTrue(compact.waitForNonExistence(timeout: 5))
     }
