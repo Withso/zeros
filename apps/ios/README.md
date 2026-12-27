@@ -251,6 +251,8 @@ or for some tests only:
 gh workflow run ios.yml --ref <branch> -f tests="ZerosUITests/LaunchTests ZerosTests"
 ```
 
+It takes iOS 26.5. For iOS 27 add `-f system=27.0`: some faults show on only one of the two.
+
 ## Distribute Alpha through TestFlight
 
 After merge, Arun selects **Run workflow** on [iOS Alpha TestFlight](https://github.com/Withso/zeros/actions/workflows/ios-testflight.yml)

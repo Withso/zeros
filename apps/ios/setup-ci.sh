@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-developer=/Applications/Xcode_26.6.app/Contents/Developer
-[[ -d "$developer" ]] || { echo "::error::Missing Xcode 26.6 at $developer"; exit 1; }
+version=26.6
+if [[ "${SYSTEM:-}" == 27.* ]]; then version=27.0; fi
+developer=/Applications/Xcode_$version.app/Contents/Developer
+[[ -d "$developer" ]] || { echo "::error::Missing Xcode $version at $developer"; exit 1; }
 sudo xcode-select -s "$developer"
 xcodebuild -version
 

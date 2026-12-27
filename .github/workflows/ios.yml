@@ -9,6 +9,11 @@ on:
       tests:
         description: "Only these tests and no release builds, for example: ZerosUITests/LaunchTests ZerosTests"
         type: string
+      system:
+        description: "The iOS version of the simulator"
+        type: choice
+        options: ["26.5", "27.0"]
+        default: "26.5"
       share:
         description: "With the share extension, which is off until project.yml switches it on"
         type: boolean
@@ -24,7 +29,7 @@ permissions:
 
 jobs:
   simulator:
-    runs-on: macos-26
+    runs-on: ${{ inputs.system == '27.0' && 'xcode-27' || 'macos-26' }}
     strategy:
       fail-fast: false
       matrix:
@@ -32,6 +37,8 @@ jobs:
         # never left out, and builds the releases.
         part: ${{ fromJSON(inputs.tests && '["chosen"]' || '["rest", "chat", "questions"]') }}
     env:
+      # A push to main and a TestFlight build name none.
+      SYSTEM: ${{ inputs.system || '26.5' }}
       CHAT: >-
         SessionTimelineTests SessionStepsTests SessionHelpersTests SessionMediaTests SessionTextTests SessionFrameTests
         SessionChatsTests SessionChangesTests SessionNoticesTests ComposerAddTests ComposerLabTests ComposerListTests
@@ -68,9 +75,9 @@ jobs:
             questions) for test in $QUESTIONS; do tests+=("-only-testing:ZerosUITests/$test"); done ;;
             rest) for test in $CHAT $QUESTIONS; do tests+=("-skip-testing:ZerosUITests/$test"); done ;;
           esac
-          device=$(xcrun simctl list devices available -j | jq -er '
-            [.devices["com.apple.CoreSimulator.SimRuntime.iOS-26-5"][]? | select(.name == "iPhone 17")]
-            | if length == 1 then .[0].udid else error("Expected one available iPhone 17 on iOS 26.5") end')
+          device=$(xcrun simctl list devices available -j | jq -er --arg system "$SYSTEM" '
+            [.devices["com.apple.CoreSimulator.SimRuntime.iOS-" + ($system | sub("[.]"; "-"))][]? | select(.name == "iPhone 17")]
+            | if length == 1 then .[0].udid else error("Expected one available iPhone 17 on iOS " + $system) end')
           settings=(-project ZerosApp.xcodeproj -destination "platform=iOS Simulator,id=$device" -derivedDataPath DerivedData)
           # Started before the build, which takes minutes: a simulator that had only just started lost every tap for five of them.
           xcrun simctl boot "$device"
