@@ -271,15 +271,15 @@ export async function checkSidebarHistory({ page, check, harnessBase }) {
   // the Settings pages opened this visit (Shell decision 8); Back on the first
   // page leaves Settings for the page it came from.
   await page.evaluate(() => window.appSidebarNavigate("settings"));
-  const sections = page.getByRole("tablist", { name: "Settings sections" });
+  const sections = page.getByRole("navigation", { name: "Settings sections" });
   const selectedSection = () =>
-    sections.locator('[role="tab"][aria-selected="true"]').innerText();
+    sections.locator('[data-settings-destination][aria-current="page"]').innerText();
   await expect(sections).toBeVisible();
   await expectAvailable(back, true);
   await expectAvailable(forward, false);
   const firstSection = (await selectedSection()).trim();
   const otherSection = firstSection === "Appearance" ? "General" : "Appearance";
-  await sections.getByRole("tab", { name: otherSection, exact: true }).click();
+  await sections.getByRole("button", { name: otherSection, exact: true }).click();
   await expect.poll(async () => (await selectedSection()).trim()).toBe(otherSection);
   await back.click();
   await expect.poll(async () => (await selectedSection()).trim()).toBe(firstSection);

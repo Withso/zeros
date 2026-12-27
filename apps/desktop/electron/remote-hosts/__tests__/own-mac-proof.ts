@@ -149,7 +149,7 @@ export async function until(available: () => boolean | Promise<boolean>, ms = ti
 
 export async function chooseModel(page: Page, openCode = openCodeState()) {
   const nav = page.locator('nav[aria-label="Settings sections"]');
-  await nav.getByRole("tab", exact("Agents")).click({ timeout });
+  await nav.getByRole("button", exact("Agents")).click({ timeout });
   await page.getByRole("tab", exact("OpenCode")).click({ timeout });
   await page.getByRole("button", exact("Configure")).click({ timeout });
   const dialog = page.getByRole("dialog", exact("Configure models"));

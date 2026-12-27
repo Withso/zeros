@@ -26,15 +26,16 @@ export async function runLocalStorageSmoke({ page, harnessBase, check }) {
     page.evaluate((name) => window.__localStorageFixture.calls().filter((c) => c === name).length, command);
   const panel = page.locator('[aria-hidden="false"]').filter({ has: page.getByRole("heading", { name: "Local Storage", exact: true }) });
 
+  const destinations = page.getByRole("toolbar", { name: "Settings pages" });
   const open = async () => {
     await page.goto(`${harnessBase}/harness-local-storage.html?settings`, { waitUntil: "networkidle" });
     await page.evaluate(() => window.appSidebarNavigate("settings"));
-    await expect(page.getByRole("tab", { name: "Local Storage" })).toBeVisible();
+    await expect(destinations.getByRole("button", { name: "Local Storage" })).toBeVisible();
   };
   await open();
 
-  const nav = page.getByRole("tab", { name: "Local Storage" });
-  const tabs = await page.getByRole("tab").allTextContents();
+  const nav = destinations.getByRole("button", { name: "Local Storage" });
+  const tabs = await destinations.getByRole("button").allTextContents();
   expect(tabs.indexOf("Local Storage")).toBe(tabs.indexOf("Appearance") + 1);
   expect(await calls("local_storage_measure")).toBe(0);
   check("Settings lists Local Storage after Appearance and measures nothing until asked", true);
@@ -99,7 +100,7 @@ export async function runLocalStorageSmoke({ page, harnessBase, check }) {
   await expect(panel.getByText("124 MB")).toBeVisible();
   await expect(panel.getByText("58 MB")).toBeVisible();
   check("Refresh keeps the confirmed sizes on screen while measuring", true);
-  await page.getByRole("tab", { name: "Appearance" }).click();
+  await destinations.getByRole("button", { name: "Appearance" }).click();
   await expect.poll(() => calls("local_storage_cancel")).toBe(1);
   await expect.poll(() => page.evaluate(() => window.__localStorageFixture.listeners())).toBe(0);
   check("Leaving the section cancels the measurement and stops listening", true);
@@ -172,7 +173,7 @@ export async function runLocalStorageSmoke({ page, harnessBase, check }) {
   for (const owner of [organization, null, organization]) {
     await page.evaluate((id) => window.appSidebarSelectOwner(id), owner);
     await page.evaluate(() => window.appSidebarNavigate("settings"));
-    await page.getByRole("tab", { name: "Local Storage" }).click();
+    await destinations.getByRole("button", { name: "Local Storage" }).click();
     await expect(panel.getByText("124 MB")).toBeVisible();
   }
   expect(await calls("local_storage_measure")).toBe(before);

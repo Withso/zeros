@@ -118,6 +118,9 @@ export async function runCloudProjectSettingsSmoke({ page, check }) {
 
     await page.evaluate(id => window.repoSettingsOpenSelection(`project:cloud:${id}`, "owner"), standalone.id);
     const cloudPage = page.locator("[data-cloud-project]");
+    const destinations = page.getByRole("toolbar", { name: "Settings pages" });
+    const standaloneRow = destinations.getByRole("button", { name: standalone.name, exact: true });
+    await expect(standaloneRow).toHaveAttribute("aria-current", "page");
     await recoverStatus(cloudPage, standalone, "Build now");
     await cloudPage.getByRole("button", { name: "Add repositories", exact: true }).click();
     const adding = page.getByRole("dialog", { name: "Add repositories" });
@@ -153,13 +156,14 @@ export async function runCloudProjectSettingsSmoke({ page, check }) {
     releaseFirstDelete();
     await expect(confirm.getByRole("alert")).toContainText("You don't have permission");
     await button(confirm).click();
-    await expect(page.getByRole("tab", { name: standalone.name, exact: true })).toHaveCount(0);
+    await expect(standaloneRow).toHaveCount(0);
     await expect(cloudPage).toHaveCount(0);
-    await expect(page.getByRole("tab", { name: "Agents", exact: true, selected: true })).toBeVisible();
+    await expect(destinations.getByRole("button", { name: "Agents", exact: true })).toBeVisible();
+    await expect(destinations.getByRole("button", { name: "Agents", exact: true })).toHaveAttribute("aria-current", "page");
     await expect(page.getByRole("heading", { name: "Agents", exact: true, level: 1 })).toBeVisible();
     expect(requests).toEqual([standalone.id, standalone.id]);
 
-    await page.getByRole("tab", { name: remaining.name, exact: true }).click();
+    await destinations.getByRole("button", { name: remaining.name, exact: true }).click();
     const script = page.getByLabel("example/cloud-only workspace setup script", { exact: true });
     await expect(script).toBeDisabled();
     expect(recipeWrites).toEqual([]);
@@ -170,7 +174,7 @@ export async function runCloudProjectSettingsSmoke({ page, check }) {
     await expect.poll(() => recipe.repositories.find(row => row.repository === "example/cloud-only")?.setupScript).toBe("scripts/after-deletion.sh");
     await expect(script).toHaveValue("scripts/after-deletion.sh");
     check("The first setup edit after an organization project deletion saves against the refreshed recipe", true);
-    await page.getByRole("tab", { name: "cloud-settings", exact: true }).click();
+    await destinations.getByRole("button", { name: "cloud-settings", exact: true }).click();
     const macPage = page.locator('[data-project-page="github:example/cloud-settings"]');
     await expect(macPage.getByRole("heading", { level: 2 }).last()).toHaveText("Delete project");
     await expect(macPage.getByText("On the Cloud Computer", { exact: true })).toBeVisible();

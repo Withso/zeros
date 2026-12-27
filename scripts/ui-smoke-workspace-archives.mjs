@@ -147,7 +147,8 @@ export async function runWorkspaceArchivesSmoke({ page, check }) {
   await menuItem("Hide").click();
   await expect(options("Recent")).toHaveCount(0);
   await navigate("settings");
-  await page.getByRole("tab", { name: "General", exact: true }).click();
+  const destinations = page.getByRole("toolbar", { name: "Settings pages" });
+  await destinations.getByRole("button", { name: "General", exact: true }).click();
   await page
     .getByRole("switch", {
       name: "Hidden workspaces",
@@ -163,7 +164,7 @@ export async function runWorkspaceArchivesSmoke({ page, check }) {
   );
 
   await navigate("settings");
-  await page.getByRole("tab", { name: "Experimental", exact: true }).click();
+  await destinations.getByRole("button", { name: "Experimental", exact: true }).click();
   await page
     .getByRole("switch", {
       name: "Hide archived workspaces after 15 days",

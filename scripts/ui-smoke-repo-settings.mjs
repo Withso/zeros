@@ -196,8 +196,8 @@ export async function runRepoSettingsSmoke({ page, check }) {
     ).toBeVisible();
     await expect(projectPage).toBeVisible();
     await expect(
-      page.getByRole("tablist", { name: "Settings sections" }).getByRole("tab", { name: "Local", exact: true }),
-    ).toHaveAttribute("aria-selected", "true");
+      page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Local", exact: true }),
+    ).toHaveAttribute("aria-current", "page");
   }
   await expectProjectFolder();
   await expectNoDesignRequests();
@@ -213,7 +213,7 @@ export async function runRepoSettingsSmoke({ page, check }) {
     for (const [name] of selections) {
       await selectRepo(name);
       await page.evaluate(() => window.repoSettingsOpenApp());
-      const sections = page.getByRole("tablist", { name: "Settings sections" });
+      const sections = page.getByRole("navigation", { name: "Settings sections" });
       const back = page.getByRole("button", { name: "Back", exact: true });
       const band = back.locator("xpath=..");
       await expect(band).toHaveAttribute("data-tauri-drag-region", "true");
@@ -232,8 +232,8 @@ export async function runRepoSettingsSmoke({ page, check }) {
       // Personal device pages for every owner.
       // An organization adds its own General after the Personal one.
       for (const feature of ["General", "Computer use", "Browser", "Simulators"])
-        await expect(sections.getByRole("tab", { name: feature, exact: true }).first()).toBeVisible();
-      await expect(sections.getByRole("tab", { name: "Internal", exact: true })).toHaveCount(0);
+        await expect(sections.getByRole("button", { name: feature, exact: true }).first()).toBeVisible();
+      await expect(sections.getByRole("button", { name: "Internal", exact: true })).toHaveCount(0);
       await back.focus();
       await page.keyboard.press("Enter");
       await expect(sections).toHaveCount(0);
@@ -246,7 +246,8 @@ export async function runRepoSettingsSmoke({ page, check }) {
     window.repoSettingsSetInternal(true);
     window.repoSettingsOpenApp();
   });
-  const internal = page.getByRole("tab", { name: "Internal", exact: true });
+  const destinations = page.getByRole("toolbar", { name: "Settings pages" });
+  const internal = destinations.getByRole("button", { name: "Internal", exact: true });
   await internal.click();
   const resourceSummary = page.getByRole("switch", { name: "Show resource summary", exact: true });
   await expect(resourceSummary).toBeChecked();
@@ -260,7 +261,21 @@ export async function runRepoSettingsSmoke({ page, check }) {
   await expect(page.getByRole("switch")).toHaveCount(5);
   await resourceSummary.click();
   await expect(resourceSummary).not.toBeChecked();
-  await page.getByRole("tab", { name: "General", exact: true }).click();
+  const general = destinations.getByRole("button", { name: "General", exact: true });
+  await general.click();
+  await expect(general).toHaveAttribute("aria-current", "page");
+  await expect(destinations).toHaveAttribute("aria-orientation", "vertical");
+  await general.focus();
+  await page.keyboard.press("End");
+  await expect(destinations.getByRole("button").last()).toBeFocused();
+  await expect(general).toHaveAttribute("aria-current", "page");
+  await page.keyboard.press("Home");
+  await expect(general).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.locator(".settings-type-scale :focus")).toHaveCount(1);
+  await page.keyboard.press("Shift+Tab");
+  await expect(general).toBeFocused();
+  check("Settings destinations take one Tab stop and arrows leave the selected page open", true);
   await internal.click();
   await expect(resourceSummary).not.toBeChecked();
   await page.evaluate(() => window.repoSettingsSetInternal(false));

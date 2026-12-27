@@ -39,6 +39,7 @@ import "./settings-page.css";
 import { useRetainedViewKeys } from "../../shell/use-retained-view-keys";
 import { useScrollMemoryRef } from "../../shell/scroll-memory";
 import { useInstantViewSwitch } from "../../shared/ui/use-instant-view-switch";
+import { SettingsDestinations } from "./settings-destinations";
 import { useSettingsEscape } from "./settings-escape";
 import {
   Palette,
@@ -838,11 +839,10 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
           </div>
           <nav
             className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pt-2 pb-2"
-            role="tablist"
             aria-label="Settings sections"
           >
             <OrganizationSwitcher />
-            {unified ? (
+            <SettingsDestinations>{unified ? (
               <>
                 {unifiedGroups.map((group) => {
                   const sections = group.ids.flatMap((id) => {
@@ -857,7 +857,7 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
                   return (
                     <React.Fragment key={group.key}>
                       <div className={SETTINGS_GROUP_HEADER_CLS}>{group.label}</div>
-                      <div className="flex flex-col gap-0.5">
+                      <div role="group" aria-label={group.label} className="flex flex-col gap-0.5">
                         {sections.filter((section) => section.id === "org-general").map((section) => renderSectionNav(section))}
                         {members && (
                           <SectionNavButton icon={Users} label="Members" isActive={false} external
@@ -879,7 +879,7 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
                 {(joinedProjects.length > 0 || cloudOnlyProjects.length > 0) && (
                   <>
                     <div className={SETTINGS_GROUP_HEADER_CLS}>Projects</div>
-                    <div className="flex flex-col gap-0.5">
+                    <div role="group" aria-label="Projects" className="flex flex-col gap-0.5">
                       {joinedProjects.map((project) => (
                         <SectionNavButton key={project.key} icon={FolderGit2} label={project.label}
                           isActive={currentProject?.key === project.key}
@@ -916,7 +916,7 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
                       ) : (
                         <div className={SETTINGS_GROUP_HEADER_CLS}>{group.label}</div>
                       )}
-                      <div className="flex flex-col gap-0.5">
+                      <div role="group" aria-label={groupIndex === 0 || sections.length === 1 ? undefined : group.label} className="flex flex-col gap-0.5">
                         {sections.map((section) => renderSectionNav(section))}
                       </div>
                     </React.Fragment>
@@ -929,13 +929,13 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
                     ) : (
                       <div className={SETTINGS_GROUP_HEADER_CLS}>Repositories</div>
                     )}
-                    <div className="flex flex-col gap-0.5">
+                    <div role="group" aria-label={cloudRepositories.length === 1 ? undefined : "Repositories"} className="flex flex-col gap-0.5">
                       {cloudRepositories.map((repository) => renderCloudRepositoryNav(repository))}
                     </div>
                   </>
                 )}
               </>
-            )}
+            )}</SettingsDestinations>
           </nav>
         </div>,
         sidebarNav,
@@ -1095,8 +1095,9 @@ function SectionNavButton({
   return (
     <Button
       variant="ghost"
-      role="tab"
-      aria-selected={isActive}
+      data-settings-destination=""
+      data-zeros-arrow-navigation=""
+      aria-current={isActive ? "page" : undefined}
       aria-description={external ? "Opens in your browser" : undefined}
       data-state={isActive ? "active" : "inactive"}
       className={cn(SIDEBAR_ENTRY_CLS, className)}

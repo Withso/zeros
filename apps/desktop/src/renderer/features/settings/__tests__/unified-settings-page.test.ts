@@ -183,18 +183,21 @@ function render() {
   act(() => root?.unmount());
   container.replaceChildren();
   root = createRoot(container);
+  rerender();
+  return container;
+}
+function rerender() {
   // The section nav portals into the sidebar column the shell frame owns.
   act(() => root!.render(createElement(TooltipProvider, null,
     createElement(ShellFrame, { sidebar: null, sidebarNavActive: true, children: createElement(SettingsPage) }))));
-  return container;
 }
 const heading = () => [...container.querySelectorAll("h1")].find(h => !h.closest('[aria-hidden="true"]'))?.textContent;
 const rail = () =>
-  [...container.querySelectorAll('nav[aria-label="Settings sections"] > *')]
+  [...container.querySelectorAll('nav[aria-label="Settings sections"] [role="toolbar"] > *')]
     .map((node) => node.textContent?.trim())
     .filter(Boolean);
 const activeEntry = () =>
-  container.querySelector('nav [role="tab"][data-state="active"]')?.textContent;
+  container.querySelector('nav [data-settings-destination][aria-current="page"]')?.textContent;
 
 function matchedMacProject(role: OrganizationSummary["role"], canEdit: boolean) {
   state.organization = { ...ORGANIZATION, role };
@@ -235,9 +238,74 @@ afterEach(() => {
   container.remove();
 });
 
+describe("Settings destinations", () => {
+  const rows = () => [...container.querySelectorAll<HTMLButtonElement>('nav [role="toolbar"] button')];
+  const stops = () => rows().filter(row => row.tabIndex === 0);
+  const key = (key: string, options: KeyboardEventInit = {}) => {
+    const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...options });
+    act(() => { document.activeElement!.dispatchEvent(event); });
+    return event.defaultPrevented;
+  };
+
+  it.each([true, false])("moves only focus and returns to the current page on re-entry (unified %s)", unified => {
+    state.unified = unified;
+    state.organization = ORGANIZATION;
+    state.openUrl.mockClear();
+    render();
+    const current = container.querySelector<HTMLButtonElement>('nav [aria-current="page"]');
+    expect(current?.textContent).toBe("Agents");
+    expect(stops()).toEqual([current]);
+    const first = rows()[0], last = rows().at(-1)!;
+    act(() => current!.focus());
+    for (const options of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }, { shiftKey: true }, { isComposing: true }]) {
+      expect(key("Home", options)).toBe(false);
+      expect(document.activeElement).toBe(current);
+    }
+    for (const name of ["Tab", "ArrowLeft", "ArrowRight", "Enter", " "]) expect(key(name)).toBe(false);
+    expect(key("Home")).toBe(true);
+    expect(document.activeElement).toBe(first);
+    expect(key("ArrowUp")).toBe(true);
+    expect(document.activeElement).toBe(first);
+    for (const row of rows().slice(1)) {
+      expect(key("ArrowDown")).toBe(true);
+      expect(document.activeElement).toBe(row);
+      expect(stops()).toEqual([row]);
+    }
+    key("ArrowDown");
+    expect(document.activeElement).toBe(last);
+    key("ArrowUp");
+    expect(document.activeElement).toBe(rows().at(-2));
+    key("End");
+    expect(document.activeElement).toBe(last);
+    expect(state.openUrl).not.toHaveBeenCalled();
+    expect(state.writes).toEqual([]);
+    expect(heading()).toBe("Agents");
+    act(() => last.blur());
+    expect(stops()).toEqual([current]);
+  });
+
+  it("keeps the current project distinct from an equally named section when rows change", () => {
+    state.saved.set("local:section", "project:local:duplicate");
+    state.projects = [{ id: "duplicate", name: "General", repoRoot: "/fixture/general" }];
+    render();
+    const first = rows()[0], project = rows().at(-1)!;
+    expect(project.textContent).toBe(first.textContent);
+    expect(project.getAttribute("aria-current")).toBe("page");
+    expect(stops()).toEqual([project]);
+    act(() => first.focus());
+    state.projects = [...state.projects, { id: "docs", name: "Docs", repoRoot: "/fixture/docs" }];
+    rerender();
+    expect(document.activeElement).toBe(first);
+    expect(stops()).toEqual([first]);
+    act(() => first.blur());
+    expect(stops()).toEqual([project]);
+    expect(state.writes).toEqual([]);
+  });
+});
+
 describe("unified Settings rail", () => {
   const section = (label: string) =>
-    [...container.querySelectorAll<HTMLButtonElement>('nav [role="tab"]')].find(el => el.textContent === label);
+    [...container.querySelectorAll<HTMLButtonElement>('nav [data-settings-destination]')].find(el => el.textContent === label);
 
   it("shows Machines with Add machine before the first pairing to an account that may use computers", () => {
     state.computers = true;
@@ -371,7 +439,7 @@ describe("unified Settings rail", () => {
     for (const label of ["General", "Computer use", "Agents", "Integrations", "Environment", "Git & PR", "Profile"])
       expect(text).toContain(label);
     expect(text).not.toMatch(/Terminal Agents|Cloud Computer/);
-    const project = [...container.querySelectorAll('nav [role="tab"]')].find(
+    const project = [...container.querySelectorAll('nav [data-settings-destination]')].find(
       (node) => node.textContent === "Zeros",
     ) as HTMLElement;
     act(() => project.click());
@@ -383,7 +451,7 @@ describe("unified Settings rail", () => {
 
   it("opens the provider directory from the rail and keeps the integrations selection on GitHub", () => {
     render();
-    const tab = [...container.querySelectorAll<HTMLElement>("nav [role=tab]")]
+    const tab = [...container.querySelectorAll<HTMLElement>("nav [data-settings-destination]")]
       .find(node => node.textContent === "Integrations")!;
     act(() => tab.click());
     expect(heading()).toBe("Integrations");
@@ -433,7 +501,7 @@ describe("unified Settings rail", () => {
   it("opens Members on the organization's web dashboard, marked as leaving the app", () => {
     state.organization = ORGANIZATION;
     render();
-    const members = [...container.querySelectorAll('nav [role="tab"]')].find(
+    const members = [...container.querySelectorAll('nav [data-settings-destination]')].find(
       (node) => node.textContent === "Members",
     ) as HTMLElement;
     expect(members.getAttribute("aria-description")).toBe("Opens in your browser");
@@ -448,7 +516,7 @@ describe("unified Settings rail", () => {
     state.organization = ORGANIZATION;
     state.openUrl.mockClear();
     render();
-    const row = [...container.querySelectorAll('nav [role="tab"]')].find(
+    const row = [...container.querySelectorAll('nav [data-settings-destination]')].find(
       (node) => node.textContent === label,
     ) as HTMLElement;
     expect(row.getAttribute("aria-description")).toBe("Opens in your browser");
@@ -467,7 +535,7 @@ describe("unified Settings rail", () => {
     // One rail as any organization's: no Cloud Computer without cloud, no
     // General without rows of its own, Members here because invitations wait.
     expect(rail()).toEqual(["Personal", expect.stringContaining("General"), "Acme", "Members"]);
-    const members = [...container.querySelectorAll('nav [role="tab"]')].find(
+    const members = [...container.querySelectorAll('nav [data-settings-destination]')].find(
       (node) => node.textContent === "Members",
     ) as HTMLElement;
     expect(members.getAttribute("aria-description")).toBeNull();

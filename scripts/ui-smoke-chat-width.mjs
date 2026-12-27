@@ -38,7 +38,7 @@ export async function runChatWidthSmoke({ page, check, harnessBase }) {
   });
   const pick = async (label) => {
     await page.evaluate(() => window.appSidebarNavigate("settings"));
-    await page.getByRole("tablist", { name: "Settings sections" }).getByRole("tab", { name: "Appearance", exact: true }).click();
+    await page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Appearance", exact: true }).click();
     const choice = page.getByRole("tablist", { name: "Chat width", exact: true }).getByRole("tab", { name: label, exact: true });
     await choice.click();
     await expect(choice).toHaveAttribute("aria-selected", "true");

@@ -42,8 +42,8 @@ export interface RemovedSeat extends Seat {
 const settings = (page: Page) => page.locator('nav[aria-label="Settings sections"]');
 /** The page as somebody finds it who comes back to it. */
 async function machinesAgain(page: Page) {
-  await settings(page).getByRole("tab", exact("Agents")).click({ timeout });
-  await settings(page).getByRole("tab", exact("Machines")).click({ timeout });
+  await settings(page).getByRole("button", exact("Agents")).click({ timeout });
+  await settings(page).getByRole("button", exact("Machines")).click({ timeout });
   await page.getByRole("heading", { ...exact("Machines"), level: 1 }).waitFor({ timeout });
 }
 /** What either window says when something didn't work. */
@@ -93,9 +93,9 @@ export async function beRemoved({ data, app, files, stage, login, appPid, questi
     await until(() => { try { owner = packagedWriter(data, app); return true; } catch { return false; } }, 2 * minutes);
     if (!await settings(page).isVisible()) await page.locator("[data-app-rail]").getByRole("button", exact("Settings")).click({ timeout });
     // Its one read of the account can fail, and only a page that shows the organization asks again.
-    if (!await settings(page).getByRole("tab", exact("Machines")).waitFor({ timeout }).then(() => true, () => false)) {
+    if (!await settings(page).getByRole("button", exact("Machines")).waitFor({ timeout }).then(() => true, () => false)) {
       stage("account-read-again");
-      await settings(page).getByRole("tab", exact("Members")).click({ timeout });
+      await settings(page).getByRole("button", exact("Members")).click({ timeout });
     }
     await showMachines(page);
     await toggle().waitFor({ timeout });
