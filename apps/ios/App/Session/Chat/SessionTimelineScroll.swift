@@ -85,7 +85,8 @@ struct SessionTimelineScroll: View {
             stack(page) {
                 ForEach(rows) { row in
                     SessionItemView(row: row, model: model).equatable()
-                        .modifier(SessionRowPlace(id: row.id, gap: gap, isOpened: row.id == openedAt, track: track, opened: lift))
+                        .modifier(SessionRowPlace(id: row.id, gap: gap, isFirst: row.id == rows.first?.id,
+                                                  isOpened: row.id == openedAt, track: track, opened: lift))
                 }
                 if let live = page.live { SessionLiveLine(live: live, model: model) }
                 if news == .loading {
@@ -253,7 +254,8 @@ struct SessionTimelineScroll: View {
     private func keepPlace() {
         let isAtEnd = model.atEnd || track.toLatest, edge = isAtEnd ? nil : track.edge
         track.place = isAtEnd ? nil : edge?.id ?? track.top ?? position.viewID(type: String.self)
-        track.placeTop = edge?.top
+        // At the very top nothing reaches over it: the first row begins below the lines that say when the chat began.
+        track.placeTop = edge?.top ?? (isAtEnd || track.first?.id != track.place ? nil : track.first?.top)
         track.toLatest = false
         track.moved = true
     }

@@ -7,6 +7,8 @@ import SwiftUI
     var top: String?
     /// The row that reaches over the top of the screen, and how far below that top it begins: less than zero.
     var edge: (id: String, top: CGFloat)?
+    /// Where the chat's first row begins, while it is laid out.
+    var first: (id: String, top: CGFloat)?
     /// Where the row begins that the chat opens at, while it is brought there.
     var opened: CGFloat?
     var isOpening = false
@@ -43,10 +45,12 @@ import SwiftUI
     var isLeaving: Bool { isScrolling && !toLatest }
 }
 
-/// Says where a row begins while it reaches over the top of the screen, or always for the one the chat opens at.
+/// Says where a row begins while it reaches over the top of the screen, or always for the chat's first row and the one it
+/// opens at.
 struct SessionRowPlace: ViewModifier {
     let id: String
     let gap: CGFloat
+    let isFirst: Bool
     let isOpened: Bool
     let track: SessionScrollTrack
     /// The chat opens at this row, and it stands somewhere else now.
@@ -58,11 +62,12 @@ struct SessionRowPlace: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        content.onGeometryChange(for: Top?.self) { [gap, isOpened] row in
+        content.onGeometryChange(for: Top?.self) { [gap, isFirst, isOpened] row in
             let frame = row.frame(in: .scrollView(axis: .vertical)), isEdge = frame.minY <= 0 && frame.maxY + gap > 0
-            return isOpened || isEdge ? Top(y: frame.minY, isEdge: isEdge) : nil
+            return isFirst || isOpened || isEdge ? Top(y: frame.minY, isEdge: isEdge) : nil
         } action: { top in
             if let top, top.isEdge { track.edge = (id, top.y) } else if track.edge?.id == id { track.edge = nil }
+            if isFirst, let top { track.first = (id, top.y) }
             if isOpened, let top {
                 track.opened = top.y
                 opened()
