@@ -344,18 +344,20 @@ final class SessionStore {
 
     func select(_ id: String) {
         let transport: any ShellTransport
+        var settings: UserDefaults?
         switch credentials {
         case .fixture(let value, _): transport = value
         case .native(let native):
             guard native.phase == .signedIn || outdated, let live = native.live else { return }
             transport = live
+            settings = .standard
         }
         guard let account, let organization = organizations.first(where: { $0.id == id }), scope?.key.organizationID != id else { return }
         scope?.invalidate()
         removed = nil
         let key = OrganizationKey(account: account, organizationID: id)
         let next = OrganizationStores(key: key, generation: uuid(), transport: transport, cache: cache,
-                                      isPersonal: organization.isPersonal, now: now, views: views)
+                                      isPersonal: organization.isPersonal, now: now, views: views, settings: settings)
         next.organization = { [weak self] in self?.organizations.first { $0.id == id } }
         next.workspaces.accessRefused = { [weak self] in
             Task { await self?.accessMayHaveEnded(key) }
@@ -391,7 +393,7 @@ final class OrganizationStores {
     private var valid = true
 
     init(key: OrganizationKey, generation: UUID, transport: any ShellTransport, cache: any AppCache,
-         isPersonal: Bool, now: @escaping () -> Date, views: ViewPreferences? = nil) {
+         isPersonal: Bool, now: @escaping () -> Date, views: ViewPreferences? = nil, settings: UserDefaults? = nil) {
         self.key = key
         self.generation = generation
         self.cache = cache
@@ -405,7 +407,7 @@ final class OrganizationStores {
         self.workspaces = workspaces
         chats = ChatRegistry(owner: key, cache: cache, transport: transport, metadata: workspaces.session,
                              findSummary: { [weak workspaces] chat in await workspaces?.loadSessions(in: chat.workspace, fresh: true) },
-                             drafts: drafts)
+                             drafts: drafts, settings: settings)
         let chats = chats
         shared = cache.shared.map {
             SharedMessages(owner: key, inbox: $0, files: cache.attachments, workspaces: workspaces, chats: chats)

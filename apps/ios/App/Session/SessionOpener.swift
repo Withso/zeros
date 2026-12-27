@@ -47,7 +47,7 @@ struct SessionOpener: View {
 
     private var next: Next? {
         guard let list = workspaces.sessions(in: key), let chats = list.value?.chats else { return nil }
-        if let id = SessionOpening.chat(of: chats, waiting: scope.chats.waiting(in: key), last: scope.chats.lastShown[key]) {
+        if let id = SessionOpening.chat(of: chats, waiting: scope.chats.waiting(in: key), last: scope.chats.lastShown(in: key)) {
             return .chat(id)
         }
         // Nothing was written here yet. Only once the list is read: a saved copy can be older than the first chat.
