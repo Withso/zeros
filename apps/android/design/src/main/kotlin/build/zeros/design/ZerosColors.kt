@@ -15,6 +15,7 @@ public object ZerosColors {
     public val border1: Color = Color(0xFF242424)
     public val border2: Color = Color(0xFF2E2E2E)
     public val border3: Color = Color(0xFF444444)
+    public val border4: Color = Color(0xFF575757)
     public val composerBorder: Color = Color(0xFF323232)
     public val selectedBg: Color = Color(0xFF2B2B2B)
     public val primaryButtonFg: Color = Color(0xFF0D0D0D)

@@ -9,7 +9,8 @@ vi.mock("../../repositories/repositories-panel", () => ({
   ProjectLocalPart: ({ part, project }: { part: string; project: { id: string } }) => `local-${part}:${project.id}`,
 }));
 vi.mock("../ready-copy-section", () => ({
-  ReadyCopySection: ({ projectId }: { projectId: string }) => `ready-copy:${projectId}`,
+  ReadyCopySection: ({ projectId, title }: { projectId: string; title: string }) =>
+    createElement("div", null, createElement("h2", null, title), `ready-copy:${projectId}`),
 }));
 vi.mock("../cloud-repository-panel", () => ({
   CloudRepositoryPanel: ({ part, repository }: { part: string; repository: string }) => `cloud-${part}:${repository}`,

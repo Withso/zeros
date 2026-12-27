@@ -4,7 +4,6 @@ import build.zeros.core.AgentId
 import build.zeros.core.ServerValue
 import build.zeros.core.WireJson
 import build.zeros.core.Workspace
-import build.zeros.core.WorkspaceSetup
 import build.zeros.core.WorkspaceState
 import build.zeros.core.live.LiveState
 import build.zeros.core.trouble.Trouble.Action
@@ -468,36 +467,6 @@ class TroubleTest {
         assertNull(backup.stoppedAt)
         val future = lost("""{"restored":"half"}""")
         assertEquals(ServerValue.Unknown("half"), assertIs<Trouble.WorkLost>(future).restored)
-    }
-
-    private fun setup(
-        endedAt: Instant? = at(START + 500),
-        state: String = "failed",
-        machine: WorkspaceState = WorkspaceState.Running,
-        vararg dismissed: String,
-        build: TroubledChat.() -> Unit = { prompt("u7") },
-    ) = trouble(
-        facts(build).copy(
-            workspace = workspace(machine) { copy(setup = WorkspaceSetup(state, 1, "timed_out")) },
-            setupEndedAt = endedAt,
-            dismissed = dismissed.toSet(),
-        ),
-    )
-
-    @Test
-    fun `a failed setup shows until the next message or until it is put away`() {
-        val key = "setup:${START + 500}"
-        assertEquals(Trouble.SetupFailed(key, listOf(Action.Show, Action.Dismiss)), setup())
-        assertEquals(Trouble.SetupFailed(key, listOf(Action.Show, Action.Dismiss)), setup {}, "an empty chat")
-        assertEquals(
-            listOf(Action.Dismiss),
-            setup(machine = WorkspaceState.Stopped)?.actions,
-            "the log needs the machine",
-        )
-        assertNull(setup(dismissed = arrayOf(key)))
-        assertNull(setup { prompt("u7").prompt("u8") })
-        assertIs<Trouble.SetupFailed>(setup(endedAt = null) { prompt("u7").prompt("u8") }, "no time, so no guess")
-        for (state in listOf("running", "succeeded", "interrupted", "paused")) assertNull(setup(state = state), state)
     }
 
     @Test

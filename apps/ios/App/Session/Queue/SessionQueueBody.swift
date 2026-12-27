@@ -15,6 +15,8 @@ struct SessionQueueBody: View {
     let small: Bool
     /// Something that needs you stands above it: only one line.
     var oneLine = false
+    /// What "Choose an agent" opens; `act` hears of it once you chose.
+    var agents: SessionModelChoice?
     let act: (SendQueueFace.Action) -> Void
     let row: (SessionQueueRowAction) -> Void
     /// Opened or closed by you.
@@ -58,7 +60,7 @@ struct SessionQueueBody: View {
             .accessibilityValue(form == .opened ? Text("Expanded") : Text("Collapsed"))
             .accessibilityIdentifier("queue-card")
             if let action = face.action, let title = words.button, form != .line {
-                SessionQueueButton(title: title, busy: busy, id: Self.id(action)) { act(action) }
+                button(action, title)
                     .padding(.leading, typeSize.isAccessibilitySize ? 16 : 0).padding(.trailing, 10)
                     .padding(.bottom, typeSize.isAccessibilitySize ? 12 : 0)
             }
@@ -69,6 +71,14 @@ struct SessionQueueBody: View {
             guard form == .opened, way.height > 40, abs(way.width) < way.height else { return }
             withAnimation(.snappy) { chosen = false }
         })
+    }
+
+    @ViewBuilder private func button(_ action: SendQueueFace.Action, _ title: String) -> some View {
+        if case .chooseAgent = action, let agents, !busy {
+            SessionModelPick(title: Text(verbatim: title), choice: agents, id: Self.id(action))
+        } else {
+            SessionQueueButton(title: title, busy: busy, id: Self.id(action)) { act(action) }
+        }
     }
 
     /// What stands under the title.

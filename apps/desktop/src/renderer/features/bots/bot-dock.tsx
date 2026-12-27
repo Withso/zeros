@@ -99,7 +99,7 @@ export function PendingCard({
   onSaveEdit: () => void;
   onCancelEdit: () => void;
   onDelete: (id: string) => void;
-  kind: "queue" | "blocker" | "recovery";
+  kind: "queue" | "blocker" | "recovery" | "wake";
 }) {
   const listId = useId();
   const [collapsed, setCollapsed] = useState(false);

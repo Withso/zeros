@@ -8,12 +8,15 @@ struct SessionTroubleCard: View {
     let act: (SessionTrouble.Action) -> Void
     /// Puts the card away, where that is offered.
     let close: (() -> Void)?
+    /// What "Choose a model" opens; `act` hears of it once you chose.
+    var models: SessionModelChoice?
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.sessionCardForm) private var form
 
     var body: some View {
         // Once a limit's time has come, the card offers to try again.
         TimelineView(.everyMinute) { context in
-            if trouble.kind == .workLost { large(now: context.date) } else { small(now: context.date) }
+            if trouble.kind == .workLost, form == .full { large(now: context.date) } else { small(now: context.date) }
         }
         .accessibilityIdentifier("trouble-card")
     }
@@ -69,7 +72,7 @@ struct SessionTroubleCard: View {
             Text(verbatim: trouble.title).boardFont(title, weight: weight, relativeTo: .callout)
                 .foregroundStyle(trouble.isHint ? ZerosColor.ink : ZerosColor.deletionText)
                 .fixedSize(horizontal: false, vertical: true)
-            if let line = trouble.detail(now: now) {
+            if form != .line, let line = trouble.detail(now: now) {
                 Text(verbatim: line).boardFont(detail).foregroundStyle(ZerosColor.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -80,9 +83,16 @@ struct SessionTroubleCard: View {
 
     /// The button keeps its room while the loader stands in it, so the words don't move.
     private func button(_ action: SessionTrouble.Action, small: Bool) -> some View {
-        SessionCardButton(title: Text(verbatim: action.title), bright: !small, small: small, id: "trouble-act") { act(action) }
-            .opacity(working ? 0 : 1)
-            .overlay { if working { SessionTroubleLoader() } }
+        let title = Text(verbatim: action.title)
+        return Group {
+            if case .chooseModel = action, let models {
+                SessionModelPick(title: title, choice: models, id: "trouble-act")
+            } else {
+                SessionCardButton(title: title, bright: !small, small: small, id: "trouble-act") { act(action) }
+            }
+        }
+        .opacity(working ? 0 : 1)
+        .overlay { if working { SessionTroubleLoader() } }
     }
 }
 

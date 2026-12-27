@@ -429,6 +429,49 @@ class AskSessionTest {
         }
 
     @Test
+    fun `words that came too late are the person's again, but no secret`() =
+        runTest {
+            val phone = phone(Frames.aside())
+            val words = Answer.Picks(mapOf("q0" to Pick(words = "Only on the phone")))
+            phone.link.breaks()
+            phone.link.ends("a51d", isHeard = false)
+            phone.answer(words)
+            assertEquals(emptyList(), phone.returned, "it can still count")
+            phone.link.opens()
+            phone.pass()
+            assertEquals(listOf("Only on the phone"), phone.returned)
+
+            // The card was gone before the tap came.
+            val late = Answer.Picks(mapOf("q0" to Pick(words = "Everywhere")))
+            phone.answer(late, "question:a51d")
+            phone.answer(words, "question:a51d")
+            assertEquals(listOf("Only on the phone", "Everywhere"), phone.returned)
+
+            val secret = phone(question)
+            secret.link.breaks()
+            secret.link.ends("7a11", isHeard = false)
+            secret.answer(answer)
+            secret.link.opens()
+            secret.pass()
+            assertEquals(emptyList(), secret.waiting)
+            assertEquals(emptyList(), secret.returned)
+        }
+
+    @Test
+    fun `words that counted don't come back`() =
+        runTest {
+            val phone = phone(Frames.aside())
+            val words = Answer.Picks(mapOf("q0" to Pick(words = "Only on the phone")))
+            phone.answer(words)
+            phone.answer(words, "question:a51d")
+            phone.pass()
+            phone.answer(words, "question:a51d")
+            phone.pass()
+            assertEquals(1, phone.link.taken.size)
+            assertEquals(emptyList(), phone.returned)
+        }
+
+    @Test
     fun `someone else answers first while an answer is on its way`() =
         runTest {
             val phone = phone(command)

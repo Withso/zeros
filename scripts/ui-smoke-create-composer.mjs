@@ -151,9 +151,18 @@ export async function runCreateComposerSmoke({ page, check, harnessBase }) {
   await expect(
     dialog.getByRole("tab", { name: "GitHub branches", exact: true }),
   ).toHaveAttribute("data-state", "active");
-  await expect(
-    dialog.getByRole("tab", { name: "Issues", exact: true }),
-  ).toBeDisabled();
+  await dialog.getByRole("tab", { name: "Issues", exact: true }).click();
+  await dialog.getByRole("searchbox", { name: "Search sources" }).fill("safari");
+  await dialog.getByRole("button", { name: /^#128 · / }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(card.locator("[data-attachment-pill]")).toHaveText("issue-128.md");
+  await expect(editor).toContainText("Work on issue #128");
+  await expect(editor).toBeFocused();
+  await expect(source).toHaveAttribute("aria-label", "Create from GitHub branch: main");
+  await editor.fill("");
+  check("An issue goes into the message and leaves the branch as it was", true);
+  await source.click();
+  await dialog.getByRole("tab", { name: "GitHub branches", exact: true }).click();
   await expect(
     dialog.getByRole("button", { name: "main Default", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");
@@ -419,6 +428,10 @@ export async function runCloudCreateOwnerSmoke({ page, check, harnessBase }) {
   await page.route("https://api.example.test/**", async route => {
     const request = route.request();
     const pathname = new URL(request.url()).pathname;
+    if (pathname.endsWith("/agent-connections")) return route.fulfill({
+      json: { credentials: [], connections: [{ provider: "claude", revision: 1, credentialId: null,
+        models: [], allModels: true, connected: true }] },
+    });
     if (pathname === `/v1/cloud-v2/organizations/${organizationId}/computer/repositories` && request.method() === "GET") {
       await route.fulfill({ json: { repositories: [{ repository: "example/project", defaultBranch: "master" }] } });
     } else if (pathname === "/v1/cloud-v2/workspaces" && request.method() === "GET") {
@@ -460,6 +473,17 @@ export async function runCloudCreateOwnerSmoke({ page, check, harnessBase }) {
     await editor.fill("Preserve this prompt while creation finishes");
     await card.getByRole("button", { name: "Create", exact: true }).click();
     await expect.poll(() => creates.length).toBe(1);
+    const submit = card.locator("[data-create-submit]");
+    const original = await editor.elementHandle();
+    const rail = page.locator("[data-app-rail]");
+    await rail.getByRole("button", { name: "Create workspace", exact: true }).click();
+    await expect(submit).toBeDisabled();
+    await page.keyboard.press("Meta+n");
+    await expect(submit).toBeDisabled();
+    expect(await original.evaluate(node => node.isConnected)).toBe(true);
+    await editor.press("Enter");
+    expect(creates).toHaveLength(1);
+    check("The sidebar + and ⌘N keep the pending Cloud creation and its disabled submit button", true);
     expect(creates[0].pathname).toBe("/v1/cloud-v2/workspaces");
     expect(creates[0].body).toMatchObject({ organizationId, repository: "example/project" });
     expect(creates[0].body).not.toHaveProperty("baseBranch");

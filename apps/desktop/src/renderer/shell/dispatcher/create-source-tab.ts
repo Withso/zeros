@@ -3,9 +3,9 @@
 export const createSourceTabStorageKey = "zeros:create-source-tab:v1";
 
 const TABS = {
-  local: ["local", "remote", "prs"],
-  cloud: ["branches", "prs"],
-  computer: ["own", "branches", "prs"],
+  local: ["local", "remote", "prs", "issues"],
+  cloud: ["branches", "prs", "issues"],
+  computer: ["own", "branches", "prs", "issues"],
 } as const;
 export type CreateSourceTabs = { [P in keyof typeof TABS]: (typeof TABS)[P][number] };
 

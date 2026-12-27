@@ -1,7 +1,9 @@
 import { useMemo } from "react";
+import { GithubIssueListSchema, GithubIssueSchema } from "@zeros/protocol/github-issues";
 import type { RemoteContinuedBranch } from "@zeros/protocol/remote-host-github";
 import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
 import { BranchesSchema, PrsSchema, RATE_LIMITED, sourceError, sourceErrorCode } from "../../platform/cloud-source-direct";
+import { issueError, ISSUES_TOO_EARLY, OWN_UNREADABLE, type IssueReads } from "../../platform/github-issues";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
 import type { DispatcherBase } from "../../shell/dispatcher/dispatcher-source";
 import { computerBranchesCache, GITHUB_READ_MAX_AGE_MS } from "../../state/read-caches";
@@ -31,7 +33,25 @@ async function onGithub(key: string, kind: "branches" | "pulls"): Promise<unknow
   try { return await controlPlane.remoteGithubSources({ hostId: hostId!, project: project!, kind }); }
   catch (error) { throw Object.assign(sourceError(error, COPY), { code: sourceErrorCode(error) }); }
 }
+const ISSUE_COPY = {
+  ...COPY,
+  github_connection_required: "Connect GitHub in Settings → GitHub to list issues.",
+  github_repository_unavailable: "Your GitHub connection can't read this repository. Check repository access in Settings → GitHub.",
+  github_issues_unavailable: OWN_UNREADABLE,
+  not_found: ISSUES_TOO_EARLY,
+  invalid_request: ISSUES_TOO_EARLY,
+};
+async function issuesOnGithub(key: string, look: { kind: "issues"; search?: string } | { kind: "issue"; number: number }): Promise<unknown> {
+  const [, , hostId, project] = JSON.parse(key) as string[];
+  try { return await controlPlane.remoteGithubSources({ hostId: hostId!, project: project!, ...look }); }
+  catch (error) { throw issueError(error, ISSUE_COPY); }
+}
+const ISSUES: IssueReads = {
+  list: async (key, search) => GithubIssueListSchema.parse(await issuesOnGithub(key, { kind: "issues", ...(search && { search }) })),
+  read: async (key, number) => GithubIssueSchema.parse(await issuesOnGithub(key, { kind: "issue", number })),
+};
 const GITHUB = {
+  issues: ISSUES,
   branches: async (key: string) => BranchesSchema.parse(await onGithub(key, "branches")).branches,
   pulls: async (key: string) => PrsSchema.parse(await onGithub(key, "pulls")).pullRequests,
 };

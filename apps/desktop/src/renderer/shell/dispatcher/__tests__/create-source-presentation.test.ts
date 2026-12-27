@@ -15,6 +15,6 @@ vi.mock("../../../shared/ui/primitives/popover", () => {
 import { CreateFromSource } from "../create-from-source";
 it.each(["/personal/repo", "/organization/repo"])("does not flash a source error when opening Create for %s", repoRoot => {
   const project = { id: repoRoot, repoRoot, repoSlug: "repo", name: "Repository", originUrl: null } as Project;
-  const html = renderToStaticMarkup(React.createElement(CreateFromSource, { project, value: null, onChange: () => {} }));
+  const html = renderToStaticMarkup(React.createElement(CreateFromSource, { project, value: null, onChange: () => {}, issueActions: { onPick: () => {}, onOpenSettings: () => {} } }));
   expect(html).not.toContain("temporary source read failure");
 });

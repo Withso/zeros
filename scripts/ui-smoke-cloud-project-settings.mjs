@@ -20,6 +20,7 @@ export async function runCloudProjectSettingsSmoke({ page, check }) {
     limits: { personal: 20, repositories: 10 } };
   const connections = { organization: [], personal: [], solo: false };
   const readyCopy = { status: { state: "ready", updatedAt: null, nextUpdateAt: null }, history: [], canBuild: true };
+  const offline = new Set([standalone.id, joined.id]);
   const requests = [];
   let releaseFirstDelete;
   let rejectedDelete;
@@ -45,6 +46,13 @@ export async function runCloudProjectSettingsSmoke({ page, check }) {
   const handle = async route => {
     const request = route.request();
     const path = request.url().slice(api.length);
+    if (path.endsWith("/ready-copy")) {
+      const id = path.split("/").at(-2);
+      if (offline.has(id)) return route.fulfill({ status: 503, json: { error: { code: "offline", message: "Offline" } } });
+      if (id !== joined.id) return route.fulfill({ json: readyCopy });
+      return route.fulfill({ json: { ...readyCopy, status: { ...readyCopy.status, state: "failed",
+        failure: { reason: "setup_failed", detail: null, failures: 1, nextRetryAt: null } } } });
+    }
     if (path === "/cloud-projects") return route.fulfill({ json: projects });
     if (path === "/github/connections") return route.fulfill({ json: connections });
     if (path === "/computer/repositories") return route.fulfill({ json: { repositories: projects.projects
@@ -85,10 +93,23 @@ export async function runCloudProjectSettingsSmoke({ page, check }) {
   try {
     await page.goto(`${origin}/apps/desktop/src/renderer/harnesses/harness-repo-settings.html`);
     await page.waitForFunction(() => typeof window.repoSettingsOpenSelection === "function");
-    await page.evaluate(({ projects, connections, readyCopy }) => {
+    await page.evaluate(({ projects, connections }) => {
       document.documentElement.dataset.theme = "dark";
-      window.repoSettingsSeedProjects({ projects, connections, readyCopy, secrets: [], readable: {} });
-    }, { projects, connections, readyCopy });
+      window.repoSettingsSeedProjects({ projects, connections, secrets: [], readable: {} });
+    }, { projects, connections });
+    const recoverStatus = async (scope, project, action) => {
+      const retry = scope.getByRole("button", { name: "Retry", exact: true });
+      await expect(retry).toBeVisible();
+      offline.delete(project.id);
+      const before = await retry.boundingBox();
+      await retry.click();
+      const build = scope.getByRole("button", { name: action, exact: true });
+      await expect(build).toBeVisible();
+      // A second press anywhere on Retry must not start a build after a fast response.
+      const after = await build.boundingBox();
+      expect(before.x + before.width).toBeLessThanOrEqual(after.x);
+      check(`Retry reads status away from ${action} on ${project.name}`, true);
+    };
     const button = scope => scope.getByRole("button", { name: "Delete cloud project", exact: true });
 
     await page.evaluate(id => window.repoSettingsOpenSelection(`project:cloud:${id}`, "member"), readOnly.id);
@@ -97,6 +118,7 @@ export async function runCloudProjectSettingsSmoke({ page, check }) {
 
     await page.evaluate(id => window.repoSettingsOpenSelection(`project:cloud:${id}`, "owner"), standalone.id);
     const cloudPage = page.locator("[data-cloud-project]");
+    await recoverStatus(cloudPage, standalone, "Build now");
     await cloudPage.getByRole("button", { name: "Add repositories", exact: true }).click();
     const adding = page.getByRole("dialog", { name: "Add repositories" });
     await expect(adding).toContainText("Connect a GitHub account or organization to choose its repositories.");
@@ -152,6 +174,7 @@ export async function runCloudProjectSettingsSmoke({ page, check }) {
     const macPage = page.locator('[data-project-page="github:example/cloud-settings"]');
     await expect(macPage.getByRole("heading", { level: 2 }).last()).toHaveText("Delete project");
     await expect(macPage.getByText("On the Cloud Computer", { exact: true })).toBeVisible();
+    await recoverStatus(macPage, joined, "Retry now");
     await button(macPage).click();
     const macConfirm = page.getByRole("dialog", { name: `Delete ${joined.name}?`, exact: true });
     await expect(macConfirm).toContainText("Removes your project with its build and build secrets. Workspaces already created from it keep working. Your Mac folder isn't affected.");

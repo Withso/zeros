@@ -204,6 +204,7 @@ import { PlaceLabel } from "./settings-ui";
 import { ProjectPage, projectsByName, settingsProjects, type SettingsProject } from "./project-page";
 import { connectSettingsHistory, showSettingsPage, startSettingsHistory } from "../../shell/settings-navigation-history";
 import { leaveSettingsInShellTab } from "../../shell/shell-tabs-actions";
+import { prefetchReadyCopy } from "./ready-copy-section";
 import { CloudProjectPage, NewProjectDialog, cloudProjectSubtitle } from "./cloud-project-page";
 import { DeleteCloudProjectSection } from "./delete-cloud-project-section";
 import { useLatestCallback } from "../../shared/lib/use-latest-callback";
@@ -746,10 +747,16 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
     availableSectionIds,
   );
 
-  // Hiding a panel clamps the shared scroller, so restore offsets by section.
-  const detailScrollRef = useScrollMemoryRef(
-    activeSection ? `settings:${owner}:${activeSection.id}` : null,
-  );
+  // One scroller hosts every page, and hiding a panel clamps it, so restore offsets by page.
+  // A repository's second folder is a page of its own; its default folder is the project's.
+  const otherFolder = projectFolderId !== currentProject?.local[0]?.id ? projectFolderId : null;
+  // A saved project whose list is still loading shows no page yet.
+  const detailPage = activeSection ? selection.scope === "user" ? activeSection.id : null
+    : currentProject ? `project:${currentProject.key}${otherFolder ? `|${otherFolder}` : ""}`
+    : currentCloudProject ? `project:cloud:${currentCloudProject.id}`
+    : selection.scope === "cloud-repo" ? `cloud-repo:${selection.repository}:${selection.tab}`
+    : null;
+  const detailScrollRef = useScrollMemoryRef(detailPage && `settings:${owner}:${detailPage}`, !activeSection);
 
   const handleBack = () => {
     if (!leaveSettingsInShellTab()) dispatch({ type: "RETURN_FROM_SETTINGS" });
@@ -769,6 +776,11 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
     }
     handleBack();
   });
+
+  const buildForProject = (project: SettingsProject) => {
+    const found = cloudOrganization && projectForRepository(githubLevels.projects, project.cloudRepository);
+    return found && cloudOrganization ? { organizationId: cloudOrganization.id, projectId: found.id, canEdit: found.canEdit } : null;
+  };
 
   const renderSectionNav = (section: SectionDef) => (
     <SectionNavButton
@@ -877,11 +889,18 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
                       {joinedProjects.map((project) => (
                         <SectionNavButton key={project.key} icon={FolderGit2} label={project.label}
                           isActive={currentProject?.key === project.key}
+                          onIntent={() => {
+                            const build = buildForProject(project);
+                            if (pageActive && build) prefetchReadyCopy(build.organizationId, build.projectId);
+                          }}
                           onClick={() => setActive(`project:${project.key}`)} />
                       ))}
                       {cloudOnlyProjects.map((project) => (
                         <SectionNavButton key={project.id} icon={FolderGit2} label={project.name}
                           isActive={currentCloudProject?.id === project.id}
+                          onIntent={() => {
+                            if (pageActive && cloudOrganization) prefetchReadyCopy(cloudOrganization.id, project.id);
+                          }}
                           onClick={() => setActive(`project:cloud:${project.id}`)} />
                       ))}
                     </div>
@@ -952,10 +971,7 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
                     cloudAvailable={organizationCloud && availableSectionIds.has("cloud-computer")}
                     canManageCloud={organization?.role === "owner" || organization?.role === "admin"}
                     sharing={projectSharing(currentProject)}
-                    readyCopy={(() => {
-                      const found = cloudOrganization ? projectForRepository(githubLevels.projects, currentProject.cloudRepository) : null;
-                      return found && cloudOrganization ? { organizationId: cloudOrganization.id, projectId: found.id } : null;
-                    })()}
+                    readyCopy={buildForProject(currentProject)}
                     deleteCloudProject={joinedCloudProject?.canEdit && cloudOrganization && (
                       <DeleteCloudProjectSection key={joinedCloudProject.id} organization={cloudOrganization} project={joinedCloudProject}
                         active={pageActive} matchedMacFolder={currentProject.local.length > 0} onDeleted={onCloudProjectDeleted} onDeleteFailed={githubLevels.refresh} />

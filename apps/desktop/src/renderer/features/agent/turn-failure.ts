@@ -7,7 +7,7 @@ import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy"
 import { claudeOrganizationStartupCode, claudeOrganizationStartupMessage } from "@zeros/protocol/claude-startup-notice";
 import { BEDROCK_UNMAPPED_MODEL_MESSAGE, isBedrockCredentialError } from "@zeros/protocol/claude-bedrock";
 import { isVertexAccessError, isVertexModelMissing, isVertexProjectMissing } from "@zeros/protocol/claude-vertex";
-import { isOlderCliVersion, parseProviderBinaryOverride, providerBinaryMayExplain } from "@zeros/protocol/provider-notice-policy";
+import { isOlderCliVersion, parseProviderBinaryOverride, PROVIDER_OUTAGE_CODE, providerBinaryMayExplain } from "@zeros/protocol/provider-notice-policy";
 import type { AgentFailure } from "../../platform/bridge/failure";
 import { isProviderWorkEvent } from "./transcript-notices";
 
@@ -33,7 +33,15 @@ export interface TurnFailure {
   customBinary?: { provider: "claude" | "codex"; version?: string; bundledVersion?: string };
   /** The conversation no longer fits the model's context window. */
   contextFull?: true;
+  /** The agent's company is down or overloaded. Its public status page, unless the message links it already. */
+  outage?: { statusPage?: { company: string; url: string } };
 }
+
+const STATUS_PAGES: Record<string, { company: string; url: string } | undefined> = {
+  claude: { company: "Claude", url: "https://status.claude.com" },
+  codex: { company: "OpenAI", url: "https://status.openai.com" },
+  cursor: { company: "Cursor", url: "https://status.cursor.com" },
+};
 
 /** Cursor notice codes whose card is the neutral (grey) notice. */
 const NEUTRAL_CURSOR_CODES = new Set<string>([CURSOR_MCP_SERVERS_BLOCKED]);
@@ -198,10 +206,11 @@ export function turnFailureForCard(input: {
   const modelAccess = kind === "model-unavailable" || (cloud?.source === "provider" && cloud.reason === "model-unavailable") ||
     (!cloud && provider === "claude" && raw.includes(BEDROCK_UNMAPPED_MODEL_MESSAGE)) ||
     /(?:does not have|don't have|no) access to (?:the )?model\b/i.test(raw);
+  const down = nativeCode === PROVIDER_OUTAGE_CODE || (cloud?.source === "provider" && cloud.reason === "provider-unavailable");
   const apiError = /(?:API Error\b|unexpected status|HTTP)\s*:?\s*[45]\d\d\b/i.test(raw) && raw.includes("{");
   const remedy = disabledSubscription || invalidKey ? "api-key" :
     (kind === "auth-required" || (cloud?.source === "provider" && cloud.reason === "auth-required")) && !organizationMessage && !ownAccount ? "sign-in" :
-    modelAccess ? "model" : kind === "rate-limited" ? "usage" : apiError ? "retry" : undefined;
+    modelAccess ? "model" : kind === "rate-limited" && !down ? "usage" : apiError ? "retry" : undefined;
   const newChatAllowed = (!remedy || remedy === "usage") && !organizationMessage && !terms && ![
     "auth-required", "verification-required", "cloud-credentials-unavailable",
   ].includes(kind);
@@ -220,10 +229,12 @@ export function turnFailureForCard(input: {
   const detail = disabledSubscription ? "Use an Anthropic API key, or ask your admin to turn it on." :
     invalidKey ? "Update your API key in provider settings, then retry." :
     remedy === "retry" ? (failureLine(raw).split("\n", 1)[0] || cleaned) : cleaned;
+  const shown = (!title && remedy !== "retry" && cloud && !ownAccount && !(!notice && !input.fallback && input.recoveryFailure)
+    ? cloudFailureMessage(cloud) : detail).slice(0, 8000);
+  const statusPage = down && provider && !/https?:\/\/status\./i.test(shown) ? STATUS_PAGES[provider] : undefined;
   return {
     ...(cloud ? { cloud } : {}),
-    message: (!title && remedy !== "retry" && cloud && !ownAccount && !(!notice && !input.fallback && input.recoveryFailure)
-      ? cloudFailureMessage(cloud) : detail).slice(0, 8000),
+    message: shown,
     ...(title ? { title } : {}),
     ...(remedy ? { remedy, ...(provider ? { provider } : {}) } : {}),
     kind,
@@ -234,6 +245,7 @@ export function turnFailureForCard(input: {
     ...(terms ? { terms } : {}),
     ...(customBinary ? { customBinary } : {}),
     ...(contextFull ? { contextFull: true as const } : {}),
+    ...(down ? { outage: statusPage ? { statusPage } : {} } : {}),
   };
 }
 
