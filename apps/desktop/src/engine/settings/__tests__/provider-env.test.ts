@@ -1,7 +1,7 @@
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyUserProviderConfig, usesProviderApiKey } from "../provider-env";
 import { opSettingsWriteRaw } from "../ops";
 import { clearDesktopCredentials, seedProviderCredentials } from "../../agents/provider-credentials";
@@ -19,6 +19,7 @@ beforeEach(() => {
   process.env.ZEROS_USER_SETTINGS_DIR = userDir;
 });
 afterEach(() => {
+  vi.unstubAllEnvs();
   seedProviderCredentials({
     claude: null,
     codex: null,
@@ -56,9 +57,60 @@ describe("applyUserProviderConfig — user-layer spawn fallback", () => {
     });
   });
 
+  it("projects the selected Google Cloud project and region from user preferences only", () => {
+    vi.stubEnv("CLAUDE_CONFIG_DIR", dir);
+    const google = '[providers.claude]\nauth = "cli"\nvertex = true\nvertex_project = "fixture-project"\nvertex_region = "eu"\n';
+    writeRepo(google);
+    expect(applyUserProviderConfig(dir, "claude", {}).env).not.toHaveProperty("CLAUDE_CODE_USE_VERTEX");
+    writeUser(google);
+    expect(applyUserProviderConfig(dir, "claude", {}).env).toMatchObject({
+      CLAUDE_CODE_USE_VERTEX: "1", ANTHROPIC_VERTEX_PROJECT_ID: "fixture-project", CLOUD_ML_REGION: "eu", ANTHROPIC_API_KEY: "",
+    });
+  });
+
+  it("lets the cloud picked in Zeros replace the other one from the environment", () => {
+    vi.stubEnv("CLAUDE_CONFIG_DIR", dir);
+    const flags = () => {
+      const { CLAUDE_CODE_USE_BEDROCK: bedrock, CLAUDE_CODE_USE_VERTEX: vertex } = applyUserProviderConfig(dir, "claude", {}).env ?? {};
+      return { bedrock, vertex };
+    };
+    vi.stubEnv("CLAUDE_CODE_USE_BEDROCK", "1");
+    writeUser('[providers.claude]\nauth = "cli"\nvertex = true\nvertex_project = "fixture-project"\n');
+    expect(flags()).toEqual({ bedrock: "0", vertex: "1" });
+    vi.stubEnv("CLAUDE_CODE_USE_BEDROCK", undefined);
+    vi.stubEnv("CLAUDE_CODE_USE_VERTEX", "1");
+    writeUser('[providers.claude]\nauth = "cli"\nbedrock = true\n');
+    expect(flags()).toEqual({ bedrock: "1", vertex: "0" });
+    writeUser('[providers.claude]\nauth = "cli"\n');
+    expect(flags()).toEqual({ bedrock: undefined, vertex: "1" });
+  });
+
+  it("follows Claude's own settings, which Claude reads over its environment", () => {
+    vi.stubEnv("CLAUDE_CONFIG_DIR", dir);
+    writeUser('[providers.claude]\nauth = "api-key"\nvertex_project = "zeros-project"\nvertex_region = "us"\n');
+    writeFileSync(path.join(dir, "settings.json"), JSON.stringify({
+      env: { CLAUDE_CODE_USE_VERTEX: "1", ANTHROPIC_VERTEX_PROJECT_ID: "native-project", CLOUD_ML_REGION: "not a region" },
+    }));
+    expect(applyUserProviderConfig(dir, "claude", {}).env).toMatchObject({
+      CLAUDE_CODE_USE_VERTEX: "1", ANTHROPIC_VERTEX_PROJECT_ID: "native-project", CLOUD_ML_REGION: "us",
+    });
+  });
+
+  it("keeps a Google Cloud setup saved as plain variables until the person picks something else", () => {
+    vi.stubEnv("CLAUDE_CONFIG_DIR", dir);
+    const saved = { CLAUDE_CODE_USE_VERTEX: "1", ANTHROPIC_VERTEX_PROJECT_ID: "saved-project", CLOUD_ML_REGION: "global" };
+    for (const auth of ["cli", "api-key"]) {
+      writeUser(`[providers.claude]\nauth = "${auth}"\n`);
+      expect(applyUserProviderConfig(dir, "claude", { env: saved }).env).toMatchObject(saved);
+      writeUser(`[providers.claude]\nauth = "${auth}"\nbedrock = false\nvertex = false\n`);
+      expect(applyUserProviderConfig(dir, "claude", { env: saved }).env).toMatchObject({ CLAUDE_CODE_USE_VERTEX: "0" });
+    }
+  });
+
   it("keeps an explicitly selected Claude API key on the first-party route", () => {
-    writeUser('[providers.claude]\nauth = "api-key"\n');
-    expect(applyUserProviderConfig(dir, "claude", { env: { CLAUDE_CODE_USE_BEDROCK: "1" } }).env?.CLAUDE_CODE_USE_BEDROCK).toBe("0");
+    writeUser('[providers.claude]\nauth = "api-key"\nvertex = true\n');
+    expect(applyUserProviderConfig(dir, "claude", { env: { CLAUDE_CODE_USE_BEDROCK: "1", CLAUDE_CODE_USE_VERTEX: "1" } }).env)
+      .toMatchObject({ CLAUDE_CODE_USE_BEDROCK: "0", CLAUDE_CODE_USE_VERTEX: "0" });
   });
   it.each([
     ["claude", "ANTHROPIC_API_KEY"],

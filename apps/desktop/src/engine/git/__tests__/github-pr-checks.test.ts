@@ -223,6 +223,113 @@ describe("Local pull request checks", () => {
   });
 });
 
+describe("Local pull request checks with a fine-grained token", () => {
+  const forbidden = () => Object.assign(new Error("Resource not accessible by personal access token"), { status: 403 });
+  const job = (id: number, name: string, conclusion: string | null) => ({
+    id, name, status: conclusion ? "completed" : "in_progress", conclusion,
+    html_url: `https://github.com/fixture/repository/actions/runs/1/job/${id}`,
+    started_at: "2026-01-01T00:00:00Z", completed_at: conclusion ? "2026-01-01T00:01:00Z" : null,
+  });
+  const jobs = vi.fn(async (_args: { run_id: number; page: number }): Promise<unknown> => ({ data: { jobs: [] } }));
+  const useToken = (token: string) =>
+    setTokenStoreForTesting({ get: async () => token, set: async () => {}, clear: async () => {} });
+  const listRuns = (runs: Array<{ id: number; status: string; run_attempt?: number }>) =>
+    oct.actions.listWorkflowRunsForRepo.mockResolvedValue({ data: { workflow_runs: runs } } as never);
+  beforeEach(() => {
+    useToken("github_pat_fixture");
+    jobs.mockReset();
+    oct.actions = { ...oct.actions, listJobsForWorkflowRun: jobs } as never;
+    oct.checks.listForRef.mockRejectedValue(forbidden());
+    listRuns([{ id: 11, status: "completed" }, { id: 12, status: "in_progress" }]);
+    jobs.mockImplementation(async ({ run_id }) => ({
+      data: { jobs: run_id === 11 ? [job(101, "lint", "success"), job(103, "test", "failure")] : [job(102, "build", null)] },
+    }));
+    oct.repos.listCommitStatusesForRef.mockResolvedValue({ data: [
+      { context: "ci/legacy", state: "success", target_url: null, description: null },
+    ] } as never);
+  });
+
+  it("lists the commit's Actions jobs and statuses, and says the list is partial", async () => {
+    const result = await getPrChecks({ workspaceId: "ws-token", prNumber: 7 });
+    expect(oct.actions.listWorkflowRunsForRepo).toHaveBeenCalledWith({ owner: "fixture", repo: "repository", head_sha: head, per_page: 30 });
+    expect(result.checks).toEqual([
+      { name: "test", checkRunId: 103, status: "completed", conclusion: "failure", required: true, rerunnable: true,
+        detailsUrl: "https://github.com/fixture/repository/actions/runs/1/job/103",
+        startedAt: Date.parse("2026-01-01T00:00:00Z"), completedAt: Date.parse("2026-01-01T00:01:00Z") },
+      expect.objectContaining({ name: "build", checkRunId: 102, status: "in_progress", conclusion: null, completedAt: null }),
+      expect.objectContaining({ name: "lint", checkRunId: 101, conclusion: "success", required: true }),
+      expect.objectContaining({ name: "ci/legacy", conclusion: "success", required: false }),
+    ]);
+    expect(result).toMatchObject({ total: 4, passed: 2, failed: 1, pending: 1 });
+    expect(result.partial).toEqual({ refused: [], unseen: ["Preview deployment"] });
+    expect(result).not.toHaveProperty("expected");
+  });
+
+  it("names the permissions that would show more", async () => {
+    oct.actions.listWorkflowRunsForRepo.mockRejectedValue(forbidden());
+    oct.repos.listCommitStatusesForRef.mockRejectedValue(forbidden());
+    const result = await getPrChecks({ workspaceId: "ws-token-bare", prNumber: 7 });
+    expect(result.checks).toEqual([]);
+    expect(result.partial).toEqual({ refused: ["actions", "statuses"], unseen: ["lint", "test", "Preview deployment"] });
+  });
+
+  it("reads every job of a large run, and a finished attempt only once", async () => {
+    listRuns([{ id: 11, status: "completed", run_attempt: 1 }]);
+    jobs.mockImplementation(async ({ page }) => ({
+      data: { jobs: page === 1 ? Array.from({ length: 100 }, (_, i) => job(200 + i, `shard ${i}`, "success")) : [job(300, "report", "success")] },
+    }));
+    expect((await getPrChecks({ workspaceId: "ws-token-large", prNumber: 7 })).total).toBe(102);
+    expect((await getPrChecks({ workspaceId: "ws-token-large", prNumber: 7 })).total).toBe(102);
+    expect(jobs).toHaveBeenCalledTimes(2);
+    listRuns([{ id: 11, status: "completed", run_attempt: 2 }]);
+    await getPrChecks({ workspaceId: "ws-token-large", prNumber: 7 });
+    expect(jobs).toHaveBeenCalledTimes(4);
+  });
+
+  it("shows a run's jobs once someone approves it, though the held run also read as completed", async () => {
+    listRuns([{ id: 11, status: "completed", run_attempt: 1 }]);
+    jobs.mockResolvedValue({ data: { jobs: [] } });
+    expect((await getPrChecks({ workspaceId: "ws-token-held", prNumber: 7 })).total).toBe(1);
+    jobs.mockResolvedValue({ data: { jobs: [job(101, "lint", "failure")] } });
+    expect((await getPrChecks({ workspaceId: "ws-token-held", prNumber: 7 })).failed).toBe(1);
+  });
+
+  it("keeps the whole list when GitHub allows it, as it does in a public repository", async () => {
+    oct.checks.listForRef.mockResolvedValue({ data: { check_runs: [run("test", "success")] } });
+    const result = await getPrChecks({ workspaceId: "ws-token-public", prNumber: 7 });
+    expect(result).not.toHaveProperty("partial");
+    expect(result.expected).toEqual([{ name: "lint" }, { name: "Preview deployment" }]);
+    expect(oct.actions.listWorkflowRunsForRepo).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["an outage", 502, "Server Error", {}, "GITHUB_API_ERROR"],
+    ["a rate limit", 403, "API rate limit exceeded", { "x-ratelimit-remaining": "0" }, "GITHUB_RATE_LIMITED"],
+    ["an organization sign-in", 403, "Resource protected by organization SAML enforcement", { "x-github-sso": "required" }, "GITHUB_SSO_REQUIRED"],
+    ["a revoked token", 401, "Bad credentials", {}, "NOT_AUTHENTICATED"],
+  ])("still fails for %s", async (_name, status, message, headers, code) => {
+    oct.checks.listForRef.mockRejectedValue(Object.assign(new Error(message), { status, response: { headers, data: { message } } }));
+    await expect(getPrChecks({ workspaceId: `ws-token-${code}`, prNumber: 7 })).rejects.toMatchObject({ code });
+    expect(oct.actions.listWorkflowRunsForRepo).not.toHaveBeenCalled();
+  });
+
+  it("still fails when the jobs can't be read, and for a refusal to any other kind of connection", async () => {
+    jobs.mockRejectedValue(Object.assign(new Error("Server Error"), { status: 502 }));
+    await expect(getPrChecks({ workspaceId: "ws-token-jobs-outage", prNumber: 7 })).rejects.toBeTruthy();
+    useToken("gho_fixture");
+    setOctokitFactoryForTesting(() => oct as unknown as Octokit);
+    await expect(getPrChecks({ workspaceId: "ws-token-oauth", prNumber: 7 })).rejects.toMatchObject({ code: "GITHUB_FORBIDDEN_SCOPE" });
+  });
+
+  it("keeps each commit's size when only its check result is refused", async () => {
+    const data = await client().graphql();
+    for (const node of data.repository.pullRequest.commits.nodes) (node.commit as { statusCheckRollup: unknown }).statusCheckRollup = null;
+    oct.graphql.mockRejectedValue(Object.assign(new Error("Resource not accessible by personal access token"), { data }));
+    const commits = await getPrCommits({ workspaceId: "ws-token-commits", prNumber: 7 });
+    expect(commits.map(({ additions, checks }) => [additions, checks])).toEqual([[1, null], [2, null], [0, null]]);
+  });
+});
+
 describe("Local pull request commits", () => {
   it("names each commit's combined check result", async () => {
     const commits = await getPrCommits({ workspaceId: "ws-commits", prNumber: 7 });

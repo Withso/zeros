@@ -248,6 +248,29 @@ import ZerosCore
         #expect(try trouble(chat(asked("failed", "max_turn_requests", agent: "codex"), codex))?.kind == .tooLong)
     }
 
+    // MARK: 43, making room
+
+    private func compaction(_ status: String) -> Row {
+        ("tool", #"{"kind":"tool","toolKind":"compaction","title":"Compact","status":"\#(status)","rawInput":{"trigger":"auto"}}"#)
+    }
+
+    @Test func aChatThatCouldntBeShortenedTriesAgain() throws {
+        // The turn also ends as one that is too long, which says less about what was tried.
+        for turn in [asked("completed", "end_turn"), asked("failed", "prompt_too_long")] {
+            let found = try trouble(chat(turn, answer, compaction("failed")))
+            #expect(found?.kind == .noRoom && found?.title == "Couldn’t make room" && detail(found) == nil)
+            #expect(found?.isHint == false)
+            #expect(found?.action(now: Self.now) == .compactAgain && SessionTrouble.Action.compactAgain.title == "Try again")
+        }
+    }
+
+    @Test func aChatThatGotItsRoomSaysNothing() throws {
+        #expect(try trouble(chat(asked("completed", "end_turn"), compaction("completed"))) == nil)
+        // A later try worked, and the agent went on without it.
+        #expect(try trouble(chat(asked("completed", "end_turn"), compaction("failed"), compaction("completed"))) == nil)
+        #expect(try trouble(chat(asked("completed", "end_turn"), compaction("failed"), answer)) == nil)
+    }
+
     @Test(arguments: ["max_tokens", "budget_exhausted", "max_turn_requests"])
     func anAnswerThatWasCutOffGoesOn(reason: String) throws {
         for status in ["completed", "failed"] {
@@ -368,7 +391,7 @@ import ZerosCore
         ("workspace_archived", "The workspace is archived"), ("conversation_deleted", "This chat was deleted"),
         ("workspace_read_only", "You can’t write here any more"), ("http_403", "You can’t write here any more"),
         ("http_404", "You can’t write here any more"), ("mismatched_owner", "You can’t write here any more"),
-        ("payload_too_large", "Too large to send"), ("prompt_outbox_full", "Too many messages at once"),
+        ("payload_too_large", "Too large to send"), ("http_413", "Too large to send"), ("prompt_outbox_full", "Too many messages at once"),
         ("rate_limited", "Too many messages at once"), ("not_received", "Couldn’t be sent"),
         ("something_new", "Couldn’t be sent"),
     ])

@@ -19,7 +19,7 @@ export type BotRouteDeps = {
     check: () => Promise<void>): ReturnType<typeof readBotSource>;
   getProject(organizationId: string, userId: string, projectId: string): Promise<CloudProject>;
   authorize(organizationId: string, userId: string, targets: readonly Target[]): Promise<void>;
-  options(organizationId: string, userId: string): Promise<BotAgent[]>;
+  options(organizationId: string, userId: string, existing?: Pick<CloudBot, "agent" | "model">): Promise<BotAgent[]>;
   /** Engineers only. Everyone else gets the answer of a deployment without Bots. */
   internalOnly?: boolean;
 };
@@ -28,6 +28,7 @@ const revision = z.strictObject({ expectedRevision: z.number().int().positive().
 const edit = revision.extend({ text: BotMessageSchema.shape.text.optional(), editing: z.boolean().optional() })
   .refine(value => value.text !== undefined || value.editing !== undefined);
 const uuid = z.uuid().toLowerCase();
+const recover = revision.extend({ retryMessageId: uuid.optional() });
 const createSchema = CloudBotCreateSchema.extend({ projectRevision: z.string().regex(/^[a-f0-9]{64}$/).optional() })
   .refine(value => (value.projectId === undefined) === (value.projectRevision === undefined));
 function parse<T>(schema: z.ZodType<T>, value: unknown): T {
@@ -69,7 +70,7 @@ export function createBotRoutes(deps: BotRouteDeps): Hono {
 
   app.get(root, read, async c => {
     const bots = await deps.store.list(parse(uuid, c.req.param("org")), c.get("user").id);
-    return c.json({ bots: bots.map(({ id, name, avatar, revision, updatedAt, lifecycle, activity }) => ({ id, name, avatar, revision, updatedAt, lifecycle, activity })) });
+    return c.json({ bots: bots.map(({ id, name, avatar, revision, updatedAt, lifecycle, activity, hasRun, failureReason }) => ({ id, name, avatar, revision, updatedAt, lifecycle, activity, hasRun, failureReason })) });
   });
 
   app.get(`${root}/options`, read, async c => {
@@ -125,8 +126,9 @@ export function createBotRoutes(deps: BotRouteDeps): Hono {
     for (const action of ["stop", "pause", "resume", "archive", "restore", "recover", "delete"] as const) {
       app.on(action === "delete" ? "DELETE" : "POST", action === "delete" ? `${root}/:id` : `${root}/:id/${action}`,
         write, limit, async c => {
-          const { expectedRevision } = parse(revision, await c.req.json().catch(() => null));
-          await conversations.lifecycle(parse(uuid, c.req.param("org")), c.get("user"), parse(uuid, c.req.param("id")), action, expectedRevision);
+          const input: z.infer<typeof recover> = parse(action === "recover" ? recover : revision, await c.req.json().catch(() => null));
+          await conversations.lifecycle(parse(uuid, c.req.param("org")), c.get("user"), parse(uuid, c.req.param("id")),
+            action, input.expectedRevision, input.retryMessageId);
           return c.json({ ok: true });
         });
     }

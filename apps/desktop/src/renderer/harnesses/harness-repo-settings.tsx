@@ -38,7 +38,6 @@ import { cloudRepositoryBehaviorCache, cloudRepositoryBehaviorKey } from "../fea
 import { computerKey, computers } from "../features/settings/cloud-computer-store";
 import { cloudProjects, githubLevelConnections, githubLevelsKey } from "../features/settings/cloud-github-levels";
 import { connectionRepositoriesCache, connectionRepositoryPageKey } from "../features/settings/github-connection-drawer";
-import { readyCopyCache, readyCopyKey } from "../features/settings/ready-copy-section";
 import { buildSecretNamesCache } from "../features/settings/build-secrets-section";
 import { readableRepositoriesCache } from "../features/settings/cloud-project-repository-picker";
 import {
@@ -159,13 +158,12 @@ async function openProjectState(state: "both-admin" | "both-member" | "cloud-onl
 }
 
 /** Seeds the projects' keyed reads (no session in this fixture, so nothing is fetched). */
-function seedProjects(fixture: { connections: unknown; projects: unknown; readyCopy: unknown; secrets: string[];
+function seedProjects(fixture: { connections: unknown; projects: unknown; secrets: string[];
   readable: Record<string, unknown[]>; computer?: unknown }) {
   const key = githubLevelsKey(membership.user.id, organization.id);
   githubLevelConnections.setData(key, fixture.connections as never);
   cloudProjects.setData(key, fixture.projects as never);
   for (const project of (fixture.projects as { projects: { id: string }[] }).projects) {
-    readyCopyCache.setData(readyCopyKey(organization.id, project.id), fixture.readyCopy as never);
     buildSecretNamesCache.setData(JSON.stringify([key, project.id]), fixture.secrets);
   }
   for (const [connection, rows] of Object.entries(fixture.readable)) {

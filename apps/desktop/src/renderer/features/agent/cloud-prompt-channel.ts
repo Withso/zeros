@@ -37,6 +37,9 @@ export interface PromptJournalEntry {
   begun?: true;
   /** Client-only feedback; never used to admit, retry or retire delivery. */
   presentation?: CloudTurnPresentation;
+  /** Zeros sends this message by itself: when a person had last stopped the workspace as this was planned (null: never).
+   * The server refuses it after a newer Stop. */
+  lastStop?: string | null;
   updatedAt: number;
 }
 export interface PromptJournalRecord {
@@ -53,12 +56,15 @@ export interface CloudPromptJournal {
   erase(owner: CloudPromptOwner): Promise<void>;
 }
 export interface CloudPromptApi {
-  enqueue(payload: CloudV2Prompt): Promise<CloudV2PromptReceipt>;
+  enqueue(payload: CloudV2Prompt, lastStop?: string | null): Promise<CloudV2PromptReceipt>;
   list(after: string, includePayload: boolean): Promise<{ epoch: string; items: CloudV2PromptStatus[]; nextAfter: string | null; queueRevision?: number }>;
   stop(throughEpoch: string): Promise<{ chatId: string; epoch: string }>;
 }
 const httpStatus = (error: unknown) => Number(error && typeof error === "object" && "status" in error ? error.status : 0);
 const definitive = (error: unknown) => httpStatus(error) >= 400 && httpStatus(error) < 500 && ![408, 425, 429].includes(httpStatus(error));
+/** How long a message that Zeros sends by itself may wait for a connection. */
+const RESUME_EXPIRES_MS = 24 * 60 * 60_000;
+const stoppedSince = (error: unknown) => httpStatus(error) === 409 && (error as { code?: unknown }).code === "workspace_stopped";
 const refusal = (error: unknown) => [401, 403].includes(httpStatus(error))
   ? "This message wasn't sent. Check your cloud access and retry."
   : "This message wasn't accepted. Retry to send it again.";
@@ -136,7 +142,7 @@ export class CloudPromptChannel {
     const next = this.preparing.then(work);
     this.preparing = next.catch(() => {}); return next;
   }
-  enqueue(prepare: () => Promise<CloudV2Prompt>, options?: { cancelOnStop?: boolean }): Promise<string> {
+  enqueue(prepare: () => Promise<CloudV2Prompt>, options?: { cancelOnStop?: boolean; lastStop?: string | null }): Promise<string> {
     // Reserve order before attachment reads can yield. The composer releases
     // its draft only after this transaction commits, never on a cache write.
     const controller = new AbortController();
@@ -158,7 +164,7 @@ export class CloudPromptChannel {
         const existing = record.entries.find(entry => entry.payload.userMessageId === payload.userMessageId);
         if (existing) { if (!same(existing.payload, payload)) throw new Error("The saved message payload changed."); return record; }
         return { ...record, nextOrder: record.nextOrder + 1, entries: [...record.entries,
-          { payload, order: record.nextOrder, phase: "pending", updatedAt: Date.now() }] };
+          { payload, order: record.nextOrder, phase: "pending", ...(options?.lastStop !== undefined ? { lastStop: options.lastStop } : {}), updatedAt: Date.now() }] };
       });
       return payload.userMessageId;
     }).finally(() => this.cancellablePreparations.delete(controller));
@@ -227,17 +233,22 @@ export class CloudPromptChannel {
         (!fence || value.order < fence.before));
       if (entry) {
         const id = entry.payload.userMessageId;
+        const withdraw = () => this.edit(record => ({ ...record, entries: record.entries.filter(value => value.payload.userMessageId !== id || value.receipt) }));
+        // Sent by Zeros itself, and offline since: after this long nobody expects it to start work any more.
+        if (entry.lastStop !== undefined && !entry.receipt && Date.now() - entry.payload.startedAt > RESUME_EXPIRES_MS) { await withdraw(); continue; }
         // A crash after this fsync retries the exact payload, including if the
         // control plane committed it before the response was lost.
         await this.edit(record => ({ ...record, entries: record.entries.map(value => value.payload.userMessageId === id
           ? { ...value, phase: "uncertain", updatedAt: Date.now() } : value) }));
         try {
-          this.assertOwner(); const receipt = await this.api.enqueue(entry.payload); this.ownsReceipt(receipt, id);
+          this.assertOwner(); const receipt = await (entry.lastStop === undefined ? this.api.enqueue(entry.payload) : this.api.enqueue(entry.payload, entry.lastStop)); this.ownsReceipt(receipt, id);
           if (!this.current()) return;
           await this.edit(record => ({ ...record, entries: record.entries.map(value => value.payload.userMessageId === id && !value.receipt
             ? { ...value, receipt, phase: "saved", state: value.state ?? "queued", failure: undefined, updatedAt: Date.now() } : value) }));
         } catch (error) {
           if (!this.current()) return;
+          // A person stopped the workspace. The message was never theirs, so nothing of it stays, and they can resume later.
+          if (stoppedSince(error)) { await withdraw(); continue; }
           await this.edit(record => ({ ...record, entries: record.entries.map(value => value.payload.userMessageId === id && !value.receipt
             ? { ...value, phase: definitive(error) ? "refused" : "uncertain", failure: ownAccountRefusal(error)
               ? refusalCopy(ownAccountRefusal(error)!) : definitive(error) ? refusal(error)

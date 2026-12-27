@@ -478,6 +478,17 @@ it("holds a string-id native question while streaming notifications and returns 
   expect(prose(events)).toBe('waiting{"answers":{"route":{"answers":["B","custom"]}}}');
 });
 
+it("interrupts Codex before it releases the open question of a stopped turn", async () => {
+  const { driver, events } = setup();
+  await driver.open({ ...openInput, onQuestion: () => new Promise<QuestionResponse>(() => {}) });
+  const turn = driver.prompt(content("question-roundtrip"));
+  await expect.poll(() => prose(events)).toContain("waiting");
+  const write = vi.spyOn((driver as unknown as { rpc: { write(frame: { method?: string; result?: unknown }): void } }).rpc, "write");
+  await driver.interrupt();
+  await expect(turn).resolves.toMatchObject({ stopReason: "cancelled" });
+  expect(write.mock.calls.map(([frame]) => frame.method ?? frame.result).slice(0, 2)).toEqual(["turn/interrupt", { answers: { route: { answers: [] } } }]);
+});
+
 it("asks an MCP server's form in the chat's question card and sends the answer back (D47)", async () => {
   const { driver, events } = setup();
   let answer!: (response: QuestionResponse) => void;

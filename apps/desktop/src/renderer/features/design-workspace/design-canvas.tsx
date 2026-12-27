@@ -308,7 +308,7 @@ import { designFramePreparationProblem, designFrameViews, designFramesAtPresente
 import { DesignPassiveSelectionPublisher } from "./state/design-passive-selection";
 import { getActiveBridge, onActiveBridgeConnected } from "../../platform/bridge/active-bridge";
 import { designCutPasteSupported } from "../../platform/bridge/design-bridge";
-import { isMacPlatform } from "../../platform/external-links";
+import { isMacPlatform } from "../../platform/mac";
 import { answerWaitingDesignHistory } from "./state/design-history-commands";
 import { useDesignHistoryGeometryPreview, useDesignHistorySelection } from "./state/design-history-presentation";
 import { useDesignFramePreparation } from "./state/use-design-frame-preparation";
@@ -7685,9 +7685,11 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const stackKey = newDesignTab ? designStackShortcut(event) : null;
       // A row of Layers that has the keyboard hides its own layer.
       const hideKey = newDesignTab && event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey && matchesShortcutLetter(event, "h");
+      // A card opened by pointer has the keyboard itself, none of its controls.
+      const panFromCard = event.code === "Space" && activeElement?.matches('[data-design-card="beside"]') === true;
       const panelShortcutFocus =
         designSurfaceFocused &&
-        (arrowShortcut || toolShortcut || selectionPanel || stackKey || hideKey || escapeShortcut) &&
+        (arrowShortcut || toolShortcut || selectionPanel || stackKey || hideKey || escapeShortcut || panFromCard) &&
         !panelControlKeepsArrows &&
         !(arrowShortcut && (keyboardTreeFocus || (keyboardSegmentFocus && !event.shiftKey)));
       if (!viewport.contains(document.activeElement) && !panelShortcutFocus) return;
@@ -7735,6 +7737,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       if (
         (event.metaKey || event.ctrlKey) &&
         !event.altKey &&
+        !event.shiftKey &&
         event.key.toLowerCase() === "a"
       ) {
         event.preventDefault();

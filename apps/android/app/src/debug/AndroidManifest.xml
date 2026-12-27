@@ -12,5 +12,38 @@
             android:theme="@style/Theme.Zeros"
             android:windowSoftInputMode="adjustResize"
             tools:replace="android:theme" />
+
+        <!-- The app with a sample server, to try it by hand without an account. -->
+        <activity
+            android:name=".SampleActivity"
+            android:exported="true"
+            android:label="Zeros sample"
+            android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- It stands in Android's share window, and so do the chats of the sample. -->
+        <activity
+            android:name=".SampleShareActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="Zeros sample"
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+
+        <!--
+            Android looks at the first screen of the app for this. It moves to src/main together with
+            BuildConfig.SESSIONS, as composer_share_targets.
+        -->
+        <activity android:name=".MainActivity">
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/share_targets" />
+        </activity>
     </application>
 </manifest>

@@ -13,6 +13,7 @@ import {
 import { IconButton } from "../../shared/ui/primitives/icon-button";
 import { CopyableCode } from "./copyable-code";
 import { MessageRow } from "../../shared/ui/primitives/message-row";
+import { SkeletonLine } from "../../shared/ui/primitives/skeleton";
 import { Checkbox } from "../../shared/ui/primitives/checkbox";
 import { useTeams } from "../team/team-store";
 import { modelsForAgent } from "../agent/model-catalog";
@@ -74,6 +75,19 @@ function connectionErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "Cloud connection failed";
 }
 
+function useCloudConnections(owner: string | null, active: boolean) {
+  return useRecoveringRead(
+    cloudOrganizationConnectionsCache,
+    owner,
+    // A refresh queued behind a pending read can run after the page changes owner.
+    (key) => {
+      const [, organizationId] = JSON.parse(key) as [string, string];
+      return readCloudOrganizationConnections(organizationId);
+    },
+    { enabled: active, maxAgeMs: 30_000 },
+  );
+}
+
 // Retain chat sign-in destinations until the requested provider card can be revealed.
 export function CloudProviderConnections({
   organizationId,
@@ -84,12 +98,7 @@ export function CloudProviderConnections({
 }) {
   const { me } = useTeams();
   const owner = settingsOwnerKey(me?.user.id ?? "pending", organizationId);
-  const snapshot = useRecoveringRead(
-    cloudOrganizationConnectionsCache,
-    me ? owner : null,
-    () => readCloudOrganizationConnections(organizationId),
-    { enabled: surfaceActive, maxAgeMs: 30_000 },
-  );
+  const snapshot = useCloudConnections(me ? owner : null, surfaceActive);
   const sections = useRef(new Map<string, HTMLElement>());
   const requested = useRef<string | null | undefined>(undefined);
   if (requested.current === undefined)
@@ -115,9 +124,9 @@ export function CloudProviderConnections({
   }, [surfaceActive, request]);
   return (
     <div className="flex flex-col gap-4">
-      <CloudConnectionsError error={snapshot.error} onRetry={() => void snapshot.refresh()} />
+      <CloudConnectionsError error={snapshot.error} onRetry={snapshot.refresh} />
       <div className="flex flex-col gap-8">
-        {me &&
+        {me && (snapshot.data || !snapshot.error) &&
           PROVIDERS.map((agent) => (
             <div
               key={`${owner}:${agent.id}`}
@@ -129,6 +138,7 @@ export function CloudProviderConnections({
               <CloudProviderConnection
                 key={`${owner}:${agent.id}`}
                 organizationId={organizationId}
+                snapshot={snapshot}
                 userId={me.user.id}
                 agent={agent}
                 surfaceActive={surfaceActive}
@@ -154,7 +164,7 @@ function CloudConnectionsError({ error, onRetry }: { error: unknown; onRetry: ()
         </Button>
       }
     >
-      {connectionErrorMessage(error)}
+      Couldn’t load Cloud accounts.
     </MessageRow>
   );
 }
@@ -188,17 +198,13 @@ export function CloudAgentConnection({
   title: ReactNode;
 }) {
   const agent = PROVIDERS.find((row) => row.id === agentId);
-  const snapshot = useRecoveringRead(
-    cloudOrganizationConnectionsCache,
-    settingsOwnerKey(userId, organizationId),
-    () => readCloudOrganizationConnections(organizationId),
-    { enabled: surfaceActive, maxAgeMs: 30_000 },
-  );
+  const snapshot = useCloudConnections(agent ? settingsOwnerKey(userId, organizationId) : null, surfaceActive);
   if (!agent) return null;
   return (
     <div className="flex flex-col gap-4">
-      <CloudConnectionsError error={snapshot.error} onRetry={() => void snapshot.refresh()} />
+      <CloudConnectionsError error={snapshot.error} onRetry={snapshot.refresh} />
       <CloudProviderConnection
+        snapshot={snapshot}
         organizationId={organizationId}
         userId={userId}
         agent={agent}
@@ -212,12 +218,14 @@ export function CloudAgentConnection({
 
 
 function CloudProviderConnection({
+  snapshot,
   organizationId,
   userId,
   agent,
   surfaceActive,
   title = agent.name,
 }: {
+  snapshot: ReturnType<typeof useCloudConnections>;
   organizationId: string;
   userId: string;
   agent: Provider;
@@ -225,12 +233,6 @@ function CloudProviderConnection({
   title?: ReactNode;
 }) {
   const key = settingsOwnerKey(userId, organizationId);
-  const snapshot = useRecoveringRead(
-    cloudOrganizationConnectionsCache,
-    key,
-    () => readCloudOrganizationConnections(organizationId),
-    { enabled: surfaceActive, maxAgeMs: 30_000 },
-  );
   const matching = (snapshot.data?.credentials ?? []).filter((row) =>
     row.kind.startsWith(`${agent.id}-`),
   );
@@ -436,12 +438,27 @@ function CloudProviderConnection({
     );
     setOpen(true);
   };
+  const heading = (
+    <span className="inline-flex items-center gap-2">
+      {title}<InstalledVersion version={CLOUD_AGENT_RUNTIME_VERSIONS[agent.id]} />
+    </span>
+  );
+  if (!snapshot.data) {
+    if (snapshot.error) return null;
+    return (
+      <SettingsGroup title={heading} aria-label={agent.name}>
+        <SettingsRow label={
+          <span role="status" aria-label={`Loading ${agent.name} accounts`} aria-busy="true" className="flex h-9 flex-col justify-center gap-2">
+            <SkeletonLine className="w-20" />
+            <SkeletonLine className="w-40" />
+          </span>
+        } />
+      </SettingsGroup>
+    );
+  }
   return (
     <>
-      <SettingsGroup
-        title={<span className="inline-flex items-center gap-2">{title}<InstalledVersion version={CLOUD_AGENT_RUNTIME_VERSIONS[agent.id]} /></span>}
-        aria-label={agent.name}
-      >
+      <SettingsGroup title={heading} aria-label={agent.name}>
         {matching.map((credential) => {
           const isSelected = connection?.credentialId === credential.id;
           const health = isSelected ? connection?.health : undefined;
@@ -514,7 +531,7 @@ function CloudProviderConnection({
               variant="secondary"
               size="compact"
               onClick={() => configure(null)}
-              disabled={!snapshot.data || busy}
+              disabled={busy}
             >
               Connect
             </Button>
@@ -523,7 +540,7 @@ function CloudProviderConnection({
           <SettingsAddRow
             label="Add account"
             onClick={() => configure(null)}
-            disabled={!snapshot.data || busy}
+            disabled={busy}
           />
         )}
       </SettingsGroup>

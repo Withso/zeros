@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- What the agent may use besides the files. -->
+    <string name="composer_tools_title">Connected tools</string>
+    <plurals name="composer_tools_count">
+        <item quantity="one">%1$d tool</item>
+        <item quantity="other">%1$d tools</item>
+    </plurals>
+    <string name="composer_tools_built_in">Built in</string>
+    <string name="composer_tools_connected">Connected</string>
+    <string name="composer_tools_connecting">Connecting</string>
+    <string name="composer_tools_later">Starts on first use</string>
+    <string name="composer_tools_sign_in_again">Sign in again</string>
+    <string name="composer_tools_sign_in">Sign in</string>
+    <string name="composer_tools_unreachable">Couldn’t connect</string>
+    <string name="composer_tools_not_verified">Not verified</string>
+    <string name="composer_tools_off">Off</string>
+    <string name="composer_tools_off_repository">Off for this repository</string>
+    <string name="composer_tools_note">For this chat only. New ones are added in Zeros on the Mac.</string>
+    <string name="composer_tools_note_new">New ones are added in Zeros on the Mac.</string>
+    <string name="composer_tools_failed">Couldn’t load tools</string>
+    <string name="composer_tools_empty">No tools yet. Add them in Zeros on the Mac.</string>
+    <string name="composer_tools_waiting">Send a message to see the tools</string>
+
+    <!-- How full the chat is, and what is left of the plan. -->
+    <string name="composer_context_title">Context and limits</string>
+    <string name="composer_context_chat">This chat</string>
+    <string name="composer_context_used">%1$s of %2$s tokens</string>
+    <string name="composer_context_used_only">%1$s tokens</string>
+    <string name="composer_context_empty">Send a message to see how full this chat is</string>
+    <string name="composer_context_compact">Compact now</string>
+    <string name="composer_context_failed">Couldn’t compact</string>
+    <string name="composer_context_five_hours">5-hour limit</string>
+    <string name="composer_context_week">Weekly limit</string>
+    <string name="composer_context_cursor_models">Cursor models</string>
+    <string name="composer_context_other_models">Third-party models</string>
+    <string name="composer_context_back_at">Back at %1$s</string>
+    <string name="composer_context_back_on">Back on %1$s</string>
+</resources>

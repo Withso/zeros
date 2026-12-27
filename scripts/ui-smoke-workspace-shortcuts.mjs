@@ -377,6 +377,49 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
     expect(await composer().textContent()).toBe(draft);
     check(label, true);
   };
+  // fill("") presses Delete before ProseMirror has seen its selection, which can leave the text there, selected.
+  const setDraft = async text => {
+    await composer().evaluate(node => node.editor.commands.clearContent(true));
+    await expect(composer()).toHaveText("");
+    if (text) await composer().fill(text);
+    await expect(composer()).toHaveText(text);
+  };
+  // With nothing in the message box its keys move this chat, and the caret stays.
+  const checkEmptyComposerKeys = async label => {
+    const editor = composer();
+    const draft = await editor.textContent();
+    const body = surface.locator(".zeros-agent-body");
+    const top = () => body.evaluate(node => Math.round(node.scrollTop));
+    await setDraft("");
+    await page.keyboard.press("Shift+Meta+ArrowDown");
+    await expect.poll(() => atPanelBoundary("bottom")).toBe(true);
+    await page.keyboard.press("Meta+ArrowUp");
+    await expect.poll(() => atPrompt(2)).toBe(true);
+    await page.keyboard.press("Meta+ArrowDown");
+    await expect.poll(() => atPrompt(3)).toBe(true);
+    await page.keyboard.press("Shift+Meta+ArrowUp");
+    await expect.poll(() => atPanelBoundary("top")).toBe(true);
+    const step = await body.evaluate(node => Math.floor(node.clientHeight * 0.875));
+    await page.keyboard.press("PageDown");
+    expect(await top()).toBe(step);
+    // In the middle of the first answer, the previous message is its own prompt.
+    await page.keyboard.press("Meta+ArrowUp");
+    await expect.poll(() => atPrompt(0)).toBe(true);
+    await page.keyboard.press("Shift+Meta+ArrowDown");
+    const end = await top();
+    await page.keyboard.type("/");
+    await expect(page.locator("[data-composer-suggestions]")).toBeVisible();
+    for (const key of ["PageUp", "Meta+ArrowUp", "Shift+Meta+ArrowUp"]) await page.keyboard.press(key);
+    expect(await top()).toBe(end);
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("PageUp");
+    expect(await top()).toBe(end - step);
+    await expect(editor).toBeFocused();
+    await expect(editor).toHaveText("/");
+    await setDraft(draft ?? "");
+    await page.keyboard.press("PageDown");
+    check(label, true);
+  };
   await checkPanelScrolling("Local: Shift+Command+Up/Down reaches the panel boundaries, clears checkpoint space and preserves the draft");
   await jumpToPrompt(4);
   for (const [key, index] of [["ArrowUp", 2], ["ArrowUp", 1], ["ArrowDown", 2], ["ArrowDown", 3]]) {
@@ -443,6 +486,9 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
   await page.keyboard.press("Shift+Meta+ArrowDown");
   await expect.poll(() => atPanelBoundary("bottom")).toBe(true);
   expect(await neighbor.locator(".zeros-agent-body:visible").evaluate(node => node.scrollTop)).toBe(neighborBefore);
+  await twoTabs.locator(".composer-pm:visible").focus();
+  await checkEmptyComposerKeys("Local: an empty message box hands the scroll keys to the chat of its own pane");
+  expect(await neighbor.locator(".zeros-agent-body:visible").evaluate(node => node.scrollTop)).toBe(neighborBefore);
   await expect(neighbor.locator("[data-pane-session-bar]")).toHaveAttribute("data-chat-id", thirdChatId);
   check("Split panes route composer selection and panel scrolling without changing the neighboring chat", true);
 
@@ -455,6 +501,25 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
   }
   await enterPane(twoTabs);
   check("A single-tab pane keeps focus and selection when cycling outside its composer", true);
+
+  const paneDraft = await composer().textContent();
+  await setDraft("Select this draft");
+  const selectDraft = async () => {
+    await page.keyboard.press("ControlOrMeta+a");
+    await expect.poll(() => page.evaluate(() => getSelection().toString())).toBe("Select this draft");
+  };
+  await selectDraft();
+  await enterPane(neighbor);
+  await enterPane(twoTabs);
+  await selectDraft();
+  await page.keyboard.press("Shift+Meta+BracketRight");
+  await expect.poll(paneChat).toBe(paneOther);
+  await expect(composer()).toBeFocused();
+  await page.keyboard.press("Shift+Meta+BracketLeft");
+  await expect.poll(paneChat).toBe(paneStart);
+  await expect(composer()).toBeFocused();
+  await setDraft(paneDraft ?? "");
+  check("Text left selected in one message box does not keep the caret from the next, by click or by key", true);
 
   const beforeOverlay = await state();
   const beforeOverlayScroll = await surface.locator(".zeros-agent-body").evaluate(node => node.scrollTop);
@@ -481,10 +546,11 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
         for (const [label, keys] of [
           ["Previous chat tab (outside composer)", ["⌘←"]],
           ["Next chat tab (outside composer)", ["⌘→"]],
-          ["Previous user message (outside composer)", ["⌘↑"]],
-          ["Next user message (outside composer)", ["⌘↓"]],
+          ["Previous user message (when the message box is empty)", ["⌘↑"]],
+          ["Next user message (when the message box is empty)", ["⌘↓"]],
           ["Move caret to start or end of line", ["⌘←", "⌘→"]],
           ["Move caret to start or end of composer", ["⌘↑", "⌘↓"]],
+          ["Scroll agent panel by a page", ["Page Up", "Page Down"]],
         ]) {
           const item = palette.locator('[data-slot="command-item"]').filter({ hasText: label });
           await expect(item.locator('[data-slot="kbd"]')).toHaveText(keys);
@@ -533,6 +599,8 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
   await page.keyboard.press("Meta+ArrowLeft");
   await expect.poll(activeChat).toBe(cloudChatIds[0]);
   await checkPanelScrolling("Cloud: Shift+Command+Up/Down scrolls the whole panel and cancels an older checkpoint jump");
+  await composer().focus();
+  await checkEmptyComposerKeys("Cloud: an empty message box hands the scroll keys to its chat");
   await jumpToPrompt(1);
   for (const [key, index] of [["ArrowDown", 1], ["ArrowDown", 2], ["ArrowUp", 1]]) {
     await paneRoot().focus();

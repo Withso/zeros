@@ -103,6 +103,8 @@ describe("removeProject — backup recovery", () => {
     for (const key of [owned, nested, cloud]) createComposerDrafts.set(key, { text: "unsent", attachments: [], json: null });
     removeProject(parent.id);
     expect(createComposerDrafts.get(owned)).toBeUndefined();
+    const pending = createComposerDraftKey({ owner: "local", placement: "local", project: null });
+    expect(createComposerDrafts.get(pending)?.draft.text).toBe("unsent");
     expect(createComposerDrafts.get(nested)?.draft.text).toBe("unsent");
     expect(createComposerDrafts.get(cloud)?.draft.text).toBe("unsent");
   });

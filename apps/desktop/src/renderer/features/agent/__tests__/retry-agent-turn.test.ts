@@ -107,6 +107,21 @@ describe("explicit failed-turn recovery", () => {
     expect(h.sessions.ensureSession).not.toHaveBeenCalled(); expect(h.sessions.prepareForSend).not.toHaveBeenCalled();
     expect(h.sessions.sendPrompt).not.toHaveBeenCalled(); expect(encode).not.toHaveBeenCalled();
   });
+  it("resumes a cloud message only through the saved outbox, under the id every device picks", async () => {
+    const folder = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+    const request = { chatId: source.id, prompt, events: [output], newChat: false, resumeAs: { id: "resume-1-u1", lastStop: null } };
+    const h = harness({ cwd: folder, status: "ready", cloudOutbox: { rows: [prompt], states: {}, pendingCount: 0, waiting: false } });
+    h.chats.set(source.id, { ...source, folder });
+    await retryAgentTurn(request, h.dependencies);
+    expect(h.sessions.recoverCloudPrompt).toHaveBeenCalledExactlyOnceWith(source.id, prompt.id, true, { id: "resume-1-u1", lastStop: null });
+    // Without its saved copy another device can't be ruled out.
+    const other = harness({ cwd: folder, status: "ready" }); other.chats.set(source.id, { ...source, folder });
+    await retryAgentTurn(request, other.dependencies);
+    expect(other.sessions.recoverCloudPrompt).not.toHaveBeenCalled(); expect(other.sessions.sendPrompt).not.toHaveBeenCalled();
+    const local = harness();
+    await retryAgentTurn(request, local.dependencies);
+    expect(local.sessions.sendPrompt).toHaveBeenCalledOnce();
+  });
   it.each([false, true])("observes an unconfirmed cloud command before Retry can prepare or fork (new chat: %s)", async newChat => {
     const folder = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
     const h = harness({ cwd: folder, status: "failed" }); h.chats.set(source.id, { ...source, folder });

@@ -89,9 +89,11 @@ export function providerFailure(provider: CloudV2Agent, error: unknown, stage?: 
     source: "provider" as const, provider, reason,
     ...(deadline !== undefined ? { retryAt: deadline } : {}),
   } : undefined;
+  // Beside `cloud`, never inside it: an older app refuses an unknown field there.
+  const limitResetsAt = cloud?.source === "provider" && cloud.reason === "rate-limited" ? object(error)?.limitResetsAt : undefined;
   const { code: providerCode } = nativeFailure(provider, error);
   return { kind: cloud ? kindForReason[cloud.reason] : "protocol-error", agentId: provider, ...(stage ? { stage } : {}), ...(providerCode ? { providerCode } : {}),
-    message: cloud ? cloudFailureMessage(cloud) : ownWords(error) ?? UNEXPLAINED, ...(cloud ? { cloud } : {}) };
+    message: cloud ? cloudFailureMessage(cloud) : ownWords(error) ?? UNEXPLAINED, ...(cloud ? { cloud } : {}), ...(Number.isSafeInteger(limitResetsAt) ? { limitResetsAt: limitResetsAt as number } : {}) };
 }
 
 /** One verdict for advertised readiness and every new native admission. */
@@ -109,6 +111,6 @@ export function retainProviderFailure(provider: CloudV2Agent, error: unknown, me
   const failure = providerFailure(provider, error);
   const { cloud } = failure;
   const retained = Object.assign(new Error(message), { code: cloud?.source === "provider" ? cloud.reason === "model-unavailable" ? "model-unavailable" : failure.kind
-    : failure.providerCode ?? failure.kind, ...(cloud ? { cloud } : {}) });
+    : failure.providerCode ?? failure.kind, ...(cloud ? { cloud } : {}), ...(failure.limitResetsAt ? { limitResetsAt: failure.limitResetsAt } : {}) });
   return Object.defineProperty(retained, NATIVE, { value: nativeFailure(provider, error) });
 }

@@ -34,9 +34,7 @@ struct SessionCard<Content: View>: View {
 struct SessionCardGlass: View {
     let radius: CGFloat
 
-    var body: some View {
-        Color.clear.glassEffect(.regular.tint(ZerosColor.surface.opacity(0.86)), in: .rect(cornerRadius: radius))
-    }
+    var body: some View { Color.clear.glassEffect(.board, in: .rect(cornerRadius: radius)) }
 }
 
 /// A card's title, with what stands small in its corner: "2 of 3", or the time that is left.
@@ -74,6 +72,21 @@ struct SessionCardNote: View {
     }
 }
 
+extension ZerosColor {
+    /// The tint of a card's quiet buttons. Apple's bordered style thins it once more, so full ink comes out too light.
+    static let quietButton = ink.opacity(0.45)
+    /// Quiet words in a card's rows. iOS 27's glass is lighter, and grey words on the rows' own ground are too faint there.
+    static let quietInRows: Color = if #available(iOS 27, *) { ink.opacity(0.64) } else { secondary }
+}
+
+extension AnyTransition {
+    /// A card that comes, goes or changes its size. What goes fades at once: the place above the message field shrinks from
+    /// its top, and would carry a slow one down behind the field and out below it.
+    static var sessionCard: AnyTransition {
+        .asymmetric(insertion: .opacity, removal: .opacity.animation(.easeOut(duration: 0.1)))
+    }
+}
+
 /// Apple's button in a card, 44 high: the bright one for the answer you most likely want, the quiet one for the others.
 struct SessionCardButton: View {
     let title: Text
@@ -84,23 +97,44 @@ struct SessionCardButton: View {
     var small = false
     var id = ""
     let action: () -> Void
-    @Environment(\.isEnabled) private var enabled
 
     var body: some View {
         let button = Button(action: action) {
-            title.boardFont(small ? 15 : 16, weight: .semibold, relativeTo: .callout)
-                .foregroundStyle(!enabled ? ZerosColor.secondary : bright ? ZerosColor.canvas : ZerosColor.ink)
-                .lineLimit(1).minimumScaleFactor(0.8)
-                .frame(maxWidth: fits || small ? nil : .infinity, minHeight: small ? 22 : 30)
+            SessionCardButtonLabel(title: title, bright: bright, small: small)
+                .frame(maxWidth: fits || small ? nil : .infinity)
         }
         .buttonBorderShape(.capsule)
-        .tint(ZerosColor.ink)
+        .tint(bright ? ZerosColor.ink : ZerosColor.quietButton)
         .accessibilityIdentifier(id)
         Group {
             if bright { button.buttonStyle(.borderedProminent) } else { button.buttonStyle(.bordered) }
         }
-        // A small one keeps a full-size target.
-        .padding(.vertical, small ? 4 : 0).contentShape(.rect).padding(.vertical, small ? -4 : 0)
+        .sessionCardTarget(small: small)
+    }
+}
+
+/// The words in a card's button, also in one that opens a menu.
+struct SessionCardButtonLabel: View {
+    let title: Text
+    var bright = false
+    var small = false
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        title.boardFont(small ? 15 : 16, weight: .semibold, relativeTo: .callout)
+            .foregroundStyle(!enabled ? ZerosColor.secondary : bright ? ZerosColor.canvas : ZerosColor.ink)
+            .lineLimit(1).minimumScaleFactor(0.8)
+            .frame(minHeight: small ? 22 : 30)
+            // Such a frame gives in where its card is short of room, and large words then stood out of the small button. The
+            // big one holds them, and what stands above it needs the room more.
+            .fixedSize(horizontal: false, vertical: small)
+    }
+}
+
+extension View {
+    /// A small button keeps a full-size target without making its card higher.
+    func sessionCardTarget(small: Bool) -> some View {
+        padding(.vertical, small ? 4 : 0).contentShape(.rect).padding(.vertical, small ? -4 : 0)
     }
 }
 
@@ -114,7 +148,7 @@ struct SessionCardMenu<Items: View>: View {
         Menu(content: items) {
             Image("lucide-ellipsis").font(.body).foregroundStyle(ZerosColor.ink).frame(width: 20, height: 30)
         }
-        .buttonStyle(.bordered).buttonBorderShape(.circle).tint(ZerosColor.ink)
+        .buttonStyle(.bordered).buttonBorderShape(.circle).tint(ZerosColor.quietButton)
         .menuOrder(.fixed)
         .accessibilityLabel(label)
         .accessibilityIdentifier(id)
@@ -174,13 +208,15 @@ struct SessionCardActions<Content: View>: View {
 
 /// What went wrong with an answer, in the words of a card's red line.
 enum SessionAnswerProblem {
-    static func text(_ state: LiveAskSession.AnswerState?) -> Text? {
+    static func words(_ state: LiveAskSession.AnswerState?) -> String? {
         switch state {
-        case .unconfirmed: Text("Your answer didn’t arrive.")
-        case .refused(let message): Text(verbatim: String(message.prefix(300)))
+        case .unconfirmed: String(localized: "Your answer didn’t arrive.")
+        case .refused(let message): String(message.prefix(300))
         case .sending, .expired, nil: nil
         }
     }
+
+    static func text(_ state: LiveAskSession.AnswerState?) -> Text? { words(state).map { Text(verbatim: $0) } }
 }
 
 extension View {
@@ -212,6 +248,22 @@ struct SessionCardFit<Words: View, Buttons: View>: View {
     }
 }
 
+/// Words that are whole at every text size: past a third of the screen over the keyboard they scroll.
+struct SessionLargeWords<Words: View>: View {
+    @ViewBuilder let words: Words
+
+    var body: some View {
+        ScrollView { words }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(maxHeight: 150).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+extension DynamicTypeSize {
+    /// How many lines a small card gives to words that it cuts at the usual text sizes. Large ones are never cut.
+    func sessionLines(_ usual: Int) -> Int? { isAccessibilitySize ? nil : self >= .xxLarge ? usual + 2 : usual }
+}
+
 /// A folded card while the keyboard is up: a few words and one button, one under the other at the largest text sizes.
 struct SessionSmallCard<Words: View, Action: View>: View {
     @ViewBuilder let words: Words
@@ -221,10 +273,11 @@ struct SessionSmallCard<Words: View, Action: View>: View {
     var body: some View {
         let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
             : AnyLayout(HStackLayout(spacing: 10))
+        let lines = VStack(alignment: .leading, spacing: 2) { words }.frame(maxWidth: .infinity, alignment: .leading)
         SessionCard(radius: SessionCardMetrics.smallRadius,
                     padding: EdgeInsets(top: 11, leading: 16, bottom: 11, trailing: 11)) {
             layout {
-                VStack(alignment: .leading, spacing: 2) { words }.frame(maxWidth: .infinity, alignment: .leading)
+                if typeSize.isAccessibilitySize { SessionLargeWords { lines } } else { lines }
                 button
             }
         }

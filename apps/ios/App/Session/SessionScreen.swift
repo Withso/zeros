@@ -6,7 +6,7 @@ import ZerosCore
 struct SessionScreen: View {
     @State private var model: SessionModel
     /// The screen's own bottom inset: the home indicator's, or the keyboard's while it shows.
-    @State private var safeBottom: CGFloat = 0
+    @State private var safeBottom = BottomGap.ofWindow
     @Environment(\.scenePhase) private var scenePhase
 
     init(store: ChatStore, scope: OrganizationStores, showStatus: @escaping () -> Void,
@@ -18,11 +18,21 @@ struct SessionScreen: View {
 
     var body: some View {
         @Bindable var model = model
-        SessionTimeline(model: model)
+        // One view around whatever the chat shows. Without it all that follows belongs to each of its states, and the message
+        // field is made again, without its keyboard, when the chat was read.
+        ZStack { SessionTimeline(model: model) }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // iOS 27 draws a lighter band with a line under the bar otherwise.
+            .scrollEdgeEffectStyle(.soft, for: .top)
+            .scrollEdgeEffectHidden(true, for: .bottom)
             .safeAreaInset(edge: .top, spacing: 0) { SessionNoticeBar(model: model) }
-            .safeAreaBar(edge: .bottom, spacing: 0) { bottom }
+            // Not a safeAreaBar: on iOS 26.5 the field in one never learns that it has the keyboard.
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                // A chat that can't be shown has nothing to write to.
+                if !SessionTimelineState.current(model).isQuiet { bottom.background { fade } }
+            }
             .readsBottomInset(into: $safeBottom)
+            .ignoresSafeArea(model.field.isAbovePanel ? .keyboard : [], edges: .bottom)
             .background(ZerosColor.canvas)
             .sessionDrop(model: model)
             // The bar shows the title menu; the name is for VoiceOver and the back button's menu.
@@ -32,14 +42,18 @@ struct SessionScreen: View {
                 ToolbarItem(placement: .principal) { SessionTitleMenu(model: model) }
                 ToolbarItem(placement: .topBarTrailing) { SessionMoreMenu(model: model) }
             }
-            .sheet(item: $model.sheet) { $0.content() }
+            .sessionWorkspace(model)
+            .sheet(item: $model.sheet) { $0.content().sessionOver(model, inSheet: true) }
+            .sessionOver(model, inSheet: false)
             .navigationDestination(item: $model.pushed) { $0.content() }
+            .environment(model)
             // Live questions, while a turn runs. Going to the background closes the connection, and coming back opens it
             // again, when the workspace sends what it still waits on.
             .task(id: scenePhase == .background ? nil : model.listensTo) {
                 guard scenePhase != .background, let agent = model.listensTo else { return }
                 await store.asks.run(store.key, agentId: agent)
             }
+            .sessionFollowsTasks(model)
             .task(id: store.key) {
                 let workspaces = model.workspaces, workspace = model.workspace
                 async let options: Void = workspaces.loadAgentOptions(workspace)
@@ -50,12 +64,36 @@ struct SessionScreen: View {
 
     private var bottom: some View {
         VStack(spacing: SessionMetrics.dockGap) {
-            SessionDock(model: model)
+            // The field takes the whole height while it is large.
+            if !model.field.isFull { SessionDock(model: model) }
             if model.canWrite { SessionComposer(model: model) }
         }
-        .padding(.horizontal, model.fieldFocused ? SessionMetrics.dockMarginWriting : SessionMetrics.dockMargin)
-        .padding(.top, SessionMetrics.dockGap)
-        .padding(.bottom, BottomGap.of(safeBottom))
-        .animation(.snappy(duration: 0.25), value: model.fieldFocused)
+        .padding(.horizontal, model.fieldIsOpen ? SessionMetrics.dockMarginWriting : SessionMetrics.dockMargin)
+        .padding(.top, model.field.isFull ? SessionField.edge : SessionMetrics.dockGap)
+        .padding(.bottom, model.field.gap(safeBottom))
+        .animation(.snappy(duration: 0.25), value: model.fieldIsOpen)
+        .animation(.snappy(duration: 0.3), value: model.field.gap(safeBottom))
+    }
+
+    /// The chat fades out behind the message field and what stands above it, from a little higher, so no line of it shows
+    /// between two of them. It goes on past the screen's edges: with the iPhone on its side the safe area leaves the
+    /// sides open.
+    private var fade: some View {
+        VStack(spacing: 0) {
+            LinearGradient(colors: [ZerosColor.canvas.opacity(0), ZerosColor.canvas], startPoint: .top, endPoint: .bottom)
+                .frame(height: 55)
+            ZerosColor.canvas
+        }
+        .padding(EdgeInsets(top: -16, leading: -80, bottom: -80, trailing: -80))
+        .allowsHitTesting(false)
+    }
+}
+
+extension BottomGap {
+    /// The home indicator's inset, before a screen has measured its own: what stands at its bottom is then right from
+    /// the first picture on.
+    @MainActor static var ofWindow: CGFloat {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        return scenes.first?.keyWindow?.safeAreaInsets.bottom.rounded() ?? 0
     }
 }

@@ -17,6 +17,8 @@ nonisolated struct SessionSample: Sendable {
     enum Read: Sendable { case messages, earlier, news, send, stop, agents }
 
     var messages: [Message] = []
+    /// What comes after the chat was read once: the next read brings it, such as the one on coming back to the app.
+    var later: [Message] = []
     var title = "Working rows"
     /// Changes the chat's summary, such as its model or when it began.
     var chat: [String: CloudJSONValue] = [:]
@@ -26,17 +28,31 @@ nonisolated struct SessionSample: Sendable {
     var workspace: [String: CloudJSONValue] = [:]
     /// What the chat's agent is doing, as the account stream says it.
     var live = AccountStreamLiveState.idle
+    /// The same for the other chats, by their ids. One in `unseen` was at work until a moment ago.
+    var lives: [String: AccountStreamLiveState] = [:]
+    var unseen: Set<String> = []
+    /// What Apple's alert asks as the chat opens, for a frame of just that.
+    var question: WorkspaceQuestion?
+    /// The changed file that opens with the chat, as a tap on its row there does.
+    var file: String?
     var online = true
     var reconnecting = false
     /// Frames the workspace sends once the chat listens: questions, approvals, background tasks.
     var frames: [[String: CloudJSONValue]] = []
     /// Answers to requests over the live connection, by the request's name, or by name and path such as
-    /// `file.read App/Row.swift`.
+    /// `file.read App/Row.swift`. A frame that isn't an operation goes by its type, such as `AGENT_LOAD_SESSION`, and by
+    /// type and task, such as `AGENT_BACKGROUND_TASK_OUTPUT task-tests`. Without an answer it gets none.
     var answers: [String: CloudJSONValue] = [:]
+    /// Messages you send as the chat opens. They wait while its agent works.
+    var queued: [String] = []
     /// What each send in turn ends in; one past the last is accepted.
     var sends: [CloudSendOutcome] = []
     var slow: Set<Read> = []
     var failing: Set<Read> = []
+    /// The chat was deleted somewhere else after this iPhone listed it.
+    var isDeleted = false
+    /// The teammates' names over the messages that aren't yours, by the message's id.
+    var senders: [String: String] = [:]
     /// Words that already stand in the message field.
     var draft = ""
 
@@ -49,6 +65,12 @@ nonisolated struct SessionSample: Sendable {
     }()
 
     static let chatID = "session-sample"
+
+    /// What the account stream says of the chats, one after another.
+    var stream: [[String: AccountStreamLiveState]] {
+        let now = lives.merging([Self.chatID: live]) { $1 }
+        return unseen.isEmpty ? [now] : [now.merging(unseen.map { ($0, .working) }) { $1 }, now]
+    }
 
     private static func shared(_ name: String) -> SessionSample? {
         switch name {
@@ -63,7 +85,7 @@ nonisolated struct SessionSample: Sendable {
         .tool("Read", kind: "read", input: ["file_path": "App/Design/RunStream.swift"], output: "struct RunStream: View {}"),
         .tool("Read", kind: "read", input: ["file_path": "App/Design/PuzzleGlyph.swift"], output: "struct PuzzleGlyph: View {}"),
         .tool("Read", kind: "read", input: ["file_path": "App/Design/ActivityLead.swift"], output: "struct ActivityLead: View {}"),
-        .tool("Read", kind: "read", input: ["file_path": "App/Design/Shimmer.swift"], output: "struct Shimmer: View {}"),
+        .tool("Grep", kind: "search", input: ["pattern": "RunStream"], output: "App/Design/RunStream.swift"),
         .agent("""
             ## Run stream on iOS
 
@@ -84,6 +106,8 @@ nonisolated extension SessionSample.Message {
         let text = (try? JSONEncoder().encode(CloudJSONValue.object(fields))).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
         return Self(id: id ?? "", kind: kind, payload: text, createdAt: ago.map { SessionSample.time(ago: $0) } ?? 0)
     }
+
+    var isYours: Bool { kind == "text" && payload.contains(#""role":"user""#) }
 
     static func user(_ text: String, id: String? = nil, ago: Double? = nil, _ more: [String: CloudJSONValue] = [:]) -> Self {
         raw("text", more.merging(["role": "user", "text": .string(text)]) { $1 }, id: id, ago: ago)
@@ -114,7 +138,7 @@ nonisolated extension SessionSample {
     /// The messages as the server lists them: each with its place, an id and a time after the one before.
     var rows: [[String: CloudJSONValue]] {
         let start = Self.time(ago: 3_600)
-        return messages.enumerated().map { index, message in
+        return (messages + later).enumerated().map { index, message in
             ["index": .integer(Int64(index)), "msgId": .string(message.id.isEmpty ? "message-\(index)" : message.id),
              "kind": .string(message.kind), "payload": .string(message.payload),
              "createdAt": .integer(Int64(message.createdAt == 0 ? start + index * 2_000 : message.createdAt))]
@@ -125,11 +149,15 @@ nonisolated extension SessionSample {
 /// The example account with one workspace, "iOS native redesign", that holds a `SessionSample`. Everything the sample
 /// doesn't speak of comes from the example account.
 actor SessionSampleTransport: ShellTransport {
-    private let sample: SessionSample
+    let sample: SessionSample
     private let base: FixtureTransport
     private var sent: [CloudPromptReceipt] = []
     private var sends = 0
     private var epoch = 0
+    /// What was done to the workspace and its chats since the app opened.
+    var changes: [String: CloudJSONValue] = [:]
+    var edits: [String: [CloudChatEdit]] = [:]
+    private var listed = false
 
     init(_ sample: SessionSample, base: FixtureTransport) {
         self.sample = sample
@@ -147,10 +175,15 @@ actor SessionSampleTransport: ShellTransport {
         row["name"] = "iOS native redesign"
         row["repository"] = "example/zeros"
         row["branch"] = "zeros/ios-native-redesign"
-        return row.merging(sample.workspace) { $1 }
+        return row.merging(sample.workspace) { $1 }.merging(changes) { $1 }
     }
 
     private func isSample(_ key: ChatCacheKey.Workspace) -> Bool { key.workspaceID == Self.workspaceID }
+
+    /// The other chats hold the same messages, so that going to one shows something.
+    private func isSample(_ key: ChatCacheKey) -> Bool {
+        key.chatID == SessionSample.chatID || sample.otherChats.contains { $0["id"] == .string(key.chatID) }
+    }
 
     /// Waits for good, or fails, where the sample says so.
     private func hold(_ read: SessionSample.Read) async throws {
@@ -183,33 +216,53 @@ actor SessionSampleTransport: ShellTransport {
             "agentName": "Claude Code", "model": "claude-opus-5-5", "createdAt": .integer(Int64(SessionSample.time(ago: 3_600))),
             "historyCache": ["revision": 1, "messageCount": .integer(Int64(sample.messages.count))],
         ]
-        let chats = [summary.merging(sample.chat) { $1 }] + sample.otherChats
-        return try answer(["result": ["chats": .array(chats.map { .object($0) }), "chatDeletions": []]])
+        let gone = sample.isDeleted && listed
+        listed = true
+        let chats = ((gone ? [] : [summary.merging(sample.chat) { $1 }]) + sample.otherChats).map { chat -> [String: CloudJSONValue] in
+            guard case .string(let id)? = chat["id"] else { return chat }
+            return edits[id, default: []].reduce(into: chat) { chat, edit in
+                switch edit {
+                case .rename(let title): chat["title"] = .string(title)
+                case .closed(let closed):
+                    chat["archived"] = .bool(closed)
+                    chat["updatedAt"] = .integer(Int64(SessionSample.time()))
+                }
+            }
+        }
+        return try answer(["result": ["chats": .array(chats.map { .object($0) }),
+                                      "chatDeletions": gone ? [.string(SessionSample.chatID)] : []]])
     }
 
     func range(_ key: ChatCacheKey, request: CloudHistoryRequest) async throws -> CloudHistoryReply<TranscriptRange> {
-        guard key.chatID == SessionSample.chatID else { return try await base.range(key, request: request) }
+        guard isSample(key) else { return try await base.range(key, request: request) }
         guard case let .range(_, from, to) = request else { throw ShellError.missingFixture }
-        let rows = sample.rows
+        let rows = Array(sample.rows.prefix(sample.messages.count))
         try await hold(to < rows.count ? .earlier : .messages)
         let bounds = min(from, rows.count)..<min(to, rows.count)
         var result: [String: CloudJSONValue] = [
             "revision": 1, "messageCount": .integer(Int64(rows.count)), "fromIndex": .integer(Int64(bounds.lowerBound)),
             "toIndex": .integer(Int64(bounds.upperBound)), "rows": .array(rows[bounds].map { .object($0) }),
         ]
-        if !bounds.isEmpty, bounds.lowerBound > 0, let first = rows.first { result["turnOpening"] = .object(first) }
+        // Your message that the first of these answers, when it stands further up.
+        if !bounds.isEmpty, !sample.messages[bounds.lowerBound].isYours,
+           let opening = sample.messages[..<bounds.lowerBound].lastIndex(where: \.isYours) {
+            result["turnOpening"] = .object(rows[opening])
+        }
         return try answer(["result": .object(result)])
     }
 
     func since(_ key: ChatCacheKey, revision: Int) async throws -> CloudHistoryReply<CloudMessageDeltaResult> {
-        guard key.chatID == SessionSample.chatID else { return try await base.since(key, revision: revision) }
+        guard isSample(key) else { return try await base.since(key, revision: revision) }
         try await hold(.news)
-        return try answer(["result": ["resync": .bool(revision != 1), "revision": 1, "fromRevision": .integer(Int64(revision)),
-                                      "messageCount": .integer(Int64(sample.messages.count)), "rows": []]])
+        let latest = sample.later.isEmpty ? 1 : 2, rows = sample.rows
+        let news = revision < latest ? rows.dropFirst(sample.messages.count).map(CloudJSONValue.object) : []
+        return try answer(["result": ["resync": .bool(revision < 1 || revision > latest), "revision": .integer(Int64(latest)),
+                                      "fromRevision": .integer(Int64(revision)), "messageCount": .integer(Int64(rows.count)),
+                                      "rows": .array(news)]])
     }
 
     func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) async throws -> CloudPromptListResponse {
-        guard key.chatID == SessionSample.chatID else { return try await base.prompts(key, query: query) }
+        guard isSample(key) else { return try await base.prompts(key, query: query) }
         let after = Int(query.after) ?? 0
         let items = try sent.filter { (Int($0.sequence) ?? 0) > after }.map { receipt -> CloudJSONValue in
             let receipt = try JSONDecoder().decode(CloudJSONValue.self, from: JSONEncoder().encode(receipt))
@@ -220,7 +273,7 @@ actor SessionSampleTransport: ShellTransport {
     }
 
     func send(_ key: ChatCacheKey, body: Data) async -> CloudSendOutcome {
-        guard key.chatID == SessionSample.chatID else { return await base.send(key, body: body) }
+        guard isSample(key) else { return await base.send(key, body: body) }
         guard let prompt = try? JSONDecoder().decode(CloudPromptRequest.self, from: body) else { return .refused("invalid") }
         do { try await hold(.send) } catch { return .lost }
         defer { sends += 1 }
@@ -235,7 +288,7 @@ actor SessionSampleTransport: ShellTransport {
     }
 
     func stop(_ key: ChatCacheKey, _ stop: CloudPromptStopRequest) async throws -> CloudPromptStopOutcome {
-        guard key.chatID == SessionSample.chatID else { return try await base.stop(key, stop) }
+        guard isSample(key) else { return try await base.stop(key, stop) }
         try await hold(.stop)
         epoch = max(epoch, (Int(stop.throughEpoch) ?? 0) + 1)
         return .epochAdvanced
@@ -246,8 +299,18 @@ actor SessionSampleTransport: ShellTransport {
         return try await base.agentOptions(key)
     }
 
+    /// In a sample a person's id is the name.
+    func senders(_ key: ChatCacheKey, of messages: [String]) async throws -> [String: String] {
+        sample.senders.filter { messages.contains($0.key) }
+    }
+
+    func memberNames(_ owner: OrganizationKey) async throws -> [String: String] {
+        Dictionary(sample.senders.values.map { ($0, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
     func openBridge(_ key: ChatCacheKey.Workspace) async throws -> any BridgeSocket {
         guard isSample(key) else { return try await base.openBridge(key) }
+        if (changes["state"] ?? sample.workspace["state"]) == "stopped" { throw CloudRefusal(status: 409, code: LiveAskConnection.notRunning) }
         return SessionSampleBridge(sample)
     }
 
@@ -265,7 +328,7 @@ actor SessionSampleTransport: ShellTransport {
 
 /// The sample workspace's live connection: ready at once, then the sample's frames, and an answer to each request.
 nonisolated final class SessionSampleBridge: BridgeSocket, @unchecked Sendable {
-    private let sample: SessionSample
+    let sample: SessionSample
     private let feed: AsyncStream<Data>.Continuation
     private var incoming: AsyncStream<Data>.Iterator
 
@@ -296,7 +359,15 @@ nonisolated final class SessionSampleBridge: BridgeSocket, @unchecked Sendable {
         let id = frame["id"] ?? ""
         switch type {
         case "AGENT_LOAD_SESSION":
+            if case .object(let answer)? = sample.answers[type] {
+                push(["type": "AGENT_SESSION_LOADED", "requestId": id].merging(answer) { $1 })
+            }
             for frame in sample.frames { push(frame) }
+        case "AGENT_BACKGROUND_TASK_OUTPUT", "AGENT_STOP_BACKGROUND_TASK":
+            guard case .string(let task)? = frame["taskId"],
+                  let result = sample.answers[type + " " + task] ?? sample.answers[type] else { return }
+            push(["type": "WORKSPACE_RESPONSE", "requestId": id, "op": .string(type), "result": result])
+            if type == "AGENT_STOP_BACKGROUND_TASK" { leave(task) }
         case "AGENT_QUESTION_RESPONSE", "AGENT_PERMISSION_RESPONSE":
             let question = type == "AGENT_QUESTION_RESPONSE", name = question ? "questionId" : "permissionId"
             push(["type": "WORKSPACE_RESPONSE", "requestId": id, "op": .string(type), "result": ["accepted": true]])
@@ -305,7 +376,7 @@ nonisolated final class SessionSampleBridge: BridgeSocket, @unchecked Sendable {
         case "WORKSPACE_REQUEST":
             guard case .string(let op) = frame["op"] else { return }
             var path = ""
-            if case .object(let params) = frame["params"], case .string(let value) = params["path"] { path = " " + value }
+            if case .object(let params) = frame["params"], case .string(let value) = params["path"] ?? params["filePath"] { path = " " + value }
             if let result = sample.answers[op + path] ?? sample.answers[op] {
                 push(["type": "WORKSPACE_RESPONSE", "requestId": id, "op": .string(op), "result": result])
             } else {
@@ -314,6 +385,16 @@ nonisolated final class SessionSampleBridge: BridgeSocket, @unchecked Sendable {
             }
         default: break
         }
+    }
+
+    /// A stopped task leaves the list, as the workspace then says.
+    private func leave(_ task: String) {
+        guard case .object(let loaded)? = sample.answers["AGENT_LOAD_SESSION"], case .object(let response)? = loaded["response"],
+              case .object(var update)? = response["backgroundTasks"], case .array(let tasks)? = update["tasks"] else { return }
+        update["sessionUpdate"] = "background_tasks_update"
+        update["tasks"] = .array(tasks.filter { if case .object(let fields) = $0 { fields["taskId"] != .string(task) } else { true } })
+        push(["type": "AGENT_SESSION_UPDATE", "chatId": .string(SessionSample.chatID),
+              "notification": ["sessionId": "run", "update": .object(update)]])
     }
 
     func close() { feed.finish() }

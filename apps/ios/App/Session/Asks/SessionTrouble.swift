@@ -12,6 +12,8 @@ nonisolated struct SessionTrouble: Identifiable, Equatable, Sendable {
         case signedOut(agent: String)
         case modelUnavailable(String)
         case tooLong
+        /// The agent tried to shorten the chat and couldn't.
+        case noRoom
         /// The answer reached its greatest length, or the budget of one turn.
         case cutOff
         case asleep
@@ -26,19 +28,21 @@ nonisolated struct SessionTrouble: Identifiable, Equatable, Sendable {
     /// The same for as long as it is the same trouble, so that one you put away stays away.
     let id: String
     let kind: Kind
+    /// The model that can't run now.
+    var missingModel: String? { if case .modelUnavailable(let name) = kind { name } else { nil } }
 
     /// The one thing the card says now. Everything about a turn goes by what came after your newest message, so the card
     /// leaves with the next one; lost work stays until you say that you saw it.
     ///
     /// `busy`: a turn runs, or a message of yours is on its way. `agent`: the name of the chat's agent, for a turn that
     /// doesn't say which one ran. `model`: the name for a model's id, or for the chosen model when the turn has none.
-    /// `closed`: the ids of those put away.
+    /// `closed`: the ids of those put away. `movedOn`: your next message is on this phone already.
     static func current(in snapshot: TranscriptSnapshot?, lastEnd: ChatSendQueue.TurnEnd?, busy: Bool, agent: String,
                         model: (String?) -> String, lostWork: CloudWorkspaceLostWork? = nil,
-                        closed: Set<String> = []) -> SessionTrouble? {
+                        closed: Set<String> = [], movedOn: Bool = false) -> SessionTrouble? {
         let turn = snapshot.flatMap(SessionTroubleTurn.init)
         var found: [SessionTrouble] = []
-        if !busy {
+        if !busy, !movedOn {
             let end = lastEnd.flatMap { Self.isNewest($0, turn, in: snapshot) ? $0 : nil }
             // A message that never reached the chat is newer than the turn that stands last in it.
             let ended = end.map { turn?.contains($0.id) == true } ?? true ? turn : nil
@@ -52,6 +56,13 @@ nonisolated struct SessionTrouble: Identifiable, Equatable, Sendable {
         found += turn?.toolSignIns(busy: busy) ?? []
         if let lostWork { found.append(SessionTrouble(id: "work-\(lostWork.stoppedAt)", kind: .workLost)) }
         return found.first { !closed.contains($0.id) }
+    }
+
+    /// What "Try again" sends once more: the words of the newest turn's message, and whether the agent had begun to work
+    /// on it. Then it is told to go on instead of starting over.
+    static func again(in snapshot: TranscriptSnapshot?) -> (words: String?, continuing: Bool) {
+        guard let turn = snapshot.flatMap(SessionTroubleTurn.init) else { return (nil, false) }
+        return (turn.words, turn.worked)
     }
 
     /// Since when the agent tries by itself to get its connection back, while that is the last thing it told.
@@ -85,10 +96,11 @@ private nonisolated extension SessionTrouble.Kind {
         case .signedOut: 0
         case .limit: 1
         case .modelUnavailable: 2
-        case .tooLong: 3
-        case .cutOff: 4
-        case .asleep, .silent: 5
-        case .stopped, .toolSignIn, .workLost, .notSaved: 6
+        case .noRoom: 3
+        case .tooLong: 4
+        case .cutOff: 5
+        case .asleep, .silent: 6
+        case .stopped, .toolSignIn, .workLost, .notSaved: 7
         }
     }
 }
@@ -143,6 +155,11 @@ private nonisolated struct SessionTroubleTurn {
 
     var id: String? { opening?.id ?? rows.last?.id }
 
+    /// The words that were sent; the chat may show others for them.
+    var words: String? { opening.flatMap { ($0.fields["retryText"] ?? $0.fields["text"])?.text } }
+
+    var worked: Bool { rows.contains(where: Self.isWork) }
+
     var openedAt: Date? { opening.map { Self.date($0.createdAt) } }
 
     func contains(_ id: String) -> Bool { opening?.id == id || rows.contains { $0.id == id } }
@@ -166,10 +183,21 @@ private nonisolated struct SessionTroubleTurn {
         case "max_tokens", "budget_exhausted", "max_turn_requests": found.append(.cutOff)
         default: break
         }
+        if triedToMakeRoom { found.append(.noRoom) }
         if status == "failed" { found.append(.stopped) }
         // Claude tells of its limit in a note before the turn fails for it. With extra usage the agent goes on after it.
         if found.contains(.stopped), endsAtClaudesLimit { found.append(.limit(until: nil)) }
         return found
+    }
+
+    /// Whether shortening the chat failed, and the agent did nothing after it.
+    private var triedToMakeRoom: Bool {
+        guard let last = rows.lastIndex(where: {
+            // Read only when it can be one: a tool's row can hold a whole file.
+            $0.kind == "tool" && $0.payload.contains("\"compaction\"") && $0.fields["toolKind"]?.text == "compaction"
+        }) else { return false }
+        let step = rows[last].fields
+        return step["status"]?.text == "failed" && Self.ownNotice(step) && !rows[(last + 1)...].contains(where: Self.isWork)
     }
 
     /// Whether the agent did nothing any more after Claude's note about its limit.

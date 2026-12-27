@@ -456,13 +456,15 @@ const DropdownMenuShortcut = ({
   );
 DropdownMenuShortcut.displayName = "DropdownMenuShortcut";
 
+/** Choice rows (menuitemradio, menuitemcheckbox) are rows too. */
 const firstRow = (content: Element | null | undefined) =>
-  content?.querySelector<HTMLElement>('[data-slot="dropdown-menu-rows"] [role="menuitem"]:not([data-disabled])') ?? null;
+  content?.querySelector<HTMLElement>('[data-slot="dropdown-menu-rows"] [role^="menuitem"]:not([data-disabled])') ?? null;
 
 /** A long menu's filter, passed as DropdownMenuContent's `header`. It has
  * focus when the menu opens and keeps typed keys from the menu's typeahead.
  * ↓ moves into the rows and ↑ from the first row comes back; ↵ picks the
- * first row. Typing while a row has focus keeps filtering. */
+ * first match, or keeps the current choice while nothing is typed. Typing
+ * while a row has focus keeps filtering. */
 function DropdownMenuSearch({
   value,
   onValueChange,
@@ -519,9 +521,9 @@ function DropdownMenuSearch({
           if (event.defaultPrevented || event.key === "Escape" || event.key === "Tab") return;
           if (event.key === "ArrowDown" || event.key === "Enter") {
             event.preventDefault();
-            const row = firstRow(event.currentTarget.closest("[data-radix-menu-content]"));
-            if (event.key === "ArrowDown") row?.focus();
-            else row?.click();
+            const content = event.currentTarget.closest("[data-radix-menu-content]");
+            if (event.key === "ArrowDown") firstRow(content)?.focus();
+            else ((value.trim() ? null : content?.querySelector<HTMLElement>(SELECTED_ITEM_SELECTOR)) ?? firstRow(content))?.click();
           }
           // The menu would take letters for typeahead.
           event.stopPropagation();

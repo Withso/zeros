@@ -1,4 +1,5 @@
 import { memo, useMemo } from "react";
+import { LocalLinkHtml } from "@/renderer/features/agent/local-links/text";
 import { renderMarkdown } from "@/renderer/features/agent/markdown";
 import { cn } from "@/renderer/shared/ui/cn";
 
@@ -81,7 +82,7 @@ export const ReviewMarkdown = memo(function ReviewMarkdown({
     <>
       {parts.map((part, index) =>
         part.kind === "html" ? (
-          <div key={index} className={cn("zeros-md-prose", proseClassName)} dangerouslySetInnerHTML={{ __html: part.html }} />
+          <LocalLinkHtml key={index} className={cn("zeros-md-prose", proseClassName)} html={part.html} />
         ) : (
           <SuggestionDiff key={index} replaces={replaces!} lines={part.lines} />
         ),

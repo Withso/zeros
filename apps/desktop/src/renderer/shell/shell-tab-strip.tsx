@@ -26,11 +26,15 @@ import { Bot, Check, ChevronDown, FolderGit2, House, Plus, Server, Settings, X, 
 import { CustomizeIcon } from "../shared/ui/customize-icon";
 
 import { AgentActivityIndicator } from "../features/agent/agent-activity-indicator";
+import { BotAvatar } from "../features/bots/avatar";
+import { useShownBot } from "../features/bots/use-shown-bot";
 import { useAnyChatUnread, useRemoteWorkspaceUnread } from "../features/agent/chat-unread";
 import { useAnyChatAwaitingKind, useAnyChatCloudSendInFlight, useAnyChatFinished, useAnyChatWorkingActivity } from "../features/agent/sessions-store";
+import type { BotSummary } from "../platform/cloud-bots";
 import type { Workspace } from "../platform/git";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import { setupFailureShown, useSetupFailureAcknowledged } from "../state/setup-failure-acknowledgements";
+import { useShortcutAriaKeys } from "../state/shortcuts";
 import { useWorkspaceStore } from "../state/store";
 import { isRemoteDestinationValue } from "../state/remote-destination";
 import { remoteRowIsUnnamed, useProjects, useWorkspaceRowsFor } from "../state/use-projects";
@@ -195,10 +199,12 @@ function tabRepositoryProjectId(tab: ShellTab): string | null {
 }
 
 export function ShellTabStrip() {
+  const newTabAriaKeys = useShortcutAriaKeys("create-workspace");
   useShellTabHotkeys();
   const { tabs, activeId } = useShellTabs();
   const workspaces = useShellTabsWorkspaces();
   const { projects } = useProjects();
+  const bot = useShownBot(tabs.some((tab) => tab.destination.kind === "bots"));
   const stripRef = useRef<HTMLDivElement | null>(null);
   const [width, setWidth] = useState(0);
   useLayoutEffect(() => {
@@ -321,6 +327,7 @@ export function ShellTabStrip() {
             active={tab.id === activeId}
             dragging={dragging === tab.id}
             workspaces={workspaces}
+            bot={tab.destination.kind === "bots" ? bot : null}
             projectName={tab.destination.kind === "repo"
               ? projects.find((project) => project.id === tabRepositoryProjectId(tab))?.name ?? null
               : null}
@@ -349,7 +356,7 @@ export function ShellTabStrip() {
             <DropdownMenuRadioGroup value={activeId ?? ""} onValueChange={showShellTab}>
               {tabs.map((tab) => (
                 <DropdownMenuRadioItem key={tab.id} value={tab.id}>
-                  <ShellTabName tab={tab} workspaces={workspaces} projectName={projects.find((project) => project.id === tabRepositoryProjectId(tab))?.name ?? null} />
+                  <ShellTabName tab={tab} workspaces={workspaces} bot={tab.destination.kind === "bots" ? bot : null} projectName={projects.find((project) => project.id === tabRepositoryProjectId(tab))?.name ?? null} />
                 </DropdownMenuRadioItem>
               ))}
             </DropdownMenuRadioGroup>
@@ -361,7 +368,7 @@ export function ShellTabStrip() {
           type="button"
           size="dense"
           label="New tab"
-          aria-keyshortcuts="Meta+N"
+          aria-keyshortcuts={newTabAriaKeys}
           className={STRIP_BUTTON_CLS}
           onClick={newTab}
         >
@@ -391,14 +398,15 @@ export function tabTitle({ destination }: ShellTab, workspace: Workspace | null,
 }
 
 /** A start brings another computer's tab back at once, and its name a moment later. */
-function useTabTitle(tab: ShellTab, workspace: Workspace | null, projectName: string | null): string {
+function useTabTitle(tab: ShellTab, workspace: Workspace | null, projectName: string | null, bot: BotSummary | null): string {
   const unnamed = useRemoteUnnamedLabel(workspace && remoteRowIsUnnamed(workspace) ? workspace.path : null);
+  if (bot) return bot.name;
   return workspace && remoteRowIsUnnamed(workspace) ? unnamed : tabTitle(tab, workspace, projectName);
 }
 
-function ShellTabName({ tab, workspaces, projectName }: { tab: ShellTab; workspaces: readonly Workspace[]; projectName: string | null }) {
-  const workspace = useTabWorkspace(tab, workspaces), title = useTabTitle(tab, workspace, projectName);
-  return <><ShellTabMark tab={tab} workspace={workspace} /><span className="truncate">{title}</span></>;
+function ShellTabName({ tab, workspaces, projectName, bot }: { tab: ShellTab; workspaces: readonly Workspace[]; projectName: string | null; bot: BotSummary | null }) {
+  const workspace = useTabWorkspace(tab, workspaces), title = useTabTitle(tab, workspace, projectName, bot);
+  return <><ShellTabMark tab={tab} workspace={workspace} bot={bot} /><span className="truncate">{title}</span></>;
 }
 
 const ShellTabItem = memo(function ShellTabItem({
@@ -408,6 +416,7 @@ const ShellTabItem = memo(function ShellTabItem({
   dragging,
   workspaces,
   projectName,
+  bot,
   onPointerDown,
   onPointerMove,
   onPointerUp,
@@ -419,13 +428,15 @@ const ShellTabItem = memo(function ShellTabItem({
   dragging: boolean;
   workspaces: readonly Workspace[];
   projectName: string | null;
+  /** The Bot the Bots page shows, on its tab. */
+  bot: BotSummary | null;
   onPointerDown: (event: ReactPointerEvent<HTMLDivElement>, id: string) => void;
   onPointerMove: (event: ReactPointerEvent<HTMLDivElement>) => void;
   onPointerUp: (event: ReactPointerEvent<HTMLDivElement>, id: string) => void;
   onDragEnd: () => void;
 }) {
   const workspace = useTabWorkspace(tab, workspaces);
-  const title = useTabTitle(tab, workspace, projectName);
+  const title = useTabTitle(tab, workspace, projectName, bot);
   return (
     <div
       role="tab"
@@ -452,7 +463,7 @@ const ShellTabItem = memo(function ShellTabItem({
       }}
       title={title}
     >
-      <ShellTabMark tab={tab} workspace={workspace} />
+      <ShellTabMark tab={tab} workspace={workspace} bot={bot} />
       <span className="min-w-0 flex-1 truncate">{title}</span>
       <IconButton
         type="button"
@@ -471,13 +482,15 @@ const ShellTabItem = memo(function ShellTabItem({
   );
 });
 
-/** A tab's leading mark: a workspace's state, else the page's icon. */
-function ShellTabMark({ tab, workspace }: { tab: ShellTab; workspace: Workspace | null }) {
+/** A tab's leading mark: a workspace's state, the open Bot's face, else the page's icon. */
+function ShellTabMark({ tab, workspace, bot }: { tab: ShellTab; workspace: Workspace | null; bot: BotSummary | null }) {
   const destination = tab.destination;
   return (
     <span className="text-fg3 flex size-3.5 shrink-0 items-center justify-center" aria-hidden={destination.kind !== "workspace" || undefined}>
       {destination.kind === "workspace" ? (
         <WorkspaceTabMark workspace={workspace} folder={destination.folder} />
+      ) : bot ? (
+        <BotAvatar avatar={bot.avatar} size={14} motion="still" />
       ) : destination.kind === "repo" ? (
         <FolderGit2 className="size-3.5" strokeWidth={1.5} />
       ) : (

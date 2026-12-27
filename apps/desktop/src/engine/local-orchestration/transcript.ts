@@ -130,7 +130,8 @@ export function readTranscript(chatId: string, options: TranscriptOptions): Tran
         }
       } else if (msg.kind === "tool" && options.includeTools) {
         const input = clip(stringify(msg.rawInput), TOOL_FIELD_LIMIT);
-        const output = clip(stringify(msg.rawOutput ?? msg.content), TOOL_FIELD_LIMIT);
+        // The summary an agent wrote while compacting repeats the chat above it.
+        const output = clip(stringify(msg.rawOutput ?? (msg.toolKind === "compaction" ? undefined : msg.content)), TOOL_FIELD_LIMIT);
         out.push({
           ord: row.ord,
           messageId: msg.id,

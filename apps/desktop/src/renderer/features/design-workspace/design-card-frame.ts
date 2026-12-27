@@ -133,8 +133,10 @@ export function observeDesignCardPlace(element: HTMLElement, listener: (place: D
 export const designCardPlace = (element: HTMLElement): DesignCanvasRect | null => stands.get(element)?.place ?? null;
 
 /** Puts what floats on the canvas at its place, `softly` when it stood
- * somewhere else before the eyes of a person. */
-export function standDesignCard(element: HTMLElement, { x, y }: { x: number; y: number }, softly = false, size?: { width: number; height: number }): void {
+ * somewhere else before the eyes of a person. `within` is the place of the card
+ * it is a part of, if there is one. */
+export function standDesignCard(element: HTMLElement, { x, y }: { x: number; y: number }, softly = false, size?: { width: number; height: number },
+  within: { x: number; y: number } = { x: 0, y: 0 }): void {
   const stand = standOf(element), before = stand.place;
   // Placed again where it is on its way to, it goes on softly.
   if (before?.x !== x || before.y !== y) {
@@ -145,7 +147,7 @@ export function standDesignCard(element: HTMLElement, { x, y }: { x: number; y: 
     if (glides) stand.gliding = window.setTimeout(() => element.removeAttribute("data-gliding"), GLIDE_MS);
   }
   stand.place = { x, y, width: size?.width ?? before?.width ?? element.offsetWidth, height: size?.height ?? before?.height ?? element.offsetHeight };
-  element.style.transform = `translate(${x}px, ${y}px)`;
+  element.style.transform = `translate(${x - within.x}px, ${y - within.y}px)`;
   tell(element);
 }
 

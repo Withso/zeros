@@ -4,7 +4,8 @@ import { planetScaleClient } from "../../apps/control-plane/src/manage-release-m
 import { PromotionError, requireCheck } from "./contracts";
 import { readRuntimeJson, writeRuntimeJson } from "./runtime-artifacts";
 import { verifyRuntimeBuild } from "./runtime-build";
-import { runtimeReleaseConfig } from "./runtime-contracts";
+import { requireReceiptPin } from "./runtime-receipt";
+import { runtimeReleaseConfig, type RuntimePin } from "./runtime-contracts";
 import { prepareRuntimeDatabase, withRuntimeDatabase } from "./runtime-database";
 import { runtimeDrain } from "./runtime-drain";
 import { runtimeGithub } from "./runtime-github";
@@ -37,9 +38,16 @@ export async function runRuntimeController(env: NodeJS.ProcessEnv, options: {
   const activeFetch: typeof fetch = (url, init) => fetcher(url, { ...init,
     ...(options.signal ? { signal: AbortSignal.any([options.signal, ...(init?.signal ? [init.signal] : [])]) } : {}) });
   const github = (services.github ?? runtimeGithub)(config, env, { fetch: activeFetch });
+  const automatic = config.workflowFile === "release.yml";
+  let checked: RuntimePin["release"] = null;
+  const checkPromotion = async (pin: RuntimePin) => {
+    if (!automatic) return github.alphaCurrent(pin.sha256);
+    requireCheck(checked, "Automatic promotion requires the checked Alpha publication");
+    requireReceiptPin(checked, pin);
+  };
   const source = async () => {
     checkActive(); await github.source();
-    if (config.action === "promote") await github.alphaCurrent(config.runtimeSha256!);
+    if (config.action === "promote" && !automatic) await github.alphaCurrent(config.runtimeSha256!);
     checkActive();
   };
   const record = runtimeJournal(config, async event => {
@@ -47,7 +55,7 @@ export async function runRuntimeController(env: NodeJS.ProcessEnv, options: {
     await write(join(directory, "events", `${String(event.sequence).padStart(4, "0")}.json`), event);
   });
   let drain: ReturnType<typeof runtimeDrain> | undefined;
-  const provider = (services.provider ?? runtimeProvider)(config, env, storeConfig, { fetch: activeFetch, cleanupFetch: fetcher,
+  const provider = (services.provider ?? runtimeProvider)(config, env, storeConfig, { fetch: activeFetch, cleanupFetch: fetcher, checkPromotion,
     ...(options.signal ? { signal: options.signal } : {}),
     inspectDrain: lease => { requireCheck(drain, "The runtime build drain is not available"); return drain.inspectDrain(lease); },
     record: async intent => { if (intent.kind !== "restore") checkActive(); await record(intent); if (intent.kind !== "restore") checkActive(); },
@@ -55,7 +63,9 @@ export async function runRuntimeController(env: NodeJS.ProcessEnv, options: {
   let receipt: RuntimeReleaseReceipt | undefined, references: string[] | null = null;
   let publication: ReturnType<typeof prepareRuntimePublication> | undefined;
   try {
-    await source(); await provider.current();
+    await source();
+    if (automatic) { await github.alphaCurrent(config.runtimeSha256!); checkActive(); }
+    await provider.current();
     const artifact = config.action === "publish" ? await verifyRuntimeBuild(config,
       await read(join(root, ".context/runtime-build/runtime-build.json")), github.read) : undefined;
     const journal = prepareRuntimeDatabase(config, env);
@@ -68,6 +78,12 @@ export async function runRuntimeController(env: NodeJS.ProcessEnv, options: {
     }, async pool => {
       drain = (services.drain ?? runtimeDrain)(config, pool);
       await releaseRuntime(config, { ...provider, ...drain, source,
+        beforeDrain: async target => {
+          if (!automatic) return;
+          checkActive();
+          checked = await github.checkedAlphaRelease(config.runtimeSha256!);
+          await checkPromotion(target);
+        },
         beginDrain: async () => {
           checkActive(); await record({ kind: "drain", phase: "requested", lease: null }); checkActive();
           const result = await drain!.beginDrain(); await record({ kind: "drain", phase: "acquired", lease: result.lease }); return result;

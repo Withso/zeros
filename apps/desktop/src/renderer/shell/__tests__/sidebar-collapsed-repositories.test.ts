@@ -97,6 +97,18 @@ describe("sidebar repository collapse", () => {
     expect(repositoryCollapsed("project-0")).toBe(false);
   });
 
+  it("folds a repository apart in Pinned and in each own section, and forgets all of them with it", () => {
+    for (const section of [null, "mine", "following"]) expect(repositoryCollapseKey(section, "project-a")).toBe("project-a");
+    for (const section of ["pinned", "own-1", "own-2"]) {
+      expect(repositoryCollapseKey(section, "project-a")).toBe(`${section}:project-a`);
+      setRepositoryCollapsed(repositoryCollapseKey(section, "project-a"), true);
+    }
+    setRepositoryCollapsed("project-a", true);
+    setRepositoryCollapsed("own-1:other:project-a", true);
+    forgetRepositoryCollapsed("project-a");
+    expect(stored()).toEqual(["own-1:other:project-a"]);
+  });
+
   it("does not write when the state is unchanged", () => {
     setRepositoryCollapsed("project-a", false);
     expect(stored()).toBeUndefined();

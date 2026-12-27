@@ -4,6 +4,7 @@ import { parseCloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
 import { NO_CREATOR } from "./no-creator";
 import { isLocalMainWorkspace } from "./local-main-workspace";
 import { pinnedWorkspaceIds, subscribePinnedWorkspaces, usePinnedWorkspaceIds } from "./pinned-workspaces";
+import { ownSectionLookup, type OwnSection, type OwnSectionId } from "./sidebar-sections";
 import { cloudWorkspaceDocument, getCloudWorkspaceDocuments, subscribeCloudWorkspaces } from "./cloud-workspace-catalog";
 
 /** A row's current Creator: null for a Local row (always this account's), ""
@@ -30,14 +31,18 @@ export function useCloudWorkspaceCreators(): CreatorOf {
 const documentPinned = (doc: ReturnType<typeof getCloudWorkspaceDocuments>[number] | undefined) => doc?.sharing?.pinned ?? doc?.pinned;
 
 /** Which sidebar section a row belongs in for the viewer. A pinned row is
- * Pinned whoever runs it. Past that, a Local row, a row without sharing fields
- * and the viewer's own row are theirs; a teammate's row shows only when followed. */
-export function sidebarSectionLookup(documents: ReturnType<typeof getCloudWorkspaceDocuments>, me: string | null, pinnedIds: ReadonlySet<string>) {
+ * Pinned whoever runs it, then a row in one of the viewer's own sections is
+ * there. Past that, a Local row, a row without sharing fields and the viewer's
+ * own row are theirs; a teammate's row shows only when followed. */
+export function sidebarSectionLookup(documents: ReturnType<typeof getCloudWorkspaceDocuments>, me: string | null, pinnedIds: ReadonlySet<string>, own: readonly OwnSection[] = []) {
   const byId = new Map(documents.map(doc => [doc.id, doc]));
-  return (workspace: Workspace): "pinned" | "mine" | "following" | null => {
+  const ownSectionOf = ownSectionLookup(own);
+  return (workspace: Workspace): "pinned" | "mine" | "following" | OwnSectionId | null => {
     const target = parseCloudWorkspaceKey(workspace.id) ?? parseCloudWorkspaceKey(workspace.path);
     const doc = target ? byId.get(target.workspaceId) : undefined;
     if (target ? documentPinned(doc) : pinnedIds.has(workspace.id)) return "pinned";
+    const placed = ownSectionOf(workspace);
+    if (placed) return placed;
     if (!doc?.sharing) return "mine";
     if (doc.sharing.viewerRole === "creator" || (me !== null && doc.ownerUserId === me)) return "mine";
     return doc.sharing.following ? "following" : null;
@@ -61,10 +66,10 @@ export function useSharingOwners(me: string | null) {
   return useMemo(() => sharingOwnerLookup(documents, me), [documents, me]);
 }
 
-export function useSidebarSections(me: string | null) {
+export function useSidebarSections(me: string | null, own: readonly OwnSection[]) {
   const documents = useSyncExternalStore(subscribeCloudWorkspaces, getCloudWorkspaceDocuments, getCloudWorkspaceDocuments);
   const pinnedIds = usePinnedWorkspaceIds();
-  return useMemo(() => sidebarSectionLookup(documents, me, pinnedIds), [documents, me, pinnedIds]);
+  return useMemo(() => sidebarSectionLookup(documents, me, pinnedIds, own), [documents, me, pinnedIds, own]);
 }
 
 /** Whether a workspace is pinned. Null where Pin isn't offered: a plain folder, a workspace on
@@ -94,6 +99,13 @@ export function cloudFolderIsReader(folder: string | null | undefined): boolean 
 export function useCloudFolderIsReader(folder: string | null | undefined): boolean {
   const read = () => cloudFolderIsReader(folder);
   return useSyncExternalStore(subscribeCloudWorkspaces, read, read);
+}
+/** Team sharing: only people who can manage a cloud workspace archive or
+ * restore it, as in its right-click menu. Other rows are the account's own. */
+export function workspaceCanManage(workspace: Pick<Workspace, "path">): boolean {
+  const target = parseCloudWorkspaceKey(workspace.path);
+  const document = target ? cloudWorkspaceDocument(target) : undefined;
+  return !document?.sharing || document.capabilities.canManage;
 }
 /** One reader predicate per catalog snapshot, for lists of folders. */
 export function useCloudReaderLookup(): (folder: string) => boolean {

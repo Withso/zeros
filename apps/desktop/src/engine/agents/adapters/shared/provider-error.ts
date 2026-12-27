@@ -1,5 +1,5 @@
 import { codexTerminalAdvice } from "@zeros/protocol/codex-chat";
-import { isProviderBinaryCause, type ProviderBinaryCause } from "@zeros/protocol/provider-notice-policy";
+import { isProviderBinaryCause, PROVIDER_OUTAGE_CODE, type ProviderBinaryCause } from "@zeros/protocol/provider-notice-policy";
 import { SESSION_EXPIRED_KEYWORDS } from "./session-expiry";
 import { codexModelUnavailableMessage } from "@zeros/protocol/model-rejection";
 import { claudeStartupRecovery } from "../claude/startup-failure";
@@ -29,6 +29,13 @@ export interface ProviderError {
   /** Cursor SDK 1.5 RateLimitError details, when the provider sent them. */
   retryAfterMs?: number;
   rateLimit?: { limit?: number; remaining?: number; reset?: number };
+  /** When the person's own usage limit resets (epoch ms), when Claude or Codex said. */
+  limitResetsAt?: number;
+  /** Codex refused the turn because a server is overloaded, not for the person's limit. */
+  overloaded?: true;
+  /** The company's own server answered that it is down or overloaded. A request
+   * that never got an answer is no evidence of that: the person's network may be off. */
+  outage?: true;
 }
 
 // Classify provider evidence only. In particular, `advice`, stacks, prompts,
@@ -39,6 +46,8 @@ const RATE =
   /\b(?:429|rate[\s_-]*limit(?:ed|_error|\s+exceeded)?|too many requests|resource exhausted|usage limit exceeded)\b/i;
 const NETWORK =
   /\b(?:ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|EPIPE)\b|fetch\s+failed|socket\s+hang\s?up|getaddrinfo|network\s+(?:error|failure|timeout|unreachable)|connection\s+(?:error|closed|reset|refused|failed|lost)|timed?\s+out|api\s+error[:\s(]*5\d\d\b|overloaded_error|\boverloaded\b/i;
+const OUTAGE =
+  /api\s+error[:\s(]*5\d\d\b|\bunexpected status 5\d\d\b|overloaded_error|\boverloaded\b/i;
 const MODEL_ACCESS =
   /\bmodel\b[^\n.]{0,100}\b(?:access\s+(?:denied|required)|not\s+(?:enabled|permitted)|requires\s+(?:a\s+)?(?:different|paid|pro|max)|(?:do\s+not|don't)\s+have\s+access)\b|\b(?:does\s+not|do\s+not|doesn't|don't)\s+have\s+access\s+to\s+(?:the\s+)?model\b|\bmax\s*mode\b/i;
 
@@ -116,6 +125,13 @@ const NETWORK_CODES = codes([
   "NetworkError",
   "APIConnectionError",
   "APIConnectionTimeoutError",
+]);
+const OUTAGE_CODES = codes([
+  "internalServerError",
+  "server_error",
+  "overloaded",
+  "overloaded_error",
+  "serverOverloaded",
 ]);
 const TERMINAL_CODES = codes([
   "policyCapacityUnavailable",
@@ -269,6 +285,14 @@ export function normalizeProviderError(
     explanations.join("\n") ||
     `${provider === "claude" ? "Claude" : provider === "codex" ? "Codex" : "Cursor"} reported an error${nativeCodes[0] ? ` (${nativeCodes[0]})` : " without an explanation"}.`;
   const status = statuses[0];
+  const outage = (): boolean => {
+    if (status !== undefined) return status >= 500;
+    const detail = messages.join("\n");
+    const keys = nativeCodes.map(codeKey);
+    // Cursor's SDK reports an unreachable network as "unavailable" too.
+    return keys.some((key) => OUTAGE_CODES.has(key)) || OUTAGE.test(detail) ||
+      (keys.includes("unavailable") && !NETWORK.test(detail));
+  };
   const finish = (
     category: ProviderErrorCategory,
     code = nativeCodes[0],
@@ -279,6 +303,7 @@ export function normalizeProviderError(
     category,
     ...(category === "rate-limited" && retryAfterMs !== undefined ? { retryAfterMs } : {}),
     ...(category === "rate-limited" && rateLimit ? { rateLimit } : {}),
+    ...(category === "transport-closed" && outage() ? { outage: true as const } : {}),
   });
   // The SDK's explicit action names the credential/account layer to fix, even
   // when its underlying cause is invalid_token, HTTP 401, or a connection error.
@@ -304,10 +329,10 @@ export function normalizeProviderError(
     if (provider === "cursor" && key === "expired") return finish("session-expired", code);
     if (TERMINAL_CODES.has(key)) return finish("protocol-error", code);
     if (key === "serveroverloaded")
-      return finish(
-        provider === "codex" ? "rate-limited" : "transport-closed",
-        code,
-      );
+      return {
+        ...finish("transport-closed", code),
+        ...(provider === "codex" ? { overloaded: true as const } : {}),
+      };
   }
   if (status === 429) return finish("rate-limited");
   if (status === 401) return finish("auth-required");
@@ -340,11 +365,11 @@ export function normalizeProviderError(
     )
   )
     return finish("transport-closed");
-  if (
-    RATE.test(detail) ||
-    (provider === "codex" && /server overloaded/i.test(detail))
-  )
-    return finish("rate-limited");
+  if (RATE.test(detail)) return finish("rate-limited");
+  // Without a code this is Codex's own process on this computer, whose queue is
+  // full, so it says nothing about OpenAI.
+  if (provider === "codex" && /server overloaded/i.test(detail))
+    return { ...finish("transport-closed"), overloaded: true, outage: undefined };
   if (modelUnavailable) return finish("model-unavailable");
   if (
     status === 403 ||
@@ -356,7 +381,10 @@ export function normalizeProviderError(
   if (AUTH.test(detail)) return finish("auth-required");
   if (SESSION_EXPIRED_KEYWORDS.test(detail)) return finish("session-expired");
   if (NETWORK.test(detail)) return finish("transport-closed");
-  return finish("protocol-error");
+  return {
+    ...finish("protocol-error"),
+    ...(status === undefined && OUTAGE.test(detail) ? { outage: true as const } : {}),
+  };
 }
 
 /** Add recovery copy after classification while retaining diagnostics for history. */
@@ -415,8 +443,8 @@ export function providerErrorFailure(
       ? `${label} model unavailable: ${message}`
       : category === "rate-limited"
         ? `${label} rate limit: ${message}`
-        : category === "transport-closed"
-          ? `${label} network failure: ${message}`
+        : category === "transport-closed" || error.outage
+          ? `${label} ${error.outage || error.overloaded ? "is temporarily unavailable" : "network failure"}: ${message}`
           : category === "session-expired"
             ? `${label} session expired${stage === "prompt" ? " mid-turn" : ""}: ${message}${stage === "loadSession" ? " Start a fresh chat to continue." : ""}`
             : message;
@@ -424,12 +452,16 @@ export function providerErrorFailure(
   const runtimeCause = provider === "claude" ? claudeRuntimeCause(error) : undefined;
   const ended = provider === "claude" ? CLAUDE_PROCESS_ENDED.exec(message) : null;
   return new AgentFailureError({
-    kind: category === "model-unavailable" ? "protocol-error" : category,
+    // transport-closed is sent again by itself, into a new conversation. An
+    // overloaded Codex keeps the kind that waits for the person instead.
+    kind: category === "model-unavailable" ? "protocol-error" : error.overloaded ? "rate-limited" : category,
+    ...(error.outage ? { providerCode: PROVIDER_OUTAGE_CODE } : {}),
     message: category === "rate-limited" && (error.rateLimit || retryAt) ? `${label} rate limit: ${rateLimitAdvice(label, error)}` : explanation,
     stage,
     agentId: provider,
     ...(advice ? { advice } : {}),
     ...(retryAt ? { retryAt } : {}),
+    ...(category === "rate-limited" && error.limitResetsAt ? { limitResetsAt: error.limitResetsAt } : {}),
     ...(runtimeCause ? { runtimeCause } : {}),
     ...(ended ? { exit: { code: ended[1] ? Number(ended[1]) : null, signal: ended[2] ?? null, stderrTail: "" } } : {}),
   }, message);

@@ -18,7 +18,7 @@ import { useOpenGithubSettings } from "../../features/settings/use-open-github-s
 import { defaultGithubMergeMethod, GITHUB_MERGE_METHOD_LABELS, mergeButtonTooltip } from "../../platform/pr-merge-method";
 import { autoMergeWhenReady } from "../../platform/merge-preferences";
 import { githubAutoMergeReachable } from "../../platform/cloud-github-pr";
-import { useWaitForAllChecks } from "../../features/settings/wait-for-all-checks";
+import { allChecksHoldReason, useWaitForAllChecks } from "../../features/settings/wait-for-all-checks";
 import {
   Archive as ArchiveIcon,
   ArrowDown,
@@ -57,6 +57,7 @@ import {
   changeCountsForGeneration,
   statusForGeneration,
 } from "../workbench/tabs/changes-tab";
+import { gitHubSaysChecksPassed } from "../workbench/tabs/review-model";
 import { notifyWorkspacesChanged } from "../../state/use-projects";
 import { useArchiveWorkspace } from "../../state/archive-actions";
 import { triggerGitRefresh, useGitRefreshKey } from "../use-git-refresh-key";
@@ -65,11 +66,12 @@ import { changeErrorDescription, showPendingChange } from "./pending-remote-chan
 import { remoteActions, type RemoteCheckout } from "./remote-checkout";
 import { useShowReviewTab } from "./use-open-review-tab";
 import { openPrOnGithub, PrBadgeMenu } from "./pr-badge-menu";
-import { isMacPlatform } from "../../platform/external-links";
+import { isMacPlatform } from "../../platform/mac";
 import { GitStatusCard } from "./git-status-card";
 import {
   deriveGitStatus,
   derivePrIslandState,
+  PR_CHECKING_STATE,
   isActionDisabledByIslandClaim,
   isActionGatedWhileAgentWorking,
   type PrStatusInputs,
@@ -960,9 +962,15 @@ export function PrStatusIsland({
   // the generation's last definitive state, so a resume never flaps the row
   // (pr-status-stability.ts). Before the first settled batch, render the durable
   // last-known state while the fetch runs.
+  const lastState = getPrIslandLastState(dataKey);
+  // When only half of a read arrived, a remembered "Ready to merge" stands only if both halves still say so.
+  const lastReadyHeld = waitForAllChecks && lastState?.kind === "ready-to-merge" && !!pr && (
+    !checks || !!allChecksHoldReason(checks, pr.mergeableState) || !gitHubSaysChecksPassed(pr.mergeableState) ||
+    (!!checks.partial && !data?.githubLoaded)
+  );
   const state = derived
-    ? stabilizePrIslandState(stabilityKey, derived)
-    : getPrIslandLastState(dataKey);
+    ? stabilizePrIslandState(stabilityKey, derived, { verdictHoldsMerge: waitForAllChecks && !!checks?.partial })
+    : lastReadyHeld ? PR_CHECKING_STATE : lastState;
   const island = state && computer ? { ...state, actions: remoteActions(state.actions, computer, { read: !!pr, conflicts: !!inputs?.status.conflicts }) } : state;
 
   // Persist each freshly DERIVED render (never the fallback echoing itself,
@@ -986,7 +994,7 @@ export function PrStatusIsland({
   // backoff (5s → 10s → 20s) instead of waiting for the 60s poll. The budget is
   // per head/base generation and is not refunded by a definitive read in
   // between, which once sustained a ~5s loop while GitHub flapped.
-  const rawKind = derived?.kind ?? null;
+  const rawKind = derived?.kind ?? (lastReadyHeld ? PR_CHECKING_STATE.kind : null);
   const dataAt = data?.at ?? 0;
   const checkingRetryRef = useRef<{ key: string; tries: number }>({
     key: "",
@@ -1028,7 +1036,7 @@ export function PrStatusIsland({
       const action =
         actions.find((candidate) => candidate.kind === kind) ??
         (kind === "commit-and-push" ? actions.find((candidate) => candidate.kind === "push") : undefined);
-      const title = `${GIT_SHORTCUTS[kind].label} isn't available`;
+      const title = `${GIT_SHORTCUTS[kind]} isn't available`;
       if (!action) {
         toast.error(title, island ? { description: island.label } : undefined);
         return;

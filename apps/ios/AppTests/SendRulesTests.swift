@@ -42,7 +42,7 @@ import ZerosCore
         for _ in 0..<40 {
             sender.live = nil
             await sender.drain()
-            if let running = sender.queue.delivered?.id { await server.end(running, "completed") }
+            for taken in sender.queue.unsettled { await server.end(taken.id, "completed") }
             await sender.refreshDelivered()
             if sender.queue.isEmpty { return }
             try await Task.sleep(for: .milliseconds(5))
@@ -164,7 +164,188 @@ import ZerosCore
         await server.hideReceipts(false)
         try await sender.change(try id(sender, "one"), to: SendContent(text: "one, other words"))
         try await waitUntil { sender.queue.delivered != nil }
+        // The turn that runs is the one with the earlier words. Yours wait here, for you to say whether they still go.
+        #expect(sender.queue.delivered?.text == "one")
         #expect(await server.accepted.count == 1)
+        #expect(sender.queue.entries.map(\.text) == ["one, other words"])
+        #expect(sender.queue.entries.first?.reason == ChatSendQueue.changedTooLate)
+        let again = self.sender()
+        await again.load()
+        #expect(again.queue.entries.map(\.text) == ["one, other words"] && again.queue.delivered?.text == "one")
+        await again.retry(try id(again, "one, other words"))
+        try await runAll(again)
+        #expect(await server.ran == ["one", "one, other words"])
+        #expect(Set(await server.accepted.map(\.userMessageId)).count == 2)
+    }
+
+    /// The changed message arrives, and only the answer is lost: the read finds the new words, so nothing is left over.
+    @Test func aChangedMessageWhoseAnswerWasLostIsNotTakenForTheEarlierOne() async throws {
+        let sender = try await waiting("one")
+        await server.loseNextAnswer(saved: false)
+        sender.live = nil
+        try await waitUntil { sender.queue.entries.first?.reason == "not_received" }
+        await server.loseNextAnswer(saved: true)
+        try await sender.change(try id(sender, "one"), to: SendContent(text: "one, other words"))
+        try await waitUntil { sender.queue.delivered != nil }
+        #expect(sender.queue.delivered?.text == "one, other words" && sender.queue.entries.isEmpty)
+        try await runAll(sender)
+        #expect(await server.ran == ["one, other words"])
+    }
+
+    // MARK: Send now into a turn that never began
+
+    /// The workspace starts while two messages are on the server, the second by Send now. It fails: neither ran, and both are
+    /// back in their order, also after a relaunch.
+    @Test(arguments: [false, true]) func aSendNowComesBackWithTheMessageItJoined(relaunch: Bool) async throws {
+        var sender = try await waiting("one", "two", "three")
+        sender.live = nil
+        try await waitUntil { sender.queue.delivered?.text == "one" }
+        await sender.sendNow(try id(sender, "two"))
+        try await waitUntil { await server.accepted.count == 2 }
+        #expect(sender.queue.joined?.map(\.text) == ["two"] && sender.queue.entries.map(\.text) == ["three"])
+        if relaunch {
+            sender.invalidate()
+            sender = self.sender()
+            await sender.load()
+        }
+        for taken in sender.queue.unsettled { await server.end(taken.id, "cancelled", ["startFailed": true]) }
+        await sender.refreshDelivered()
+        #expect(sender.queue.entries.map(\.text) == ["one", "two", "three"])
+        #expect(sender.queue.entries.map(\.reason) == [ChatSendQueue.startFailed, ChatSendQueue.startFailed, nil])
+        #expect(sender.queue.unsettled.isEmpty)
+        await sender.retry(try id(sender, "one"))
+        await sender.retry(try id(sender, "two"))
+        try await runAll(sender)
+        #expect(await server.ran == ["one", "two", "three"])
+    }
+
+    @Test func aSendNowThatTheAgentTookIsForgotten() async throws {
+        let sender = try await waiting("one", "two")
+        sender.live = nil
+        try await waitUntil { sender.queue.delivered?.text == "one" }
+        await sender.sendNow(try id(sender, "two"))
+        try await waitUntil { sender.queue.joined != nil }
+        await server.end(try #require(sender.queue.joined?.first?.id), "completed")
+        await sender.refreshDelivered()
+        // The turn goes on; only it still decides when the queue does.
+        #expect(sender.queue.joined == nil && sender.queue.delivered?.text == "one")
+        try await runAll(sender)
+        #expect(await server.ran == ["one", "two"])
+    }
+
+    /// While the workspace starts both stand in the card, which counts them.
+    @Test func bothWaitForTheWorkspaceInTheCard() async throws {
+        await server.starts(true)
+        let sender = try await waiting("one", "two")
+        sender.live = nil
+        try await waitUntil { sender.queue.delivered?.text == "one" }
+        await sender.sendNow(try id(sender, "two"))
+        try await waitUntil { sender.queue.joined != nil }
+        let now = sender.surroundings(inChat: false, running: false), face = try #require(SendQueueFace(sender.queue, now))
+        #expect(face.wait == .workspace && face.count == 2)
+        #expect(SessionQueuedMessage.waiting(in: sender.queue, now).map(\.text) == ["one", "two"])
+        #expect(SendQueueFace.outgoing(sender.queue, now).isEmpty)
+        // Once it runs, both stand in the chat until it has them.
+        let running = sender.surroundings(inChat: true)
+        #expect(SendQueueFace(sender.queue, running) == nil)
+        #expect(SendQueueFace.outgoing(sender.queue, running).map(\.text) == ["one", "two"])
+    }
+
+    // MARK: Stopped before the agent had it
+
+    @Test func aMessageStoppedBeforeItBeganComesBackAndGoesWithResume() async throws {
+        let sender = try await waiting("one", "two")
+        sender.inChat = { [server] in server.chat.shows($0) }
+        sender.live = nil
+        try await waitUntil { sender.queue.delivered?.text == "one" }
+        await sender.stopTurn()
+        #expect(sender.queue.entries.map(\.text) == ["one", "two"] && sender.queue.pause == .stop && sender.queue.stopping == nil)
+        #expect(SendQueueFace(sender.queue, sender.surroundings(inChat: false))?.wait == .pausedByStop)
+        #expect(sender.card(inChat: false) == .pausedAfterStop(count: 2))
+        await sender.drain()
+        #expect(await server.accepted.count == 1)
+        await sender.resume()
+        try await runAll(sender)
+        #expect(await server.ran == ["one", "two"])
+        #expect(Set(await server.accepted.map(\.userMessageId)).count == 3)
+    }
+
+    /// You stop it to write something else instead: only that goes. The first stays in the card until you decide.
+    @Test func whatYouWriteAfterTheStopDoesNotSendTheStoppedMessage() async throws {
+        let sender = try await waiting("one")
+        sender.inChat = { [server] in server.chat.shows($0) }
+        sender.live = nil
+        try await waitUntil { sender.queue.delivered != nil }
+        await sender.stopTurn()
+        #expect(sender.queue.entries.map(\.text) == ["one"] && sender.queue.pause == .stop)
+        try await sender.send("other", options: SendOptions())
+        try await waitUntil { sender.queue.delivered?.text == "other" }
+        #expect(sender.queue.entries.map(\.wasStopped) == [true])
+        let face = try #require(SendQueueFace(sender.queue, sender.surroundings(inChat: true)))
+        #expect(face.wait == .refused(ChatSendQueue.stoppedEarly) && face.action == .retry(sender.queue.entries[0].id))
+        await server.end(try #require(sender.queue.delivered?.id), "completed")
+        await sender.refreshDelivered()
+        #expect(await server.accepted.map(\.words) == ["one", "other"])
+        #expect(await sender.remove(try id(sender, "one"))?.text == "one")
+        #expect(sender.queue.isEmpty)
+    }
+
+    /// The turn is over before the phone has read the chat again: the message stays in sight until it has.
+    @Test func aMessageStaysUntilTheChatIsReadAgain() async throws {
+        let sender = try await waiting("one")
+        sender.inChat = { [server] in server.chat.shows($0) }
+        sender.live = nil
+        try await waitUntil { sender.queue.delivered != nil }
+        let one = try #require(sender.queue.delivered?.id)
+        await server.end(one, "completed")
+        await sender.refreshDelivered()
+        #expect(sender.queue.isEmpty && sender.unread.map(\.id) == [one])
+        await sender.chatRead(toItsEnd: false)
+        #expect(sender.unread.count == 1)
+        await sender.chatRead()
+        #expect(sender.unread.isEmpty)
+    }
+
+    /// The chat is read later than the Stop is answered. It shows the message, so the agent had it: nothing is left over.
+    @Test(arguments: [true, false]) func theChatSaysWhetherTheAgentHadIt(known: Bool) async throws {
+        let sender = try await waiting("one")
+        var read = known
+        sender.inChat = { [server] in read ? server.chat.shows($0) : nil }
+        sender.live = nil
+        try await waitUntil { sender.queue.delivered != nil }
+        let one = try #require(sender.queue.delivered?.id)
+        await sender.stopTurn()
+        if known { #expect(sender.queue.entries.count == 1) } else { #expect(sender.queue.entries.isEmpty && sender.queue.stopping?.count == 1) }
+        #expect(try await journal.chatsWithSends(Self.key.workspace.account).count == 1)
+        read = true
+        server.chat.add(one)
+        await sender.chatRead()
+        #expect(sender.queue.isEmpty && sender.queue.pause == nil)
+        #expect(try await journal.chatsWithSends(Self.key.workspace.account).isEmpty)
+    }
+
+    @Test func aMessageTheAgentWorkedOnStaysStopped() async throws {
+        let sender = try await waiting("one")
+        // Its row isn't read yet, and still the account stream showed the agent at work on it.
+        sender.inChat = { _ in false }
+        sender.live = nil
+        try await waitUntil { sender.queue.delivered != nil }
+        sender.live = .working
+        await sender.stopTurn()
+        #expect(sender.queue.entries.isEmpty && sender.queue.unsettled.isEmpty && sender.queue.stops?.count == 1)
+    }
+
+    @Test func aMessageStoppedOnAnotherDeviceBeforeItBeganComesBackToo() async throws {
+        let sender = try await waiting("one")
+        sender.inChat = { [server] in server.chat.shows($0) }
+        sender.live = nil
+        try await waitUntil { sender.queue.delivered != nil }
+        let one = try #require(sender.queue.delivered?.id)
+        await server.stopElsewhere()
+        await sender.refreshDelivered()
+        #expect(sender.queue.stopsElsewhere == [one] && sender.queue.entries.map(\.wasStopped) == [true])
+        #expect(sender.queue.pause == .stop)
+        await sender.resume()
         try await runAll(sender)
         #expect(await server.ran == ["one"])
     }
@@ -234,6 +415,22 @@ import ZerosCore
     }
 
     // MARK: The workspace didn't start
+
+    @Test func aMessageTheAgentWasAtWorkOnDoesNotComeBackWhenItsWorkspaceFails() async throws {
+        let sender = try await waiting("one", "two")
+        sender.live = nil
+        try await waitUntil { sender.queue.delivered?.text == "one" }
+        let old = try #require(sender.queue.delivered?.id)
+        sender.live = .working
+        #expect(sender.queue.delivered?.began == true)
+        // The server says "didn't start" for every turn of a workspace that failed.
+        await server.end(old, "cancelled", ["startFailed": true])
+        await sender.refreshDelivered()
+        // It may have done half its work: the turn ended with an error, and nothing offers to send it as if it never ran.
+        #expect(!sender.queue.entries.contains { $0.text == "one" })
+        #expect(sender.queue.lastEnd?.id == old && sender.queue.lastEnd?.kind == .failed)
+        #expect(await server.accepted.filter { $0.words == "one" }.count == 1)
+    }
 
     @Test func aMessageWhoseWorkspaceDidNotStartComesBackFirstAndGoesUnderANewID() async throws {
         let sender = try await waiting("one", "two")
@@ -346,6 +543,35 @@ import ZerosCore
         #expect(await server.accepted.count == 1)
     }
 
+    /// The card about the turn stays after a relaunch, and the chat isn't opened for it at the start.
+    @Test func howATurnEndedIsKept() async throws {
+        let sender = try await waiting("one")
+        sender.live = nil
+        try await waitUntil { sender.queue.delivered != nil }
+        await server.end(try #require(sender.queue.delivered?.id), "interrupted")
+        await sender.refreshDelivered()
+        #expect(sender.queue.lastEnd?.kind == .interrupted)
+        let again = self.sender()
+        await again.load()
+        #expect(again.queue.lastEnd?.kind == .interrupted && again.queue.isEmpty)
+        #expect(try await journal.chatsWithSends(Self.key.workspace.account).isEmpty)
+        try await again.tryAgain(continuing: false, original: nil, options: SendOptions())
+        try await runAll(again)
+        #expect(await server.accepted.map(\.words) == ["one", "one"])
+    }
+
+    @Test func aRetryGoesBeforeWhatWaited() async throws {
+        let sender = try await waiting("one", "two", "three")
+        sender.live = nil
+        try await waitUntil { sender.queue.delivered?.text == "one" }
+        await server.end(try #require(sender.queue.delivered?.id), "failed", ["begun": true])
+        await sender.refreshDelivered()
+        #expect(sender.queue.pause == .error)
+        try await sender.tryAgain(continuing: false, original: nil, options: SendOptions())
+        try await runAll(sender)
+        #expect(await server.ran == ["one", "one", "two", "three"])
+    }
+
     // MARK: A message with a time
 
     @Test func aMessageForLaterGoesOnceAtItsTimeAlsoAfterARelaunch() async throws {
@@ -414,8 +640,13 @@ import ZerosCore
         let sender = try await waiting("one")
         await server.refuseNext(503, "maintenance", times: 2)
         sender.live = nil
-        try await waitUntil { sender.maintenance }
-        #expect(SendQueueFace(sender.queue, sender.surroundings(inChat: false))?.wait == .maintenance)
+        // Read in one go with the state: the next try is only a moment away.
+        var wait: SendQueueFace.Wait?
+        try await waitUntil {
+            wait = SendQueueFace(sender.queue, sender.surroundings(inChat: false))?.wait
+            return sender.maintenance
+        }
+        #expect(wait == .maintenance)
         try await waitUntil { sender.queue.delivered != nil }
         #expect(!sender.maintenance)
         try await runAll(sender)
@@ -471,6 +702,8 @@ import ZerosCore
     @Test(arguments: 0..<60) func eachMessageRunsOnceWhateverGoesWrong(seed: Int) async throws {
         var random = Seeded(UInt64(seed) &* 0x9E37_79B9 &+ 1)
         var sender = try await waiting("a", "b", "c", "d")
+        let chat = server.chat
+        sender.inChat = { chat.shows($0) }
         var words = ["a": "a", "b": "b", "c": "c", "d": "d"], sent = 0
         for _ in 0..<14 {
             switch Int.random(in: 0..<11, using: &random) {
@@ -494,10 +727,16 @@ import ZerosCore
                 // The app is closed, and opened again from what it saved.
                 sender.invalidate()
                 sender = self.sender()
+                sender.inChat = { chat.shows($0) }
                 await sender.load()
-            case 7: await sender.stopTurn()
+            case 7:
+                // The agent may have it by then, and the chat shows that.
+                if Bool.random(using: &random), let taken = sender.queue.unsettled.randomElement(using: &random) {
+                    await server.beginTurn(taken.id)
+                }
+                await sender.stopTurn()
             case 8:
-                if let running = sender.queue.delivered?.id {
+                if let running = sender.queue.unsettled.randomElement(using: &random)?.id, !chat.shows(running) {
                     switch Int.random(in: 0..<3, using: &random) {
                     case 0: await server.end(running, "cancelled", ["startFailed": true])
                     case 1: await server.end(running, "failed")
@@ -520,7 +759,7 @@ import ZerosCore
             await sender.check()
             for entry in sender.queue.entries where entry.state == .notSent { await sender.retry(entry.id) }
             await sender.resume()
-            if let running = sender.queue.delivered?.id { await server.end(running, "completed") }
+            for taken in sender.queue.unsettled { await server.end(taken.id, "completed") }
             await sender.refreshDelivered()
         }
         #expect(sender.queue.isEmpty)
@@ -567,6 +806,19 @@ private extension CloudPromptRequest {
 private nonisolated struct PromptTurn: Sendable {
     let request: CloudPromptRequest, body: Data, receipt: CloudPromptReceipt
     var state = "queued", extra: [String: Bool] = [:], cause: String?
+    /// The agent had it.
+    var began = false
+}
+
+/// The messages the chat shows: those the agent has begun.
+private nonisolated final class Shown: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ids: Set<String> = []
+    /// A test asked, so a turn that was stopped before it began counts as one that never ran.
+    private var asked = false
+    func add(_ id: String) { lock.withLock { _ = ids.insert(id) } }
+    func shows(_ id: String) -> Bool { lock.withLock { asked = true; return ids.contains(id) } }
+    var isAsked: Bool { lock.withLock { asked } }
 }
 
 /// The control plane's part in sending: receipts by id, an epoch that a Stop moves, and turns whose end a test decides.
@@ -585,12 +837,26 @@ private actor PromptServer: ShellTransport {
     private var holding = false
     private var held: [CheckedContinuation<Void, Never>] = []
 
+    nonisolated let chat = Shown()
+    private var starting = false
+
     /// Every message the server saved, in order.
     var accepted: [CloudPromptRequest] { turns.map(\.request) }
     /// The words of the messages an agent got, in order. One whose workspace didn't start, or turned it away, never ran.
     var ran: [String] {
-        turns.filter { $0.extra["startFailed"] != true && ($0.state != "failed" || $0.extra["begun"] == true) }.map(\.request.words)
+        turns.filter {
+            $0.extra["startFailed"] != true && ($0.state != "failed" || $0.extra["begun"] == true)
+                && ($0.state != "cancelled" || $0.began || !chat.isAsked)
+        }.map(\.request.words)
     }
+
+    func beginTurn(_ id: String) {
+        guard let index = turns.firstIndex(where: { $0.request.userMessageId == id }), turns[index].state == "queued" else { return }
+        turns[index].began = true
+        chat.add(id)
+    }
+    /// The workspace still starts when it takes a message.
+    func starts(_ on: Bool) { starting = on }
 
     func loseNextAnswer(saved: Bool) { lost = saved }
     func refuseNext(_ status: Int, _ code: String, times: Int = 1) {
@@ -636,7 +902,7 @@ private actor PromptServer: ShellTransport {
         let receipt = try! JSONDecoder().decode(CloudPromptReceipt.self, from: JSONSerialization.data(withJSONObject: [
             "workspaceId": key.workspace.workspaceID, "chatId": key.chatID, "userMessageId": request.userMessageId,
             "sequence": String(turns.count + 1), "epoch": String(epoch), "acceptedAt": "2026-01-01T00:00:00.000Z",
-            "workspaceState": "running",
+            "workspaceState": starting ? "provisioning" : "running",
         ]))
         turns.append(PromptTurn(request: request, body: body, receipt: receipt))
         if lost == true { lost = nil; return .lost }
@@ -650,6 +916,7 @@ private actor PromptServer: ShellTransport {
         let items = try turns.dropLast(hidden ? 1 : 0).filter { (Int($0.receipt.sequence) ?? 0) > after }.prefix(query.limit).map { turn in
             var item: [String: Any] = ["receipt": try JSONSerialization.jsonObject(with: JSONEncoder().encode(turn.receipt)),
                                        "state": turn.state, "payload": NSNull(), "cancelRequested": turn.state == "cancelled"]
+            if query.includePayload == .included { item["payload"] = try JSONSerialization.jsonObject(with: turn.body) }
             item.merge(turn.extra) { $1 }
             if let cause = turn.cause { item["cancelCause"] = cause }
             return item

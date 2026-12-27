@@ -225,6 +225,14 @@ describe("cursor host — workspace scan cache TTL", () => {
 });
 
 describe("cursor host — local agent store injection", () => {
+  it("requires an idle agent and the finished run's exact readable checkpoint", async () => {
+    const h = startHost();
+    await h.ready();
+    const checkpoint = (agentId: string) => h.req("store.checkpoint", { agentId, cwd: "/fixture", runId: "finished" });
+    for (const id of ["busy", "missing", "no-ref", "stale", "unchanged", "newer"]) expect(await checkpoint(id)).toBeNull();
+    expect(await checkpoint("saved")).toBe("root");
+  });
+
   it("passes Cursor ripgrep arguments through without process-wide rewriting", async () => {
     const temporary = await mkdtemp(
       path.join(os.tmpdir(), "zeros-cursor-ripgrep-boundary-"),

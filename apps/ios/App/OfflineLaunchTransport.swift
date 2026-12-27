@@ -3,7 +3,7 @@ import Foundation
 import ZerosCore
 
 /// `-fixture-offline-launch`: the phone has no connection as the app opens, so nothing answers. An earlier launch
-/// saved the fixture's account, Home's lists and the example workspace at 9:12, and the app opens on that copy
+/// saved the fixture's account, Home's lists and every workspace with its chats at 9:12, and the app opens on that copy
 /// (Access board, Opening the app; Home board, Offline).
 actor OfflineLaunchTransport: ShellTransport {
     static let enabled = ProcessInfo.processInfo.arguments.contains("-fixture-offline-launch")
@@ -36,13 +36,19 @@ actor OfflineLaunchTransport: ShellTransport {
             await copy.save(rows, at: savedAt, filter: ListFilter(archived: archived))
             if archived == .exclude { opened = rows }
         }
-        // The workspaces on Home were opened then too, so each opens on its sessions.
+        // The workspaces on Home were opened then too, so each opens on what was said there.
+        let reader = TranscriptReader(transport: fixture, cache: cache)
         for row in opened {
             let key = owner.workspace(row.id)
             if let detail = try? await fixture.detail(key) {
                 await copy.save(.available(detail.workspace), of: row.id, at: savedAt)
             }
-            if let sessions = try? await fixture.sessions(key) { await copy.save(sessions.result, of: row.id, at: savedAt) }
+            guard let sessions = try? await fixture.sessions(key) else { continue }
+            await copy.save(sessions.result, of: row.id, at: savedAt)
+            for chat in sessions.result.chats {
+                guard let base = try? await cache.read(ChatCacheKey(workspace: key, chatID: chat.id)) else { continue }
+                _ = try? await reader.read(base, count: chat.historyCache?.messageCount, older: false)
+            }
         }
     }
 

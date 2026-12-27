@@ -1204,7 +1204,8 @@
   z-index: calc(var(--z-chrome) + 1);
 }
 
-.zd-design-card[data-front] {
+.zd-design-card[data-front],
+.zd-design-floating-panel[data-front] {
   z-index: calc(var(--z-chrome) + 2);
 }
 
@@ -1246,6 +1247,10 @@
   translate: 8px;
 }
 
+.zd-design-card[data-entering][data-aside][data-left] {
+  translate: -8px;
+}
+
 /* The canvas under it is on the move and has the pointer. */
 .zd-design-card[data-moving-along] {
   pointer-events: none;
@@ -1257,6 +1262,7 @@
 
 /* After the canvas was moved, to where it covers nothing that is selected. */
 .zd-design-card[data-gliding],
+.zd-design-card[data-gliding] .zd-design-card,
 [data-design-selection-tools][data-gliding] {
   transition:
     transform var(--duration-base) var(--ease-move),
@@ -2616,22 +2622,22 @@
   max-height: calc(var(--design-card-room, 100vh) - 40px);
 }
 
-/* What one of its rows opens is a page in the place of all of them. */
-[data-design-card-page] {
+/* What one of its rows opens is a card beside it. */
+[data-design-card="beside"] {
   --zd-field-rest: var(--bg2);
 }
 
-.zd-card-page {
+.zd-card-body {
   max-height: calc(var(--design-card-room, 100vh) - 40px);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
 
-.zd-popover.zd-card-page {
+.zd-popover.zd-card-body {
   padding-top: 4px;
 }
 
-/* A list in a page leaves the page itself no reason to scroll. */
+/* A list in such a card leaves the card itself no reason to scroll. */
 .zd-card-list {
   max-height: clamp(84px, calc(var(--design-card-room, 100vh) - 132px), 288px);
   overscroll-behavior: contain;
@@ -2824,13 +2830,12 @@
   width: 240px;
 }
 
-/* The full panel has the same rows, in parts with a name each. What a row
- * opens stands in the panel too, in the place of all of them. */
-[data-design-inspector-view="panel"] .zd-card-rows {
+/* The full panel has the same rows, in parts with a name each. */
+[data-design-inspector-view="panel"] .zd-card-rows:not(.zd-card-body) {
   padding: 0 8px 24px;
 }
 
-[data-design-inspector-view="panel"] .zd-card-row > .zd-card-values {
+[data-design-inspector-view="panel"] .zd-card-rows:not(.zd-card-body) .zd-card-row > .zd-card-values {
   max-width: 200px;
 }
 
@@ -2858,26 +2863,6 @@
   color: var(--fg3);
   font-size: 13px;
   font-weight: normal;
-}
-
-[data-design-inspector-view="panel"] > [data-popover-pages]:not(:empty),
-[data-design-inspector-view="panel"] > [data-popover-pages] > [data-radix-popper-content-wrapper] {
-  display: flex;
-  min-height: 0;
-  flex: 1 1 auto;
-  flex-direction: column;
-}
-
-[data-design-inspector-view="panel"] .zd-card-page,
-[data-design-inspector-view="panel"] .zd-card-list {
-  max-height: none;
-}
-
-/* A long list takes the height there is, and scrolls below its search. */
-[data-design-inspector-view="panel"] > [data-popover-pages] :has(.zd-card-list),
-[data-design-inspector-view="panel"] .zd-card-list {
-  min-height: 0;
-  flex-shrink: 1;
 }
 
 .zd-card-values .zd-segmented {

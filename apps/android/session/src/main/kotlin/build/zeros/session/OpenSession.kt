@@ -1,0 +1,409 @@
+package build.zeros.session
+
+import build.zeros.composer.ComposerHint
+import build.zeros.composer.ComposerSession
+import build.zeros.composer.Composers
+import build.zeros.composer.SessionNews
+import build.zeros.composer.StopLook
+import build.zeros.composer.over.CompactLook
+import build.zeros.core.AgentId
+import build.zeros.core.CloudFailure
+import build.zeros.core.WorkspaceState
+import build.zeros.core.above.ChatDesk
+import build.zeros.core.above.DeskEvent
+import build.zeros.core.above.DeskState
+import build.zeros.core.asks.Delivery
+import build.zeros.core.asks.Plan
+import build.zeros.core.chat.ChatAddress
+import build.zeros.core.composer.AgentChoice
+import build.zeros.core.composer.Draft
+import build.zeros.core.composer.Pill
+import build.zeros.core.composer.SlashCommand
+import build.zeros.core.composer.TileContent
+import build.zeros.core.composer.Words
+import build.zeros.core.composer.commands
+import build.zeros.core.home.OrganizationHome
+import build.zeros.core.known
+import build.zeros.core.link.compact
+import build.zeros.core.pulls.AgentJob
+import build.zeros.core.rooms.Room
+import build.zeros.core.rooms.RoomState
+import build.zeros.core.send.ChatSender
+import build.zeros.core.send.MessageContent
+import build.zeros.core.send.PermissionMode
+import build.zeros.core.send.QueuedMessage
+import build.zeros.core.send.SendOptions
+import build.zeros.core.send.SendResult
+import build.zeros.core.send.StopState
+import build.zeros.core.send.WaitReason
+import build.zeros.core.send.answer
+import build.zeros.core.send.followedBy
+import build.zeros.core.send.message
+import build.zeros.core.send.options
+import build.zeros.core.sharedCheckoutPath
+import build.zeros.session.above.AboveNotice
+import build.zeros.session.above.AboveState
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.dropWhile
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+/** What the message field asks the screen to show. */
+internal sealed interface Shown {
+    data class Tile(
+        val content: TileContent,
+    ) : Shown
+
+    data class Named(
+        val pill: Pill,
+    ) : Shown
+}
+
+/** One session, as its message field sees it. */
+@OptIn(ExperimentalCoroutinesApi::class)
+internal class OpenSession(
+    private val home: OrganizationHome,
+    private val chat: ChatAddress,
+    private val composers: Composers,
+    /** Ends when the person goes to another organization. */
+    private val scope: CoroutineScope,
+    /** Ends with the account. What the person wrote is in good hands before that, or back in the field. */
+    private val lasting: CoroutineScope,
+) : ComposerSession {
+    private val workspaceId = chat.workspace.workspaceId
+    private val rooms = home.rooms.open(workspaceId)
+    private val link = home.links.open(workspaceId)
+
+    /** Not after the access to the workspace ended, even if it came back later. */
+    val isCurrent: Boolean get() = home.links.open(workspaceId) === link && home.rooms.open(workspaceId) === rooms
+    private val showing = Channel<Shown>(Channel.CONFLATED)
+    private val compacting = MutableStateFlow(CompactLook.Ready)
+
+    /** For the screen that is there. Without one, nothing is shown. */
+    val shown: Flow<Shown> = showing.receiveAsFlow()
+
+    val desk: ChatDesk = home.desk(workspaceId, chat.chatId)
+
+    private val asking = Channel<DeskEvent>(Channel.UNLIMITED)
+
+    /** What the desk wants from the screen, which can come later. */
+    val events: Flow<DeskEvent> = asking.receiveAsFlow()
+
+    init {
+        scope.launch {
+            desk.events.collect {
+                // Words come back also when nobody looks.
+                if (it is DeskEvent.Returned) giveBack(Draft(Words(it.text))) else asking.send(it)
+            }
+        }
+    }
+
+    /** The cards on screen. After the phone was turned, that is another one. */
+    var cards: SessionCards? = null
+
+    /** What the person has half done in the cards above the field. */
+    val above: AboveState = AboveState()
+
+    private val stop: Flow<StopLook?> =
+        combine(desk.state, home.workspace(workspaceId)) { desk, workspace ->
+            stop(desk, isMaking = workspace?.state?.known == WorkspaceState.Creating)
+        }
+
+    override val news: StateFlow<SessionNews> =
+        combine(
+            rooms.state,
+            link.frames.commands(chat.chatId).onStart { emit(emptyList()) },
+            compacting,
+            stop,
+            desk.state.flatMapLatest { desk ->
+                above.asksForWords(desk.asks.waiting.firstOrNull()).map { it to desk.send.isFull }
+            },
+        ) { state, commands, compact, stop, (asksForWords, isFull) ->
+            news(state.room(chat.chatId), commands, compact, stop, asksForWords, isFull)
+        }.stateIn(
+            scope,
+            SharingStarted.WhileSubscribed(),
+            news(
+                rooms.state.value.room(chat.chatId),
+                emptyList(),
+                compacting.value,
+                stop(desk.state.value, isMaking = false),
+                asksForWords = false,
+                isFull = desk.state.value.send.isFull,
+            ),
+        )
+
+    private fun news(
+        room: Room?,
+        commands: List<SlashCommand>,
+        compact: CompactLook,
+        stop: StopLook?,
+        asksForWords: Boolean,
+        isFull: Boolean,
+    ) = SessionNews(
+        title = room?.title.orEmpty(),
+        hint =
+            when {
+                asksForWords -> ComposerHint.Answer
+                room?.isNew == true -> ComposerHint.NewChat
+                else -> ComposerHint.FollowUp
+            },
+        stop = stop,
+        agent = room?.agentId,
+        last = room?.last,
+        commands = commands,
+        compact = compact.takeIf { room?.agentId != null && !room.isNew },
+        // An answer doesn't wait with the messages.
+        isFull = isFull && !asksForWords,
+    )
+
+    private fun stop(
+        desk: DeskState,
+        isMaking: Boolean,
+    ): StopLook? {
+        val front =
+            desk.asks.waiting
+                .firstOrNull()
+                ?.ask
+        val waiting = desk.send.rows.filter { it.reason == WaitReason.Workspace }
+        return when {
+            // Nothing works then, and Reject ends it.
+            front is Plan -> null
+
+            desk.send.stop == StopState.Stopping -> StopLook.Stopping
+
+            // The first start of a workspace takes long, so that can be stopped.
+            isMaking && waiting.any { it.isOnServer } -> StopLook.Ready
+
+            // Nothing works while the first message waits in the card, whose menu takes it back.
+            desk.send.canStop && (waiting.isEmpty() || desk.send.outgoing.any()) -> StopLook.Ready
+
+            else -> null
+        }
+    }
+
+    override val asked: String? get() = above.seen
+
+    override fun send(
+        message: Draft,
+        choice: AgentChoice?,
+        asked: String?,
+    ) {
+        deliver(message) {
+            val content = message.message(checkoutPath())
+            val front =
+                desk.state.value.asks.waiting
+                    .firstOrNull()
+                    ?.takeIf { it.ask.id == asked && it.delivery !is Delivery.Answering }
+            val answer = content.answer
+            val isAnswer =
+                front != null && answer != null && above.take(answer, front) { desk.answer(front.ask.id, it) }
+            if (isAnswer) composers.letGo(message)
+            isAnswer || isSent(content, choice?.options ?: options())
+        }
+    }
+
+    /** Says the message [id] of the session in other words. The session goes on from there. */
+    fun sayAgain(
+        id: String,
+        message: Draft,
+        choice: AgentChoice?,
+        onRefused: (Draft) -> Boolean,
+    ): Unit =
+        deliver(message, onRefused) {
+            isSent(message.message(checkoutPath()), choice?.options ?: options(), replaces = id)
+        }
+
+    /**
+     * What a button of the workspace asks the agent to do. Its words aren't the person's, so they never come into the
+     * field: false when it couldn't be taken.
+     */
+    suspend fun give(job: AgentJob): Boolean = hand(job.message, options()) is SendResult.Saved
+
+    /** Puts [message] back into the field unless [work] says that it is in good hands. */
+    private fun deliver(
+        message: Draft,
+        /** What couldn't be sent is changed further. False when nobody can, because the screen was left. */
+        onRefused: (Draft) -> Boolean = { false },
+        work: suspend () -> Boolean,
+    ) {
+        lasting.launch {
+            if (!unlessLeft(false, work) && !onRefused(message)) giveBack(message)
+        }
+    }
+
+    /** [otherwise] when the person went to another organization before there was an answer. */
+    private suspend fun <T> unlessLeft(
+        otherwise: T,
+        work: suspend () -> T,
+    ): T =
+        try {
+            work()
+        } catch (_: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            otherwise
+        }
+
+    /** Writing in a closed session opens it again. Why it couldn't be sent says the screen. */
+    private suspend fun isSent(
+        content: MessageContent,
+        options: SendOptions,
+        replaces: String? = null,
+    ): Boolean {
+        val result = hand(content, options, replaces)
+        if (result is SendResult.Saved || result == SendResult.Empty) {
+            above.isNotSaved = false
+            return true
+        }
+        // The card of the messages says when no more can wait.
+        if (result == SendResult.TooLarge) above.say(AboveNotice.TooLarge)
+        if (result == SendResult.NotSaved) above.isNotSaved = true
+        return false
+    }
+
+    /**
+     * Writing in a closed session opens it again. Here that shows at once, and the message is saved at once too. It goes
+     * when the server has opened the session.
+     */
+    private suspend fun hand(
+        content: MessageContent,
+        options: SendOptions,
+        replaces: String? = null,
+    ): SendResult {
+        if (home.sends) scope.launch { rooms.reopen(chat.chatId) }
+        return desk.sender.send(content, options, replaces = replaces)
+    }
+
+    /** The words of a message that waits, changed in the field. */
+    fun save(
+        id: String,
+        message: Draft,
+        options: SendOptions,
+        /** What couldn't be saved is changed further. False when nobody can, because the screen was left. */
+        onRefused: (Draft) -> Boolean,
+    ) {
+        lasting.launch {
+            val result =
+                unlessLeft(SendResult.NotSaved) {
+                    desk.sender.saveEdit(message.message(checkoutPath()), options, id)
+                }
+            if (result is SendResult.Saved) return@launch
+            // Meanwhile the message can have gone, or the person changes another one.
+            val isOpen = with(desk.sender.state.value) { editing == id && rows.any { it.message.id == id } }
+            if (!isOpen || !onRefused(message)) {
+                giveBack(message)
+                unlessLeft(Unit) { desk.sender.leaveEdit(id) }
+            }
+            when (result) {
+                SendResult.TooLarge -> above.say(AboveNotice.TooLarge)
+                SendResult.NotSaved -> above.isNotSaved = desk.state.value.send.isPhoneFull
+                else -> Unit
+            }
+        }
+    }
+
+    /** The message [id] as it waits, to be changed. Null if it can't be any more. */
+    fun edit(id: String): Deferred<QueuedMessage?> = scope.async { desk.sender.edit(id) }
+
+    fun tell(what: suspend ChatSender.() -> Unit) {
+        scope.launch { desk.sender.what() }
+    }
+
+    /** The person goes to another organization, and no card shows any more that an answer didn't arrive. */
+    fun end(): Unit = desk.unconfirmed.forEach { giveBack(Draft(Words(it))) }
+
+    /** What couldn't go stands in the field again, before what was written since. */
+    fun giveBack(message: Draft) {
+        composers.drafts.change(chat) { message.followedBy(it) }
+    }
+
+    /** Begins a session with a plan of this one. */
+    fun implement(plan: DeskEvent.NewChat) {
+        val id = rooms.start()
+        val message = plan.content.message
+        lasting.launch {
+            val isSent =
+                unlessLeft(false) {
+                    val options = (plan.options ?: options()).copy(permissionMode = PermissionMode.FullAccess)
+                    val sender = home.desk(workspaceId, id).sender
+                    sender.send(message.message(checkoutPath()), options) is SendResult.Saved
+                }
+            if (!isSent) composers.drafts.change(chat.copy(chatId = id)) { message.followedBy(it) }
+        }
+    }
+
+    /** What the session ran with, or what a new one begins with while nobody knows the agents of the workspace. */
+    private fun options(): SendOptions {
+        val room = rooms.state.value.room(chat.chatId)
+        return room?.last?.options ?: SendOptions(room?.agent?.known ?: AgentId.Claude)
+    }
+
+    private suspend fun checkoutPath(): String? = home.workspace(workspaceId).first()?.sharedCheckoutPath
+
+    override fun stopAgent(): Unit = desk.stop()
+
+    override fun startWorkspace(): Unit = ask { home.start(workspaceId) }
+
+    override fun compact() {
+        val agent =
+            rooms.state.value
+                .room(chat.chatId)
+                ?.agentId ?: return
+        if (compacting.value == CompactLook.Running) return
+        compacting.value = CompactLook.Running
+        scope.launch {
+            compacting.value =
+                try {
+                    // The agent works while it makes room. One that works already refuses.
+                    link.compact(chat.chatId, agent) { isWorking.dropWhile { it }.first { it } }
+                    isWorking.first { !it }
+                    CompactLook.Ready
+                } catch (_: CloudFailure) {
+                    CompactLook.Failed
+                }
+        }
+    }
+
+    override fun startChat(choice: AgentChoice?) {
+        val id = rooms.start()
+        if (choice != null) composers.begin(id, choice)
+    }
+
+    override fun open(content: TileContent) {
+        showing.trySend(Shown.Tile(content))
+    }
+
+    override fun open(pill: Pill) {
+        showing.trySend(Shown.Named(pill))
+    }
+
+    private val isWorking = rooms.state.map { it.room(chat.chatId)?.state == RoomState.Working }
+
+    /** What the workspace is and does says how this went. */
+    private fun ask(work: suspend () -> Unit) {
+        scope.launch {
+            try {
+                work()
+            } catch (_: CloudFailure) {
+                // The person can ask once more.
+            }
+        }
+    }
+}

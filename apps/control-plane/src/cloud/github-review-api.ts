@@ -353,8 +353,9 @@ export class CloudGithubReviewApi {
         ].includes(error.code)
       )
         throw error;
-      snapshot.annotationError =
-        "Some check annotations could not be loaded. Refresh to try again.";
+      snapshot.annotationError = this.api.http.refusedToFineGrainedToken(error)
+        ? "This GitHub token can't read check annotations. Open GitHub to see them."
+        : "Some check annotations could not be loaded. Refresh to try again.";
     }
     this.revision(
       (await this.api.readPull(target, number, repo)).pull,

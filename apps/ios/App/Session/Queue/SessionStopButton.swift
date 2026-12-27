@@ -2,10 +2,19 @@ import SwiftUI
 
 /// Stops the agent. It stands beside Send and never takes its place.
 struct SessionStopButton: View {
-    let model: SessionModel
+    let desk: SessionDesk
     var side: CGFloat = 40
 
-    static func isShown(_ model: SessionModel) -> Bool { model.store.sender.atWork }
+    init(model: SessionModel, side: CGFloat = 40) { self.init(desk: model.desk, side: side) }
 
-    var body: some View { EmptyView() }
+    init(desk: SessionDesk, side: CGFloat = 40) {
+        self.desk = desk
+        self.side = side
+    }
+
+    static func isShown(_ model: SessionModel) -> Bool { model.desk.showsStop }
+
+    var body: some View {
+        if desk.showsStop { SessionStopDisc(state: desk.sender.stop, side: side) { desk.stop() } }
+    }
 }

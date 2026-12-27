@@ -25,4 +25,15 @@ describe("mapBounded", () => {
     await expect(mapped).resolves.toEqual(tasks.map((value) => value * 2));
     expect(peak).toBe(3);
   });
+
+  it("starts nothing more once one item failed", async () => {
+    const started: number[] = [];
+    await expect(mapBounded([0, 1, 2, 3, 4, 5], 2, async (value) => {
+      started.push(value);
+      await Promise.resolve();
+      if (value === 1) throw new Error("refused");
+    })).rejects.toThrow("refused");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(started.length).toBeLessThan(5);
+  });
 });

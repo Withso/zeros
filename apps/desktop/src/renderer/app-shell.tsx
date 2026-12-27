@@ -31,6 +31,7 @@ import { ChatEngineMirror } from "./state/chat-engine-mirror";
 import { useAddChildSessionHotkey } from "./shell/use-add-child-session-hotkey";
 import { useCopyChatHotkey } from "./shell/use-copy-chat-hotkey";
 import { useForkChatHotkey } from "./shell/use-fork-chat-hotkey";
+import { useArchiveWorkspaceHotkey } from "./shell/use-archive-workspace-hotkey";
 import { useCopyLinkHotkey } from "./shell/use-copy-link-hotkey";
 import { chatSyncMetrics } from "./state/chat-sync-metrics";
 import { hydrateAiApiKey } from "./shared/lib/openai";
@@ -50,6 +51,7 @@ import { AgentSessionsProvider } from "./features/agent/sessions-provider";
 import { startChatUnreadTracking } from "./features/agent/chat-unread";
 import { requestAiChatTitle } from "./features/agent/chat-title";
 import { startChatTitleBackfill } from "./features/agent/chat-title-backfill";
+import { LimitResumeController } from "./features/agent/limit-resume-controller";
 import { bridgeChatTitleSeedsByOwner } from "./platform/bridge/workspace-bridge";
 import { useAgentSessions } from "./features/agent/sessions-hooks";
 import {
@@ -75,7 +77,10 @@ import { CommandPaletteController } from "./shell/command-palette-controller";
 import { useCommandPaletteHotkey } from "./shell/use-command-palette-hotkey";
 import { FeedbackDialog } from "./shell/dialogs/feedback-dialog";
 import { onFeedbackDialogRequest } from "./shell/feedback-controller";
-import { onAppPaletteRequest } from "./shell/palette-requests";
+import { onAppPaletteRequest, requestTextSearch } from "./shell/palette-requests";
+import { FileSearch } from "./shell/file-search/file-search";
+import { selectedWords } from "./shell/file-search/selected-words";
+import { useFileSearchRequest } from "./shell/file-search/use-file-search-request";
 import { openChangelog } from "./features/update/changelog";
 import {
   nextWorkbenchColumnState,
@@ -145,7 +150,7 @@ import {
   saveStickyDefaults,
 } from "./shell/sticky-defaults";
 import { isEditableHotkeyTarget } from "./shell/editable-target";
-import { handleShortcutLetter } from "./shared/lib/shortcut-letter";
+import { useShortcut } from "./state/shortcuts";
 import { getSetting, setSetting } from "./platform/settings";
 import {
   useInviteDeepLink,
@@ -189,6 +194,7 @@ import { archivedSyncCleanupMessage, keepArchivedSyncFiles, removeArchivedSyncFi
 import { Button } from "./shared/ui/primitives/button";
 import { ReassignDialogHost } from "./features/team/reassign-dialog";
 import { LinkFilesDialogHost } from "./shell/file-links/link-files-dialog";
+import { ForkToWorkspaceDialogHost } from "./features/agent/fork-to-workspace-dialog";
 import { TooltipProvider } from "./shared/ui/primitives/tooltip";
 import { useInstantViewSwitch } from "./shared/ui/use-instant-view-switch";
 import {
@@ -726,6 +732,7 @@ function ShellRouter() {
     toggleSidebar,
     toggleRightPanel: toggleWorkbench,
     toggleBothSides,
+    searchText: () => requestTextSearch(selectedWords()),
   });
 
   // Git keys (⇧⌘P, ⇧⌘K, ⌥⌘L, ⇧⌘M, ⇧⌘X, ⇧⌘G, ⇧⌘C) act on the repository the
@@ -744,51 +751,31 @@ function ShellRouter() {
   );
   useGitShortcutKeys(gitShortcutTarget);
 
-  // ⇧⌥⌘T flips the resolved variant, not the stored mode: with the OS in dark
-  // mode, "system" and "dark" look identical, so cycling modes could look dead.
-  React.useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || !e.altKey || !e.shiftKey) return;
-      // Skipped inside editable surfaces, but pass through a focused
-      // terminal (see apps/desktop/src/renderer/shell/editable-target.ts).
-      if (isEditableHotkeyTarget(e.target)) return;
-      handleShortcutLetter(e, "t", () => {
-        setPrefs({ mode: getVariant() === "dark" ? "light" : "dark" });
-      });
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, []);
+  // Toggle theme flips the resolved variant, not the stored mode: with the OS in
+  // dark mode, "system" and "dark" look identical, so cycling modes could look dead.
+  useShortcut("toggle-theme", () => setPrefs({ mode: getVariant() === "dark" ? "light" : "dark" }), {
+    // Skipped inside editable surfaces, but pass through a focused
+    // terminal (see apps/desktop/src/renderer/shell/editable-target.ts).
+    when: (event) => !isEditableHotkeyTarget(event.target),
+  });
 
-  // ⌥⌘F opens the app's single feedback dialog; other surfaces summon it through
-  // feedback-controller. It fires inside editable surfaces too: the chord types
+  // Send feedback opens the app's single feedback dialog; other surfaces summon it
+  // through feedback-controller. Its key fires inside editable surfaces too: the chord types
   // nothing, and feedback often follows a composer problem.
   const [feedbackOpen, setFeedbackOpen] = React.useState(false);
   React.useEffect(
     () => onFeedbackDialogRequest(() => setFeedbackOpen(true)),
     [],
   );
-  React.useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || !e.altKey || e.shiftKey) return;
-      if (!isFeedbackConfigured()) return;
-      handleShortcutLetter(e, "f", () => setFeedbackOpen(true));
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, []);
+  useShortcut("send-feedback", () => setFeedbackOpen(true), { when: isFeedbackConfigured });
 
-  // ⌥⌘/ anywhere toggles the glass shortcuts palette. Unlike the chords above
-  // it fires inside editable surfaces too (⌥⌘/ types nothing, and the palette
-  // must open from — and close over — a focused composer). See
-  // apps/desktop/src/renderer/shell/use-shortcuts-hotkey.ts.
-  const [palette, setPalette] = React.useState<"commands" | "files" | "shortcuts" | null>(null);
+  const [palette, setPalette] = React.useState<"commands" | "files" | "text" | "shortcuts" | null>(null);
   const toggleShortcuts = React.useCallback(
     () => setPalette((prev) => prev === "shortcuts" ? null : "shortcuts"),
     [],
   );
   useShortcutsHotkey(toggleShortcuts);
-  // ⌘K and ⌘P both close an open command palette, whichever key opened it.
+  // Either key closes an open command palette, whichever one opened it.
   const toggleCommands = React.useCallback(
     () => setPalette((prev) => prev === "commands" || prev === "files" ? null : "commands"),
     [],
@@ -798,6 +785,7 @@ function ShellRouter() {
     [],
   );
   useCommandPaletteHotkey(toggleCommands, toggleFileSearch);
+  const textSearch = useFileSearchRequest(palette === "text", React.useCallback(() => setPalette("text"), []));
   // The sidebar's Search and Help buttons, and the menu bar's Help menu.
   React.useEffect(() => onAppPaletteRequest(setPalette), []);
   React.useEffect(() => {
@@ -852,6 +840,11 @@ function ShellRouter() {
           onShowShortcuts={() => setPalette("shortcuts")}
           revealWorkbench={revealWorkbench}
           toggleWorkbench={toggleWorkbench}
+        />}
+        {palette === "text" && <FileSearch
+          request={textSearch}
+          onDismiss={() => setPalette(current => current === "text" ? null : current)}
+          revealWorkbench={revealWorkbench}
         />}
       </AddProjectProvider>
       <ShortcutsPalette open={palette === "shortcuts"} onOpenChange={open => setPalette(current => open ? "shortcuts" : current === "shortcuts" ? null : current)} />
@@ -942,6 +935,7 @@ function MainShellBody({
   // Read-only history copies too, as the chat menus do.
   useCopyChatHotkey(activePage === "workspace");
   useCopyLinkHotkey(activeWorkspace, activePage === "workspace");
+  useArchiveWorkspaceHotkey(activeWorkspace, activePage === "workspace" && !activeAccessEnded);
   // With no repositories, Home and the workspace page open the Create page
   // beside the sidebar (its start banners add the first repository); so does
   // the workspace page with nothing chosen. Routing only: the saved page is
@@ -1246,6 +1240,7 @@ export function AppShellBody() {
           <CloudWorkspaceLifecycle />
           <ChatUnreadTracking />
           <ChatTitleBackfill />
+          <LimitResumeController />
           <McpSignInNotifications />
           <BrowserConfirmationController />
           <AgentControlConfirmationController />
@@ -1382,6 +1377,7 @@ export function AppShell() {
         {/* Team sharing 3B: one Reassign dialog, opened from a row, the details or a no-Creator refusal. */}
         <ReassignDialogHost />
         <LinkFilesDialogHost />
+        <ForkToWorkspaceDialogHost />
         <GithubAppNotifications />
         {/* Above the gate so a main-process-staged update can notify on the
             login screen too. Main owns checking/downloading even with no

@@ -66,7 +66,7 @@ const PANEL_PARAMS = {
   "git.remoteBranches": z.strictObject(workspace),
   "git.diff": z.strictObject({
     ...workspace, filePath: z.string().optional(), oldFilePath: z.string().optional(), mode: z.literal("worktree-vs-head").optional(), against: z.literal("HEAD").optional(),
-    base: z.undefined().optional(), head: z.undefined().optional(), rawPatch: flag, fullContext: flag, summaryLimit: z.int().nonnegative().optional(),
+    base: z.undefined().optional(), head: z.undefined().optional(), rawPatch: flag, patchOnly: flag, fullContext: flag, summaryLimit: z.int().nonnegative().optional(),
   }).refine(params => params.mode !== undefined || params.against !== undefined),
   "messages.window": z.strictObject({ chatId: id, limit: cap }),
   "messages.windowOlder": z.strictObject({ chatId: id, limit: cap, beforeMsgId: z.string().min(1) }),

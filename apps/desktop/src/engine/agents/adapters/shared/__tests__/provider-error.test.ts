@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { PROVIDER_OUTAGE_CODE } from "@zeros/protocol/provider-notice-policy";
 import { normalizeProviderError, providerErrorFailure } from "../provider-error";
 
 describe("normalizeProviderError", () => {
@@ -381,6 +382,56 @@ it("keeps how Claude's process ended, whatever else its message was read as", ()
     ["Usage limit reached", undefined],
   ] as const)
     expect(providerErrorFailure("claude", normalizeProviderError("claude", new Error(message)), "prompt").failure.exit).toEqual(exit && { ...exit, stderrTail: "" });
+});
+
+describe("a company's own outage", () => {
+  const failed = (provider: "claude" | "codex" | "cursor", error: unknown) =>
+    providerErrorFailure(provider, normalizeProviderError(provider, error), "prompt").failure;
+
+  it.each([
+    ["claude", { code: "overloaded", message: "API Error: Repeated 529 Overloaded errors. The API is at capacity." }, "transport-closed"],
+    ["claude", new Error("API Error: 500 Internal server error"), "transport-closed"],
+    ["codex", { codexErrorInfo: "internalServerError", message: "We're currently experiencing high demand, which may cause temporary errors." }, "transport-closed"],
+    ["codex", { codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 503 } }, message: "exceeded retry limit" }, "transport-closed"],
+    ["codex", { codexErrorInfo: "other", message: "unexpected status 503 Service Unavailable: upstream" }, "protocol-error"],
+    ["cursor", { status: 502, message: "Bad gateway" }, "transport-closed"],
+    ["cursor", { code: "unavailable", message: "[unavailable] The service is down for maintenance" }, "transport-closed"],
+  ] as const)("marks a %s server fault and keeps how it recovers: %j", (provider, error, kind) => {
+    const failure = failed(provider, error);
+    expect(failure).toMatchObject({ kind, providerCode: PROVIDER_OUTAGE_CODE });
+    const name = { claude: "Claude", codex: "Codex", cursor: "Cursor" }[provider];
+    expect(failure.message).toBe(`${name} is temporarily unavailable: ${(error as { message: string }).message}`);
+    expect(failure.advice).toBeUndefined();
+  });
+
+  it.each([
+    [{ code: "ENOTFOUND", message: "getaddrinfo ENOTFOUND api.example.test" }],
+    [{ code: "unavailable", message: "[unavailable] getaddrinfo ENOTFOUND api.example.test" }],
+    [new Error("connect ECONNREFUSED 192.0.2.1:443")],
+    [new Error("fetch failed")],
+    [new Error("Request timed out")],
+    [{ name: "APIConnectionError", message: "Connection error." }],
+    [{ status: 429, message: "Too many requests" }],
+    [{ code: "usage_limit_exceeded", message: "You've hit your usage limit." }],
+    [{ status: 401, message: "Invalid credentials" }],
+    [{ status: 400, message: "The tool returned: service overloaded" }],
+  ])("never blames the company for the person's own network, limit or sign-in: %j", (error) => {
+    for (const provider of ["claude", "codex", "cursor"] as const) expect(failed(provider, error).providerCode).toBeUndefined();
+  });
+
+  it("does not call a busy OpenAI server a rate limit, and never resends to it by itself", () => {
+    const failure = failed("codex", { codexErrorInfo: "serverOverloaded", message: "Selected model is at capacity. Please try a different model." });
+    expect(failure.message).toBe("Codex is temporarily unavailable: Selected model is at capacity. Please try a different model.");
+    expect(failure).toMatchObject({ kind: "rate-limited", providerCode: PROVIDER_OUTAGE_CODE });
+    expect(failure.advice).toBeUndefined();
+    expect(failure.retryAt).toBeUndefined();
+  });
+
+  it("does not point to OpenAI when Codex's own process on this computer is busy", () => {
+    const failure = failed("codex", new Error("Server overloaded; retry later."));
+    expect(failure).toMatchObject({ kind: "rate-limited", message: "Codex is temporarily unavailable: Server overloaded; retry later." });
+    expect(failure.providerCode).toBeUndefined();
+  });
 });
 
 describe("Cursor SDK 1.5 rate-limit detail", () => {

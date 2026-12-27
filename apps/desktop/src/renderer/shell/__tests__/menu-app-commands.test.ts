@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { runMenuAppCommand } from "../menu-app-commands";
 
 function handlers() {
-  return { openSettings: vi.fn(), toggleSidebar: vi.fn(), toggleRightPanel: vi.fn(), toggleBothSides: vi.fn() };
+  return { openSettings: vi.fn(), toggleSidebar: vi.fn(), toggleRightPanel: vi.fn(), toggleBothSides: vi.fn(), searchText: vi.fn() };
 }
 
 describe("runMenuAppCommand", () => {
@@ -11,6 +11,7 @@ describe("runMenuAppCommand", () => {
     ["toggle-sidebar", "toggleSidebar"],
     ["toggle-right-panel", "toggleRightPanel"],
     ["toggle-both-sides", "toggleBothSides"],
+    ["search-text", "searchText"],
   ] as const)("runs %s once, and nothing else", (command, handler) => {
     const run = handlers();
     runMenuAppCommand({ command }, run);

@@ -84,6 +84,16 @@ import ZerosCore
                 _ = try await transport.range(chat, request: .range(chatId: chat.chatID, fromIndex: 0, toIndex: CloudHistoryRequest.rangeLimit))
             },
             entry("history.since", CloudHistoryReply<CloudMessageDeltaResult>.self) { _ = try await transport.since(chat, revision: 1) },
+            entry("history.prompts", CloudHistoryReply<CloudSentMessages>.self) { _ = try await transport.sentMessages(chat) },
+            entry("chats.rename", CloudChatEditReply.self) { _ = try await transport.editChat(chat, .rename("Example title")) },
+            entry("chats.close", CloudChatEditReply.self) { _ = try await transport.editChat(chat, .closed(true)) },
+            entry("workspaces.archive", CloudWorkspaceResponse.self) {
+                _ = try await transport.archiveWorkspace(key, idempotencyKey: Self.request)
+            },
+            entry("repositories.behavior", RepositoryPrompts.self) {
+                _ = try await transport.repositoryPrompts(owner, repository: "example/project")
+            },
+            entry("organization.members", CloudMembers.self) { _ = try await transport.members(owner) },
         ]
     }
 

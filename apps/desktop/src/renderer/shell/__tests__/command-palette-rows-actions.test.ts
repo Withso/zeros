@@ -93,13 +93,13 @@ describe("archive and unarchive from the palette", () => {
     expect(ids({ workspace: { ...local, present: false } })).not.toContain("action:unarchive-workspace");
   });
 
-  it("finds Archive workspace by typing archive", () => {
+  it("finds Archive workspace by typing archive, with its key", () => {
     const rows = selectPaletteEntries(
       actionPaletteEntries(paletteCapabilities(input)),
       "all",
       "archive",
     );
-    expect(rows[0]?.id).toBe("action:archive-workspace");
+    expect(rows[0]).toMatchObject({ id: "action:archive-workspace", shortcut: "⇧⌘A" });
   });
 
   it("marks archived rows for ⌘Enter Unarchive unless the account cannot manage them", () => {

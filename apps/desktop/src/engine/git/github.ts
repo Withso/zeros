@@ -44,6 +44,7 @@ import { refExists } from "./default-branch";
 import { resolveRepoGit } from "../settings/repo-git";
 import { githubRemoteIdentity, type GithubRemoteIdentity } from "../db/projects";
 import { push } from "./ops";
+import { mapBounded } from "./bounded-parallel";
 import type { PR, PrBranchDeletion, PrLabel, PrPerson, PrState } from "./types";
 import { setGitCredentialSource } from "./credential-broker";
 import { CHECK_ANNOTATIONS_PAGE, checkRunAnnotationsReason, checkRunReason } from "../../../shared/check-run-reason";
@@ -62,6 +63,7 @@ import {
   type GithubCredential,
   type GithubCredentialHealth,
 } from "@zeros/protocol/github-auth";
+import { readGithubIssue, readGithubIssueList, type GithubIssue, type GithubIssueList, type GithubIssueRead } from "@zeros/protocol/github-issues";
 import type { RunFileOptions, RunFileResult } from "./git-exec";
 
 /** Lazy module cache for @octokit/rest. The module is resolved once
@@ -2294,6 +2296,30 @@ export async function listUserRepositories(): Promise<GithubRepositoryRow[]> {
   }));
 }
 
+const readIssues: GithubIssueRead = (path, schema) => withAuthRetry(async oct => {
+  try { return schema.parse((await oct.request(`GET ${path}`)).data); } catch (error) {
+    // The repository was just read, so this is an issue that was deleted.
+    if (githubStatus(error) === 404 || githubStatus(error) === 410) return null;
+    throw error;
+  }
+});
+async function issueRepository(repository: { owner: string; repo: string }) {
+  const { data } = await withAuthRetry(oct => oct.repos.get(repository));
+  return { path: `/repos/${data.full_name}`, fullName: data.full_name, hasIssues: data.has_issues };
+}
+
+export async function listIssues(opts: { owner: string; repo: string; search?: string }): Promise<GithubIssueList> {
+  const list = await readGithubIssueList(readIssues, await issueRepository({ owner: opts.owner, repo: opts.repo }), opts.search);
+  if (!list) throw new GitError({ code: "NETWORK_ERROR", message: "Issues couldn't be loaded. Try again." });
+  return list;
+}
+
+export async function getIssue(opts: { owner: string; repo: string; number: number }): Promise<GithubIssue> {
+  const issue = await readGithubIssue(readIssues, await issueRepository({ owner: opts.owner, repo: opts.repo }), opts.number);
+  if (!issue) throw new GitError({ code: "VALIDATION_FAILED", message: "This issue is no longer in this repository." });
+  return issue;
+}
+
 export interface ListPrsOptions {
   /** Owner/repo from the originUrl. Different IPC shape from PR write
    *  ops because the listing isn't tied to a single workspace. */
@@ -2357,6 +2383,14 @@ export interface PrDeployment {
   url: string | null;
 }
 
+/** What a list without GitHub's Checks API holds: GitHub Actions jobs and commit statuses. */
+export interface PrChecksPartial {
+  /** Permissions the token is missing; each would add checks to the list. */
+  refused: Array<"actions" | "statuses">;
+  /** Required checks missing from the list: not reported yet, or not readable with this token. */
+  unseen: string[];
+}
+
 export interface PrChecksResult {
   checks: PrCheck[];
   deployments: PrDeployment[];
@@ -2364,8 +2398,10 @@ export interface PrChecksResult {
   passed: number;
   failed: number;
   pending: number;
-  /** Required checks that have not reported on the head commit yet. */
+  /** Required checks that have not reported on the head commit yet. Absent from a partial list, which cannot tell. */
   expected?: Array<{ name: string }>;
+  /** Present when the token cannot read every check. */
+  partial?: PrChecksPartial;
 }
 
 /** The check names the base branch requires, from classic branch protection
@@ -2450,10 +2486,78 @@ async function headCommitDeployments(nodeId: string, sha: string): Promise<Githu
   return commit?.oid === sha ? commit.deployments?.nodes ?? [] : [];
 }
 
+/** GitHub offers fine-grained tokens no Checks permission, so it refuses them check runs in private repositories
+ *  whatever the person allows. Any other connection's refusal can be fixed on GitHub and stays an error. */
+function refusedToFineGrainedToken(error: unknown): boolean {
+  return isGitError(error) && error.code === "GITHUB_FORBIDDEN_SCOPE" &&
+    cachedOctokitToken?.startsWith("github_pat_") === true;
+}
+
+// Bounds on reading a commit's checks as GitHub Actions jobs. Keep in sync with apps/control-plane/src/cloud/github-api.ts.
+const MAX_JOB_RUNS = 30;
+const MAX_JOB_PAGES = 3;
+const JOB_READ_CONCURRENCY = 6;
+/** Finished runs' jobs, per credential. A re-run is a new attempt, so an attempt's finished jobs never change. */
+const finishedRunJobs = new WeakMap<OctokitClass, Map<string, PrCheck[]>>();
+
+async function workflowRunJobs(
+  oct: OctokitClass,
+  owner: string,
+  repo: string,
+  run: { id: number; run_attempt?: number; status: string | null },
+): Promise<PrCheck[]> {
+  let finished = finishedRunJobs.get(oct);
+  if (!finished) finishedRunJobs.set(oct, finished = new Map());
+  const key = JSON.stringify([owner, repo, run.id, run.run_attempt ?? 1]);
+  const known = run.status === "completed" ? finished.get(key) : undefined;
+  if (known) return known.map((check) => ({ ...check }));
+  const checks: PrCheck[] = [];
+  for (let page = 1; page <= MAX_JOB_PAGES; page++) {
+    const { data } = await oct.actions.listJobsForWorkflowRun({
+      owner, repo, run_id: run.id, filter: "latest", per_page: 100, page,
+    });
+    for (const job of data.jobs) {
+      checks.push({
+        name: job.name,
+        checkRunId: job.id,
+        status: job.status,
+        conclusion: job.conclusion,
+        detailsUrl: job.html_url,
+        startedAt: job.started_at ? new Date(job.started_at).getTime() : null,
+        completedAt: job.completed_at ? new Date(job.completed_at).getTime() : null,
+        rerunnable: true,
+      });
+    }
+    if (data.jobs.length < 100) break;
+  }
+  // A run held for approval also reads as completed, with no jobs until someone approves it.
+  if (run.status === "completed" && checks.length > 0 && checks.every((check) => check.conclusion !== null)) {
+    finished.set(key, checks.map((check) => ({ ...check })));
+    while (finished.size > 128) finished.delete(finished.keys().next().value!);
+  }
+  return checks;
+}
+
+/** The commit's GitHub Actions jobs as checks, newest first. A job and its check run share their ID, name, status and
+ *  conclusion, and jobs need only the Actions permission. */
+async function workflowJobChecks(owner: string, repo: string, sha: string): Promise<PrCheck[]> {
+  const runs = await withAuthRetry(
+    (oct) => oct.actions.listWorkflowRunsForRepo({ owner, repo, head_sha: sha, per_page: MAX_JOB_RUNS }),
+    ["actions.listWorkflowRunsForRepo", owner, repo, sha, MAX_JOB_RUNS],
+  );
+  const jobs = await mapBounded(runs.data.workflow_runs, JOB_READ_CONCURRENCY, (run) =>
+    withAuthRetry(
+      (oct) => workflowRunJobs(oct, owner, repo, run),
+      ["actions.workflowRunJobs", owner, repo, run.id, run.run_attempt ?? 1, run.status],
+    ));
+  return jobs.flat().sort((a, b) => b.checkRunId! - a.checkRunId!);
+}
+
 /** CI checks + deploy/preview statuses for a PR's head commit. Combines
  *  the Checks API (GitHub Actions etc.) with commit statuses (where
  *  external preview-deploy providers report, carrying target_url) and the
- *  commit's GitHub deployments. */
+ *  commit's GitHub deployments. A fine-grained token that is refused the
+ *  Checks API gets the Actions jobs in its place, marked `partial`. */
 export async function getPrChecks(opts: {
   workspaceId: string;
   prNumber: number;
@@ -2468,11 +2572,31 @@ export async function getPrChecks(opts: {
   const requiredNames = base ? requiredCheckNames(owner, repo, base).catch(() => null) : Promise.resolve(null);
   const nodeId = (pr.data as { node_id?: string }).node_id;
   const githubDeployments = nodeId ? headCommitDeployments(nodeId, sha).catch(() => []) : Promise.resolve([]);
+  const refused = { checks: false, actions: false, statuses: false };
+  const allowRefusal = (read: keyof typeof refused) => (error: unknown): null => {
+    if (!refusedToFineGrainedToken(error)) throw error;
+    refused[read] = true;
+    return null;
+  };
   const [runs, statuses, required, deploymentNodes] = await Promise.all([
     withAuthRetry((oct) =>
       oct.checks.listForRef({ owner, repo, ref: sha, per_page: 100 }),
       ["checks.listForRef", owner, repo, sha, 100],
-    ),
+    ).then((reply) => reply.data.check_runs.map((c): PrCheck => {
+      const reason = checkRunReason(c.conclusion, c.output);
+      return {
+        name: c.name,
+        checkRunId: c.id,
+        status: c.status,
+        conclusion: c.conclusion,
+        detailsUrl: c.details_url ?? c.html_url ?? null,
+        startedAt: c.started_at ? new Date(c.started_at).getTime() : null,
+        completedAt: c.completed_at ? new Date(c.completed_at).getTime() : null,
+        rerunnable: c.app?.slug === "github-actions",
+        ...(reason ? { reason } : {}),
+      };
+    })).catch(allowRefusal("checks"))
+      .then((checks) => checks ?? workflowJobChecks(owner, repo, sha).catch(allowRefusal("actions"))),
     withAuthRetry((oct) =>
       oct.repos.listCommitStatusesForRef({
         owner,
@@ -2481,29 +2605,16 @@ export async function getPrChecks(opts: {
         per_page: 100,
       }),
       ["repos.listCommitStatusesForRef", owner, repo, sha, 100],
-    ),
+    ).catch(allowRefusal("statuses")),
     requiredNames,
     githubDeployments,
   ]);
-  const checks: PrCheck[] = runs.data.check_runs.map((c) => {
-    const reason = checkRunReason(c.conclusion, c.output);
-    return {
-      name: c.name,
-      checkRunId: c.id,
-      status: c.status,
-      conclusion: c.conclusion,
-      detailsUrl: c.details_url ?? c.html_url ?? null,
-      startedAt: c.started_at ? new Date(c.started_at).getTime() : null,
-      completedAt: c.completed_at ? new Date(c.completed_at).getTime() : null,
-      rerunnable: c.app?.slug === "github-actions",
-      ...(reason ? { reason } : {}),
-    };
-  });
+  const checks: PrCheck[] = runs ?? [];
   // Commit statuses: keep only the latest per context (the API returns
   // newest-first). Surface deploy-like contexts as deployment cards.
   const seen = new Set<string>();
   const statusDeployments: PrDeployment[] = [];
-  for (const s of statuses.data) {
+  for (const s of statuses?.data ?? []) {
     if (seen.has(s.context)) continue;
     seen.add(s.context);
     const isDeployment = DEPLOYMENT_CONTEXT.test(s.context);
@@ -2527,12 +2638,15 @@ export async function getPrChecks(opts: {
     }
   }
   const deployments = mergeDeploymentCards(statusDeployments, deploymentNodes);
-  let expected: Array<{ name: string }> | undefined;
+  let missing: string[] | undefined;
   if (required) {
     for (const check of checks) check.required = required.has(check.name);
     const reported = new Set(checks.map((check) => check.name));
-    expected = [...required].filter((name) => !reported.has(name)).map((name) => ({ name }));
+    missing = [...required].filter((name) => !reported.has(name));
   }
+  const partial: PrChecksPartial | undefined = refused.checks || refused.statuses
+    ? { refused: (["actions", "statuses"] as const).filter((read) => refused[read]), unseen: missing ?? [] }
+    : undefined;
   const isPass = (c: PrCheck) =>
     c.conclusion === "success" ||
     c.conclusion === "neutral" ||
@@ -2552,7 +2666,7 @@ export async function getPrChecks(opts: {
     passed: checks.filter(isPass).length,
     failed: checks.filter(isFail).length,
     pending: checks.filter((c) => c.conclusion === null).length,
-    ...(expected ? { expected } : {}),
+    ...(partial ? { partial } : missing ? { expected: missing.map((name) => ({ name })) } : {}),
   };
 }
 
@@ -2686,8 +2800,13 @@ export async function getPrCommits(opts: {
           }
         }`,
         { owner, repo, number: opts.prNumber },
-      );
-      return q.repository?.pullRequest?.commits?.nodes ?? [];
+      ).catch((error: unknown) => {
+        // A token refused the check rollups still gets every other field beside the error.
+        const partial = (error as { data?: PrCommitStatsQuery } | null)?.data;
+        if (partial?.repository?.pullRequest?.commits) return partial;
+        throw error;
+      });
+      return (q.repository?.pullRequest?.commits?.nodes ?? []).filter((node) => node?.commit);
     }).catch(() => []),
   ]);
   const bySha = new Map(stats.map((n) => [n.commit.oid, n.commit]));
@@ -2841,6 +2960,7 @@ export async function addPrComment(
 const inlineReview = createGithubInlineReviewService({
   repository: workspaceRemote,
   withAuth: withAuthRetry,
+  refusedToToken: refusedToFineGrainedToken,
 });
 export const getPrInlineReview = inlineReview.get;
 export const getPrReviewDiff = inlineReview.diff;

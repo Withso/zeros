@@ -29,20 +29,26 @@ describe("the sidebar's Team sharing sections", () => {
     expect(sectionOf(workspace("/studio/a", "/studio"))).toBe("mine");
   });
 
-  it("builds Pinned, My workspaces and Following, with only My workspaces keeping empty repositories, and unique keys", () => {
+  it("puts a teammate's workspace in the section the person moved it to, followed or not, unless it is pinned", () => {
+    const own = [{ id: "own-week" as const, name: "This week", workspaceIds: [1, 2, 3, 4].map(key), collapsed: false }];
+    const placed = sidebarSectionLookup(documents, me, new Set(), own);
+    expect([1, 2, 3, 4, 5].map(n => placed(workspace(key(n))))).toEqual(["own-week", "own-week", "own-week", "pinned", "mine"]);
+  });
+
+  it("builds Pinned, Following and always last My workspaces, with only My workspaces keeping empty repositories, and unique keys", () => {
     // The section lookup is covered above; here rows are Local paths so project resolution is plain.
     const rows = [1, 2, 3, 4].map(n => workspace(`/studio/w${n}`, "/studio"));
     const of = (row: Workspace) => sectionOf(workspace(key(Number(row.path.slice(-1)))));
     for (const filter of ["grouped", "ungrouped", "status"] as const) {
       const sections = buildSidebarSections({ filter, projects: [project, other], workspaces: rows, pending: [], sectionOf: of, sharing: true });
-      expect(sections.map(section => section.id)).toEqual(["pinned", "mine", "following"]);
+      expect(sections.map(section => section.id)).toEqual(["pinned", "following", "mine"]);
       const ids = (section: number) => sidebarWorkspaceItems(sections[section]!.entries).map(item => item.kind === "workspace" ? item.workspace.path : "");
-      expect([ids(0), ids(1), ids(2)]).toEqual([["/studio/w4"], ["/studio/w1"], ["/studio/w2"]]);
+      expect([ids(0), ids(1), ids(2)]).toEqual([["/studio/w4"], ["/studio/w2"], ["/studio/w1"]]);
       const keys = sections.flatMap(section => section.entries.map(entry => entry.key));
       expect(new Set(keys).size).toBe(keys.length);
       if (filter === "grouped") {
         expect(sections[0]!.entries.map(entry => entry.key)).toEqual(["pinned:project:local-repo"]);
-        expect(sections[1]!.entries.map(entry => entry.kind)).toEqual(["repository", "repository"]);
+        expect(sections[2]!.entries.map(entry => entry.kind)).toEqual(["repository", "repository"]);
       }
     }
     // Nothing pinned or followed: only My workspaces.

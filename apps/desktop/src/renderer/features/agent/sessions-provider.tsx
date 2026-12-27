@@ -7,7 +7,7 @@ import { backfillLocalPromptTranscript, LocalPromptRecoveryError, requestLocalPr
 // in sessions-store.ts, whose selectors keep one chat's stream from
 // re-rendering another's components.
 
-import { queuedMessagesInSendOrder, SendQueue, type QueuePauseReason } from "./send-queue";
+import { queuedMessagesInSendOrder, QueueHolds, SendQueue, type QueuePauseReason } from "./send-queue";
 import { withoutQueueSkillMetadata } from "./composer-editor/segments";
 import { localQueueJournal, localQueuedPrompt, restoredLocalQueue } from "./local-queue-journal";
 import { AGENT_UPDATE_BACKLOG_LIMIT, createAgentUpdateFlushScheduler } from "./agent-update-flush-scheduler";
@@ -39,7 +39,6 @@ import type {
   AgentAgentInitializedMessage,
   AgentErrorMessage,
   AgentGoalChangedMessage,
-  AgentSessionUpdateMessage,
   AgentConfigurationProvenanceMessage,
   AgentModeChangedMessage,
   AgentMemoryResetCompleteMessage,
@@ -57,6 +56,7 @@ import type {
   AgentSteeredMessage,
   WorkspaceResponseMessage,
 } from "../../platform/bridge/messages";
+import { publishLocalQueue, replayLocalQueues } from "./local-queue-presence";
 import { useBridge } from "../../platform/bridge/use-bridge";
 import { getActiveBridge } from "../../platform/bridge/active-bridge";
 import { refreshAgentModelCatalog } from "./refresh-agent-model-catalog";
@@ -83,7 +83,9 @@ import { chatChangeTargets } from "../../state/chat-change-targets";
 import { TranscriptRereads, transcriptNoticeReader } from "./transcript-rereads";
 import { CloudCatchUp, isCloudCatchUp } from "./cloud-catch-up";
 import { mergeStreamingWindow } from "./cloud-stream-gap";
-import { subscribeChatsInView } from "./chat-unread";
+import type { LocalToolFrame } from "../../../../shared/local-tool-output";
+import { LocalToolResults } from "./local-tool-results";
+import { chatInView, subscribeChatsInView } from "./chat-unread";
 import { BackgroundTaskSnapshots, backgroundBlocksPrompt, hasBackgroundAgentWork, loadedBackgroundTaskState } from "./background-task-state";
 import { cloudSessionMetadata } from "./cloud-session-metadata";
 import {
@@ -152,7 +154,7 @@ import {
   buildAdditionalDirsSystemInstruction,
   prependSystemInstruction,
 } from "@zeros/protocol/system-instructions";
-import { legacyProviderBinding, sameProviderBinding } from "@zeros/protocol/identities";
+import { legacyProviderBinding, sameProviderBinding, type ProviderBinding } from "@zeros/protocol/identities";
 import { resolveBridgeWorkspaceIdForCwd } from "../../platform/bridge/workspace-id-resolver";
 import { CONVERSATION_REPLAY_CAPABILITY, synthesizeReplayPrompt } from "@zeros/protocol/conversation-replay";
 import { activeProviderTurnId } from "./turn-grouping";
@@ -166,7 +168,7 @@ import { isRunnableAgent } from "./agent-runnable";
 import { messageToEditorContent } from "./composer-editor/reconstruct";
 import { encodeAttachments } from "./encode-attachments";
 import { countPromptAttachments } from "./attachment-reference";
-import { ActionsCtx, type SessionsActions, type CloudQueuedPrompt } from "./sessions-context";
+import { ActionsCtx, type AgentRestartResult, type SessionsActions, type CloudQueuedPrompt } from "./sessions-context";
 import { registerAttachmentSourceOwner } from "./attachment-source-retention";
 import { questionRequestIsBrowserApproval } from "./pending-question-tools";
 import { nativeInvoke, nativeListen, onNativeBeforeQuit } from "../../platform/runtime";
@@ -514,6 +516,7 @@ export function AgentSessionsProvider({
   const capabilityRefreshInFlightRef = useRef(
     new Map<string, Promise<boolean>>(),
   );
+  const agentRestartsRef = useRef(new Map<string, Promise<AgentRestartResult>>());
 
   // The key of the loadIntoChat flight registered in ensureInFlightRef. Boot
   // effects re-call loadIntoChat with the same agent and binding while it warms;
@@ -936,9 +939,15 @@ export function AgentSessionsProvider({
     });
     const unsubChats = useWorkspaceStore.subscribe((next, previous) => { if (next.chats !== previous.chats) adoption.chatsChanged(); });
 
+    const readTool = (bridge as Partial<Pick<WorkspaceRuntimeClient, "readLocalTool">>).readLocalTool?.bind(bridge);
+    const localTools = readTool ? new LocalToolResults(getStore,
+      chatId => document.visibilityState !== "hidden" && chatInView(chatId),
+      readTool, useSessionsStore.subscribe) : null;
+    const offTools = localTools && subscribeChatsInView(localTools.shown);
+    if (localTools) document.addEventListener("visibilitychange", localTools.shown);
     const unsubUpdate = bridge.on("AGENT_SESSION_UPDATE", (raw) => {
       cloudPrompts.observe(raw);
-      const msg = raw as AgentSessionUpdateMessage;
+      const msg = raw as LocalToolFrame;
       const state = useSessionsStore.getState();
       const sessionUpdate = msg.notification.update as {
         sessionUpdate?: string;
@@ -1104,6 +1113,31 @@ export function AgentSessionsProvider({
         )
           turnProducedOutputRef.current.set(chatId, true);
       }
+      const update = msg.notification.update;
+      if (localTools && chatId && (update.sessionUpdate === "tool_result_retraction" || update.sessionUpdate === "message_retraction")) {
+        localTools.retract(chatId, sourceExecution,
+          update.sessionUpdate === "tool_result_retraction" ? update.toolCallIds : update.messageIds);
+      }
+      if (localTools && chatId && (update.sessionUpdate === "tool_call_update" || update.sessionUpdate === "tool_call")) {
+        const start = update.sessionUpdate === "tool_call";
+        const settled = update.status === "completed" || update.status === "failed";
+        if (settled) localTools.completed(chatId, sourceExecution, update.toolCallId);
+        const slot = state.sessions[chatId];
+        const loading = slot?.transcriptState === "loading" && (start || settled);
+        const compact = msg.localToolResult === `tool-${update.toolCallId}`;
+        if ((compact || loading) && !parseCloudScopedId(chatId) && !isCloudWorkspace(slot?.cwd ?? "") &&
+            !isRemoteSession(chatId, sourceExecution, ...slotIdentities(slot))) {
+          if (loading) localTools.duringLoad(chatId, sourceExecution, update.toolCallId, msg.notification);
+          // Mark a cold/loading transcript dirty before hydration can finish.
+          // A resident start must likewise precede its saved result.
+          const resident = slot?.transcriptState === "resident";
+          if (!resident || start) updateBuffer.push({ ...msg.notification, chatId } as SessionNotification);
+          scheduler.flushNow();
+          if (resident && msg.localToolResult)
+            localTools.changed(chatId, sourceExecution, msg.localToolResult, update.toolCallId, msg.notification);
+          return;
+        }
+      }
       // Carry the engine's chatId through the rAF buffer so applyBridgeUpdate
       // routes by it too (same anti-drop reasoning as above).
       updateBuffer.push(
@@ -1111,7 +1145,6 @@ export function AgentSessionsProvider({
           ? ({ ...msg.notification, chatId: msg.chatId } as SessionNotification)
           : msg.notification,
       );
-      const update = msg.notification.update;
       const tail = chatId ? state.sessions[chatId]?.messages.at(-1) : undefined;
       const firstLocalText = update.sessionUpdate === "agent_message_chunk" && update.content.type === "text" &&
         !!update.content.text && (tail?.kind !== "text" || tail.role !== "agent" || !tail.text ||
@@ -1283,6 +1316,11 @@ export function AgentSessionsProvider({
       scheduler.flushNow();
       unsubChats();
       unsubUpdate();
+      offTools?.();
+      if (localTools) {
+        document.removeEventListener("visibilitychange", localTools.shown);
+        localTools.stop();
+      }
       unsubCreated();
       unsubLoaded();
       unsubOutboxReady();
@@ -1482,9 +1520,17 @@ export function AgentSessionsProvider({
     const reason = queue.pauseReason(chatId);
     void localQueueJournal().write(chatId, entries, reason === "unconfirmed" ? "reload" : reason).catch(() => { /* The in-memory queue still sends; only restart recovery is lost. */ });
   }, [getStore, isLocalQueueChat]);
+  const publishQueue = useCallback((chatId: string) => {
+    const pending = !!sendQueueRef.current.get(chatId)?.length;
+    // Until the journal read completes, an empty in-memory queue proves nothing.
+    if ((pending || localQueueReadRef.current.has(chatId)) && isLocalQueueChat(chatId))
+      publishLocalQueue(bridge, chatId, pending);
+  }, [bridge, isLocalQueueChat]);
   useEffect(() => {
     const queue = sendQueueRef.current;
+    const unsubscribe = replayLocalQueues(bridge, localQueueReadRef.current, queue, publishQueue);
     queue.onChange = chatId => {
+      publishQueue(chatId);
       if (localQueueSavesRef.current.has(chatId)) return;
       localQueueSavesRef.current.add(chatId);
       queueMicrotask(() => {
@@ -1492,8 +1538,8 @@ export function AgentSessionsProvider({
         saveLocalQueue(chatId);
       });
     };
-    return () => { queue.onChange = undefined; };
-  }, [saveLocalQueue]);
+    return () => { unsubscribe?.(); queue.onChange = undefined; };
+  }, [bridge, publishQueue, saveLocalQueue]);
   /** Bring back a Local chat's saved follow-ups once its history is resident.
    * They return paused, in the queue card, so nothing is sent until the user
    * chooses Send now. A queue that was still flowing reads as paused by the reload. */
@@ -1508,11 +1554,11 @@ export function AgentSessionsProvider({
     const queued = sendQueueRef.current.get(chatId) ?? [];
     const known = new Set([...queued.map(entry => entry.bubbleId), ...slot.messages.map(message => message.id)]);
     const { entries, bubbles } = restoredLocalQueue(chatId, saved.entries, known);
-    if (entries.length === 0) { saveLocalQueue(chatId); return; }
+    if (entries.length === 0) { saveLocalQueue(chatId); publishQueue(chatId); return; }
     getStore().patchSession(chatId, { messages: [...slot.messages, ...bubbles] });
     sendQueueRef.current.set(chatId, [...queued, ...entries]);
     pauseQueue(chatId, sendQueueRef.current.pauseReason(chatId) ?? saved.pauseReason ?? "reload");
-  }, [getStore, isLocalQueueChat, pauseQueue, saveLocalQueue]);
+  }, [getStore, isLocalQueueChat, pauseQueue, publishQueue, saveLocalQueue]);
   const restoreLocalQueueRef = useRef(restoreLocalQueue);
   restoreLocalQueueRef.current = restoreLocalQueue;
   /** Closing, resetting or switching a chat discards its follow-ups, in memory
@@ -1569,9 +1615,9 @@ export function AgentSessionsProvider({
   const flushBubbleRef = useRef(new Map<string, QueuedPromptDispatch>());
 
   /** Chats whose queue is held while the user edits a queued message, so a
-   *  settling turn cannot send the edit target. releaseQueue drains when idle
-   *  and ready. */
-  const queueHeldRef = useRef(new Set<string>());
+   *  settling turn cannot send the edit target, or while the agent restarts.
+   *  releaseQueue drains when idle and ready. */
+  const queueHeldRef = useRef(new QueueHolds());
 
   /** chatId → cancel generation. Bumped by every cancel() and re-read by an
    *  in-flight sendPrompt after each await, so a Stop is honoured even while the
@@ -3994,7 +4040,7 @@ export function AgentSessionsProvider({
             if (windowed.length) getStore().patchSession(chatId, { messages: mergeWindowedTail(fresh.messages, windowed) });
           }
           if (!cloudSend && resp.stopReason !== "cancelled" && current.agentId === "claude" &&
-              getAgentsSnapshot()?.some(agent => agent.id === "claude" && agent.bedrockRegion && agent.authenticated === false)) {
+              getAgentsSnapshot()?.some(agent => agent.id === "claude" && (agent.bedrockRegion || agent.vertexRegion) && agent.authenticated === false)) {
             void refreshAgents(listAgents).catch(() => {});
           }
 
@@ -4675,8 +4721,14 @@ export function AgentSessionsProvider({
     [bridge, getStore, cancelStalledAdmission, evictUnretainedTranscripts, pauseQueue, cloudPrompts, migrateCloudSends],
   );
 
-  const recoverCloudPrompt = useCallback<SessionsActions["recoverCloudPrompt"]>(async (chatId, turnId, retry = false) => {
-    if (cloudPrompts.available(chatId)) return cloudPrompts.recover(chatId, turnId, retry);
+  const recoverCloudPrompt = useCallback<SessionsActions["recoverCloudPrompt"]>(async (chatId, turnId, retry = false, resumeAs) => {
+    if (resumeAs) {
+      // A teammate's later message isn't among this person's receipts, so read the conversation again too.
+      await reconcileChatMessagesRef.current(chatId);
+      const slot = getStore().sessions[chatId];
+      if (!cloudPrompts.available(chatId) || !slot || (lastUserPrompt(slot.messages) ?? slot.leadingPrompt)?.id !== turnId) return true;
+    }
+    if (cloudPrompts.available(chatId)) return cloudPrompts.recover(chatId, turnId, retry, resumeAs);
     const original = getStore().sessions[chatId];
     if (!isCloudWorkspace(original?.cwd)) return false;
     if (!original?.agentId || !(bridge instanceof WorkspaceRuntimeClient))
@@ -5433,7 +5485,7 @@ export function AgentSessionsProvider({
 
   const releaseQueue = useCallback<SessionsActions["releaseQueue"]>(
     (chatId) => {
-      queueHeldRef.current.delete(chatId);
+      queueHeldRef.current.delete(chatId, "edit");
       // The turn may have settled while the queue was parked (the finally
       // skipped its drain) — pick the flush back up if the chat is idle.
       drainNextQueued(chatId);
@@ -6825,6 +6877,105 @@ export function AgentSessionsProvider({
     };
   }, [loadIntoChat]);
 
+  /** End this chat's execution and resume the same conversation in a new one,
+   *  which starts with today's MCP servers, skills, settings and environment.
+   *  False only when `ifIdle` found work running: then nothing was ended. */
+  const resumeInNewExecution = useCallback(
+    async (chatId: string, agentId: string, providerBinding: ProviderBinding | null, { ifIdle }: { ifIdle: boolean }): Promise<boolean> => {
+      if (!bridge) return true;
+      const initial = getStore().sessions[chatId]!;
+      const executionId = initial.executionId ?? initial.sessionId;
+      // Publish a non-sendable state synchronously. If the user presses Enter
+      // during the close acknowledgement window, normal sendPrompt queues it
+      // and loadIntoChat drains it after the same durable thread is resumed.
+      getStore().patchSession(chatId, {
+        status: "warming",
+        error: null,
+        failure: null,
+      });
+      const ownsSlot = () => {
+        const current = getStore().sessions[chatId];
+        return !!current && current.agentId === initial.agentId &&
+          (current.executionId === executionId || current.sessionId === executionId);
+      };
+      try {
+        const closed = await bridge.request<
+          AgentSessionClosedMessage | AgentErrorMessage
+        >(
+          {
+            type: "AGENT_CLOSE_SESSION",
+            agentId,
+            chatId,
+            ...closeRouteForSession(initial),
+            ...(ifIdle ? { localCapabilityRefresh: true } : {}),
+          },
+          { timeoutMs: 30_000 },
+        );
+        if (closed.type === "AGENT_ERROR") {
+          if (ifIdle && closed.localCapabilityRefreshDeferred) {
+            if (ownsSlot() && getStore().sessions[chatId]?.status === "warming") {
+              getStore().patchSession(chatId, { status: "ready" });
+              drainOrDropQueue(chatId);
+            }
+            return false;
+          }
+          throw new Error(closed.message);
+        }
+
+        // A replacement lifecycle won the slot while the close was pending.
+        // Never resume over it. A send queued behind our warming state keeps
+        // the same execution identity and is deliberately allowed through.
+        if (!ownsSlot()) return true;
+        flushLocalNotificationsRef.current(chatId);
+
+        const chat = useWorkspaceStore
+          .getState()
+          .chats.find((candidate) => candidate.id === chatId);
+        const adopted = await loadIntoChat(chatId, agentId, providerBinding, {
+          agentName: initial.agentName ?? agentId,
+          cwd: initial.cwd ?? chat?.folder ?? undefined,
+          env: chat ? envForChat(chat, initial.initialize) : undefined,
+        });
+        // A native binding that disappeared is handled by loadIntoChat's
+        // existing session-expired path. Do not create a cold replacement:
+        // that would violate the user's durable-conversation boundary.
+        if (!adopted && providerBinding) {
+          const slot = getStore().sessions[chatId];
+          if (slot?.status === "warming") {
+            const providerName = initial.agentName ?? agentId;
+            const message = `${providerName} could not resume this conversation.`;
+            getStore().patchSession(chatId, {
+              status: "failed",
+              error: message,
+              failure: {
+                kind: "session-expired",
+                stage: "loadSession",
+                message,
+              },
+            });
+            drainOrDropQueue(chatId);
+          }
+        }
+      } catch (error) {
+        if (ownsSlot()) {
+          const failure = classifyRpcError({
+            agentId,
+            stage: "loadSession",
+            error,
+          });
+          getStore().patchSession(chatId, {
+            status: statusForFailure(failure),
+            error: failure.message,
+            failure,
+          });
+          drainOrDropQueue(chatId);
+        }
+      }
+      return true;
+    },
+    [bridge, drainOrDropQueue, getStore, loadIntoChat],
+  );
+
   const refreshProviderCapabilities = useCallback<
     SessionsActions["refreshProviderCapabilities"]
   >(
@@ -6861,111 +7012,12 @@ export function AgentSessionsProvider({
         return false;
       }
 
-      const work = (async (): Promise<boolean> => {
-        // Publish a non-sendable state synchronously. If the user presses Enter
-        // during the close acknowledgement window, normal sendPrompt queues it
-        // and loadIntoChat drains it after the same durable thread is resumed.
-        getStore().patchSession(chatId, {
-          status: "warming",
-          error: null,
-          failure: null,
-        });
-        try {
-          const localRefresh = bridge.executionIdentity?.kind === "local";
-          const closed = await bridge.request<
-            AgentSessionClosedMessage | AgentErrorMessage
-          >(
-            {
-              type: "AGENT_CLOSE_SESSION",
-              agentId,
-              chatId,
-              executionId,
-              sessionId: executionId,
-              ...(localRefresh ? { localCapabilityRefresh: true } : {}),
-            },
-            { timeoutMs: 30_000 },
-          );
-          if (closed.type === "AGENT_ERROR") {
-            if (localRefresh && closed.localCapabilityRefreshDeferred) {
-              const slot = getStore().sessions[chatId];
-              if (slot?.status === "warming" && slot.agentId === agentId &&
-                  (slot.executionId ?? slot.sessionId) === executionId) {
-                getStore().patchSession(chatId, { status: "ready" });
-                drainOrDropQueue(chatId);
-              }
-              return false;
-            }
-            throw new Error(closed.message);
-          }
-
-          const current = getStore().sessions[chatId];
-          // A replacement lifecycle won the slot while the close was pending.
-          // Never resume over it. A send queued behind our warming state keeps
-          // the same execution identity and is deliberately allowed through.
-          if (
-            !current ||
-            current.agentId !== agentId ||
-            (current.executionId !== executionId &&
-              current.sessionId !== executionId)
-          ) {
-            return true;
-          }
-
-          const chat = useWorkspaceStore
-            .getState()
-            .chats.find((candidate) => candidate.id === chatId);
-          const adopted = await loadIntoChat(chatId, agentId, providerBinding, {
-            agentName: initial.agentName ?? agentId,
-            cwd: initial.cwd ?? chat?.folder ?? undefined,
-            env: chat ? envForChat(chat, initial.initialize) : undefined,
-          });
-          // A native binding that disappeared is handled by loadIntoChat's
-          // existing session-expired path. Do not create a cold replacement:
-          // that would violate the user's durable-conversation boundary.
-          if (!adopted) {
-            const slot = getStore().sessions[chatId];
-            if (slot?.status === "warming") {
-              const providerName = initial.agentName ?? agentId;
-              const message = `${providerName} could not resume this conversation.`;
-              getStore().patchSession(chatId, {
-                status: "failed",
-                error: message,
-                failure: {
-                  kind: "session-expired",
-                  stage: "loadSession",
-                  message,
-                },
-              });
-              drainOrDropQueue(chatId);
-            }
-          }
-          return true;
-        } catch (error) {
-          const current = getStore().sessions[chatId];
-          if (
-            current &&
-            current.agentId === agentId &&
-            (current.executionId === executionId ||
-              current.sessionId === executionId)
-          ) {
-            const failure = classifyRpcError({
-              agentId,
-              stage: "loadSession",
-              error,
-            });
-            getStore().patchSession(chatId, {
-              status: statusForFailure(failure),
-              error: failure.message,
-              failure,
-            });
-            drainOrDropQueue(chatId);
-          }
-          // The transaction was attempted and produced a visible/recoverable
-          // session state. Returning true prevents a settings subscriber from
-          // retrying it in a tight loop on every Zustand mutation.
-          return true;
-        }
-      })();
+      // The transaction was attempted and produced a visible/recoverable
+      // session state. Anything but a deferral prevents a settings subscriber
+      // from retrying it in a tight loop on every Zustand mutation.
+      const work = resumeInNewExecution(chatId, agentId, providerBinding, {
+        ifIdle: bridge.executionIdentity?.kind === "local",
+      });
       capabilityRefreshInFlightRef.current.set(chatId, work);
       try {
         return await work;
@@ -6975,7 +7027,7 @@ export function AgentSessionsProvider({
         }
       }
     },
-    [bridge, drainOrDropQueue, getStore, loadIntoChat],
+    [bridge, getStore, resumeInNewExecution],
   );
 
   const getSession = useCallback<SessionsActions["getSession"]>(
@@ -6995,6 +7047,95 @@ export function AgentSessionsProvider({
       });
     },
     [getStore],
+  );
+
+  const restartAgent = useCallback<SessionsActions["restartAgent"]>(
+    (chatId, options) => {
+      const chatRow = () => useWorkspaceStore.getState().chats.find((row) => row.id === chatId);
+      const slot = getStore().sessions[chatId];
+      const asked = chatRow();
+      const agentId = slot?.agentId ?? asked?.agentId;
+      if (!bridge || !slot || !agentId || isCloudWorkspace(slot.cwd ?? asked?.folder) ||
+          refuseRemoteSession(chatId, ...slotIdentities(slot), asked?.folder)) return Promise.resolve("cancelled");
+      const shared = agentRestartsRef.current.get(chatId);
+      if (shared) return shared;
+      if (!options?.stop && getCloseActivity(chatId).running) return Promise.resolve("busy");
+
+      const work = (async (): Promise<AgentRestartResult> => {
+        // Queued follow-ups, and whatever is sent meanwhile, go to the new process.
+        queueHeldRef.current.add(chatId, "restart");
+        let result: AgentRestartResult = "cancelled";
+        try {
+          const paused = sendQueueRef.current.isPaused(chatId);
+          const stopping = options?.stop ? cancel(chatId) : undefined;
+          // Read after this restart's own Stop, so it moves only for a later one or a closed chat.
+          const generation = cancelGeneration(cancelGenerationsRef.current, chatId);
+          const sameAgent = () => chatRow()?.agentId === asked?.agentId &&
+            (getStore().sessions[chatId]?.agentId ?? agentId) === agentId;
+          await stopping;
+          // Never replace a start or a settings refresh halfway.
+          await capabilityRefreshInFlightRef.current.get(chatId)?.catch(() => {});
+          await ensureInFlightRef.current.get(chatId)?.catch(() => {});
+          const before = getStore().sessions[chatId], chat = chatRow();
+          if (!before || !sameAgent() || cancelledSince(cancelGenerationsRef.current, chatId, generation)) return result;
+          // That Stop was for the restart: the queue goes on after it.
+          if (stopping && !paused) resumeQueue(chatId);
+          if (!stopping && getCloseActivity(chatId).running) return result = "busy";
+          const binding = before.providerBinding ??
+            (chat?.providerBinding?.providerId === agentId ? chat.providerBinding : null) ??
+            (chat?.sessionId ? legacyProviderBinding(agentId, chat.sessionId) : null);
+          const ended = await resumeInNewExecution(chatId, agentId, binding, {
+            ifIdle: !stopping && before.status === "ready" && !!(before.executionId ?? before.sessionId),
+          });
+          if (!ended) return result = "busy";
+          if (!sameAgent()) return result;
+          if (stopping) {
+            // The stopped turn went with its process, even if it never answered.
+            promptAbortRef.current.get(chatId)?.abort();
+            promptAbortRef.current.delete(chatId);
+            sendingChatsRef.current.delete(chatId);
+            getStore().setCancelling(chatId, false);
+          }
+          if (!binding && getStore().sessions[chatId]?.status === "warming" && !ensureInFlightRef.current.has(chatId)) {
+            // The agent has no conversation to resume yet, so start it fresh.
+            await ensureSession(chatId, agentId, {
+              force: true,
+              agentName: before.agentName ?? agentId,
+              cwd: before.cwd ?? chat?.folder ?? undefined,
+              env: chat ? envForChat(chat, before.initialize) : undefined,
+            });
+          }
+          const after = sameAgent() ? getStore().sessions[chatId] : undefined;
+          // A new slot doesn't know yet that the person's queue is still paused.
+          if (after && sendQueueRef.current.isPaused(chatId))
+            getStore().patchSession(chatId, { queuePaused: true, queuePauseReason: sendQueueRef.current.pauseReason(chatId) });
+          if (after?.executionId && (after.status === "ready" || after.status === "streaming")) {
+            // A new slot starts empty: keep what still holds for this conversation
+            // until the new process reports its own.
+            getStore().patchSession(chatId, {
+              usage: after.usage === BLANK.usage ? before.usage : after.usage,
+              initialize: after.initialize ?? before.initialize,
+              availableCommands: after.availableCommands.length ? after.availableCommands : before.availableCommands,
+              availableSubagents: after.availableSubagents.length ? after.availableSubagents : before.availableSubagents,
+            });
+            result = "restarted";
+          } else if (after?.failure) result = "failed";
+          return result;
+        } finally {
+          queueHeldRef.current.delete(chatId, "restart");
+          // A failed start keeps the queue for the person instead of dropping it.
+          if (result === "failed" && sendQueueRef.current.get(chatId)?.length && !sendQueueRef.current.isPaused(chatId))
+            pauseQueue(chatId, "send-failed");
+          else drainNextQueued(chatId);
+          evictUnretainedTranscripts();
+        }
+      })().finally(() => {
+        if (agentRestartsRef.current.get(chatId) === work) agentRestartsRef.current.delete(chatId);
+      });
+      agentRestartsRef.current.set(chatId, work);
+      return work;
+    },
+    [bridge, cancel, drainNextQueued, ensureSession, evictUnretainedTranscripts, getCloseActivity, getStore, pauseQueue, resumeInNewExecution, resumeQueue],
   );
   const getSendGeneration = useCallback((chatId: string) =>
     cancelGeneration(cancelGenerationsRef.current, chatId), []);
@@ -7243,6 +7384,7 @@ export function AgentSessionsProvider({
       listSessionsFor,
       loadIntoChat,
       refreshProviderCapabilities,
+      restartAgent,
       hydrateChat,
       setRetainedChatIds,
       closeSession,
@@ -7290,6 +7432,7 @@ export function AgentSessionsProvider({
       listSessionsFor,
       loadIntoChat,
       refreshProviderCapabilities,
+      restartAgent,
       hydrateChat,
       setRetainedChatIds,
       closeSession,

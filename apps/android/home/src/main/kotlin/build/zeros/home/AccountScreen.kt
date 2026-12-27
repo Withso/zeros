@@ -11,11 +11,14 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import build.zeros.core.AccountUser
+import build.zeros.core.WorkspaceAddress
 import build.zeros.core.home.AccountHome
 import build.zeros.core.home.AccountPlace
 import build.zeros.core.home.Connection
 import build.zeros.core.home.HomeView
 import build.zeros.core.home.OrganizationHome
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import java.time.Instant
 
 /** Everything a signed-in person sees. It stays up to date while it is on screen. */
@@ -25,6 +28,10 @@ public fun AccountScreen(
     person: AccountUser,
     isSigningOut: Boolean,
     onSignOut: () -> Unit,
+    /** Workspaces that something outside of these screens opens. */
+    visits: Flow<WorkspaceAddress> = emptyFlow(),
+    /** An open workspace of an organization, by its ID, with the way back. Null as long as the app can't open one. */
+    workspace: (@Composable (OrganizationHome, id: String, Connection, onBack: () -> Unit) -> Unit)? = null,
 ) {
     val place by home.place.collectAsState()
     val organizations by home.organizations.collectAsState()
@@ -35,7 +42,19 @@ public fun AccountScreen(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(home, lifecycle) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { home.stayLive() } }
 
-    HomeScreens(shown(place), person, organizations, connection, isSigningOut, actions)
+    HomeScreens(
+        place = shown(place),
+        person = person,
+        organizations = organizations,
+        connection = connection,
+        isSigningOut = isSigningOut,
+        actions = actions,
+        workspace =
+            workspace?.let { open ->
+                { id, onBack -> (place as? AccountPlace.Inside)?.let { open(it.home, id, connection, onBack) } }
+            },
+        visits = visits,
+    )
 }
 
 /** The one screen of an account that waits for its deletion. */
@@ -104,10 +123,8 @@ private class LiveActions(
         open?.icons?.look(repository)
     }
 
-    /** Opened means seen: what its agent finished is no longer news. */
     override fun open(workspaceId: String) {
-        open?.show(workspaceId)
-        open?.show(null)
+        open?.read(workspaceId)
     }
 
     override fun enter(organizationId: String): Unit = home.enter(organizationId)

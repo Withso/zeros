@@ -105,8 +105,10 @@ export function spawnPreparedDefaultChat(args: {
   folder: string;
   repoRoot: string;
   dispatch: Dispatch;
+  /** Open with this chat, already at `folder`, instead of a default one. */
+  chat?: ChatThread;
 }): ChatThread {
-  const chat = bornChatThread(cachedDefaultAgent(args.folder), args.folder);
+  const chat = args.chat ?? bornChatThread(cachedDefaultAgent(args.folder), args.folder);
   args.dispatch({
     type: "ADD_CHAT",
     chat,

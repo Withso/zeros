@@ -1,0 +1,458 @@
+package build.zeros.session
+
+import androidx.activity.compose.LocalActivity
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import build.zeros.composer.Composer
+import build.zeros.composer.intake.DropArea
+import build.zeros.composer.over.dropVeil
+import build.zeros.core.ServerValue
+import build.zeros.core.Workspace
+import build.zeros.core.WorkspaceState
+import build.zeros.core.asks.AsksState
+import build.zeros.core.asks.Plan
+import build.zeros.core.chat.Chat
+import build.zeros.core.chat.ChatAddress
+import build.zeros.core.chat.Writer
+import build.zeros.core.composer.Draft
+import build.zeros.core.composer.Pill
+import build.zeros.core.composer.TileContent
+import build.zeros.core.home.Connection
+import build.zeros.core.home.OrganizationHome
+import build.zeros.core.known
+import build.zeros.core.rooms.DetailsLinks
+import build.zeros.core.rooms.Room
+import build.zeros.core.rooms.RoomState
+import build.zeros.core.rooms.RoomsMark
+import build.zeros.core.rooms.RoomsState
+import build.zeros.core.rooms.SessionRights
+import build.zeros.core.rooms.WorkspaceRooms
+import build.zeros.core.send.StopState
+import build.zeros.core.send.asked
+import build.zeros.core.turns.Asked
+import build.zeros.core.turns.Author
+import build.zeros.core.turns.Merge
+import build.zeros.core.turns.Said
+import build.zeros.core.turns.TurnEnd
+import build.zeros.session.chat.ChatBackground
+import build.zeros.session.chat.ChatContentState
+import build.zeros.session.chat.ChatFacts
+import build.zeros.session.chat.ChatMessages
+import build.zeros.session.chat.ChatRequests
+import build.zeros.session.chat.ChatScreens
+import build.zeros.session.chat.OpenedChat
+import build.zeros.session.chat.noticeOf
+import build.zeros.session.chat.rememberLiveChat
+import build.zeros.session.workspace.Over
+import build.zeros.session.workspace.WorkspaceDeskRequests
+import build.zeros.session.workspace.rememberWorkspaceDesk
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.launch
+
+/** One open workspace, with the session that needs the person, or else the one that was looked at last. */
+@Composable
+public fun SessionScreen(
+    home: OrganizationHome,
+    workspaceId: String,
+    connection: Connection,
+    fields: SessionFields,
+    /** Where the web pages of this build are. */
+    host: String,
+    onBack: () -> Unit,
+) {
+    val rooms = remember(home, workspaceId) { home.rooms.open(workspaceId) }
+    val sessions by rooms.state.collectAsState()
+    val workspace by remember(home, workspaceId) { home.workspace(workspaceId) }.collectAsState(initial = null)
+    // Not when the phone was turned, or another app was in front.
+    var hasArrived by rememberSaveable { mutableStateOf(false) }
+    // Home keeps what is saved here for the next visit, which is another arrival.
+    val activity = LocalActivity.current
+    DisposableEffect(activity) { onDispose { if (activity?.isChangingConfigurations != true) hasArrived = false } }
+    // Only what is really on screen counts as seen.
+    LifecycleStartEffect(home, rooms) {
+        home.show(workspaceId)
+        if (!hasArrived) rooms.arrive()
+        hasArrived = true
+        rooms.appear()
+        onStopOrDispose {
+            // The turned phone shows the same again, with what can still be undone.
+            if (activity?.isChangingConfigurations != true) rooms.leave()
+            home.leave(workspaceId)
+        }
+    }
+    val rights = remember(workspace) { workspace?.let { SessionRights.of(it, home.viewerId) } }
+    val mayWrite = rights?.mayWrite == true
+    val room = sessions.current
+    if (mayWrite && room != null) StayConnected(home, workspaceId, room)
+    KeepUnsent(fields, home, rooms, workspaceId)
+    val front = remember(home, workspaceId) { SessionInFront() }
+    val links = remember(home, host) { DetailsLinks(host, home.slug) }
+    val drafts = remember(fields, workspaceId) { fields.drafts(workspaceId) }
+    val around =
+        rememberWorkspaceDesk(
+            home,
+            workspaceId,
+            connection,
+            links,
+            front.requests(home, fields, workspaceId),
+            drafts,
+        )
+
+    val title = title(workspace, sessions)
+    if (room == null || sessions.isGone) {
+        SessionFrame(title, onBack, onSessions = null, onMore = null, isCovered = false) {
+            NoSession(rooms, sessions, connection == Connection.Offline, onBack)
+        }
+        return
+    }
+    // Going back to a session shows it where it was left.
+    rememberSaveableStateHolder().SaveableStateProvider(room.id) {
+        val chat = remember(home, workspaceId, room.id) { home.chats.open(workspaceId, room.id) }
+        if (!room.isNew) StayCurrent(home, workspaceId, room.id, chat)
+        val app = LocalContext.current.packageName
+        val requests = remember(app, onBack) { Requests(app, onBack) }
+        val desk = remember(home, chat) { home.desk(workspaceId, room.id) }
+        val sending by desk.sender.state.collectAsState()
+        val known by desk.state.collectAsState()
+        val changing = remember(home, fields, chat) { fields.session(home, chat.address) }.above.changing
+        val canWrite = mayWrite && (!room.isClosed || sessions.rights.canEdit)
+        val writers by remember(home, chat) { home.writers(chat) }.collectAsState(emptyMap())
+        val live =
+            rememberLiveChat(
+                chat = chat,
+                link = if (mayWrite) home.links.open(workspaceId) else null,
+                facts =
+                    ChatFacts(
+                        agentId = room.agentId,
+                        isNew = room.isNew,
+                        // Where they lie, not what was pushed since: that would read every open file anew.
+                        repositories = workspace?.repositories.orEmpty().map { it.copy(github = null) },
+                        isOffline = connection == Connection.Offline,
+                        isWorking = room.state == RoomState.Working,
+                        isAskingPerson = room.state == RoomState.NeedsYou,
+                        outgoing = remember(sending.outgoing) { sending.outgoing.map { it.asked } },
+                        replaced = sending.outgoing.firstNotNullOfOrNull { it.replaces },
+                        authors = authors(writers),
+                        changing = changing ?: sending.rows.firstNotNullOfOrNull { it.message.replaces },
+                        canChange = canWrite,
+                        // Nobody else asks who it was.
+                        stopped = known.stopped.takeIf { canWrite },
+                        isStopping = sending.stop == StopState.Stopping,
+                        reconnectingSince = known.reconnecting?.since?.toEpochMilli(),
+                        inCards = remember(known.asks) { known.asks.messageIds },
+                        merges = around.merged()?.let { listOf(Merge(it.number, it.at.toEpochMilli())) }.orEmpty(),
+                    ),
+                requests = requests,
+            )
+        val field =
+            if (canWrite) {
+                rememberField(home, fields, chat.address, workspace, sessions, room, live)
+            } else {
+                null
+            }
+        SideEffect {
+            requests.field = field
+            requests.openPage = live.phone::open
+        }
+        if (field != null) ShowOpened(field.session, live, rooms)
+        front.Follow(live, field?.composer)
+        val missing = live.state as? ChatContentState.Nothing
+        val isMaking = workspace?.state?.known == WorkspaceState.Creating
+        val deskNotice = around.notice()
+        val lastChanges = live.page?.items?.lastOrNull { it is TurnEnd && it.hasChanges }
+        val name = room.title.orEmpty()
+        ChatScreens(live, name, ask = {
+            id,
+            onClose,
+            ->
+            field?.Ask(id, name, onClose)
+        }, asleep = { around.Asleep() }, asleepLine = title.place) {
+            Dropping(field?.composer) {
+                SessionFrame(
+                    title =
+                        when {
+                            missing?.why == ChatContentState.Nothing.Why.Gone -> noChat(workspace)
+
+                            // At that moment no agent works.
+                            known.reconnecting != null && sessions.isOnlyOneAtWork(room) -> title.copy(mark = null)
+
+                            else -> title
+                        },
+                    onBack = onBack,
+                    onSessions = around.onSessions?.takeIf { missing == null },
+                    onMore = around.onMore?.takeIf { missing == null },
+                    isCovered = field?.isCovered == true || around.isCovered,
+                    veil = field?.let { Modifier.dropVeil(it.composer.state.drop) } ?: Modifier,
+                    // What passes comes before what lasts, or its Undo is gone before anybody saw it.
+                    notice = field?.notice ?: noticeOf(live) ?: deskNotice,
+                    above = {
+                        // It gets what the others and the field leave.
+                        around.Cards(Modifier.weight(1f, fill = false))
+                        ChatBackground(live)
+                        field?.Above()
+                    },
+                    // What can't be read can't be answered.
+                    field = field?.takeIf { missing == null && !it.isHidden() }?.let { { it.Field() } },
+                    low = { field?.composer?.state?.photosHeight ?: 0.dp },
+                    isWriting = field?.composer?.state?.run { isFocused || hasPhotos } == true,
+                    over = {
+                        field?.Over()
+                        around.Over()
+                    },
+                ) { padding ->
+                    if (isMaking && live.state == ChatContentState.Empty) {
+                        CreatingWorkspace(workspace?.madeAt?.toEpochMilli(), padding)
+                    } else {
+                        ChatMessages(live, padding, changes = { end ->
+                            end.turn?.let { around.TurnEnd(it, end == lastChanges) }
+                        })
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun authors(writers: Map<String, Writer>): Map<String, Author> {
+    val former = stringResource(R.string.session_former_member)
+    return remember(writers, former) { writers.mapValues { (_, it) -> Author(it.name ?: former) } }
+}
+
+/** The session on screen, for what opens around it. */
+@Stable
+private class SessionInFront {
+    private var composer: Composer? by mutableStateOf(null)
+
+    /** A message to go to, with its session, which can still be on its way to the screen. */
+    private var goal: Pair<String, String>? by mutableStateOf(null)
+
+    @Composable
+    fun requests(
+        home: OrganizationHome,
+        fields: SessionFields,
+        workspaceId: String,
+    ): WorkspaceDeskRequests {
+        val composer = composer
+        return remember(home, fields, workspaceId, composer) {
+            WorkspaceDeskRequests(
+                send =
+                    if (home.sends) {
+                        { chatId, job -> fields.give(home, home.chats.open(workspaceId, chatId).address, job) }
+                    } else {
+                        null
+                    },
+                goTo = { chatId, messageId -> goal = chatId to messageId },
+                openContext = composer?.let { it::showContext },
+                openTools = composer?.let { it::showTools },
+            )
+        }
+    }
+
+    @Composable
+    fun Follow(
+        chat: OpenedChat,
+        composer: Composer?,
+    ) {
+        SideEffect { this.composer = composer }
+        val goal = goal?.takeIf { (chatId) -> chatId == chat.id } ?: return
+        LaunchedEffect(chat, goal) {
+            chat.goTo(goal.second)
+            this@SessionInFront.goal = null
+        }
+    }
+}
+
+/** What another app holds over the session can be dropped anywhere on it. */
+@Composable
+private fun Dropping(
+    composer: Composer?,
+    content: @Composable () -> Unit,
+) {
+    // The session stays the same one when the person begins or ceases to be able to write.
+    val session = remember { movableContentOf<@Composable () -> Unit> { it() } }
+    if (composer == null) {
+        session(content)
+    } else {
+        DropArea(composer.state.drop, composer.rules, composer::take) { session(content) }
+    }
+}
+
+/** A new session with words that aren't sent yet stays in the list, and one without is gone when it is left. */
+@Composable
+private fun KeepUnsent(
+    fields: SessionFields,
+    home: OrganizationHome,
+    rooms: WorkspaceRooms,
+    workspaceId: String,
+) {
+    LaunchedEffect(fields, home, rooms) {
+        val drafts = fields.composers.drafts
+        // Until both are read, a session only seems to have none.
+        drafts.restored()
+        home.senders.restored()
+        val here = { chat: ChatAddress -> chat.workspace.workspaceId.equals(workspaceId, ignoreCase = true) }
+        launch {
+            rooms.dropped.collect { dropped ->
+                val chats = drafts.unsent.value.keys
+                chats.filter { here(it) && it.chatId in dropped }.forEach { chat -> drafts.change(chat) { Draft() } }
+            }
+        }
+        combine(drafts.unsent, home.senders.unsent) { words, messages -> words.keys + messages }
+            .map { chats -> chats.filter(here).mapTo(mutableSetOf()) { it.chatId } }
+            .distinctUntilChanged()
+            .collect(rooms::keep)
+    }
+}
+
+/** What the person taps in the field opens over the session. */
+@Composable
+private fun ShowOpened(
+    session: OpenSession,
+    chat: OpenedChat,
+    rooms: WorkspaceRooms,
+) {
+    LaunchedEffect(session, chat) {
+        session.shown.collect { shown ->
+            when (shown) {
+                is Shown.Named -> {
+                    when (val pill = shown.pill) {
+                        is Pill.File -> chat.openFile(pill.path)
+                        is Pill.Skill -> pill.path?.let(chat::openFile)
+                        is Pill.PullRequest -> chat.phone.open(pill.url)
+                        is Pill.Command, is Pill.Folder -> Unit
+                    }
+                }
+
+                is Shown.Tile -> {
+                    when (val content = shown.content) {
+                        is TileContent.Chat -> rooms.show(content.chatId)
+                        is TileContent.Comment -> content.url?.let(chat.phone::open)
+                        is TileContent.File, is TileContent.PastedText, is TileContent.Quote -> Unit
+                    }
+                }
+            }
+        }
+    }
+}
+
+private class Requests(
+    private val app: String,
+    private val onBack: () -> Unit,
+) : ChatRequests {
+    var field: SessionField? = null
+    var openPage: (String) -> Unit = {}
+
+    override fun change(asked: Asked) {
+        field?.change(asked)
+    }
+
+    override fun branch(said: Said) = Unit
+
+    override fun updateApp(): Unit = openPage("https://play.google.com/store/apps/details?id=$app")
+
+    override fun goHome() = onBack()
+}
+
+/** The messages of one session, as long as it is shown. */
+@Composable
+private fun StayCurrent(
+    home: OrganizationHome,
+    workspaceId: String,
+    roomId: String,
+    chat: Chat,
+) {
+    WhileStarted(chat) {
+        launch { chat.stayCurrent() }
+        val rooms = home.rooms.open(workspaceId)
+        chat.state.mapNotNull { it.transcript }.collect { rooms.know(roomId, it) }
+    }
+}
+
+internal val Room.agentId: String?
+    get() =
+        when (val agent = agent) {
+            is ServerValue.Known -> agent.value.wireName
+            is ServerValue.Unknown -> agent.raw
+            null -> null
+        }
+
+/** The connection to the workspace itself. For a session that the server knows, the cards above the field keep it. */
+@Composable
+private fun StayConnected(
+    home: OrganizationHome,
+    workspaceId: String,
+    room: Room,
+) {
+    if (room.isNew || room.isClosed) WhileStarted(home, workspaceId) { home.links.open(workspaceId).stayOpen() }
+}
+
+/** Runs [block] while the app is in front, from the start each time it comes back or one of [keys] changes. */
+@Composable
+internal fun WhileStarted(
+    vararg keys: Any?,
+    block: suspend CoroutineScope.() -> Unit,
+) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, *keys) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED, block) }
+}
+
+/** The title above a chat that is gone, which has no name any more. */
+@Composable
+private fun noChat(workspace: Workspace?) =
+    SessionTitle(stringResource(R.string.session_chat), workspace?.repositoryName.orEmpty())
+
+private fun RoomsState.isOnlyOneAtWork(room: Room): Boolean =
+    mark == RoomsMark.Working && open.orEmpty().none { it.id != room.id && it.state == RoomState.Working }
+
+/** The messages that a card above the field shows. */
+private val AsksState.messageIds: Set<String>
+    get() = waiting.mapNotNullTo(mutableSetOf()) { (it.ask as? Plan)?.messageId }
+
+@Composable
+private fun title(
+    workspace: Workspace?,
+    sessions: RoomsState,
+): SessionTitle {
+    if (workspace == null) return SessionTitle("", "")
+    val isAsleep = workspace.state.known == WorkspaceState.Stopped && workspace.archivedAt == null
+    val session =
+        if (isAsleep) {
+            stringResource(R.string.session_asleep)
+        } else {
+            sessions.current?.let { it.title ?: stringResource(R.string.session_new_chat) }
+        }
+    return SessionTitle(
+        name = workspace.displayName,
+        place = listOfNotNull(workspace.repositoryName, session).joinToString(" · "),
+        mark =
+            when (sessions.mark) {
+                RoomsMark.NeedsYou -> SessionMark.NeedsYou
+                RoomsMark.Working -> SessionMark.Working
+                null -> null
+            },
+    )
+}

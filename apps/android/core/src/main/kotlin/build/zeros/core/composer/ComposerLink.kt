@@ -1,0 +1,17 @@
+package build.zeros.core.composer
+
+import build.zeros.core.CloudClient
+import build.zeros.core.link.WorkspaceLink
+
+/** What the message field needs of one workspace, and of what the server knows about it. */
+public class ComposerLink(
+    public val workspaceId: String,
+    public val link: WorkspaceLink,
+    private val client: CloudClient,
+    private val open: suspend () -> Unit,
+) : SuggestionSource by LinkedSuggestions(link, client, workspaceId) {
+    public suspend fun agentOptions(): AgentOptions = client.agentOptions(workspaceId)
+
+    /** Keeps the workspace connected until it is cancelled, also while no screen shows it. */
+    public suspend fun stayOpen(): Unit = open()
+}

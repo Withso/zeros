@@ -13,6 +13,7 @@ import { cloudWorkspaceDocument, subscribeCloudWorkspaces } from "../../state/cl
 import { memberName, useOrganizationRoster } from "../../state/organization-roster";
 import { openReassignDialog } from "../../platform/reassign-dialog-signal";
 import { openClaudeTermsReview } from "./claude-terms-review";
+import type { LimitResumeActions } from "./use-limit-resume";
 
 /** 3B: whether this viewer may reassign the chat's cloud workspace (for a no-Creator refusal's action). */
 function useCanReassign(folder: string | null | undefined, needed: boolean) {
@@ -61,10 +62,13 @@ export function TurnFailureCard({
   onReconnect,
   onStartNewSession,
   onChooseModel,
+  resume,
   folder,
   continueTurn = false,
 }: {
   failure: TurnFailure;
+  /** Send the message again when its usage limit resets. */
+  resume?: LimitResumeActions;
   /** Retry continues the provider's saved turn (Cursor Local) instead of
    *  resending: label it so, on the grey notice. */
   continueTurn?: boolean;
@@ -104,19 +108,22 @@ export function TurnFailureCard({
   const tone = failure.tone ?? (continueTurn ? "neutral" : "accent");
   const action = agentNoticeAction(tone);
   const waiting = useBefore(failure.retryAt);
+  const beforeReset = useBefore(failure.limitResetsAt);
   const creatorName = useCreatorName(folder, failure.cloud?.source === "provider" && failure.cloud.loginRequiredFrom === "creator");
   const reassignable = useCanReassign(folder, failure.kind === "creator-required" || (failure.cloud?.source === "provider" && failure.cloud.reason === "creator-required"));
   const localSignIn = failure.remedy === "sign-in" && !failure.cloud;
   const localProviderName = isAgentControlFamily(failure.provider) ? agentControlName(failure.provider) : providerName;
   const display = turnFailureDisplay(failure, creatorName, reassignable.allowed, localProviderName, isCloudWorkspace(folder));
   const retryAction = !readOnly && display.retry ? onRetry : undefined;
+  const resumeAction = retryAction && failure.limitResetsAt !== undefined && (beforeReset || resume?.waiting) ? resume : undefined;
   const newChatAction = !readOnly && failure.newChatAllowed && (!reason || reason === "session-expired")
     ? reason === "session-expired" ? onStartNewSession ?? onRetryNewChat : onRetryNewChat : undefined;
   const reconnectAction = !readOnly && display.reconnect ? onReconnect : undefined;
-  const modelAction = !readOnly && (reason === "model-unavailable" || failure.remedy === "model") ? onChooseModel : undefined;
+  const modelAction = !readOnly && (reason === "model-unavailable" || failure.remedy === "model" || failure.remedy === "vertex-model") ? onChooseModel : undefined;
   const binaryNote = customBinaryNote(failure, isCloudWorkspace(folder));
   const binaryProvider = binaryNote ? failure.customBinary?.provider : undefined;
   const binaryAction = !readOnly && binaryProvider && onReconnect ? () => onReconnect(binaryProvider) : undefined;
+  const statusPage = readOnly ? undefined : failure.outage?.statusPage;
   // A cloud VM's terminal isn't the person's own Claude sign-in; offer the web.
   const termsAction = readOnly || !failure.terms ? undefined
     : failure.terms === "terminal" && folder && !isCloudWorkspace(folder) ? "terminal" : "web";
@@ -133,7 +140,12 @@ export function TurnFailureCard({
       className="my-2 first:mt-0"
     >
       {binaryNote && <p className="text-fg2 m-0 mt-1 text-xs">{binaryNote}</p>}
-      {(retryAction || newChatAction || reconnectAction || modelAction || termsAction || binaryAction || (!readOnly && display.reassign)) && (
+      {resumeAction?.waiting ? <>
+        <p className="text-fg2 m-0 mt-1 text-xs">Resumes at {resetTimeLabel(failure.limitResetsAt!)}. Keep Zeros open.</p>
+        <div className="mt-1 flex flex-wrap items-center gap-3">
+          <Button type="button" variant="ghost" onClick={resumeAction.cancel} className={action}>Cancel</Button>
+        </div>
+      </> : (retryAction || newChatAction || reconnectAction || modelAction || termsAction || binaryAction || statusPage || (!readOnly && display.reassign)) && (
         <div className="mt-1 flex flex-wrap items-center gap-3">
           {termsAction && <Button type="button" variant="ghost" disabled={busy}
             onClick={() => void retry(() => openClaudeTermsReview(termsAction, folder))} className={action}>
@@ -152,7 +164,11 @@ export function TurnFailureCard({
             {display.reconnectLabel}
             <ArrowRight className="size-3.5" aria-hidden="true" />
           </Button>}
-          {retryAction && (
+          {resumeAction ? (
+            <Button type="button" variant="ghost" disabled={busy} onClick={() => void retry(resumeAction.start)} className={action}>
+              Resume at {resetTimeLabel(failure.limitResetsAt!)} <ArrowRight className="size-3.5" aria-hidden="true" />
+            </Button>
+          ) : retryAction && (
             <Button
               type="button"
               variant="ghost"
@@ -179,6 +195,13 @@ export function TurnFailureCard({
               <ArrowRight className="size-3.5" aria-hidden="true" />
             </Button>
           )}
+          {statusPage && (
+            <Button asChild variant="ghost" className={action}>
+              <a href={statusPage.url} target="_blank" rel="noopener noreferrer">
+                Check {statusPage.company}’s status <ArrowRight className="size-3.5" aria-hidden="true" />
+              </a>
+            </Button>
+          )}
           {binaryAction && (
             <Button type="button" variant="ghost" disabled={busy} onClick={binaryAction}
               className="text-fg2 hover:bg-transparent hover:text-fg1 -mx-1.5 -mb-1">
@@ -187,8 +210,8 @@ export function TurnFailureCard({
           )}
         </div>
       )}
-      {!retryAction && waiting && failure.retryAt !== undefined && <p className="text-fg2 m-0 mt-1 text-xs">
-        Resets at {resetTimeLabel(failure.retryAt)}.
+      {!retryAction && (waiting || beforeReset) && <p className="text-fg2 m-0 mt-1 text-xs">
+        Resets at {resetTimeLabel((beforeReset ? failure.limitResetsAt : failure.retryAt)!)}.
       </p>}
       {retryError && (
         <div role="alert" className="mt-2">

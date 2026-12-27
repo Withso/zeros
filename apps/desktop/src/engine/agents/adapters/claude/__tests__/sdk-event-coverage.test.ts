@@ -95,7 +95,7 @@ const hookCoverage = {
   SubagentStart: "sdk-owned",
   SubagentStop: "sdk-owned",
   PreCompact: "sdk-owned",
-  PostCompact: "sdk-owned",
+  PostCompact: "local and cloud",
   PreModelSwitch: "sdk-owned",
   PostModelSwitch: "sdk-owned",
   PermissionRequest: "sdk-owned",

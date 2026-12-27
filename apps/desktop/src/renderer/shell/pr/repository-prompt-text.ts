@@ -27,6 +27,12 @@ export function withRepositoryInstructions(brief: string, instructions: string |
   return extra ? `${brief}\n\nThis repository's instructions for this action:\n${extra}` : brief;
 }
 
+const REVIEW_BRIEF = "including uncommitted ones. Look for bugs, regressions and missing tests. List findings by severity with file and line. Don't change any files.";
+
+/** A message from the Review button. The chat shows its label, and only the request behind it tells. */
+export const isReviewRequest = ({ text, retryText }: { text: string; retryText?: string }): boolean =>
+  retryText !== text && !!retryText?.includes(REVIEW_BRIEF);
+
 /** Claude and Codex ship `/review`; their review model and Codex's native
  *  reviewer apply only to the bare command, so extra instructions (and agents
  *  without the command) use a written request instead. */
@@ -40,7 +46,7 @@ export function buildReviewRequest(args: {
   if (command && !extra) return { text: "/review" };
   return {
     text: withRepositoryInstructions(
-      `Review the changes on this branch against ${args.baseBranch}, including uncommitted ones. Look for bugs, regressions and missing tests. List findings by severity with file and line. Don't change any files.`,
+      `Review the changes on this branch against ${args.baseBranch}, ${REVIEW_BRIEF}`,
       extra,
     ),
     displayText: "Review changes",

@@ -1,0 +1,10 @@
+/* A program can give its text any colour and background. A match covers both,
+   so it stays readable on each. */
+.xterm-rows ::highlight(zeros-find-match) {
+  background-color: color-mix(in srgb, var(--yellow-wash) 35%, var(--bg1));
+}
+
+/* xterm stacks its own layers, which stay under the find bar. */
+.xterm {
+  isolation: isolate;
+}

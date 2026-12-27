@@ -44,6 +44,52 @@ async function setup() {
 }
 
 describe("Cursor idle manual compaction", () => {
+  async function sleeping() {
+    const { adapter, sessionId } = await setup();
+    const session = adapter["sessions"].get(sessionId)!;
+    session.sleeping = { stop: Promise.resolve(), runId: "saved", checkpoint: "root" };
+    session.hostState = { idle: () => true, checkpoint: async () => "root" };
+    session.disposeRuntime = async () => {};
+    spies.send.mockResolvedValue(promptRun());
+    return { adapter, sessionId, send: () => adapter.prompt({ sessionId, prompt: [{ type: "text", text: "Next" }] }) };
+  }
+
+  it("reserves compaction before waking so an immediate send waits for summarize", async () => {
+    const { adapter, sessionId, send } = await sleeping();
+    const started = deferred<SdkRun>();
+    spies.summarize.mockReturnValueOnce(started.promise);
+    const compacting = adapter.compactContext({ sessionId });
+    const prompt = send();
+    try {
+      await vi.waitFor(() => expect(spies.summarize).toHaveBeenCalledOnce());
+      expect(spies.send).not.toHaveBeenCalled();
+    } finally { started.resolve(run()); await compacting; await prompt; }
+    expect(spies.send).toHaveBeenCalledOnce();
+  });
+
+  it.each(["cancel", "disposeSession"] as const)("%s during wake prevents summary and releases the waiting prompt", async action => {
+    const { adapter, sessionId, send } = await sleeping();
+    const compacting = adapter.compactContext({ sessionId });
+    const prompt = send();
+    if (action === "cancel") await adapter.cancel({ sessionId });
+    else await adapter.disposeSession(sessionId);
+    await compacting;
+    await expect(prompt).resolves.toMatchObject({ stopReason: "cancelled" });
+    expect(spies.summarize).not.toHaveBeenCalled();
+    expect(spies.send).not.toHaveBeenCalled();
+    if (action === "cancel") await expect(send()).resolves.toMatchObject({ stopReason: "end_turn" });
+  });
+
+  it("releases all waiters on a refused compaction wake without a fresh session", async () => {
+    const { adapter, sessionId, send } = await sleeping();
+    spies.create.mockRejectedValueOnce(new Error("refused"));
+    const results = await Promise.allSettled([adapter.compactContext({ sessionId }), send()]);
+    expect(results.map(result => result.status)).toEqual(["rejected", "rejected"]);
+    expect(spies.summarize).not.toHaveBeenCalled();
+    expect(spies.send).not.toHaveBeenCalled();
+    await expect(send()).resolves.toMatchObject({ stopReason: "end_turn" });
+  });
+
   it("calls summarize without sending a user prompt or publishing its private summary", async () => {
     const f = await setup();
     await f.adapter.compactContext({ sessionId: f.sessionId });

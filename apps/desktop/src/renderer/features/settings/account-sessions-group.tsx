@@ -15,6 +15,11 @@ import { SettingsGroup, SettingsRow } from "./settings-ui";
 const cache = new KeyedAsyncCache<{ sessions: AccountSession[] }>({
   maxEntries: 8,
 });
+const sessionsGroup = {
+  title: "Sessions and devices",
+  "aria-label": "Sessions and devices",
+  description: "Last seen updates at most once every 15 minutes.",
+};
 const sessionKinds = {
   web: { label: "Web", Icon: Globe2 },
   desktop: { label: "Mac", Icon: Laptop },
@@ -77,7 +82,24 @@ export function AccountSessionsGroup({
     }
   }
 
-  const disabled = pending !== null || !active;
+  // A device row can land under the pointer where a bulk action used to be.
+  if (!read.data && !read.error) {
+    return (
+      <SettingsGroup {...sessionsGroup}>
+        <div
+          role="status"
+          aria-label="Loading sessions"
+          aria-busy="true"
+          className="flex flex-col gap-2"
+        >
+          <SkeletonLine className="w-32" />
+          <SkeletonLine className="w-48" />
+        </div>
+      </SettingsGroup>
+    );
+  }
+
+  const disabled = pending !== null || !active || read.refreshing;
   const localButton = (
     <Button
       variant="secondary"
@@ -90,11 +112,7 @@ export function AccountSessionsGroup({
     </Button>
   );
   return (
-    <SettingsGroup
-      title="Sessions and devices"
-      aria-label="Sessions and devices"
-      description="Last seen updates at most once every 15 minutes."
-    >
+    <SettingsGroup {...sessionsGroup}>
       {read.data?.sessions.map((session) => {
         const { label, Icon } =
           sessionKinds[session.kind] ?? sessionKinds.unknown;
@@ -146,17 +164,6 @@ export function AccountSessionsGroup({
           </SettingsRow>
         );
       })}
-      {!read.data && !read.error && (
-        <div
-          role="status"
-          aria-label="Loading sessions"
-          aria-busy="true"
-          className="flex flex-col gap-2"
-        >
-          <SkeletonLine className="w-32" />
-          <SkeletonLine className="w-48" />
-        </div>
-      )}
       {read.error && (
         <SettingsRow
           label={

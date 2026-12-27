@@ -68,16 +68,20 @@ function remember<T>(states: Map<string, T>, key: string, state: T): void {
 /** Resolve what the island should RENDER for this derivation. Definitive
  *  states pass through (and become the mask anchor); a "checking" derivation
  *  is masked by the generation's last definitive state — however long ago it
- *  settled — so background re-checks never repaint an unchanged status. */
+ *  settled — so background re-checks never repaint an unchanged status.
+ *  `verdictHoldsMerge`: only GitHub's verdict can tell that every check
+ *  passed, so an old Ready to merge can't stand in while it is recomputed. */
 export function stabilizePrIslandState(
   key: string,
   derived: PrIslandState,
+  options: { verdictHoldsMerge?: boolean } = {},
 ): PrIslandState {
   if (derived.kind !== "checking") {
     remember(lastDefinitive, key, derived);
     return derived;
   }
-  return lastDefinitive.get(key) ?? derived;
+  const held = lastDefinitive.get(key);
+  return held && !(options.verdictHoldsMerge && held.kind === "ready-to-merge") ? held : derived;
 }
 
 export function stabilizeGitStatusState(

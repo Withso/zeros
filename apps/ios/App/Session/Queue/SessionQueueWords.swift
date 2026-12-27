@@ -82,14 +82,14 @@ nonisolated struct SessionQueuedMessage: Identifiable, Equatable {
     /// The words of its row. A photo or a file can go without any.
     var words: String { text.isEmpty ? attachments.formatted(.list(type: .and)) : text }
 
-    /// The card's messages in their order: first the one the server has while its workspace starts, which can only be
+    /// The card's messages in their order: first those the server has while its workspace starts, which can only be
     /// copied, then the phone's own. The same messages that `SendQueueFace` counts.
     static func waiting(in queue: ChatSendQueue, _ now: SendQueueFace.Surroundings) -> [SessionQueuedMessage] {
         let shown = SendQueueFace.outgoing(queue, now).map(\.id)
         let own = queue.entries.enumerated().filter { !shown.contains($0.element.id) }
         let several = own.count(where: \.element.changeable) > 1
-        let held = SendQueueFace.waitingForWorkspace(queue, now).map(SessionQueuedMessage.init(held:))
-        return (held.map { [$0] } ?? [])
+        let held = SendQueueFace.waitingForWorkspace(queue, now).map { [$0] + (queue.joined ?? []) } ?? []
+        return held.map(SessionQueuedMessage.init(held:))
             + own.map { SessionQueuedMessage($0.element, at: $0.offset, in: queue, several: several) }
     }
 

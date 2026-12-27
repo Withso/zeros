@@ -110,7 +110,7 @@ struct LiveAskTests {
         else { Issue.record("no asks"); return }
         let connected = try decoded(BridgeClientFrame.connected.encoded(id: "c", at: at))
         #expect(connected["type"] == .string("CONNECTED") && connected["protocolVersion"] == .integer(22)
-            && connected["source"] == .string("browser") && connected["timestamp"] == .integer(1_700_000_000_000))
+            && connected["capabilities"] == .array([]) && connected["source"] == .string("browser") && connected["timestamp"] == .integer(1_700_000_000_000))
         let load = try decoded(BridgeClientFrame.load(agentId: "claude", chatId: "chat").encoded(id: "l", at: at))
         #expect(load["adoptOnly"] == .bool(true) && load["chatId"] == .string("chat") && load["agentId"] == .string("claude"))
         let allow = try decoded(BridgeClientFrame.approve(approval, optionId: "a1").encoded(id: "p", at: at))

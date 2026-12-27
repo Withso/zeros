@@ -6,7 +6,7 @@ import { FILE_DOWNLOAD_MIME_TYPE, MAX_FILE_MEDIA_BYTES, fileMediaType, fileMedia
 import { readWorkspaceMediaMetadata } from "./file-media";
 import { openBoundedFileSync, readBoundedBufferDescriptorSync } from "./bounded-read-sync";
 
-const MAX_TEXT_BYTES = 2_000_000;
+export const MAX_TEXT_BYTES = 2_000_000;
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 // Legacy video payloads must opt in and fit the existing media budget below the bridge limit.
 const VIDEO_MIME: Record<string, string> = {

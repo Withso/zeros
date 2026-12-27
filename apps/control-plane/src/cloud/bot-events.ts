@@ -6,7 +6,7 @@ import type { AuthedUser } from "../auth.js";
 import { HttpError } from "../authz.js";
 import { withSystemTx } from "../db.js";
 import { rateLimit } from "../ratelimit.js";
-import { authorizeCloudBotOwner, botActivitySql } from "./bots.js";
+import { authorizeCloudBotOwner, botActivitySql, botStopPendingSql } from "./bots.js";
 import { checkUser } from "./bot-queue.js";
 import { CloudV2PromptSignals } from "./prompt-signals.js";
 import { CLOUD_V2_PROMPT_RECEIPTS_CHANNEL, parsePromptReceiptNotice } from "./prompt-receipts.js";
@@ -38,11 +38,13 @@ export class CloudBotEvents {
   private async snapshot(org: string, user: AuthedUser, id: string) {
     return withSystemTx(this.pool, async tx => {
       await checkUser(tx, user);
-      await authorizeCloudBotOwner(tx, org, user.id, false);
+      const proRequired = await authorizeCloudBotOwner(tx, org, user.id, false, "history");
       // A failed request and a lost machine both read as failed. Include the
       // recovery inputs so an open conversation can switch actions immediately.
       const row = (await tx.query<{ workspace: string | null }>(`SELECT b.revision,b.lifecycle,${botActivitySql},
           coalesce(b.parent_workspace_id,t.workspace_id) AS workspace,t.id,t.replied_at,p.state,p.cancel_requested,
+          EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox p WHERE p.workspace_id=w.id
+            AND p.chat_id=w.bot_parent->>'chatId' AND ${botStopPendingSql}) AS stop_pending,
           w.state AS machine,w.error_code,w.running_at IS NOT NULL AS ran,w.stopped_at IS NOT NULL AS stopped,
           w.boat_sandbox_id IS NOT NULL AS provisioned,w.checkpoint_object IS NOT NULL AS backed_up,
           (SELECT jsonb_agg(jsonb_build_array(q.id,q.revision,q.editing) ORDER BY q.position)
@@ -55,7 +57,7 @@ export class CloudBotEvents {
         LEFT JOIN cloud_v2_prompt_outbox p ON p.workspace_id=t.workspace_id AND p.user_message_id=t.id::text
         WHERE b.id=$1 AND b.org_id=$2 AND b.owner_user_id=$3`, [id, org, user.id])).rows[0];
       if (!row) throw new HttpError(404, "not_found", "Bot not found");
-      return { workspace: row.workspace, cursor: createHash("sha256").update(JSON.stringify(row)).digest("hex") };
+      return { workspace: row.workspace, cursor: createHash("sha256").update(JSON.stringify([row, proRequired])).digest("hex") };
     });
   }
 

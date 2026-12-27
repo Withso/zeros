@@ -94,8 +94,8 @@ export function cloudWorkspaceTool(api: Api, env: Readonly<Record<string, string
         }
         case "workspace.get": return workspace(await get(wid(input.workspaceId)));
         case "workspace.create": {
-          const created = await post<{ workspace: Workspace }>("/workspaces", input, { "Idempotency-Key": key });
-          return workspace(created.workspace);
+          const { workspace: created } = await post<{ workspace: Workspace & { repositories?: string[] } }>("/workspaces", input, { "Idempotency-Key": key });
+          return { ...workspace(created), ...(created.repositories && { repositories: created.repositories }) };
         }
         case "workspace.rename": return workspace(await post(wid(input.workspaceId) + "/rename", { name: input.name }));
         case "workspace.archive":

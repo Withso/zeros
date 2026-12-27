@@ -306,12 +306,17 @@ it("signs in through a terminal, and takes the computer's word for how it ended"
   expect(page.said.mock.calls[0]![1]).toContain("Studio's login Keychain is locked");
 });
 
-it("leaves Escape to the sign-in's own terminal", async () => {
+it("leaves Escape to the sign-in's own terminal and its find bar", async () => {
   rows[0] = agent("claude", out);
   await show();
   await click(named("Sign in: Claude"));
   const press = (element: Element) => act(async () => { element.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
-  await press(document.querySelector(".xterm")!);
+  const terminal = document.querySelector(".xterm")!;
+  await press(terminal);
+  const bar = terminal.appendChild(document.createElement("div"));
+  bar.dataset.findBar = "";
+  terminal.classList.remove("xterm");
+  await press(bar);
   expect(dialog()).not.toBeNull();
   await press(dialog()!);
   expect(dialog()).toBeNull();

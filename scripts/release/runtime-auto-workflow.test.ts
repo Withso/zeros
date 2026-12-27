@@ -58,8 +58,15 @@ describe("automatic runtime release graph", () => {
     expect(check.needs).toBe("approve");
     expect(check.steps.at(-1).run).toBe("pnpm exec tsx scripts/release/runtime-auto-cli.ts --check");
     expect(steps(check)).toEqual(steps(jobs["runtime-resolve"]));
-    for (const key of ["env", "permissions", "environment"]) expect(check[key]).toEqual(jobs["runtime-resolve"][key]);
-    expect(check.env.ZEROS_RUNTIME_KEEP_FOR).toBe("${{ vars.ZEROS_RUNTIME_KEEP_FOR }}");
+    for (const key of ["permissions", "environment"]) expect(check[key]).toEqual(jobs["runtime-resolve"][key]);
+    const before = JSON.stringify(check);
+    expect(before).not.toMatch(/CLOUD_V2_RUNTIME_STORE|ZEROS_RUNTIME_KEEP_FOR/);
+    expect(Object.keys(check.steps.at(-1).env).sort()).toEqual(["ACCESS_KEY_ID", "BUCKET", "ENDPOINT", "SECRET_ACCESS_KEY"].map(s => "CLOUD_RUNTIME_ALPHA_STORE_" + s));
+    expect(check.outputs.choice).toBe("${{ steps.check.outputs.choice }}");
+    expect(jobs["runtime-resolve"].needs).toContain("runtime-ahead");
+    expect(jobs["runtime-resolve"].env.RUNTIME_CHECKED_CHOICE).toBe("${{ needs.runtime-ahead.outputs.choice }}");
+    expect(jobs.runtime.with.alpha_receipt).toBe("${{ needs.runtime-resolve.outputs.alpha_receipt }}");
+    expect(workflow("runtime-release-run").env.RUNTIME_ALPHA_RECEIPT).toBe("${{ inputs.alpha_receipt }}");
     expect(jobs.hosted.needs).toContain("runtime-ahead");
     expect(jobs.hosted.if).not.toMatch(/always|cancelled|failure/);
   });

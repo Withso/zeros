@@ -87,6 +87,7 @@ beforeAll(async () => {
           <div id="surface" data-cloud-workspace-surface={state.folder} aria-hidden={!state.active}>
             <textarea id="composer" aria-label="Composer" onKeyDown={event => event.stopPropagation()} />
             <div id="files" ref={editor} /><div id="empty" style={{ height: 50 }} />
+            <div data-find-bar=""><input id="find" aria-label="Find" /><button id="find-next">Next match</button></div>
             <div aria-hidden="true"><button id="retained">Retained hidden surface</button></div>
           </div></>;
       }
@@ -169,6 +170,18 @@ it("does not wake for hover, synthetic input, outside input, hidden children or 
     await page.locator("#retained").click();
     await page.evaluate(a => (window as any).cloudWake.select(a, "home", false), a);
     await page.locator("#empty").click();
+    expect(await calls(page)).toEqual([]);
+  } finally { await page.close(); }
+});
+
+it("does not wake for words typed in a find bar or its buttons", async () => {
+  const page = await fixture();
+  try {
+    await page.locator("#find").click();
+    await page.keyboard.type("cookie");
+    await page.keyboard.press("Enter");
+    await page.locator("#find-next").click();
+    expect(await page.locator("#find").inputValue()).toBe("cookie");
     expect(await calls(page)).toEqual([]);
   } finally { await page.close(); }
 });

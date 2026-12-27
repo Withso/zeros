@@ -3,6 +3,7 @@ package build.zeros.core
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.flow.Flow
 import java.io.IOException
+import java.time.Duration
 
 /** One request, as plain values, so the core decides what is sent and only the `cloud` part knows how. */
 public class HttpRequest(
@@ -10,6 +11,8 @@ public class HttpRequest(
     public val url: String,
     public val headers: Map<String, String> = emptyMap(),
     public val body: ByteArray? = null,
+    /** How long the answer may take, for a request whose answer is known to take longer than others. */
+    public val patience: Duration? = null,
 ) {
     override fun toString(): String = "$method request"
 }
@@ -24,6 +27,9 @@ public class HttpResponse(
 
     override fun toString(): String = "reply $status"
 }
+
+/** The reply is longer than what a phone can hold at once. */
+public class ReplyTooLong : IOException("reply too long")
 
 /** Sends one request without following redirects, keeping cookies or caching. */
 public fun interface HttpTransport {

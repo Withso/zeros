@@ -17,6 +17,7 @@
 // tests drive directly.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { PROVIDER_OUTAGE_CODE } from "@zeros/protocol/provider-notice-policy";
 import type { AgentAdapterContext, ContentBlock } from "../../../types";
 import { AgentFailureError } from "../../../types";
 import type { CodexApprovalRequest } from "../app-server";
@@ -830,6 +831,83 @@ describe("codex mid-turn reconnect + per-session crash signalling", () => {
       adapter.prompt({ sessionId: session.sessionId, prompt: TEXT("hi") }),
     ).rejects.toThrow("Selected model is at capacity.");
     await adapter.dispose();
+  });
+
+  it.each([["openai", PROVIDER_OUTAGE_CODE], ["company-gateway", undefined]])(
+    "points to OpenAI only for a chat that OpenAI serves: %s", async (modelProvider, providerCode) => {
+      const { adapter } = makeAdapter();
+      const { session } = await adapter.newSession({ cwd: "/tmp/proj" });
+      (adapter as unknown as { sessions: Map<string, { modelProvider: string | null }> }).sessions.get(session.sessionId)!.modelProvider = modelProvider;
+      const failed = async (attempt: () => Promise<{ turnId: string; status: string; raw: object }>) => {
+        rt.runTurnImpl = async (_params, options) => { options.onTurnStarted?.("turn-1"); return attempt(); };
+        return adapter.prompt({ sessionId: session.sessionId, prompt: TEXT("hi") }).catch((failure: unknown) => failure);
+      };
+      const error = { codexErrorInfo: "serverOverloaded", message: "Selected model is at capacity." };
+      try {
+        for (const result of [
+          await failed(async () => ({ turnId: "turn-1", status: "failed", raw: { turn: { error } } })),
+          await failed(async () => { throw Object.assign(new Error(error.message), { data: error }); }),
+        ]) {
+          expect(result).toMatchObject({ failure: { kind: "rate-limited", message: "Codex is temporarily unavailable: Selected model is at capacity." } });
+          expect((result as { failure: { providerCode?: string } }).failure.providerCode).toBe(providerCode);
+        }
+      } finally { await adapter.dispose(); }
+    });
+
+  it.each([
+    ["https://chatgpt.com/backend-api/codex/responses, cf-ray: fixture-ray", PROVIDER_OUTAGE_CODE],
+    ["https://us.api.openai.com/v1/responses", PROVIDER_OUTAGE_CODE],
+    ["https://proxy.example.test/v1/responses, request id: fixture", undefined],
+    ["https://api.openai.com.example.test/v1/responses", undefined],
+  ])("points to OpenAI only when Codex called OpenAI's own address: %s", async (address, providerCode) => {
+    const { adapter } = makeAdapter();
+    const { session } = await adapter.newSession({ cwd: "/tmp/proj" });
+    // `openai_base_url` in Codex's own config keeps the provider's name.
+    (adapter as unknown as { sessions: Map<string, { modelProvider: string | null }> }).sessions.get(session.sessionId)!.modelProvider = "openai";
+    const error = { codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 503 } },
+      message: `unexpected status 503 Service Unavailable: Service Unavailable, url: ${address}` };
+    try {
+      for (const attempt of [
+        async () => ({ turnId: "turn-1", status: "failed", raw: { turn: { error } } }),
+        async () => { throw Object.assign(new Error(error.message), { data: error }); },
+      ]) {
+        rt.runTurnImpl = async (_params, options) => { options.onTurnStarted?.("turn-1"); return attempt(); };
+        const result = await adapter.prompt({ sessionId: session.sessionId, prompt: TEXT("hi") }).catch((failure: unknown) => failure);
+        expect(result).toMatchObject({ failure: { kind: "transport-closed", message: expect.stringContaining(error.message) } });
+        expect((result as { failure: { providerCode?: string } }).failure.providerCode).toBe(providerCode);
+      }
+    } finally { await adapter.dispose(); }
+  });
+
+  it.each([
+    ["the full five-hour limit", "openai", { primary: 100, secondary: 40 }, 1],
+    ["the full weekly limit", "openai", { primary: 20, secondary: 100 }, 48],
+    ["no time when no limit is full", "openai", { primary: 20, secondary: 40 }, undefined],
+    ["no time for another model provider", "company-gateway", { primary: 100, secondary: 40 }, undefined],
+  ] as const)("keeps when the usage limit resets: %s", async (_, modelProvider, used, hours) => {
+    const { adapter } = makeAdapter();
+    const { session } = await adapter.newSession({ cwd: "/tmp/proj" });
+    const resets = (after: number) => Math.floor(Date.now() / 1000) + after * 3600;
+    const hourly = resets(1), weekly = resets(48);
+    Object.assign((adapter as unknown as { sessions: Map<string, object> }).sessions.get(session.sessionId)!, { modelProvider,
+      latestRateLimits: { limitId: "codex", primary: { usedPercent: used.primary, windowDurationMins: 300, resetsAt: hourly },
+        secondary: { usedPercent: used.secondary, windowDurationMins: 10_080, resetsAt: weekly } } });
+    const message = "You've hit your usage limit. Try again later.";
+    const failure = async (attempt: () => Promise<{ turnId: string; status: string; raw: object }>) => {
+      rt.runTurnImpl = async (_params, options) => { options.onTurnStarted?.("turn-1"); return attempt(); };
+      return (await adapter.prompt({ sessionId: session.sessionId, prompt: TEXT("hi") }).catch((error: unknown) => error) as AgentFailureError).failure;
+    };
+    const error = { codexErrorInfo: "usageLimitExceeded", message };
+    try {
+      for (const result of [
+        await failure(async () => ({ turnId: "turn-1", status: "failed", raw: { turn: { error } } })),
+        await failure(async () => { throw Object.assign(new Error(message), { data: error }); }),
+      ]) {
+        expect(result).toMatchObject({ kind: "rate-limited", message: `Codex rate limit: ${message}` });
+        expect(result.limitResetsAt).toBe(hours === undefined ? undefined : (hours === 1 ? hourly : weekly) * 1000);
+        expect(result.retryAt).toBeUndefined();
+      }
+    } finally { await adapter.dispose(); }
   });
 
   it.each([

@@ -102,7 +102,7 @@ export function useSidebarWorkspaceActivity(
       before.workspaces,
       workspaces,
     )) {
-      recordWorkspaceActivity(folder);
+      recordWorkspaceActivity(folder, "metadata");
     }
   }, [active, owner, workspaces]);
   return useMemo(

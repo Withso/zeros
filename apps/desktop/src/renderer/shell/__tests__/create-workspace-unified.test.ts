@@ -1,3 +1,5 @@
+import { createNoteOwner } from "../../state/create-draft-target";
+import { createDraftNotes } from "../../state/create-draft-notes";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("../../config/release-channel", async (original) => ({
   ...(await original<typeof import("../../config/release-channel")>()),
@@ -28,6 +30,7 @@ const isExpectedElectron = vi.fn(() => true);
 const discardQueuedContextGraphWrites = vi.fn();
 const selectedOrganization = vi.fn();
 vi.mock("../../features/team/team-store", () => ({
+  getTeamStoreState: () => ({ me: null }),
   getActiveOrganizationSnapshot: () => selectedOrganization(),
   getActiveOrganizationIdSnapshot: () => selectedOrganization()?.id ?? null,
 }));
@@ -135,7 +138,10 @@ describe("createWorkspaceForProject with unified-workspaces", () => {
     reloadWorkspacesFor.mockResolvedValue(true);
     peekWorkspacesFor.mockReturnValue([workspace({ id: "ws_1" })]);
     const dispatch = vi.fn();
+    const owner = createNoteOwner();
+    createDraftNotes.set(owner, JSON.stringify(["local", "local", "/elsewhere"]));
     expect(await createWorkspaceForProject({ project, dispatch })).toBe(true);
+    expect(createDraftNotes.get(owner)).toBeUndefined();
     expect(dispatch).not.toHaveBeenCalledWith({ type: "OPEN_CREATE_PAGE", projectId: project.id });
     expect(workspaceCreate).toHaveBeenCalledWith(
       expect.objectContaining({ preparedId: "ws_1", organizationId: null, placement: "local" }),

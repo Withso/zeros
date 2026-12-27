@@ -29,6 +29,7 @@ class ZerosColorsTest {
                 "border1" to border1,
                 "border2" to border2,
                 "border3" to border3,
+                "border4" to border4,
                 "composer-border" to composerBorder,
                 "selected-bg" to selectedBg,
                 "primary-button-fg" to primaryButtonFg,

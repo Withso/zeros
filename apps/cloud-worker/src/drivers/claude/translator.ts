@@ -1,5 +1,6 @@
 import { distinctProviderLog, quietProviderNotice } from "@zeros/protocol/provider-notice-policy";
 import { claudeUncheckedAutoCode, claudeUncheckedAutoDenials, claudeUncheckedAutoMessage } from "@zeros/protocol/claude-auto-mode";
+import { claudeCompactionContent, CLAUDE_COMPACTION_ID_PREFIX } from "@zeros/protocol/claude-compaction";
 
 // Ported from apps/desktop/src/engine/agents/adapters/claude/translator.ts
 // Source commit: e670bd24f8627951889ec8bcc28f53130d1f1f08. Keep event mapping identical; parity tests import Local only in tests.
@@ -20,11 +21,13 @@ export const LEGACY_TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
 
 import type {
   BackgroundTask,
+  ToolCallContent,
   WakeupNoticeInfo,
   WorkflowPhaseProgress,
   WorkflowProgress,
 } from "@zeros/protocol/agent-events";
 import { claudeContextWindow } from "@zeros/protocol/model-context";
+import { claudeLimitResetsAt } from "@zeros/protocol/usage-limit-reset";
 
 import { ClaudeTranscriptState } from "./transcript-state";
 import { ClaudeEventFeedback, isClaudeParentProgress } from "./event-feedback";
@@ -671,11 +674,42 @@ export class ClaudeStreamTranslator {
    *  renderer places it standalone (user-initiated) instead of inside the
    *  turn's working group (auto). Cleared when the row opens. */
   private manualCompactionExpected = false;
+  /** What Claude kept, held until the compaction's row settles: Claude reports
+   *  it before it confirms the compaction. */
+  private compactionSummary: ToolCallContent[] = [];
+  /** A settled row whose summary hasn't come. */
+  private unsummarizedCompactionToolCallId: string | null = null;
 
   /** Adapter hook: the next compaction this stream narrates was initiated
    *  by the user (Compact now / typed /compact routed via AGENT_COMPACT). */
   expectManualCompaction(): void {
     this.manualCompactionExpected = true;
+  }
+
+  /** Adapter hook: Claude's raw summary of the compaction this stream narrates.
+   *  It reaches the row with the status that settles it, or on its own when it
+   *  comes after that. */
+  noteCompactionSummary(summary: unknown): void {
+    const content = claudeCompactionContent(summary);
+    if (this.activityStopped || content.length === 0) return;
+    const toolCallId = this.unsummarizedCompactionToolCallId;
+    if (!toolCallId) {
+      this.compactionSummary = content;
+      return;
+    }
+    this.unsummarizedCompactionToolCallId = null;
+    this.emit({
+      sessionId: this.sessionId,
+      update: { sessionUpdate: "tool_call_update", toolCallId, content },
+    });
+  }
+
+  /** The held summary, as the content of the row that settles now. */
+  private takeCompactionSummary(toolCallId: string): { content?: ToolCallContent[] } {
+    const content = this.compactionSummary;
+    this.compactionSummary = [];
+    this.unsummarizedCompactionToolCallId = content.length > 0 ? null : toolCallId;
+    return content.length > 0 ? { content } : {};
   }
 
   // The SDK silently switches to fallbackModel; assistant model metadata is
@@ -1009,6 +1043,7 @@ export class ClaudeStreamTranslator {
     const event = this.withAgentOwner(rawEvent);
     // Side-channel feedback is not model output or proof of successful work.
     // It must not reset the API retry burst or wake the parent for child traffic.
+    if (event.type === "rate_limit_event") this.limitResetsAt = claudeLimitResetsAt(event.rate_limit_info);
     if (this.feedback.feed(event)) return false;
     const parentProgress = isClaudeParentProgress(event);
     if (
@@ -1258,11 +1293,15 @@ export class ClaudeStreamTranslator {
     return this.terminalErrorMsg;
   }
 
-  get terminalFailure(): { message: string; code?: string } | null {
-    return this.terminalErrorMsg
-      ? { message: this.terminalErrorMsg, code: this.terminalErrorCode }
-      : null;
+  get terminalFailure(): { message: string; code?: string; limitResetsAt?: number } | null {
+    if (!this.terminalErrorMsg) return null;
+    // Claude reports a limit once, not again on each turn it refuses. It uses
+    // the same code when its own server is short of room.
+    const limited = this.terminalErrorCode === "rate_limit" && !/not your usage limit/i.test(this.terminalErrorMsg) &&
+      this.limitResetsAt !== undefined && this.limitResetsAt > Date.now();
+    return { message: this.terminalErrorMsg, code: this.terminalErrorCode, ...(limited ? { limitResetsAt: this.limitResetsAt } : {}) };
   }
+  private limitResetsAt: number | undefined;
 
   /** A native failure remains actionable if the transport ends before result.
    * Success, replacement and retraction already clear this candidate. Synthetic
@@ -1345,6 +1384,7 @@ export class ClaudeStreamTranslator {
             title: "Context compacted",
             status: "completed",
             ...(Object.keys(rawInput).length > 0 ? { rawInput } : {}),
+            ...(this.pendingCompactionSettled ? {} : this.takeCompactionSummary(this.pendingCompactionToolCallId)),
           },
         });
         // The boundary is the definitive settle — a second compaction in
@@ -1352,15 +1392,17 @@ export class ClaudeStreamTranslator {
         this.pendingCompactionToolCallId = null;
         this.pendingCompactionSettled = false;
       } else {
+        const toolCallId = `${CLAUDE_COMPACTION_ID_PREFIX}${randomUUID()}`;
         this.emit({
           sessionId: this.sessionId,
           update: {
             sessionUpdate: "tool_call",
-            toolCallId: `compact-${randomUUID()}`,
+            toolCallId,
             title: "Context compacted",
             kind: "compaction",
             status: "completed",
             rawInput,
+            ...this.takeCompactionSummary(toolCallId),
           },
         });
       }
@@ -2517,6 +2559,7 @@ export class ClaudeStreamTranslator {
     this.pendingCompactionToolCallId = null;
     this.pendingCompactionSettled = false;
     this.manualCompactionExpected = false;
+    this.compactionSummary = [];
   }
 
   /** `system/status` — open/settle the compaction row (see onSystem). */
@@ -2527,9 +2570,10 @@ export class ClaudeStreamTranslator {
   }): void {
     if (event.status === "compacting") {
       if (this.pendingCompactionToolCallId) return; // already narrating one
-      const toolCallId = `compact-${randomUUID()}`;
+      const toolCallId = `${CLAUDE_COMPACTION_ID_PREFIX}${randomUUID()}`;
       this.pendingCompactionToolCallId = toolCallId;
       this.pendingCompactionSettled = false;
+      this.unsummarizedCompactionToolCallId = null;
       const trigger = this.manualCompactionExpected ? "manual" : "auto";
       this.manualCompactionExpected = false;
       this.emit({
@@ -2561,6 +2605,7 @@ export class ClaudeStreamTranslator {
       });
       this.pendingCompactionToolCallId = null;
       this.pendingCompactionSettled = false;
+      this.compactionSummary = [];
     } else if (
       event.compact_result === "success" &&
       !this.pendingCompactionSettled
@@ -2575,6 +2620,7 @@ export class ClaudeStreamTranslator {
           toolCallId: this.pendingCompactionToolCallId,
           title: "Context compacted",
           status: "completed",
+          ...this.takeCompactionSummary(this.pendingCompactionToolCallId),
         },
       });
     }

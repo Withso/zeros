@@ -7,20 +7,27 @@ import build.zeros.core.Fixtures
 import build.zeros.core.HttpRequest
 import build.zeros.core.HttpResponse
 import build.zeros.core.OrderedSaves
+import build.zeros.core.ServerValue
 import build.zeros.core.WireJson
 import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceListResponse
 import build.zeros.core.WorkspaceResponse
+import build.zeros.core.WorkspaceState
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.auth.exception
 import build.zeros.core.chat.FakeHistory
 import build.zeros.core.chat.FakeSavedChats
 import build.zeros.core.chat.KeptChats
 import build.zeros.core.link.FakeWorkspace
+import build.zeros.core.rooms.AccountEdits
+import build.zeros.core.send.FakePrompts
+import build.zeros.core.send.FakeSavedSends
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
@@ -39,8 +46,14 @@ internal class HomePhone(
     val account = AccountKey("alpha", "me")
     val saved = FakeSavedReads()
     val savedChats = FakeSavedChats()
+    val savedSends = FakeSavedSends()
+    val hasNetwork = MutableStateFlow(true)
+    val prompts = FakePrompts()
     val history = FakeHistory()
     val machine = FakeWorkspace()
+
+    /** Who answers about sessions. */
+    var sessions: suspend (HttpRequest) -> HttpResponse = history::send
     var now: Instant = Instant.ofEpochSecond(1_766_000_000)
     val clock =
         object : Clock() {
@@ -71,11 +84,13 @@ internal class HomePhone(
         if (::scope.isInitialized) scope.cancel()
         scope = test.backgroundScope + SupervisorJob()
         saves = OrderedSaves(account, saved, scope, clock)
+        val client = CloudClient("https://api.example.com", ::send)
         home =
             OrganizationHome(
                 account = account,
                 organizationId = ORGANIZATION,
-                client = CloudClient("https://api.example.com", ::send),
+                slug = "zeros",
+                client = client,
                 streams = machine.streams,
                 accountPictures = {
                     askedPictures += it
@@ -85,7 +100,12 @@ internal class HomePhone(
                 preferences = HomePreferences(account, saved, saves, scope),
                 saved = saved,
                 keptChats = KeptChats(account, savedChats, test.backgroundScope),
+                savedSends = savedSends,
+                sends = true,
+                isOnline = hasNetwork,
+                isCloudOff = flowOf(false),
                 saves = saves,
+                edits = AccountEdits(client, scope),
                 scope = scope,
                 clock = clock,
             )
@@ -95,7 +115,8 @@ internal class HomePhone(
 
     private suspend fun send(request: HttpRequest): HttpResponse {
         if (!isOnline) throw IOException()
-        if (request.url.endsWith("/history")) return history.send(request)
+        if (request.url.substringAfterLast('/') in setOf("history", "edit", "chat-titles")) return sessions(request)
+        if ("/prompts" in request.url) return prompts.send(request)
         if ("/connect?" in request.url) return machine.send(request)
         val uri = URI(request.url)
         val path = uri.path.removePrefix("/v1/cloud-v2/")
@@ -111,6 +132,12 @@ internal class HomePhone(
 
                 path.endsWith("repository-icons") -> {
                     icons
+                }
+
+                path.endsWith("/start") || path.endsWith("/recover") -> {
+                    val place = workspaces.indexOfFirst { it.id == path.split('/')[1] }
+                    workspaces[place] = workspaces[place].copy(state = ServerValue.Known(WorkspaceState.Starting))
+                    WireJson.encodeToString(WorkspaceResponse(workspaces[place]))
                 }
 
                 else -> {

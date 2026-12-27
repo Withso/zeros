@@ -19,7 +19,7 @@ struct SessionChangeFiles: View {
         VStack(alignment: .leading, spacing: 2) {
             ForEach(files) { drawn in
                 SessionFileRow(file: drawn.file, lines: drawn.lines, open: drawn.id == open) { picked = drawn.id }
-                if drawn.id == open, let lines = drawn.lines { SessionLinesBox(lines: lines) }
+                if drawn.id == open, let lines = drawn.lines { SessionLinesBox(lines: lines, isOne: files.count == 1) }
             }
         }
     }
@@ -42,7 +42,7 @@ private struct SessionFileRow: View {
 
     private var words: some View {
         HStack(spacing: 8) {
-            FileTag(name: file.label)
+            SessionFileTag(name: file.label)
             Spacer(minLength: 4)
             if let lines { counts(lines) }
             if lines != nil, !open { RowChevron() }
@@ -64,9 +64,31 @@ private struct SessionFileRow: View {
     }
 }
 
+/// A file's name with its mark, as the chat writes it in a text.
+private struct SessionFileTag: View {
+    let name: String
+
+    var body: some View {
+        let color = SessionFileMark.color(name)
+        HStack(spacing: 6) {
+            Text(verbatim: SessionFileMark.letter(name)).font(.system(size: 9, weight: .bold)).foregroundStyle(color)
+                .frame(width: 14, height: 14)
+                .background(color.opacity(0.133), in: .rect(cornerRadius: 4))
+                .accessibilityHidden(true)
+            Text(verbatim: name).boardFont(14).foregroundStyle(ZerosColor.ink).lineLimit(1).truncationMode(.middle)
+        }
+        .padding(.leading, 5).padding(.trailing, 8).frame(minHeight: 26)
+        .background(ZerosColor.surface, in: .rect(cornerRadius: 7))
+        .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(Color("border3")) }
+    }
+}
+
 /// The lines themselves, red for what goes and green for what comes. Long lines move sideways, all together.
 private struct SessionLinesBox: View {
     let lines: SessionFileLines
+    /// The only file. Beside others the box is lower, so that all of them stay in sight.
+    let isOne: Bool
+    @ScaledMetric(relativeTo: .footnote) private var line: CGFloat = 18.5
 
     var body: some View {
         let numbered = lines.lines.contains { $0.number != nil }
@@ -89,7 +111,7 @@ private struct SessionLinesBox: View {
             .padding(.top, 6).padding(.bottom, 8)
         }
         .scrollBounceBehavior(.basedOnSize)
-        .frame(maxHeight: 160).fixedSize(horizontal: false, vertical: true)
+        .frame(maxHeight: 6 + line * (isOne ? 8 : 3)).fixedSize(horizontal: false, vertical: true)
         .background(Color.black.opacity(0.3))
         .clipShape(.rect(cornerRadius: SessionCardMetrics.codeRadius))
         .accessibilityElement(children: .contain)

@@ -75,16 +75,19 @@ public struct SendQueueFace: Sendable, Equatable {
         let waiting = Self.waitingForWorkspace(queue, now)
         let shown = Self.outgoing(queue, now).map(\.id)
         let entries = queue.entries.filter { !shown.contains($0.id) }
-        count = entries.count + (waiting == nil ? 0 : 1)
+        count = entries.count + (waiting == nil ? 0 : 1 + (queue.joined?.count ?? 0))
         guard count > 0 else { return nil }
         if let lost = entries.first(where: { $0.state == .unconfirmed }), !now.confirming {
             (wait, action, first) = (.unconfirmed, .check, lost.id)
-        } else if let failed = entries.first(where: { $0.state == .notSent }) {
+        } else if let failed = entries.first(where: { $0.state == .notSent && !$0.wasStopped })
+                    ?? (waiting == nil && queue.pause != .stop && entries.allSatisfy(\.wasStopped) ? entries.first : nil) {
             wait = .refused(failed.reason)
             action = Self.recovery(failed, canChooseAgent: now.canChooseAgent)
             first = failed.id
         } else if let waiting {
             (wait, action, first) = (.workspace, nil, waiting.id)
+        } else if entries.allSatisfy(\.wasStopped) {
+            (wait, action, first) = (.pausedByStop, .resume, entries.first?.id)
         } else if !now.online {
             (wait, action, first) = (.connection, nil, entries.first?.id)
         } else if now.maintenance {
@@ -111,13 +114,21 @@ public struct SendQueueFace: Sendable, Equatable {
     /// Your messages the chat draws before the transcript has them, the ones still on their way at 80%. One that waits
     /// for the workspace, for the connection or for Zeros stands in the card instead.
     public static func outgoing(_ queue: ChatSendQueue, _ now: Surroundings) -> [OutgoingMessage] {
-        var shown: [OutgoingMessage] = []
+        // After a Stop a message stays where it stood until a read says what became of it. One whose workspace was still
+        // starting stood in the card.
+        let ended = (queue.stopping ?? []) + (queue.ending.map { [$0] } ?? [])
+        var shown = ended.filter { $0.began == true || $0.workspaceState == .known(.running) }
+            .map { OutgoingMessage(id: $0.id, text: $0.text) }
         if let delivered = queue.delivered, waitingForWorkspace(queue, now) == nil {
             shown.append(.init(id: delivered.id, text: delivered.text))
         }
-        let steering = queue.entries.filter { $0.steer && $0.state != .notSent && ($0.state != .unconfirmed || now.confirming) }
+        if waitingForWorkspace(queue, now) == nil { shown += (queue.joined ?? []).map { .init(id: $0.id, text: $0.text) } }
+        let away = !now.online || now.maintenance
+        let steering = queue.entries.filter {
+            $0.steer && $0.state != .notSent && ($0.state != .unconfirmed || now.confirming) && !($0.state == .waiting && away)
+        }
         shown += steering.map { .init(id: $0.id, text: $0.text, sending: true) }
-        guard !now.held, now.online, !now.maintenance, now.running, let head = queue.entries.first, !head.steer,
+        guard !now.held, now.online, !now.maintenance, now.running, let head = queue.head, !head.steer,
               !head.waits(at: now.at) else { return shown }
         switch head.state {
         case .waiting, .sending: shown.append(.init(id: head.id, text: head.text, sending: true))

@@ -45,7 +45,7 @@ import { CloudAgentHandoverReads } from "./agent-handover-reads.js";
 import { CloudAgentHandovers } from "./agent-handovers.js";
 import { CloudBotConversations } from "./bot-conversations.js";
 import { CloudBots } from "./bots.js";
-import { readBotAgents } from "./bot-options.js";
+import { botClaude56Ready, readBotAgents } from "./bot-options.js";
 import { CloudProjects, prepareProjects } from "./projects.js";
 import { organizationCloneToken, organizationSubmoduleRepository } from "./organization-github.js";
 import { readSubmoduleLevel } from "./submodules.js";
@@ -63,7 +63,7 @@ import { CLOUD_V2_HOME, CLOUD_V2_LIFECYCLE_CHANNEL, CloudV2Lifecycle, cloudV2Che
 import { CloudV2SweepProbe } from "./sweep-probe.js";
 import { cloudV2CheckpointStorage, openCheckpointKey, sealCheckpointKey } from "./checkpoint.js";
 import { runtimeStorageClient } from "./runtime-source.js";
-import { activeRuntimeQualification } from "./runtime-capabilities.js";
+import { activeRuntimeQualification, readRuntimeCapabilities } from "./runtime-capabilities.js";
 import { executionCreationRuntime } from "./execution/creation.js";
 import { CLOUD_V2_PROXY_PREFIX, type CloudV2ProxyDeps } from "./proxy.js";
 import { proxyTokenVerifier, startAuthorityRevisionCache } from "./authority-revision-cache.js";
@@ -693,6 +693,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const authorityRevisions = startAuthorityRevisionCache(v2.authorityRevisionCache, listenerPool, pool,
     v2.workerSessionHeartbeatMs ? { heartbeatMs: v2.workerSessionHeartbeatMs } : {});
   const botEvents = (projects && v2.botsEnabled) || previewBotHomes ? new CloudBotEvents(pool) : undefined;
+  const claude56Ready = botClaude56Ready(v2.runtime, async pin =>
+    (await readRuntimeCapabilities(pin, v2.runtime.store, undefined, AbortSignal.timeout(3000), verifiedPreview))?.features);
   const noBotProject = (): never => { throw new HttpError(404, "project_not_found", "Project not found."); };
   const routes: CloudV2RouteDeps = {
     ...(botEvents ? { botEvents } : {}),
@@ -732,7 +734,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       getProject: (org: string, user: string, id: string) => projects ? projects.get(org, user, id) : noBotProject(),
       authorize: (org: string, user: string, targets: readonly CloudSourceTarget[]) =>
         projects ? github.source.targets(org, user, targets, true, { nameDenied: true, parallel: true }) : noBotProject(),
-      options: (org: string, user: string) => readBotAgents(pool, org, user),
+      options: (org, user, existing) => readBotAgents(pool, org, user, claude56Ready, existing),
       // Synthetic Dev preview owners hold no staff role.
       ...(config.deploymentChannel !== "development" ? { internalOnly: true } : {}),
     } } : {}),

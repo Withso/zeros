@@ -20,6 +20,7 @@ import {
   readCloudGithubConnection,
 } from "../../platform/cloud-github-connection";
 import { cloudGithubAccountLabel, cloudGithubHealthCopy } from "./cloud-github-health";
+import { CREATE_GITHUB_TOKEN_URL, GITHUB_TOKEN_HINT } from "./github-token-link";
 import { useFocusRefresh } from "./use-focus-refresh";
 
 const methods = ["github-app", "pat"] as const;
@@ -321,7 +322,7 @@ export function CloudGithubSection({
                     onChange={(event) => setPat(event.target.value)}
                   />
                   <p className="text-fg2 text-xs">
-                    Allow Contents, Pull requests and Checks (read).
+                    {GITHUB_TOKEN_HINT}
                   </p>
                   <p className="text-fg2 text-xs">
                     Cloud Git uses all of this token’s permissions.
@@ -354,11 +355,7 @@ export function CloudGithubSection({
                     <Button
                       variant="ghost"
                       disabled={busy}
-                      onClick={() =>
-                        openUrl(
-                          "https://github.com/settings/personal-access-tokens/new",
-                        )
-                      }
+                      onClick={() => openUrl(CREATE_GITHUB_TOKEN_URL)}
                     >
                       Create token
                       <ExternalLink className="size-3.5" />

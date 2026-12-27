@@ -57,11 +57,11 @@ export type BotLifecycle = "active" | "paused" | "archived";
 export type BotActivity = "idle" | "waking" | "working" | "sleeping" | "failed";
 export type CloudBot = Omit<CloudBotCreate, "projectId"> & {
   projectId: string | null;
-  lifecycle: BotLifecycle; activity: BotActivity;
+  lifecycle: BotLifecycle; activity: BotActivity; hasRun: boolean; failureReason: "wake_failed" | "start_failed" | null;
   id: string; organizationId: string; ownerUserId: string; repositories: Repository[];
   revision: number; createdAt: string; updatedAt: string;
 };
-type CloudBotSummary = Pick<CloudBot, "id" | "name" | "avatar" | "revision" | "updatedAt" | "lifecycle" | "activity">;
+type CloudBotSummary = Pick<CloudBot, "id" | "name" | "avatar" | "revision" | "updatedAt" | "lifecycle" | "activity" | "hasRun" | "failureReason">;
 
 const notFound = () => new HttpError(404, "not_found", "Bot not found");
 const invalid = () => new HttpError(422, "invalid_request", "Invalid Bot settings");
@@ -70,18 +70,38 @@ export const cloudBotRequestKey = z.string().min(1).max(128).regex(/^[A-Za-z0-9.
 const uuid = z.uuid();
 
 type Row = {
-  lifecycle: BotLifecycle; activity: BotActivity;
+  lifecycle: BotLifecycle; activity: BotActivity; hasRun: boolean; failureReason: "wake_failed" | "start_failed" | null;
   id: string; org_id: string; owner_user_id: string; project_id: string | null; repositories: Repository[];
   name: string; instructions: string | null; avatar: CloudBotAvatar; agent: CloudBot["agent"];
   model: string; effort: string | null; fast: boolean; revision: number; created_at: Date; updated_at: Date;
 };
+// An expired completion cancels only the queued continuation. A real Stop
+// records its cause even when the outstanding turn later reports completion.
+export const botStoppedSql = "p.cancel_requested AND (p.state<>'completed' OR p.cancel_cause IS NOT NULL)";
+
+// Only a delivery that never began and was not stopped by its owner can be retried.
+const neverBeganSql = `p.begun_at IS NULL AND p.cancel_cause IS NULL AND t.reply IS NULL
+  AND (p.start_failed OR (w.state='failed' AND p.state IN ('queued','inboxed') AND NOT p.cancel_requested))`;
+export const botWakeFailedSql = `p.receipt->>'workspaceState' IN ('stopped','stopping','starting') AND ${neverBeganSql}`;
+export const botStartFailedSql = `t.ordinal=1 AND p.receipt->>'workspaceState'='creating' AND ${neverBeganSql}
+  AND w.state='failed' AND w.running_at IS NULL AND w.checkpoint_object IS NULL
+  AND w.error_code IS DISTINCT FROM 'sandbox_missing'`;
+
+// Stop fences replies at once. A running worker can still be interrupting
+// the provider until it acknowledges the new epoch or reports an outcome.
+export const botStopPendingSql = `p.cancel_requested AND p.cancel_cause='user'
+  AND p.state IN ('dispatching','accepted') AND w.state='running'
+  AND EXISTS (SELECT 1 FROM cloud_v2_prompt_chats c WHERE c.workspace_id=p.workspace_id
+    AND c.chat_id=p.chat_id AND c.epoch>p.epoch AND c.stop_acked_epoch<=p.epoch)`;
+
 // After recovery the latest turn may still belong to a previous workspace.
 export const botActivitySql = `coalesce((
   SELECT CASE
     WHEN w.id IS NULL AND (b.parent_workspace_id IS NOT NULL OR t.id IS NOT NULL) THEN 'failed'
     WHEN w.state IN ('failed','deleting','deleted') OR w.archived_at IS NOT NULL THEN 'failed'
     WHEN w.state IN ('creating','starting') THEN 'waking'
-    WHEN p.cancel_requested THEN CASE WHEN w.state IN ('stopping','stopped') THEN 'sleeping' ELSE 'idle' END
+    WHEN ${botStopPendingSql} THEN 'working'
+    WHEN ${botStoppedSql} THEN CASE WHEN w.state IN ('stopping','stopped') THEN 'sleeping' ELSE 'idle' END
     WHEN p.state IN ('queued','inboxed','dispatching','accepted') THEN CASE WHEN w.state='running' THEN 'working' ELSE 'waking' END
     WHEN t.workspace_id=w.id AND NOT t.answered AND (p.state IS NULL OR p.state IN ('failed','interrupted','completed')) THEN 'failed'
     WHEN w.state IN ('stopping','stopped') THEN 'sleeping'
@@ -91,10 +111,19 @@ export const botActivitySql = `coalesce((
   LEFT JOIN cloud_v2_workspaces w ON w.id=coalesce(b.parent_workspace_id,t.workspace_id)
     AND w.creator_user_id=b.owner_user_id AND w.org_id=b.org_id AND w.bot_parent->>'id'=b.id::text
   LEFT JOIN cloud_v2_prompt_outbox p ON p.workspace_id=w.id AND p.user_message_id=t.id::text
-),'idle') AS activity`;
+),'idle') AS activity,
+  EXISTS (SELECT 1 FROM cloud_v2_bot_turns t LEFT JOIN cloud_v2_prompt_outbox p
+    ON p.workspace_id=t.workspace_id AND p.user_message_id=t.id::text
+    WHERE t.bot_id=b.id AND (t.reply IS NOT NULL OR p.begun_at IS NOT NULL)) AS "hasRun",
+  (SELECT CASE WHEN ${botWakeFailedSql} AND w.state='failed' THEN 'wake_failed'
+      WHEN ${botStartFailedSql} THEN 'start_failed' END
+    FROM cloud_v2_bot_turns t JOIN cloud_v2_workspaces w ON w.id=t.workspace_id AND w.bot_parent->>'id'=b.id::text
+    LEFT JOIN cloud_v2_prompt_outbox p ON p.workspace_id=w.id AND p.user_message_id=t.id::text
+    WHERE t.bot_id=b.id AND w.id=coalesce(b.parent_workspace_id,t.workspace_id)
+    ORDER BY t.ordinal DESC LIMIT 1) AS "failureReason"`;
 const columns = `lifecycle,${botActivitySql},id,org_id,owner_user_id,project_id,repositories,name,instructions,avatar,agent,model,effort,fast,revision,created_at,updated_at`;
 function bot(row: Row): CloudBot {
-  return { lifecycle: row.lifecycle, activity: row.activity, id: row.id, organizationId: row.org_id, ownerUserId: row.owner_user_id, projectId: row.project_id,
+  return { lifecycle: row.lifecycle, activity: row.activity, hasRun: row.hasRun, failureReason: row.failureReason, id: row.id, organizationId: row.org_id, ownerUserId: row.owner_user_id, projectId: row.project_id,
     repositories: row.repositories, name: row.name, instructions: row.instructions, avatar: row.avatar, agent: row.agent,
     model: row.model, effort: row.effort, fast: row.fast, revision: row.revision,
     createdAt: row.created_at.toISOString(), updatedAt: row.updated_at.toISOString() };
@@ -102,15 +131,20 @@ function bot(row: Row): CloudBot {
 
 // Project ACLs and seat checks need a system transaction. Bind the actor too so Bot RLS
 // still enforces private ownership, including across successive uses of the same connection.
-export async function authorizeCloudBotOwner(tx: Tx, org: string, user: string, write: boolean) {
+export async function authorizeCloudBotOwner(tx: Tx, org: string, user: string, write: boolean, access: "active" | "history" | "stop" = "active") {
   if (!uuid.safeParse(org).success || !uuid.safeParse(user).success) throw notFound();
-  const result = await tx.query(`SELECT set_config('app.user_id',u.id::text,true),set_config('app.bot_org_id',o.id::text,true)
+  const result = await tx.query<{ enabled: boolean }>(`SELECT cloud_organization_enabled(o) AS enabled, set_config('app.user_id',u.id::text,true),set_config('app.bot_org_id',o.id::text,true)
     FROM organization_members m JOIN users u ON u.id=m.user_id JOIN organizations o ON o.id=m.org_id
     WHERE m.org_id=$1 AND m.user_id=$2 AND u.auth_status='active' AND u.deleted_at IS NULL
-      AND o.deleted_at IS NULL AND o.lifecycle_status='active' AND NOT o.is_personal AND cloud_organization_enabled(o)
+      AND o.deleted_at IS NULL AND o.lifecycle_status='active' AND CASE WHEN o.is_personal THEN o.created_by=m.user_id AND current_setting('app.cloud_personal',true)='1'
+               ELSE cloud_organization_enabled(o) END
       AND ${memberNotOnHoldSql("m.org_id", "m.user_id")}
     ${write ? "FOR SHARE OF m,o,u" : ""}`, [org, user]);
-  if (!result.rowCount) throw notFound();
+  const row = result.rows[0];
+  if (!row) throw notFound();
+  if (!row.enabled && access === "active")
+    throw new HttpError(403, "pro_required", "Cloud workspaces need Pro. This workspace opens again when Pro is active.");
+  return !row.enabled;
 }
 
 export async function approvedScope(tx: Tx, org: string, user: string, projectId: string, approved: CloudProject): Promise<Repository[]> {
@@ -142,6 +176,10 @@ export class CloudBots {
     return withSystemTx(this.pool, async tx => {
       await authorizeCloudBotOwner(tx, organizationId, userId, true);
       if (settings.projectId !== project?.id) throw invalid();
+      // A legacy project binding cannot separate private replies from ordinary
+      // history after Pro ends. Personal Bots always record reads per turn.
+      if (project && (await tx.query("SELECT 1 FROM organizations WHERE id=$1 AND is_personal", [organizationId])).rowCount)
+        throw invalid();
       const repositories = project ? await approvedScope(tx, organizationId, userId, project.id, project) : [];
       const hash = createHash("sha256").update(JSON.stringify({ settings, repositories })).digest("hex");
       const scope = [organizationId, userId, requestId];
@@ -164,8 +202,8 @@ export class CloudBots {
 
   async list(organizationId: string, userId: string): Promise<CloudBotSummary[]> {
     return withSystemTx(this.pool, async tx => {
-      await authorizeCloudBotOwner(tx, organizationId, userId, false);
-      const result = await tx.query<Pick<Row, "id" | "name" | "avatar" | "revision" | "updated_at" | "lifecycle" | "activity">>(
+      await authorizeCloudBotOwner(tx, organizationId, userId, false, "history");
+      const result = await tx.query<Pick<Row, "id" | "name" | "avatar" | "revision" | "updated_at" | "lifecycle" | "activity" | "hasRun" | "failureReason">>(
         `SELECT id,name,avatar,revision,updated_at,lifecycle,${botActivitySql} FROM cloud_v2_bots b
         WHERE org_id=$1 AND owner_user_id=$2 ORDER BY created_at DESC,id`, [organizationId, userId]);
       return result.rows.map(({ updated_at, ...summary }) => ({ ...summary, updatedAt: updated_at.toISOString() }));
@@ -175,7 +213,7 @@ export class CloudBots {
   async get(organizationId: string, userId: string, botId: string): Promise<CloudBot> {
     if (!uuid.safeParse(botId).success) throw notFound();
     return withSystemTx(this.pool, async tx => {
-      await authorizeCloudBotOwner(tx, organizationId, userId, false);
+      await authorizeCloudBotOwner(tx, organizationId, userId, false, "history");
       const row = (await tx.query<Row>(`SELECT ${columns} FROM cloud_v2_bots b
         WHERE org_id=$1 AND owner_user_id=$2 AND id=$3`, [organizationId, userId, botId])).rows[0];
       if (!row) throw notFound();
