@@ -3,6 +3,7 @@ package build.zeros.android.cloud
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import build.zeros.android.NoSavedSends
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.auth.AuthConfig
 import build.zeros.core.auth.AuthSession
@@ -38,6 +39,8 @@ internal class SamplePhone(
             accountPictures = { null },
             saved = store,
             savedChats = store,
+            savedSends = NoSavedSends,
+            sends = false,
             isOnline = cloud.online,
             scope = scope,
         )
