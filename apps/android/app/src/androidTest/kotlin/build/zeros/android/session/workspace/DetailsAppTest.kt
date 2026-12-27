@@ -546,6 +546,42 @@ class DetailsAppTest {
     }
 
     @Test
+    fun deletedWhileQueued() {
+        app.cloud.status(chat, LiveState.Working)
+        failSetup()
+        open()
+        waitFor(OUR_CARD)
+        tap("Try again")
+        waitFor(JOB)
+        app.cloud.routes["POST /v1/cloud-v2/workspaces/{id}/prompts"] = {
+            throw SampleRefusal(409, "conversation_deleted")
+        }
+        compose.runOnIdle {
+            app.cloud.chats.delete(chat)
+            app.cloud.status(chat, LiveState.Idle)
+        }
+        compose.mainClock.advanceTimeBy(20_000)
+        text("zeros · Working rows").assertDoesNotExist()
+        assertTrue(prompts.isEmpty())
+        text("Try again").assertIsEnabled()
+    }
+
+    @Test
+    fun remoteClose() {
+        failSetup()
+        open()
+        waitFor(OUR_CARD)
+        compose.runOnIdle { chat.isArchived = true }
+        tap("Try again")
+        compose.mainClock.advanceTimeBy(A_NOTICE)
+        assertTrue(chat.isArchived)
+        assertTrue(prompts.isEmpty())
+        text("This chat was deleted").assertDoesNotExist()
+        text("Chat closed").assertIsDisplayed()
+        text("Try again").assertIsEnabled()
+    }
+
+    @Test
     fun reviewDeletedChatGetsNoRepair() {
         failSetup()
         open()

@@ -132,6 +132,7 @@ internal fun Modifier.setupAction(
 internal val SetupState.repairFailure: Int?
     get() =
         when (repair) {
+            SetupState.Repair.ChatClosed -> R.string.workspace_notice_closed
             SetupState.Repair.ChatGone -> R.string.above_queue_chat_deleted
             SetupState.Repair.Failed -> R.string.workspace_setup_not_given
             else -> null

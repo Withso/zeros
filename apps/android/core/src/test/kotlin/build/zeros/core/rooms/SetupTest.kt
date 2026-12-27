@@ -87,7 +87,7 @@ class SetupTest {
         }
 
         suspend fun repairs(send: suspend (AgentJob) -> Boolean = { jobs.add(it) }) =
-            setup.repair("chat", { true }, send)
+            setup.repair("chat", { Room("chat", "Working rows") }, send)
 
         override suspend fun ask(
             name: String,

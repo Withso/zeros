@@ -320,7 +320,7 @@ public class WorkspaceDesk internal constructor(
         return {
             // Only the session on screen when the person tapped. Never open a replacement for a repair.
             around.carryOut {
-                setup.repair(id, { rooms.state.value.run { !isGone && room(id)?.isClosed == false } }) { job ->
+                setup.repair(id, { rooms.state.value.run { if (isGone) null else room(id) } }) { job ->
                     send(id, job)
                 }
                 if (setup.state.value.repair == SetupState.Repair.Given && opened.sheet == DeskSheet.SetupOutput &&

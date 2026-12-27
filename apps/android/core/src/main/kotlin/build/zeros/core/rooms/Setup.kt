@@ -61,6 +61,7 @@ public data class SetupState(
         /** It didn't reach the session. */
         Failed,
         ChatGone,
+        ChatClosed,
 
         /** The agent already has the job for this run. */
         Given,
@@ -263,7 +264,7 @@ public class Setup internal constructor(
 
     public suspend fun repair(
         chat: String,
-        stillOpen: () -> Boolean,
+        room: () -> Room?,
         send: suspend (AgentJob) -> Boolean,
     ) {
         scope
@@ -279,12 +280,17 @@ public class Setup internal constructor(
                     if (current.run?.name != run.name || !current.hasFailure) return@async
                     val pending = PendingRepair(run.name, chat, UUID.randomUUID().toString())
                     val job = setupJob(run.state, current.command, current.output, repository)
-                    if (stillOpen() && send(job.copy(messageId = pending.message))) {
+                    if (room()?.isClosed == false && send(job.copy(messageId = pending.message))) {
                         repairs.pending(repository, pending)
                         follow(pending)
                         end = SetupState.Repair.Given
                     } else {
-                        end = if (stillOpen()) SetupState.Repair.Failed else SetupState.Repair.ChatGone
+                        end =
+                            when (room()?.isClosed) {
+                                null -> SetupState.Repair.ChatGone
+                                true -> SetupState.Repair.ChatClosed
+                                false -> SetupState.Repair.Failed
+                            }
                     }
                 } catch (_: CloudFailure) {
                     end = SetupState.Repair.Failed

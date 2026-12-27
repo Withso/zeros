@@ -196,7 +196,9 @@ public class ChatSender internal constructor(
     internal suspend fun delivered(id: String): Boolean =
         withContext(scope.coroutineContext.minusKey(Job)) {
             state.first {
-                it.isReady && it.deleted != id && (queue[id] == null || queue[id]?.state == State.Delivered)
+                val message = queue[id]
+                val refused = message?.state == State.NotSent && message.problem == SendProblem.SessionDeleted
+                it.isReady && it.deleted != id && (message == null || message.state == State.Delivered || refused)
             }
             queue[id]?.state == State.Delivered || id in inChat
         }
