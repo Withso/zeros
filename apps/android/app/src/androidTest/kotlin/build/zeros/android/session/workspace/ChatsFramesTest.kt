@@ -17,9 +17,12 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import build.zeros.android.Screenshots
+import build.zeros.core.composer.UnsentDraft
 import build.zeros.core.home.Connection
 import build.zeros.core.rooms.RoomHit
 import build.zeros.core.rooms.RoomSearchState
+import build.zeros.core.rooms.RoomState
 import build.zeros.core.rooms.RoomsState
 import build.zeros.design.ZerosPill
 import build.zeros.session.SessionMark
@@ -62,6 +65,17 @@ class ChatsFramesTest {
         stage.save("138")
         showClosed()
         stage.save("139")
+    }
+
+    /** A frame of the message field. */
+    @Test
+    fun aChatWithAnUnsentDraft() {
+        val easing = ChatsSamples.easing.copy(state = RoomState.Read)
+        val open = listOf(ChatsSamples.rows, easing, ChatsSamples.snapshots, ChatsSamples.note)
+        chats.state = chats.state.copy(open = open, closed = emptyList())
+        chats.drafts = mapOf(easing.id to UnsentDraft("Match this layout, and keep our colours", emptyList()))
+        stage.show { chats.Page() }
+        Screenshots.save(compose.pictureWithDialogs(), "composer-007")
     }
 
     @Test

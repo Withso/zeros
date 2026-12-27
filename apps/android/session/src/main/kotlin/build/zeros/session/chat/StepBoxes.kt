@@ -137,7 +137,7 @@ private val ChangedLine.asPatch: String
         }
 
 @Composable
-private fun BoxTitle(
+internal fun BoxTitle(
     title: String,
     isError: Boolean,
     /** What Copy takes along, if there is anything to copy. */

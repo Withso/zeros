@@ -1,12 +1,21 @@
 package build.zeros.session.workspace
 
 import androidx.annotation.StringRes
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import build.zeros.core.rooms.Room
 import build.zeros.core.rooms.RoomState
 import build.zeros.core.rooms.RoomsState
 import build.zeros.design.ZerosMenu
+import build.zeros.design.ZerosMenuAnchor
 import build.zeros.design.ZerosMenuItem
 import build.zeros.design.ZerosMenuLine
 import build.zeros.design.ZerosMenuRole
@@ -54,10 +63,13 @@ public fun ChatMenu(
     /** The rows of [ChatMenuPage.Share]. */
     content: @Composable () -> Unit,
 ) {
+    val below = remember { ZerosMenuAnchor() }
+    Box(Modifier.fillMaxWidth().padding(end = 12.dp), Alignment.TopEnd) { TitlePlace(below) }
     ZerosMenu(
         page = page,
         name = { stringResource(it.title) },
         onPage = onPage,
+        anchor = below.takeIf { LocalDensity.current.isTitleHigh },
         parent = { if (it == ChatMenuPage.Share) ChatMenuPage.Chat else null },
         hasChecks = { false },
     ) {

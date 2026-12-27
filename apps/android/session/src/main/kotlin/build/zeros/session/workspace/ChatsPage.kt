@@ -47,17 +47,18 @@ import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import build.zeros.core.composer.UnsentDraft
 import build.zeros.core.home.Connection
 import build.zeros.core.home.RowAge
 import build.zeros.core.rooms.Room
 import build.zeros.core.rooms.RoomSearch
 import build.zeros.core.rooms.RoomSearchState
+import build.zeros.core.rooms.RoomState
 import build.zeros.core.rooms.RoomsState
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosIconButton
 import build.zeros.design.ZerosLoader
 import build.zeros.design.ZerosPill
-import build.zeros.design.ZerosQuiet
 import build.zeros.design.ZerosType
 import build.zeros.session.R
 import java.time.ZonedDateTime
@@ -87,6 +88,8 @@ public fun ChatsPage(
     actions: ChatsActions,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    /** What the person has written and not sent, by the chat. */
+    drafts: Map<String, UnsentDraft> = emptyMap(),
 ) {
     val query = rememberTextFieldState()
     val words = remember(query.text) { RoomSearch.words(query.text.toString()) }
@@ -125,18 +128,18 @@ public fun ChatsPage(
                 }
 
                 words.isNotEmpty() -> {
-                    Found(words, state, search, connection, now, actions)
+                    Found(words, state, search, connection, now, actions, drafts)
                 }
 
                 state.open.isNullOrEmpty() && state.closed.isEmpty() -> {
-                    ZerosQuiet(
+                    PageQuiet(
                         stringResource(R.string.workspace_chats_empty),
                         above = ABOVE,
                     )
                 }
 
                 else -> {
-                    AllChats(state, now, actions)
+                    AllChats(state, now, actions, drafts)
                 }
             }
         }
@@ -171,7 +174,7 @@ private fun NothingYet(
         return
     }
     val isOffline = connection == Connection.Offline
-    ZerosQuiet(
+    PageQuiet(
         text = stringResource(if (isOffline) R.string.chat_offline else R.string.workspace_chats_missed),
         action = stringResource(R.string.chat_try_again),
         busy = isAsked && state.isLoading,
@@ -188,6 +191,7 @@ private fun AllChats(
     state: RoomsState,
     now: ZonedDateTime,
     actions: ChatsActions,
+    drafts: Map<String, UnsentDraft>,
 ) {
     val open = state.open.orEmpty()
     var choice by rememberSaveable { mutableStateOf<Boolean?>(null) }
@@ -195,10 +199,10 @@ private fun AllChats(
     val list = rememberLazyListState()
     StayAtStart(list, open.map { it.id })
     LazyColumn(Modifier.fillMaxSize(), list, PaddingValues(bottom = 28.dp)) {
-        items(open, { it.id }) { ChatRow(it, state, now, actions) }
+        items(open, { it.id }) { ChatRow(it, state, now, actions, drafts[it.id]) }
         if (state.closed.isNotEmpty()) {
             item(CLOSED) { ClosedHeading(state.closed.size, isUnfolded) { choice = !isUnfolded } }
-            if (isUnfolded) items(state.closed, { it.id }) { ChatRow(it, state, now, actions) }
+            if (isUnfolded) items(state.closed, { it.id }) { ChatRow(it, state, now, actions, drafts[it.id]) }
         }
     }
 }
@@ -249,14 +253,19 @@ private fun ChatRow(
     state: RoomsState,
     now: ZonedDateTime,
     actions: ChatsActions,
+    draft: UnsentDraft?,
 ) {
     // Below the name of a closed chat stands nothing, but its time comes from its last message too.
     LaunchedEffect(actions, room.id) { if (!room.isNew) actions.follow(room.id) }
+    val isCurrent = room.id == state.current?.id
+    // As on the Mac: the one on screen has its words in the field, and what an agent does or needs comes first.
+    val shown = draft?.takeIf { room.state == RoomState.Read && !room.isClosed && !isCurrent }
     ChatRow(
         room = room,
-        line = room.line.takeUnless { room.isClosed },
+        line = shown?.line() ?: room.line.takeUnless { room.isClosed },
         age = room.age(now),
-        isCurrent = room.id == state.current?.id,
+        isCurrent = isCurrent,
+        hasDraft = shown != null,
         onClick = { actions.onOpen(room, null) },
         modifier = if (room.isClosed) Modifier else Modifier.heightIn(min = 56.dp),
     )
@@ -270,12 +279,14 @@ private fun ChatRow(
     isCurrent: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    hasDraft: Boolean = false,
 ) {
     val state =
         listOfNotNull(
             R.string.workspace_chats_current.takeIf { isCurrent },
             R.string.workspace_chats_closed.takeIf { room.isClosed },
             room.state.word,
+            R.string.workspace_chats_draft.takeIf { hasDraft },
         ).map { stringResource(it) }.joinToString()
     WorkspaceRow(
         text = room.name(),
@@ -292,7 +303,7 @@ private fun ChatRow(
             if (room.isClosed) {
                 Icon(painterResource(R.drawable.ic_workspace_archive), null, Modifier.size(16.dp), ZerosColors.fg3)
             } else {
-                ChatSign(room)
+                ChatSign(room, hasDraft)
             }
         },
     ) {
@@ -318,6 +329,7 @@ private fun Found(
     connection: Connection,
     now: ZonedDateTime,
     actions: ChatsActions,
+    drafts: Map<String, UnsentDraft>,
 ) {
     val isAnswered = search.words == words && !search.isSearching
     if (isAnswered && search.isEmpty && search.failure == null) {
@@ -336,7 +348,7 @@ private fun Found(
         onDispose {}
     }
     LazyColumn(Modifier.fillMaxSize(), list, PaddingValues(bottom = 28.dp)) {
-        items(search.rooms, { it.id }) { ChatRow(it, state, now, actions) }
+        items(search.rooms, { it.id }) { ChatRow(it, state, now, actions, drafts[it.id]) }
         messages(state, search, connection, now, actions)
     }
 }
@@ -366,7 +378,8 @@ private fun LazyListScope.messages(
     }
 }
 
-private val ABOVE = 106.dp
+/** The field for the search, with the room below it. */
+private val ABOVE = 50.dp
 private const val CLOSED = "closed"
 private const val MESSAGES = "messages"
 private const val FAILURE = "failure"

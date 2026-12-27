@@ -6,6 +6,7 @@ import build.zeros.core.send.FakePrompts.Fault
 import build.zeros.core.send.SendPhone.Companion.OPTIONS
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonPrimitive
 import java.io.IOException
@@ -78,6 +79,71 @@ class CloseTest {
             phone.tap { isNew = pause() }
             assertFalse(isNew)
             phone.type("one")
+            assertEquals(listOf("one"), phone.server.texts)
+        }
+
+    @Test
+    fun `one that the server gives back after a Stop waits as well, though the person said go on before`() =
+        phone { phone ->
+            phone.type("one")
+            phone.tap { stop() }
+            phone.tap { resume() }
+            var isNew = false
+            phone.tap { isNew = pause() }
+            assertTrue(isNew)
+            phone.wait(5.minutes)
+            assertEquals(listOf("one"), phone.server.texts)
+            assertTrue(phone.state.isPaused)
+            phone.tap { resume() }
+            phone.wait(1.minutes)
+            assertEquals(listOf("one", "one"), phone.server.texts)
+        }
+
+    @Test
+    fun `one that should go at once after a Stop waits as well`() =
+        waiting("one") { phone ->
+            phone.tap { stop() }
+            phone.wait(1.minutes)
+            phone.type("two", SendPlace.First)
+            var isNew = true
+            phone.tap { isNew = pause() }
+            // Undo doesn't let go what the Stop held.
+            assertFalse(isNew)
+            phone.online()
+            assertEquals(emptyList(), phone.server.texts)
+        }
+
+    @Test
+    fun `one that is tried again waits as well if the session is closed before its workspace starts`() =
+        phone { phone ->
+            phone.become(WorkspaceState.Failed)
+            phone.type("one")
+            assertEquals(listOf("one: WorkspaceDidNotStart"), phone.card)
+            phone.server.way = { request, reply ->
+                delay(1.seconds)
+                reply(request)
+            }
+            phone.tap { retry("m1") }
+            phone.tap { pause() }
+            phone.wait(5.seconds)
+            phone.become(WorkspaceState.Running)
+            phone.wait(1.minutes)
+            assertEquals(emptyList(), phone.server.texts)
+            assertEquals(listOf("one: Paused"), phone.card)
+        }
+
+    @Test
+    fun `one that is just about to leave waits as well`() =
+        waiting("one") { phone ->
+            phone.saved.time = { 1.seconds }
+            phone.isOnline.value = true
+            phone.wait(500.milliseconds)
+            phone.tap { pause() }
+            phone.wait(1.minutes)
+            assertEquals(emptyList(), phone.server.texts)
+            assertEquals(listOf("one: Paused"), phone.card)
+            phone.tap { resume() }
+            phone.wait(1.minutes)
             assertEquals(listOf("one"), phone.server.texts)
         }
 

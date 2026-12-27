@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- As composer_share_targets, and the same for the sample. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <share-target android:targetClass="build.zeros.composer.intake.ShareActivity">
+        <data android:mimeType="*/*" />
+        <category android:name="build.zeros.composer.CHAT" />
+    </share-target>
+    <share-target android:targetClass="build.zeros.android.SampleShareActivity">
+        <data android:mimeType="*/*" />
+        <category android:name="build.zeros.composer.CHAT" />
+    </share-target>
+</shortcuts>

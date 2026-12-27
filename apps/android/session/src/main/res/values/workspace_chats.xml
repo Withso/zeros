@@ -18,6 +18,7 @@
     <!-- What the signs of a chat say to a screen reader. -->
     <string name="workspace_chats_current">On screen</string>
     <string name="workspace_chats_needs_you">Needs input</string>
+    <string name="workspace_chats_draft">Unsent draft</string>
     <plurals name="workspace_chats_closed_count">
         <item quantity="one">%1$d closed chat</item>
         <item quantity="other">%1$d closed chats</item>

@@ -538,17 +538,26 @@ internal fun MessageContent.words(): String {
             .replace(Spaces, " ")
     if (line.isNotEmpty()) return line
     val (pictures, others) = files.partition { it.isPicture }
+    return filesInWords(pictures.size, others.map { it.name }).ifEmpty { stringResource(R.string.chat_box_words) }
+}
+
+/** What a message without words brings along. Empty for nothing. */
+@Composable
+@ReadOnlyComposable
+internal fun filesInWords(
+    pictures: Int,
+    others: List<String>,
+): String {
     val files =
         when (others.size) {
             0 -> null
-            1 -> others.single().name
+            1 -> others.single()
             else -> pluralStringResource(R.plurals.above_queue_file_count, others.size, others.size)
         }
     return listOfNotNull(
-        pluralStringResource(R.plurals.above_queue_pictures, pictures.size, pictures.size)
-            .takeIf { pictures.isNotEmpty() },
+        pluralStringResource(R.plurals.above_queue_pictures, pictures, pictures).takeIf { pictures > 0 },
         files,
-    ).joinToString().ifEmpty { stringResource(R.string.chat_box_words) }
+    ).joinToString()
 }
 
 private class QueuedFile(

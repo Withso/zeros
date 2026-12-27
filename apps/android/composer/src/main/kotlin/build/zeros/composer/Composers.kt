@@ -7,6 +7,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import build.zeros.composer.intake.BackgroundUpload
 import build.zeros.composer.intake.Intake
 import build.zeros.composer.intake.IntakeRules
@@ -84,7 +86,10 @@ public class Composers(
     /** Of messages that were being changed when Android built the screen again. The field it opens next goes on. */
     private val rebuilt = mutableMapOf<ChatAddress, OpenDraft>()
 
-    /** The person picked this chat for something, so its field opens with the cursor in it. */
+    /**
+     * The person picked this chat for something, or was writing in it when Android built the screen again. So its field
+     * opens with the cursor in it.
+     */
     private var picked: ChatAddress? = null
 
     init {
@@ -176,6 +181,13 @@ public class Composers(
     ) {
         shown -= composer
         composer.leave(isRebuilt)
+        if (isRebuilt && composer.state.wasWriting) {
+            picked = composer.chat
+            scope.launch {
+                delay(BUILT_WITHIN)
+                if (picked == composer.chat) picked = null
+            }
+        }
         if (composer.draft.changing.value == null) return
         rebuilt[composer.chat] = composer.draft
         // It goes by itself. If it can't, the person finds it in the field again.
@@ -242,6 +254,7 @@ public fun rememberComposer(
     val composer = remember(composers, chat, link.link) { composers.open(chat, link, place, session) }
     LaunchedEffect(composer, place) { composers.learn(chat, place) }
     val activity = LocalActivity.current
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { composer.state.pause() }
     DisposableEffect(composer) {
         composers.start(composer)
         onDispose { composers.leave(composer, isRebuilt = activity?.isChangingConfigurations == true) }

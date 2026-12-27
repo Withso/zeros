@@ -169,14 +169,17 @@ public class OpenedChat internal constructor(
         scope.launch { if (!phone.copy(text)) say(R.string.chat_text_too_long_to_copy) }
     }
 
-    override fun share(text: String): Unit = shareOnce { phone.share(text) }
+    override fun share(text: String): Unit = shareOnce(text) { phone.share(text) }
+
+    /** The one on the screen while photos are open. A swipe leads from one to the next. */
+    internal var shownPhoto: Block.Picture? = null
 
     internal fun share(photo: Block.Picture) {
         val page = stack.page
-        shareOnce {
+        shareOnce(photo) {
             val bytes = sources.bytesOf(photo.address)
             // It may take a while, and then the person can be somewhere else.
-            if (stack.page != page) return@shareOnce true
+            if (stack.page != page || shownPhoto != photo) return@shareOnce true
             bytes != null && phone.share(photo.fileName(bytes), bytes)
         }
     }
@@ -184,13 +187,19 @@ public class OpenedChat internal constructor(
     internal fun share(
         name: String,
         text: String,
-    ): Unit = shareOnce { phone.share(name, text.toByteArray()) }
+    ): Unit = shareOnce(name) { phone.share(name, text.toByteArray()) }
 
     private var sharing: Job? = null
+    private var shared: Any? = null
 
-    /** Two quick taps open one share sheet. */
-    private fun shareOnce(share: suspend () -> Boolean) {
-        if (sharing?.isActive == true) return
+    /** Two quick taps open one share sheet. A tap on something [other] counts more than what is still on its way. */
+    private fun shareOnce(
+        other: Any,
+        share: suspend () -> Boolean,
+    ) {
+        if (sharing?.isActive == true && shared == other) return
+        sharing?.cancel()
+        shared = other
         sharing =
             scope.launch {
                 if (share()) delay(SECOND_TAP) else say(R.string.chat_text_not_shared)

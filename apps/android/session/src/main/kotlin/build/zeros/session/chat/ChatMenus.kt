@@ -175,21 +175,8 @@ private fun Rows(
         held.close()
         action()
     }
-    ZerosMenuItem(
-        text = stringResource(R.string.chat_copy),
-        onClick = { then { actions.copy(menu.text) } },
-        icon = R.drawable.ic_chat_copy,
-    )
-    ZerosMenuItem(
-        text = stringResource(R.string.chat_select_text),
-        onClick = { held.select(menu.key) },
-        icon = R.drawable.ic_chat_select_text,
-    )
-    ZerosMenuItem(
-        text = stringResource(R.string.chat_share),
-        onClick = { then { actions.share(menu.text) } },
-        icon = R.drawable.ic_chat_share,
-    )
+    val hasWords = menu.text.isNotBlank()
+    if (hasWords) WordRows(menu, held, actions, then)
     val item = menu.item
     val turn = menu.turn
     val branches = canBranch && item is Said && item.isAnswer
@@ -208,12 +195,8 @@ private fun Rows(
             icon = R.drawable.ic_chat_details,
         )
     }
-    // It goes again with all its files, so they have to be in the workspace.
-    val canSendAgain =
-        item is Asked && item.canChange && item.author == null && !item.isOnItsWay &&
-            item.attachments.all { it.path != null }
-    if (canChange && canSendAgain) {
-        ZerosMenuLine()
+    if (canChange && item is Asked && item.canGoAgain) {
+        if (hasWords) ZerosMenuLine()
         ZerosMenuItem(
             text = stringResource(R.string.chat_change),
             onClick = { then { actions.change(item) } },
@@ -222,9 +205,46 @@ private fun Rows(
     }
 }
 
-/** Opens the menu where a finger rests for a moment. A screen reader opens it at the middle. */
 @Composable
-internal fun Modifier.opensMenu(onOpen: (finger: Offset, place: LayoutCoordinates) -> Unit): Modifier {
+private fun WordRows(
+    menu: OpenMenu,
+    held: HeldMessage,
+    actions: ChatActions,
+    then: (() -> Unit) -> Unit,
+) {
+    ZerosMenuItem(
+        text = stringResource(R.string.chat_copy),
+        onClick = { then { actions.copy(menu.text) } },
+        icon = R.drawable.ic_chat_copy,
+    )
+    ZerosMenuItem(
+        text = stringResource(R.string.chat_select_text),
+        onClick = { held.select(menu.key) },
+        icon = R.drawable.ic_chat_select_text,
+    )
+    ZerosMenuItem(
+        text = stringResource(R.string.chat_share),
+        onClick = { then { actions.share(menu.text) } },
+        icon = R.drawable.ic_chat_share,
+    )
+}
+
+/** It goes again with all its files, so they have to be in the workspace. */
+private val Asked.canGoAgain: Boolean
+    get() = canChange && author == null && !isOnItsWay && attachments.all { it.path != null }
+
+/** Without words there is nothing to copy, to select or to share. */
+internal fun Asked.hasMenu(canChange: Boolean): Boolean = text.isNotBlank() || (canChange && canGoAgain)
+
+/** Where the finger is, and what it rests on. */
+internal typealias OnMenu = (finger: Offset, place: LayoutCoordinates) -> Unit
+
+/** Opens the menu where a finger rests for a moment, if there is one. A screen reader opens it at the middle. */
+@Composable
+internal fun Modifier.opensMenu(onOpen: OnMenu?): Modifier = if (onOpen == null) this else opens(onOpen)
+
+@Composable
+private fun Modifier.opens(onOpen: OnMenu): Modifier {
     val open by rememberUpdatedState(onOpen)
     val haptics = LocalHapticFeedback.current
     val label = stringResource(R.string.chat_open_menu)
