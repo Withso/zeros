@@ -16,6 +16,11 @@ const client = vi.hoisted(() => ({
   performBotAction: vi.fn(), retryBotWake: vi.fn(), getBotFile: vi.fn(), watchBot: vi.fn(() => () => {}),
 }));
 vi.mock("../../../platform/cloud-bots", () => client);
+const connections = vi.hoisted(() => ({ read: vi.fn() }));
+vi.mock("../../settings/cloud-provider-connection", async (original) => ({
+  ...await original<typeof import("../../settings/cloud-provider-connection")>(),
+  readCloudOrganizationConnections: connections.read,
+}));
 const toast = vi.hoisted(() => Object.assign(vi.fn(), { error: vi.fn() }));
 vi.mock("../../../shared/ui/primitives/elements", async (original) => ({
   ...await original<typeof import("../../../shared/ui/primitives/elements")>(), toast,
@@ -23,6 +28,9 @@ vi.mock("../../../shared/ui/primitives/elements", async (original) => ({
 
 import type { BotMessage, BotOptions, BotProfile, BotQueueItem } from "../../../platform/cloud-bots";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
+import { clearCloudProviderConnections, cloudOrganizationConnectionsCache } from "../../settings/cloud-provider-connection";
+import { subscribeProviderSettingsTab, subscribeUserSettingsSection } from "../../settings/settings-navigation";
+import { settingsOwnerKey } from "../../settings/settings-scope";
 import { ControlPlaneError } from "../../team/control-plane";
 import { AVATAR_COLORS } from "../avatar";
 import { discardPendingSend, pendingSend } from "../bot-send";
@@ -48,6 +56,12 @@ const OPUS: ModelChoice = { agent: "claude", model: "claude-opus-5-5", effort: "
 const SONNET: ModelChoice = { ...OPUS, model: "claude-sonnet-5-5" };
 const HAIKU: ModelChoice = { ...OPUS, model: "claude-haiku-5-5" };
 const AUTO: ModelChoice = { agent: "cursor", model: "default", effort: null, fast: false };
+const connected = (...providers: string[]) => ({
+  credentials: [],
+  connections: ["claude", "codex", "cursor"].map((provider) => ({
+    provider, revision: 1, credentialId: null, models: [], connected: providers.includes(provider),
+  })),
+});
 const without = (...gone: string[]): BotOptions["agents"][number] => {
   const models = claude.models.filter((model) => !gone.includes(model.id));
   return { ...claude, models, defaultModel: models[0]!.id };
@@ -158,6 +172,8 @@ beforeEach(() => {
   Element.prototype.scrollIntoView ??= () => {};
   for (const fn of [...Object.values(client), toast, toast.error]) fn.mockClear();
   leaveBotsScope(scope);
+  clearCloudProviderConnections();
+  connections.read.mockReset().mockResolvedValue(connected("claude", "cursor"));
   discardPendingSend(key);
   setBotDraft(key, "");
   setBotPick(key, null);
@@ -748,6 +764,239 @@ describe("an agent without a model left", () => {
     await press(input(), "Enter");
     await settle();
     expect(lastChoice()).toEqual(AUTO);
+  });
+});
+
+describe("a disconnected agent", () => {
+  const noModels = "No models are available to this organization";
+  const line = () => host.querySelector<HTMLElement>("[data-bot-retry]");
+  const reconnect = () => line()?.querySelector<HTMLElement>("[data-bot-reconnect]") ?? null;
+  const reasonOf = (button: Element | null) => button!.getAttribute("aria-description");
+  const waits1 = () => { server.queue = [waits(1, choiceOf(server.bot), { blockedReason: "model_unavailable" })]; };
+  /** The service offers a disconnected agent's models to nobody. */
+  const offers = (...agents: ("claude" | "cursor")[]) => {
+    server.options = { ...server.options, agents: [claude, cursor].filter((entry) => agents.includes(entry.id)) };
+    connections.read.mockResolvedValue(connected(...agents));
+  };
+  /** Settings connected or disconnected one, and publishes its own read. */
+  const inSettings = async (...agents: ("claude" | "cursor")[]) => {
+    offers(...agents);
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    act(() => { cloudOrganizationConnectionsCache.setData(settingsOwnerKey("user", ORG), connected(...agents) as never); });
+    await settle();
+  };
+
+  it.each([["Claude", OPUS, "cursor"], ["Cursor", AUTO, "claude"]] as const)("%s: says so and leads to it in Settings; nothing is sent and everything stays", async (label, choice, other) => {
+    Object.assign(server.bot, choice);
+    waits1();
+    offers(other);
+    const asked: string[] = [];
+    const stop = [subscribeUserSettingsSection((section) => asked.push(section)), subscribeProviderSettingsTab((agent) => asked.push(agent))];
+    await show(BOT, { onReconnect: () => asked.push("the page") });
+    await say("Check the refunds");
+
+    const reason = `${label} is disconnected`;
+    expect(line()!.textContent).toBe(`${reason}Reconnect`);
+    expect(reasonOf(sendButton())).toBe(reason);
+    expect(sendButton().disabled).toBe(true);
+    expect(reasonOf(cardAction())).toBe(reason);
+    await click(cardAction());
+    expect(client.sendBotMessage).not.toHaveBeenCalled();
+    expect(client.sendBotQueueItem).not.toHaveBeenCalled();
+    expect(input().value).toBe("Check the refunds");
+    expect(row(uid(1)).textContent).toContain("Waiting 1");
+
+    // Settings knows where to open before the page changes.
+    await click(reconnect());
+    expect(asked).toEqual([choice.agent, "providers", "the page"]);
+    for (const end of stop) end();
+  });
+
+  it("works again once it's reconnected, without Retry", async () => {
+    waits1();
+    offers("cursor");
+    await show();
+    type("Check the refunds");
+    expect(reconnect()).not.toBeNull();
+
+    await inSettings("claude", "cursor");
+    expect(line()).toBeNull();
+    expect(sendButton().disabled).toBe(false);
+    expect(input().value).toBe("Check the refunds");
+    await click(cardAction());
+    expect(client.sendBotQueueItem.mock.calls).toEqual([[ORG, BOT, uid(1), 1, OPUS]]);
+    await press(input(), "Enter");
+    await settle();
+    expect(sends()).toMatchObject([{ text: "Check the refunds", choice: OPUS }]);
+  });
+
+  it("works again when the person comes back to the page after reconnecting", async () => {
+    offers("cursor");
+    await show();
+    type("Check the refunds");
+    act(() => root.render(null));
+    await inSettings("claude", "cursor");
+    await show();
+    expect(line()).toBeNull();
+    expect(input().value).toBe("Check the refunds");
+    expect(sendButton().disabled).toBe(false);
+  });
+
+  it("says that the models are being read after reconnecting, and offers Retry when that fails", async () => {
+    waits1();
+    offers("cursor");
+    await show();
+    type("Check the refunds");
+    let fail!: (error: Error) => void;
+    client.getBotOptions.mockImplementation(() => new Promise((_resolve, reject) => { fail = reject; }));
+    await inSettings("claude", "cursor");
+    expect(line()).toBeNull();
+    expect(reasonOf(sendButton())).toBe("Loading models");
+    expect(reasonOf(cardAction())).toBe("Loading models");
+
+    client.getBotOptions.mockRejectedValue(refused(500, "internal"));
+    vi.useFakeTimers();
+    try {
+      await act(async () => { fail(refused(500, "internal")); await vi.advanceTimersByTimeAsync(20_000); });
+    } finally { vi.useRealTimers(); }
+    expect(line()!.textContent).toBe(`${noModels}Retry`);
+    expect(reasonOf(sendButton())).toBe(noModels);
+
+    client.getBotOptions.mockImplementation(async () => server.options);
+    await click(line()!.querySelector("button"));
+    expect(line()).toBeNull();
+    expect(sendButton().disabled).toBe(false);
+  });
+
+  it("isn't blamed while it's connected: without a model the old words stay, and nothing is read in a loop", async () => {
+    server.options = { modelChange: true, agents: [cursor] };
+    await show();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await settle();
+    expect(line()!.textContent).toBe(`${noModels}Retry`);
+    expect(reconnect()).toBeNull();
+    expect(connections.read).toHaveBeenCalledTimes(1);
+    expect(client.getBotOptions.mock.calls.length).toBeLessThan(3);
+
+    client.getBotOptions.mockClear();
+    await click(line()!.querySelector("button"));
+    expect(line()!.textContent).toBe(`${noModels}Retry`);
+    expect(client.getBotOptions).toHaveBeenCalledTimes(1);
+    expect(connections.read).toHaveBeenCalledTimes(1);
+  });
+
+  it("isn't blamed before its connection is known, nor when that can't be read; Retry asks for both", async () => {
+    let answer!: (value: unknown) => void;
+    offers("cursor");
+    connections.read.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    await show();
+    expect(line()!.textContent).toBe(`${noModels}Retry`);
+    await act(async () => { answer(connected("cursor")); });
+    await settle();
+    expect(line()!.textContent).toBe("Claude is disconnectedReconnect");
+
+    act(() => root.render(null));
+    leaveBotsScope(scope);
+    clearCloudProviderConnections();
+    connections.read.mockRejectedValue(refused(500, "internal"));
+    vi.useFakeTimers();
+    try {
+      await show();
+      await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    } finally { vi.useRealTimers(); }
+    expect(line()!.textContent).toBe(`${noModels}Retry`);
+    expect(reasonOf(sendButton())).toBe(noModels);
+    connections.read.mockResolvedValue(connected("cursor"));
+    await click(line()!.querySelector("button"));
+    expect(line()!.textContent).toBe("Claude is disconnectedReconnect");
+  });
+
+  it("is only the Bot's own: another one that comes or goes changes nothing here", async () => {
+    await show();
+    client.getBotOptions.mockClear();
+    await inSettings("claude");
+    expect(line()).toBeNull();
+    expect(client.getBotOptions).not.toHaveBeenCalled();
+    await say("Check the refunds");
+    expect(lastChoice()).toEqual(OPUS);
+  });
+
+  it("is noticed when Settings disconnects it", async () => {
+    await show();
+    expect(sendButton().getAttribute("aria-description")).not.toBe("Claude is disconnected");
+    await inSettings("cursor");
+    type("Check the refunds");
+    expect(line()!.textContent).toBe("Claude is disconnectedReconnect");
+    expect(reasonOf(sendButton())).toBe("Claude is disconnected");
+  });
+
+  it("is noticed when a message is refused; the message goes out after reconnecting", async () => {
+    await show();
+    offers("cursor");
+    await say("Check the refunds");
+    expect(title()).toBe("Not sent");
+    expect(card()!.textContent).toContain("Check the refunds");
+    expect(line()!.textContent).toBe("Claude is disconnectedReconnect");
+    expect(reasonOf(cardAction())).toBe("Claude is disconnected");
+    await click(cardAction());
+    expect(sends()).toHaveLength(1);
+
+    await inSettings("claude", "cursor");
+    expect(line()).toBeNull();
+    await click(cardAction());
+    expect(sends()).toMatchObject([{ choice: OPUS }, { text: "Check the refunds", choice: OPUS }]);
+    expect(card()).toBeNull();
+  });
+
+  it("keeps a message that didn't wake the Bot, and says why Retry is off", async () => {
+    server.bot.activity = "failed";
+    server.messages = [own(1, OPUS, { status: "failed", failureReason: "wake_failed" })];
+    server.page = { failureReason: "wake_failed", recovery: "restart" };
+    offers("cursor");
+    await show();
+    expect(reasonOf(cardAction())).toBe("Claude is disconnected");
+    await click(cardAction());
+    expect(client.retryBotWake).not.toHaveBeenCalled();
+    expect(card()!.textContent).toContain("Request 1");
+    await inSettings("claude", "cursor");
+    await click(cardAction());
+    expect(client.retryBotWake.mock.calls).toEqual([[ORG, BOT, 4, uid(1)]]);
+  });
+
+  it("leaves the other agent in the menu where the service can change it", async () => {
+    server.options = { modelChange: true, agentChange: true, agents: [] };
+    offers("cursor");
+    await show();
+    expect(reconnect()).not.toBeNull();
+    await openRow("agent");
+    await click(document.querySelector("[data-bot-agent='cursor']"));
+    expect(line()).toBeNull();
+    await say("Check the refunds");
+    expect(lastChoice()).toEqual(AUTO);
+  });
+
+  it("is said once when its card says it already, and that card leads to the same place", async () => {
+    const provider = vi.fn(), onReconnect = vi.fn();
+    const stop = subscribeProviderSettingsTab(provider);
+    await show(BOT, { onReconnect });
+    server.refuse = Object.assign(refused(409, "agent_login_required"), { agent: "claude" });
+    await say("Check the refunds");
+    await inSettings("cursor");
+    expect(title()).toBe("Claude is disconnected");
+    expect(line()).toBeNull();
+    await click(cardAction());
+    expect(provider.mock.calls).toEqual([["claude"]]);
+    expect(onReconnect).toHaveBeenCalledTimes(1);
+    stop();
+  });
+
+  it("changes nothing with an older service, which takes no model", async () => {
+    server.options = { agents: [] };
+    offers("cursor");
+    await show();
+    expect(line()).toBeNull();
+    type("Check the refunds");
+    expect(sendButton().disabled).toBe(false);
   });
 });
 

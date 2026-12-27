@@ -481,6 +481,34 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     await select(bot.id);
     await expect(page.locator("[data-bot-switched]")).toHaveText("Switched to Haiku 5.5");
     check("The conversation says where the model changed", true);
+
+    // Claude is disconnected: the Bot says so, and works again after a trip to Settings.
+    const offered = options.agents;
+    options.agents = [];
+    connected = [];
+    Object.assign(bot, { activity: "idle" });
+    later.at(-1).status = "answered";
+    await page.reload();
+    await openBots();
+    await select(bot.id);
+    const off = page.locator("[data-bot-retry]").filter({ hasText: "Claude is disconnected" });
+    await expect(off).toBeVisible();
+    await page.locator("[data-bot-input]").fill("Then check payouts.");
+    await expect(page.locator("[data-bot-send]")).toBeDisabled();
+    if (shots) await page.screenshot({ path: `${shots}/bots-agent-disconnected.png` });
+    await off.getByRole("button", { name: "Reconnect" }).click();
+    await expect(page.locator("[data-harness-page='settings']")).toBeVisible();
+    options.agents = offered;
+    connected = ["claude"];
+    await page.evaluate(async () => {
+      const { cloudOrganizationConnectionsCache: cache } = await import("/apps/desktop/src/renderer/features/settings/cloud-provider-connection.ts");
+      for (const key of cache.keys()) cache.invalidate(key);
+    });
+    await page.locator("[data-rail-bots]").click();
+    await expect(page.locator("[data-bot-send]")).toBeEnabled();
+    await expect(off).toHaveCount(0);
+    await expect(page.locator("[data-bot-input]")).toHaveValue("Then check payouts.");
+    check("A disconnected agent is named, and its Bot works again after reconnecting", true);
   } finally {
     sleepResponse.resolve();
     endPoll();

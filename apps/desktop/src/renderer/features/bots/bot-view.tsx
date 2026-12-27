@@ -4,7 +4,7 @@
 // and refetch everything they affect.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { CircleDashed, ServerCrash, Settings, TriangleAlert } from "lucide-react";
+import { CircleDashed, PlugZap, ServerCrash, Settings, TriangleAlert } from "lucide-react";
 
 import {
   getBotFile,
@@ -29,7 +29,7 @@ import { Tooltip } from "../../shared/ui/primitives/tooltip";
 import { toast } from "../../shared/ui/primitives/elements";
 import { LocalLinkHtml } from "../agent/local-links/text";
 import { renderMarkdown } from "../agent/markdown";
-import { requestUserSettingsSection } from "../settings/settings-navigation";
+import { requestProviderSettings, requestUserSettingsSection } from "../settings/settings-navigation";
 import { ControlPlaneError } from "../team/control-plane";
 import { openUpgradeToPro } from "../team/organization-plan";
 import { BotAvatar } from "./avatar";
@@ -72,7 +72,7 @@ import {
   type ModelChoice,
   type SendBlocker,
 } from "./bots-model";
-import { botHistoryCache, botKey, botProfileCache, publishTaken, readWholeHistory, refreshBot, refreshBotOptions, rereadBot, useBotHistory, useBotOptions, useBotProfile, useBotProjects, useOnline, useWatchBot, type BotsScope } from "./bots-data";
+import { botHistoryCache, botKey, botProfileCache, publishTaken, readWholeHistory, refreshBot, refreshBotOptions, rereadBot, useBotHistory, useBotModels, useBotProfile, useBotProjects, useOnline, useWatchBot, type BotsScope } from "./bots-data";
 import { botDraft, botPick, setBotDraft, setBotPick, useBotPick } from "./bots-nav";
 
 const NO_MESSAGES: BotMessage[] = [];
@@ -135,14 +135,16 @@ export function BotView({ scope, summary, active, needsPro = false, onOpenGenera
 
   // ── The model of the next message ──
   // Each message carries the one the field shows. An older service takes none: every message goes to the Bot's own.
-  const choices = useBotOptions(closed || archived || withoutPro ? null : scope);
-  const options = choices.data;
   const own = useMemo(() => (profile.data ? choiceOf(profile.data) : null), [profile.data]);
+  const models = useBotModels(closed || archived || withoutPro ? null : scope, own?.agent);
+  const { options } = models;
   const picked = useBotPick(key);
   const namesModel = takesChoice(options, history.data) || (!options && !!picked);
   const changeable = useMemo(() => changeableOptions(options, own?.agent), [options, own?.agent]);
   const chosen = own && namesModel ? fieldChoice({ picked, queue, own, options: changeable }) : null;
-  const noModel = !!own && namesModel && !chosen ? "No models are available to this organization" : undefined;
+  const noModel = !own || !namesModel || chosen ? undefined
+    : models.disconnected ? blockerTitle({ kind: "reconnect", agent: own.agent })
+      : models.outdated ? "Loading models" : "No models are available to this organization";
   const pickModel = useCallback((choice: ModelChoice) => setBotPick(key, choice), [key]);
   /** A message that never started keeps its model, unless the person picked another one since or its own is gone. */
   const retryModel = (message: BotMessage): ModelChoice | undefined => {
@@ -492,9 +494,16 @@ export function BotView({ scope, summary, active, needsPro = false, onOpenGenera
     },
     onDelete: (rowId: string) => (rowId === "held" ? discardPendingSend(key) : removeItem(rowId)),
   };
+  /** Settings opens at the agent that is meant. */
+  const connectAgent = (agent: string | null) => {
+    requestProviderSettings(agent ?? own?.agent ?? "claude");
+    onReconnect();
+  };
   const failureTitle = setupFailed ? `Couldn’t set up ${projectName ?? name}` : `${name} didn’t wake`;
   // The original message appears once in the card until the service retries it.
   const shownMessages = useMemo(() => (unanswered ? messages.slice(0, -1) : messages), [messages, unanswered]);
+  // The card of a message refused for the same reason says it already.
+  const saysDisconnected = kind === "blocker" && models.disconnected && blocked?.blocker?.kind === "reconnect";
   let dock: ReactNode = null;
   if (kind === "restore") {
     dock = <RestoreBar name={name} busy={busy === "restore"} failed={restoreFailed} onRestore={() => void runAction("restore")} />;
@@ -519,7 +528,7 @@ export function BotView({ scope, summary, active, needsPro = false, onOpenGenera
         action={blockerAction(blocked.blocker, {
           retry: () => void send(blocked.text, "new-key"),
           check: () => void send(blocked.text, "same-key"),
-          reconnect: onReconnect,
+          reconnect: () => connectAgent(blocked.blocker?.kind === "reconnect" ? blocked.blocker.agent : null),
           review: onOpenGeneral,
           noModel,
         })}
@@ -588,7 +597,7 @@ export function BotView({ scope, summary, active, needsPro = false, onOpenGenera
             icon: "send",
             busy: busy === "send-queue",
             // Which model it takes has to be on screen first.
-            disabledReason: editingReason ?? (lost ? noModel ?? (chosen && options ? undefined : choices.readError ? "Couldn’t load models" : "Loading models") : undefined),
+            disabledReason: editingReason ?? (lost ? noModel ?? (chosen && options ? undefined : models.readError ? "Couldn’t load models" : "Loading models") : undefined),
             onClick: () => void sendWaiting(first),
           }
         : null;
@@ -661,7 +670,20 @@ export function BotView({ scope, summary, active, needsPro = false, onOpenGenera
         ) : history.error && (
           <BotRetryLine cause="Couldn’t refresh" tone="yellow" onRetry={history.refresh} />
         ))}
-        {noModel && !closed && !archived && <BotRetryLine cause={noModel} busy={choices.loading || choices.refreshing} onRetry={choices.refresh} />}
+        {noModel && !models.outdated && !saysDisconnected && !closed && !archived && (
+          <BotRetryLine
+            cause={noModel}
+            tone={models.disconnected ? "yellow" : "red"}
+            busy={models.busy}
+            onRetry={models.refresh}
+            action={models.disconnected ? (
+              <Button type="button" variant="ghost" onClick={() => connectAgent(null)} data-bot-reconnect="">
+                <PlugZap strokeWidth={1.5} />
+                Reconnect
+              </Button>
+            ) : undefined}
+          />
+        )}
         {dock}
         {withoutPro ? (
           <ProEndedBar

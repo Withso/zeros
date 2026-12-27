@@ -305,9 +305,16 @@ type AgentConnection = { provider: string; connected: boolean };
 const isConnected = (connections: readonly AgentConnection[], provider: string) =>
   connections.some((entry) => entry.provider === provider && entry.connected);
 
-/** The models were read before a connection a Bot runs on came or went. */
-export function modelsDiffer(options: BotOptions, connections: readonly AgentConnection[]): boolean {
-  return BOT_AGENTS.some((id) => isConnected(connections, id) !== options.agents.some((entry) => entry.id === id));
+const offersAgent = (options: BotOptions, id: ModelChoice["agent"]) => options.agents.some((entry) => entry.id === id);
+
+/** The models were read before a connection came or went: any that a Bot runs on, or only of these agents. */
+export function modelsDiffer(options: BotOptions, connections: readonly AgentConnection[], agents: readonly ModelChoice["agent"][] = BOT_AGENTS): boolean {
+  return agents.some((id) => isConnected(connections, id) !== offersAgent(options, id));
+}
+
+/** Why an agent has no models: its owner disconnected it, or its key ran out. */
+export function isDisconnected(options: BotOptions, connections: readonly AgentConnection[], agent: ModelChoice["agent"]): boolean {
+  return !offersAgent(options, agent) && !isConnected(connections, agent);
 }
 
 /** Why New Bot has no model, from the owner's own connections: none that a Bot
