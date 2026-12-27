@@ -311,6 +311,24 @@ class ChatsTest {
     }
 
     @Test
+    fun whatLoadsIsNamedForAScreenReader() {
+        val list = chats.state
+        chats.state = RoomsState(isLoading = true)
+        stage.show { chats.Page() }
+        val loading = compose.onNodeWithContentDescription("Loading the chats")
+        loading.assertIsDisplayed()
+        chats.state = list
+        loading.assertDoesNotExist()
+
+        compose.type("abc")
+        chats.search = RoomSearchState("abc", isSearching = true)
+        val searching = compose.onNodeWithContentDescription("Searching the messages")
+        searching.assertIsDisplayed()
+        chats.search = RoomSearchState("abc")
+        searching.assertDoesNotExist()
+    }
+
+    @Test
     fun aSearchThatFailedKeepsTheNames() {
         stage.show { chats.Page() }
         compose.type("rows")
