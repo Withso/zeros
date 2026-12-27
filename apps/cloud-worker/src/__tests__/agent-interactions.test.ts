@@ -115,23 +115,30 @@ it("accepts a time answer only from the device shown the editable form", async (
   f.driver.complete();
 });
 
-it("leaves an impossible clock answer pending until the device corrects it", async () => {
+it.each([
+  { invalid: "10:15:60Z", limits: {} },
+  { invalid: "10:15:59.123Z", limits: { maxLength: 9 } },
+  { invalid: "11:15:59Z", limits: { pattern: "^10:" } },
+])("leaves $invalid pending until the device corrects the clock field", async ({ invalid, limits }) => {
   const f = await fixture();
   await f.relay.receive({ t: "open", clientId: CLIENT_B, mcpFormFields: true });
-  const properties = { clock: { type: "string", format: "time" } };
+  const properties = { clock: { type: "string", format: "time", ...limits } };
   const request = form(properties);
-  const pending = f.driver.opened!.onQuestion!(request);
+  const native = { mode: "form", requestedSchema: { type: "object", properties } };
+  const pending = f.driver.opened!.onQuestion!(request, undefined, native);
   await until(() => delivered(f, CLIENT_B).length).toBe(1);
   const send = (freeText: string) => f.relay.request(CLIENT_B, browserFrame("AGENT_QUESTION_RESPONSE", {
     chatId: "chat", executionId: f.executionId, questionId: request.questionId,
     response: { outcome: { outcome: "answered", answers: [{ questionId: "clock", selectedOptionIds: [], freeText }] } },
   }));
-  await send("10:15:60Z");
+  await send(invalid);
   expect(f.relay.bridge("AGENT_QUESTION_SETTLED")).toHaveLength(0);
-  expect((await f.history()).pendingInteractions).toMatchObject([{ id: request.questionId }]);
+  const history = await f.history();
+  expect(history.pendingInteractions).toMatchObject([{ id: request.questionId }]);
+  expect(JSON.stringify([history, f.relay.frames])).not.toContain("^10:");
   await send("10:15:59Z");
   expect(f.relay.bridge("AGENT_QUESTION_SETTLED")).toHaveLength(1);
-  expect(answerMcpElicitation({ mode: "form", requestedSchema: { type: "object", properties } }, await pending, true).response)
+  expect(answerMcpElicitation(native, await pending, true).response)
     .toMatchObject({ action: "accept", content: { clock: "10:15:59Z" } });
   f.driver.complete();
 });
