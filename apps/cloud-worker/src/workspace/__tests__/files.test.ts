@@ -194,3 +194,17 @@ it("limits size lookups to a requested window without dropping the other paths",
     files: sorted, sizes: sorted.map((_, index) => index === 256 ? 8 : null),
   });
 });
+
+it("sizes visible paths without listing or returning the full tree again", async () => {
+  const { scope, root } = await repositoryFixture();
+  await writeFile(join(root, "empty"), "");
+  let listings = 0;
+  const files = new FileService(scope, async () => { listings++; return { stdout: "readme.txt\0empty\0", code: 0 }; });
+  const visible = (sizePaths: string[]) => files.handle("file.tree", { includeSizes: true, sizePaths });
+  const paths = ["readme.txt", "empty", "deleted"];
+  expect(await visible(paths)).toEqual({ files: paths, sizes: [8, 0, null] });
+  await expect(visible(Array(257).fill("empty"))).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+  await expect(visible(["../outside"])).rejects.toThrow();
+  expect(listings).toBe(0);
+  expect(await files.handle("file.tree", { sizePaths: paths })).toEqual({ files: ["empty", "readme.txt"] });
+});
