@@ -37,7 +37,7 @@ final class ComposerTextInput: UITextView {
         // Else a pasted picture would land among the words.
         allowsEditingTextAttributes = false
         allowedWritingToolsResultOptions = .plainText
-        // The keyboard's grey guess at the next word would stand among those you wrote.
+        // UIKit puts the keyboard's grey guess at the next word among those you wrote, so it would be sent with them.
         inlinePredictionType = .no
         accessibilityIdentifier = "composer-text"
         hint.numberOfLines = 0
