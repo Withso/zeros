@@ -21,6 +21,10 @@ final class ChatStore {
     /// Keeps the place past this store, which the registry may let go after other chats are opened.
     @ObservationIgnored var keepsPlace: @MainActor (String?, CGFloat?) -> Void = { _, _ in }
     let transcript = Resource<TranscriptPage>()
+    /// The screen can lay out saved messages while the other parts of the chat read the same rows.
+    private(set) var openingRows: TranscriptSnapshot?
+    /// Only a cache miss needs first-read lines while waiting for history.
+    private(set) var needsHistory = false
     let queue = Resource<CloudChatPromptPages>()
     /// Your messages on their way to this chat.
     let sender: ChatSender
@@ -118,10 +122,14 @@ final class ChatStore {
         await transcript.load {
             self.requestedOlder = older
             let base = try await self.cache.read(self.key)
-            // An empty saved range can't tell us that the chat is empty now. Keep the first-read
-            // lines until history confirms it or gives us the missing rows.
-            if base.snapshot?.rows.isEmpty == false && self.transcript.value == nil {
-                self.transcript.retain(await TranscriptPage.reading(base))
+            try Task.checkCancellation()
+            if self.transcript.value == nil {
+                self.needsHistory = base.snapshot?.rows.isEmpty != false
+                if !self.needsHistory {
+                    self.openingRows = base.snapshot
+                    self.transcript.retain(await TranscriptPage.reading(base))
+                    self.openingRows = nil
+                }
             }
             let next = try await TranscriptReader(transport: self.transport, cache: self.cache)
                 .read(base, count: summary.historyCache?.messageCount, older: older)
@@ -179,6 +187,7 @@ final class ChatStore {
     }
 
     func invalidate() {
+        openingRows = nil
         transcript.invalidate()
         queue.invalidate()
         picked = nil

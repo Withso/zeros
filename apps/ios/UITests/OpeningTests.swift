@@ -9,7 +9,8 @@ final class OpeningTests: SessionAsksCase {
 
     @MainActor private func event(_ app: XCUIApplication, _ value: String, advance: Bool = true, line: UInt = #line) {
         let button = app.buttons["opening-event"].firstMatch
-        XCTAssertTrue(eventually { button.exists && button.value as? String == value }, "Expected \(value)", line: line)
+        let answered = eventually { button.exists && button.value as? String == value }
+        if !answered { return XCTFail("Expected \(value), got \(button.value as? String ?? "no event")", line: line) }
         if advance { press(button, line: line) }
     }
 
