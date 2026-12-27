@@ -1,11 +1,11 @@
 import type { BrowserWindow } from "electron";
 import { emitEvent } from "./ipc/events";
-import { handToWaitingRow, watchShortcutRecording } from "./shortcut-recording";
+import { waitsForShortcut, watchShortcutRecording } from "./shortcut-recording";
 import { sideKey } from "./side-key";
 
 /**
- * The presses the window must not get. Chromium reload shortcuts remain active even without menu items; the
- * unmodified primary R chord emits run-shortcut instead.
+ * The presses the window must not get. Chromium reload shortcuts remain active even without menu items, so the window
+ * hears of ⌘R (Run) in words, and of the others only while a row of the shortcuts list waits for keys.
  */
 export function guardWindowKeys(win: BrowserWindow): void {
   watchShortcutRecording(win);
@@ -15,10 +15,11 @@ export function guardWindowKeys(win: BrowserWindow): void {
     const reloadKey = input.key.toLowerCase() === "r" && (input.meta || input.control);
     if (!reloadKey && input.key !== "F5") return;
     event.preventDefault();
-    if (handToWaitingRow(win, input)) return;
     // Only the platform's PRIMARY chord runs (⌘R on macOS, Ctrl+R elsewhere) — on a Mac, Ctrl+R is a common
     // in-terminal keystroke (shell reverse-i-search) and must stay merely swallowed.
     const primary = process.platform === "darwin" ? input.meta && !input.control : input.control && !input.meta;
-    if (reloadKey && primary && !input.shift && !input.alt) emitEvent("run-shortcut", {});
+    const { key, code, control, alt, shift, meta, isAutoRepeat } = input;
+    if (isAutoRepeat || !(waitsForShortcut(win) || (reloadKey && primary && !shift && !alt))) return;
+    emitEvent("shortcut-pressed", { key, code, control, alt, shift, meta });
   });
 }

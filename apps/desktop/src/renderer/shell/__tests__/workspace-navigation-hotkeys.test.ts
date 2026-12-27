@@ -1,14 +1,12 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Workspace } from "../../platform/git";
 
 const harness = vi.hoisted(() => ({
-  cleanups: [] as Array<() => void>,
   state: { activePage: "workspace", folder: null as string | null },
   organizationId: null as string | null,
-}));
-vi.mock("react", async original => ({
-  ...await original<typeof import("react")>(),
-  useEffect: (effect: () => () => void) => { harness.cleanups.push(effect()); },
 }));
 vi.mock("../../state/store", () => ({
   useWorkspaceStore: { getState: () => harness.state },
@@ -25,50 +23,35 @@ import { claimShortcutPriority } from "../../features/agent/shortcut-priority";
 import { navigationShortcutBlocked, resolveNavigationShortcut } from "../../shared/lib/navigation-shortcuts";
 import { registerShellTabsActions } from "../shell-tabs-actions";
 
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
 const showTabNumber = vi.fn((digit: number) => digit <= 3);
 
-class Target {
-  /** What stands in the message box; only read when `composer` is set. */
-  textContent = "a draft";
-  childElementCount = 1;
-  pill = false;
-  inTurn = false;
-  clientHeight = 40;
-  scrollHeight = 40;
-  constructor(readonly overlay = false, readonly composer = false, readonly terminal = false) {}
-  querySelector(selector: string) {
-    return this.pill && selector === '[contenteditable="false"]' ? this : null;
+let root: Root | null = null;
+function navigate(props: Parameters<typeof useWorkspaceNavigationHotkeys>[0]) {
+  function App() {
+    useWorkspaceNavigationHotkeys(props);
+    return null;
   }
-  closest(selector: string) {
-    if (this.terminal && selector === ".xterm") return this;
-    if (selector === "[data-checkpoint-id]") return this.inTurn ? this : null;
-    return (this.composer ? selector.includes(".composer-pm") : this.overlay) ? this : null;
-  }
+  root ??= createRoot(document.createElement("div"));
+  act(() => root!.render(createElement(App)));
 }
-// Node's EventTarget does not mirror Chromium's boolean capture removal.
-// Keep capture in the assertion surface and normalize only the fake transport.
-class KeyboardWindow extends EventTarget {
-  override addEventListener(type: string, callback: EventListenerOrEventListenerObject | null) {
-    super.addEventListener(type, callback);
-  }
-  override removeEventListener(type: string, callback: EventListenerOrEventListenerObject | null) {
-    super.removeEventListener(type, callback);
-  }
+function inside(html: string): Element {
+  const host = document.body.appendChild(document.createElement("div"));
+  host.innerHTML = html;
+  return host.querySelector("textarea")!;
 }
-function key(code: string, options: Partial<KeyboardEvent> = {}, target = new Target()) {
-  const event = Object.assign(new Event("keydown", { cancelable: true }), {
-    code, key: code.startsWith("Key") ? code.slice(-1).toLowerCase() : code,
-    metaKey: true, ctrlKey: false, altKey: false,
-    shiftKey: false, isComposing: false, ...options,
+const overlay = () => inside('<div role="dialog"><textarea></textarea></div>');
+const composer = () => inside('<div class="composer-pm"><p>a draft</p><textarea></textarea></div>');
+function key(code: string, options: KeyboardEventInit = {}, target: Element = document.body) {
+  const event = new KeyboardEvent("keydown", {
+    code, key: code.startsWith("Key") ? code.slice(-1).toLowerCase() : code, metaKey: true, bubbles: true, cancelable: true, ...options,
   });
-  Object.defineProperty(event, "target", { value: target });
-  window.dispatchEvent(event);
+  target.dispatchEvent(event);
   return event;
 }
 
 beforeEach(() => {
-  vi.stubGlobal("window", new KeyboardWindow());
-  vi.stubGlobal("Element", Target);
   harness.state = { activePage: "workspace", folder: null };
   harness.organizationId = null;
   showTabNumber.mockClear();
@@ -77,8 +60,9 @@ beforeEach(() => {
 });
 afterEach(() => {
   registerShellTabsActions(null);
-  for (const cleanup of harness.cleanups.splice(0)) cleanup();
-  vi.unstubAllGlobals();
+  act(() => root?.unmount());
+  root = null;
+  document.body.replaceChildren();
 });
 
 describe("workspace navigation from the current sidebar projection", () => {
@@ -89,7 +73,7 @@ describe("workspace navigation from the current sidebar projection", () => {
     } as Workspace));
     it(`${placement}: ⌘1–9 pick tabs, ⌥⌘↑/↓ step the sidebar order and stop at either end`, () => {
       const onSelect = vi.fn((workspace: Workspace) => { harness.state.folder = workspace.path; });
-      useWorkspaceNavigationHotkeys({ workspaces: rows, onSelect, onCreate: vi.fn() });
+      navigate({ workspaces: rows, onSelect, onCreate: vi.fn() });
       expect(key("Digit2").defaultPrevented).toBe(true);
       expect(showTabNumber).toHaveBeenLastCalledWith(2);
       // No fifth tab: the key passes through.
@@ -114,11 +98,10 @@ describe("workspace navigation from the current sidebar projection", () => {
     const cloud = { id: "cloud", path: "cloud://organization/workspace" } as Workspace;
     const onSelect = vi.fn();
     const onCreate = vi.fn();
-    useWorkspaceNavigationHotkeys({ workspaces: [local, cloud], onSelect, onCreate });
+    navigate({ workspaces: [local, cloud], onSelect, onCreate });
     harness.state.folder = local.path;
     key("ArrowDown", { altKey: true }); expect(onSelect).toHaveBeenLastCalledWith(cloud);
-    for (const cleanup of harness.cleanups.splice(0)) cleanup();
-    useWorkspaceNavigationHotkeys({ workspaces: [local], onSelect, onCreate });
+    navigate({ workspaces: [local], onSelect, onCreate });
     onSelect.mockClear();
     key("ArrowDown", { altKey: true }); expect(onSelect).not.toHaveBeenCalled();
     harness.state.activePage = "create";
@@ -129,7 +112,7 @@ describe("workspace navigation from the current sidebar projection", () => {
 
   it("creates a workspace using the layout's N and leaves the physical QWERTY N alone", () => {
     const onCreate = vi.fn();
-    useWorkspaceNavigationHotkeys({ workspaces: [], onSelect: vi.fn(), onCreate });
+    navigate({ workspaces: [], onSelect: vi.fn(), onCreate });
     expect(key("KeyL", { key: "n" }).defaultPrevented).toBe(true);
     expect(key("KeyN", { key: "b" }).defaultPrevented).toBe(false);
     expect(onCreate).toHaveBeenCalledOnce();
@@ -138,21 +121,21 @@ describe("workspace navigation from the current sidebar projection", () => {
   it("opens Create with its source picker on Shift+Command+N", () => {
     const onCreate = vi.fn();
     const onCreateFromSource = vi.fn();
-    useWorkspaceNavigationHotkeys({ workspaces: [], onSelect: vi.fn(), onCreate, onCreateFromSource });
+    navigate({ workspaces: [], onSelect: vi.fn(), onCreate, onCreateFromSource });
     expect(key("KeyN", { key: "N", shiftKey: true }).defaultPrevented).toBe(true);
     expect(onCreateFromSource).toHaveBeenCalledOnce();
     expect(onCreate).not.toHaveBeenCalled();
     key("KeyN", { key: "N", shiftKey: true, altKey: true });
     key("KeyN", { key: "N", shiftKey: true, metaKey: false, ctrlKey: true });
-    key("KeyN", { key: "N", shiftKey: true }, new Target(true));
+    key("KeyN", { key: "N", shiftKey: true }, overlay());
     expect(onCreateFromSource).toHaveBeenCalledOnce();
   });
 
   it("leaves overlay keys, Control terminal bindings, IME input, and extra modifiers alone", () => {
     const onCreate = vi.fn();
     const onSelect = vi.fn();
-    useWorkspaceNavigationHotkeys({ workspaces: [{ id: "a", path: "/a" } as Workspace], onCreate, onSelect });
-    key("KeyN", {}, new Target(true));
+    navigate({ workspaces: [{ id: "a", path: "/a" } as Workspace], onCreate, onSelect });
+    key("KeyN", {}, overlay());
     key("KeyN", { metaKey: false, ctrlKey: true });
     key("KeyN", { isComposing: true });
     key("Digit1", { shiftKey: true });
@@ -165,15 +148,15 @@ describe("workspace navigation from the current sidebar projection", () => {
   });
 
   it("opens the next chat that needs you with Shift+Command+U, editor focused or not", () => {
-    useWorkspaceNavigationHotkeys({ workspaces: [], onSelect: vi.fn(), onCreate: vi.fn() });
+    navigate({ workspaces: [], onSelect: vi.fn(), onCreate: vi.fn() });
     expect(key("KeyU", { key: "U", shiftKey: true }).defaultPrevented).toBe(true);
-    expect(key("KeyU", { key: "U", shiftKey: true }, new Target(false, true)).defaultPrevented).toBe(true);
+    expect(key("KeyU", { key: "U", shiftKey: true }, composer()).defaultPrevented).toBe(true);
     expect(openNextChatNeedingYou).toHaveBeenCalledTimes(2);
     key("KeyU");
     key("KeyU", { key: "U", shiftKey: true, altKey: true });
     key("KeyU", { key: "U", shiftKey: true, metaKey: false, ctrlKey: true });
     key("KeyU", { key: "U", shiftKey: true, isComposing: true });
-    key("KeyU", { key: "U", shiftKey: true }, new Target(true));
+    key("KeyU", { key: "U", shiftKey: true }, overlay());
     expect(openNextChatNeedingYou).toHaveBeenCalledTimes(2);
   });
 
@@ -181,7 +164,7 @@ describe("workspace navigation from the current sidebar projection", () => {
     const onSelect = vi.fn();
     const onCreate = vi.fn();
     harness.organizationId = "organization-a";
-    useWorkspaceNavigationHotkeys({
+    navigate({
       workspaces: [{ id: "a", path: "cloud://organization-a/workspace" } as Workspace], onSelect, onCreate,
     });
     harness.organizationId = "organization-b";
@@ -195,82 +178,48 @@ describe("arrow shortcut ownership", () => {
   it.each(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"])(
     "leaves Command+%s to the focused message editor",
     (code) => {
-      const target = new Target(false, true);
-      const composer = key(code, {}, target);
-      expect(navigationShortcutBlocked(composer)).toBe(true);
+      expect(navigationShortcutBlocked(key(code, {}, composer()))).toBe(true);
       expect(navigationShortcutBlocked(key(code))).toBe(false);
-      expect(navigationShortcutBlocked(key(code, { altKey: true }, target))).toBe(false);
+      expect(navigationShortcutBlocked(key(code, { altKey: true }, composer()))).toBe(false);
     },
   );
 
   it.each([
-    ["ArrowLeft", false, "chat-tab", -1], ["ArrowRight", false, "chat-tab", 1],
-    ["BracketLeft", false, "parent-session", -1], ["BracketRight", false, "parent-session", 1],
-    ["ArrowUp", true, "workspace", -1], ["ArrowDown", true, "workspace", 1],
-    ["ArrowUp", false, "message", "previous"], ["ArrowDown", false, "message", "next"],
-  ])("assigns Command%s+%s to one surface", (code, altKey, kind, direction) => {
-    const event = { key: code, code, altKey, metaKey: true, ctrlKey: false, shiftKey: false, isComposing: false };
+    ["ArrowLeft", "chat-tab", -1], ["ArrowRight", "chat-tab", 1],
+    ["ArrowUp", "message", "previous"], ["ArrowDown", "message", "next"],
+  ])("assigns Command+%s to one surface", (code, kind, direction) => {
+    const event = { key: code, code, altKey: false, metaKey: true, ctrlKey: false, shiftKey: false, isComposing: false };
     expect(resolveNavigationShortcut(event)).toEqual({ kind, direction });
-    if (kind !== "message" && kind !== "parent-session") {
-      expect(resolveNavigationShortcut({ ...event, shiftKey: true })).toBeNull();
-    }
-    expect(resolveNavigationShortcut({ ...event, isComposing: true })).toBeNull();
-  });
-
-  it.each([["ArrowUp", "top"], ["ArrowDown", "bottom"]])("scrolls the agent panel with Shift+Command+%s", (key, direction) => {
-    const event = { key, code: key, altKey: false, metaKey: true, ctrlKey: false, shiftKey: true, isComposing: false };
-    expect(resolveNavigationShortcut(event)).toEqual({ kind: "agent-panel-scroll", direction });
-    expect(resolveNavigationShortcut({ ...event, altKey: true })).toBeNull();
-    expect(resolveNavigationShortcut({ ...event, ctrlKey: true })).toBeNull();
-    expect(resolveNavigationShortcut({ ...event, metaKey: false, ctrlKey: true })).toBeNull();
-    expect(resolveNavigationShortcut({ ...event, isComposing: true })).toBeNull();
-  });
-
-  it.each([["BracketLeft", "{", -1], ["BracketRight", "}", 1]] as const)(
-    "switches chat tabs with Shift+Command+%s, from the composer too, but not from a terminal",
-    (code, shifted, direction) => {
-      const event = { key: shifted, code, altKey: false, metaKey: true, ctrlKey: false, shiftKey: true, isComposing: false };
-      expect(resolveNavigationShortcut(event)).toEqual({ kind: "chat-tab", direction });
-      expect(resolveNavigationShortcut({ ...event, altKey: true })).toBeNull();
-      expect(resolveNavigationShortcut({ ...event, ctrlKey: true })).toBeNull();
-      expect(resolveNavigationShortcut({ ...event, metaKey: false })).toBeNull();
-      expect(resolveNavigationShortcut({ ...event, metaKey: false, ctrlKey: true })).toBeNull();
-      expect(resolveNavigationShortcut({ ...event, isComposing: true })).toBeNull();
-      expect(navigationShortcutBlocked(key(code, { key: shifted, shiftKey: true }, new Target(false, true)))).toBe(false);
-      expect(navigationShortcutBlocked(key(code, { key: shifted, shiftKey: true }))).toBe(false);
-      expect(navigationShortcutBlocked(key(code, { key: shifted, shiftKey: true }, new Target(false, false, true)))).toBe(true);
-      // Command+[/] (parent sessions) keeps working from a terminal.
-      expect(navigationShortcutBlocked(key(code, {}, new Target(false, false, true)))).toBe(false);
-    },
-  );
-
-  it("leaves Control+Tab to the workspace tab strip", () => {
-    for (const shiftKey of [false, true]) {
-      expect(resolveNavigationShortcut({
-        key: "Tab", code: "Tab", altKey: false, metaKey: false, ctrlKey: true, shiftKey, isComposing: false,
-      })).toBeNull();
+    for (const other of [{ altKey: true }, { shiftKey: true }, { ctrlKey: true }, { isComposing: true }]) {
+      expect(resolveNavigationShortcut({ ...event, ...other })).toBeNull();
     }
   });
 
   it.each(["ArrowUp", "ArrowDown"])("leaves Shift+Command+%s to text selection in the composer", (code) => {
-    expect(navigationShortcutBlocked(key(code, { shiftKey: true }, new Target(false, true)))).toBe(true);
+    expect(navigationShortcutBlocked(key(code, { shiftKey: true }, composer()))).toBe(true);
     expect(navigationShortcutBlocked(key(code, { shiftKey: true }))).toBe(false);
   });
 
-  const box = (fields: Partial<Target> = {}) => Object.assign(new Target(false, true), { textContent: "", ...fields });
+  /** The message box of a chat, or the one that edits a past prompt inside its turn. */
+  function box(html = "<p></p>", { inTurn = false, scrollHeight = 40 } = {}): Element {
+    const around = document.body.appendChild(document.createElement("div"));
+    if (inTurn) around.dataset.checkpointId = "turn";
+    around.innerHTML = `<div class="composer-pm">${html}</div>`;
+    return Object.defineProperties(around.firstElementChild!, { scrollHeight: { value: scrollHeight }, clientHeight: { value: 40 } });
+  }
   const messageKeys = [["ArrowUp", {}], ["ArrowDown", {}], ["ArrowUp", { shiftKey: true }], ["ArrowDown", { shiftKey: true }]] as const;
 
   it.each(messageKeys)("hands Command+%s %o to the chat only while the message box is empty", (code, options) => {
-    const blocked = (target: Target) => navigationShortcutBlocked(key(code, options, target));
+    const blocked = (target: Element) => navigationShortcutBlocked(key(code, options, target));
     expect(blocked(box())).toBe(false);
     // Blank lines and spaces are places for the cursor.
-    expect(blocked(box({ childElementCount: 2 }))).toBe(true);
-    expect(blocked(box({ textContent: " " }))).toBe(true);
-    expect(blocked(box({ textContent: "a" }))).toBe(true);
+    expect(blocked(box("<p></p><p></p>"))).toBe(true);
+    expect(blocked(box("<p> </p>"))).toBe(true);
+    expect(blocked(box("<p>a</p>"))).toBe(true);
     // A mention, a command, a link or an attachment, also one without words.
-    expect(blocked(box({ pill: true }))).toBe(true);
+    expect(blocked(box('<p><span contenteditable="false"></span></p>'))).toBe(true);
     // The box that edits a past prompt.
-    expect(blocked(box({ inTurn: true }))).toBe(true);
+    expect(blocked(box(undefined, { inTurn: true }))).toBe(true);
     // A key an input method takes.
     expect(navigationShortcutBlocked(key(code, { ...options, keyCode: 229 }, box()))).toBe(true);
   });
@@ -278,7 +227,7 @@ describe("arrow shortcut ownership", () => {
   it("keeps the other keys of an empty message box", () => {
     for (const code of ["ArrowLeft", "ArrowRight"]) expect(navigationShortcutBlocked(key(code, {}, box()))).toBe(true);
     // Control+Up works with a draft, as before.
-    expect(navigationShortcutBlocked(key("ArrowUp", { metaKey: false, ctrlKey: true }, box({ textContent: "a" })))).toBe(false);
+    expect(navigationShortcutBlocked(key("ArrowUp", { metaKey: false, ctrlKey: true }, box("<p>a</p>")))).toBe(false);
     // Plain arrows are no shortcut here.
     expect(resolveNavigationShortcut(key("ArrowUp", { metaKey: false }, box()))).toBeNull();
   });
@@ -290,19 +239,19 @@ describe("arrow shortcut ownership", () => {
       expect(resolveNavigationShortcut({ ...event, [field]: true }), field).toBeNull();
     }
 
-    let menu = false;
-    vi.stubGlobal("document", { querySelector: (selector: string) => menu && selector === "[data-composer-suggestions]" ? {} : null });
-    const blocked = (target?: Target) => navigationShortcutBlocked(key(code, { metaKey: false }, target));
+    const blocked = (target?: Element) => navigationShortcutBlocked(key(code, { metaKey: false }, target));
     expect(blocked(box())).toBe(false);
-    expect(blocked(box({ textContent: "a draft" }))).toBe(false);
-    expect(blocked(box({ textContent: "a long draft", scrollHeight: 300, clientHeight: 200 }))).toBe(true);
-    expect(blocked(box({ inTurn: true }))).toBe(true);
+    expect(blocked(box("<p>a draft</p>"))).toBe(false);
+    expect(blocked(box("<p>a long draft</p>", { scrollHeight: 300 }))).toBe(true);
+    expect(blocked(box(undefined, { inTurn: true }))).toBe(true);
     expect(navigationShortcutBlocked(key(code, { metaKey: false, keyCode: 229 }, box()))).toBe(true);
     // A terminal, a file, a question's field and the transcript itself.
     expect(blocked()).toBe(true);
-    expect(blocked(new Target(false, false, true))).toBe(true);
-    menu = true;
-    expect(blocked(box({ textContent: "@" }))).toBe(true);
+    expect(blocked(inside('<div class="xterm"><textarea></textarea></div>'))).toBe(true);
+    // Chosen keys with a page key are no scrolling.
+    expect(navigationShortcutBlocked(key(code))).toBe(false);
+    document.body.appendChild(document.createElement("div")).dataset.composerSuggestions = "";
+    expect(blocked(box("<p>@</p>"))).toBe(true);
   });
 
   it.each(["Home", "End"])("retires the %s message shortcut for Command and Control", key => {

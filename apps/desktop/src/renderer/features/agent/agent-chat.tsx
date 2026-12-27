@@ -28,7 +28,7 @@ import { chatOwnsKey } from "./chat-key-owner";
 import { ChatFindBar } from "./find/chat-find-bar";
 import { createFindFolds, FindFoldsContext } from "./find/find-folds";
 import { useFindHistory } from "./find/use-find-history";
-import { createStepDisclosures, isToggleStepsShortcut, setActiveChatSteps, StepDisclosuresContext } from "./step-disclosures";
+import { createStepDisclosures, setActiveChatSteps, StepDisclosuresContext } from "./step-disclosures";
 import { transcriptParentId } from "./transcript-parent";
 import { closeCanvasComposer, escapeCanvasComposer, useCanvasComposerHost, useCanvasComposerSlot } from "./canvas-composer-slot";
 import { useTranscriptHistoryStatus } from "./use-transcript-history-status";
@@ -301,6 +301,7 @@ import { useAgentSessions } from "./sessions-hooks";
 import type { LocalQueuedPrompt } from "./local-prompt-admission";
 import { useStickyBottom } from "./use-sticky-bottom";
 import { navigationShortcutBlocked, resolveNavigationShortcut, type MessageNavigation } from "../../shared/lib/navigation-shortcuts";
+import { useShortcut } from "../../state/shortcuts";
 import { hasShortcutPriorityClaim } from "./shortcut-priority";
 import {
   groupMessagesIntoTurns,
@@ -3333,41 +3334,35 @@ function AgentChatBody({
   // Message shortcuts use the checkpoint rail; panel shortcuts reach the
   // scroll boundaries. Capture reaches the rich composer; DOM ownership keeps
   // retained chats and other columns from reacting to the focused pane's key.
+  const ownsKey = useCallback((e: KeyboardEvent) => {
+    if (hasShortcutPriorityClaim() || navigationShortcutBlocked(e)) return false;
+    const { activePage, activeChatId } = useWorkspaceStore.getState();
+    if (chatId && (activePage !== "workspace" || activeChatId !== chatId)) return false;
+    const owner = scrollRef.current?.closest("[data-pane-root]") ?? scrollRef.current?.closest(".zeros-agent-surface");
+    return e.target instanceof Node && !!owner?.contains(e.target);
+  }, [chatId]);
+  const scrollTo = (boundary: "top" | "bottom") => () => {
+    pendingHydrateRestoreRef.current = null;
+    scrollChatToBoundary(scrollRef.current!, boundary);
+  };
+  const panelKeys = { enabled: surfaceActive, capture: true, when: ownsKey };
+  useShortcut("scroll-agent-panel-top", scrollTo("top"), panelKeys);
+  useShortcut("scroll-agent-panel-bottom", scrollTo("bottom"), panelKeys);
   useEffect(() => {
     if (!surfaceActive) return;
     const handler = (e: KeyboardEvent) => {
-      if (hasShortcutPriorityClaim() || navigationShortcutBlocked(e)) return;
       const shortcut = resolveNavigationShortcut(e);
-      if (shortcut?.kind !== "message" && shortcut?.kind !== "agent-panel-scroll" && shortcut?.kind !== "agent-panel-page") return;
-      if (chatId) {
-        const workspaceState = useWorkspaceStore.getState();
-        if (
-          workspaceState.activePage !== "workspace" ||
-          workspaceState.activeChatId !== chatId
-        ) {
-          return;
-        }
-      }
-      const el = scrollRef.current;
-      if (!el) return;
-      const owner = el.closest("[data-pane-root]") ?? el.closest(".zeros-agent-surface");
-      if (!(e.target instanceof Node) || !owner?.contains(e.target)) return;
-      if (shortcut.kind !== "message") {
-        e.preventDefault();
-        e.stopPropagation();
+      if ((shortcut?.kind !== "message" && shortcut?.kind !== "agent-panel-page") || !ownsKey(e)) return;
+      if (shortcut.kind === "agent-panel-page") {
         pendingHydrateRestoreRef.current = null;
-        if (shortcut.kind === "agent-panel-page") scrollChatByPage(el, shortcut.direction);
-        else scrollChatToBoundary(el, shortcut.direction);
-        return;
-      }
-      if (checkpointNavigateRef.current?.(shortcut.direction)) {
-        e.preventDefault();
-        e.stopPropagation();
-      }
+        scrollChatByPage(scrollRef.current!, shortcut.direction);
+      } else if (!checkpointNavigateRef.current?.(shortcut.direction)) return;
+      e.preventDefault();
+      e.stopPropagation();
     };
     window.addEventListener("keydown", handler, true);
     return () => window.removeEventListener("keydown", handler, true);
-  }, [chatId, surfaceActive]);
+  }, [ownsKey, surfaceActive]);
 
   // ⌃O opens or folds every step in this chat. Unlike the scroll keys it also
   // works with nothing focused, the usual state after reading the transcript.
@@ -3376,19 +3371,14 @@ function AgentChatBody({
   useEffect(() => {
     if (transcriptActive) return setActiveChatSteps(steps);
   }, [transcriptActive, steps]);
-  useEffect(() => {
-    if (!transcriptActive) return;
-    const handler = (e: KeyboardEvent) => {
-      if (!isToggleStepsShortcut(e) || hasShortcutPriorityClaim() || navigationShortcutBlocked(e)) return;
-      if (useWorkspaceStore.getState().activePage !== "workspace") return;
-      if (!chatOwnsKey(e.target, scrollRef.current, canvasComposerSlotRef.current)) return;
-      if (!steps.toggle()) return;
-      e.preventDefault();
-      e.stopPropagation();
-    };
-    window.addEventListener("keydown", handler, true);
-    return () => window.removeEventListener("keydown", handler, true);
-  }, [transcriptActive, steps]);
+  useShortcut("toggle-all-steps", () => steps.toggle(), {
+    enabled: transcriptActive,
+    capture: true,
+    when: (e) => {
+      if (hasShortcutPriorityClaim() || navigationShortcutBlocked(e) || useWorkspaceStore.getState().activePage !== "workspace") return false;
+      return chatOwnsKey(e.target, scrollRef.current, canvasComposerSlotRef.current);
+    },
+  });
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   openPreviewRef.current = openPreview;

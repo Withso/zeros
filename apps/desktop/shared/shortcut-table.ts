@@ -22,7 +22,7 @@ export interface ShortcutDef {
   menu?: true;
   /** Where it works, when that is only a part of the window. There it wins over a
    *  shortcut with the same keys that works everywhere. */
-  place?: "terminal" | "composer";
+  place?: "terminal" | "composer" | "find-bar";
   /** Why its keys stay as they are. */
   fixed?: string;
   /** Extra never-shown search terms that widen fuzzy matching. */
@@ -128,10 +128,10 @@ const CATEGORIES = [
       },
       {
         id: "move-sidebar-group",
-        label: "Move sidebar group (on its header)",
+        label: "Move sidebar section or group (on its header)",
         keys: ["⌥↑", "⌥↓"],
         fixed: TEXT_CURSOR,
-        keywords: ["repository", "status", "reorder", "order", "up", "down"],
+        keywords: ["repository", "status", "pinned", "reorder", "order", "up", "down"],
       },
       {
         id: "toggle-right-panel",
@@ -296,6 +296,8 @@ const CATEGORIES = [
         id: "find-step",
         label: "Next or previous match (while finding)",
         keys: ["⌘G", "⇧⌘G"],
+        place: "find-bar",
+        fixed: NOT_YET,
         keywords: ["search", "find", "again"],
       },
       {
@@ -316,6 +318,7 @@ const CATEGORIES = [
         id: "add-selection-to-chat",
         label: "Add selected text to the chat",
         keys: ["⌘L"],
+        control: "everywhere",
         keywords: ["selection", "quote", "reply", "context", "file", "code"],
       },
       {
@@ -366,6 +369,8 @@ const CATEGORIES = [
         id: "recall-prompts",
         label: "Bring back earlier prompts (in empty composer)",
         keys: ["↑", "↓"],
+        place: "composer",
+        fixed: TEXT_CURSOR,
         keywords: ["history", "last", "previous", "message", "resend", "again"],
       },
       {
@@ -400,6 +405,7 @@ const CATEGORIES = [
         id: "scroll-agent-panel-page",
         label: "Scroll agent panel by a page",
         keys: ["Page Up", "Page Down"],
+        fixed: NOT_YET,
         keywords: ["chat", "conversation", "read", "fn"],
       },
       {
@@ -436,6 +442,7 @@ const CATEGORIES = [
         id: "stop-agent",
         label: "Stop agent",
         keys: ["⇧⌘⌫"],
+        control: "everywhere",
         keywords: ["cancel", "interrupt", "turn", "delete", "backspace"],
       },
       {
@@ -456,6 +463,7 @@ const CATEGORIES = [
         id: "go-home",
         label: "Go to Home",
         keys: ["⇧⌘H"],
+        control: "everywhere",
         keywords: ["dashboard", "workspaces"],
       },
       {
@@ -540,6 +548,7 @@ const CATEGORIES = [
         id: "run",
         label: "Run",
         keys: ["⌘R"],
+        control: "off-mac",
         keywords: ["build", "start", "dev", "execute"],
       },
       {
@@ -639,16 +648,10 @@ const CATEGORIES = [
 ] as const satisfies readonly ShortcutCategory[];
 
 export type ShortcutId = (typeof CATEGORIES)[number]["shortcuts"][number]["id"];
+/** A row's second set of keys is a command of its own. */
+export type ShortcutSlotId = ShortcutId | "cycle-chat-tabs.2" | "parent-session.2" | "next-tab.2";
 
 export const SHORTCUT_CATEGORIES: readonly ShortcutCategory[] = CATEGORIES;
-
-/** The groups whose keys can be changed. */
-const CHANGEABLE: readonly ShortcutCategory[] = SHORTCUT_CATEGORIES.filter(({ id }) => id === "general" || id === "view");
-
-/** Why a row's keys can't be changed, or null when they can. */
-export function shortcutFixedReason(shortcut: ShortcutDef): string | null {
-  return shortcut.fixed ?? (CHANGEABLE.some(({ shortcuts }) => shortcuts.includes(shortcut)) ? null : NOT_YET);
-}
 
 /** The commands of the Design tab that have keys with ⌘ or a function key. While it
  *  has the keyboard they win. Design's own list is features/design-workspace/design-palette.ts.

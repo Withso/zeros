@@ -183,6 +183,8 @@ export function ShellRail({
   const tooltip = useRailTooltipDelay();
   const item = { delay: tooltip.delay, onTooltipOpen: tooltip.onTooltipOpen };
   const sidebarKeys = useShortcutText("toggle-sidebar");
+  const home = { shortcut: useShortcutText("go-home"), keyshortcuts: useShortcutAriaKeys("go-home") };
+  const create = { shortcut: useShortcutText("create-workspace"), keyshortcuts: useShortcutAriaKeys("create-workspace") };
   const search = { shortcut: useShortcutText("command-palette"), keyshortcuts: useShortcutAriaKeys("command-palette") };
   const settings = { shortcut: useShortcutText("open-settings"), keyshortcuts: useShortcutAriaKeys("open-settings") };
   return (
@@ -195,7 +197,7 @@ export function ShellRail({
     >
       {organization}
       <div className="mt-3 flex flex-col items-center gap-1">
-        <RailItem {...item} label="Home" shortcut="⇧⌘H" keyshortcuts="Shift+Meta+H" selected={page === "dashboard"} onClick={onHome}>
+        <RailItem {...item} label="Home" {...home} selected={page === "dashboard"} onClick={onHome}>
           <House strokeWidth={1.5} />
         </RailItem>
         <RailItem {...item} label="Customize" selected={page === "customize"} onClick={onCustomize}>
@@ -204,8 +206,7 @@ export function ShellRail({
         <RailItem
           {...item}
           label="Create workspace"
-          shortcut="⌘N"
-          keyshortcuts="Meta+N"
+          {...create}
           badge={createDraft ? "draft" : null}
           onClick={onCreate}
         >

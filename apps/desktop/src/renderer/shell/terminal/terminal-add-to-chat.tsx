@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Terminal } from "@xterm/xterm";
+import { useShortcut } from "../../state/shortcuts";
 import { AddToChatPopover, offScreenRect } from "../workbench/tabs/add-to-chat-popup";
 import { addTerminalSelectionToChat } from "./terminal-chat-attach";
 
@@ -18,12 +19,14 @@ export function terminalSelectionRect(term: Terminal): DOMRect | null {
   return new DOMRect(rect.left + column * width, rect.top + (row - top) * height, width, height);
 }
 
-/** "Add to chat ⌘L" over a finished terminal selection. ⌘L itself is handled
- *  by the terminal's key handler, which keeps focus in the terminal. */
-export function TerminalAddToChat({ term, sessionId, active }: {
+/** "Add to chat ⌘L" over a finished terminal selection. The keys keep focus in
+ *  the terminal; without a selection they reach the shell (⌃L clears the screen). */
+export function TerminalAddToChat({ term, sessionId, active, finding }: {
   term: Terminal | null;
   sessionId: string;
   active: boolean;
+  /** Each match is a selection: the popup stays away, the keys still work. */
+  finding: boolean;
 }) {
   const [shown, setShown] = useState(false);
   const content = useRef<HTMLDivElement | null>(null);
@@ -31,7 +34,7 @@ export function TerminalAddToChat({ term, sessionId, active }: {
   useEffect(() => {
     setShown(false);
     const host = term?.element;
-    if (!active || !term || !host) return;
+    if (!active || finding || !term || !host) return;
     // The popup waits for the drag to finish instead of chasing the pointer.
     let pointerDown = false;
     const update = () => setShown(!pointerDown && term.hasSelection());
@@ -53,16 +56,21 @@ export function TerminalAddToChat({ term, sessionId, active }: {
       host.removeEventListener("pointerdown", down, true);
       document.removeEventListener("pointerup", up, true);
     };
-  }, [term, active]);
+  }, [term, active, finding]);
 
   const anchorRect = useCallback(() => (term && terminalSelectionRect(term)) ?? offScreenRect(), [term]);
   const add = useCallback(() => {
     if (term && addTerminalSelectionToChat(sessionId, term)) setShown(false);
   }, [sessionId, term]);
+  useShortcut("add-selection-to-chat", () => add(), {
+    enabled: active && !!term,
+    capture: true,
+    when: ({ target }) => !!term?.hasSelection() && target instanceof Node && !!term.element?.contains(target),
+  });
 
   return (
     <AddToChatPopover
-      open={shown && active}
+      open={shown && active && !finding}
       anchorRect={anchorRect}
       contentRef={content}
       onAdd={add}

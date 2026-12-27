@@ -1,20 +1,10 @@
 // ⌥⌘C → Copy the active chat's full transcript as Markdown.
 
-import { useEffect } from "react";
+import { useRef } from "react";
 
-import { handleShortcutLetter } from "../shared/lib/shortcut-letter";
+import { useShortcut } from "../state/shortcuts";
 import { useWorkspaceStore, type ChatThread } from "../state/store";
 import { copyChatTranscript } from "./copy-chat-transcript";
-
-export function handleCopyChatShortcut(
-  event: KeyboardEvent,
-  copy: () => void,
-  signal?: AbortSignal,
-): void {
-  if (event.metaKey && event.altKey && !event.ctrlKey && !event.shiftKey && !event.repeat) {
-    handleShortcutLetter(event, "c", copy, signal);
-  }
-}
 
 /** The chat ⌥⌘C copies. Terminal tabs have no agent transcript, so their
  *  menu has no copy items either. */
@@ -40,22 +30,17 @@ export function copyActiveChat(): void {
 }
 
 export function useCopyChatHotkey(enabled: boolean): void {
-  useEffect(() => {
-    if (!enabled) return;
-    const controller = new AbortController();
-    const handler = (event: KeyboardEvent) => {
-      const { activeChatId } = useWorkspaceStore.getState();
-      if (!chatToCopy(useWorkspaceStore.getState())) return;
-      handleCopyChatShortcut(event, () => {
-        // An Option chord on a non-Latin layout resolves after a layout read;
-        // copy only if the same chat is still active.
-        if (useWorkspaceStore.getState().activeChatId === activeChatId) copyActiveChat();
-      }, controller.signal);
-    };
-    window.addEventListener("keydown", handler);
-    return () => {
-      controller.abort();
-      window.removeEventListener("keydown", handler);
-    };
-  }, [enabled]);
+  // An Option chord can wait for the keyboard layout: copy only the chat it was pressed in.
+  const pressedIn = useRef<string | null>(null);
+  useShortcut("copy-chat", () => {
+    if (useWorkspaceStore.getState().activeChatId === pressedIn.current) copyActiveChat();
+  }, {
+    enabled,
+    once: true,
+    when: () => {
+      const state = useWorkspaceStore.getState();
+      pressedIn.current = state.activeChatId;
+      return chatToCopy(state) !== null;
+    },
+  });
 }

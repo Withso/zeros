@@ -24,6 +24,7 @@ import { pinnedWorkspaceIds, resetPinnedWorkspacesForTests, setLocalWorkspacePin
 import { createOwnSection, placeInOwnSection, resetOwnSectionsForTests, setOwnSectionView } from "../sidebar-sections";
 import type { OwnSectionView } from "../sidebar-section-view";
 import { resetSidebarView, setSidebarGroupHidden, setSidebarGroupOrder, setSidebarRepositoryIds, setSidebarView, setSidebarWorkspaceSort } from "../sidebar-list-preferences";
+import { resetSectionLayoutForTests, setSectionLayout } from "../sidebar-section-layout";
 import { useComposerDraftPresence } from "../composer-draft-presence";
 import { isFileViewed, setFileViewed } from "../../shell/workbench/tabs/use-viewed-files";
 import { useTerminalStore } from "../../shell/terminal/terminal-store";
@@ -296,6 +297,33 @@ describe("sidebar archive presentation", () => {
       // Created paints Pinned: right; then left, target.
       expect(selectActiveFolder(useWorkspaceStore.getState())).toBe(right.path);
     } finally { resetPinnedWorkspacesForTests(); }
+  });
+
+  it.each([
+    ["the last section above", {}, target],
+    ["the order they were given", { order: [1, 0] }, right],
+    ["the ones that show", { hidden: [1] }, right],
+    ["Show sections off", { off: true, order: [1, 0] }, target],
+  ])("repoints from My workspaces into own sections by %s", async (_name, layout: { order?: number[]; hidden?: number[]; off?: boolean }, next) => {
+    const saved = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (key: string) => saved.get(key) ?? null, setItem: (key: string, value: string) => void saved.set(key, value) });
+    setSidebarWorkspaceSort("created");
+    const own = [right, target].map(row => {
+      const made = createOwnSection("local", `Section ${row.id}`, row.id);
+      if (!made.ok) throw new Error(made.reason);
+      return made.value.id;
+    });
+    setSectionLayout("local", { order: layout.order?.map(at => own[at]!), hidden: layout.hidden?.map(at => own[at]!), off: layout.off });
+    vi.mocked(workspaceArchive).mockResolvedValue(result(left));
+    dispatch({ type: "OPEN_WORKSPACE", folder: left.path, repoRoot: left.repoRoot, chatId: null });
+    try {
+      await archiveWorkspaceWithFeedback(left, dispatch);
+      expect(selectActiveFolder(useWorkspaceStore.getState())).toBe(next.path);
+    } finally {
+      vi.unstubAllGlobals();
+      resetOwnSectionsForTests();
+      resetSectionLayoutForTests();
+    }
   });
 
   it.each<[string, Partial<OwnSectionView>, Workspace]>([

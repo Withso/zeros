@@ -55,7 +55,7 @@ import type {
 } from "../../platform/bridge/agent-events";
 import { isInFocusedPane } from "./pane-focus";
 import { newPolicyId, type PolicyRule } from "./policies";
-import { isStopTurnShortcut } from "./stop-turn-shortcut";
+import { isShortcut } from "../../state/shortcuts";
 import { Inline } from "@/renderer/shared/ui/layout/inline";
 import { Button } from "../../shared/ui/primitives/button";
 import { Tooltip } from "../../shared/ui/primitives/tooltip";
@@ -413,7 +413,7 @@ export const PermissionCard = memo(function PermissionCard({
         } else {
           a.respondWith(a.allowOnce);
         }
-      } else if ((e.key === "Backspace" || e.key === "Delete") && !isStopTurnShortcut(e)) {
+      } else if ((e.key === "Backspace" || e.key === "Delete") && !isShortcut(e, "stop-agent")) {
         // ⇧⌘⌫ stops the whole turn (stop-turn-shortcut.ts), not just this gate.
         e.preventDefault();
         a.respondWith(a.reject);

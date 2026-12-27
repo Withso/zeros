@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { navigationShortcutBlocked } from "@/renderer/shared/lib/navigation-shortcuts";
-import { FindBar, findCountLabel, findStepShortcut, isFindShortcut, type FindBarProps } from "../../find-bar";
+import { FindBar, findCountLabel, findStepShortcut, type FindBarProps } from "../../find-bar";
 import { TooltipProvider } from "../tooltip";
 
 describe("findCountLabel", () => {
@@ -27,13 +27,6 @@ describe("findCountLabel", () => {
 const key = (init: KeyboardEventInit) => new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
 
 describe("find shortcuts", () => {
-  it("takes Command+F and leaves Control+F to the shell and the text field", () => {
-    expect(isFindShortcut(key({ key: "f", code: "KeyF", metaKey: true }))).toBe(true);
-    expect(isFindShortcut(key({ key: "f", code: "KeyF", ctrlKey: true }))).toBe(false);
-    expect(isFindShortcut(key({ key: "F", code: "KeyF", metaKey: true, shiftKey: true }))).toBe(false);
-    expect(isFindShortcut(key({ key: "f", code: "KeyF", metaKey: true, altKey: true }))).toBe(false);
-  });
-
   it("steps with Command+G and Shift+Command+G", () => {
     expect(findStepShortcut(key({ key: "g", code: "KeyG", metaKey: true }))).toBe(1);
     expect(findStepShortcut(key({ key: "G", code: "KeyG", metaKey: true, shiftKey: true }))).toBe(-1);
@@ -51,6 +44,7 @@ describe("FindBar", () => {
     result: { position: 4, total: 6 },
     onStep: vi.fn(),
     onClose: vi.fn(),
+    keyAction: (event) => (event.metaKey && event.key === "w" ? "close" : event.metaKey && event.key === "f" ? "find" : null),
     focusRequest: 1,
   } satisfies FindBarProps;
   const render = (next: Partial<FindBarProps> = {}) =>
@@ -101,6 +95,18 @@ describe("FindBar", () => {
   ])("steps on %j", (init, direction) => {
     expect(press(init).defaultPrevented).toBe(true);
     expect(props.onStep).toHaveBeenCalledExactlyOnceWith(direction);
+  });
+
+  it("still steps on ⌘G when a person gave those keys to Find", () => {
+    render({ keyAction: () => "find" });
+    press({ key: "g", code: "KeyG", metaKey: true });
+    expect(props.onStep).toHaveBeenCalledExactlyOnceWith(1);
+  });
+
+  it("selects its text on the keys that open it", () => {
+    input().setSelectionRange(2, 2);
+    expect(press({ key: "f", code: "KeyF", metaKey: true }).defaultPrevented).toBe(true);
+    expect([input().selectionStart, input().selectionEnd]).toEqual([0, 5]);
   });
 
   it.each([
