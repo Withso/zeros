@@ -8,7 +8,7 @@ import { toast } from "../../shared/ui/primitives/elements";
 import { nativeInvoke } from "../../platform/runtime";
 import {
   useNativeAppIcon,
-  useNativeAppName,
+  useNativeAppNames,
 } from "../../platform/native-app-artwork";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { useActiveWorkspace } from "../../state/use-active-workspace";
@@ -148,6 +148,8 @@ export function ComputerUseSettingsSection({
   );
 }
 
+const NO_BLOCKED_APPS: readonly string[] = [];
+
 function LocalComputerUseSettings({
   surfaceActive,
   computerUse,
@@ -188,6 +190,8 @@ function LocalComputerUseSettings({
       pending.show_agent_cursor?.value ?? confirmed.showAgentCursor,
   };
   const blockedApps = pendingBlockedApps?.value ?? confirmed.blockedApps;
+  const nativeNames = useNativeAppNames(computerUse ? blockedApps : NO_BLOCKED_APPS, surfaceActive);
+  const appNames = blockedApps.map((id, index) => nativeNames[index] ?? knownComputerAppName(id) ?? id);
   const managed = (key: ComputerUseSettingKey) =>
     computerUseSettingIsManaged(sources, key);
 
@@ -385,10 +389,12 @@ function LocalComputerUseSettings({
           title={COMPUTER_USE_SETTINGS_ROWS.blocked_apps.label}
           description={COMPUTER_USE_SETTINGS_ROWS.blocked_apps.hint}
         >
-          {blockedApps.map((bundleId) => (
+          {blockedApps.map((bundleId, index) => (
             <BlockedAppRow
               key={bundleId}
               bundleId={bundleId}
+              name={appNames[index]!}
+              sharesName={appNames.filter((name) => name === appNames[index]).length > 1}
               active={surfaceActive}
               disabled={blockedAppsDisabled}
               onRemove={(id) => updateBlockedApps(withoutBlockedApp(blockedApps, id))}
@@ -514,18 +520,20 @@ function ComputerPermissionRow({
 
 function BlockedAppRow({
   bundleId,
+  name,
+  sharesName,
   active,
   disabled,
   onRemove,
 }: {
   bundleId: string;
+  name: string;
+  sharesName: boolean;
   active: boolean;
   disabled: boolean;
   onRemove: (bundleId: string) => void;
 }) {
   const icon = useNativeAppIcon(bundleId, active);
-  const nativeName = useNativeAppName(bundleId, active);
-  const name = nativeName ?? knownComputerAppName(bundleId) ?? bundleId;
   return (
     <SettingsRow
       label={
@@ -546,6 +554,7 @@ function BlockedAppRow({
       <Button
         variant="ghost"
         className="text-fg2"
+        aria-label={`Remove ${name}${sharesName && name !== bundleId ? ` (${bundleId})` : ""} from blocked apps`}
         disabled={disabled}
         onClick={() => onRemove(bundleId)}
       >

@@ -138,6 +138,14 @@ class TargetsTest {
         )
     }
 
+    @Test
+    fun `the name of a file says whether the app can draw it`() {
+        assertEquals(
+            listOf("a.PNG", "shots/b.webp"),
+            listOf("a.PNG", "shots/b.webp", "logo.svg", "png").filter(::isPicture),
+        )
+    }
+
     private companion object {
         /** By name, because the repository's checks take a written out path for a file that Android is built from. */
         const val UP = ".."
