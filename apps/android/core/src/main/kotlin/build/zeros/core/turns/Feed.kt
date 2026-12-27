@@ -155,7 +155,7 @@ internal class FeedReader(
         val change = entry.change()
         val presented = row.presented
         when {
-            entry.isQuiet || entry.kind == BACKGROUND_TASK -> {}
+            entry.isQuiet || entry.kind == BACKGROUND_TASK || (depth == 0 && row.id in page.state.inCards) -> {}
 
             row.answered != null && depth == 0 -> {
                 addDecision(row.id, row.answered)

@@ -85,6 +85,7 @@ internal class SampleWorkspace(
     val pullRequest: Int? = null,
     /** Someone else's, which this account follows and can only read. */
     val isViewOnly: Boolean = false,
+    var canWrite: Boolean = !isViewOnly,
     /** By path, the words in each. */
     val files: Map<String, String> = emptyMap(),
 ) {
@@ -141,7 +142,8 @@ internal class SampleWorkspace(
             put("teamSharing", 1)
             put("following", isViewOnly)
             put("pinned", false)
-            put("readOnly", isViewOnly)
+            put("readOnly", !canWrite)
+            put("canExecute", canWrite)
             put("canManage", !isViewOnly)
             putJsonObject("capabilities") {
                 listOf("design", "browser", "terminal", "files", "git").forEach { put(it, true) }

@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import build.zeros.core.asks.Answer
 import build.zeros.core.asks.Delivery
 import build.zeros.core.asks.Question
+import build.zeros.core.asks.ViewerAsk
 import build.zeros.core.asks.WaitingAsk
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosType
@@ -396,3 +397,36 @@ private const val MINUTE = 60
 // As the menus.
 private const val IN = 120
 private const val OUT = 75
+
+@Composable
+internal fun ViewerCard(ask: ViewerAsk) {
+    key(ask.id) {
+        AboveCard(ask.id) {
+            when (ask) {
+                is ViewerAsk.Questions -> {
+                    for (item in ask.items) {
+                        CardTitle(item.prompt, icon = R.drawable.ic_above_question)
+                        if (item.options.isNotEmpty()) {
+                            ChoiceList(selectable = false) {
+                                for (option in item.options) {
+                                    ChoiceRow(
+                                        option.label,
+                                        false,
+                                        null,
+                                        isRecommended = option.isRecommended,
+                                        note = option.description,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                is ViewerAsk.Review -> {
+                    CardTitle(stringResource(R.string.above_plan_ready), icon = R.drawable.ic_above_plan)
+                    Text(ask.text.withShortWords(), color = ZerosColors.fg1, style = ZerosType.small)
+                }
+            }
+        }
+    }
+}

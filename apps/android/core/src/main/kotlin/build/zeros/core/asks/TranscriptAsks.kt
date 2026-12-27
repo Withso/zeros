@@ -4,6 +4,7 @@ import build.zeros.core.AgentId
 import build.zeros.core.ServerValue
 import build.zeros.core.WireJson
 import build.zeros.core.chat.Message
+import build.zeros.core.chat.Transcript
 import kotlinx.serialization.json.JsonObject
 import java.time.Instant
 
@@ -178,3 +179,59 @@ internal val JsonObject.isCodexPlan: Boolean
             flag("retracted") != true &&
             text("parentToolId") == null &&
             words("text") != null
+
+/** A history row has no route for sending an answer. */
+public sealed interface ViewerAsk {
+    public val id: String
+
+    public data class Questions(
+        override val id: String,
+        val items: List<Question.Item>,
+    ) : ViewerAsk
+
+    public data class Review(
+        override val id: String,
+        val text: String,
+    ) : ViewerAsk
+}
+
+public fun Transcript.viewerAsk(): ViewerAsk? {
+    var waiting: ViewerAsk? = null
+    var needsRunningTurn = true
+    for (message in messages.asReversed()) {
+        if (message.kind != "text" && message.kind != "tool") continue
+        val row = message.fields
+        if (message.kind == "text" && row.isFromPerson && row.words("steeredTurnId") == null) {
+            return waiting.takeIf { !needsRunningTurn || row.isRunning }
+        }
+        if (waiting != null || row.words("parentToolId") != null) continue
+        if (message.kind == "text") {
+            if (row.isCodexPlan) {
+                waiting = ViewerAsk.Review(message.id, row.text("text").orEmpty())
+                needsRunningTurn = false
+            }
+            continue
+        }
+        if (Ending.of(row) != null) continue
+        val status = row.text("status")
+        val plan = row.planText
+        if (status == "pending" && plan != null && row.text("toolKind") == "switch_mode") {
+            waiting = ViewerAsk.Review(message.id, plan)
+            needsRunningTurn = row.child("rawOutput")?.words(AskFrame.PLAN_REVIEW) == null
+        }
+        // Until interaction-result-v1 identifies approvals, a pending tool may just be running.
+        if (status != "in_progress" || row.text("toolKind") != "question") continue
+        val specs = row.child("rawInput")?.children("questions").orEmpty()
+        if (specs.isEmpty() || specs.any { it.text("presentation") == "one_click_approval" }) continue
+        val items = specs.map { questionItem(it) ?: return null }
+        waiting = ViewerAsk.Questions(message.id, items)
+    }
+    val first = opening ?: return null
+    return waiting.takeIf {
+        !needsRunningTurn ||
+            Message(0, first.id, first.kind, first.payload, first.createdAt).fields.isRunning
+    }
+}
+
+private val JsonObject.isRunning: Boolean
+    get() = child("turnSummary")?.let { it.text("status") == "running" && it.number("endedAt") == null } == true
