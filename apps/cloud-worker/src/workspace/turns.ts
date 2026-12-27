@@ -523,6 +523,6 @@ export class TurnService {
       if (limit !== undefined && error instanceof WorkspaceError && error.code === "GIT_OUTPUT_TOO_LARGE") return { hunks: [], files, summary: true };
       throw error;
     }
-    return { hunks: parseUnifiedDiff(patch), files, ...(params.rawPatch === true ? { patch } : {}) };
+    return { hunks: params.rawPatch === true && params.patchOnly === true ? [] : parseUnifiedDiff(patch), files, ...(params.rawPatch === true ? { patch } : {}) };
   }
 }

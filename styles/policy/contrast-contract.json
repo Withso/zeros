@@ -189,9 +189,13 @@
         "yellow-wash/0.35@bg1",
         "yellow-wash/0.54@bg1",
         "yellow-wash/0.35@bg1-raised",
-        "yellow-wash/0.54@bg1-raised"
+        "yellow-wash/0.54@bg1-raised",
+        "yellow-wash/0.35@bg2",
+        "yellow-wash/0.35@red-bg",
+        "yellow-wash/0.35@green-bg",
+        "yellow-wash/0.35@accent-bg"
       ],
-      "why": "Text over code-editor search-match washes (35% match, 55% selected match). Editor text uses the syntax theme foreground, which sits at the fg1 end of the ladder; syntax token colors are a separate system."
+      "why": "Text over search-match washes in the code editor and the find bar, also on a sent message and a changed line (35% match, 55% selected match). Editor text uses the syntax theme foreground, which sits at the fg1 end of the ladder; syntax token colors are a separate system."
     },
     {
       "role": "text",
